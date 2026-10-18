@@ -2000,6 +2000,61 @@ namespace rrs
         return fillClipInfo (*clip, info);
     }
 
+    Session::ActiveTake Session::getActiveTake() const
+    {
+        ActiveTake take;
+
+        if (edit == nullptr || ! isRecording())
+            return take;
+
+        double earliestStart = 0.0;
+
+        for (auto* instance : edit->getAllInputDevices())
+        {
+            if (instance == nullptr)
+                continue;
+
+            for (auto target : instance->getTargets())
+            {
+                if (! instance->isRecording (target))
+                    continue;
+
+                // Same rule as `getLiveRecordingClip`: a context without a file yet is
+                // not a take, so a window freeze can never start a frame early.
+                const auto file = instance->getRecordingFile (target);
+
+                if (file == juce::File())
+                    continue;
+
+                const auto start = juce::jmax (0.0, instance->getPunchInTime (target).inSeconds());
+                const auto head = juce::jmax (start, getPositionSeconds());
+
+                if (! take.active)
+                {
+                    take.active = true;
+                    take.file = file;
+                    earliestStart = start;
+                    take.startSeconds = start;
+                    take.endSeconds = head;
+                    continue;
+                }
+
+                // The EARLIEST take drives the window (and provides its identity); the
+                // latest head drives the page advance.
+                if (start < earliestStart)
+                {
+                    earliestStart = start;
+                    take.file = file;
+                }
+
+                take.startSeconds = juce::jmin (take.startSeconds, start);
+                take.endSeconds = juce::jmax (take.endSeconds, head);
+            }
+        }
+
+        return take;
+    }
+
     std::optional<Session::ClipInfo> Session::getLiveRecordingClip (int trackIndex) const
     {
         if (edit == nullptr)

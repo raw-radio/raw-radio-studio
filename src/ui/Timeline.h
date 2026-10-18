@@ -22,6 +22,7 @@
 #include <JuceHeader.h>
 
 #include "studio/Session.h"
+#include "ui/TimelineMapping.h"
 #include "ui/TrackLaneLayout.h"
 
 namespace rrs
@@ -45,13 +46,21 @@ namespace rrs
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
 
-        /** X at which `seconds` sits inside `area`, for an arrangement of
-            `length` seconds. Clamped to the strip. Shared with MainComponent so
-            the lane playhead aligns with the ruler exactly. */
-        static int xForSeconds (double seconds, double length, juce::Rectangle<int> area) noexcept;
+        /** X at which `seconds` sits for `window` — the arrangement's window, which is
+            frozen while a take records (JIT). Shared with MainComponent, so the lane
+            clips, the playhead and the ruler can never disagree. */
+        static int xForTime (double seconds, rrs::timeline_view::Window window,
+                             juce::Rectangle<int> area) noexcept;
 
-        /** Inverse of xForSeconds: the time under an x position. */
-        static double secondsForX (int x, double length, juce::Rectangle<int> area) noexcept;
+        /** Inverse of xForTime: the time under an x position. */
+        static double timeForX (int x, rrs::timeline_view::Window window,
+                                juce::Rectangle<int> area) noexcept;
+
+        /** The window to draw and hit-test with. MainComponent pushes the ONE value it
+            computed for this frame (`refreshTimelineWindow()`), so the ruler and the
+            lanes cannot disagree even across a page flip. The snapshot is also what
+            the ruler's own mouse events use — i.e. exactly what the user saw. */
+        void setWindow (rrs::timeline_view::Window window);
 
     private:
         void seekFromX (int x);
@@ -63,6 +72,7 @@ namespace rrs
         static juce::String formatRulerTime (double seconds);
 
         Session& session;
+        rrs::timeline_view::Window window { 0.0, 1.0 };
         bool scrubbing = false;
 
         /** Shift-drag region selection (FR-EXP-2): the anchor is the time under

@@ -288,6 +288,23 @@ allocated per **span**, so sharing tracks share one `WaveInputDevice`.
   deliberate, documented compromise: the two-band case shows only channels 0/1 because the app's
   metering is 2-channel). Fades, selection/live borders, names and loop hairlines are drawn after the
   wave, so readability is unchanged.
+- **JIT — the timeline no longer re-scales while a take records.** The arrangement draws the whole
+  session fitted across the viewport, and the timeline length grows with the transport, so re-fitting
+  it every frame re-scaled every x on screen: the already-recorded wave slid left (measured on the old
+  code: the take's left edge moved −11 px in 0.47 s ≈ 1 px per frame at 30 Hz). `ui/TimelineWindowTracker.h`
+  (pure, unit-tested) now FREEZES the span for the duration of a take and advances the window in WHOLE
+  PAGES — one discrete jump per page, the scale never changes. The freeze is rebuilt when a NEW take
+  appears (`Session::getActiveTake()` returns its identity — the engine's recording file — plus the
+  earliest start and the latest head), which is what keeps a take that starts LEFT of an already-paged
+  window visible (rewind / "go to start" between takes: without it the page loop could only push the
+  origin right and the new take would be invisible). It is released as soon as the transport stops
+  recording (stop **or** pause) and held if the range is momentarily unavailable while still recording
+  (a device change in progress), so the recorded part is never re-scaled. The price is ONE unavoidable
+  jump at the stop, and that material lying entirely left of a paged window (old clips, a rewound
+  playhead) is **culled** rather than pinned to the left edge as a 3 px sliver.
+  `MainComponent::refreshTimelineWindow()` computes the window ONCE per frame/event and pushes it to
+  the ruler (`Timeline::setWindow`), which also uses it for its own mouse events, so painting and
+  hit-testing can never disagree. `drawClip` receives it as a parameter (no per-clip lookup).
 - **LW-1 / LW-2 — the take grows while it is recorded.** The engine inserts a clip into the Edit only
   when the recording STOPS (`WaveInputDevice::applyLastRecording`), so during a take `getClips()` is
   empty and the arrangement had nothing to draw. `Session::getLiveRecordingClip(track)` returns the
@@ -576,8 +593,9 @@ meters show **only active channels, in L/R pairs** (today: hard-wired 2).
 
 **Integration points.**
 
-- There is **no zoom and no scroll** anywhere in `src/ui/` today. `Timeline::xForSeconds` /
-  `secondsForX` are **normalised to the whole timeline length** (`src/ui/Timeline.h:49,52`) — a
+- There is **no zoom and no scroll** anywhere in `src/ui/` today. `timeline_view::xForTime` /
+  `timeForX` (`src/ui/TimelineMapping.h`) are **normalised to a window** — normally the whole
+  timeline length, and frozen while a take records (see the JIT note below) — a
   zoom level requires introducing an explicit px/s scale. The audit counted **~19 call sites** to
   revisit (**7** in `src/ui/Timeline.cpp`, **12** in `src/ui/MainComponent.cpp`).
 - Auto-scroll interacts with the linear `resized()` (`MainComponent.cpp:1859-1989`) and the
@@ -622,8 +640,8 @@ These are the checked facts the phases are built on; they are **not** new decisi
    constants `preferredHeight = 72` `:36`, `vMargin = 6` `:42`, `hMargin = 8` `:39`).
 2. **Clips are not components.** The "orange block" is a **fill** of `brand::accent`
    (`src/ui/MainComponent.cpp:1739-1740`; `src/ui/BrandColours.h:31`).
-3. **No `Viewport` / scroll / zoom exists in `src/ui/`.** `Timeline::xForSeconds` /
-   `secondsForX` are normalised to the full length (`src/ui/Timeline.{h,cpp}`); a zoom level
+3. **No `Viewport` / scroll / zoom exists in `src/ui/`.** `timeline_view::xForTime` /
+   `timeForX` are normalised to a window (`src/ui/TimelineMapping.h`, `Session`-driven); a zoom level
    touches **~19 call sites** (7 in `Timeline.cpp`, 12 in `MainComponent.cpp`).
 4. **Hit-testing is spread** across `clipRectFor` / `hitTestClip` / `zoneForPoint` / `mouseDown` /
    `mouseDrag` / `mouseUp` (`src/ui/MainComponent.cpp:2004,2019,2031,2243,2320,2440`).

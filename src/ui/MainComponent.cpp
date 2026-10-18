@@ -1933,6 +1933,15 @@ namespace rrs
     {
         g.fillAll (brand::bgWindow);
 
+        // JIT: ONE window for the whole arrangement this frame — frozen while a take
+        // records, so the already-recorded wave cannot move (see
+        // `ui/TimelineWindowTracker.h`). The ruler gets the same snapshot pushed, and
+        // the mouse handlers refresh it again per event, so painting and hit-testing
+        // can never disagree.
+        refreshTimelineWindow();
+        timeline.setWindow (timelineWindow);
+        const auto& window = timelineWindow;
+
         // 1 px dividers between the action-row groups.
         g.setColour (brand::border);
 
@@ -2049,8 +2058,6 @@ namespace rrs
                         // Epic 4: draw the track's clips on the timeline. Each clip's
                         // rectangle comes from the same x<->time map as the ruler and
                         // the playhead (its left edge is the gutter's right edge).
-                        const auto timelineLength = juce::jmax (1.0e-6, session.getTimelineLengthSeconds());
-
                         // The track's clips are fetched ONCE per lane per frame (the
                         // live-take de-duplication below needs the same list).
                         const auto trackClips = session.getClips (index);
@@ -2091,8 +2098,8 @@ namespace rrs
                                 fadeOut = dragPreviewFadeOut;
                             }
 
-                            const auto x1 = Timeline::xForSeconds (startSeconds, timelineLength, trackTimelineArea);
-                            const auto x2 = Timeline::xForSeconds (endSeconds, timelineLength, trackTimelineArea);
+                            const auto x1 = Timeline::xForTime (startSeconds, window, trackTimelineArea);
+                            const auto x2 = Timeline::xForTime (endSeconds, window, trackTimelineArea);
                             auto r = juce::Rectangle<int> (x1, clipBand.getY(),
                                                            juce::jmax (3, x2 - x1),
                                                            clipBand.getHeight());
@@ -2103,6 +2110,13 @@ namespace rrs
                                 || r.getX() > trackTimelineArea.getRight())
                                 continue;
 
+                            // ... and a clip that ends BEFORE the window's origin is
+                            // not visible at all: the clamp would otherwise pin it to
+                            // the left edge as a 3 px sliver (a frozen window that has
+                            // paged past it).
+                            if (endSeconds <= window.originSeconds)
+                                continue;
+
                             const bool selected = (index == selectedTrackIndex
                                                    && clip.clipIndex == selectedClipIndex);
                             const bool live = clipwave::isLiveTake (recording, clip.isWave,
@@ -2111,15 +2125,15 @@ namespace rrs
                             // Epic 8 phase 2: dimmed background + waveform (replaces
                             // the old solid accent fill). Same bounds as `r`, so the
                             // wave follows a drag preview.
-                            drawClip (g, r, clip, startSeconds, endSeconds, selected, live);
+                            drawClip (g, r, clip, startSeconds, endSeconds, selected, live, window);
 
                             // Fade ramps: a darkening triangle over each attenuated edge.
                             g.setColour (brand::bgWindow.withAlpha (0.6f));
 
                             if (fadeIn > 0.0)
                             {
-                                const auto px = juce::jmax (0, Timeline::xForSeconds (startSeconds + fadeIn,
-                                                                                      timelineLength, trackTimelineArea) - x1);
+                                const auto px = juce::jmax (0, Timeline::xForTime (startSeconds + fadeIn,
+                                                                                   window, trackTimelineArea) - x1);
                                 juce::Path p;
                                 p.addTriangle ((float) x1, (float) r.getY(),
                                                (float) (x1 + px), (float) r.getY(),
@@ -2129,8 +2143,8 @@ namespace rrs
 
                             if (fadeOut > 0.0)
                             {
-                                const auto px = juce::jmax (0, x2 - Timeline::xForSeconds (endSeconds - fadeOut,
-                                                                                           timelineLength, trackTimelineArea));
+                                const auto px = juce::jmax (0, x2 - Timeline::xForTime (endSeconds - fadeOut,
+                                                                                        window, trackTimelineArea));
                                 juce::Path p;
                                 p.addTriangle ((float) x2, (float) r.getY(),
                                                (float) (x2 - px), (float) r.getY(),
@@ -2194,21 +2208,22 @@ namespace rrs
                             if (! realClipDrawn)
                             {
                                 const auto liveRect = clipwave::liveTakeRect (
-                                    Timeline::xForSeconds (liveTake->startSeconds, timelineLength,
-                                                           trackTimelineArea),
-                                    Timeline::xForSeconds (liveTake->endSeconds, timelineLength,
-                                                           trackTimelineArea),
+                                    Timeline::xForTime (liveTake->startSeconds, window, trackTimelineArea),
+                                    Timeline::xForTime (liveTake->endSeconds, window, trackTimelineArea),
                                     clipBand);
 
-                                // Same horizontal cull as a real clip (shared helper).
-                                if (clipwave::liveTakeVisible (liveRect, trackTimelineArea))
+                                // Same horizontal cull as a real clip (shared helper ...
+                                // plus the window's left edge, so a paged window never
+                                // pins the take to the left edge).
+                                if (liveTake->endSeconds > window.originSeconds
+                                    && clipwave::liveTakeVisible (liveRect, trackTimelineArea))
                                 {
                                     // `live = true`: the engine's growing recording
                                     // thumbnail (its cached Ptr is reused by drawClip —
                                     // never a fresh getThumbnailFor per frame) plus the
                                     // pulsing "growing edge" inside drawClip.
                                     drawClip (g, liveRect, *liveTake, liveTake->startSeconds,
-                                              liveTake->endSeconds, false, true);
+                                              liveTake->endSeconds, false, true, window);
 
                                     // The live border (a real clip gets it after its
                                     // fade ramps; a fresh take has none yet).
@@ -2259,13 +2274,13 @@ namespace rrs
 
             // FR-EXP-2: shade the selected region across the arrangement so the
             // export span is unmistakable (drawn under the playhead).
-            if (session.getEdit() != nullptr && session.hasSelection())
+            if (session.getEdit() != nullptr && session.hasSelection()
+                && session.getSelectionEndSeconds() > window.originSeconds)
             {
-                const auto length = session.getTimelineLengthSeconds();
-                const auto sx = (float) Timeline::xForSeconds (session.getSelectionStartSeconds(),
-                                                               length, trackTimelineArea);
-                const auto ex = (float) Timeline::xForSeconds (session.getSelectionEndSeconds(),
-                                                               length, trackTimelineArea);
+                const auto sx = (float) Timeline::xForTime (session.getSelectionStartSeconds(),
+                                                            window, trackTimelineArea);
+                const auto ex = (float) Timeline::xForTime (session.getSelectionEndSeconds(),
+                                                            window, trackTimelineArea);
                 g.setColour (brand::accent.withAlpha (0.14f));
                 g.fillRect (juce::Rectangle<float> (sx, (float) trackLaneArea.getY() + 2.0f,
                                                     juce::jmax (1.0f, ex - sx),
@@ -2273,12 +2288,12 @@ namespace rrs
             }
 
             // Playhead running down the arrangement, using the same x<->time map
-            // as the ruler so the two lines up exactly.
-            if (session.getEdit() != nullptr)
+            // as the ruler so the two lines up exactly. Not drawn when it lies before
+            // the (frozen, paged) window — pinning it to the left edge would lie.
+            if (session.getEdit() != nullptr && session.getPositionSeconds() >= window.originSeconds)
             {
-                const auto x = (float) Timeline::xForSeconds (session.getPositionSeconds(),
-                                                              session.getTimelineLengthSeconds(),
-                                                              trackTimelineArea);
+                const auto x = (float) Timeline::xForTime (session.getPositionSeconds(),
+                                                           window, trackTimelineArea);
                 g.setColour (brand::accent.withAlpha (0.85f));
                 g.fillRect (juce::Rectangle<float> (x - 1.0f, (float) trackLaneArea.getY() + 2.0f,
                                                     2.0f, (float) trackLaneArea.getHeight() - 4.0f));
@@ -2287,11 +2302,9 @@ namespace rrs
             // Snap indicator: a subtle warning-tinted line at the boundary the
             // dragged edge is being pulled onto, distinct from the accent
             // playhead.
-            if (clipDragActive && snapActive)
+            if (clipDragActive && snapActive && snapTime >= window.originSeconds)
             {
-                const auto x = (float) Timeline::xForSeconds (snapTime,
-                                                              session.getTimelineLengthSeconds(),
-                                                              trackTimelineArea);
+                const auto x = (float) Timeline::xForTime (snapTime, window, trackTimelineArea);
                 g.setColour (brand::warning.withAlpha (0.9f));
                 g.fillRect (juce::Rectangle<float> (x - 1.0f, (float) trackLaneArea.getY() + 2.0f,
                                                     2.0f, (float) trackLaneArea.getHeight() - 4.0f));
@@ -2488,6 +2501,18 @@ namespace rrs
                                                        laneScrollOffsetY, trackHeightPreset);
     }
 
+    void MainComponent::refreshTimelineWindow()
+    {
+        const auto take = session.getActiveTake();
+
+        timelineWindow = timelineWindowTracker.update (session.isRecording(),
+                                                      take.active,
+                                                      take.file.hashCode64(),
+                                                      take.startSeconds,
+                                                      take.endSeconds,
+                                                      session.getTimelineLengthSeconds());
+    }
+
     juce::Rectangle<int> MainComponent::clipRectFor (int trackIndex, const Session::ClipInfo& info) const
     {
         if (trackIndex < 0 || trackIndex >= (int) trackLaneRects.size())
@@ -2498,9 +2523,9 @@ namespace rrs
         juce::Rectangle<int> nameRow, band;
         track_lane::splitLane (trackLaneRects[(size_t) trackIndex], nameRow, band);
 
-        const auto length = juce::jmax (1.0e-6, session.getTimelineLengthSeconds());
-        const auto x1 = Timeline::xForSeconds (info.startSeconds, length, trackTimelineArea);
-        const auto x2 = Timeline::xForSeconds (info.endSeconds, length, trackTimelineArea);
+        const auto& window = currentTimelineWindow();
+        const auto x1 = Timeline::xForTime (info.startSeconds, window, trackTimelineArea);
+        const auto x2 = Timeline::xForTime (info.endSeconds, window, trackTimelineArea);
         return { x1, band.getY(), juce::jmax (3, x2 - x1), band.getHeight() };
     }
 
@@ -2739,13 +2764,15 @@ namespace rrs
 
     double MainComponent::snapThresholdSeconds() const
     {
-        const auto length = session.getTimelineLengthSeconds();
+        // JIT: the radius is a duration, so it must come from the window's SPAN — using
+        // the (growing) timeline length inflated it in pixels for the whole take.
+        const auto windowSpan = currentTimelineWindow().spanSeconds;
 
-        if (length <= 0.0)
+        if (windowSpan <= 0.0)
             return 0.0;
 
         const auto span = juce::jmax (1, trackTimelineArea.getWidth() - 2 * Timeline::hInset);
-        return length * (double) snapThresholdPx / (double) span;
+        return windowSpan * (double) snapThresholdPx / (double) span;
     }
 
     void MainComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
@@ -2792,6 +2819,11 @@ namespace rrs
 
     void MainComponent::mouseDown (const juce::MouseEvent& e)
     {
+        // JIT: this event's window — the same value the last frame drew with (the
+        // tracker only changes at take boundaries / page flips).
+        refreshTimelineWindow();
+        const auto& window = currentTimelineWindow();
+
         if (exportInProgress)
             return;
 
@@ -2846,8 +2878,9 @@ namespace rrs
                             "Delete removes this clip; Remove track removes the whole track.");
 
                 const auto info = clipInfoFor (index, clipIndex);
-                const auto length = session.getTimelineLengthSeconds();
-                const auto mouseSeconds = Timeline::secondsForX (e.getPosition().x, length, trackTimelineArea);
+                const auto mouseSeconds = Timeline::timeForX (e.getPosition().x,
+                                                              currentTimelineWindow(),
+                                                              trackTimelineArea);
 
                 dragTrackIndex = index;
                 dragClipIndex = clipIndex;
@@ -2886,12 +2919,8 @@ namespace rrs
                 track_lane::splitLane (trackLaneRects[(size_t) index], nameRow, liveBand);
 
                 const auto liveRect = clipwave::liveTakeRect (
-                    Timeline::xForSeconds (liveTake->startSeconds,
-                                           juce::jmax (1.0e-6, session.getTimelineLengthSeconds()),
-                                           trackTimelineArea),
-                    Timeline::xForSeconds (liveTake->endSeconds,
-                                           juce::jmax (1.0e-6, session.getTimelineLengthSeconds()),
-                                           trackTimelineArea),
+                    Timeline::xForTime (liveTake->startSeconds, window, trackTimelineArea),
+                    Timeline::xForTime (liveTake->endSeconds, window, trackTimelineArea),
                     liveBand);
 
                 if (liveRect.contains (e.getPosition()))
@@ -2931,8 +2960,11 @@ namespace rrs
         if (! clipDragActive)
             return;
 
-        const auto length = session.getTimelineLengthSeconds();
-        const auto mouseSeconds = Timeline::secondsForX (e.getPosition().x, length, trackTimelineArea);
+        refreshTimelineWindow();
+
+        const auto mouseSeconds = Timeline::timeForX (e.getPosition().x,
+                                                      currentTimelineWindow(),
+                                                      trackTimelineArea);
         const auto delta = mouseSeconds - dragMouseDownSeconds;
         constexpr double minLen = 0.01;
 
@@ -3810,7 +3842,8 @@ namespace rrs
 
     void MainComponent::drawClip (juce::Graphics& g, juce::Rectangle<int> r,
                                   const Session::ClipInfo& clip, double startSeconds, double endSeconds,
-                                  bool selected, bool live)
+                                  bool selected, bool live,
+                                  const rrs::timeline_view::Window& window)
     {
         // Dimmed background instead of the old solid accent fill (spec §5.3).
         g.setColour (selected ? brand::clipSelected : brand::clip);
@@ -3891,13 +3924,12 @@ namespace rrs
         if (clip.isLooping && thumb != nullptr && fileLength > clip.offsetSeconds + 1.0e-6)
         {
             const auto iteration = fileLength - clip.offsetSeconds;
-            const auto length = juce::jmax (1.0e-6, session.getTimelineLengthSeconds());
 
             g.setColour (brand::textTertiary.withAlpha (0.4f));
 
             for (double t = startSeconds + iteration; t < endSeconds - 1.0e-6; t += iteration)
             {
-                const auto x = (float) Timeline::xForSeconds (t, length, trackTimelineArea);
+                const auto x = (float) Timeline::xForTime (t, window, trackTimelineArea);
                 g.fillRect (juce::Rectangle<float> (x, (float) r.getY(), 1.0f, (float) r.getHeight()));
             }
         }

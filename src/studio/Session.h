@@ -287,6 +287,31 @@ namespace rrs
         // the same recording file PLUS the take's geometry, and is the single source
         // the UI reads. Kept as a note so the removal is not mistaken for a loss.)
 
+        /** JIT: the take being recorded RIGHT NOW — the earliest start and the latest
+            head over every input that is recording (`active == false` when nothing is,
+            or when the recording file is not assigned yet, so a window freeze can never
+            start a frame early), plus the take's IDENTITY: the file the engine is
+            writing.
+
+            The UI freezes its timeline window on this (see
+            `ui/TimelineWindowTracker.h`): the timeline length grows with the transport,
+            so re-fitting it every frame re-scales every x on screen and the
+            already-recorded wave slides left. The identity is what lets a NEW take
+            rebuild that freeze even when it starts at the same time as the previous one
+            — otherwise the frozen window could hide it completely.
+
+            Message thread only (it reads the transport position and the input device
+            instances). */
+        struct ActiveTake
+        {
+            bool active = false;        ///< false when nothing is recording
+            juce::File file;            ///< identity: the engine's recording file
+            double startSeconds = 0.0;  ///< earliest start (the punch-in time)
+            double endSeconds = 0.0;    ///< latest head (clamped to >= the start)
+        };
+
+        ActiveTake getActiveTake() const;
+
         /** LW-1: the take being written on `trackIndex` RIGHT NOW, or `nullopt` when
             the track is not recording.
 

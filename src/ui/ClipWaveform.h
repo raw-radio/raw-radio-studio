@@ -260,7 +260,7 @@ namespace rrs::clipwave
     }
 
     /** LW-2: the on-screen rectangle of the take being written, from its two mapped
-        x positions (`Timeline::xForSeconds`) and the lane's clip band. `jmax (3, …)`
+        x positions (`timeline_view::xForTime`) and the lane's clip band. `jmax (3, …)`
         is the same minimum width a real clip gets, so a just-started take is still
         visible. SHARED by `paint` (drawing) and the mouse handler (swallowing a
         click so it cannot disarm the track and abort the take), so what the user

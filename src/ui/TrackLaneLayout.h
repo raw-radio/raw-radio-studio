@@ -242,7 +242,7 @@ namespace rrs::track_lane
     // lane shares the same x and width (computeLaneRects), these bands line up
     // into one vertical gutter column at the left of the arrangement. The clip
     // zone starts to the right of the gutter; the x<->time map
-    // (Timeline::xForSeconds) is unchanged except that its left edge is
+    // (timeline_view::xForTime) is unchanged except that its left edge is
     // `trackLaneArea.getX() + gutterWidth` (see MainComponent). This header is
     // the single source of truth for the gutter width and the control geometry,
     // shared by paint() and the hit-tests.

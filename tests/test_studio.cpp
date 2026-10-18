@@ -24,6 +24,8 @@
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
 #include "ui/ClipWaveform.h"
+#include "ui/TimelineMapping.h"
+#include "ui/TimelineWindowTracker.h"
 #include "ui/DevicePanelLayout.h"
 #include "ui/FaderTaper.h"
 #include "ui/IconCache.h"
@@ -1655,6 +1657,216 @@ TEST_CASE ("clip waveform amplitude scale, view normalisation and band layout (W
     CHECK (waveformScaleFromString ("garbage") == defaultWaveformScale);
     CHECK (waveformScaleFromString ("") == defaultWaveformScale);
     CHECK (waveformScaleFromString ("Linear") == defaultWaveformScale); // exact match
+}
+
+//==============================================================================
+// JIT: the take-frozen window state machine. This is the heart of the fix and of the
+// review's blocker: the window must stay stable inside a take (page flips aside),
+// must be REBUILT when a new take starts left of the frozen window (rewind between
+// takes — otherwise the take would sit entirely off-screen), and must be RELEASED
+// deterministically when the transport stops recording.
+TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release (JIT)")
+{
+    using namespace rrs::timeline_view;
+
+    const auto xOf = [] (double t, const Window& w)
+    {
+        return xForTime (t, w, { 0, 0, 1000, 40 });
+    };
+
+    constexpr juce::int64 takeA = 0x1111;
+    constexpr juce::int64 takeB = 0x2222;
+
+    // A take that starts a third of the way into a 30 s session, so the page boundary
+    // (30 s) is well clear of its start — the normal owner situation.
+    constexpr double startA = 10.0;
+    constexpr double span30 = 30.0;
+
+    TakeFrozenWindow tracker;
+
+    // --- Freeze on the take's span and keep it while the length grows ------------
+    auto w1 = tracker.update (true, true, takeA, startA, 10.2, span30);
+    CHECK (tracker.isFrozen());
+    CHECK (tracker.frozenId() == takeA);
+    CHECK (w1.originSeconds == doctest::Approx (0.0));
+    CHECK (w1.spanSeconds == doctest::Approx (span30));
+
+    // Same take, head still inside the page: an IDENTICAL window — no re-scaling, so
+    // the already-recorded part sits on exactly the same pixels even though the
+    // timeline length grew from 30 to 32 s.
+    auto w2 = tracker.update (true, true, takeA, startA, 12.0, 32.0);
+    CHECK (w2.originSeconds == doctest::Approx (w1.originSeconds));
+    CHECK (w2.spanSeconds == doctest::Approx (w1.spanSeconds));
+    CHECK (xOf (startA, w2) == xOf (startA, w1));
+
+    // The head passes the right edge: ONE whole page, the span unchanged.
+    auto w3 = tracker.update (true, true, takeA, startA, 31.0, 31.0);
+    CHECK (w3.originSeconds == doctest::Approx (span30));   // exactly one span on
+    CHECK (w3.spanSeconds == doctest::Approx (span30));
+    CHECK (xOf (30.9, w3) > 0);                             // the head is visible again
+
+    // A long take advances in WHOLE PAGES: the origin is always a whole number of the
+    // frozen span and the scale never changes.
+    auto w4 = tracker.update (true, true, takeA, startA, 95.0, 95.0);
+    CHECK (w4.spanSeconds == doctest::Approx (span30));
+    CHECK (w4.originSeconds == doctest::Approx (90.0));      // 30 * ceil((95-30)/30)
+
+    // Still the same take: the window does NOT jump back even though the take's start
+    // is now left of it (the price of a paged window — such material is culled).
+    auto w5 = tracker.update (true, true, takeA, startA, 95.4, 95.4);
+    CHECK (w5.originSeconds == doctest::Approx (90.0));
+    CHECK (w5.spanSeconds == doctest::Approx (span30));
+
+    // --- BLOCKER: a NEW take is rebuilt so it cannot hide off-screen --------------
+    // (a) a new take at a DIFFERENT start after a rewind,
+    // (b) a new take at the SAME start (the window was already paged past it).
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 95.0, span30);
+        REQUIRE (t.window().originSeconds == doctest::Approx (90.0));
+
+        // Stop (release), then record take B at 5 s after a rewind.
+        (void) t.update (false, false, 0, 0.0, 0.0, 95.0);
+        CHECK_FALSE (t.isFrozen());
+
+        const auto b = t.update (true, true, takeB, 5.0, 5.1, 95.0);
+        CHECK (b.originSeconds == doctest::Approx (0.0));
+        CHECK (b.spanSeconds == doctest::Approx (95.0));
+        CHECK (xOf (5.0, b) > 0);
+        CHECK (xOf (5.0, b) < xOf (10.0, b));
+    }
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 95.0, span30);
+        REQUIRE (t.window().originSeconds == doctest::Approx (90.0));
+
+        // The SAME start, but a different take file: without the identity rule the old
+        // window (paged to 90 s) would be kept and the new take — which lives at 10 s —
+        // would be invisible.
+        const auto b = t.update (true, true, takeB, startA, 10.1, span30);
+        CHECK (b.originSeconds == doctest::Approx (0.0));
+        CHECK (xOf (startA, b) > 0);
+    }
+
+    // --- Two simultaneous takes: earliest start + latest head drive the window -----
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 10.2, span30);          // track A
+        const auto both = t.update (true, true, takeA, startA, 42.0, 42.0); // track B ahead
+
+        CHECK (both.spanSeconds == doctest::Approx (span30));   // the take's span, unchanged
+        CHECK (both.originSeconds == doctest::Approx (30.0));   // paged once for the head
+        CHECK (xOf (42.0, both) > 0);                           // the latest head is visible
+    }
+
+    // --- A momentary loss of the take range while still recording must NOT rescale ---
+    {
+        TakeFrozenWindow t;
+        const auto frozen = t.update (true, true, takeA, startA, 10.2, span30);
+
+        const auto dropout = t.update (true, false, 0, 0.0, 0.0, 32.0);  // device change
+        CHECK (t.isFrozen());
+        CHECK (dropout.originSeconds == doctest::Approx (frozen.originSeconds));
+        CHECK (dropout.spanSeconds == doctest::Approx (frozen.spanSeconds));
+
+        const auto back = t.update (true, true, takeA, startA, 12.05, 32.0);
+        CHECK (back.spanSeconds == doctest::Approx (frozen.spanSeconds));
+        CHECK (xOf (startA, back) == xOf (startA, frozen));
+    }
+
+    // --- Release: stop OR pause (the transport no longer records) ------------------
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 31.0, span30);
+        REQUIRE (t.isFrozen());
+
+        const auto released = t.update (false, false, 0, 0.0, 0.0, 31.0);  // stop / pause
+        CHECK_FALSE (t.isFrozen());
+        CHECK (released.originSeconds == doctest::Approx (0.0));
+        CHECK (released.spanSeconds == doctest::Approx (31.0));             // the normal fit
+    }
+
+    // --- Scrub (rewind) DURING a take: the window never moves backwards ------------
+    {
+        TakeFrozenWindow t;
+        const auto rolling = t.update (true, true, takeA, startA, 31.0, span30);
+        REQUIRE (rolling.originSeconds == doctest::Approx (span30));   // already paged
+
+        // The transport is rewound inside the take: Session clamps the head to the take
+        // start, so the window simply stays where it is.
+        const auto rewound = t.update (true, true, takeA, startA, startA, span30);
+        CHECK (rewound.originSeconds == doctest::Approx (rolling.originSeconds));
+        CHECK (rewound.spanSeconds == doctest::Approx (rolling.spanSeconds));
+    }
+
+    // --- Degenerate input never produces NaN/zero spans ---------------------------
+    {
+        TakeFrozenWindow t;
+        const auto w = t.update (true, true, takeA, 0.0, 0.0, 0.0);
+        CHECK (std::isfinite (w.spanSeconds));
+        CHECK (w.spanSeconds > 0.0);
+        CHECK (std::isfinite (w.originSeconds));
+    }
+
+    // --- A take we cannot identify (no file yet) behaves like "no range" -----------
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 10.2, span30);
+        REQUIRE (t.isFrozen());
+
+        const auto unknown = t.update (true, false, 0, 0.0, 0.0, span30);
+        CHECK (t.isFrozen());                                   // held, not rescaled
+        CHECK (unknown.spanSeconds == doctest::Approx (span30));
+    }
+}
+
+//==============================================================================
+// JIT: the time <-> x mapping and the frozen window. The arrangement used to re-fit
+// the whole timeline (whose length grows with the transport) on every frame, which
+// re-scaled every x — the already-recorded wave slid left. `timeline_view::xForTime`
+// takes an explicit window, so a frozen window keeps a fixed time on a fixed pixel
+// no matter how the "length" changes.
+TEST_CASE ("timeline mapping keeps a frozen window stable (JIT)")
+{
+    using namespace rrs::timeline_view;
+
+    const juce::Rectangle<int> area { 0, 0, 1000, 40 };
+
+    // The classic mapping: the whole timeline fitted, so the SAME time sits on
+    // DIFFERENT pixels as the length grows (the drift the owner saw).
+    CHECK (xForTime (2.0, fromLength (10.0), area) != xForTime (2.0, fromLength (12.0), area));
+
+    // A frozen window: the same time stays on exactly the same pixel, and the
+    // fractional positions map linearly across the span.
+    const Window frozen { 0.0, 10.0 };
+    CHECK (xForTime (2.0, frozen, area) == xForTime (2.0, frozen, area));
+    CHECK (xForTime (0.0, frozen, area) < xForTime (5.0, frozen, area));
+    CHECK (xForTime (5.0, frozen, area) < xForTime (10.0, frozen, area));
+
+    // Origin shifts (a page flip) move everything by exactly the mapped page width and
+    // do NOT change the scale: 5 s stays 5 s away from any other point.
+    const Window page2 { 10.0, 10.0 };
+    const auto pageWidth = xForTime (10.0, frozen, area) - xForTime (0.0, frozen, area);
+    CHECK (xForTime (5.0, page2, area) == xForTime (5.0 + 10.0, frozen, area) - pageWidth);
+    CHECK (xForTime (12.0, page2, area) - xForTime (10.0, page2, area)
+           == xForTime (2.0, frozen, area) - xForTime (0.0, frozen, area));
+
+    // Round-trip inside the window, and clamping outside it.
+    for (const auto t : { 0.0, 1.0, 3.5, 7.25, 9.99 })
+        CHECK (timeForX (xForTime (t, frozen, area), frozen, area) == doctest::Approx (t).epsilon (0.01));
+
+    CHECK (xForTime (-5.0, frozen, area) == xForTime (0.0, frozen, area));      // left clamp
+    CHECK (xForTime (50.0, frozen, area) == xForTime (10.0, frozen, area));     // right clamp
+    CHECK (timeForX (area.getX() - 100, frozen, area) == doctest::Approx (0.0));
+    CHECK (timeForX (area.getRight() + 100, frozen, area) == doctest::Approx (10.0));
+
+    // Degenerate windows never divide by zero or return NaN.
+    const Window empty { 0.0, 0.0 };
+    CHECK (std::isfinite ((double) xForTime (1.0, empty, area)));
+    CHECK (std::isfinite (timeForX (10, empty, area)));
+
+    // The legacy length-only helpers are the same mapping with origin 0.
+    CHECK (xForTime (3.0, fromLength (6.0), area) == xForTime (3.0, { 0.0, 6.0 }, area));
 }
 
 //==============================================================================

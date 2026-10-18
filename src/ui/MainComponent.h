@@ -33,6 +33,7 @@
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
 #include "ui/Timeline.h"
+#include "ui/TimelineWindowTracker.h"
 #include "ui/TrackLaneLayout.h"
 
 #include <vector>
@@ -143,6 +144,17 @@ namespace rrs
             resets the scroll, re-lays the lanes and persists the choice. */
         void setTrackHeightPreset (int preset);
         /** Opens the compact lane-height dropdown from the edit row (owner R-B). */
+        /** JIT: recomputes the arrangement's timeline window (see
+            `ui/TimelineWindowTracker.h`) and stores it as THIS frame's/event's snapshot —
+            painting, the ruler and every hit-test use `timelineWindow`. */
+        void refreshTimelineWindow();
+
+        /** The timeline window for the current frame/event (see `refreshTimelineWindow`). */
+        const rrs::timeline_view::Window& currentTimelineWindow() const noexcept
+        {
+            return timelineWindow;
+        }
+
         void showHeightPresetMenu();
 
         /** WV-2: the clip-waveform view menu (scale linear/dB, normalise on/off). */
@@ -161,7 +173,7 @@ namespace rrs
             rectangle (so the wave follows a drag preview). */
         void drawClip (juce::Graphics&, juce::Rectangle<int> clipRect,
                        const Session::ClipInfo&, double startSeconds, double endSeconds,
-                       bool selected, bool live);
+                       bool selected, bool live, const rrs::timeline_view::Window& window);
         /** The SmartThumbnail for an ordinary clip file, created once and cached
             (message thread only — SmartThumbnail is not thread-safe). Called OFF
             the paint path (session change); paint() only looks the thumbnail up. */
@@ -457,6 +469,11 @@ namespace rrs
         int laneScrollOffsetY = 0;
         /** Re-entrancy guard while updateLaneScrollBar() moves the scrollbar. */
         bool updatingLaneScrollBar = false;
+
+        /** JIT: the take-frozen timeline window (see `ui/TimelineWindowTracker.h`) and
+            the ONE value this frame draws and hits with. */
+        rrs::timeline_view::TakeFrozenWindow timelineWindowTracker;
+        rrs::timeline_view::Window timelineWindow { 0.0, 1.0 };
 
         /** Global lane-height preset: 0 compact (56) / 1 normal (72) / 2 large (96). */
         int trackHeightPreset = 1;

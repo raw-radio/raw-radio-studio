@@ -60,6 +60,8 @@ int main (int argc, char** argv)
 #include "ui/BrandFonts.h"
 #include "ui/ClipWaveformDraw.h"
 #include "ui/LiveTakeThumbnails.h"
+#include "ui/TimelineMapping.h"
+#include "ui/TimelineWindowTracker.h"
 #include "ui/InputMenuModel.h"
 #include "ui/PluginBrowser.h"
 #include "ui/TrackLaneLayout.h"
@@ -7274,11 +7276,12 @@ namespace
         [start, end] of that lane. Used by the LW-2 growth test and by the screenshot
         fixture, so the asserted pixels and the published PNGs are the same picture. */
     juce::Image wvRenderLiveFrame (juce::AudioThumbnailBase& thumb, double recordedLength,
-                                   double start, double end, double laneSeconds,
-                                   int width, int height)
+                                   double start, double end, double originSeconds,
+                                   double spanSeconds, int width, int height)
     {
-        const auto x1 = (int) std::llround (width * (start / laneSeconds));
-        const auto x2 = (int) std::llround (width * (end / laneSeconds));
+        const auto area = juce::Rectangle<int> (0, 0, width, height);
+        const auto x1 = rrs::timeline_view::xForTime (start, { originSeconds, spanSeconds }, area);
+        const auto x2 = rrs::timeline_view::xForTime (end, { originSeconds, spanSeconds }, area);
 
         juce::Image image (juce::Image::ARGB, width, height, true);
         juce::Graphics g (image);
@@ -7658,6 +7661,323 @@ TEST_CASE ("clip waveform view gain is 1/max(peak) on a real file and reaches th
 }
 
 //==============================================================================
+// JIT (the owner's "the recorded part visibly jitters while recording"): the
+// arrangement used to re-fit the WHOLE timeline across the viewport on every frame,
+// and the timeline length grows with the transport — so every x on screen was
+// re-scaled each frame and the already-recorded wave slid left (measured on the old
+// code: the take's left edge moved 987 -> 976 px, i.e. −11 px in 0.47 s ≈ 1 px per
+// frame at 30 Hz; the recorded head was pinned at the right edge). `end` itself was
+// strictly monotone, so the position was NOT the cause.
+//
+// This test records across the session end and asserts:
+//   * `end` never goes backwards                                 (hypothesis 2 ruled out),
+//   * the OLD mapping still drifts                                (the bug is real),
+//   * the NEW window is constant while the take grows,
+//   * the take's left edge stays on the SAME pixel                (nothing moves),
+//   * the already-recorded pixels are IDENTICAL between two frames at different
+//     `end` — only the right edge grows.
+TEST_CASE ("the recorded part does not move while the take grows (JIT)")
+{
+    using namespace rrs::timeline_view;
+
+    auto dir = scratchDirectory ("jit-stable");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("JitStable.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 1;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (audio.deviceManager().getNumWaveInDevices() > 0);
+
+    // A 30 s session (a 1 s clip parked at 29 s) recorded across its end: from there
+    // the timeline length tracks the transport, i.e. the state the owner records in —
+    // reached in half a second instead of ten.
+    {
+        const auto clipFile = dir.getChildFile ("jitter-bed.wav");
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (clipFile);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0)
+                                                       .withNumChannels (1)
+                                                       .withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+
+        juce::AudioBuffer<float> bed (1, 48000);
+        bed.clear();
+        REQUIRE (writer->writeFromAudioSampleBuffer (bed, 0, bed.getNumSamples()));
+        writer.reset();
+
+        REQUIRE (session.importAudioFile (clipFile));   // track 1
+        REQUIRE (session.getNumAudioTracks() == 2);
+        REQUIRE (session.moveClip (1, 0, 29.0));        // the edit now ends at 30 s
+    }
+
+    REQUIRE (session.setTrackArmed (0, true));
+    session.getEdit()->getTransport().setPosition (te::TimePosition::fromSeconds (29.85));
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (1, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (0), 0.5f, 256);
+
+    const auto feedBlock = [&]
+    {
+        player->process (input);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (6);
+    };
+
+    // The take exists once the engine's recording context is up (message thread).
+    for (int i = 0; i < 400 && ! session.getLiveRecordingClip (0).has_value(); ++i)
+        feedBlock();
+
+    REQUIRE (session.getLiveRecordingClip (0).has_value());
+
+    const auto area = juce::Rectangle<int> (0, 0, 1000, 100);
+
+    TakeFrozenWindow tracker;
+
+    struct Sample
+    {
+        double end = 0.0, length = 0.0, origin = 0.0, span = 0.0;
+        int xStartOld = 0, xStartNew = 0;
+    };
+
+    std::vector<Sample> samples;
+
+    for (int frame = 0; frame < 12; ++frame)
+    {
+        for (int b = 0; b < 8; ++b)
+            feedBlock();
+
+        const auto live = session.getLiveRecordingClip (0);
+
+        if (! live.has_value())
+            break;
+
+        // The SAME call MainComponent::refreshTimelineWindow() makes, so the window
+        // asserted here is the one the arrangement would draw with.
+        const auto take = session.getActiveTake();
+        const auto window = tracker.update (session.isRecording(), take.active,
+                                           take.file.hashCode64(), take.startSeconds,
+                                           take.endSeconds, session.getTimelineLengthSeconds());
+
+        const auto old = fromLength (juce::jmax (1.0e-6, session.getTimelineLengthSeconds()));
+
+        samples.push_back ({ live->endSeconds, session.getTimelineLengthSeconds(),
+                             window.originSeconds, window.spanSeconds,
+                             xForTime (live->startSeconds, old, area),
+                             xForTime (live->startSeconds, window, area) });
+    }
+
+    REQUIRE (samples.size() >= 6);
+
+    std::cout << "[jit] frame | end(s) | length(s) | window(origin..origin+span) | x(start, old) | x(start, new)\n";
+
+    for (const auto& s : samples)
+        std::cout << "[jit]   " << s.end << " | " << s.length << " | " << s.origin << ".."
+                  << (s.origin + s.span) << " | " << s.xStartOld << " | " << s.xStartNew << "\n";
+
+    // Hypothesis 2 (the position oscillating) is REFUTED: `end` is strictly monotone.
+    for (size_t i = 1; i < samples.size(); ++i)
+        CHECK (samples[i].end >= samples[i - 1].end);
+
+    // The bug is real: with the whole timeline re-fitted to the growing length the
+    // same recorded point moves frame to frame.
+    const auto oldDrift = samples.front().xStartOld - samples.back().xStartOld;
+    INFO ("old mapping drift " << oldDrift << " px, length "
+                               << samples.front().length << " -> " << samples.back().length
+                               << " s");
+    CHECK (oldDrift > 0);
+
+    // The fix, page by page: inside one page the recorded part sits on EXACTLY the
+    // same pixel, the span NEVER changes (no re-scaling), and every page flip moves the
+    // origin on by a whole number of the frozen span.
+    const auto sameValue = [] (double a, double b) { return std::abs (a - b) < 1.0e-6; };
+
+    double lastOrigin = -1.0, lastSpan = -1.0;
+    int xStartInPage = -1;
+    int pages = 0;
+
+    for (const auto& s : samples)
+    {
+        if (sameValue (s.span, lastSpan) && sameValue (s.origin, lastOrigin))
+        {
+            CHECK (s.xStartNew == xStartInPage);   // nothing moved within the page
+            continue;
+        }
+
+        if (pages > 0)
+        {
+            // A new page: the SCALE is untouched, and the origin advanced by a whole
+            // number of spans (one discrete jump, never a re-scale).
+            CHECK (s.span == doctest::Approx (lastSpan));
+
+            const auto steps = (s.origin - lastOrigin) / lastSpan;
+            INFO ("page step " << steps << " spans (origin " << lastOrigin << " -> " << s.origin
+                               << ", span " << s.span << ")");
+            CHECK (std::abs (steps - std::round (steps)) < 1.0e-6);
+            CHECK (steps >= 1.0);
+        }
+
+        lastOrigin = s.origin;
+        lastSpan = s.span;
+        xStartInPage = s.xStartNew;
+        ++pages;
+    }
+
+    INFO ("pages seen: " << pages << " (span " << lastSpan << " s)");
+    CHECK (pages >= 1);
+
+    // The take still grows to the right within the first page (its head advances).
+    {
+        const auto first = samples.front();
+        const auto samePage = std::find_if (samples.begin(), samples.end(),
+                                            [&first, &sameValue] (const Sample& s)
+                                            { return ! sameValue (s.origin, first.origin); });
+        const auto lastInPage = samePage == samples.begin() ? samples.end() : samePage;
+
+        if (lastInPage != samples.begin())
+        {
+            const auto before = xForTime (first.end, { first.origin, first.span }, area);
+            const auto after = xForTime ((lastInPage - 1)->end,
+                                         { first.origin, first.span }, area);
+            INFO ("take head within the page: " << before << " -> " << after << " px");
+            CHECK (after > before);
+        }
+    }
+
+    // Pixel level: two frames of the same take at different heads drawn with the SAME
+    // (frozen) window are identical to the left of the first frame's head — the
+    // already-recorded part does not move, only the right edge grows.
+    {
+        const Window frozen { 0.0, 10.0 };
+        WvStubThumbnail take (1, 10.0, [] (int, double t0, double) { return t0 < 4.0 ? 0.6f : 0.0f; });
+
+        const auto imageA = wvRenderLiveFrame (take, 10.0, 0.0, 2.0, frozen.originSeconds,
+                                               frozen.spanSeconds, 400, 60);
+        const auto imageB = wvRenderLiveFrame (take, 10.0, 0.0, 6.0, frozen.originSeconds,
+                                               frozen.spanSeconds, 400, 60);
+
+        // Compare everything already recorded EXCEPT the last 2 px bin at the growing
+        // edge: that one bin is re-drawn as the clip rect widens (its right edge is
+        // clamped to the rect), which is the growth itself, not a drift.
+        const auto splitX = juce::jmax (0, xForTime (2.0, frozen,
+                                                     juce::Rectangle<int> (0, 0, 400, 60))
+                                              - rrs::clipwave::binWidthPx);
+
+        int mismatched = 0;
+
+        for (int y = 0; y < imageA.getHeight(); ++y)
+            for (int x = 0; x < splitX; ++x)
+                if (imageA.getPixelAt (x, y).getARGB() != imageB.getPixelAt (x, y).getARGB())
+                    ++mismatched;
+
+        INFO ("recorded-area pixel mismatches: " << mismatched << " of "
+              << (splitX * imageA.getHeight()) << " columns before x=" << splitX);
+        CHECK (splitX > 0);
+        CHECK (mismatched == 0);
+
+        // The same two frames under the OLD mapping (the length growing 10 -> 30 s, so
+        // the whole timeline is re-fitted) DO move the recorded part: that is the
+        // regression this test would catch.
+        const auto driftingA = wvRenderLiveFrame (take, 10.0, 0.0, 2.0, 0.0, 10.0, 400, 60);
+        const auto driftingB = wvRenderLiveFrame (take, 10.0, 0.0, 6.0, 0.0, 30.0, 400, 60);
+
+        int driftMismatches = 0;
+
+        for (int y = 0; y < driftingA.getHeight(); ++y)
+            for (int x = 0; x < splitX; ++x)
+                if (driftingA.getPixelAt (x, y).getARGB() != driftingB.getPixelAt (x, y).getARGB())
+                    ++driftMismatches;
+
+        INFO ("same columns under the old (re-fitted) mapping: " << driftMismatches
+              << " mismatches");
+        CHECK (driftMismatches > 0);
+    }
+
+    // --- BLOCKER end to end: a NEW take after a rewind must be visible ------------
+    // The first take pushed the window to the second page (origin 30 s). A new take
+    // starting at 25 s is LEFT of that origin: without the rebuild rule the page loop
+    // could only push the origin further right and the take would be invisible.
+    {
+        session.getEdit()->getTransport().setPosition (te::TimePosition::fromSeconds (25.0));
+        REQUIRE (session.record());
+
+        for (int i = 0; i < 400 && ! session.getLiveRecordingClip (0).has_value(); ++i)
+            feedBlock();
+
+        REQUIRE (session.getLiveRecordingClip (0).has_value());
+
+        for (int i = 0; i < 40; ++i)
+            feedBlock();
+
+        const auto second = session.getActiveTake();
+        REQUIRE (second.active);
+        CHECK (second.file != juce::File());
+
+        const auto rebuilt = tracker.update (session.isRecording(), second.active,
+                                             second.file.hashCode64(), second.startSeconds,
+                                             second.endSeconds,
+                                             session.getTimelineLengthSeconds());
+
+        INFO ("second take: start " << second.startSeconds << " window "
+              << rebuilt.originSeconds << ".." << (rebuilt.originSeconds + rebuilt.spanSeconds));
+        CHECK (rebuilt.originSeconds <= second.startSeconds);       // rebuilt, not paged away
+        CHECK (xForTime (second.startSeconds, rebuilt, area) > 0);  // ... and visible
+        CHECK (tracker.isFrozen());
+    }
+
+    // --- pause during a take releases the freeze deterministically ------------------
+    {
+        session.pause();
+        CHECK_FALSE (session.isRecording());
+
+        const auto released = tracker.update (session.isRecording(), false, 0, 0.0, 0.0,
+                                              session.getTimelineLengthSeconds());
+        CHECK_FALSE (tracker.isFrozen());
+        CHECK (released.originSeconds == doctest::Approx (0.0));
+        CHECK (released.spanSeconds == doctest::Approx (session.getTimelineLengthSeconds()));
+    }
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    session.setTrackArmed (0, false);
+    session.setMonitoringEnabled (false);
+
+    // After the stop the window returns to the normal full-timeline fit (the app's
+    // navigation must not inherit the freeze).
+    const auto afterStop = tracker.update (session.isRecording(), false, 0, 0.0, 0.0,
+                                           session.getTimelineLengthSeconds());
+    CHECK_FALSE (tracker.isFrozen());
+    CHECK (afterStop.originSeconds == doctest::Approx (0.0));
+    CHECK (afterStop.spanSeconds == doctest::Approx (session.getTimelineLengthSeconds()));
+
+    session.close();
+}
+
+//==============================================================================
 // LW-2/M1: the live-take thumbnail cache holds ONE Ptr per take file and keeps
 // returning the SAME object — the property that stops `getThumbnailFor` from
 // creating/destroying a Thumbnail while a take is being drawn.
@@ -7744,14 +8064,14 @@ TEST_CASE ("the growing live take draws further right as it records (LW-2)")
     const auto mid = rrs::clipwave::wavePadY + (height - 2 * rrs::clipwave::wavePadY) / 2;
 
     // Frame 1: 2 s recorded -> the take's rect spans 0..20% of the lane.
-    const auto frame1 = wvRenderLiveFrame (growing, recorded, 0.0, 2.0, laneSeconds, width, height);
+    const auto frame1 = wvRenderLiveFrame (growing, recorded, 0.0, 2.0, 0.0, laneSeconds, width, height);
 
     CHECK (wvInkIn (frame1, { 0, 0, 60, height }, { mid }) > 0);     // ink inside the take
     CHECK (wvInkIn (frame1, { 160, 0, 240, height }, { mid }) == 0); // nothing beyond it
 
     // Frame 2: the take has grown to 6 s -> the rect (and the ink) reaches 60%.
     recorded = 6.0;
-    const auto frame2 = wvRenderLiveFrame (growing, recorded, 0.0, 6.0, laneSeconds, width, height);
+    const auto frame2 = wvRenderLiveFrame (growing, recorded, 0.0, 6.0, 0.0, laneSeconds, width, height);
 
     INFO ("frame1 (2 s):\n" << wvAsciiMap (frame1, { 0, 0, width, height }));
     INFO ("frame2 (6 s):\n" << wvAsciiMap (frame2, { 0, 0, width, height }));
@@ -8156,7 +8476,7 @@ TEST_CASE ("WV screenshot fixture (RRS_WV_FIXTURE=<dir>)")
 
         const auto liveFrame = [&] (juce::Rectangle<int> area, const juce::String& label, double end)
         {
-            const auto frame = wvRenderLiveFrame (growing, recorded, 0.0, end, laneSeconds,
+            const auto frame = wvRenderLiveFrame (growing, recorded, 0.0, end, 0.0, laneSeconds,
                                                   area.getWidth(), area.getHeight());
             return std::make_pair (frame, label);
         };
@@ -8188,6 +8508,82 @@ TEST_CASE ("WV screenshot fixture (RRS_WV_FIXTURE=<dir>)")
             g.setFont (rrs::brand::uiRegular (11.0f));
             g.drawText ("after the stop the engine inserts ONE real clip for this file; the live clip is gone (no double draw)",
                         juce::Rectangle<int> (10, 205, 920, 20), juce::Justification::centredLeft);
+        });
+    }
+
+    // 5) JIT: the same take drawn with the OLD (re-fitted) window and with the frozen
+    //    one. The spike is a feature recorded at 1 s: under the old mapping it slides
+    //    left as the take grows, with the freeze it stays on the same pixel and only
+    //    the right edge advances.
+    {
+        // A quiet bed with one loud burst at 1 s, so the feature's position is obvious.
+        WvStubThumbnail jitTake (1, 40.0, [] (int, double t0, double)
+                                 { return (t0 >= 1.0 && t0 < 1.4) ? 1.0f : 0.15f; });
+
+        const auto panelFor = [&] (double end, double span, const juce::String& label)
+        {
+            const auto frame = wvRenderLiveFrame (jitTake, 40.0, 0.0, end, 0.0, span, 880, 54);
+            return std::make_pair (frame, label);
+        };
+
+        const auto beforeShort = panelFor (2.0, 2.0, "OLD mapping, 2 s recorded");
+        const auto beforeLong  = panelFor (6.0, 6.0, "OLD mapping, 6 s recorded  -> the 1 s burst slid left");
+        const auto afterShort  = panelFor (2.0, 10.0, "FROZEN window, 2 s recorded");
+        const auto afterLong   = panelFor (6.0, 10.0, "FROZEN window, 6 s recorded  -> the burst did NOT move");
+
+        render ("jit-frozen-window.png", 920, 400, [&] (juce::Graphics& g)
+        {
+            const auto drawFrame = [&] (juce::Rectangle<int> area, const juce::Image& frame,
+                                        const juce::String& label)
+            {
+                g.setColour (rrs::brand::clip);
+                g.fillRoundedRectangle (area.toFloat(), 3.0f);
+                g.setColour (rrs::brand::textSecondary);
+                g.setFont (rrs::brand::uiRegular (12.0f));
+                g.drawText (label, area.reduced (6, 2), juce::Justification::topLeft);
+                g.drawImageAt (frame, area.getX(), area.getY() + 18);
+            };
+
+            drawFrame ({ 10, 6, 900, 78 }, beforeShort.first, beforeShort.second);
+            drawFrame ({ 10, 96, 900, 78 }, beforeLong.first, beforeLong.second);
+            drawFrame ({ 10, 196, 900, 78 }, afterShort.first, afterShort.second);
+            drawFrame ({ 10, 286, 900, 78 }, afterLong.first, afterLong.second);
+        });
+    }
+
+    // 6) JIT page flip: when the head reaches the right edge the window advances by a
+    //    WHOLE PAGE — the scale (10 s across the panel) is untouched, so nothing is
+    //    re-scaled; only the window's start jumps forward.
+    {
+        WvStubThumbnail pageTake (1, 40.0, [] (int, double t0, double)
+                                  { return (t0 >= 1.0 && t0 < 1.2) ? 1.0f
+                                           : (t0 >= 9.0 && t0 < 9.2) ? 0.9f : 0.2f; });
+
+        const auto pageFrame = [&] (double end, double origin, const juce::String& label)
+        {
+            const auto frame = wvRenderLiveFrame (pageTake, 40.0, 0.0, end, origin, 10.0, 880, 54);
+            return std::make_pair (frame, label);
+        };
+
+        const auto beforeFlip = pageFrame (9.6, 0.0, "FROZEN window 0..10 s, head at 9.6 s");
+        const auto afterFlip = pageFrame (10.6, 10.0,
+                                          "head past the edge -> window jumps ONE page (10..20 s), same 10 s scale");
+
+        render ("jit-page-flip.png", 920, 200, [&] (juce::Graphics& g)
+        {
+            const auto drawFrame = [&] (juce::Rectangle<int> area, const juce::Image& frame,
+                                        const juce::String& label)
+            {
+                g.setColour (rrs::brand::clip);
+                g.fillRoundedRectangle (area.toFloat(), 3.0f);
+                g.setColour (rrs::brand::textSecondary);
+                g.setFont (rrs::brand::uiRegular (12.0f));
+                g.drawText (label, area.reduced (6, 2), juce::Justification::topLeft);
+                g.drawImageAt (frame, area.getX(), area.getY() + 18);
+            };
+
+            drawFrame ({ 10, 6, 900, 78 }, beforeFlip.first, beforeFlip.second);
+            drawFrame ({ 10, 96, 900, 78 }, afterFlip.first, afterFlip.second);
         });
     }
 

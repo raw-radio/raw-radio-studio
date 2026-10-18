@@ -498,7 +498,7 @@ LEVEL (mini)            DISABLED (arm on non-input track)
   (move/trim/fade) работают в оставшемся диапазоне.
 - Полоса перехватывает `mouseDown` первой (как стрип микшера): клик по ARM/M/S/input —
   действие, клик по пустому месту полосы — `selectTrack(index)` (клик по лейну = выбор).
-- **x↔time карта обрезается слева на ширину полосы (gutter).** `Timeline::xForSeconds`
+- **x↔time карта обрезается слева на ширину полосы (gutter).** `timeline_view::xForTime`
   работает по `track_lane::timelineAreaFor(trackLaneArea)` — это `trackLaneArea` без левого
   `gutterWidth`. Её `hInset` (== `track_lane::laneInset`, тот же константа, что `hMargin`)
   ставит `0 s` ровно на `track_lane::laneContentX(area)` = правый край полосы. Клип-зона и
@@ -750,8 +750,9 @@ loop-диапазоном и snap-сеткой.
 
 ### 7.2 Зум-модель (минимально достаточная)
 
-Сейчас `xForSeconds` = `map(s, 0..length, area)`. Для зума вводится
-`visibleStartSeconds` + `pixelsPerSecond`; `xForSeconds` остаётся сигнатурно прежним, но
+Сейчас `timeline_view::xForTime` = `map(s, window.origin..origin+span, area)`, где window — обычная
+длина таймлайна, а во время записи она **заморожена** (см. JIT в `EPIC8_GAPS.md`). Для зума вводится
+`visibleStartSeconds` + `pixelsPerSecond`; `xForTime` остаётся сигнатурно прежним, но
 получает состояние зума через `Session` (или через новый `ViewState`). Контракт хелпера
 сохраняется, чтобы линейка и лейны не разошлись (как сейчас).
 

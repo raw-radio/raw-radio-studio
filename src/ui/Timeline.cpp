@@ -2,6 +2,8 @@
 
 #include "Timeline.h"
 
+#include "TimelineMapping.h"
+
 #include "BrandColours.h"
 #include "BrandFonts.h"
 
@@ -17,24 +19,21 @@ namespace rrs
     }
 
     //==============================================================================
-    int Timeline::xForSeconds (double seconds, double length, juce::Rectangle<int> area) noexcept
+    int Timeline::xForTime (double seconds, rrs::timeline_view::Window window,
+                            juce::Rectangle<int> area) noexcept
     {
-        const auto left  = area.getX() + hInset;
-        const auto right = area.getRight() - hInset;
-        const auto span  = juce::jmax (1, right - left);
-        const auto frac  = length > 0.0 ? juce::jlimit (0.0, 1.0, seconds / length) : 0.0;
-
-        return left + (int) std::lround (frac * (double) span);
+        return timeline_view::xForTime (seconds, window, area);
     }
 
-    double Timeline::secondsForX (int x, double length, juce::Rectangle<int> area) noexcept
+    double Timeline::timeForX (int x, rrs::timeline_view::Window window,
+                               juce::Rectangle<int> area) noexcept
     {
-        const auto left  = area.getX() + hInset;
-        const auto right = area.getRight() - hInset;
-        const auto span  = (double) juce::jmax (1, right - left);
-        const auto frac  = juce::jlimit (0.0, 1.0, ((double) x - (double) left) / span);
+        return timeline_view::timeForX (x, window, area);
+    }
 
-        return frac * juce::jmax (0.0, length);
+    void Timeline::setWindow (rrs::timeline_view::Window newWindow)
+    {
+        window = newWindow;
     }
 
     //==============================================================================
@@ -43,20 +42,18 @@ namespace rrs
         if (! isEnabled() || session.getEdit() == nullptr)
             return;
 
-        session.setPositionSeconds (secondsForX (x, session.getTimelineLengthSeconds(), getLocalBounds()));
+        session.setPositionSeconds (timeForX (x, window, getLocalBounds()));
         repaint();
     }
 
     void Timeline::mouseDown (const juce::MouseEvent& e)
     {
-        const auto length = session.getTimelineLengthSeconds();
-
         // Shift-drag creates an export region (FR-EXP-2); a plain click keeps
         // the existing scrub/seek behaviour and clears any stale selection.
         if (e.mods.isShiftDown())
         {
             selecting = true;
-            selectAnchorSeconds = secondsForX (e.getPosition().x, length, getLocalBounds());
+            selectAnchorSeconds = timeForX (e.getPosition().x, window, getLocalBounds());
             session.setSelectionSeconds (selectAnchorSeconds, selectAnchorSeconds);
         }
         else
@@ -75,9 +72,7 @@ namespace rrs
         if (selecting)
         {
             session.setSelectionSeconds (selectAnchorSeconds,
-                                         secondsForX (e.getPosition().x,
-                                                      session.getTimelineLengthSeconds(),
-                                                      getLocalBounds()));
+                                         timeForX (e.getPosition().x, window, getLocalBounds()));
             repaint();
             return;
         }
@@ -130,15 +125,15 @@ namespace rrs
             return;
         }
 
-        const auto length   = juce::jmax (1.0e-6, session.getTimelineLengthSeconds());
+        const auto length   = juce::jmax (timeline_view::minSpanSeconds, window.spanSeconds);
         const auto position = session.getPositionSeconds();
 
         // Region selection (FR-EXP-2): a translucent accent band with solid
         // edge lines, drawn under the ticks so the ruler stays legible.
         if (session.hasSelection())
         {
-            const auto sx = (float) xForSeconds (session.getSelectionStartSeconds(), length, bounds);
-            const auto ex = (float) xForSeconds (session.getSelectionEndSeconds(), length, bounds);
+            const auto sx = (float) xForTime (session.getSelectionStartSeconds(), window, bounds);
+            const auto ex = (float) xForTime (session.getSelectionEndSeconds(), window, bounds);
             const auto selRect = juce::Rectangle<float> (sx, (float) bounds.getY(),
                                                          juce::jmax (1.0f, ex - sx),
                                                          (float) bounds.getHeight());
@@ -170,9 +165,11 @@ namespace rrs
 
         g.setFont (brand::monoRegular (9.0f));
 
-        for (double t = 0.0; t <= length + 1.0e-6; t += step)
+        // Ticks run across the WINDOW (which is frozen during a take), so they line up
+        // with the clips the lanes draw for the same times.
+        for (double t = window.originSeconds; t <= window.originSeconds + length + 1.0e-6; t += step)
         {
-            const auto tx = (float) xForSeconds (t, length, bounds);
+            const auto tx = (float) xForTime (t, window, bounds);
 
             g.setColour (enabled ? brand::border : brand::border.withAlpha (0.4f));
             g.fillRect (juce::Rectangle<float> (tx, tickY, 1.0f, 4.0f));
@@ -185,7 +182,12 @@ namespace rrs
 
         // Playhead: a full-height line with a small triangular head so it reads
         // as a transport marker, not a tick.
-        const auto px = (float) xForSeconds (position, length, bounds);
+        // Same rule as the lanes: a playhead left of the (frozen) window is not drawn
+        // rather than pinned to the left edge.
+        if (position < window.originSeconds)
+            return;
+
+        const auto px = (float) xForTime (position, window, bounds);
         const auto head = (float) bounds.getY();
 
         g.setColour (enabled ? brand::accent : brand::textDisabled);
