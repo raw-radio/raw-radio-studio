@@ -34,6 +34,56 @@ import wave
 INVARIANT_TOLERANCE = 0.85   # fraction of (requested - gaps) that must be on disk
 
 
+def run_cm_import(root: str):
+    """Optional: `cm import --recording <root> --accept-degraded`.
+
+    Uses `CM_IMPORT_CMD` when set, otherwise a sibling `concert-master` checkout
+    driven by `uv`. Returns None when concert-master is not available (the
+    equal-length invariant above is then the only contract check).
+    """
+    import shutil
+
+    custom = os.environ.get("CM_IMPORT_CMD")
+
+    if custom:
+        command = custom.split() + ["--recording", root, "--accept-degraded"]
+    else:
+        uv = shutil.which("uv")
+        repo = os.environ.get(
+            "CM_REPO",
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "..", "concert-master"))
+
+        if not uv or not os.path.isdir(os.path.join(repo, "src", "concert_master")):
+            print("concert-master not available: skipping `cm import` cross-check")
+            return None
+
+        with tempfile.TemporaryDirectory(prefix="rrs-cm-project-") as project:
+            command = [uv, "run", "--frozen", "--project", repo, "cm", "--json", "import",
+                       "--recording", root, "--project", project,
+                       "--allow-local-root", "--accept-degraded"]
+
+            return _run_cm(command)
+
+    return _run_cm(command)
+
+
+def _run_cm(command):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"`cm import` could not run ({error}): skipping cross-check")
+        return None
+
+    if result.returncode != 0:
+        print("`cm import --accept-degraded` rejected the session:", file=sys.stderr)
+        print(result.stdout, result.stderr, file=sys.stderr)
+        return 1
+
+    print("cm import --accept-degraded: OK")
+    return 0
+
+
 def parse_json_report(stdout: str):
     start = stdout.find("{")
     if start < 0:
@@ -126,6 +176,7 @@ def main() -> int:
             return 1
 
         total_frames = 0
+        channel_frames = []
 
         for entry in files:
             path = os.path.join(root, entry["path"])
@@ -152,7 +203,15 @@ def main() -> int:
                           f"{entry['frames']}", file=sys.stderr)
                     return 1
 
+                channel_frames.append(int(entry["frames"]))
+
             total_frames = max(total_frames, int(entry["frames"]))
+
+        # cm requires one length for every channel (it rejects a spread).
+        if len(set(channel_frames)) != 1:
+            print(f"channel lengths differ: min {min(channel_frames)}, "
+                  f"max {max(channel_frames)}", file=sys.stderr)
+            return 1
 
         # --- duration >= requested - gaps ----------------------------------
         reported_gaps = sum(int(gap.get("frames", 0)) for gap in report.get("gaps") or [])
@@ -176,8 +235,16 @@ def main() -> int:
             print("audiofiles/.take/ was left behind", file=sys.stderr)
             return 1
 
+        # Optional: hand the session to concert-master if it is available (the
+        # repo checkout is not required; `CM_IMPORT_CMD` or `uv` + a sibling
+        # concert-master checkout are both accepted).
+        cm_result = run_cm_import(root)
+
+        if cm_result is not None and cm_result != 0:
+            return 1
+
         print(f"concert churn: OK (restarts={len(restarted) or report.get('restarts')}, "
-              f"frames={total_frames}, gap={gap_frames})")
+              f"frames={total_frames}, gap={gap_frames}, channels={len(channel_frames)})")
         return 0
 
 

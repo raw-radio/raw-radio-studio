@@ -2822,7 +2822,12 @@ namespace rrs
         if (! settled && ! timedOut)
             return;
 
-        if (! concertRecorder->finalize (false))
+        // A headless run exits right after this, so the digests must be there when
+        // `record.json` is written; the GUI keeps the background pass (it must not
+        // hash gigabytes on the message thread).
+        const bool synchronousHashes = concertRecorder->getPlan().getSynchronousHashes();
+
+        if (! concertRecorder->finalize (synchronousHashes))
             studioWarnings.addIfNotAlreadyThere ("The concert manifest could not be finalized: "
                                                  + concertRecorder->getLastError());
 

@@ -497,6 +497,7 @@ namespace rrs
         plan.language = request.language == "en" ? "en" : "ru";
         plan.sampleRate = 48000;
         plan.bitDepth = 24;
+        plan.synchronousHashes = request.synchronousHashes;
         plan.bufferFrames = juce::jlimit (0, 65536, request.bufferFrames);
         plan.deviceBackend = request.deviceBackend;
         plan.deviceKind = request.deviceKind.trim().isNotEmpty() ? request.deviceKind.trim()
@@ -1481,7 +1482,8 @@ namespace rrs
         }
     }
 
-    bool ConcertRecorder::assembleChannel (size_t channelIndex, juce::String& error)
+    bool ConcertRecorder::assembleChannel (size_t channelIndex, juce::int64 limitFrames,
+                                           juce::String& error)
     {
         auto& state = channels[channelIndex];
         const auto& channel = plan.getChannels()[channelIndex];
@@ -1555,9 +1557,11 @@ namespace rrs
             }
         };
 
-        // One segment: rename (no copy). The engine's own header stays valid and
-        // `files[].dataOffset` keeps pointing at its payload.
-        if (present.size() == 1)
+        // One segment of exactly the session length: rename (no copy). The
+        // engine's own header stays valid and `files[].dataOffset` keeps pointing
+        // at its payload.
+        if (present.size() == 1 && present.front().frames == limitFrames
+            && present.front().numChannels == 1 && present.front().bitsPerSample == 24)
         {
             auto& source = present.front();
 
@@ -1602,6 +1606,15 @@ namespace rrs
             return false;
         }
 
+        // Every channel is capped at `limitFrames` (the shortest channel) so the
+        // session has one length, which `cm` requires. Trimming beats zero-padding:
+        // padding would invent audio at the end of the take.
+        const auto frameBytes = (juce::int64) 3;     // mono 24-bit
+        const auto outputFrames = juce::jmin (totalFrames, limitFrames);
+
+        if (outputFrames <= 0)
+            return false;
+
         const auto temp = finalFile.getSiblingFile (finalFile.getFileNameWithoutExtension()
                                                     + ".assembling.wav");
         temp.deleteFile();
@@ -1615,14 +1628,25 @@ namespace rrs
                 return false;
             }
 
-            if (! writeCanonicalWavHeader (*out, totalFrames, plan.getSampleRate(), 1, 24))
+            if (! writeCanonicalWavHeader (*out, outputFrames, plan.getSampleRate(), 1, 24))
             {
                 error = "Could not write the WAV header for " + temp.getFullPathName();
                 return false;
             }
 
+            juce::int64 remainingBytes = outputFrames * frameBytes;
+
             for (auto& source : present)
-                if (! copyPayload (source.file, source.dataOffset, source.bytes, *out))
+            {
+                if (remainingBytes <= 0)
+                    break;
+
+                const auto take = juce::jmin (source.bytes, remainingBytes);
+
+                if (take <= 0)
+                    continue;
+
+                if (! copyPayload (source.file, source.dataOffset, take, *out))
                 {
                     error = "Could not copy " + source.file.getFullPathName()
                           + " into the assembled take";
@@ -1631,8 +1655,19 @@ namespace rrs
                     return false;
                 }
 
+                remainingBytes -= take;
+            }
+
             out->flush();
             out.reset();
+
+            if (remainingBytes > 0)
+            {
+                error = "The assembled take is short by " + juce::String (remainingBytes)
+                      + " bytes: " + finalFile.getFullPathName();
+                temp.deleteFile();
+                return false;
+            }
         }
 
         finalFile.deleteFile();
@@ -1646,10 +1681,10 @@ namespace rrs
 
         const auto info = readWavInfo (finalFile);
 
-        if (! info.valid || info.frames != totalFrames)
+        if (! info.valid || info.frames != outputFrames)
         {
             error = "The assembled take is inconsistent (" + juce::String (info.frames)
-                  + " vs " + juce::String (totalFrames) + " frames): "
+                  + " vs " + juce::String (outputFrames) + " frames): "
                   + finalFile.getFullPathName();
             return false;
         }
@@ -1672,16 +1707,46 @@ namespace rrs
 
         // The engine has closed the files by now (the caller finalizes after the
         // transport stopped and the sizes settled): assemble one WAV per channel.
+        //
+        // Each input device writes its own file, so the per-channel totals can
+        // differ by up to one audio block (the writer's last block boundary plus
+        // the per-device latency adjust). With several segments the sums diverge
+        // even more. `cm` rejects a session whose channel lengths differ, so every
+        // channel is trimmed to the SHORTEST one (never zero-padded: padding would
+        // invent audio at the end of the take).
+        juce::int64 minTotal = std::numeric_limits<juce::int64>::max();
+        juce::int64 maxTotal = 0;
+        bool anyRaw = false;
+
+        for (auto& state : channels)
+        {
+            juce::int64 total = 0;
+
+            for (auto& segment : state.segments)
+                if (segment.measured && segment.frames > 0)
+                    total += segment.frames;
+
+            if (total > 0)
+            {
+                anyRaw = true;
+                minTotal = juce::jmin (minTotal, total);
+                maxTotal = juce::jmax (maxTotal, total);
+            }
+        }
+
+        if (! anyRaw)
+            minTotal = 0;
+
         for (size_t c = 0; c < channels.size(); ++c)
         {
             auto& state = channels[c];
 
-            if (state.segments.empty())
+            if (state.segments.empty() || minTotal <= 0)
                 continue;
 
             juce::String assembleError;
 
-            if (! assembleChannel (c, assembleError))
+            if (! assembleChannel (c, minTotal, assembleError))
             {
                 if (assembleError.isNotEmpty())
                     sessionWarnings.add (assembleError);
@@ -1704,6 +1769,25 @@ namespace rrs
         // `statusForFinalize` reads per-channel totals.
         for (auto& state : channels)
             state.measured = state.measuredFrames > 0;
+
+        // Report the invariant trim: `cm` needs equal channel lengths, and the
+        // engine's own counts are not block-aligned across devices.
+        const auto trimmedFrames = maxTotal > minTotal ? maxTotal - minTotal : 0;
+
+        if (trimmedFrames > 0)
+        {
+            auto* event = new juce::DynamicObject();
+            event->setProperty ("kind", "warning");
+            event->setProperty ("code", "take.trimmed");
+            event->setProperty ("frames", trimmedFrames);
+            event->setProperty ("channelMaxFrames", maxTotal);
+            event->setProperty ("channelMinFrames", minTotal);
+            appendJournal (juce::var (event));
+
+            sessionWarnings.add ("Trimmed " + juce::String (trimmedFrames)
+                                 + " frame(s) from the longest channels so every channel "
+                                   "has the same length (cm requires it).");
+        }
 
         // Drop the staging directory once it is empty (a twin that could not be
         // assembled is kept: losing audio is worse than a leftover file).

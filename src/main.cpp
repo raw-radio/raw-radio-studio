@@ -883,6 +883,7 @@ namespace
         request.deviceKind = "synthetic";
         request.deviceName = "Synthetic (selftest)";
         request.deviceBackend = "none";
+        request.synchronousHashes = true;
 
         rrs::ConcertSessionPlan plan;
         juce::String error;
@@ -984,6 +985,7 @@ namespace
         request.slug = slug;
         request.presetId = preset;
         request.roles = roles;
+        request.synchronousHashes = true;   // the CLI exits right after finalize
 
         if (request.roles.isEmpty())
         {

@@ -72,6 +72,9 @@ namespace rrs
         int bufferFrames = 0;
         int sampleRate = 48000;         ///< Only 48000 is accepted (DATA-06).
         int bitDepth = 24;              ///< Only 24 (int24) is accepted.
+        /** Compute the whole-file sha256 in `finalize()` instead of a background
+            pass. A headless run that exits right after finalize needs it. */
+        bool synchronousHashes = false;
     };
 
     /** The validated, on-disk shape of a session (pure data, unit-testable). */
@@ -122,6 +125,7 @@ namespace rrs
         int getBufferFrames() const noexcept                          { return bufferFrames; }
         int getSampleRate() const noexcept                            { return sampleRate; }
         int getBitDepth() const noexcept                              { return bitDepth; }
+        bool getSynchronousHashes() const noexcept                    { return synchronousHashes; }
 
         const std::vector<ConcertChannel>& getChannels() const noexcept { return channels; }
 
@@ -143,6 +147,7 @@ namespace rrs
         int bufferFrames = 0;
         int sampleRate = 48000;
         int bitDepth = 24;
+        bool synchronousHashes = false;
         std::vector<ConcertChannel> channels;
     };
 
@@ -310,9 +315,11 @@ namespace rrs
         juce::File protectedSegmentFileFor (int channelIndex, int segment) const;
 
         /** Concatenates the segment payloads of `channelIndex` into
-            `audiofiles/NN_<role>.wav` (24-bit/48 kHz mono, sample exact). A single
-            segment is renamed instead of copied. */
-        bool assembleChannel (size_t channelIndex, juce::String& error);
+            `audiofiles/NN_<role>.wav` (24-bit/48 kHz mono, sample exact), capped at
+            `limitFrames` so every channel ends up with exactly the same length
+            (`cm` rejects a session whose channel lengths differ). A single
+            full-length segment is renamed instead of copied. */
+        bool assembleChannel (size_t channelIndex, juce::int64 limitFrames, juce::String& error);
 
         juce::var buildDocument (const juce::String& status,
                                  const juce::String& degradedReason,

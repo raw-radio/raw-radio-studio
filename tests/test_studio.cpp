@@ -4305,6 +4305,23 @@ TEST_CASE ("ConcertRecorder writes a cm-compatible session (record.json v3, jour
 
         CHECK (plan.getAudioDirectory().findChildFiles (juce::File::findFiles, false, "*.wav").size()
                == files->size());
+
+        // `cm` rejects a session whose channel lengths differ: the assembled files
+        // must all be exactly the same length, with a digest present.
+        juce::int64 firstFrames = -1;
+
+        for (auto& entry : *files)
+        {
+            const auto frames = (juce::int64) entry.getProperty ("frames", juce::var());
+            INFO (entry.getProperty ("path", juce::var()).toString());
+            CHECK (frames > 0);
+            CHECK (entry.getProperty ("sha256", juce::var()).toString().length() == 64);
+
+            if (firstFrames < 0)
+                firstFrames = frames;
+
+            CHECK (frames == firstFrames);
+        }
         CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
         juce::ignoreUnused (seenNames);
     }
@@ -4519,7 +4536,9 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
 
     // Channel 1: 4800 + 1600; channel 2: 2400 (segment 1, preserved through the
     // hard-link twin) + 1600. The assembled file is the exact concatenation.
-    const juce::int64 expectedFrames[2] = { 6400, 4000 };
+    // Both channels are trimmed to the shortest one (4000), so cm accepts the
+    // session: equal lengths are an invariant, not a coincidence.
+    const juce::int64 expectedFrames[2] = { 4000, 4000 };
 
     for (int i = 0; i < 2; ++i)
     {
@@ -4542,6 +4561,23 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
 
     CHECK (record.getProperty ("summary", juce::var())
                .getProperty ("durationSec", juce::var()).isDouble());
+
+    // The trim is reported in the journal (cm needs equal lengths; the longest
+    // channel lost 6400 - 4000 = 2400 frames here).
+    {
+        int trimmed = -1;
+
+        for (auto& line : readJournalLines (plan.getJournalFile()))
+        {
+            const auto event = juce::JSON::parse (line);
+
+            if (event.getProperty ("code", juce::var()).toString() == "take.trimmed")
+                trimmed = (int) event.getProperty ("frames", juce::var());
+        }
+
+        CHECK (trimmed == 2400);
+    }
+
     REQUIRE (recorder.getGaps().size() == 1);
     CHECK (recorder.getGaps()[0].frames >= 0);
 
