@@ -470,17 +470,33 @@ namespace rrs
     bool ConcertSessionPlan::checkFreeSpace (juce::int64 freeBytes, juce::String& error,
                                              juce::int64& neededBytes, juce::int64& reserveBytes) const
     {
+        if (channels.empty())
+        {
+            error.clear();
+            neededBytes = 0;
+            reserveBytes = 0;
+            return true;    // nothing to record (defensive: fromRequest rejects it)
+        }
+
+        return checkFreeSpaceFor ((int) channels.size(), durationLimitSeconds, freeBytes,
+                                  error, neededBytes, reserveBytes);
+    }
+
+    bool ConcertSessionPlan::checkFreeSpaceFor (int channels, double durationLimitSeconds,
+                                                juce::int64 freeBytes, juce::String& error,
+                                                juce::int64& neededBytes, juce::int64& reserveBytes)
+    {
         error.clear();
         neededBytes = 0;
         reserveBytes = 0;
 
-        if (channels.empty())
+        if (channels <= 0)
             return true;    // nothing to record (defensive: fromRequest rejects it)
 
         const auto duration = durationLimitSeconds > 0.0 ? durationLimitSeconds
                                                           : defaultReservationSeconds;
 
-        neededBytes = bytesForSeconds ((int) channels.size(), duration);
+        neededBytes = bytesForSeconds (channels, duration);
         reserveBytes = juce::jmax (neededBytes / 4, minimumReserveBytes);
 
         const auto required = neededBytes + reserveBytes;
@@ -494,7 +510,7 @@ namespace rrs
         };
 
         error = "Not enough free disk space for a "
-              + juce::String ((int) channels.size()) + "-channel take"
+              + juce::String (channels) + "-channel take"
               + (durationLimitSeconds > 0.0
                      ? " of " + juce::String (durationLimitSeconds / 60.0, 0) + " min"
                      : juce::String (" (no duration limit: reserving ")

@@ -202,7 +202,9 @@ target_sources(raw_radio_studio PRIVATE
     src/main.cpp
     src/studio/AudioEngine.cpp
     src/studio/AudioImport.cpp
+    src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
+    src/studio/InputLevels.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
@@ -212,6 +214,8 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/TimeStretch.cpp
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
+    src/ui/ConcertRecordDialog.cpp
+    src/ui/ConcertTracksPanel.cpp
     src/ui/DevicePanel.cpp
     src/ui/InputMeter.cpp
     src/ui/MixerPanel.cpp
@@ -322,7 +326,9 @@ juce_add_console_app(raw_radio_studio_tests
 
 target_sources(raw_radio_studio_tests PRIVATE
     tests/test_studio.cpp
+    src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
+    src/studio/InputLevels.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
@@ -373,7 +379,9 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     tests/test_integration.cpp
     src/studio/AudioEngine.cpp
     src/studio/AudioImport.cpp
+    src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
+    src/studio/InputLevels.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp

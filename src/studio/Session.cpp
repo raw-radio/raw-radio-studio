@@ -190,48 +190,51 @@ namespace rrs
     }
 
     //==============================================================================
-    void InputLevels::reset() noexcept
+    namespace
     {
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            peak[ch].store (0.0f, std::memory_order_relaxed);
-            rms[ch].store (0.0f, std::memory_order_relaxed);
-        }
+        void pushChannelLevel (InputLevels& levels, int channel,
+                               const choc::buffer::ChannelArrayView<float>& buffer) noexcept;
     }
 
-    void InputLevels::push (const choc::buffer::ChannelArrayView<float>& buffer) noexcept
+    struct Session::InputChannelConsumer final : public te::InputDeviceInstance::Consumer
     {
-        const auto numChannels = (int) buffer.getNumChannels();
-        const auto numFrames   = (int) buffer.getNumFrames();
+        InputChannelConsumer (InputLevels& l, int c) : levels (l), channel (c) {}
 
-        if (numChannels <= 0 || numFrames <= 0)
-            return;
-
-        for (int ch = 0; ch < 2; ++ch)
+        void acceptInputBuffer (choc::buffer::ChannelArrayView<float> buffer) override
         {
-            // Mono sources feed both meters.
-            const auto sourceChannel = (choc::buffer::ChannelCount) juce::jmin (ch, numChannels - 1);
-            const auto iterator = buffer.getIterator (sourceChannel);
+            pushChannelLevel (levels, channel, buffer);
+        }
 
-            const float* samples = iterator.sample;
-            const auto stride = (size_t) iterator.stride;
+        InputLevels& levels;
+        const int channel;
+    };
 
-            float peakValue = 0.0f;
-            double sumSquares = 0.0;
+    namespace
+    {
+        /** choc buffer -> InputLevels slot (thin adapter: gathers the channel
+            pointers/strides on the stack, then the engine-free maths runs). */
+        void pushChannelLevel (InputLevels& levels, int channel,
+                               const choc::buffer::ChannelArrayView<float>& buffer) noexcept
+        {
+            const auto numChannels = (int) buffer.getNumChannels();
 
-            for (int i = 0; i < numFrames; ++i)
+            if (channel < 0 || channel >= InputLevels::maxChannels
+                || numChannels <= 0 || buffer.getNumFrames() == 0)
+                return;
+
+            const float* pointers[InputLevels::maxChannels] {};
+            int strides[InputLevels::maxChannels] {};
+
+            const auto usable = juce::jmin (numChannels, InputLevels::maxChannels);
+
+            for (int ch = 0; ch < usable; ++ch)
             {
-                const float s = samples[(size_t) i * stride];
-                const float a = std::abs (s);
-
-                if (a > peakValue)
-                    peakValue = a;
-
-                sumSquares += (double) s * (double) s;
+                const auto iterator = buffer.getIterator ((choc::buffer::ChannelCount) ch);
+                pointers[ch] = iterator.sample;
+                strides[ch] = (int) iterator.stride;
             }
 
-            peak[ch].store (peakValue, std::memory_order_relaxed);
-            rms[ch].store ((float) std::sqrt (sumSquares / (double) numFrames), std::memory_order_relaxed);
+            levels.push (channel, pointers, strides, usable, (int) buffer.getNumFrames());
         }
     }
 
@@ -6406,10 +6409,17 @@ namespace rrs
         if (meterAttached)
         {
             // The playback context (and thus the instance) may have been rebuilt.
-            if (meterInstance.get() == nullptr)
-                meterAttached = false;
-            else
+            bool instancesAlive = meterInstance.get() != nullptr;
+
+            for (auto& weak : channelConsumerInstances)
+                if (weak.get() == nullptr)
+                    instancesAlive = false;
+
+            if (instancesAlive)
                 return;
+
+            detachChannelMeters();
+            meterAttached = false;
         }
 
         auto* waveIn = getSelectedWaveInputDevice();
@@ -6423,10 +6433,54 @@ namespace rrs
             meterInstance = instance;
             meterAttached = true;
         }
+
+        attachChannelMeters();
+    }
+
+    void Session::attachChannelMeters()
+    {
+        detachChannelMeters();
+
+        if (edit == nullptr)
+            return;
+
+        const auto indices = inputTrackIndices();
+
+        for (int i = 0; i < juce::jmin ((int) indices.size(), InputLevels::maxChannels); ++i)
+        {
+            const auto trackIndex = indices[i];
+            const auto mapping = readTrackMapping (trackIndex);
+            auto* device = resolveInputDeviceFor (mapping);
+
+            if (device == nullptr)
+                continue;
+
+            auto* instance = edit->getCurrentInstanceForInputDevice (device);
+
+            if (instance == nullptr)
+                continue;
+
+            auto consumer = std::make_unique<InputChannelConsumer> (inputLevels, i);
+            instance->addConsumer (consumer.get());
+            channelConsumers.push_back (std::move (consumer));
+            channelConsumerInstances.push_back (juce::WeakReference<te::InputDeviceInstance> (instance));
+        }
+    }
+
+    void Session::detachChannelMeters()
+    {
+        for (size_t i = 0; i < channelConsumers.size() && i < channelConsumerInstances.size(); ++i)
+            if (auto* instance = channelConsumerInstances[i].get())
+                instance->removeConsumer (channelConsumers[i].get());
+
+        channelConsumers.clear();
+        channelConsumerInstances.clear();
     }
 
     void Session::detachMeter()
     {
+        detachChannelMeters();
+
         if (edit != nullptr)
             for (auto* instance : edit->getAllInputDevices())
                 instance->removeConsumer (this);
@@ -6438,7 +6492,32 @@ namespace rrs
 
     void Session::acceptInputBuffer (choc::buffer::ChannelArrayView<float> buffer)
     {
-        inputLevels.push (buffer);
+        // Legacy path (the first input device): slot 0/1 (mono feeds both,
+        // stereo keeps L/R apart, exactly like the old 2-channel accumulator).
+        const auto numChannels = (int) buffer.getNumChannels();
+
+        if (numChannels <= 0)
+            return;
+
+        if (numChannels == 1)
+        {
+            pushChannelLevel (inputLevels, 0, buffer);
+            pushChannelLevel (inputLevels, 1, buffer);
+            return;
+        }
+
+        for (int ch = 0; ch < juce::jmin (numChannels, 2); ++ch)
+        {
+            const auto iterator = buffer.getIterator ((choc::buffer::ChannelCount) ch);
+            const float* pointer = iterator.sample;
+            const int stride = (int) iterator.stride;
+            inputLevels.push (ch, &pointer, &stride, 1, (int) buffer.getNumFrames());
+        }
+    }
+
+    Session::InputMeterReading Session::peekInputMeter (int channel) const noexcept
+    {
+        return { inputLevels.peekPeak (channel), inputLevels.peekRms (channel) };
     }
 
     //==============================================================================

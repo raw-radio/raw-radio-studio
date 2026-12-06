@@ -21,6 +21,7 @@
 
 #include "AudioEngine.h"
 #include "ConcertRecording.h"
+#include "InputLevels.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
 #include "MeterCache.h"
@@ -29,16 +30,9 @@
 
 namespace rrs
 {
-    /** Lock-free input level accumulator. Written on the audio thread, read by
-        the UI timer. No allocations, no locks. */
-    struct InputLevels
-    {
-        std::atomic<float> peak[2] { { 0.0f }, { 0.0f } };
-        std::atomic<float> rms[2]  { { 0.0f }, { 0.0f } };
-
-        void reset() noexcept;
-        void push (const choc::buffer::ChannelArrayView<float>& buffer) noexcept;
-    };
+    /** The per-channel input level accumulator lives in its own engine-free
+        header (`InputLevels.h`) so the audio-thread maths can be unit-tested
+        without Tracktion; Session adds the choc-buffer adapters below. */
 
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
@@ -915,6 +909,18 @@ namespace rrs
         //==============================================================================
         // Metering
         InputLevels& getInputLevels() noexcept                  { return inputLevels; }
+        const InputLevels& getInputLevels() const noexcept      { return inputLevels; }
+
+        /** Peak/RMS (linear gain) of one input channel from the per-channel
+            accumulator (0-based, capped at 32). Raw hardware level, independent
+            of the mixer — what a concert strip shows. */
+        struct InputMeterReading
+        {
+            float peak = 0.0f;   ///< Linear gain (0 = silence).
+            float rms = 0.0f;
+        };
+
+        InputMeterReading peekInputMeter (int channel) const noexcept;
 
         /** Peak level (dBFS, one value per channel) + clip/overload flag for a
             track or the master bus. Reads and clears the engine's RT-safe level
@@ -1342,6 +1348,16 @@ namespace rrs
         void applyMasterGain();
         void storeMasterState();
         bool meterAttached = false;
+        /** Per-input-track level consumers (one slot per channel, up to 32). They
+            are attached to the engine's input instances on the message thread and
+            only ever do atomic stores on the audio thread. */
+        struct InputChannelConsumer;
+        void attachChannelMeters();
+        void detachChannelMeters();
+        std::vector<std::unique_ptr<InputChannelConsumer>> channelConsumers;
+        /** Weak: the playback context (and its instances) is rebuilt by the
+            engine, so a raw pointer would dangle and `removeConsumer` would crash. */
+        std::vector<juce::WeakReference<tracktion::InputDeviceInstance>> channelConsumerInstances;
         bool inputsConfigured = false;
 
         /** Layout applied by the last successful `configureTracks()` (RT-3/RT-4):

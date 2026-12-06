@@ -15,6 +15,8 @@
 #include "studio/DeviceError.h"
 #include "studio/DeviceSelection.h"
 #include "studio/AppPaths.h"
+#include "studio/ConcertRecordSetup.h"
+#include "studio/InputLevels.h"
 #include "studio/ConcertRecording.h"
 #include "studio/InputMapping.h"
 #include "studio/LastDirectoryStore.h"
@@ -4899,4 +4901,149 @@ TEST_CASE ("ConcertRecorder trims a single long segment in place (equal lengths)
         CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
         CHECK (file.getSize() == info.dataOffset + info.dataBytes);   // trimmed in place, no tail
     }
+}
+
+//==============================================================================
+// Epic 9 (R2-A3): concert recording UI model (no GUI) and N-channel meters.
+TEST_CASE ("ConcertRecordSetup: presets, preview, validation and disk preflight")
+{
+    rrs::ConcertRecordSetup setup;
+    setup.concert = "RAW Fest 2026";
+
+    SUBCASE ("presets fill the roles and keep a stable preview")
+    {
+        setup.applyPreset ("board-2");
+        CHECK (setup.roles == juce::StringArray { "board_l", "board_r" });
+
+        setup.applyPreset ("band-18");
+        REQUIRE (setup.roles.size() == 18);
+        CHECK (setup.roles[0] == "kick");
+        CHECK (setup.roles[17] == "room_r");
+
+        const auto preview = setup.preview();
+        INFO (preview.error);
+        REQUIRE (preview.isValid());
+        REQUIRE (preview.fileNames.size() == 18);
+        CHECK (preview.fileNames[0] == "01_kick.wav");
+        CHECK (preview.fileNames[17] == "18_room_r.wav");
+        CHECK (preview.warnings.isEmpty());
+    }
+
+    SUBCASE ("a manual role list is sanitised and previewed like cm writes it")
+    {
+        setup.presetId = "custom";
+        setup.roles = juce::StringArray { "Kick", "Room L", "../etc" };
+
+        const auto preview = setup.preview();
+        INFO (preview.error);
+        REQUIRE (preview.isValid());
+        CHECK (preview.normalisedRoles == juce::StringArray { "kick", "room_l", "etc" });
+        CHECK (preview.fileNames == juce::StringArray { "01_kick.wav", "02_room_l.wav",
+                                                        "03_etc.wav" });
+        CHECK (preview.warnings.size() == 3);
+    }
+
+    SUBCASE ("duplicate roles and empty lists are fatal, with a reason")
+    {
+        setup.presetId = "custom";
+        setup.roles = juce::StringArray { "kick", "KICK" };
+        CHECK_FALSE (setup.preview().isValid());
+        CHECK (setup.preview().error.contains ("Duplicate"));
+
+        setup.roles = {};
+        CHECK_FALSE (setup.preview().isValid());
+        CHECK (setup.preview().error.contains ("at least one"));
+
+        juce::StringArray tooMany;
+
+        for (int i = 0; i < 33; ++i)
+            tooMany.add ("r" + juce::String (i));
+
+        setup.roles = tooMany;
+        CHECK_FALSE (setup.preview().isValid());
+        CHECK (setup.preview().error.contains ("32"));
+    }
+
+    SUBCASE ("the disk preflight uses the duration limit (or the 15 min reservation)")
+    {
+        setup.roles = juce::StringArray { "r01", "r02" };
+        setup.durationMinutes = 60.0;
+
+        const auto needed = rrs::ConcertSessionPlan::bytesForSeconds (2, 3600.0);
+        auto space = setup.space (needed * 4);
+        CHECK (space.fits);
+        CHECK (space.neededBytes == needed);
+        CHECK (space.reserveBytes >= rrs::ConcertSessionPlan::minimumReserveBytes);
+        CHECK (space.message.isEmpty());
+
+        space = setup.space (needed);
+        CHECK_FALSE (space.fits);
+        CHECK (space.message.contains ("Not enough free disk space"));
+
+        setup.durationMinutes = 0.0;
+        CHECK (setup.space (juce::int64 (1) << 40).neededBytes
+               == rrs::ConcertSessionPlan::bytesForSeconds (2, 900.0));
+    }
+
+    SUBCASE ("default roles follow the interface channel count")
+    {
+        CHECK (rrs::ConcertRecordSetup::defaultRolesForChannelCount (2)
+               == juce::StringArray { "board_l", "board_r" });
+        CHECK (rrs::ConcertRecordSetup::defaultRolesForChannelCount (8).size() == 8);
+        CHECK (rrs::ConcertRecordSetup::defaultRolesForChannelCount (18).size() == 18);
+
+        const auto generic = rrs::ConcertRecordSetup::defaultRolesForChannelCount (5);
+        REQUIRE (generic.size() == 5);
+        CHECK (generic[0] == "mic_1");
+        CHECK (generic[4] == "mic_5");
+    }
+
+    SUBCASE ("remaining time formatting")
+    {
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (0.0, 10.0).isEmpty());
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (1.0, 0.0) == "01:00");
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (1.0, 30.0) == "00:30");
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (1.0, 90.0) == "00:00");
+    }
+}
+
+TEST_CASE ("InputLevels keeps one peak/RMS slot per channel (up to 32)")
+{
+    rrs::InputLevels levels;
+    levels.reset();
+
+    const float mono[] = { 0.5f, -0.5f, 0.5f, -0.5f };
+    const float* monoPointers[] = { mono };
+
+    levels.push (0, monoPointers, 1, 4);
+    levels.push (3, monoPointers, 1, 4);
+
+    CHECK (levels.peekPeak (0) == doctest::Approx (0.5f));
+    CHECK (levels.peekPeak (3) == doctest::Approx (0.5f));
+    CHECK (levels.peekPeak (1) == doctest::Approx (0.0f));
+    CHECK (levels.peekRms (0) == doctest::Approx (0.5f));
+
+    // Out-of-range slots are ignored, never a crash.
+    levels.push (32, monoPointers, 1, 4);
+    levels.push (-1, monoPointers, 1, 4);
+    CHECK (levels.peekPeak (32) == doctest::Approx (0.0f));
+
+    // A stereo buffer collapses to the loudest channel for the slot.
+    const float left[]  = { 0.1f, 0.1f };
+    const float right[] = { 0.9f, 0.9f };
+    const float* stereoPointers[] = { left, right };
+    levels.push (5, stereoPointers, 2, 2);
+    CHECK (levels.peekPeak (5) == doctest::Approx (0.9f));
+
+    // A strided source (JUCE AudioBuffer layout) is honoured.
+    const float interleaved[] = { 0.2f, 0.8f, 0.2f, 0.8f };   // L,R,L,R
+    const float* stridePointers[] = { interleaved };
+    const int strides[] = { 2 };
+    levels.push (6, stridePointers, strides, 1, 2);
+    CHECK (levels.peekPeak (6) == doctest::Approx (0.2f));
+
+    // Reset clears every slot.
+    levels.reset();
+    CHECK (levels.peekPeak (0) == doctest::Approx (0.0f));
+    CHECK (levels.peekPeak (6) == doctest::Approx (0.0f));
 }

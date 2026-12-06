@@ -131,6 +131,11 @@ namespace rrs
         bool checkFreeSpace (juce::int64 freeBytes, juce::String& error,
                              juce::int64& neededBytes, juce::int64& reserveBytes) const;
 
+        /** Free-form variant used by the UI model (no plan needed). */
+        static bool checkFreeSpaceFor (int channels, double durationLimitSeconds,
+                                       juce::int64 freeBytes, juce::String& error,
+                                       juce::int64& neededBytes, juce::int64& reserveBytes);
+
         // --- plan data ------------------------------------------------------
         const juce::File& getRoot() const noexcept                   { return root; }
         const juce::String& getSessionId() const noexcept            { return sessionId; }

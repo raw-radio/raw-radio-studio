@@ -29,6 +29,7 @@
 #include "ui/MeterBallistics.h"
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
+#include "ui/ConcertTracksPanel.h"
 #include "ui/PluginBrowser.h"
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
@@ -91,10 +92,13 @@ namespace rrs
             read-only and builds the studio session from it. Writes only into
             `<session>/studio/`. */
         void openConcertSession();
-        /** Epic 9 (R2-A1): records a new concert-master recording session — one
+        /** Epic 9 (R2-A1/A3): records a new concert-master recording session — one
             mono 24-bit/48 kHz WAV per channel named `NN_<role>.wav`, plus
             `record.json` + `journal.jsonl` next to it, so the result opens in
-            `cm-record`/`cm import` without conversion. */
+            `cm-record`/`cm import` without conversion. The dialog (destination,
+            name/slug, roles/preset, optional duration limit, `NN_<role>.wav`
+            preview, disk preflight) runs first; nothing starts until the user
+            confirms. */
         void recordConcertSession();
         /** The "Concert" button dropdown: open an existing session or record a
             new one. */
@@ -322,9 +326,19 @@ namespace rrs
         /** Epic 5: piano-roll MIDI editor overlay. */
         PianoRollPanel pianoRoll { session };
 
+        /** Epic 9 (R2-A3): per-channel concert strips (role, input, meter, arm,
+            mute, recording/no-signal). Shown instead of the mixer strip only while
+            a concert recording session is open. */
+        ConcertTracksPanel concertTracksPanel { session };
+
         /** Clickable ruler + playhead above the arrangement lanes (owner request:
             position anywhere in the track). */
         Timeline timeline { session };
+
+        /** Epic 9 (R2-A3): concert take UI state — optional duration limit (for the
+            remaining-time readout) and when the take actually started. */
+        double concertLimitMinutes = 0.0;
+        juce::int64 concertTakeStartedMs = 0;
 
         BrandButton newButton { "New" }, openButton { "Open" };
         BrandButton concertButton { "Concert" };

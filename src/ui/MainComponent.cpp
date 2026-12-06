@@ -3,6 +3,8 @@
 #include "MainComponent.h"
 
 #include "studio/AppPaths.h"
+#include "studio/ConcertRecordSetup.h"
+#include "ui/ConcertRecordDialog.h"
 #include "studio/AudioImport.h"
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
@@ -75,6 +77,16 @@ namespace rrs
         addAndMakeVisible (titleLabel);
         addAndMakeVisible (inputMeter);
         addAndMakeVisible (mixerPanel);
+        addChildComponent (concertTracksPanel);
+        concertTracksPanel.setRemainingProvider ([this]
+        {
+            if (! session.isConcertRecordingSession() || concertLimitMinutes <= 0.0)
+                return juce::String();
+
+            return ConcertRecordSetup::formatRemaining (concertLimitMinutes,
+                                                        (juce::Time::currentTimeMillis()
+                                                         - concertTakeStartedMs) / 1000.0);
+        });
         addAndMakeVisible (timeline);
         addAndMakeVisible (transportLabel);
         addAndMakeVisible (statusLabel);
@@ -1212,130 +1224,89 @@ namespace rrs
                                           lastDirectories->rememberDirectory (LastDirectoryStore::Kind::concertSession,
                                                                               parent);
 
+                                      // Epic 9 (R2-A3): the dialog owns the setup
+                                      // (roles/preset, preview, duration limit,
+                                      // preflight); nothing is recorded until the
+                                      // user confirms a valid setup.
+                                      ConcertRecordSetup setup;
+                                      setup.concert = "Concert "
+                                                      + juce::Time::getCurrentTime().formatted ("%Y-%m-%d");
+
                                       const int deviceChannels = juce::jmax (1, audio.getNumActiveInputChannels());
 
-                                      auto* window = new juce::AlertWindow (
-                                          "Record a concert session",
-                                          "Writes one mono 24-bit / 48 kHz WAV per channel to "
-                                          "audiofiles/NN_<role>.wav, plus record.json and "
-                                          "journal.jsonl, so cm-record and `cm import` read the "
-                                          "session without conversion.",
-                                          juce::MessageBoxIconType::NoIcon);
+                                      for (auto& id : ConcertRecordSetup::presetIds())
+                                          if (ConcertRecordSetup::presetRoles (id).size() == deviceChannels)
+                                              setup.presetId = id;
 
-                                      window->addTextEditor ("concert",
-                                                             "Concert "
-                                                                 + juce::Time::getCurrentTime()
-                                                                       .formatted ("%Y-%m-%d"),
-                                                             "Concert name");
-                                      window->addTextEditor ("slug", "",
-                                                             "Session folder (a-z, 0-9, -; empty = from the name)");
+                                      setup.applyPreset (setup.presetId);
 
-                                      auto presetIds = ConcertSessionPlan::presetIds();
-                                      presetIds.insert (0, "custom");
-                                      window->addComboBox ("preset", presetIds, "Channel preset");
-                                      auto* presetBox = window->getComboBoxComponent ("preset");
+                                      if (setup.roles.isEmpty() || setup.presetId == "custom")
+                                          setup.roles = ConcertRecordSetup::defaultRolesForChannelCount (deviceChannels);
 
-                                      window->addTextEditor ("roles",
-                                                             defaultConcertRoles (deviceChannels)
-                                                                 .joinIntoString (","),
-                                                             "Roles (comma-separated, one per channel)");
-                                      auto* rolesEditor = window->getTextEditor ("roles");
+                                      ConcertRecordDialog::launch (this, setup, parent,
+                                          [this, parent] (const ConcertRecordSetup& accepted)
+                                          {
+                                              const auto request = accepted.makeRequest (parent,
+                                                                                         /*synchronousHashes=*/false);
 
-                                      presetBox->onChange = [presetBox, rolesEditor]
-                                      {
-                                          const auto preset = presetBox->getText();
-
-                                          if (preset == "custom")
-                                              return;
-
-                                          const auto roles = ConcertSessionPlan::presetRoles (preset);
-
-                                          if (! roles.isEmpty())
-                                              rolesEditor->setText (roles.joinIntoString (","),
-                                                                    juce::dontSendNotification);
-                                      };
-
-                                      window->addButton ("Record", 1, juce::KeyPress (juce::KeyPress::returnKey));
-                                      window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-
-                                      juce::Component::SafePointer<MainComponent> safe (this);
-
-                                      window->enterModalState (true,
-                                          juce::ModalCallbackFunction::create (
-                                              [safe, window, parent] (int result)
+                                              if (! session.beginConcertRecording (request))
                                               {
-                                                  if (safe == nullptr || result != 1)
+                                                  juce::AlertWindow::showMessageBoxAsync (
+                                                      juce::MessageBoxIconType::WarningIcon,
+                                                      "Concert session",
+                                                      session.getLastError());
+                                                  return;
+                                              }
+
+                                              concertLimitMinutes = accepted.durationMinutes;
+                                              concertTakeStartedMs = 0;
+
+                                              onSessionOpened();
+                                              concertTracksPanel.refreshStructure();
+                                              resized();
+
+                                              // Wait for the engine to settle (the
+                                              // same readiness gate as R2-A1), then
+                                              // roll; the take is never started
+                                              // inside the device-list rebuild.
+                                              auto attemptsLeft = std::make_shared<int> (150);
+                                              auto tick = std::make_shared<std::function<void()>>();
+                                              juce::Component::SafePointer<MainComponent> safe (this);
+
+                                              *tick = [safe, attemptsLeft, tick]
+                                              {
+                                                  if (safe == nullptr)
                                                       return;
 
-                                                  ConcertSessionRequest request;
-                                                  request.parentDirectory = parent;
-                                                  request.concert = window->getTextEditor ("concert")->getText();
-                                                  request.slug = window->getTextEditor ("slug")->getText();
-                                                  request.presetId = window->getComboBoxComponent ("preset")->getText();
+                                                  if (! safe->session.isConcertRecordingReady())
+                                                  {
+                                                      if (--(*attemptsLeft) > 0)
+                                                      {
+                                                          juce::Timer::callAfterDelay (200, *tick);
+                                                          return;
+                                                      }
 
-                                                  juce::StringArray roles;
-                                                  roles.addTokens (window->getTextEditor ("roles")->getText(), ",;", "");
-                                                  roles.trim();
-                                                  roles.removeEmptyStrings();
-                                                  request.roles = roles;
+                                                      safe->showStatus ("The audio device did not settle; the take "
+                                                                        "has not started. "
+                                                                        + safe->session.getLastError(), true);
+                                                      return;
+                                                  }
 
-                                                  if (! safe->session.beginConcertRecording (request))
+                                                  if (! safe->session.record())
                                                   {
                                                       safe->showStatus (safe->session.getLastError(), true);
                                                       return;
                                                   }
 
-                                                  const auto root = safe->session.getConcertSessionRoot();
-                                                  safe->onSessionOpened();
+                                                  safe->concertTakeStartedMs = juce::Time::currentTimeMillis();
+                                                  safe->showStatus ("Recording concert session: "
+                                                                    + juce::String (safe->session.getNumAudioTracks())
+                                                                    + " channels");
+                                                  safe->refreshTransportUi();
+                                              };
 
-                                                  const auto channels = juce::String (request.roles.size());
-
-                                                  // The engine builds its wave-device list
-                                                  // asynchronously; recording before that
-                                                  // settles makes Tracktion rebuild the graph
-                                                  // and discard the take. Poll until the
-                                                  // session reports ready, then roll.
-                                                  auto attemptsLeft = std::make_shared<int> (150); // ~30 s
-                                                  auto tick = std::make_shared<std::function<void()>>();
-
-                                                  juce::Component::SafePointer<MainComponent> delayed (safe);
-
-                                                  *tick = [delayed, root, channels, attemptsLeft, tick]
-                                                  {
-                                                      if (delayed == nullptr)
-                                                          return;
-
-                                                      if (! delayed->session.isConcertRecordingReady())
-                                                      {
-                                                          if (--(*attemptsLeft) > 0)
-                                                          {
-                                                              juce::Timer::callAfterDelay (200, *tick);
-                                                              return;
-                                                          }
-
-                                                          delayed->showStatus (
-                                                              "The audio device did not settle; the concert take "
-                                                              "has not started. "
-                                                              + delayed->session.getLastError(), true);
-                                                          return;
-                                                      }
-
-                                                      if (! delayed->session.record())
-                                                      {
-                                                          delayed->showStatus (delayed->session.getLastError(), true);
-                                                          return;
-                                                      }
-
-                                                      delayed->showStatus ("Recording concert session \""
-                                                                           + root.getFileName() + "\": "
-                                                                           + channels + " channel(s) into "
-                                                                           + root.getFullPathName());
-                                                      delayed->refreshTransportUi();
-                                                  };
-
-                                                  juce::Timer::callAfterDelay (200, *tick);
-                                              }),
-                                          true);
+                                              juce::Timer::callAfterDelay (200, *tick);
+                                          });
                                   });
         });
     }
@@ -1365,6 +1336,11 @@ namespace rrs
                 self->settings->removeValue ("lastSession");
                 self->settings->saveIfNeeded();
             }
+
+            self->concertTracksPanel.setVisible (false);
+            self->concertLimitMinutes = 0.0;
+            self->concertTakeStartedMs = 0;
+            self->resized();
 
             self->showStatus ("Session closed.");
             self->refreshTransportUi();
@@ -1973,6 +1949,19 @@ namespace rrs
             showStatus (session.getLastError(), true);
         else
             showStatus ("Session: " + session.getEditFile().getFullPathName());
+
+        // Epic 9 (R2-A3): the concert strips exist only for a recording session
+        // (an imported R1 concert stays on the normal layout).
+        if (session.isConcertRecordingSession())
+        {
+            concertTracksPanel.refreshStructure();
+            resized();
+        }
+        else
+        {
+            concertLimitMinutes = 0.0;
+            concertTakeStartedMs = 0;
+        }
 
         refreshTransportUi();
     }
@@ -2724,18 +2713,33 @@ namespace rrs
         // Mixer strip below the arrangement lanes. The auto-hide-by-window-height
         // behaviour is kept as a fallback (priority); otherwise the manual
         // collapse shows only the 22 px header strip (Epic 8 phase 1a).
-        const int mixerHeight = mixerPanel.isCollapsed() ? MixerPanel::headerHeight
-                                                         : MixerPanel::preferredHeight;
+        const bool concertMode = session.isConcertRecordingSession();
 
-        if (bottom.getHeight() > MixerPanel::preferredHeight + 80)
+        // Epic 9 (R2-A3): a concert session shows its per-channel strips in the
+        // mixer slot (role/input/meter/arm/mute). The ordinary layout is untouched:
+        // the mixer returns as soon as the concert session is closed.
+        concertTracksPanel.setVisible (concertMode);
+        mixerPanel.setVisible (false);
+
+        if (concertMode)
         {
-            mixerPanel.setVisible (true);
-            mixerPanel.setBounds (bottom.removeFromBottom (mixerHeight));
+            const int panelHeight = juce::jmin (ConcertTracksPanel::preferredHeight,
+                                                juce::jmax (80, bottom.getHeight() / 2));
+
+            concertTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
             bottom.removeFromBottom (8);
         }
         else
         {
-            mixerPanel.setVisible (false);
+            const int mixerHeight = mixerPanel.isCollapsed() ? MixerPanel::headerHeight
+                                                             : MixerPanel::preferredHeight;
+
+            if (bottom.getHeight() > MixerPanel::preferredHeight + 80)
+            {
+                mixerPanel.setVisible (true);
+                mixerPanel.setBounds (bottom.removeFromBottom (mixerHeight));
+                bottom.removeFromBottom (8);
+            }
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
