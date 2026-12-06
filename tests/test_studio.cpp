@@ -4502,6 +4502,10 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
     CHECK (recorder.wasInterrupted());
     CHECK (recorder.segmentLost());
 
+    // The gap is measured from the loss to the first frame of the new segment;
+    // a real rebuild takes ~1 s, a test must not race the millisecond clock.
+    juce::Thread::sleep (20);
+
     recorder.beginSegment (2);
     const auto firstB = writeTakeWav (recorder.segmentFileFor (1, 2), 1600);
     const auto secondB = writeTakeWav (recorder.segmentFileFor (2, 2), 1600);

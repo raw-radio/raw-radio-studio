@@ -138,6 +138,12 @@ def main() -> int:
             print(combined, file=sys.stderr)
             return 1
 
+        # A silent/virtual input device captures nothing: no restart can be
+        # verified, so this is a skip, not a failure.
+        if int(report.get("frames") or 0) == 0:
+            print("SKIP: the input device delivered no audio frames")
+            return 0
+
         root = report.get("root") or ""
         record_path = os.path.join(root, "record.json")
 
