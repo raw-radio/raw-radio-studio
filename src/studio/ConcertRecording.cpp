@@ -11,6 +11,14 @@
 #include <limits>
 #include <thread>
 
+#if JUCE_MAC || JUCE_LINUX || JUCE_ANDROID || JUCE_BSD
+ #include <cerrno>
+ #include <unistd.h>
+ #define RRS_POSIX_HARDLINKS 1
+#else
+ #define RRS_POSIX_HARDLINKS 0
+#endif
+
 #ifndef RAW_RADIO_STUDIO_VERSION
  #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
 #endif
@@ -252,6 +260,31 @@ namespace rrs
 
             juce::String error;
             writeJsonAtomically (recordFile, document, error);
+        }
+
+        /** Hard link (POSIX `link`): a second name for the same inode. An unlink
+            of the original (Tracktion's `clearNodes()` discards the recording
+            context and deletes its file) then cannot free the take's data. */
+        bool createHardLink (const juce::File& target, const juce::File& linkFile)
+        {
+            if (! target.existsAsFile())
+                return false;
+
+            if (linkFile.existsAsFile())
+                return true;               // already protected (idempotent)
+
+           #if RRS_POSIX_HARDLINKS
+            if (! linkFile.getParentDirectory().createDirectory())
+                return false;
+
+            const auto from = target.getFullPathName();
+            const auto to = linkFile.getFullPathName();
+
+            return ::link (from.toRawUTF8(), to.toRawUTF8()) == 0;
+           #else
+            juce::ignoreUnused (linkFile);
+            return false;
+           #endif
         }
 
         juce::uint32 readU32 (const juce::uint8* p)
@@ -648,6 +681,10 @@ namespace rrs
             return false;
         }
 
+        // Protected twins live next to the takes so a hard link can be made on
+        // the same filesystem (`link()` never crosses devices).
+        plan.getAudioDirectory().getChildFile (".take").createDirectory();
+
         if (! root.hasWriteAccess())
         {
             error = "The session folder is not writable:\n" + root.getFullPathName();
@@ -672,6 +709,9 @@ namespace rrs
         headerWritten = false;
         xrunCount = 0;
         droppedFrames = 0;
+        interrupted = false;
+        warnedAboutProtection = false;
+        firstFrameMs = 0;
         lastMinFrames = 0;
         lastGapBaselineFrames = 0;
         lastFramesEventMs = 0;
@@ -688,14 +728,67 @@ namespace rrs
         return true;
     }
 
+    juce::File ConcertRecorder::protectedFileFor (int channelIndex) const
+    {
+        for (auto& channel : plan.getChannels())
+            if (channel.index == channelIndex)
+                return plan.getAudioDirectory().getChildFile (".take")
+                           .getChildFile (ConcertSessionPlan::fileNameForChannel (channel.index, channel.role));
+
+        return {};
+    }
+
+    bool ConcertRecorder::protectTakeFile (ChannelState& state)
+    {
+        if (state.takeFile == juce::File())
+            return false;
+
+        if (state.protectedFile == juce::File())
+        {
+            const auto index = state.takeFile.getFileName().substring (0, 2).getIntValue();
+
+            if (index > 0)
+                state.protectedFile = protectedFileFor (index);
+        }
+
+        if (state.protectedFile == juce::File())
+            return false;
+
+        if (state.protectedFile.existsAsFile())
+            return true;
+
+        if (! state.takeFile.existsAsFile())
+            return false;
+
+        if (! createHardLink (state.takeFile, state.protectedFile))
+        {
+            if (! warnedAboutProtection)
+            {
+                warnedAboutProtection = true;
+                sessionWarnings.add ("Could not hard-link the take files for crash protection ("
+                                     + state.protectedFile.getParentDirectory().getFullPathName()
+                                     + "); a graph rebuild during the take could lose audio.");
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
     void ConcertRecorder::noteTakeFile (int channelIndex, const juce::File& file)
     {
         if (! active || finalized)
             return;
 
         for (size_t i = 0; i < channels.size(); ++i)
-            if (plan.getChannels()[i].index == channelIndex)
-                channels[i].takeFile = file;
+        {
+            if (plan.getChannels()[i].index != channelIndex)
+                continue;
+
+            channels[i].takeFile = file;
+            protectTakeFile (channels[i]);
+        }
     }
 
     void ConcertRecorder::appendJournal (juce::var event)
@@ -789,8 +882,48 @@ namespace rrs
 
         for (auto& state : channels)
         {
-            if (state.takeFile == juce::File() || ! state.takeFile.existsAsFile())
+            if (state.takeFile == juce::File())
                 continue;
+
+            if (! state.takeFile.existsAsFile())
+            {
+                // The engine unlinked the take (a Tracktion graph rebuild discards
+                // the recording context and deletes its file). The hard-link twin
+                // still holds the inode, so the audio written so far survives; the
+                // take is truncated and finalized as degraded.
+                if (state.measured && state.frames > 0 && ! state.lost)
+                {
+                    state.lost = true;
+                    interrupted = true;
+
+                    const auto channelIndex = plan.getChannels()[&state - channels.data()].index;
+
+                    if (state.protectedFile.existsAsFile())
+                        sessionWarnings.add ("The engine dropped the take file for channel "
+                                             + juce::String (channelIndex)
+                                             + " mid-take (audio preserved: "
+                                             + juce::String (state.frames) + " frames).");
+
+                    auto* event = new juce::DynamicObject();
+                    event->setProperty ("kind", "warning");
+                    event->setProperty ("code", "take.file-lost");
+                    event->setProperty ("channel", channelIndex);
+                    event->setProperty ("frames", state.frames);
+                    appendJournal (juce::var (event));
+                }
+
+                if (state.lost && state.measured)
+                {
+                    // Keep the measured numbers: they describe the preserved twin.
+                    anyMeasured = true;
+                    minFrames = juce::jmin (minFrames, state.frames);
+                }
+
+                continue;
+            }
+
+            if (! state.measured)
+                protectTakeFile (state);
 
             const auto info = readWavInfo (state.takeFile);
 
@@ -807,6 +940,9 @@ namespace rrs
 
         if (! anyMeasured)
             return;
+
+        if (firstFrameMs == 0 && minFrames > 0)
+            firstFrameMs = now;
 
         lastMinFrames = minFrames;
 
@@ -1034,7 +1170,10 @@ namespace rrs
 
         if (finalised)
         {
-            const auto startedMs = takeStartMs > 0 ? takeStartMs : startedAtMs;
+            // `firstFrameMs` is the moment the first frame hit the disk — the
+            // honest start of the take (device init/count-in are not recording).
+            const auto startedMs = firstFrameMs > 0 ? firstFrameMs
+                                                    : (takeStartMs > 0 ? takeStartMs : startedAtMs);
             summary->setProperty ("startedAt", juce::var (isoUtc (startedMs)));
             summary->setProperty ("finishedAt", juce::var (isoUtc (finishedAtMs)));
             summary->setProperty ("durationSec",
@@ -1045,7 +1184,8 @@ namespace rrs
         }
         else
         {
-            summary->setProperty ("startedAt", juce::var (isoUtc (startedAtMs)));
+            summary->setProperty ("startedAt", juce::var (isoUtc (firstFrameMs > 0 ? firstFrameMs
+                                                                                    : startedAtMs)));
             summary->setProperty ("finishedAt", juce::var());
             summary->setProperty ("durationSec", juce::var());
             summary->setProperty ("degradedReason", juce::var());
@@ -1076,7 +1216,7 @@ namespace rrs
 
         for (auto& state : channels)
         {
-            if (! state.measured)
+            if (! state.measured || state.frames <= 0)
             {
                 anyMissing = true;
                 continue;
@@ -1090,6 +1230,12 @@ namespace rrs
         {
             degradedReason = "channel-error";
             return "failed";
+        }
+
+        if (interrupted)
+        {
+            degradedReason = "device-lost";
+            return "degraded";
         }
 
         if (anyMissing || minFrames != maxFrames)
@@ -1109,16 +1255,53 @@ namespace rrs
         active = false;
 
         // A last measurement so `files[]` reflects what is on disk (the writer
-        // has closed the files by the time the caller finalizes).
+        // has closed the files by the time the caller finalizes). A take the
+        // engine unlinked mid-take is restored from its hard-link twin: the
+        // document must never reference a file that is not there.
         for (auto& state : channels)
         {
-            if (state.takeFile == juce::File() || ! state.takeFile.existsAsFile())
+            if (state.takeFile == juce::File())
                 continue;
 
-            const auto info = readWavInfo (state.takeFile);
+            const auto finalFile = state.takeFile;
 
-            if (! info.valid)
+            if (! finalFile.existsAsFile())
+            {
+                if (state.protectedFile.existsAsFile())
+                {
+                    if (! state.protectedFile.moveFileTo (finalFile))
+                    {
+                        sessionWarnings.add ("Could not restore the take file "
+                                             + finalFile.getFullPathName()
+                                             + " from its protected copy.");
+                        state.lost = true;
+                        continue;
+                    }
+
+                    state.lost = true;
+                    interrupted = true;
+                }
+                else
+                {
+                    state.lost = true;
+                    continue;
+                }
+            }
+            else if (state.protectedFile.existsAsFile())
+            {
+                // The engine kept its file: the twin is no longer needed.
+                state.protectedFile.deleteFile();
+            }
+
+            const auto info = readWavInfo (finalFile);
+
+            if (! info.valid || info.frames <= 0)
+            {
+                state.measured = false;
+                state.frames = 0;
+                state.bytes = 0;
                 continue;
+            }
 
             state.frames = info.frames;
             state.dataOffset = info.dataOffset;
@@ -1126,6 +1309,18 @@ namespace rrs
             state.rf64 = info.rf64;
             state.measured = true;
         }
+
+        // Drop the staging directory once it is empty (a leftover `.take` would
+        // otherwise sit next to the takes forever). A twin that could not be
+        // restored is kept: losing audio is worse than a leftover file.
+        bool anyProtectedLeft = false;
+
+        for (auto& state : channels)
+            if (state.protectedFile.existsAsFile())
+                anyProtectedLeft = true;
+
+        if (! anyProtectedLeft)
+            plan.getAudioDirectory().getChildFile (".take").deleteRecursively();
 
         juce::String degradedReason;
         const auto status = statusForFinalize (degradedReason);

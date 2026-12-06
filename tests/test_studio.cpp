@@ -4265,6 +4265,50 @@ TEST_CASE ("ConcertRecorder writes a cm-compatible session (record.json v3, jour
         CHECK ((juce::int64) headerChannels->getReference (0).getProperty ("frameBytes", juce::var()) == 3);
     }
 
+    // --- invariant: no phantom files in the manifest ------------------------
+    //
+    // The bug this locks: `record.json` listed 18 files while `audiofiles/` was
+    // empty (the engine had deleted the takes). Every entry must describe a file
+    // that is really on disk, with the exact size/frames/digest.
+    {
+        auto* files = record.getProperty ("files", juce::var()).getArray();
+        REQUIRE (files != nullptr);
+        CHECK_FALSE (files->isEmpty());
+
+        juce::StringArray seenNames;
+
+        for (auto& entry : *files)
+        {
+            const auto relative = entry.getProperty ("path", juce::var()).toString();
+            const auto file = plan.getRoot().getChildFile (relative);
+            INFO (relative);
+            REQUIRE (file.existsAsFile());
+
+            const auto info = rrs::ConcertRecorder::readWavInfo (file);
+            REQUIRE (info.valid);
+            CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
+            CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+            CHECK (info.dataOffset == (juce::int64) entry.getProperty ("dataOffset", juce::var()));
+
+            // `bytes` is the payload exactly as the header declares it; the file may
+            // carry at most the RIFF pad byte after it.
+            const auto onDisk = file.getSize();
+            const auto expected = info.dataOffset + info.dataBytes;
+            CHECK (onDisk >= expected);
+            CHECK (onDisk <= expected + 1);
+
+            CHECK (entry.getProperty ("sha256", juce::var()).toString()
+                   == rrs::ConcertRecorder::sha256OfFile (file));
+
+            seenNames.add (file.getFileName());
+        }
+
+        CHECK (plan.getAudioDirectory().findChildFiles (juce::File::findFiles, false, "*.wav").size()
+               == files->size());
+        CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
+        juce::ignoreUnused (seenNames);
+    }
+
     // --- the just-recorded session opens through StudioProject---------------
     {
         const auto loaded = rrs::StudioProject::load (plan.getRoot());
@@ -4399,4 +4443,84 @@ TEST_CASE ("ConcertRecorder reads a data offset shifted by a JUNK chunk")
     CHECK (liveInfo.frames == 500);
 
     CHECK_FALSE (rrs::ConcertRecorder::readWavInfo (dir.getChildFile ("missing.wav")).valid);
+}
+
+TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-recording")
+{
+    // Tracktion's `EditPlaybackContext::clearNodes()` (any playback-graph rebuild,
+    // e.g. the asynchronous device-list rebuild on a cold start) discards the
+    // recording context and deletes its file. On real hardware that produced a
+    // record.json full of files while `audiofiles/` stayed empty. The recorder
+    // hard-links every take as soon as it appears, so the unlink cannot free the
+    // data; the finalize restores the file and marks the session degraded.
+    auto parent = studioUnitScratchDir ("concert-interrupted");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Interrupted";
+    request.roles = { "r01", "r02" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    // Channel 1 records normally; channel 2 is deleted mid-take (the engine
+    // "discards" it) after the recorder already linked it.
+    const auto first = writeTakeWav (plan.fileForChannel (1), 4800);
+    const auto second = writeTakeWav (plan.fileForChannel (2), 2400);
+    recorder.noteTakeFile (1, first);
+    recorder.noteTakeFile (2, second);
+    recorder.tick();
+    CHECK (recorder.getTakeFrames() == 2400);
+
+    REQUIRE (second.deleteFile());          // `clearNodes()` → deleteFile()
+    recorder.tick();
+    CHECK (recorder.wasInterrupted());
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+
+    // The audio survived: both files are back at their manifest paths.
+    for (int i = 1; i <= 2; ++i)
+    {
+        const auto file = plan.fileForChannel (i);
+        INFO (file.getFullPathName());
+        CHECK (file.existsAsFile());
+    }
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString()
+           == "device-lost");
+
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
+        CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+        CHECK (entry.getProperty ("sha256", juce::var()).toString()
+               == rrs::ConcertRecorder::sha256OfFile (file));
+    }
+
+    CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
+
+    // The (degraded) session still opens through the studio's loader.
+    const auto loaded = rrs::StudioProject::load (plan.getRoot());
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getStatus() == "degraded");
+    CHECK (loaded.project->getChannels().size() == 2);
 }

@@ -1005,10 +1005,24 @@ namespace
         std::cout << "record-session: " << root.getFullPathName()
                   << " (" << request.roles.size() << " ch, 48 kHz, 24-bit mono)" << std::endl;
 
-        // Let the engine finish building its wave-device list and let the session
-        // timer arm the tracks (the same wait the UI would have naturally).
-        for (int i = 0; i < 20 && session.needsConcertArming(); ++i)
+        // Wait for the engine to settle (wave-device list built, tracks armed,
+        // sample rate known): starting a concert take inside the asynchronous
+        // device-list rebuild makes Tracktion rebuild the playback graph and
+        // discard the recording (it deletes the take file). Device init can take
+        // seconds on a cold start, hence the generous bound.
+        for (int i = 0; i < 600 && ! session.isConcertRecordingReady(); ++i)
+        {
+            if (i == 0)
+                std::cout << "record-session: waiting for the audio device to settle..." << std::endl;
+
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        }
+
+        if (! session.isConcertRecordingReady())
+        {
+            std::cerr << "error: the audio device did not settle: " << session.getLastError() << std::endl;
+            return 1;
+        }
 
         if (! session.record())
         {
@@ -1016,9 +1030,35 @@ namespace
             return 1;
         }
 
-        const auto deadline = juce::Time::getMillisecondCounterHiRes() + juce::jmax (0.5, seconds) * 1000.0;
+        // `--seconds` counts RECORDED time, not wall-clock time since the call:
+        // the first frame is what matters (the engine may still be flushing the
+        // device/graph). Wait for the first frame, then start the window.
+        for (int i = 0; i < 300; ++i)
+        {
+            const auto* live = session.getConcertRecorder();
 
-        while (juce::Time::getMillisecondCounterHiRes() < deadline)
+            if (live != nullptr && live->getTakeFrames() > 0)
+                break;
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        }
+
+        const auto* startedRecorder = session.getConcertRecorder();
+        const auto startedAt = (startedRecorder != nullptr && startedRecorder->getTakeFrames() > 0)
+                                   ? juce::Time::getMillisecondCounterHiRes()
+                                   : 0.0;
+
+        if (startedAt <= 0.0)
+            std::cerr << "warning: no audio frames reached the disk; finalizing an empty take"
+                      << std::endl;
+
+        const auto deadline = (startedAt > 0.0 ? startedAt
+                                               : juce::Time::getMillisecondCounterHiRes())
+                            + juce::jmax (0.5, seconds) * 1000.0;
+
+        // Stop at the end of the window, or as soon as the session is finalized
+        // (the engine can end a take on its own when it reloads the device list).
+        while (! session.hasConcertTake() && juce::Time::getMillisecondCounterHiRes() < deadline)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
 
         session.stop();
@@ -1037,7 +1077,11 @@ namespace
         report->setProperty ("journal", root.getChildFile ("journal.jsonl").getFullPathName());
         report->setProperty ("channels", (int) request.roles.size());
         report->setProperty ("frames", recorder != nullptr ? juce::var (recorder->getTakeFrames()) : juce::var());
+        report->setProperty ("seconds", recorder != nullptr
+                                           ? juce::var ((double) recorder->getTakeFrames() / 48000.0)
+                                           : juce::var());
         report->setProperty ("xruns", recorder != nullptr ? juce::var (recorder->getXrunCount()) : juce::var());
+        report->setProperty ("interrupted", recorder != nullptr && recorder->wasInterrupted());
         report->setProperty ("finalized", session.hasConcertTake());
 
         std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;

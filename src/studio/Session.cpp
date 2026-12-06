@@ -2668,6 +2668,8 @@ namespace rrs
         concertTakeFinalized = false;
         concertTakeRolled = false;
         concertSettling = false;
+        lastDeviceSignature = deviceSignature();
+        deviceStableSinceMs = juce::Time::currentTimeMillis();
         concertSettleBytes = -1;
         concertSettleSinceMs = 0;
         studioWarnings.clear();
@@ -2677,6 +2679,36 @@ namespace rrs
         save();
         sendChangeMessage();
         return true;
+    }
+
+    juce::String Session::deviceSignature() const
+    {
+        auto& dm = audio.deviceManager();
+
+        juce::String signature;
+        signature << audio.getNumActiveInputChannels()
+                  << '/' << dm.getNumWaveInDevices()
+                  << '/' << dm.getNumMidiInDevices()
+                  << '/' << dm.getNumMidiOutDevices()
+                  << '/' << (int) audio.getCurrentSampleRate()
+                  << '/' << audio.getCurrentBufferSize();
+        return signature;
+    }
+
+    bool Session::isConcertRecordingReady() const noexcept
+    {
+        if (concertRecorder == nullptr || concertArmPending || ! inputsConfigured)
+            return false;
+
+        if (audio.getCurrentSampleRate() <= 0.0 || audio.getNumActiveInputChannels() <= 0)
+            return false;
+
+        // The device/MIDI list must have been quiet for a moment: Tracktion's
+        // asynchronous MIDI scan re-initialises the device list, and any reload
+        // during a take discards it.
+        constexpr juce::int64 stableForMs = 1500;
+        const auto now = juce::Time::currentTimeMillis();
+        return deviceStableSinceMs > 0 && now - deviceStableSinceMs >= stableForMs;
     }
 
     bool Session::armConcertTracks()
@@ -2755,6 +2787,14 @@ namespace rrs
             studioWarnings.addIfNotAlreadyThere ("The concert manifest could not be finalized: "
                                                  + concertRecorder->getLastError());
 
+        for (auto& warning : concertRecorder->getWarnings())
+            studioWarnings.addIfNotAlreadyThere (warning);
+
+        if (concertRecorder->wasInterrupted())
+            studioWarnings.addIfNotAlreadyThere (
+                "The engine dropped a take file mid-recording (audio device/graph was rebuilt). "
+                "The audio written so far was preserved and the session is marked degraded.");
+
         concertTakeFinalized = true;
         concertSettling = false;
         removeConcertRecordingNamer();
@@ -2772,6 +2812,9 @@ namespace rrs
                     edit->getTransport().stop (false, false);
 
                 concertRecorder->finalize (false);
+
+                for (auto& warning : concertRecorder->getWarnings())
+                    studioWarnings.addIfNotAlreadyThere (warning);
             }
 
             concertRecorder.reset();
@@ -2784,6 +2827,8 @@ namespace rrs
         concertTakeFinalized = false;
         concertTakeRolled = false;
         concertArmPending = false;
+        lastDeviceSignature.clear();
+        deviceStableSinceMs = 0;
         concertSettling = false;
         concertSettleBytes = -1;
         concertSettleBytesAtMs = 0;
@@ -3827,13 +3872,24 @@ namespace rrs
 
         // A concert take records every preset channel in one pass: make sure the
         // tracks are armed (the first attempt may have run before the engine built
-        // its wave-device list).
-        if (concertRecorder != nullptr && concertArmPending)
+        // its wave-device list) and that the engine's device list has settled —
+        // starting inside an asynchronous rebuild discards the take.
+        if (concertRecorder != nullptr && concertTakeFinalized == false)
         {
-            if (! armConcertTracks())
-                return false;
+            if (concertArmPending)
+            {
+                if (! armConcertTracks())
+                    return false;
 
-            concertArmPending = false;
+                concertArmPending = false;
+            }
+
+            if (! isConcertRecordingReady())
+            {
+                lastError = "The audio device is still initialising; the concert take "
+                            "has not started. Try again in a moment.";
+                return false;
+            }
         }
 
         if (! isAnyTrackArmed())
@@ -6339,6 +6395,19 @@ namespace rrs
             return;
 
         refreshMetersIfNeeded();
+
+        // Track the device/MIDI-list signature: a stable window is part of the
+        // concert-take readiness gate (a reload mid-take discards the recording).
+        if (concertRecorder != nullptr)
+        {
+            const auto signature = deviceSignature();
+
+            if (signature != lastDeviceSignature)
+            {
+                lastDeviceSignature = signature;
+                deviceStableSinceMs = juce::Time::currentTimeMillis();
+            }
+        }
 
         // Concert session (Epic 9, R2-A1): journal `frames` while the take rolls
         // and finalize the manifest once the transport stopped and the engine

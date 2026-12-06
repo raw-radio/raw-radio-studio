@@ -185,7 +185,10 @@ namespace rrs
         bool begin (juce::String& error);
 
         /** Records where the engine writes `channelIndex`'s take. Called from the
-            recording-file namer on the message thread. */
+            recording-file namer on the message thread. Also hard-links the file
+            to a protected twin under `audiofiles/.take/`, so a Tracktion graph
+            rebuild mid-take (`clearNodes()` discards the recording context and
+            unlinks the take) cannot destroy the audio we already have. */
         void noteTakeFile (int channelIndex, const juce::File& file);
 
         /** Periodic bookkeeping: `frames` (<= 2 s apart) and gap detection. */
@@ -223,6 +226,18 @@ namespace rrs
         /** How many stream gaps the recorder reported. */
         int getXrunCount() const noexcept                 { return xrunCount; }
 
+        /** True when the engine unlinked a take file mid-take (the audio was kept
+            through the protected twin; the session is finalized degraded). */
+        bool wasInterrupted() const noexcept              { return interrupted; }
+
+        /** Non-fatal problems (currently: the filesystem refused the hard-link
+            crash protection). */
+        const juce::StringArray& getWarnings() const noexcept { return sessionWarnings; }
+
+        /** Wall-clock time of the first recorded frame (0 before it). This is the
+            `summary.startedAt` stamp — not the process or session start. */
+        juce::int64 getFirstFrameTimeMs() const noexcept  { return firstFrameMs; }
+
         /** Re-reads `record.json` (used by the tests to observe the asynchronous
             hash pass). */
         juce::var readRecordJson() const;
@@ -230,13 +245,23 @@ namespace rrs
     private:
         struct ChannelState
         {
-            juce::File takeFile;
+            juce::File takeFile;          ///< The path the engine writes.
+            juce::File protectedFile;     ///< Hard-link twin under `audiofiles/.take/`.
             juce::int64 frames = 0;
             juce::int64 dataOffset = 0;
             juce::int64 bytes = 0;
             bool measured = false;
             bool rf64 = false;
+            bool lost = false;            ///< The engine unlinked the take path.
         };
+
+        /** Creates/refreshes the hard-link twin of a channel's take (POSIX
+            `link()`: a second name for the same inode, so an unlink of the
+            engine's path keeps the data). Returns false when the file does not
+            exist yet or the filesystem refuses a hard link. */
+        bool protectTakeFile (ChannelState&);
+
+        juce::File protectedFileFor (int channelIndex) const;
 
         juce::var buildDocument (const juce::String& status,
                                  const juce::String& degradedReason,
@@ -252,11 +277,14 @@ namespace rrs
         ConcertSessionPlan plan;
         std::vector<ChannelState> channels;
         std::unique_ptr<juce::FileOutputStream> journal;
+        juce::StringArray sessionWarnings;
 
         bool active = false;
         bool finalized = false;
         bool takeFilesStarted = false;
         bool headerWritten = false;
+        bool interrupted = false;
+        bool warnedAboutProtection = false;
         int seq = 0;
         int xrunCount = 0;
         juce::int64 droppedFrames = 0;
@@ -266,6 +294,7 @@ namespace rrs
         juce::int64 lastGapBaselineFrames = 0;
         juce::int64 lastMinFrames = 0;
         juce::int64 startedAtMs = 0;
+        juce::int64 firstFrameMs = 0;
         juce::int64 finishedAtMs = 0;
 
         juce::String lastError;

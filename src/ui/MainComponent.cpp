@@ -1290,16 +1290,35 @@ namespace rrs
 
                                                   const auto channels = juce::String (request.roles.size());
 
-                                                  // The engine may need one message-loop
-                                                  // cycle to bind the input devices; the
-                                                  // session retries arming itself, so a
-                                                  // short delay makes "create → record"
-                                                  // one action.
+                                                  // The engine builds its wave-device list
+                                                  // asynchronously; recording before that
+                                                  // settles makes Tracktion rebuild the graph
+                                                  // and discard the take. Poll until the
+                                                  // session reports ready, then roll.
+                                                  auto attemptsLeft = std::make_shared<int> (150); // ~30 s
+                                                  auto tick = std::make_shared<std::function<void()>>();
+
                                                   juce::Component::SafePointer<MainComponent> delayed (safe);
-                                                  juce::Timer::callAfterDelay (250, [delayed, root, channels]
+
+                                                  *tick = [delayed, root, channels, attemptsLeft, tick]
                                                   {
                                                       if (delayed == nullptr)
                                                           return;
+
+                                                      if (! delayed->session.isConcertRecordingReady())
+                                                      {
+                                                          if (--(*attemptsLeft) > 0)
+                                                          {
+                                                              juce::Timer::callAfterDelay (200, *tick);
+                                                              return;
+                                                          }
+
+                                                          delayed->showStatus (
+                                                              "The audio device did not settle; the concert take "
+                                                              "has not started. "
+                                                              + delayed->session.getLastError(), true);
+                                                          return;
+                                                      }
 
                                                       if (! delayed->session.record())
                                                       {
@@ -1312,7 +1331,9 @@ namespace rrs
                                                                            + channels + " channel(s) into "
                                                                            + root.getFullPathName());
                                                       delayed->refreshTransportUi();
-                                                  });
+                                                  };
+
+                                                  juce::Timer::callAfterDelay (200, *tick);
                                               }),
                                           true);
                                   });

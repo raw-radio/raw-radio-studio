@@ -296,6 +296,13 @@ namespace rrs
             bound its input devices yet at `beginConcertRecording`). */
         bool needsConcertArming() const noexcept          { return concertArmPending; }
 
+        /** True when a concert take can safely start: the input layout is applied,
+            every track is armed and the device reports a sample rate. Recording
+            before that lands inside the engine's asynchronous device-list rebuild,
+            which rebuilds the playback graph and DISCARDS the take (Tracktion
+            `EditPlaybackContext::clearNodes()` deletes the recorded file). */
+        bool isConcertRecordingReady() const noexcept;
+
         /** True once the concert session's single take has been finalized (a
             second Record press is refused: cm appends takes to one file, the
             studio records one pass per session). */
@@ -1206,6 +1213,10 @@ namespace rrs
             retried from the timer and again in `record()`). */
         bool armConcertTracks();
 
+        /** Wave/MIDI device-list + format signature; a change means the engine is
+            still re-initialising (and a take started now would be discarded). */
+        juce::String deviceSignature() const;
+
         /** Resolves the engine track a recovered take belongs to from its file
             name (`<session>_<track>_Take_<n>.wav`, as produced by
             `StudioEngineBehaviour::getFileForNewAudioRecording`). Falls back to
@@ -1395,6 +1406,12 @@ namespace rrs
         bool concertSettling = false;
         /** Arming is retried until the engine has bound the input devices. */
         bool concertArmPending = false;
+        /** Device/MIDI-list signature of the last timer tick and when it last
+            changed. A concert take only starts after the signature stayed stable
+            for a while: Tracktion's async MIDI scan re-inits the device list (and
+            `reloadAllContextDevices()` DISCARDS a running take). */
+        juce::String lastDeviceSignature;
+        juce::int64 deviceStableSinceMs = 0;
         juce::int64 concertSettleSinceMs = 0;
         juce::int64 concertSettleBytes = -1;
         juce::int64 concertSettleBytesAtMs = 0;
