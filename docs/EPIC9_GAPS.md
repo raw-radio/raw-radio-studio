@@ -109,7 +109,7 @@ asserts on its stdout — see §3.5.
 
 | Criterion | Status |
 |-----------|--------|
-| G0: canonical acceptance fixture confirmed (18 ch × 56 min) and recorded | **open** — the discrepancy is not resolved (§4) |
+| G0: canonical acceptance fixture confirmed and recorded | **resolved** — `lissa-day-041226` is **4 mono channels × 55:45**; 18 channels are the XR18 inputs and the synthetic test fixture (§4) |
 | One track per `channels[]`, names = `role`/`name`, order = `index` | delivered |
 | One clip per track from `raw/tracks/`, length = file (±1 sample); `edits.clips` not re-applied | delivered (tested at ±1 % of a 0.4 s fixture) |
 | Stereo: 2 channels, L≠R | **partial** — a stereo source is imported as a stereo clip and is not downmixed, but the test only asserts a *warning* on a stereo source; no rendering assertion yet |
@@ -156,10 +156,11 @@ These are deliberate/deferred, not defects to be re-discovered:
    design is portable, yet no test moves `<cm-project>/` (or `studio/`) to a new path and reopens.
    Treat «перенос ок» as **not verified**.
 9. **The real acceptance fixture was never opened by this code.** Only synthetic 4- and
-   18-channel fixtures were. The spec's reference session `lissa-day-041226` at 18 ch × 56 min was
-   **not run** through `--open-project` or `--verify`; the local copy is recorded in the plan as
-   **4 channels** (`mic_1, mic_2, room_l, room_r`, ≈ 1.8 GB) — a discrepancy that G0 still has to
-   settle, and which is *not* re-verified here.
+   18-channel fixtures were. The real session `lissa-day-041226` — **4 channels × 55:45**
+   (`mic_1, mic_2, room_l, room_r`, 48 kHz/24-bit, one region) — was **not run** through
+   `--open-project` or `--verify`; it is the intended acceptance material for R1/R4/R6 (§4), so this
+   remains the first thing to do on the build box. The «18 channels» figure in the spec was wrong
+   and is fixed there (§4).
 10. **`--verify` is not JSON and has no test.** It prints human-readable lines (see §1.3) and no
     test asserts the exit code; the plan's R1-7 wording («JSON») is not what shipped. Either the
     plan or the code has to move in R2.
@@ -204,7 +205,9 @@ no `CmVerify` wrapper.
 ### 3.2 R3 — responsiveness + time zoom
 
 SLA numbers are **not measured**; no benchmark exists (`--bench-project` is not implemented; only
-`--open-project` shipped).
+`--open-project` shipped). They are to be measured on the **generated 18-channel, 56-minute project**
+(load fixture, ≈8.7 GB — not the real session); usability is judged on the real `lissa-day-041226`
+(**4 channels × 55:45**).
 
 | Task | Requirement | Status |
 |------|-------------|--------|
@@ -214,7 +217,7 @@ SLA numbers are **not measured**; no benchmark exists (`--bench-project` is not 
 | R3-4 — scan progress, background loading | NFR-MM-4 | open |
 | R3-5 — `TimeView{ pxPerSecond, originSeconds }` zoom/scroll/snap (~19 call sites) | FR-MM-14, NFR-MM-3 | open — also closes `EPIC8_GAPS.md` phase 4 |
 | R3-6 — partial repaint budget | NFR-MM-3 | open |
-| R3-7 — SLA measurement recorded here | NFR-MM-1…4 | open (requires an **18-channel** fixture, see §4) |
+| R3-7 — SLA measurement recorded here | NFR-MM-1…4 | open — needs the **generated 18-channel 56-min project** (not built/measured yet, see §4) |
 | R3-8 — R3 docs + review | — | open |
 
 ### 3.3 R4 — mixer: stereo meters, link pairs, master chain, region scope
@@ -272,15 +275,26 @@ SLA numbers are **not measured**; no benchmark exists (`--bench-project` is not 
 | Fallback import for projects without `raw/tracks/` (`edits.clips`) | §3.9.2 `[target]` | unscheduled |
 | Link-group undo grouping (one step per pair move) | FR-MM-5 | R4-2 |
 
-## 4. Gate G0 — the acceptance fixture discrepancy (open)
+## 4. Gate G0 — the acceptance fixture discrepancy (**resolved**)
 
-The spec (§4.8, §9 «Acceptance evidence») accepts every stage on the real session
-**`lissa-day-041226` — 18 channels × 56 min, 48 kHz**. The plan's R1-0 notes that the local copy is
-**4 channels** (`mic_1, mic_2, room_l, room_r`, ≈ 1.8 GB). That is a **measurement validity** issue:
-any SLA or import number produced on the 4-channel copy cannot be presented as 18-channel
-acceptance. Status: **unresolved**; nothing in R1 depended on the large fixture (synthetic 4- and
-18-channel projects were used), so R1 is not blocked, but R3's SLA and R2's soak still are. Who
-owns the answer: the owner (G0), per the plan's gate table.
+The spec (§4.8, §9 «Acceptance evidence») used to accept every stage on the session
+**`lissa-day-041226` described as 18 channels × 56 min**. That description was wrong. Verified
+against the real data:
+
+| Fixture | What it actually is | Used for |
+|---------|--------------------|----------|
+| **`lissa-day-041226`** (real) | `record.json` v3: **`channels = 4`** — `mic_1, mic_2, room_l, room_r`; 48 kHz / 24-bit mono; `files[].frames = 160 599 296` ⇒ **3345.8 s = 55:45**; one region «Нико - трек 1», frames **52 102 776 … 56 912 432** (4 809 656 frames = 100.2 s); capture device is an XR18 but only inputs 13–16 were patched | **real acceptance** — R1, R4, R6, and the usability half of R3; R6 A/B reference is the `cm` render of that region: **−13.6 LUFS / −1.9 dBTP** (`report/master.json`, `after`) |
+| **Synthetic 18-channel, 56-min project** | generated by the integration harness (`tests/test_integration.cpp`); not a concert | **scale/SLA only** — open ≤10 s, first sound ≤2 s, 60 fps, non-blocking scan |
+| **XR18** | the recording interface, **18 inputs** — this is where «18 channels» comes from | **recording acceptance (R2)**, soak protocols; unrelated to the mix session |
+
+Consequences now written into the docs: the SLA envelope (§4.8, NFR-MM-1…4) is a **load test on the
+18-channel synthetic fixture**, and no number measured on the 4-channel copy may be presented as
+18-channel evidence (or vice versa).
+
+**Still open (not G0):** the perf numbers themselves — the 18-channel 56-min fixture has **not been
+generated or measured** yet (no `--bench-project`), so `R3-7`/G9 are open. The real `lissa` session
+has still not been opened by the studio code (§2.9). Soak A/B, the RF64 drill and the `kill -9` drill
+(R2) are untouched by this resolution.
 
 ## 5. Verification performed so far
 
@@ -288,11 +302,17 @@ owns the answer: the owner (G0), per the plan's gate table.
   `e54ab58`), read directly (`StudioProject.h/cpp`, `Session.h/cpp` concert-session paths,
   `src/main.cpp` `runOpenConcertProject`, `MainComponent` open action, `MixerPanel` metering) and
   `git diff 65631fb..e54ab58 -- tests/` for the test inventory.
+- **Fixture facts (§4) read from the data, not inferred:** `~/concerts/lissa-day-041226/record.json`
+  (`channels[]`, `format`, `device.hardwareInputs`, `files[].frames`, `edits.markers[]`) and
+  `~/concerts/projects/lissa-day-041226/report/master.json` (`after.integratedLufs`,
+  `after.truePeakDb`), plus a WAV-header check of `audiofiles/01_mic_1.wav`
+  (1 ch, 48 000 Hz, 160 599 296 frames).
 - **Not run here:** builds and `ctest`. Project rule: no builds on macOS (a full JUCE/Tracktion
   build paralyses the working Mac); the suites run on the remote Linux box
   (`il@192.168.2.105`, `~/projects/raw-radio/`). No test count or pass/fail number is asserted in
   this document beyond the 14 added test cases counted from git.
-- **Not run at all:** the real `lissa-day-041226` session, the 18 × 56 min fixture, Soak A/B, the
+- **Not run at all:** the real `lissa-day-041226` (4 ch × 55:45) through `--open-project`/`--verify`,
+  the generated 18-channel 56-min SLA fixture (never generated, never benchmarked), Soak A/B, the
   RF64 drill and the `kill -9` drill (R2, gate D31).
 
 ## 6. Related
