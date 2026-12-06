@@ -338,12 +338,19 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
-      - name: Build instrumented test targets
-        # ASan/RelWithDebInfo TUs are large; bound parallelism to avoid OOM on
-        # standard runners (same rationale as the Release build job).
+      - name: Build instrumented targets
+        # The application target is included on purpose: the headless
+        # `--open-project --verify` CTest runs the real binary, and an ASan
+        # build of it keeps that path instrumented too (its own TUs only — the
+        # JUCE/Tracktion module objects are already built for the integration
+        # target, so the added cost is a few UI translation units plus the
+        # final link). ASan/RelWithDebInfo TUs are large; bound parallelism to
+        # avoid OOM on standard runners (same rationale as the Release job).
         run: >
           cmake --build build-asan --parallel 2
-          --target raw_radio_studio_tests raw_radio_studio_integration_tests
+          --target raw_radio_studio
+                   raw_radio_studio_tests
+                   raw_radio_studio_integration_tests
 
       - name: Report ccache statistics (ASan)
         if: always()

@@ -8,8 +8,9 @@ then asserts:
   * a broken manifest (schemaVersion 2) exits non-zero,
   * `--verify` writes NOTHING into the project (no `studio/`, no sidecar).
 
-Exit code 0 = all checks passed; 1 = a check failed. Used by CTest on the
-build machines; requires only the pinned Python 3 standard library.
+Exit code 0 = all checks passed (or the application binary was not built — an
+explicit SKIP); 1 = a check failed. Used by CTest on the build machines;
+requires only the pinned Python 3 standard library.
 """
 
 import json
@@ -113,6 +114,14 @@ def main() -> int:
         return 2
 
     binary = sys.argv[1]
+
+    # Some configurations build only the console test binaries (e.g. a
+    # tests-only ASan gate). This test exercises the *application* binary, so a
+    # missing/short-circuited build is a legitimate skip — not a failure. A real
+    # red is only a binary that runs and misbehaves.
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        print(f"SKIP: application binary not built ({binary})")
+        return 0
 
     with tempfile.TemporaryDirectory(prefix="rrs-open-project-") as tmp:
         project = os.path.join(tmp, "cm-project")

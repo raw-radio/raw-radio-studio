@@ -430,6 +430,8 @@ add_test(NAME raw_radio_studio_integration_tests COMMAND raw_radio_studio_integr
 # Epic 9 (FR-CM-1/3): the headless `--open-project --verify` contract — a JSON
 # report, exit 0/1 and NO writes into the source session. Needs only the Python
 # standard library; the GUI binary is invoked in its headless diagnostic mode.
+# If a configuration builds only the console test targets (no application
+# binary), the helper prints "SKIP: application binary not built" and exits 0.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND AND NOT WIN32)
     add_test(NAME raw_radio_studio_open_project_verify
