@@ -348,9 +348,7 @@ jobs:
         # avoid OOM on standard runners (same rationale as the Release job).
         run: >
           cmake --build build-asan --parallel 2
-          --target raw_radio_studio
-                   raw_radio_studio_tests
-                   raw_radio_studio_integration_tests
+          --target raw_radio_studio raw_radio_studio_tests raw_radio_studio_integration_tests
 
       - name: Report ccache statistics (ASan)
         if: always()
