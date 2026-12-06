@@ -265,6 +265,84 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 
 ---
 
+## 10. Record a concert in the studio (planned)
+
+> **Status: planned (Epic 9 stage R2) — not in the current build.** There is no 18–32-channel
+> record panel, no per-channel meters, no presets, no `record.json`/`journal.jsonl`, no
+> preallocation or disk guard, and no device-loss auto-stop. See `docs/STUDIO_SPEC.md` §3.10
+> and [`adr/0003`](adr/0003-native-recorder.md)–[`0005`](adr/0005-recorder-switch-gate.md).
+
+> **Until the soak gate passes, live concerts are recorded with `cm-record`.** The studio
+> records training sessions; `cm-record` remains the production recorder. Protocol and pass
+> criteria: [`RECORDING_SOAK.md`](RECORDING_SOAK.md).
+
+The intended flow:
+
+1. **Session.** New recording session → directory `~/concerts/<slug>/`; the studio creates
+   `record.json` (v3), `journal.jsonl` and `audiofiles/NN_<role>.wav` (mono, 48 kHz/24-bit) —
+   the same format `cm-record` writes, so the session opens there too.
+2. **Channel preset.** Pick a preset (e.g. `band-18`): the ordered roles, names and inputs.
+   Roles name the files (`NN_<role>.wav`, NFC; a case-insensitive collision is a session error).
+3. **Channels and arming.** One track per channel (18–32), input mapping per track, arm per
+   channel or "record all", a peak + clip meter per channel.
+4. **Preflight.** 48 kHz, the device exposes every requested channel, the directory is writable,
+   free space is sufficient (ETA shown). Better to refuse at the start than at hour two.
+5. **Monitoring.** Inputs are audible while recording; monitor level is adjustable (the Epic 3
+   cue mixes still apply). No overdub/punch-in in this release.
+6. **Record.** Audio and the journal flush together at least every 2 s; overruns (`xrun`) and
+   lost frames are counted and shown.
+7. **Stop.** Every channel is finalised from the journal; channel lengths must agree.
+8. **Verify with the external CLI:** `cm-record verify <session>` (deep check; repair via
+   `cm-record repair`). The studio does not duplicate these — it shows their result.
+
+> **No custom RF64 writer is needed:** JUCE switches a file to RF64 past 4 GiB itself
+> (≈ 8.28 h per channel at 24-bit/48 kHz). The requirement is that such files open, continue
+> and repair correctly.
+
+---
+
+## 11. Open a concert-master session and mix it (import delivered, mixing planned)
+
+> **Status: session import is implemented (Epic 9 stage R1); the rest of the section is
+> planned.** Opening a cm project or a bare recording root **read-only** works in the current
+> build: toolbar action **Open concert session** (or headless
+> `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
+> regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. **Not yet
+> implemented:** drawing/hit-testing markers, the link-pair mixer UI, automation, the master plugin
+> chain and the LUFS/true-peak render — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> `docs/STUDIO_SPEC.md` §3.9 and [`adr/0002`](adr/0002-cm-session-import.md). This section pins the
+> intended workflow so it is not reinvented during implementation.
+
+The concert is recorded and imported **in `concert-master`**; the studio only mixes it.
+
+1. **Record and import in `cm`.** `cm-record` writes `~/concerts/<slug>/` (`record.json` v3,
+   `audiofiles/`); `cm import --recording` then creates the project
+   `~/concerts/projects/<slug>/` with `raw/recording.json` and `raw/tracks/<NN>_<role>.wav`
+   (mono, timeline already flattened by the importer).
+2. **Open the project directory** `~/concerts/projects/<slug>/` in the studio. It reads
+   `raw/recording.json`, `raw/tracks/*.wav` and `session.json` — **read-only**.
+3. **Tracks.** One mono track per `channels[]` entry, named from `role`/`name`. A
+   `room_l`+`room_r` (`board_l`+`board_r`) role pair becomes a **linked pair**: two mono tracks
+   with one fader, pan and automation set.
+4. **Markers and regions.** `edits.markers` (`kind=point`) → timeline markers; `kind=region` →
+   a **named region** (start/end + label). A region is a **scope**: focus/solo, metering, A/B
+   and rendering all evaluate over it. Navigation: next/previous marker, zoom to region.
+5. **Mix.** Processing is third-party plugins only (VST3, LV2 when built with the opt-in, AU on
+   macOS): EQ, compressor, gate, reverb — no DSP of our own. Automation covers fader and pan
+   with write-on-move. Meters are stereo (separate L/R).
+6. **Master (planned).** Master plugin chain, then a render normalised by LUFS (default
+   **−13.5 LUFS**) with a true-peak ceiling (**−1.0 dBTP**). A/B against the finished `cm`
+   reference master (measured −13.6 LUFS / −1.9 dBTP on the reference session).
+7. **Deliver.** The studio produces **24-bit WAV at 48 kHz**: session, region, selected-track
+   stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the `cm`/ffmpeg CLI.
+
+> **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
+> `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
+> and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
+> (`.tracktionedit`, `notes.json`, `Renders/`).
+
+---
+
 ## Where things live
 
 | Thing | Location |
@@ -274,5 +352,10 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 | Time-stretched clips | `Processed/` next to the session file |
 | Autosave temp version | `.tmp_<session name>` next to the session file |
 | Plugin presets | `<app data>/raw-radio-studio/Presets/<plugin-key>/<name>.rrspreset` |
+| Concert recording session (planned) | `~/concerts/<slug>/` — `record.json`, `journal.jsonl`, `audiofiles/NN_<role>.wav` |
+| concert-master mix project (planned) | `<cm-project>/studio/session.tracktionedit` |
+| Per-region notes/status (planned) | `<cm-project>/studio/notes.json` |
+| Studio renders (planned) | `<cm-project>/studio/Renders/` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.
+`<cm-project>` is a `concert-master` project, by default `~/concerts/projects/<slug>/`.

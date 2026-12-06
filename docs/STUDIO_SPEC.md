@@ -5,8 +5,14 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.7.0
-> **Last updated:** 2026 (Epic 8 defined: Arrangement UX — device panel → left sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording; see [§9](#9-roadmap-epics-08) and [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md))
+> **Document version:** 1.9.0
+> **Last updated:** 2026 (Epic 9 extended: concert **recording moves into the studio** — native recorder,
+> cm-compatible session format, RF64 writer, journal + runtime recovery, soak-parity switch gate; plus
+> the previously defined mixing & mastering role. **Stage R1 (read-only session import, mixing host
+> contract) delivered; the rest not implemented** — see
+> [§3.10](#310-concert-recording--native-recorder-planned), [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host),
+> [§4.9](#49-recording-soak-parity--gate), [§9](#9-roadmap-epics-09) and [`docs/adr/`](adr/README.md).
+> Epic 8 (Arrangement UX) remains defined, not started — [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md))
 > **Owner:** raw-radio project owner
 > **Repository:** https://github.com/raw-radio/raw-radio-studio
 > **Local project dir:** the repository root (`raw-radio-studio/`)
@@ -24,7 +30,7 @@
 6. [UI / UX](#6-ui--ux)
 7. [Licensing & Legal](#7-licensing--legal)
 8. [Build / CI / Release](#8-build--ci--release)
-9. [Roadmap (Epics 0–8)](#9-roadmap-epics-08)
+9. [Roadmap (Epics 0–9)](#9-roadmap-epics-09)
 10. [Risks & Open Questions](#10-risks--open-questions)
 11. [Glossary](#11-glossary)
 12. [Decisions Baseline (ADR-style table)](#12-decisions-baseline-adr-style-table)
@@ -73,6 +79,15 @@ The engineer needs a dependable capture tool, not a beat-making environment.
   and crash recovery.
 - **G8 — Reproducible builds.** Pin exact dependency commits (JUCE, Tracktion Engine) and build the
   same way locally and in CI.
+- **G9 — Single mix/master host.** Mixing and mastering of concert recordings happen **in this
+  application**, not in an external DAW (no Reaper / FL Studio / Logic hand-off). See [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host).
+- **G10 — Session continuity from the recorders.** A session recorded and imported by the
+  **concert-master** pipeline (markers, regions, channel roles) opens here with its musical
+  structure intact, so editing and mixing start from the timeline the engineer already marked up
+  ([§3.9.2](#392-concert-master-session-import-contract)).
+- **G11 — Concert capture in the studio.** Multichannel concert recording (18–32 mono channels)
+  happens in this application too, writing a session that the `concert-master` tooling can read and
+  verify unchanged ([§3.10](#310-concert-recording--native-recorder-planned)).
 
 ### 1.4 Non-goals (explicit)
 
@@ -93,6 +108,30 @@ The engineer needs a dependable capture tool, not a beat-making environment.
 - **NG7 — No music-production feature creep.** Beat sequencing/pattern workflows are not a
   first-class goal; tracking is.
 - **NG8 — No mobile (Android/iOS) target.** Desktop only (macOS + Linux).
+- **NG9 — No bespoke DSP for mixing/mastering.** The studio does **not** implement its own EQ,
+  compressor, gate, reverb, saturation or limiter algorithms. Processing comes from third-party
+  **VST3/LV2/AU** plugins in the existing host (FR-MM-2). One deliberate exception: the *render-time*
+  LUFS normalisation / true-peak ceiling is the engine's own `Renderer` feature, not project DSP
+  (FR-MM-10).
+- **NG10 — No bit-exact mix reproducibility contract.** Mixes are "data, best effort"
+  (`.tracktionedit` + plugin states + sidecar JSON); sample-identical null-test reproduction across
+  plugin versions or CPUs is **not** promised (FR-MM-3). This is a deliberate departure from
+  `concert-master`'s strict determinism, which stays there as the reference renderer.
+- **NG11 — No MP3 / ID3 / distribution in-app.** The studio delivers **WAV 24-bit** only. MP3 320
+  with ID3 tags, checksums and any distribution packaging are produced **outside** the application
+  (FR-MM-13).
+- **NG12 — No embedded mentor or model.** The step-by-step mixing mentor is an **out-of-app**
+  opencode agent + skill that reads project files and reports; no LLM/ML runs inside the
+  application (FR-MM-16).
+- **NG13 — No supervision of an external recorder.** The studio records with its **own** capture
+  path ([§3.10](#310-concert-recording--native-recorder-planned)); it does not spawn, wrap or
+  orchestrate `cm-record` as a child process (no "supervisor" architecture).
+- **NG14 — No overdub / punch-in for concert capture in this release.** Concert recording is
+  straight-line capture of N channels; loop-record and punch-in/out stay the tracking-workflow
+  gap (FR-REC-7) and are **not** part of the concert-recorder scope.
+- **NG15 — No in-app `verify` / `repair`.** The on-disk format is shared with `concert-master`, so
+  verification and repair are delegated to the existing `cm-record verify` / `cm-record repair`
+  CLIs; the studio does not reimplement them (FR-CAP-14).
 
 ---
 
@@ -304,6 +343,186 @@ hosting, and editing/comping/fades/time-stretch.
 **Later (Epic 5+):** MIDI + virtual instruments, auto-update/packaging polish, hardening beyond the
 MVP bar.
 
+### 3.9 Mixing & Mastering (the studio as the mix/master host)
+
+> **Status: the import contract is delivered, mixing/mastering is planned.** Epic 9,
+> [§9](#9-roadmap-epics-09). Stage **R1** — read-only `record.json` v3 import (tracks and roles,
+> markers → named regions, link pairs, `<cm-project>/studio/` persistence) — **is delivered**
+> (FR-CM-1…4, FR-CM-6, FR-CM-7); the live status and its known limitations are in
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md). The mixing/mastering requirements of §3.9.3 are still
+> `planned`.
+> It records the owner decision that `raw-radio-studio` — **not an external DAW** — is where concert
+> recordings are mixed and mastered, and freezes the contract with the deterministic reference
+> renderer of the **concert-master** pipeline (`cm-record` → `cm mix` → `cm master` → `cm deliver`,
+> a sibling repository, AGPLv3, local-only). The integration is **file-based**, so NG1 (no
+> `raw-radio.ru` API integration) is unaffected. Decisions D26–D28; ADRs
+> [`docs/adr/0001-mixing-mastering-in-studio.md`](adr/0001-mixing-mastering-in-studio.md) and
+> [`docs/adr/0002-cm-session-import.md`](adr/0002-cm-session-import.md).
+
+#### 3.9.1 Role split — who does what
+
+| Stage | Owner | Notes |
+|-------|-------|-------|
+| Capture (`cm-record`), clip/marker edit, **deterministic reference** mix/master (`cm mix` / `cm master`), delivery packaging (MP3 320 + ID3, checksums) | **concert-master** | **Frozen as the reference.** No new DSP features are added to `cm`; it exists to produce the A/B reference render and the delivery chain. |
+| Mixing, mastering, region-driven A/B, final WAV delivery | **raw-radio-studio** (this project) | The studio's only mix/master tool. |
+
+#### 3.9.2 concert-master session import (contract)
+
+Source of truth for the import is a **concert-master project** (`<cm-project>/`), which the
+`cm import --recording` step has already populated (see that project's `docs/PROJECT_LAYOUT.md`):
+
+| Artefact | Path inside the cm project | Use here |
+|----------|---------------------------|----------|
+| `record.json` v3 snapshot | `raw/recording.json` | channels/roles, format, `edits.markers`, `edits.clips` (provenance) |
+| Timeline audio | `raw/tracks/<NN>_<role>.wav` | one **mono** WAV per channel, **already timeline-flattened** by `cm import` |
+| Project metadata | `session.json` | slug, concert title, provenance (read-only display) |
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-CM-1 | Open a concert-master session **read-only** and build one Tracktion `Edit`: one **mono track per `channels[]` entry** (track name = `role`/`name`, source = `raw/tracks/<NN>_<role>.wav`). Because `cm` already rendered the timeline into `raw/tracks`, the studio does **not** re-apply `edits.clips`. `record.json` **v3** only; v2/v1 are out of scope for this contract. | [hard] | delivered (R1) |
+| FR-CM-2 | Map `edits.markers` onto engine markers: `kind=point` → a marker at `frame / 48000` s; `kind=region` → a **named region** spanning `frame`..`endFrame` with its `label` preserved. No drift: cm sessions are 48 kHz and frames are integer, so the mapping is exact at integer sample positions. | [hard] | delivered (R1, model; UI in R4) |
+| FR-CM-3 | **Read-only guarantee.** The studio never writes into the recording root (`record.json`, `audiofiles/`, `journal.jsonl`) nor into the concert-master project (`session.json`, `raw/`, `mix/`, `master/`, `delivery/`, `report/`, `state/`). All studio state lives in `<cm-project>/studio/` (FR-CM-4). Violations are a bug, not a preference. | [hard] | delivered (R1) |
+| FR-CM-4 | Persist the studio project as `<cm-project>/studio/session.tracktionedit` (mix state, plugin states, markers/regions) + `<cm-project>/studio/notes.json` (sidecar: per-region notes/status) + `<cm-project>/studio/Renders/` (studio renders). Re-opening the same session opens the existing studio project instead of re-importing. | [hard] | delivered (R1; `Renders/` created in R6) |
+| FR-CM-5 | Detect a changed source session (marker set / `record.json` mtime) and offer a **markers-only re-import**; never silently rewrite the mix. | [target] | open (R1 follow-up) |
+| FR-CM-6 | A stereo pair of channel roles (`room_l` + `room_r`, `board_l` + `board_r`) imports as a **linked mono pair** (FR-MM-5) with one fader/pan/automation set. The name convention is the *import default only* — the pairing itself is explicit metadata. | [hard] | delivered (R1 model; pair UI in R4) |
+| FR-CM-7 | Show the source provenance read-only in the UI (slug, concert title, sample rate, channel count, recording start). Never editable. | [target] | delivered (R1) |
+
+> **FR-CM-1…4 / FR-CM-6 / FR-CM-7 — delivered in Epic 9 stage R1.** `StudioProject` parses the
+> v3 manifest read-only (v2/v1 rejected, fixed 48 kHz without silent resampling) and
+> `Session::openConcertSession` builds one playback-only track per channel with a whole-file clip,
+> imports markers/regions at exact frame times, derives the `*_l`/`*_r` link pairs and persists
+> `<cm-project>/studio/{session.tracktionedit,notes.json}`; re-opening opens the studio project
+> instead of re-importing. Gaps of that stage — markers not drawn/clickable, no link-pair UI,
+> no `Renders/`, `notes.json` rewritten on every open, stereo sources accepted as a stereo clip,
+> relocation untested, the real 18 × 56 min fixture never opened — are tracked in
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md); FR-CM-5 (markers-only re-import) is still open.
+
+> **Fallback path (open).** For cm projects whose audio was imported without a timeline render
+> (`--audio` / `--audio-dir`, so `raw/tracks/` is absent and `channels[].source_file` points at the
+> capture WAVs), a clip-aware import (`edits.clips` → Tracktion clips) is `[target]` and **not** part
+> of the M1 acceptance. Tracked as an open Epic 9 item when the gaps file for the epic is created.
+
+#### 3.9.3 Mixing & mastering requirements
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-MM-1 | This application is the studio's **only** mixing/mastering host; no "export to an external DAW" step exists in the workflow. | [hard] | planned (M2) |
+| FR-MM-2 | **No bespoke DSP.** EQ/compressor/gate/reverb/etc. are third-party **VST3 / LV2 (opt-in) / AU (macOS)** plugins in the existing host (§5.5); the project implements no processors of its own. | [hard] | planned M2 |
+| FR-MM-3 | **"Mix as data", best effort.** Mix state round-trips via `.tracktionedit` (including plugin states) + the sidecar JSON. Bit-exact / null-test reproducibility across plugin versions or CPUs is **not** guaranteed and is not a requirement (NG10). | [hard] | planned M2 |
+| FR-MM-4 | **Region = scope.** A named region is the unit of **focus/solo, metering, A/B and render**: a region can be focused (others dimmed), soloed, and rendered; metering and the A/B reference evaluate over the region. Navigation is marker-based (next/prev marker, zoom to region). | [hard] | planned M2 |
+| FR-MM-5 | Track model: **mono**, **stereo** (first-class, for board feeds and mastering), and **linked mono pair** (two mono tracks driven by one control set: fader, pan, mute, solo, automation). | [hard] | planned M2 |
+| FR-MM-6 | **Automation of fader and pan** on every track and on the master: points on the timeline, write-on-move ("touch") recording, and undo — via the engine's `AutomatableParameter` / `AutomationCurve` API (present upstream, **not yet wired** in the studio UI). | [hard] | planned M3 |
+| FR-MM-7 | **Stereo metering** per track and master (separate L/R), replacing today's single `max(L,R)` bar; peak hold and clip indication retained. | [hard] | planned M2 |
+| FR-MM-8 | **Master plugin chain** editable in the UI (insert / reorder / open / remove plugins on the master bus). Today's `PluginBrowser` targets tracks only. | [hard] | planned M2 |
+| FR-MM-9 | **Loudness metering** on the master: EBU R128 integrated + short-term + true peak, via the engine's `te::LoudnessMeter`. | [target] | planned M4 |
+| FR-MM-10 | **Mastering render** uses the engine's `Renderer::Parameters`: `shouldNormaliseByLUFS = true`, `normaliseToLevelDb` (default **−13.5**), `limitTruePeak = true`, `truePeakCeilingDb` (default **−1.0 dBTP**); all three overridable per session and per render. | [hard] | planned M4 |
+| FR-MM-11 | **Reference A/B**: load the finished `cm` master (or any WAV) as a reference track and switch between mix and reference at matched loudness. | [target] | planned M4 |
+| FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
+| FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
+| FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. Today the timeline always fits the whole session (Epic 8 phase 4, [`EPIC8_GAPS.md`](EPIC8_GAPS.md)). | [hard] | planned M2 |
+| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). | [target] | planned M3 |
+| FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | planned M4 |
+
+> **Relationship to previously deferred targets.** FR-MM-6 delivers the **fader/pan slice** of the
+> Epic 4 `[target]` **FR-MIX-9** (plugin-parameter automation stays out of scope); FR-CM-2 / FR-MM-4
+> close the **markers** half of the Epic 4 `[target]` **FR-ED-7** (tempo map remains open); FR-MM-14
+> is the Epic 8 phase 4 zoom applied to this workflow. No existing requirement is renumbered.
+
+#### 3.9.4 Boundaries of this role
+
+- **No own DSP** (FR-MM-2 / NG9) — the only normalization built into the render path is the
+  engine's LUFS / true-peak stage (FR-MM-10).
+- **No strict determinism** (FR-MM-3 / NG10) — `concert-master` keeps the frozen reference render;
+  the studio's mixes are reproducible "well enough to reopen and continue", not sample-identical.
+- **No MP3 / ID3 / distribution** (FR-MM-13 / NG11).
+- **No embedded model** (FR-MM-16 / NG12) and **no plugin bundling** (FR-MM-15 / NFR-L-5).
+- **No external DAW** is part of the workflow (FR-MM-1); the A/B target is the `cm` reference master.
+
+### 3.10 Concert recording — native recorder (planned)
+
+> **Status: defined, not implemented.** Epic 9 stage **R2** ([§9](#9-roadmap-epics-09)). The goal is
+> that a concert can be **captured in this application** into a session directory that the
+> `concert-master` tooling reads, verifies and repairs unchanged. Until the switch gate is passed
+> ([§4.9](#49-recording-soak-parity--gate)), live concerts are still recorded with `cm-record`.
+> Decisions **D29–D31**; ADRs [`0003`](adr/0003-native-recorder.md), [`0004`](adr/0004-cm-compatible-recording-format.md),
+> [`0005`](adr/0005-recorder-switch-gate.md).
+
+#### 3.10.1 Baseline — what the capture path already does
+
+Verified in the current tree (so the requirements below describe **gaps**, not greenfield):
+
+| Already in place | Where |
+|------------------|-------|
+| One device opens **all** of its input channels; per-track input mapping with layouts (mono/stereo/multi) and occupancy marks | `src/studio/AudioEngine.cpp` (`useDefaultInputChannels`), `src/studio/InputMapping.h`, `src/studio/InputGrouping.h` |
+| No hard track-count limit; an N-channel **interleaved** file per take is expressible | `Session`, `src/ui/InputMenuModel.h` |
+| Multitrack take recording via the engine writer (WAV, TE flushes every **6 s** — `numSamplesPerFlush = 48000 * 6`) | `third_party/tracktion_engine/.../tracktion_AudioFile.cpp` |
+| Orphaned-take recovery + `RecordingRecoveryReport`; autosave 30 s; lock/`uncleanShutdown` | `src/studio/Session.cpp` |
+| Header finalisation ~1 Hz on the message thread | `src/studio/Session.cpp` |
+| Take repair/finalisation helper (32-bit only; **RF64 is not handled** and is reported as `consistent`) | `src/studio/WavRepair.cpp` |
+
+| Missing (this section's requirements) |
+|---------------------------------------|
+| 18–32-channel capture **UI** (strips, arming per channel) and **per-channel meters** — levels are today `std::atomic<float> peak[2] / rms[2]` (`src/studio/Session.h`) |
+| **Preallocation**, **disk guard**, **fsync policy**, **channel-length equality check** |
+| **Device-loss detection + auto-stop** — a device change during a take is currently *refused* (`configureTracks()` returns early while `isRecording()`), but nothing notices a device that disappears, so the transport keeps "recording" |
+| cm-compatible **session layout** (`record.json` v3 + `journal.jsonl` + `audiofiles/`), **presets**, `bext`-style metadata |
+| If the writer fails, JUCE sets `writeFailed` and the file is silently truncated (`juce_WavAudioFormat.cpp`) — there is no user-visible stop/alert |
+
+#### 3.10.2 Session format on disk (cm-compatible)
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-CAP-1 | A concert session is written to `<root>/<slug>/` with exactly the `cm-record` layout: `record.json` **v3**, `journal.jsonl`, `audiofiles/NN_<role>.wav`, `logs/`. The same directory opens in the studio **and** passes `cm-record status` / `verify` / `cm import --recording` **unchanged** — one format, two writers. | [hard] | planned (R2) |
+| FR-CAP-2 | `record.json` written by the studio validates against `concert-master`'s `record.schema.json` (v3), with `additionalProperties: false` honoured. Schema conformance is checked in CI against the pinned cm schema revision, so a format drift fails the build, not a concert. | [hard] | planned R2 |
+| FR-CAP-3 | File naming and sanitising follow the cm data rules: NFC everywhere, `sanitize_role()` → `NN_<role>.wav` for channel index 1..32, and a case-insensitive name collision (APFS/NTFS) is a **session error**, never an overwrite. | [hard] | planned R2 |
+| FR-CAP-4 | Capture is **append-only** audio: one growing WAV/RF64 per channel, no clip files, no rewriting of recorded audio. Montage (clips/markers) lives only in `record.json`, exactly as in `cm`. | [hard] | planned R2 |
+
+#### 3.10.3 Capture path, RT safety, RF64
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-CAP-5 | Recording runs on a **dedicated writer thread** per session, fed by a lock-free ring per channel, and is **independent of the player and of waveform/thumbnail generation** — neither playback nor a UI scan may stall or truncate the capture. | [hard] | planned R2 |
+| FR-CAP-6 | The audio callback only fills rings: **no allocation, no lock, no file I/O, no logging** on the RT thread (NFR-P-5 / NFR-CAP-3). | [hard] | planned R2 |
+| FR-CAP-7 | **RF64 is provided by JUCE, not reimplemented.** `WavAudioFormatWriter` switches the container to RF64 automatically once `bytesWritten >= 0x100000000` (verified: `juce_WavAudioFormat.cpp`), padding the header with a `JUNK`/`ds64` placeholder so the payload never shifts; the reader side already accepts RF64. The studio writes **no** container code of its own. At 24-bit/48 kHz mono the threshold is **≈ 8.28 h per channel** (≈ 0.46 GiB per channel-hour), so a 3-hour concert stays plain WAV; the requirement is that RF64 files open, play and finish correctly. | [hard] | planned R2 |
+| FR-CAP-8 | **`WavRepair` must handle RF64.** Today it returns `status = consistent` with `detail = "RF64 not handled"` — i.e. it *claims* a long file is fine without checking it. Required: verify 64-bit `ds64` sizes and the actual data length, and **never** report a file as consistent when it was not examined. | [hard] | planned R2 |
+| FR-CAP-9 | **Durability policy**: preallocate channel files at session start; flush audio **and** the journal together at least every **2 s** (cm parity), with an explicit `fsync`/`fdatasync` policy — the engine's 6 s flush and ~1 Hz header finalisation alone are not a crash-safety contract. | [hard] | planned R2 |
+| FR-CAP-10 | **Disk guard**: a session start is refused below the free-space threshold (with an ETA), and a mid-session free-space drop stops capture gracefully. Capture must never continue into a JUCE `writeFailed`/truncated file without a loud, recorded failure. | [hard] | planned R2 |
+| FR-CAP-11 | **Channel-length equality**: at finalisation every channel must hold the same frame count; a mismatch is surfaced as an error, recorded in the journal as a `warning`/`xrun` event, and offered to `cm-record repair` — never papered over. | [hard] | planned R2 |
+
+#### 3.10.4 Journal, crash recovery, verify/repair delegation
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-CAP-12 | `journal.jsonl` is **byte-compatible with cm**: one JSON object per line, `\n`, UTF-8, EN messages — `{v:1, seq, kind, at (RFC3339 UTC), …}` with `kind ∈ header \| frames \| xrun \| warning \| rf64.begin \| rf64.commit \| stop` and `ch[].{i, frames, writtenBytes, crc32}` (cumulative counters, not deltas). Written append-only and flushed **with** the audio. | [hard] | planned R2 |
+| FR-CAP-13 | **Dropout accounting**: every detected underrun/overload writes an `xrun` event with `lostFrames` (+ `estimated`, `source ∈ coreaudio-overload \| timestamp-gap \| alsa-epipe \| unknown`) and feeds a session counter shown in the UI. Zero silently-lost frames is the gate criterion ([§4.9](#49-recording-soak-parity--gate)). | [hard] | planned R2 |
+| FR-CAP-14 | **Runtime recovery, external repair.** Opening a crashed session finalises every channel from the journal (last valid `frames` per channel), discards only a torn tail line, and reports recovered/estimated-lost frames — **without** external tools. Deep `verify`/`repair` is **not** implemented here: the studio invokes the existing `cm-record verify <session>` / `cm-record repair <session>` and shows the result; a missing CLI is an explicit error, never a silent substitute. | [hard] | planned R2 |
+| FR-CAP-15 | Journal write failure is critical (retry, then a clean stop) — it is the only record of `writtenBytes`/lengths; losing it makes repair guesswork (cm parity). | [hard] | planned R2 |
+
+#### 3.10.5 Channels, presets, meters, arming, monitoring
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-CAP-16 | **18–32 mono channels** in one session: one track per channel, one device channel each, with the existing per-track input mapping used to place them (and `None` as a valid "unassigned" state). | [hard] | planned R2 |
+| FR-CAP-17 | **Per-channel meters and arming**: peak + clip per channel (not the current 2-channel accumulator), arm/disarm per channel, a "record all" action, and no dropped frames while the UI repaints at 32 channels. | [hard] | planned R2 |
+| FR-CAP-18 | **Channel presets**: a named layout = ordered `{role, name, hardwareInput}` list, importable/exportable as JSON and compatible with the `cm` preset names (e.g. `band-18`), so a preset built in one product is usable in the other. Role names drive `NN_<role>.wav` (FR-CAP-3). | [hard] | planned R2 |
+| FR-CAP-19 | **Monitoring during capture is mandatory**: the engineer hears the inputs while recording, with a monitor level control; software cue mixes (Epic 3) still apply. **No overdub / punch-in** in this release (NG14) — the captured session is straight-line. | [hard] | planned R2 |
+
+#### 3.10.6 Device loss and the one-clock constraint
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-CAP-20 | **Device loss is detected and acted on**: if the input device disappears or the device becomes unavailable (`EBUSY`, format change), capture **stops cleanly** (files finalised, `stop` event with a degraded/aborted status), the session stays openable, and a blocking alert is shown. The transport must never keep "recording" into a dead device, and frames must not be silently zero-filled. | [hard] | planned R2 |
+| FR-CAP-21 | **One device, one clock**: all channels share one input device and one clock; no aggregation, no drift compensation, no channel-count change mid-session (matching the standing limitation). A channel-count change requires a new session. | [hard] | planned R2 |
+| FR-CAP-22 | **Preflight before arming**: fixed **48 kHz** (cm compatibility), device exposes all requested channels, target directory writable, free-space guard satisfied (FR-CAP-10) — refuse the start instead of discovering a problem at hour two. | [hard] | planned R2 |
+
+#### 3.10.7 Boundaries of this role
+
+- **No process supervision** of `cm-record` (NG13) and **no in-app verify/repair** (NG15 / FR-CAP-14).
+- **No own RF64/container writer** — JUCE's writer is used and its RF64 path is covered by tests
+  (FR-CAP-7/8); what we own is the *session* (layout, journal, durability policy), not the codec.
+- **No overdub / punch-in** for concert capture in this release (NG14).
+- **No cloud / multi-device** capture (NG2/NG8): one machine, one device, local disk.
+
 ---
 
 ## 4. Non-Functional Requirements
@@ -323,6 +542,11 @@ MVP bar.
 > engineering hard requirements and are testable. The reference machines are **resolved** (decision
 > D21): an Apple Silicon Mac with 16 GB RAM and an Ubuntu x86_64 machine with 16 GB RAM, using a 4-in
 > class-compliant USB interface ([§10.9](#109-decisions--open-questions)).
+
+> **Mixing & mastering envelope (planned).** The mix/master role is measured on an **18-channel**
+> concert session, i.e. above NFR-P-1's 16-track *tracking* figure; its responsiveness targets are in
+> [§4.8](#48-mixing--mastering-responsiveness-sla) (NFR-MM-1…4). NFR-P-1 is unchanged as the
+> recording-era target.
 
 ### 4.2 Audio format
 
@@ -378,6 +602,50 @@ MVP bar.
 | NFR-L-3 | Contributions require **DCO sign-off** (no CLA). |
 | NFR-L-4 | Third-party inventory maintained; no GPLv2+-only or commercial-only components pulled in (RubberBand, Elastique, etc. excluded). |
 | NFR-L-5 | Ship the **host only** — do not bundle proprietary or GPL plugins in the installer. |
+
+### 4.8 Mixing & mastering responsiveness (SLA)
+
+> **Status: planned (Epic 9).** Reference session for every number below: the real concert session
+> **`lissa-day-041226`** — **18 channels × 56 min at 48 kHz** (mono `raw/tracks/` WAVs, plus markers
+> and regions). Measured on the Linux build machine; these are the acceptance envelope, not current
+> behaviour.
+
+| ID | Requirement | Type |
+|----|-------------|------|
+| NFR-MM-1 | Opening that session to a **playable** state (audio graph ready, transport can roll) takes **≤ 10 s**. | [hard] |
+| NFR-MM-2 | **First audio** after the open command takes **≤ 2 s**. | [hard] |
+| NFR-MM-3 | **Zoom and scroll** keep **60 fps** at that session size. | [hard] |
+| NFR-MM-4 | Waveform/peak scanning **never blocks the UI thread** and shows a **visible progress** indication until the visible material is ready. | [hard] |
+| NFR-MM-5 | **A/B acceptance** against the frozen `cm` reference master: integrated loudness within **±0.3 LU** and true peak **≤ the reference ceiling** (reference render measured at **−13.6 LUFS / −1.9 dBTP**). | [target] |
+
+> NFR-MM-3/NFR-MM-4 depend on the Epic 8 waveform (phase 2) and timeline-zoom (phase 4) work, see
+> [§9](#9-roadmap-epics-09). The numbers are **not yet measured** for this session size.
+
+### 4.9 Recording soak parity & gate
+
+> **Status: planned (Epic 9 stage R2).** These are the **switch-gate** criteria for making the
+> studio the production concert recorder. Until both runs pass, live concerts stay on `cm-record`
+> (D31, [ADR 0005](adr/0005-recorder-switch-gate.md)). Sizes are computed from **0.46 GiB per
+> channel-hour** at 24-bit/48 kHz mono and must be confirmed by the run.
+
+| ID | Requirement | Type |
+|----|-------------|------|
+| NFR-CAP-1 | **Soak A — 2 h × 18 channels** at 48 kHz/24-bit: **0** xruns, **0** lost frames, all 18 channels with equal frame counts, `cm-record verify` exit 0, `cm-record repair` (dry run) clean. | [hard] |
+| NFR-CAP-2 | **Soak B — 3 h × 32 channels**, same conditions (≈ 44 GiB written). | [hard] |
+| NFR-CAP-3 | RT rule on the capture path: no allocation/lock/I-O/logging on the audio callback; the writer thread never blocks the audio thread (same rule as NFR-P-5). | [hard] |
+| NFR-CAP-4 | Audio **and** journal are flushed at least every **2 s**, so the worst-case data loss window is bounded by one flush (cm parity). | [hard] |
+| NFR-CAP-5 | After `kill -9` mid-session, re-opening restores **all** channels with no loss beyond the last flush window, **without** external tools (FR-CAP-14); `cm-record verify` then reports the same lengths. | [hard] |
+
+**Gate (D31):** both soaks green **and** a `kill -9` + runtime-recovery drill green ⇒ stage R2 may
+be used for live concerts. Before that, the studio records **training** sessions only ("double
+path": the studio writes in parallel, `cm-record` remains the production capture).
+
+> **Not part of the gate:** the RF64 path. A 3-hour session at 24-bit/48 kHz never reaches the
+> 4 GiB per-file threshold (≈ **8.28 h per channel**), so RF64 is exercised by a separate long-run
+> drill (≥ 9 h on one looped channel pair), not by the two soak protocols. `WavRepair`'s RF64 gap
+> (FR-CAP-8) must be closed before *any* long session is trusted.
+>
+> Protocol, metrics and the sign-off table: [`docs/RECORDING_SOAK.md`](RECORDING_SOAK.md).
 
 ---
 
@@ -532,6 +800,47 @@ branch is used in CI or release builds.
   is a git submodule pinned to tag `1.1.0` (commit `44c8f865`); see
   [`DEPENDENCIES.md`](../DEPENDENCIES.md) / OQ-2.
 
+### 5.9 concert-master session import (planned, Epic 9)
+
+- **File-based, read-only, one-way.** The studio reads a **concert-master project directory**; it
+  never writes into it except under `<cm-project>/studio/`. There is no service, socket or API
+  between the two products (NG1 unaffected).
+- **What is read** (paths verified against the `cm` project layout, its `docs/PROJECT_LAYOUT.md`):
+  - `raw/recording.json` — the `record.json` **v3** snapshot (`channels[]`, `format`, `edits.markers`,
+    `edits.clips`). v2/v1 are out of scope.
+  - `raw/tracks/<NN>_<role>.wav` — one **mono** WAV per channel, **already timeline-flattened** by
+    `cm import --recording`; this is the audio the studio opens (so clips are not re-applied).
+  - `session.json` — slug / concert title / provenance, displayed read-only.
+- **What is written**: `<cm-project>/studio/session.tracktionedit`,
+  `<cm-project>/studio/notes.json` (per-region notes/status sidecar), `<cm-project>/studio/Renders/`.
+- **Mapping**: `channels[]` → mono tracks; `edits.markers[kind=point]` → markers;
+  `edits.markers[kind=region]` → named regions (`frame`..`endFrame` ÷ 48 000 s);
+  a `*_l`/`*_r` role pair → a linked mono pair (FR-CM-6).
+- **Change detection**: a newer marker set is offered as a markers-only re-import (FR-CM-5); the mix
+  is never rewritten implicitly.
+- **Contract owner**: requirements **FR-CM-1…7** in [§3.9.2](#392-concert-master-session-import-contract);
+  ADR [`docs/adr/0002-cm-session-import.md`](adr/0002-cm-session-import.md).
+
+### 5.10 Concert capture path (planned, Epic 9 R2)
+
+- **Three roles, three threads.** The **audio thread** only fills per-channel lock-free rings; a
+  dedicated **writer thread** drains them into one append-only WAV per channel and flushes the
+  journal; the **message thread** reads atomics (meters, counters) and repaints. Waveform/peak
+  generation is a further consumer and can never stall the writer (FR-CAP-5/6).
+- **Container is JUCE's.** `juce::WavAudioFormatWriter` writes the files and performs the automatic
+  RIFF → RF64 switch above 4 GiB (`JUNK`/`ds64` placeholder keeps the payload in place). The studio
+  owns the *session contract* — layout, journal, durability policy, recovery — not a muxer
+  (FR-CAP-7/8).
+- **Session directory** mirrors `cm-record`: `<root>/<slug>/{record.json, journal.jsonl, audiofiles/,
+  logs/}`, so `cm-record status|verify|repair` and `cm import --recording` work on it directly
+  (FR-CAP-1).
+- **Durability** is journal-driven: journal + audio flushed together every ≤ 2 s, sizes/frames come
+  from the journal, header finalisation and `fsync` follow the same tick (FR-CAP-9/12/15).
+- **Verification is external**: no analyser is linked in; the studio shells out to the `cm-record`
+  CLI and renders its JSON (FR-CAP-14).
+- **Device binding** is unchanged from §5.3: one input device, all of its channels, one clock; a
+  device that disappears triggers a clean stop (FR-CAP-20/21).
+
 ---
 
 ## 6. UI / UX
@@ -558,6 +867,10 @@ components; Tracktion Engine supplies no UI.
 | **Export dialog** | WAV / stems, range, format options. | Epic 1 (WAV) → Epic 3 (stems) |
 | **Settings** | Autosave interval, paths, plugin folders, recovery behavior. | Epic 1 |
 | **Recovery dialog** | Offered on unclean-shutdown detection. | Epic 7 |
+| **Marker / region bar** | Named regions from the imported concert-master session; next/prev marker; zoom to region. | Epic 9 (planned) |
+| **Record panel (concert)** | 18–32 channel strips: arm, per-channel meter, input mapping, preset selector, free-space/ETA, journal/dropped-frame counters. | Epic 9 R2 (planned) |
+| **Channel presets** | Named role/input layouts (`band-18`), import/export, shared with the cm preset names. | Epic 9 R2 (planned) |
+| **Master bus panel** | Master plugin chain, stereo master meter, EBU R128 loudness / true-peak read-out. | Epic 9 (planned) |
 | **About / licenses** | Version, AGPLv3 notice, third-party NOTICE. | Epic 1 |
 
 ### 6.3 Core workflow (arm / record / overdub / monitor / export)
@@ -735,7 +1048,7 @@ Auto-update is **Epic 6**, not v1.
 
 ---
 
-## 9. Roadmap (Epics 0–8)
+## 9. Roadmap (Epics 0–9)
 
 The epic order below is **agreed and frozen**. Dependencies are explicit.
 
@@ -1033,6 +1346,60 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
 **Depends on:** Epic 4 (arrangement editor) and Epic 5 (delivered baseline); build/verification
 uses the Epic 7 CI/ASan infrastructure.
 
+### Epic 9 — Concert pipeline: record, mix, master (R1 delivered, R2–R7 planned)
+
+**Status: stage R1 is delivered; stages R2–R7 are not started.** Live status, limitations and the
+open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
+into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-planned)) and mixing/mastering
+([§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host)). It adds **no DSP of its own**
+(NG9), does **not** promise bit-exact mixes (NG10), ships **no MP3 path** (NG11), does **not**
+supervise an external recorder (NG13) and does **not** implement `verify`/`repair` (NG15).
+Decisions D26–D31.
+
+**Goal:** a concert can be recorded here into a `cm`-compatible session, and that session — or one
+recorded by `cm-record` — opens with its musical structure, is mixed with third-party plugins, is
+mastered to a LUFS/true-peak target and is delivered as 24-bit WAV, with a usable A/B against the
+frozen `cm` reference render.
+
+**Delivery: one release, staged acceptance** (no per-stage tags). Stage order is the agreed one and
+is **not** re-orderable: import first (it is what makes every later stage testable on real material),
+recording second.
+
+| Stage | Scope | Requirements |
+|-------|-------|--------------|
+| **R1 — Import** | read-only `record.json` v3 → mono tracks + markers/named regions; `<cm-project>/studio/` persistence; linked `*_l`/`*_r` pairs. **Delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md)). | FR-CM-1…7 |
+| **R2 — Record** | native 18–32 channel capture into a cm-compatible session: writer thread, journal, RF64 via JUCE, prealloc/disk-guard/fsync, channel-length equality, device-loss auto-stop, presets, per-channel meters/arming, monitoring. Switch gate: soak parity ([§4.9](#49-recording-soak-parity--gate)). | FR-CAP-1…22, NFR-CAP-1…5 |
+| **R3 — Performance & zoom (SLA)** | session sizes of stage-R2/R1 material open and stay responsive: open ≤ 10 s, first audio ≤ 2 s, 60 fps zoom/scroll, non-blocking peak scan with progress. | NFR-MM-1…4, FR-MM-14, FR-EXP reuse |
+| **R4 — Mixer** | stereo meters per track/master, master plugin chain UI, region scope (focus/solo/meters), export of selected tracks with progress + cancel. | FR-MM-5, 7, 8, 12, 13 |
+| **R5 — Automation** | fader/pan automation with write-on-move and undo; curated free-plugin set + install/scan check. | FR-MM-6, 15 |
+| **R6 — Mastering + A/B** | LUFS / true-peak render, EBU R128 meter, reference A/B. | FR-MM-9, 10, 11 |
+| **R7 — Mentor** | out-of-app opencode agent + skill over `session.json`, notes and metrics. | FR-MM-16 |
+
+**Cut rule (agreed):** if the schedule slips, **mastering and A/B (R6) are cut first** — then R7;
+R1–R5 must land. Stage R2 has an independent, non-negotiable **gate** ([§4.9](#49-recording-soak-parity--gate)):
+until both soaks pass, live concerts remain on `cm-record` and the studio records training sessions
+only (D31).
+
+**Acceptance evidence:** every stage is accepted on the real session **`lissa-day-041226`**
+(18 channels × 56 min, 48 kHz); R2 additionally on the two soak protocols in
+[`docs/RECORDING_SOAK.md`](RECORDING_SOAK.md); R6 is accepted by an **A/B against the finished `cm`
+reference master** — measured **−13.6 LUFS / −1.9 dBTP** — within NFR-MM-5
+([§4.8](#48-mixing--mastering-responsiveness-sla)).
+
+> **Epic 9 — R1 delivered; R2–R7 open.** Import code exists (read-only `record.json` v3, one
+> playback-only track per channel, markers → named regions, `*_l`/`*_r` link pairs,
+> `<cm-project>/studio/` persistence) — its limitations are listed in
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md). Still absent: the concert recorder (no journal, no
+> preallocation/disk guard, no per-channel metering, no device-loss handling), region scope,
+> automation, loudness metering and master-chain UI; markers and regions exist in the Edit but are
+> not drawn or clickable, metering is a single `max(L,R)` bar, `PluginBrowser` targets tracks only,
+> and export progress/cancel are not surfaced.
+
+**Depends on:** Epic 3 (plugin host, cue mixes), Epic 4 (editing, undo), Epic 5 (delivered
+baseline) and Epic 8 phase 2 (waveforms) + phase 4 (timeline zoom) for stage R3; verification reuses
+the Epic 7 CI/ASan/remote-Linux infrastructure, and the recorder gate reuses the `cm-record` Rust
+CLI for `verify`/`repair`.
+
 ### Epic dependency graph
 
 ```
@@ -1040,7 +1407,7 @@ Epic 0 ──► Epic 1 ──► Epic 2 ──► Epic 3 ──► Epic 4 ─�
                                      │           │
                                      └───────────┴──► Epic 6 ──► Epic 7
                                                           │
-                                                          └──► Epic 8
+                                                          └──► Epic 8 ──► Epic 9
 ```
 
 - Epic 5 (MIDI) depends on the plugin host (Epic 3) and editor patterns (Epic 4).
@@ -1048,6 +1415,11 @@ Epic 0 ──► Epic 1 ──► Epic 2 ──► Epic 3 ──► Epic 4 ─�
 - Epic 7 depends on everything; it is the final hardening gate.
 - Epic 8 (Arrangement UX) builds on the Epic 4 arrangement editor and uses the Epic 7
   CI/ASan/`.dmg` infrastructure for its per-phase verification.
+- Epic 9 (Concert pipeline, planned) builds on Epic 3 (plugins, cue mixes), Epic 4
+  (editing/undo) and the Epic 8 waveform + zoom phases; stage R2 (recording) also depends on the
+  existing device/I-O layer (§5.3) and on the `cm-record` CLI only for verification. It is
+  *independent of the Epic 6 release-polish track* and can be developed once Epics 1–5 are
+  delivered.
 
 ---
 
@@ -1166,6 +1538,56 @@ indicated epics (OQ-3 was resolved during Epic 0).
 See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, open technical items in
 §10.9.2, and deferred follow-ups in §10.9.3.
 
+### 10.11 Risk — mixes are not bit-exactly reproducible
+
+- **Risk:** Because mixing relies on **third-party plugins** (FR-MM-2), a mix cannot be re-rendered
+  sample-identically across plugin versions, CPUs or rounding modes. A "same session, different
+  render" surprise is possible, and a null test against an old render will not be zero.
+- **Impact:** No strict archive determinism for mixes; regression testing of the *audio result* is
+  impossible — only of the *project state*.
+- **Mitigation:** accepted by design (NG10). `concert-master`'s frozen `cm mix/master` reference
+  render remains the deterministic artefact for A/B and for anything that must be reproducible; the
+  studio keeps its own attrs in `.tracktionedit` + the sidecar JSON, and records the plugin
+  inventory/versions alongside a delivery (outside the app).
+- **Residual:** accepted.
+
+### 10.12 Risk — plugin availability and licensing on the mix/master path
+
+- **Risk:** The mix/master role depends on finding good **free** plugins on both macOS and Linux;
+  bundling proprietary ones is forbidden (NFR-L-5, AGPL), and an AGPL-incompatible plugin cannot be
+  shipped either.
+- **Impact:** A machine without the curated set opens a session with missing plugins; the mix degrades
+  (silent or bypassed inserts) rather than failing loudly.
+- **Mitigation:** curated free set + install guide + scan check (FR-MM-15); a missing-plugin state
+  must be surfaced per insert, not silently bypassed (the plugin host already records what failed to
+  load); no bundling, ever.
+
+### 10.13 Risk — the native recorder is less proven than `cm-record`
+
+- **Risk:** `cm-record` (Rust) already carries preallocation, disk guard, journal-driven
+  finalisation, `verify`/`repair` and months of concert use. A new C++ capture path can lose frames
+  in ways the tracking path never exercised (18–32 simultaneous channels, multi-hour sessions).
+- **Impact:** a lost concert is unrecoverable — the highest-severity failure mode in the studio.
+- **Mitigation:** the **switch gate** (D31, [§4.9](#49-recording-soak-parity--gate)): live concerts
+  stay on `cm-record` until both soak protocols and the `kill -9` drill pass; until then the studio
+  records training sessions only. Durability mechanisms (prealloc, disk guard, fsync cadence,
+  channel-length equality, device-loss auto-stop) are hard requirements, not targets
+  (FR-CAP-9…11, 20), and the shared format lets `cm-record repair` be the backstop.
+- **Residual:** accepted until the gate is green; afterwards the risk transfers to the studio and
+  `cm-record` becomes the fallback.
+
+### 10.14 Risk — two writers of one session format drift apart
+
+- **Risk:** `record.json` v3 and `journal.jsonl` are now written by two implementations (Rust
+  `cm-record`, C++ studio). A field added on one side, an ordering assumption, or a numeric detail
+  can make one product's session unreadable by the other.
+- **Impact:** the whole point of the shared format — "record here, verify there" — fails at the
+  moment it is needed.
+- **Mitigation:** one schema (`record.schema.json`, `additionalProperties: false`) validated in CI
+  against a pinned cm revision (FR-CAP-2); journal kinds/fields frozen as a shared contract
+  (FR-CAP-12); `cm-record verify` run as part of the studio's soak acceptance, i.e. the *other*
+  implementation is the judge. Session-format changes ship in both repositories together.
+
 ---
 
 ## 11. Glossary
@@ -1176,18 +1598,26 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
 | **ALSA** | Advanced Linux Sound Architecture; here used via `hw` devices directly. |
 | **AppImage / AppImageUpdate** | Portable Linux app format / its zsync-based updater. |
 | **AU** | Audio Units — Apple's plugin format, macOS only. |
+| **bext (BWF)** | Broadcast Wave metadata chunk (EBU Tech 3285 v2); concert session files carry it, as `cm-record`'s do. |
 | **Cue mix** | A separate monitor mix sent to a performer (software-implemented here). |
 | **CLAP** | CLever Audio Plugin — an open plugin standard. **Not supported** by this project. |
 | **CoreAudio** | Apple's audio subsystem (macOS backend). |
 | **Corresponding Source** | AGPL term for the source needed to build/install the released binary. |
+| **concert-master (`cm`)** | The sibling AGPLv3, local-only recording + deterministic reference-render pipeline (`cm-record` → `cm mix`/`cm master`/`cm deliver`). Source of the imported sessions; **frozen** as the A/B reference ([§3.9.1](#391-role-split--who-does-what)). |
+| **cm-record** | The Rust **reference recorder** of that pipeline (capture, `journal.jsonl`, `verify`, `repair`). Remains the production recorder until the studio passes the switch gate ([§4.9](#49-recording-soak-parity--gate)). |
 | **DAW** | Digital Audio Workstation. |
 | **DCO** | Developer Certificate of Origin — sign-off process used instead of a CLA. |
+| **Dropped frame** | A sample frame that never reached disk (underrun/overload); counted per channel-hour and journaled as an `xrun` event. |
+| **EBU R128** | Broadcast loudness standard; the basis of the master loudness meter and the LUFS render target. |
 | **EdDSA** | Edwards-curve signature scheme used by Sparkle for update signing. |
 | **`EBUSY`** | POSIX "device or resource busy" error; expected when ALSA `hw` is held by PipeWire. |
 | **float32** | 32-bit floating-point internal audio sample format. |
 | **Hardened Runtime** | macOS security mode required for notarization. |
 | **HLS / HLS** | (Context: streaming; not a core DAW feature.) |
 | **JUCE** | C++ framework for audio apps/plugins (GUI, device I/O, plugin hosting). |
+| **Journal (`journal.jsonl`)** | Append-only capture log — one JSON object per line (`header`/`frames`/`xrun`/`warning`/`rf64.begin`/`rf64.commit`/`stop`); the source of truth for channel lengths after a crash. |
+| **Linked pair** | Two mono tracks driven by **one** fader/pan/mute/solo/automation set — how a cm stereo role pair (`room_l`+`room_r`) is mixed (FR-MM-5). |
+| **LUFS** | Loudness Units relative to Full Scale (EBU R128). The master render normalises to it (default **−13.5**). |
 | **LV2** | LADSPA version 2 — open Linux plugin format (opt-in here). |
 | **Maonocaster E2 Gen2** | Maono USB audio device; exposes **only a stereo mixdown** (2-in/2-out, 48 kHz/16-bit, class-compliant). |
 | **Fifine Ampli1** | Fifine SC1 USB audio interface — the **Epic 1 test device**: 2-in/2-out, UAC1 class-compliant, 16-bit/48 kHz; 1 mic (XLR/TRS, 48 V) + 1 instrument input, direct monitor; no loopback/ASIO; not ≥4-in/24-bit. |
@@ -1195,14 +1625,22 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
 | **MVP** | Minimum Viable Product — here, Epic 1 walking skeleton. |
 | **Pinned commit** | An exact git SHA recorded for deterministic builds. |
 | **PipeWire** | Linux multimedia server; may hold the device, causing ALSA `EBUSY`. |
+| **Region** | A **named time range** of the session. Imported from `record.json` `edits.markers[kind=region]`; here it is also the **scope** unit for focus/solo, metering, A/B and render (FR-MM-4). |
+| **RF64** | 64-bit-size WAV variant used above 4 GiB; written automatically by JUCE's WAV writer (with a `JUNK`/`ds64` placeholder) and accepted by its reader. At 24-bit/48 kHz mono the threshold is ≈ 8.28 h per channel. |
 | **Plugin scan** | Discovering/validating plugins; done out-of-process here. |
+| **Preset (channel layout)** | A named role/name/input list for a capture session (`band-18`), importable/exportable as JSON and shared with the `cm` preset names. |
+| **Sidecar** | `<cm-project>/studio/notes.json` — studio state that does not belong inside the engine project (per-region notes and status). |
+| **Soak** | A multi-hour capture rehearsal (2 h × 18 ch and 3 h × 32 ch) that must run clean before live concerts may switch to the studio recorder. |
 | **Sparkle 2** | macOS auto-update framework (MIT), EdDSA-signed updates. |
 | **Stems** | Per-track/bus rendered WAV files. |
+| **Switch gate** | The soak-parity + `kill -9` acceptance that must pass before the studio's recorder replaces `cm-record` for live concerts (D31). |
 | **Take** | A single recorded pass on a track. |
 | **Time-stretch / pitch-shift** | Changing a clip's duration/pitch independently (free libs only here). |
 | **Tracktion Engine** | Open/C++ audio engine powering the DAW; provides no UI. |
+| **True peak** | Inter-sample peak estimate; the master render keeps it under `truePeakCeilingDb` (default **−1.0 dBTP**). |
 | **VST2 / VST3** | Steinberg plugin formats (VST3 default/supported; VST2 legacy — **not supported here**, D24). |
 | **Walking skeleton** | Thinnest end-to-end implementation that exercises the full pipeline. |
+| **Writer thread** | The capture thread that drains per-channel rings into files and the journal; separate from the audio, player and UI threads, so playback or a waveform scan cannot stall a recording. |
 | **xrun** | Audio buffer over/underrun causing a dropout. |
 
 ---
@@ -1239,11 +1677,22 @@ decision and the rationale.
 | D23 | Plugin isolation | **Out-of-process scanning only; hosting in-process** | Resolves OQ-6; scanning crash isolation without sandboxing cost. |
 | D24 | VST2 | **Not shipped** | Resolves OQ-8; deprecated/legacy format with licensing history. |
 | D25 | Windows | **Not a v1 target; possible after v1** | Resolves OQ-5; keep v1 focused on macOS + Ubuntu. |
+| D26 | Mix/master host & determinism | **The studio is the only mix/master tool; no external DAW; third-party plugins only (no own DSP); mixes are best-effort reproducible (no bit-exact contract)** | Owner decision: one tool, one project format, no DSP stack to maintain. Determinism stays in `cm` as the frozen reference (ADR [0001](adr/0001-mixing-mastering-in-studio.md)). |
+| D27 | concert-master session import | **Read-only, file-based import of `record.json` v3; markers → markers/named regions; studio state in `<cm-project>/studio/`** | Musical structure arrives with the session; the recording artefacts stay untouched (ADR [0002](adr/0002-cm-session-import.md)). |
+| D28 | Mix/master delivery format | **24-bit WAV at session rate only** (session / region / stems); MP3 320 + ID3 + checksums outside the app | One honest output from the studio; encoding/distribution stays in the existing `cm`/ffmpeg CLI (NG11). |
+| D29 | Concert capture | **Native recorder inside the studio** — own writer thread, 18–32 mono channels, per-channel meters/arming, presets; **not** a supervisor over `cm-record` | One application for record → mix → master; no process orchestration, no second UI. Own writer gives journal/durability/device-loss control the engine's take writer does not (ADR [0003](adr/0003-native-recorder.md)). |
+| D30 | Recording format & verify/repair | **cm-compatible session on disk** (`record.json` v3 + `journal.jsonl` + `audiofiles/*.wav`); RF64 via JUCE's writer (no own muxer); `verify`/`repair` delegated to the existing `cm-record` CLI | One format, two writers: a session opens in either product, and the mature Rust verifier/repairer is the judge instead of a second implementation (ADR [0004](adr/0004-cm-compatible-recording-format.md)). |
+| D31 | Recorder switch gate | **Live concerts stay on `cm-record` until soak parity passes**: 2 h × 18 ch and 3 h × 32 ch with 0 xruns, 0 lost frames, equal channel lengths, `verify`/`repair` green, plus a `kill -9` recovery drill | A lost concert is unrecoverable; the gate makes the new path earn the job instead of inheriting it (ADR [0005](adr/0005-recorder-switch-gate.md)). |
 
 ### 12.1 Settled vs derived
 
-- **Settled (owner):** D1–D25 above, the epic order (D18), the MVP (D17), and the non-goals (NG1–NG8).
-  D21–D25 resolve OQ-1/4/5/6/8 (see [§10.9.1](#1091-resolved-decisions-owner)).
+- **Settled (owner):** D1–D31 above, the epic order (D18), the MVP (D17), and the non-goals (NG1–NG15).
+  D21–D25 resolve OQ-1/4/5/6/8 (see [§10.9.1](#1091-resolved-decisions-owner)); D26–D28 define the
+  mixing & mastering role ([§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host)) and are
+  spelled out as ADRs [0001](adr/0001-mixing-mastering-in-studio.md)/[0002](adr/0002-cm-session-import.md);
+  D29–D31 define concert recording ([§3.10](#310-concert-recording--native-recorder-planned)) and its
+  switch gate ([§4.9](#49-recording-soak-parity--gate)) — ADRs
+  [0003](adr/0003-native-recorder.md)/[0004](adr/0004-cm-compatible-recording-format.md)/[0005](adr/0005-recorder-switch-gate.md).
 - **Derived (engineering):** module layout ([§5.7](#57-module-layout-proposed)), proposed UI screens
   ([§6.2](#62-screen-inventory)), and suggested CI jobs ([§8.2](#82-ci--github-actions)) — these are
   implementation proposals, not owner decisions, and may be revised by PR.
@@ -1260,6 +1709,69 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.9.0] — 2026 — Epic 9 extended: concert **recording** moves into the studio (not implemented)
+
+- **Added [§3.10 Concert recording — native recorder](#310-concert-recording--native-recorder-planned)**
+  with **FR-CAP-1…22**: cm-compatible session layout (`record.json` v3 + `journal.jsonl` +
+  `audiofiles/NN_<role>.wav`), schema validity checked in CI, own **writer thread** independent of
+  the player and waveforms, RT-safe capture, **RF64 via JUCE's WAV writer** (no own muxer; threshold
+  ≈ 8.28 h per channel at 24-bit/48 kHz), `WavRepair` RF64 gap, preallocation / disk guard /
+  fsync cadence / channel-length equality, journal-driven runtime recovery, delegated
+  `cm-record verify|repair`, 18–32 channels with per-channel meters/arming, cm-compatible channel
+  presets, mandatory monitoring, device-loss auto-stop, one-device/one-clock preflight.
+- **Added [§4.9 Recording soak parity & gate](#49-recording-soak-parity--gate)** — **NFR-CAP-1…5**:
+  2 h × 18 ch and 3 h × 32 ch soaks at 48 kHz/24-bit with 0 xruns / 0 lost frames and
+  `cm-record verify`/`repair` green, ≤ 2 s flush window, and `kill -9` runtime recovery. The RF64
+  path is explicitly **not** covered by these runs (needs a ≥ 9 h drill).
+- **Added [§5.10](#510-concert-capture-path-planned-epic-9-r2)** — the capture architecture
+  (audio → rings → writer thread; JUCE container; cm session directory; external verification).
+- **New non-goals NG13–NG15** (no supervision of an external recorder, no overdub/punch-in for
+  concert capture in this release, no in-app verify/repair) and **goal G11** (concert capture in the
+  studio). New risks **§10.13** (recorder less proven than `cm-record`) and **§10.14** (two writers
+  of one session format). New decisions **D29–D31**; glossary additions (bext, `cm-record`, dropped
+  frame, journal, preset, RF64, soak, switch gate, writer thread).
+- **Restructured [Epic 9](#epic-9--concert-pipeline-record-mix-master-planned)** into the agreed
+  seven-stage pipeline — **R1 import → R2 record → R3 performance & zoom → R4 mixer → R5 automation
+  → R6 mastering + A/B → R7 mentor** — with the recorder's independent switch gate and the unchanged
+  cut rule (mastering + A/B first, then the mentor).
+- **Added [`docs/RECORDING_SOAK.md`](RECORDING_SOAK.md)** — the two soak protocols, the metrics to
+  capture, the `kill -9` drill and the sign-off table for the gate.
+- **Fact correction recorded:** JUCE **does** write RF64 (`WavAudioFormatWriter`, automatic switch at
+  4 GiB with a `JUNK`/`ds64` placeholder), so an own RF64 writer is **not** required — the earlier
+  assumption is withdrawn; the studio's own work is the session/journal/durability layer, and
+  `src/studio/WavRepair.cpp` must stop reporting unchecked RF64 files as `consistent`.
+- **No code, dependency or licensing change.** Bumped document version to **1.9.0**.
+
+### [1.8.0] — 2026 — Epic 9 defined: the studio becomes the mixing & mastering host (not implemented)
+
+- **Added [§3.9 Mixing & Mastering](#39-mixing--mastering-the-studio-as-the-mixmaster-host)** with a
+  new requirement family: **FR-CM-1…7** (read-only **concert-master** `record.json` v3 import,
+  markers → markers/named regions, `<cm-project>/studio/` persistence, linked `*_l`/`*_r` mono pairs)
+  and **FR-MM-1…16** (single mix/master host, **no bespoke DSP**, best-effort "mix as data", region =
+  scope, mono/stereo/linked-pair track model, fader+pan automation, stereo meters, master plugin
+  chain, EBU R128 meter, LUFS/true-peak mastering render, reference A/B, selected-track export with
+  progress/cancel, WAV-only delivery, curated free plugin set, out-of-app mentor, horizontal zoom).
+- **Added [§4.8 Mixing & mastering responsiveness](#48-mixing--mastering-responsiveness-sla)** —
+  **NFR-MM-1…5** measured on the real session `lissa-day-041226` (18 ch × 56 min, 48 kHz): open to
+  playable ≤ 10 s, first audio ≤ 2 s, 60 fps zoom/scroll, non-blocking peak scan with progress, and
+  A/B within ±0.3 LU of the `cm` reference (−13.6 LUFS / −1.9 dBTP).
+- **Added [§5.9](#59-concert-master-session-import-planned-epic-9)** — the file-based, read-only
+  import path (verified against the `cm` project layout: `raw/recording.json`,
+  `raw/tracks/<NN>_<role>.wav`, `session.json`).
+- **New non-goals NG9–NG12:** no bespoke DSP, no bit-exact mix reproducibility, no MP3/ID3/distribution
+  in-app, no embedded mentor/model. **New goals G9/G10** (single mix/master host; session continuity
+  from the recorders). New risks **§10.11** (non-reproducible mixes) and **§10.12** (plugin
+  availability/licensing). New decisions **D26–D28**; new glossary terms (concert-master, region,
+  linked pair, LUFS, true peak, sidecar, EBU R128).
+- **Added [Epic 9](#epic-9--concert-pipeline-record-mix-master-planned)** to §9 as **defined, not
+  started**, with **one release / staged acceptance** (M1 import → M2 mix → M3 automation & plugins → M4 mastering →
+  M5 delivery) and the agreed cut rule: **mastering + A/B are cut first** on slippage. §9 heading and
+  the dependency graph now extend to **Epics 0–9**.
+- **Added [`docs/adr/`](adr/README.md)** — ADR **0001** (mixing & mastering in the studio; giving up
+  strict determinism for plugin-based processing) and **0002** (the concert-master session import
+  contract).
+- **No code, dependency or licensing change.** Bumped document version to **1.8.0**.
 
 ### [1.7.0] — 2026 — Epic 8 defined: Arrangement UX (owner-agreed phase plan; not implemented)
 
