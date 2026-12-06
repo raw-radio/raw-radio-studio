@@ -80,6 +80,10 @@ namespace rrs
         void buildTransportUi();
         void refreshTransportUi();
         void showStatus (const juce::String&, bool isError = false);
+        /** Status line in the warning colour (e.g. read-only concert import
+            notes: "studio state is written next to the recording"). Not an
+            error. */
+        void showWarning (const juce::String&);
 
         void newSession();
         void openSession();

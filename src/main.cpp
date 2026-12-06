@@ -708,6 +708,13 @@ namespace
     // (or a bare recording root) exactly as "Open concert session" does, print
     // what was imported, and (with `--verify`) fail on a structural mismatch.
     // No window, no audio device (`AudioEngine (false)`).
+    /** Headless concert-session diagnostic.
+        * `--verify`: build the session **in memory only** (nothing is written: no
+          `studio/`, no lock, no sidecar), print one JSON object and exit 0/1 on a
+          structural mismatch. Tracktion's own engine diagnostics (settings/device
+          lines) may precede it on stdout; the JSON object is the final output.
+        * without `--verify`: open for real (persisting `<root>/studio/`) and print
+          a human summary — the same path the UI action takes. */
     int runOpenConcertProject (const juce::String& path, bool verify)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
@@ -725,7 +732,7 @@ namespace
         rrs::AudioEngine audio (false);
         rrs::Session session (audio);
 
-        if (! session.openConcertSession (project))
+        if (! session.openConcertSession (project, /*persist=*/! verify))
         {
             std::cerr << "error: " << session.getLastError() << std::endl;
             return 1;
@@ -740,58 +747,109 @@ namespace
 
         const auto groups = session.getLinkGroups();
 
-        std::cout << "raw-radio-studio concert session\n"
-                  << "  source:        " << (project.isRecordingSession() ? "recording root" : "concert-master project")
-                  << "\n  root:          " << project.getRoot().getFullPathName()
-                  << "\n  manifest:      " << project.getRecordingJson().getRelativePathFrom (project.getRoot())
-                  << "\n  provenance:    " << project.getProvenanceText()
-                  << "\n  tracks:        " << session.getNumAudioTracks()
-                  << "\n  markers:       " << (int) markers.size() - regions
-                  << "\n  regions:       " << regions
-                  << "\n  link groups:   " << (int) groups.size()
-                  << "\n  studio dir:    " << session.getStudioDirectory().getFullPathName()
-                  << "\n  edit:          " << session.getEditFile().getFullPathName()
-                  << std::endl;
-
-        for (int i = 0; i < session.getNumAudioTracks(); ++i)
-        {
-            const auto clips = session.getClips (i);
-            std::cout << "    [" << i << "] " << session.getTrackName (i)
-                      << "  clips=" << (int) clips.size()
-                      << (clips.empty() ? juce::String()
-                                        : "  length=" + juce::String (clips.front().lengthSeconds, 3) + " s")
-                      << "  armed=" << (session.isTrackArmed (i) ? "yes" : "no")
-                      << std::endl;
-        }
-
-        for (auto& group : groups)
-            std::cout << "    link " << group.id << " (" << group.kind << "): "
-                      << group.roles.joinIntoString (" + ")
-                      << "  lead=" << session.getTrackName (group.leadTrackIndex)
-                      << std::endl;
-
-        for (auto& warning : project.getWarnings())
-            std::cout << "  warning: " << warning << std::endl;
-
         if (! verify)
-            return 0;
+        {
+            std::cout << "raw-radio-studio concert session\n"
+                      << "  source:        " << (project.isRecordingSession() ? "recording root"
+                                                                              : "concert-master project")
+                      << "\n  root:          " << project.getRoot().getFullPathName()
+                      << "\n  manifest:      " << project.getRecordingJson().getRelativePathFrom (project.getRoot())
+                      << "\n  provenance:    " << project.getProvenanceText()
+                      << "\n  tracks:        " << session.getNumAudioTracks()
+                      << "\n  markers:       " << (int) markers.size() - regions
+                      << "\n  regions:       " << regions
+                      << "\n  link groups:   " << (int) groups.size()
+                      << "\n  studio dir:    " << session.getStudioDirectory().getFullPathName()
+                      << "\n  edit:          " << session.getEditFile().getFullPathName()
+                      << std::endl;
 
-        bool ok = session.getNumAudioTracks() == (int) project.getChannels().size();
+            for (int i = 0; i < session.getNumAudioTracks(); ++i)
+            {
+                const auto clips = session.getClips (i);
+                std::cout << "    [" << i << "] " << session.getTrackName (i)
+                          << "  clips=" << (int) clips.size()
+                          << (clips.empty() ? juce::String()
+                                            : "  length=" + juce::String (clips.front().lengthSeconds, 3) + " s")
+                          << "  armed=" << (session.isTrackArmed (i) ? "yes" : "no")
+                          << std::endl;
+            }
+
+            for (auto& group : groups)
+                std::cout << "    link " << group.id << " (" << group.kind << "): "
+                          << group.roles.joinIntoString (" + ")
+                          << "  lead=" << session.getTrackName (group.leadTrackIndex)
+                          << std::endl;
+
+            for (auto& warning : project.getWarnings())
+                std::cout << "  warning: " << warning << std::endl;
+
+            for (auto& warning : session.getStudioWarnings())
+                std::cout << "  warning: " << warning << std::endl;
+
+            return 0;
+        }
+
+        // Structural verification (no writes).
+        bool tracksMatch = session.getNumAudioTracks() == (int) project.getChannels().size();
+        bool everyTrackHasOneClip = true;
+        bool nothingArmed = true;
 
         for (int i = 0; i < session.getNumAudioTracks(); ++i)
         {
-            if (session.isTrackArmed (i) || session.getClips (i).size() != 1)
-                ok = false;
+            if (session.getClips (i).size() != 1)
+                everyTrackHasOneClip = false;
+
+            if (session.isTrackArmed (i))
+                nothingArmed = false;
         }
 
-        if ((int) markers.size() != (int) project.getMarkers().size())
-            ok = false;
+        const bool markersMatch = markers.size() == project.getMarkers().size();
+        bool linkGroupsValid = true;
 
         for (auto& group : groups)
             if (group.trackIndices.size() != group.roles.size())
-                ok = false;
+                linkGroupsValid = false;
 
-        std::cout << "  verify:        " << (ok ? "PASS" : "FAIL") << std::endl;
+        const bool ok = tracksMatch && everyTrackHasOneClip && nothingArmed
+                        && markersMatch && linkGroupsValid;
+
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("tool", "raw-radio-studio");
+        root->setProperty ("command", "open-project");
+        root->setProperty ("verify", true);
+        root->setProperty ("ok", ok);
+        root->setProperty ("source", project.isRecordingSession() ? "recording-root" : "concert-project");
+        root->setProperty ("root", project.getRoot().getFullPathName());
+        root->setProperty ("slug", project.getSlug());
+        root->setProperty ("concert", project.getConcert());
+        root->setProperty ("sampleRate", project.getSampleRate());
+        root->setProperty ("channels", (int) project.getChannels().size());
+        root->setProperty ("tracks", session.getNumAudioTracks());
+        root->setProperty ("markers", (int) markers.size() - regions);
+        root->setProperty ("regions", regions);
+        root->setProperty ("linkGroups", (int) groups.size());
+        root->setProperty ("studioDir", session.getStudioDirectory().getFullPathName());
+        root->setProperty ("editFile", session.getEditFile().getFullPathName());
+
+        juce::Array<juce::var> warnings;
+
+        for (auto& warning : project.getWarnings())
+            warnings.add (warning);
+
+        for (auto& warning : session.getStudioWarnings())
+            warnings.addIfNotAlreadyThere (warning);
+
+        root->setProperty ("warnings", warnings);
+
+        auto* checks = new juce::DynamicObject();
+        checks->setProperty ("tracksMatch", tracksMatch);
+        checks->setProperty ("oneClipPerTrack", everyTrackHasOneClip);
+        checks->setProperty ("nothingArmed", nothingArmed);
+        checks->setProperty ("markersMatch", markersMatch);
+        checks->setProperty ("linkGroupsValid", linkGroupsValid);
+        root->setProperty ("checks", juce::var (checks));
+
+        std::cout << juce::JSON::toString (juce::var (root), true) << std::endl;
         return ok ? 0 : 1;
     }
 }
@@ -1030,7 +1088,8 @@ int main (int argc, char* argv[])
 
         if (index + 1 >= args.size())
         {
-            std::cerr << "error: usage: --open-project <project-or-recording-dir> [--verify]\n";
+            std::cerr << "error: usage: --open-project <project-or-recording-dir> [--verify]  "
+                         "(--verify: read-only, prints a JSON report and exits 0/1)\n";
             return 2;
         }
 

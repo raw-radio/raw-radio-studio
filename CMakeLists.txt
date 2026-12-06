@@ -427,6 +427,17 @@ juce_generate_juce_header(raw_radio_studio_integration_tests)
 
 add_test(NAME raw_radio_studio_integration_tests COMMAND raw_radio_studio_integration_tests)
 
+# Epic 9 (FR-CM-1/3): the headless `--open-project --verify` contract — a JSON
+# report, exit 0/1 and NO writes into the source session. Needs only the Python
+# standard library; the GUI binary is invoked in its headless diagnostic mode.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND AND NOT WIN32)
+    add_test(NAME raw_radio_studio_open_project_verify
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_open_project_verify.py"
+                $<TARGET_FILE:raw_radio_studio>)
+endif()
+
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------
 # Independent of the CI runner: enable RAW_RADIO_STUDIO_ENABLE_ASAN (above) to
 # instrument our own targets for the RT-safety / crash-path QA pass. Tests that
@@ -450,7 +461,15 @@ raw_radio_studio_apply_sanitizers(raw_radio_studio_integration_tests)
 if(RAW_RADIO_STUDIO_ENABLE_ASAN AND NOT MSVC)
     set(RAW_RADIO_STUDIO_LSAN_SUPPRESSIONS
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
-    set_tests_properties(raw_radio_studio_tests raw_radio_studio_integration_tests
+    set(_rrs_sanitized_tests raw_radio_studio_tests raw_radio_studio_integration_tests)
+
+    # The headless `--verify` test runs the (sanitized) GUI binary; it needs the
+    # same one-shot fontconfig suppression as the console test binaries.
+    if(Python3_Interpreter_FOUND AND NOT WIN32)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_open_project_verify)
+    endif()
+
+    set_tests_properties(${_rrs_sanitized_tests}
         PROPERTIES ENVIRONMENT
             "LSAN_OPTIONS=suppressions=${RAW_RADIO_STUDIO_LSAN_SUPPRESSIONS}")
 endif()

@@ -899,6 +899,14 @@ namespace rrs
         statusLabel.setText (message, juce::dontSendNotification);
     }
 
+    void MainComponent::showWarning (const juce::String& message)
+    {
+        statusMessage = message;
+        statusIsError = false;
+        statusLabel.setColour (juce::Label::textColourId, brand::warning);
+        statusLabel.setText (message, juce::dontSendNotification);
+    }
+
     //==============================================================================
     void MainComponent::confirmUnsavedChanges (const juce::String& title, std::function<void()> onProceed,
                                                std::function<void()> onCancel)
@@ -1093,8 +1101,8 @@ namespace rrs
                                           return;
                                       }
 
-                                      // FR-CM-7: read-only provenance in the title.
-                                      sessionProvenanceTitle = loaded.project->getConcert();
+                                      // FR-CM-7: `onSessionOpened()` reads the
+                                      // provenance from the opened session.
                                       onSessionOpened();
 
                                       const auto provenance = loaded.project->getProvenanceText();
@@ -1103,15 +1111,22 @@ namespace rrs
                                                                + juce::String ((int) session.getMarkers().size())
                                                                + " marker(s)/region(s).";
 
-                                      // A bare recording root has no cm project: the
-                                      // studio writes its state next to the recording.
-                                      // Say so explicitly instead of silently.
-                                      if (loaded.project->isRecordingSession()
-                                          || ! loaded.project->getWarnings().isEmpty())
+                                      // A bare recording root has no cm project (the
+                                      // studio writes its state next to the
+                                      // recording), and skipped markers are metadata
+                                      // notes — warnings, not errors.
+                                      juce::StringArray messages;
+
+                                      for (auto& warning : loaded.project->getWarnings())
+                                          messages.addIfNotAlreadyThere (warning);
+
+                                      for (auto& warning : session.getStudioWarnings())
+                                          messages.addIfNotAlreadyThere (warning);
+
+                                      if (! messages.isEmpty())
                                       {
-                                          juce::StringArray messages (loaded.project->getWarnings());
-                                          messages.add (provenance);
-                                          showStatus (messages.joinIntoString ("  "), true);
+                                          messages.add (provenance + "  -  " + summary);
+                                          showWarning (messages.joinIntoString ("  "));
                                       }
                                       else
                                       {
@@ -1722,9 +1737,15 @@ namespace rrs
         // Remove track can never target a track index from the previous edit.
         selectClip (-1, -1);
 
-        // Concert provenance belongs to the concert-master import only.
-        if (! session.isConcertSession())
-            sessionProvenanceTitle.clear();
+        // Concert provenance belongs to the concert-master import only. Set it on
+        // every open (startup restore and the ordinary Open chooser take this
+        // path too), never only in the "Open concert session" handler.
+        sessionProvenanceTitle.clear();
+
+        if (session.isConcertSession())
+            if (auto* project = session.getStudioProject())
+                sessionProvenanceTitle = project->getConcert().isNotEmpty() ? project->getConcert()
+                                                                           : project->getSlug();
 
         // Epic 8 phase 2: build the clip-thumbnail cache for the new session's
         // clips now (off the paint path). LW-2: the live-take thumbnails belong to
@@ -4198,19 +4219,29 @@ namespace rrs
             int width = 0;
         };
 
-        // Groups: [New][Open][Save][Save As] · [Close][Import][Normalize][Export]
+        // Groups: [New][Open][Concert][Save][Save As] · [Close][Import][Normalize]
+        // [Export][Export region][Clear region][Stems][Plugins][Routing]
         // [Add track][Remove track][MIDI track][Piano roll] · [Settings][About]
-        // — all icon-only now.
-        BrandButton* const buttons[] = { &newButton, &openButton, &concertButton,
-                                         &saveButton, &saveAsButton,
-                                         &closeButton, &importButton, &normaliseButton, &exportButton,
-                                         &exportRegionButton, &clearRegionButton,
-                                         &stemsButton, &pluginsButton, &routingButton,
-                                         &addTrackButton, &removeTrackButton,
-                                         &midiTrackButton, &pianoRollButton,
-                                         &settingsButton, &aboutButton };
-        const int groups[] = { 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2 };
-        constexpr int numButtons = (int) std::size (buttons);
+        // — all icon-only now. ONE array carries the group of each button: two
+        // parallel arrays previously drifted (20 buttons vs 19 groups) and read
+        // past the end of `groups` on every layout.
+        struct GroupedButton
+        {
+            BrandButton* button;
+            int group;
+        };
+
+        GroupedButton const entries[] = {
+            { &newButton, 0 }, { &openButton, 0 }, { &concertButton, 0 },
+            { &saveButton, 0 }, { &saveAsButton, 0 },
+            { &closeButton, 1 }, { &importButton, 1 }, { &normaliseButton, 1 },
+            { &exportButton, 1 }, { &exportRegionButton, 1 }, { &clearRegionButton, 1 },
+            { &stemsButton, 1 }, { &pluginsButton, 1 }, { &routingButton, 1 },
+            { &addTrackButton, 1 }, { &removeTrackButton, 1 },
+            { &midiTrackButton, 1 }, { &pianoRollButton, 1 },
+            { &settingsButton, 2 }, { &aboutButton, 2 } };
+
+        constexpr int numButtons = (int) std::size (entries);
 
         std::vector<Item> items;
         items.reserve (numButtons + 2);
@@ -4218,15 +4249,15 @@ namespace rrs
 
         for (int i = 0; i < numButtons; ++i)
         {
-            if (groups[i] != lastGroup)
+            if (entries[i].group != lastGroup)
             {
                 if (lastGroup >= 0)
                     items.push_back ({ nullptr, true, dividerWidth });
 
-                lastGroup = groups[i];
+                lastGroup = entries[i].group;
             }
 
-            items.push_back ({ buttons[i], false, buttons[i]->getPreferredWidth() });
+            items.push_back ({ entries[i].button, false, entries[i].button->getPreferredWidth() });
         }
 
         const int left = area.getX();
