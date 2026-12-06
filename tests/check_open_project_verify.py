@@ -108,6 +108,76 @@ def parse_json_report(stdout: str):
     return json.loads(stdout[start:])
 
 
+def check_recorded_session(binary: str, tmp: str) -> int:
+    """R2-A1: a session *written by the studio* must open through `--open-project`.
+
+    `--selftest-concert-session` runs the real `ConcertRecorder` with synthetic
+    take audio (no hardware), so this covers the writer and the loader in one
+    run: `audiofiles/NN_<role>.wav` + `record.json` v3 + `journal.jsonl`.
+    """
+    root = os.path.join(tmp, "recorded-session")
+
+    made = subprocess.run(
+        [binary, "--selftest-concert-session", root, "--roles", "kick,snare,room_l"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if made.returncode != 0:
+        print("selftest-concert-session failed:", file=sys.stderr)
+        print(made.stdout, made.stderr, file=sys.stderr)
+        return 1
+
+    report = parse_json_report(made.stdout)
+    if report.get("ok") is not True or report.get("channels") != 3:
+        print(f"unexpected selftest report: {report}", file=sys.stderr)
+        return 1
+
+    # The session root is `<dest>/<slug>` (cm layout), not the destination.
+    root = report.get("root") or ""
+    if not os.path.isdir(root):
+        print(f"session root does not exist: {root!r}", file=sys.stderr)
+        return 1
+
+    for name in ("record.json", "journal.jsonl", "audiofiles/01_kick.wav",
+                 "audiofiles/02_snare.wav", "audiofiles/03_room_l.wav"):
+        if not os.path.exists(os.path.join(root, name)):
+            print(f"missing session artefact: {name}", file=sys.stderr)
+            return 1
+
+    opened = subprocess.run(
+        [binary, "--open-project", root, "--verify"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if opened.returncode != 0:
+        print(f"recorded session: expected exit 0, got {opened.returncode}", file=sys.stderr)
+        print(opened.stdout, opened.stderr, file=sys.stderr)
+        return 1
+
+    result = parse_json_report(opened.stdout)
+    if result.get("ok") is not True:
+        print(f"recorded session did not verify: {result}", file=sys.stderr)
+        return 1
+    if result.get("source") != "recording-root":
+        print(f"expected source=recording-root, got {result.get('source')!r}", file=sys.stderr)
+        return 1
+    if result.get("tracks") != 3 or result.get("channels") != 3:
+        print(f"expected 3 tracks/channels, got {result}", file=sys.stderr)
+        return 1
+    if result.get("regions") != 0:
+        print(f"expected 0 regions, got {result.get('regions')}", file=sys.stderr)
+        return 1
+
+    # --verify is read-only: opening the recording must not write studio state.
+    if os.path.exists(os.path.join(root, "studio")):
+        print("--verify wrote <root>/studio/ for the recorded session", file=sys.stderr)
+        return 1
+
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check_open_project_verify.py <raw-radio-studio binary>", file=sys.stderr)
@@ -124,6 +194,11 @@ def main() -> int:
         return 0
 
     with tempfile.TemporaryDirectory(prefix="rrs-open-project-") as tmp:
+        status = check_recorded_session(binary, tmp)
+
+        if status != 0:
+            return status
+
         project = os.path.join(tmp, "cm-project")
         manifest = write_project(project, ["mic_1", "mic_2", "room_l", "room_r"])
 

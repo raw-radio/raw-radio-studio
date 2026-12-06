@@ -91,6 +91,14 @@ namespace rrs
             read-only and builds the studio session from it. Writes only into
             `<session>/studio/`. */
         void openConcertSession();
+        /** Epic 9 (R2-A1): records a new concert-master recording session — one
+            mono 24-bit/48 kHz WAV per channel named `NN_<role>.wav`, plus
+            `record.json` + `journal.jsonl` next to it, so the result opens in
+            `cm-record`/`cm import` without conversion. */
+        void recordConcertSession();
+        /** The "Concert" button dropdown: open an existing session or record a
+            new one. */
+        void showConcertMenu();
         void closeSession();
         void saveSession();
         void saveSessionAs();

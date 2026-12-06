@@ -30,6 +30,30 @@ namespace rrs
 {
     namespace te = tracktion;
 
+    namespace
+    {
+        /** Role list for a device with `channels` inputs: the cm preset that
+            matches exactly (`band-18`, `band-8`, `board-2`), otherwise generic
+            `mic_1..mic_N` roles. */
+        juce::StringArray defaultConcertRoles (int channels)
+        {
+            for (auto& presetId : ConcertSessionPlan::presetIds())
+            {
+                const auto roles = ConcertSessionPlan::presetRoles (presetId);
+
+                if (roles.size() == channels)
+                    return roles;
+            }
+
+            juce::StringArray roles;
+
+            for (int i = 1; i <= juce::jmax (1, channels); ++i)
+                roles.add (ConcertSessionPlan::defaultRole (i));
+
+            return roles;
+        }
+    }
+
     MainComponent::MainComponent()
     {
         loadSettings();
@@ -144,8 +168,8 @@ namespace rrs
         // cm project is never confused with a `.tracktionedit` session.
         concertButton.setIconName ("waveform");
         concertButton.setIconOnly (true);
-        concertButton.setTooltip ("Open a concert session (concert-master project or recording root) "
-                                  "read-only: one track per channel, roles, regions and markers");
+        concertButton.setTooltip ("Concert session: open a concert-master project/recording read-only, "
+                                  "or record a new cm-compatible session (record.json + audiofiles/NN_role.wav)");
         saveButton.setIconName ("floppy-disk");
         saveButton.setIconOnly (true);
         saveButton.setTooltip ("Save session");
@@ -304,7 +328,7 @@ namespace rrs
 
         newButton.onClick       = [this] { newSession(); };
         openButton.onClick      = [this] { openSession(); };
-        concertButton.onClick   = [this] { openConcertSession(); };
+        concertButton.onClick   = [this] { showConcertMenu(); };
         closeButton.onClick     = [this] { closeSession(); };
         saveButton.onClick      = [this] { saveSession(); };
         saveAsButton.onClick    = [this] { saveSessionAs(); };
@@ -1060,6 +1084,30 @@ namespace rrs
         });
     }
 
+    void MainComponent::showConcertMenu()
+    {
+        if (exportInProgress || stemsInProgress)
+            return;
+
+        juce::PopupMenu menu;
+        menu.addItem (1, "Open concert session…");
+        menu.addItem (2, "Record a concert session…");
+
+        auto safeThis = juce::Component::SafePointer<MainComponent> (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&concertButton),
+                            [safeThis] (int result)
+                            {
+                                if (safeThis == nullptr)
+                                    return;
+
+                                if (result == 1)
+                                    safeThis->openConcertSession();
+                                else if (result == 2)
+                                    safeThis->recordConcertSession();
+                            });
+    }
+
     void MainComponent::openConcertSession()
     {
         if (exportInProgress || stemsInProgress)
@@ -1132,6 +1180,141 @@ namespace rrs
                                       {
                                           showStatus (provenance + "  -  " + summary);
                                       }
+                                  });
+        });
+    }
+
+    void MainComponent::recordConcertSession()
+    {
+        if (exportInProgress || stemsInProgress || session.isRecording())
+            return;
+
+        confirmUnsavedChanges ("Record concert session", [this]
+        {
+            auto startDir = lastDirectories != nullptr
+                                ? lastDirectories->getDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                 paths::projectsDirectory())
+                                : paths::projectsDirectory();
+
+            auto chooser = std::make_shared<juce::FileChooser> (
+                "Destination folder for the concert session", startDir);
+
+            chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectDirectories,
+                                  [this, chooser] (const juce::FileChooser& fc)
+                                  {
+                                      const auto parent = fc.getResult();
+
+                                      if (parent == juce::File())
+                                          return;
+
+                                      if (lastDirectories != nullptr)
+                                          lastDirectories->rememberDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                              parent);
+
+                                      const int deviceChannels = juce::jmax (1, audio.getNumActiveInputChannels());
+
+                                      auto* window = new juce::AlertWindow (
+                                          "Record a concert session",
+                                          "Writes one mono 24-bit / 48 kHz WAV per channel to "
+                                          "audiofiles/NN_<role>.wav, plus record.json and "
+                                          "journal.jsonl, so cm-record and `cm import` read the "
+                                          "session without conversion.",
+                                          juce::MessageBoxIconType::NoIcon);
+
+                                      window->addTextEditor ("concert",
+                                                             "Concert "
+                                                                 + juce::Time::getCurrentTime()
+                                                                       .formatted ("%Y-%m-%d"),
+                                                             "Concert name");
+                                      window->addTextEditor ("slug", "",
+                                                             "Session folder (a-z, 0-9, -; empty = from the name)");
+
+                                      auto presetIds = ConcertSessionPlan::presetIds();
+                                      presetIds.insert (0, "custom");
+                                      window->addComboBox ("preset", presetIds, "Channel preset");
+                                      auto* presetBox = window->getComboBoxComponent ("preset");
+
+                                      window->addTextEditor ("roles",
+                                                             defaultConcertRoles (deviceChannels)
+                                                                 .joinIntoString (","),
+                                                             "Roles (comma-separated, one per channel)");
+                                      auto* rolesEditor = window->getTextEditor ("roles");
+
+                                      presetBox->onChange = [presetBox, rolesEditor]
+                                      {
+                                          const auto preset = presetBox->getText();
+
+                                          if (preset == "custom")
+                                              return;
+
+                                          const auto roles = ConcertSessionPlan::presetRoles (preset);
+
+                                          if (! roles.isEmpty())
+                                              rolesEditor->setText (roles.joinIntoString (","),
+                                                                    juce::dontSendNotification);
+                                      };
+
+                                      window->addButton ("Record", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                                      window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+                                      juce::Component::SafePointer<MainComponent> safe (this);
+
+                                      window->enterModalState (true,
+                                          juce::ModalCallbackFunction::create (
+                                              [safe, window, parent] (int result)
+                                              {
+                                                  if (safe == nullptr || result != 1)
+                                                      return;
+
+                                                  ConcertSessionRequest request;
+                                                  request.parentDirectory = parent;
+                                                  request.concert = window->getTextEditor ("concert")->getText();
+                                                  request.slug = window->getTextEditor ("slug")->getText();
+                                                  request.presetId = window->getComboBoxComponent ("preset")->getText();
+
+                                                  juce::StringArray roles;
+                                                  roles.addTokens (window->getTextEditor ("roles")->getText(), ",;", "");
+                                                  roles.trim();
+                                                  roles.removeEmptyStrings();
+                                                  request.roles = roles;
+
+                                                  if (! safe->session.beginConcertRecording (request))
+                                                  {
+                                                      safe->showStatus (safe->session.getLastError(), true);
+                                                      return;
+                                                  }
+
+                                                  const auto root = safe->session.getConcertSessionRoot();
+                                                  safe->onSessionOpened();
+
+                                                  const auto channels = juce::String (request.roles.size());
+
+                                                  // The engine may need one message-loop
+                                                  // cycle to bind the input devices; the
+                                                  // session retries arming itself, so a
+                                                  // short delay makes "create → record"
+                                                  // one action.
+                                                  juce::Component::SafePointer<MainComponent> delayed (safe);
+                                                  juce::Timer::callAfterDelay (250, [delayed, root, channels]
+                                                  {
+                                                      if (delayed == nullptr)
+                                                          return;
+
+                                                      if (! delayed->session.record())
+                                                      {
+                                                          delayed->showStatus (delayed->session.getLastError(), true);
+                                                          return;
+                                                      }
+
+                                                      delayed->showStatus ("Recording concert session \""
+                                                                           + root.getFileName() + "\": "
+                                                                           + channels + " channel(s) into "
+                                                                           + root.getFullPathName());
+                                                      delayed->refreshTransportUi();
+                                                  });
+                                              }),
+                                          true);
                                   });
         });
     }

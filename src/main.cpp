@@ -64,6 +64,15 @@ namespace
     //                                         render it through a built-in
     //                                         stand-in instrument and report the
     //                                         measured level (Epic 5 FR-MIDI-3).
+    //   * `--selftest-concert-session <dir>`   write a complete cm-compatible
+    //                                         recording session (record.json v3,
+    //                                         journal.jsonl, audiofiles/NN_role.wav)
+    //                                         from synthetic audio — no hardware
+    //                                         (Epic 9 R2-A1 format acceptance).
+    //   * `--record-session <dir>`             record a cm-compatible session with
+    //                                         the real input device and stop after
+    //                                         `--seconds` (Epic 9 R2-A1 hardware
+    //                                         acceptance).
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -852,6 +861,188 @@ namespace
         std::cout << juce::JSON::toString (juce::var (root), true) << std::endl;
         return ok ? 0 : 1;
     }
+
+    // Epic 9 (stage R2-A1) headless acceptance hook: record a concert-master
+    // compatible session with the real capture path and stop after `seconds`.
+    //   raw-radio-studio --record-session <dest> [--roles a,b,c] [--concert "Name"]
+    //                    [--slug folder] [--preset band-18] [--seconds 10]
+    // Prints a summary and exits 0 only when the session was finalized.
+    // Epic 9 (stage R2-A1) headless acceptance hook: write a complete concert
+    // session with synthetic take audio (no audio device, no engine), so the
+    // writer and the `--open-project` loader can be checked in one CI run and the
+    // result can be fed to `cm import --recording` / `cm-record verify`.
+    //   raw-radio-studio --selftest-concert-session <dest> [--roles a,b,c]
+    int runSelfTestConcertSession (const juce::String& destination, const juce::StringArray& rolesIn)
+    {
+        rrs::ConcertSessionRequest request;
+        request.parentDirectory = juce::File (destination);
+        request.concert = "Studio self-test";
+        request.roles = ! rolesIn.isEmpty() ? rolesIn
+                                            : juce::StringArray { "kick", "snare", "room_l", "room_r" };
+        request.deviceKind = "synthetic";
+        request.deviceName = "Synthetic (selftest)";
+        request.deviceBackend = "none";
+
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+
+        if (! rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings))
+        {
+            std::cerr << "error: " << error << std::endl;
+            return 1;
+        }
+
+        rrs::ConcertRecorder recorder (plan);
+
+        if (! recorder.begin (error))
+        {
+            std::cerr << "error: " << error << std::endl;
+            return 1;
+        }
+
+        const auto frames = (juce::int64) (48000 * 0.15);
+        juce::WavAudioFormat wav;
+
+        for (auto& channel : plan.getChannels())
+        {
+            const auto file = plan.fileForChannel (channel.index);
+            file.getParentDirectory().createDirectory();
+            file.deleteFile();
+
+            juce::AudioBuffer<float> buffer (1, (int) frames);
+            buffer.clear();
+
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                buffer.setSample (0, i, 0.05f * std::sin ((float) i * 0.01f * (float) channel.index));
+
+            {
+                std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+                auto writer = wav.createWriterFor (stream,
+                                                   juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0)
+                                                       .withNumChannels (1)
+                                                       .withBitsPerSample (24));
+
+                if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+                {
+                    std::cerr << "error: could not write " << file.getFullPathName() << std::endl;
+                    return 1;
+                }
+            }
+
+            recorder.noteTakeFile (channel.index, file);
+        }
+
+        recorder.tick();
+
+        if (! recorder.finalize (/*synchronousHashes=*/true))
+        {
+            std::cerr << "error: " << recorder.getLastError() << std::endl;
+            return 1;
+        }
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "selftest-concert-session");
+        report->setProperty ("ok", plan.getRecordFile().existsAsFile());
+        report->setProperty ("root", plan.getRoot().getFullPathName());
+        report->setProperty ("recordJson", plan.getRecordFile().getFullPathName());
+        report->setProperty ("channels", (int) plan.getChannels().size());
+        report->setProperty ("frames", recorder.getTakeFrames());
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        return plan.getRecordFile().existsAsFile() ? 0 : 1;
+    }
+
+    int runRecordConcertSession (const juce::String& destination,
+                                 const juce::StringArray& roles,
+                                 const juce::String& concert,
+                                 const juce::String& slug,
+                                 const juce::String& preset,
+                                 double seconds)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        if (! audio.hasActiveDevice() || audio.getNumActiveInputChannels() <= 0)
+        {
+            std::cerr << "error: no audio input device is open ("
+                      << audio.getLastError() << ")\n";
+            return 1;
+        }
+
+        const int deviceChannels = audio.getNumActiveInputChannels();
+
+        rrs::ConcertSessionRequest request;
+        request.parentDirectory = juce::File (destination);
+        request.concert = concert;
+        request.slug = slug;
+        request.presetId = preset;
+        request.roles = roles;
+
+        if (request.roles.isEmpty())
+        {
+            auto presetRoles = rrs::ConcertSessionPlan::presetRoles (preset);
+
+            if (presetRoles.size() == deviceChannels)
+                request.roles = presetRoles;
+            else
+                for (int i = 1; i <= deviceChannels; ++i)
+                    request.roles.add (rrs::ConcertSessionPlan::defaultRole (i));
+        }
+
+        if (! session.beginConcertRecording (request))
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        const auto root = session.getConcertSessionRoot();
+
+        std::cout << "record-session: " << root.getFullPathName()
+                  << " (" << request.roles.size() << " ch, 48 kHz, 24-bit mono)" << std::endl;
+
+        // Let the engine finish building its wave-device list and let the session
+        // timer arm the tracks (the same wait the UI would have naturally).
+        for (int i = 0; i < 20 && session.needsConcertArming(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        if (! session.record())
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + juce::jmax (0.5, seconds) * 1000.0;
+
+        while (juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        session.stop();
+
+        for (int i = 0; i < 100 && ! session.hasConcertTake(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        const auto* recorder = session.getConcertRecorder();
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "record-session");
+        report->setProperty ("ok", session.hasConcertTake());
+        report->setProperty ("root", root.getFullPathName());
+        report->setProperty ("recordJson", root.getChildFile ("record.json").getFullPathName());
+        report->setProperty ("journal", root.getChildFile ("journal.jsonl").getFullPathName());
+        report->setProperty ("channels", (int) request.roles.size());
+        report->setProperty ("frames", recorder != nullptr ? juce::var (recorder->getTakeFrames()) : juce::var());
+        report->setProperty ("xruns", recorder != nullptr ? juce::var (recorder->getXrunCount()) : juce::var());
+        report->setProperty ("finalized", session.hasConcertTake());
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        return session.hasConcertTake() ? 0 : 1;
+    }
 }
 
 class RawRadioStudioApplication final : public juce::JUCEApplication
@@ -1094,6 +1285,73 @@ int main (int argc, char* argv[])
         }
 
         return runOpenConcertProject (args[index + 1], args.contains ("--verify"));
+    }
+
+    if (args.contains ("--selftest-concert-session"))
+    {
+        const auto index = args.indexOf ("--selftest-concert-session");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --selftest-concert-session <dest-folder> [--roles a,b,c]\n";
+            return 2;
+        }
+
+        juce::StringArray roles;
+        const auto rolesIndex = args.indexOf ("--roles");
+
+        if (rolesIndex >= 0 && rolesIndex + 1 < args.size())
+        {
+            roles.addTokens (args[rolesIndex + 1], ",;", "");
+            roles.trim();
+            roles.removeEmptyStrings();
+        }
+
+        return runSelfTestConcertSession (args[index + 1], roles);
+    }
+
+    if (args.contains ("--record-session"))
+    {
+        const auto index = args.indexOf ("--record-session");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --record-session <dest-folder> [--roles a,b,c] "
+                         "[--concert \"Name\"] [--slug folder] [--preset band-18] [--seconds 10]\n";
+            return 2;
+        }
+
+        const auto destination = args[index + 1];
+
+        auto valueAfter = [&args] (const juce::String& flag)
+        {
+            const auto flagIndex = args.indexOf (flag);
+
+            if (flagIndex < 0 || flagIndex + 1 >= args.size())
+                return juce::String();
+
+            return args[flagIndex + 1];
+        };
+
+        juce::StringArray roles;
+        const auto rolesText = valueAfter ("--roles");
+
+        if (rolesText.isNotEmpty())
+        {
+            roles.addTokens (rolesText, ",;", "");
+            roles.trim();
+            roles.removeEmptyStrings();
+        }
+
+        const auto concert = valueAfter ("--concert");
+        const auto secondsText = valueAfter ("--seconds");
+        const double seconds = secondsText.isNotEmpty() ? secondsText.getDoubleValue() : 10.0;
+
+        return runRecordConcertSession (destination, roles,
+                                        concert.isNotEmpty() ? concert : juce::String ("Concert"),
+                                        valueAfter ("--slug"),
+                                        valueAfter ("--preset"),
+                                        seconds);
     }
 
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
