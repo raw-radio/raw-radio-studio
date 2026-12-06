@@ -10,14 +10,32 @@ overdub → rough mix → export** — not beat-making. It is a **standalone,
 local-only** application: no accounts, no cloud, no integration with any web
 service (finished recordings are uploaded by hand, outside the app).
 
+> **Direction: the concert pipeline — record, mix, master** (planned, not implemented).
+> The studio is being extended into the studio's single application for concert
+> sessions recorded by the sibling **`concert-master`** pipeline: it will **record**
+> 18–32 channels into a `cm`-compatible session directory (own writer thread,
+> journal, RF64, crash recovery), open that session — or one recorded by `cm-record` —
+> **read-only** with its markers and regions, mix it with third-party plugins,
+> master it to a LUFS / true-peak target and deliver 24-bit WAV. No DSP of our own,
+> no external DAW, no bit-exact reproducibility promise, no MP3 in-app, and no
+> live-concert switch until soak parity passes.
+> See [`docs/STUDIO_SPEC.md` §3.10](docs/STUDIO_SPEC.md#310-concert-recording--native-recorder-planned)
+> (recording) and [§3.9](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host)
+> (mixing/mastering), plus [ADR 0001](docs/adr/0001-mixing-mastering-in-studio.md) …
+> [ADR 0005](docs/adr/0005-recorder-switch-gate.md).
+
 > **Status: pre-alpha (v0.1.3).** Epics 0–5 are **delivered**: capture/monitor/export,
 > multitrack device-agnostic I/O with software cue mixes, a mixer with routing and
 > **VST3 / LV2 / AU** plugin hosting, clip editing (fades, comping,
 > time-stretch), and MIDI with a piano roll and virtual instruments. **Epics 6–7**
-> (auto-update + packaging polish, and hardening/hardware acceptance) are **open**.
-> The living per-epic status is in the `docs/EPIC*_GAPS.md` files (see the
+> (auto-update + packaging polish, and hardening/hardware acceptance) are **open**;
+> **Epic 8** (Arrangement UX) is **defined but not started**; **Epic 9** (concert
+> pipeline) has stage **R1 — read-only concert-master session import — delivered**
+> on `feat/mix-mastering` (not yet merged or tagged), with stages R2–R7 open
+> (see [`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)). The living per-epic status is in
+> the `docs/EPIC*_GAPS.md` files (see the
 > [docs index](docs/README.md)); the canonical roadmap is
-> [`docs/STUDIO_SPEC.md §9`](docs/STUDIO_SPEC.md#9-roadmap-epics-07).
+> [`docs/STUDIO_SPEC.md §9`](docs/STUDIO_SPEC.md#9-roadmap-epics-09).
 
 ## Features
 
@@ -31,14 +49,40 @@ service (finished recordings are uploaded by hand, outside the app).
 | **5 — MIDI + virtual instruments** | MIDI input + routing, MIDI recording, piano-roll editing, and virtual-instrument hosting (instrument slot separate from the effect chain); MIDI and audio coexist and export together. | ✅ |
 | **6 — Auto-update + packaging polish** | Sparkle (macOS) / AppImageUpdate (Linux); release automation. | ⏳ open |
 | **7 — Hardening** | Crash-recovery UX, performance validation (16 tracks, ~32 plugins, < 10 ms), scanner-crash isolation, soak testing; on-hardware acceptance. | ⏳ open |
+| **8 — Arrangement UX** | Device sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording (see [`EPIC8_GAPS.md`](docs/EPIC8_GAPS.md)). | ⏳ defined, not started |
+| **9 — Concert pipeline** | *Planned:* (R2) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, writer thread, RF64, preallocation/disk guard, device-loss auto-stop, presets, per-channel meters/arming, monitoring) — gated by soak parity; (R1, **delivered**) open a session **read-only** (markers → named regions); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, NFR-CAP-*, NFR-MM-* in [`STUDIO_SPEC.md §3.10/§3.9/§4.9/§4.8`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ⏳ **R1 delivered**; R2–R7 open |
 
 ## Known limitations
 
 - **One audio device at a time.** The engine opens a single input device and a
   single output device (no multi-interface aggregation); all I/O therefore shares
   one clock, with no cross-device drift compensation or resampling.
-- **Metering is 2 channels** per track/master (L/R) — no per-channel meters beyond
-  stereo.
+- **Metering is 2 channels** per track/master (L/R), drawn as **one bar** showing
+  `max(L,R)` — no per-channel meters and no separate L/R bars yet.
+- **No horizontal time zoom** — the timeline always fits the whole session
+  (pixels-per-second zoom is Epic 8 phase 4, FR-MM-14).
+- **Imported markers and regions are not drawn.** Epic 9 stage R1 imports a concert-master
+  session's markers/regions into the Edit (FR-CM-2), but the timeline has no marker bar, hit
+  testing or zoom-to-region yet; there is no fader/pan **automation** either
+  (`AutomatableParameter` exists upstream but is not wired, FR-ED-7 / FR-MM-6, Epic 9 R4/R5).
+- **The master bus has no plugin-chain UI** — `PluginBrowser` inserts effects on
+  tracks only (FR-MM-8, planned).
+- **No loudness meter or mastering render yet** — a concert-master session can be opened
+  **read-only** (Epic 9 stage R1), but there is no LUFS meter and no LUFS/true-peak render: mixes
+  are today's WAV exports, not normalised masters (Epic 9 R6, see
+  [`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)).
+- **No concert recorder yet.** Capture today is the tracking path: there is no
+  18–32-channel arm/record UI, meters are a two-channel accumulator
+  (`peak[2]`/`rms[2]`), and there is no `record.json`/`journal.jsonl`, no
+  preallocation, no disk guard and no device-loss auto-stop (Epic 9 stage R2).
+- **Live concerts are still recorded with `cm-record`.** The studio's recorder may
+  replace it only after soak parity (2 h × 18 ch, 3 h × 32 ch, `cm-record verify`
+  green, `kill -9` drill) — see [`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md).
+  Until then the studio records training sessions only.
+- **`WavRepair` does not handle RF64**: it reports an RF64 take as `consistent`
+  without examining it (a take never reaches 4 GiB, a concert channel can).
+- **RF64 writing itself is JUCE's** and untested here above 4 GiB: the switch
+  happens at ≈ 8.28 h per 24-bit/48 kHz mono channel, so no current test covers it.
 - **No punch-in/out and no loop-recording** (FR-REC-7, a `[target]`).
 - **Master and submix-folder (bus) outputs cannot be routed to a specific physical
   output pair** — only individual audio tracks and cue returns can be assigned to a
@@ -144,6 +188,14 @@ multi-out interface) is verified manually.
   what is delivered and exactly which items remain open.
 - [`DEPENDENCIES.md`](DEPENDENCIES.md) — pinned submodules and the JUCE ↔
   Tracktion compatibility verdict.
+- **[`docs/adr/`](docs/adr/README.md)** — Architecture Decision Records (0001:
+  mixing & mastering in the studio / determinism trade-off; 0002: the
+  concert-master session-import contract; 0003: native recorder vs supervisor;
+  0004: cm-compatible recording format + delegated verify/repair; 0005: the
+  recorder switch gate).
+- **[`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md)** — the two soak protocols
+  (2 h × 18 ch, 3 h × 32 ch), what to measure, the `kill -9` and RF64 drills, and
+  the gate sign-off table.
 - [`docs/README.md`](docs/README.md) — documentation index.
 
 ## Contributing

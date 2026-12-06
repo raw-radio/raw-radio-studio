@@ -4,9 +4,9 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.7.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.9.0). It
 defines the product vision, functional and non-functional requirements,
-architecture, licensing, build/CI/release plan, and the Epic 0–8 roadmap with
+architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
 
 It is a living document, versioned in git and changed via PR only. It lives in
@@ -43,6 +43,25 @@ licensing/corresponding-source section).
   ASan-before-release gate and the integration-suite flake.
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
   status; **phase 1a delivered**, phases 1b/2/3/4/5 open.
+- [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
+  master) live status; **stage R1 (read-only concert-master session import)
+  delivered**, stages R2–R7 open, with the R1 known limitations and the
+  unresolved acceptance-fixture (G0) discrepancy.
+- [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
+  (stages R1…R7, acceptance checklists, gates G0–G14, risks).
+- [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
+  mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`
+  stays the deterministic reference); **0002** concert-master session import
+  (read-only, file-based, markers → named regions, `<cm-project>/studio/`);
+  **0003** native recorder instead of a supervisor over `cm-record`; **0004**
+  cm-compatible recording format (RF64 from JUCE, `verify`/`repair` delegated);
+  **0005** the recorder switch gate (soak parity before live concerts). They
+  expand decisions D26–D31 in `STUDIO_SPEC.md` §12; requirements are FR-CM-*,
+  FR-MM-*, FR-CAP-*, NFR-MM-* and NFR-CAP-* in §3.9 / §3.10 / §4.8 / §4.9.
+- [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — concert-recorder soak protocol and
+  gate: 2 h × 18 ch and 3 h × 32 ch runs, metrics (xruns, lost frames, channel
+  lengths, size, `cm-record verify`), the `kill -9` recovery drill, the separate
+  ≥ 9 h RF64 drill, and the sign-off table. **Not yet run.**
 
 Build runbook, compatibility notes, and CI/release notes will be expanded as
 later epics land.
