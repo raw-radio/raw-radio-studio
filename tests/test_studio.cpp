@@ -4075,7 +4075,7 @@ TEST_CASE ("ConcertRecorder writes a cm-compatible session (record.json v3, jour
 
     for (int i = 1; i <= 3; ++i)
     {
-        const auto file = writeTakeWav (plan.fileForChannel (i), frames);
+        const auto file = writeTakeWav (recorder.segmentFileFor (i, 1), frames);
         REQUIRE (file.existsAsFile());
         recorder.noteTakeFile (i, file);
     }
@@ -4357,7 +4357,7 @@ TEST_CASE ("ConcertRecorder reports a missing channel as degraded and fills hash
     REQUIRE (recorder.begin (error));
 
     // Only the first channel produced a file.
-    const auto file = writeTakeWav (plan.fileForChannel (1), 4800);
+    const auto file = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
     recorder.noteTakeFile (1, file);
     recorder.tick();
 
@@ -4392,7 +4392,7 @@ TEST_CASE ("ConcertRecorder reports a missing channel as degraded and fills hash
     if (sawHash)
         CHECK (recorder.readRecordJson().getProperty ("files", juce::var()).getArray()
                    ->getReference (0).getProperty ("sha256", juce::var()).toString()
-               == rrs::ConcertRecorder::sha256OfFile (file));
+               == rrs::ConcertRecorder::sha256OfFile (plan.fileForChannel (1)));
 
     // A session with no audio at all is `failed`, with the empty timeline.
     auto secondParent = studioUnitScratchDir ("concert-empty");
@@ -4469,18 +4469,33 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
     rrs::ConcertRecorder recorder (plan);
     REQUIRE (recorder.begin (error));
 
-    // Channel 1 records normally; channel 2 is deleted mid-take (the engine
-    // "discards" it) after the recorder already linked it.
-    const auto first = writeTakeWav (plan.fileForChannel (1), 4800);
-    const auto second = writeTakeWav (plan.fileForChannel (2), 2400);
+    // Segment 1: channel 1 writes 4800 frames, channel 2 writes 2400 and is then
+    // deleted by the engine (`clearNodes()` -> `deleteFile()`), exactly like the
+    // real discard. The take restarts into segment 2 and both segments are
+    // concatenated at finalize.
+    const auto first = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    const auto second = writeTakeWav (recorder.segmentFileFor (2, 1), 2400);
     recorder.noteTakeFile (1, first);
     recorder.noteTakeFile (2, second);
     recorder.tick();
     CHECK (recorder.getTakeFrames() == 2400);
 
-    REQUIRE (second.deleteFile());          // `clearNodes()` → deleteFile()
+    REQUIRE (second.deleteFile());          // the engine discards segment 1
     recorder.tick();
     CHECK (recorder.wasInterrupted());
+    CHECK (recorder.segmentLost());
+
+    recorder.beginSegment (2);
+    const auto firstB = writeTakeWav (recorder.segmentFileFor (1, 2), 1600);
+    const auto secondB = writeTakeWav (recorder.segmentFileFor (2, 2), 1600);
+    recorder.noteTakeFile (1, firstB);
+    recorder.noteTakeFile (2, secondB);
+    recorder.tick();
+
+    // Both channels now hold segment 1 + segment 2 (getTakeFrames is the MIN).
+    CHECK (recorder.getTakeFrames() == 2400 + 1600);
+    CHECK_FALSE (recorder.segmentLost());
+    CHECK (recorder.getRestartCount() == 1);
 
     REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
 
@@ -4502,18 +4517,33 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
     REQUIRE (files != nullptr);
     REQUIRE (files->size() == 2);
 
-    for (auto& entry : *files)
+    // Channel 1: 4800 + 1600; channel 2: 2400 (segment 1, preserved through the
+    // hard-link twin) + 1600. The assembled file is the exact concatenation.
+    const juce::int64 expectedFrames[2] = { 6400, 4000 };
+
+    for (int i = 0; i < 2; ++i)
     {
+        const auto& entry = files->getReference (i);
         const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        INFO (file.getFullPathName());
         REQUIRE (file.existsAsFile());
 
         const auto info = rrs::ConcertRecorder::readWavInfo (file);
         REQUIRE (info.valid);
+        CHECK (info.channels == 1);
+        CHECK (info.bitsPerSample == 24);
+        CHECK (info.frames == expectedFrames[i]);
         CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
         CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+        CHECK ((juce::int64) entry.getProperty ("bytes", juce::var()) == expectedFrames[i] * 3);
         CHECK (entry.getProperty ("sha256", juce::var()).toString()
                == rrs::ConcertRecorder::sha256OfFile (file));
     }
+
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("durationSec", juce::var()).isDouble());
+    REQUIRE (recorder.getGaps().size() == 1);
+    CHECK (recorder.getGaps()[0].frames >= 0);
 
     CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
 

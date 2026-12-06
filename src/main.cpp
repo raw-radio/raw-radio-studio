@@ -9,6 +9,7 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <atomic>
 #include <iostream>
 #include <memory>
@@ -906,7 +907,7 @@ namespace
 
         for (auto& channel : plan.getChannels())
         {
-            const auto file = plan.fileForChannel (channel.index);
+            const auto file = recorder.segmentFileFor (channel.index, 1);
             file.getParentDirectory().createDirectory();
             file.deleteFile();
 
@@ -960,7 +961,8 @@ namespace
                                  const juce::String& concert,
                                  const juce::String& slug,
                                  const juce::String& preset,
-                                 double seconds)
+                                 double seconds,
+                                 double churnAfterSeconds = 0.0)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -1056,36 +1058,120 @@ namespace
                                                : juce::Time::getMillisecondCounterHiRes())
                             + juce::jmax (0.5, seconds) * 1000.0;
 
+        // Diagnostic (`--churn-after <s>`): force the engine's own mid-take context
+        // rebuild, which is what discards a running recording on real hardware
+        // (`DeviceManager::reloadAllContextDevices()`); the recorder must restart
+        // the take into a new segment and keep every sample.
+        double churnAt = 0.0;
+
+        if (churnAfterSeconds > 0.0 && startedAt > 0.0)
+        {
+            churnAt = startedAt + churnAfterSeconds * 1000.0;
+            std::cout << "record-session: simulating a context rebuild after "
+                      << churnAfterSeconds << " s" << std::endl;
+        }
+
+        bool churnDone = false;
+
         // Stop at the end of the window, or as soon as the session is finalized
         // (the engine can end a take on its own when it reloads the device list).
         while (! session.hasConcertTake() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            if (churnAt > 0.0 && ! churnDone && juce::Time::getMillisecondCounterHiRes() >= churnAt)
+            {
+                churnDone = true;
+
+                // `setDefaultMidiInDevice` -> rescanMidiDeviceList() +
+                // reloadAllContextDevices(): exactly the engine path that discards
+                // a running recording (`EditPlaybackContext::releaseDeviceList`).
+                // A MIDI toggle is used instead of an audio-device switch so the
+                // audio device itself stays healthy on a loopback card.
+                auto& dm = audio.deviceManager();
+                bool injected = false;
+
+                const auto currentMidi = dm.getDefaultMidiInDeviceID();
+
+                for (int i = 0; i < dm.getNumMidiInDevices() && ! injected; ++i)
+                    if (auto device = dm.getMidiInDevice (i))
+                        if (device->isEnabled() && device->getDeviceID() != currentMidi)
+                        {
+                            dm.setDefaultMidiInDevice (device->getDeviceID());
+                            injected = true;
+                        }
+
+                if (! injected)
+                {
+                    const auto current = dm.getDefaultWaveInDeviceID();
+                    juce::String other;
+
+                    for (int i = 0; i < dm.getNumWaveInDevices() && other.isEmpty(); ++i)
+                        if (auto* device = dm.getWaveInDevice (i))
+                            if (device->isEnabled() && device->getDeviceID() != current)
+                                other = device->getDeviceID();
+
+                    if (other.isNotEmpty())
+                        dm.setDefaultWaveInDevice (other);
+                }
+
+                std::cout << "record-session: context rebuild injected" << std::endl;
+            }
+
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        }
 
         session.stop();
 
         for (int i = 0; i < 100 && ! session.hasConcertTake(); ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
 
+        // Snapshot the take BEFORE closing: `close()` drops the recorder.
         const auto* recorder = session.getConcertRecorder();
+        const bool finalized = session.hasConcertTake();
+        const auto takeFrames = recorder != nullptr ? recorder->getTakeFrames() : (juce::int64) 0;
+        const int xruns = recorder != nullptr ? recorder->getXrunCount() : 0;
+        const bool interrupted = recorder != nullptr && recorder->wasInterrupted();
+        const int restarts = recorder != nullptr ? recorder->getRestartCount() : 0;
+        const int segments = recorder != nullptr ? recorder->getSegmentIndex() : 0;
+
+        juce::Array<juce::var> gaps;
+
+        if (recorder != nullptr)
+            for (auto& gap : recorder->getGaps())
+            {
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty ("startFrame", gap.startFrame);
+                entry->setProperty ("frames", gap.frames);
+                entry->setProperty ("seconds", (double) gap.frames / 48000.0);
+                gaps.add (juce::var (entry));
+            }
 
         auto* report = new juce::DynamicObject();
         report->setProperty ("tool", "raw-radio-studio");
         report->setProperty ("command", "record-session");
-        report->setProperty ("ok", session.hasConcertTake());
+        report->setProperty ("ok", finalized);
         report->setProperty ("root", root.getFullPathName());
         report->setProperty ("recordJson", root.getChildFile ("record.json").getFullPathName());
         report->setProperty ("journal", root.getChildFile ("journal.jsonl").getFullPathName());
         report->setProperty ("channels", (int) request.roles.size());
-        report->setProperty ("frames", recorder != nullptr ? juce::var (recorder->getTakeFrames()) : juce::var());
-        report->setProperty ("seconds", recorder != nullptr
-                                           ? juce::var ((double) recorder->getTakeFrames() / 48000.0)
-                                           : juce::var());
-        report->setProperty ("xruns", recorder != nullptr ? juce::var (recorder->getXrunCount()) : juce::var());
-        report->setProperty ("interrupted", recorder != nullptr && recorder->wasInterrupted());
-        report->setProperty ("finalized", session.hasConcertTake());
+        report->setProperty ("frames", takeFrames);
+        report->setProperty ("seconds", (double) takeFrames / 48000.0);
+        report->setProperty ("xruns", xruns);
+        report->setProperty ("interrupted", interrupted);
+        report->setProperty ("restarts", restarts);
+        report->setProperty ("segments", segments);
+        report->setProperty ("gaps", juce::var (gaps));
+        report->setProperty ("finalized", finalized);
 
         std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
-        return session.hasConcertTake() ? 0 : 1;
+
+        // Headless diagnostic: every artefact (segments assembled, record.json
+        // written atomically, journal flushed) is already on disk, so skip the
+        // engine teardown. After a mid-take device-list rebuild the pinned engine
+        // can deadlock while destroying its playback context on some ALSA cards,
+        // which would hang this one-shot command.
+        std::cout.flush();
+        std::fflush (nullptr);
+        std::_Exit (finalized ? 0 : 1);
     }
 }
 
@@ -1361,7 +1447,8 @@ int main (int argc, char* argv[])
         if (index + 1 >= args.size())
         {
             std::cerr << "error: usage: --record-session <dest-folder> [--roles a,b,c] "
-                         "[--concert \"Name\"] [--slug folder] [--preset band-18] [--seconds 10]\n";
+                         "[--concert \"Name\"] [--slug folder] [--preset band-18] [--seconds 10] "
+                         "[--churn-after <s>]\n";
             return 2;
         }
 
@@ -1391,11 +1478,15 @@ int main (int argc, char* argv[])
         const auto secondsText = valueAfter ("--seconds");
         const double seconds = secondsText.isNotEmpty() ? secondsText.getDoubleValue() : 10.0;
 
+        const auto churnText = valueAfter ("--churn-after");
+        const double churnAfter = churnText.isNotEmpty() ? churnText.getDoubleValue() : 0.0;
+
         return runRecordConcertSession (destination, roles,
                                         concert.isNotEmpty() ? concert : juce::String ("Concert"),
                                         valueAfter ("--slug"),
                                         valueAfter ("--preset"),
-                                        seconds);
+                                        seconds,
+                                        churnAfter);
     }
 
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;

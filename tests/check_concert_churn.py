@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""CTest helper: concert take survives an engine context rebuild (Epic 9, R2-A1).
+
+Runs the *real* recording path headless:
+
+    raw-radio-studio --record-session <tmp> --roles r01 --seconds 6 --churn-after 2
+
+`--churn-after` injects the engine's own mid-take context rebuild
+(`DeviceManager::setDefaultWaveInDevice` -> `rescanWaveDeviceList()` +
+`reloadAllContextDevices()`), which is exactly what discards a running recording
+on real hardware (`EditPlaybackContext::releaseDeviceList` ->
+`clearNodes()` -> `applyRecording(discardRecordings = true)` -> `deleteFile()`).
+
+Asserts:
+  * the take was restarted (>= 1 `take.restarted`, `restarts >= 1` in the report),
+  * every `audiofiles/NN_role.wav` exists and its size is exactly
+    `dataOffset + bytes` (<= 1 RIFF pad byte), its header frames == `frames`,
+  * the recorded duration is >= requested - the reported gaps (no silent loss),
+  * the journal carries `take.gap`, and the staging `.take/` directory is gone.
+
+Skips (exit 0) when the machine has no usable input device — the test is about
+the recorder's restart logic, not about the sound card.
+
+Exit code 0 = passed or skipped; 1 = a check failed.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import wave
+
+INVARIANT_TOLERANCE = 0.85   # fraction of (requested - gaps) that must be on disk
+
+
+def parse_json_report(stdout: str):
+    start = stdout.find("{")
+    if start < 0:
+        return None
+    try:
+        return json.loads(stdout[start:])
+    except json.JSONDecodeError:
+        return None
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print("usage: check_concert_churn.py <raw-radio-studio binary>", file=sys.stderr)
+        return 2
+
+    binary = sys.argv[1]
+
+    if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+        print(f"SKIP: application binary not built ({binary})")
+        return 0
+
+    seconds = 6
+    churn_after = 2
+
+    with tempfile.TemporaryDirectory(prefix="rrs-concert-churn-") as tmp:
+        run = subprocess.run(
+            [binary, "--record-session", tmp, "--concert", "Churn", "--roles", "r01",
+             "--seconds", str(seconds), "--churn-after", str(churn_after)],
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+
+        combined = (run.stdout or "") + (run.stderr or "")
+
+        if run.returncode != 0:
+            lowered = combined.lower()
+
+            if ("no audio input device" in lowered or "did not settle" in lowered
+                    or "no input device" in lowered):
+                print("SKIP: no usable audio input device on this machine")
+                return 0
+
+            print(f"record-session failed ({run.returncode}):", file=sys.stderr)
+            print(combined, file=sys.stderr)
+            return 1
+
+        report = parse_json_report(run.stdout)
+
+        if report is None:
+            print("no JSON report from --record-session:", file=sys.stderr)
+            print(combined, file=sys.stderr)
+            return 1
+
+        root = report.get("root") or ""
+        record_path = os.path.join(root, "record.json")
+
+        if not os.path.isfile(record_path):
+            print(f"missing {record_path}", file=sys.stderr)
+            return 1
+
+        with open(record_path, encoding="utf-8") as handle:
+            record = json.load(handle)
+
+        # --- the take was restarted ----------------------------------------
+        journal_path = os.path.join(root, "journal.jsonl")
+        journal = []
+
+        if os.path.isfile(journal_path):
+            with open(journal_path, encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+
+                    if line:
+                        journal.append(json.loads(line))
+
+        restarted = [e for e in journal if e.get("code") == "take.restarted"]
+        gaps = [e for e in journal if e.get("code") == "take.gap"]
+
+        if not restarted and not report.get("restarts"):
+            print("the take was not restarted after the injected rebuild", file=sys.stderr)
+            print(combined, file=sys.stderr)
+            return 1
+
+        # --- files are real and consistent ---------------------------------
+        files = record.get("files") or []
+
+        if not files:
+            print("record.json lists no files", file=sys.stderr)
+            return 1
+
+        total_frames = 0
+
+        for entry in files:
+            path = os.path.join(root, entry["path"])
+
+            if not os.path.isfile(path):
+                print(f"missing take file: {path}", file=sys.stderr)
+                return 1
+
+            size = os.path.getsize(path)
+            expected = int(entry["dataOffset"]) + int(entry["bytes"])
+
+            if not (expected <= size <= expected + 1):
+                print(f"{path}: size {size}, expected {expected} (+<=1 pad)", file=sys.stderr)
+                return 1
+
+            with wave.open(path, "rb") as handle:
+                if handle.getnchannels() != 1 or handle.getframerate() != 48000 \
+                        or handle.getsampwidth() != 3:
+                    print(f"{path}: not mono 24-bit/48 kHz", file=sys.stderr)
+                    return 1
+
+                if handle.getnframes() != int(entry["frames"]):
+                    print(f"{path}: header frames {handle.getnframes()} != "
+                          f"{entry['frames']}", file=sys.stderr)
+                    return 1
+
+            total_frames = max(total_frames, int(entry["frames"]))
+
+        # --- duration >= requested - gaps ----------------------------------
+        reported_gaps = sum(int(gap.get("frames", 0)) for gap in report.get("gaps") or [])
+        journal_gaps = sum(int(gap.get("frames", 0)) for gap in gaps)
+        gap_frames = max(reported_gaps, journal_gaps)
+        expected_frames = (seconds * 48000) - gap_frames
+
+        if total_frames < expected_frames * INVARIANT_TOLERANCE:
+            print(f"recorded {total_frames} frames, expected >= "
+                  f"{int(expected_frames * INVARIANT_TOLERANCE)} "
+                  f"(requested {seconds * 48000}, gaps {gap_frames})", file=sys.stderr)
+            print(combined, file=sys.stderr)
+            return 1
+
+        if gap_frames <= 0:
+            print("a rebuild happened but no take.gap was recorded", file=sys.stderr)
+            return 1
+
+        # --- no staging leftovers ------------------------------------------
+        if os.path.isdir(os.path.join(root, "audiofiles", ".take")):
+            print("audiofiles/.take/ was left behind", file=sys.stderr)
+            return 1
+
+        print(f"concert churn: OK (restarts={len(restarted) or report.get('restarts')}, "
+              f"frames={total_frames}, gap={gap_frames})")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

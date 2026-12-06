@@ -271,7 +271,6 @@ namespace rrs
                 te::EditFileOperations ops (*edit);
                 ops.deleteTempVersion();
             }
-
             edit.reset();
         }
 
@@ -2434,6 +2433,9 @@ namespace rrs
 
     void Session::pause()
     {
+        if (concertRecorder != nullptr && concertRecorder->isActive() && isRecording())
+            concertUserStopped = true;
+
         if (edit != nullptr)
         {
             endRecordPassMutes();
@@ -2445,6 +2447,9 @@ namespace rrs
     {
         if (edit == nullptr)
             return;
+
+        if (concertRecorder != nullptr && concertRecorder->isActive() && isRecording())
+            concertUserStopped = true;
 
         endRecordPassMutes();
         edit->getTransport().stop (false, false);
@@ -2490,12 +2495,18 @@ namespace rrs
                 return {};
 
             // Track order == channel order: `beginConcertRecording` created exactly
-            // one mono input track per channel.
+            // one mono input track per channel. Every engine restart (graph
+            // rebuild) writes a NEW segment file, so the take is never truncated.
             const int channelIndex = index + 1;
-            const auto file = concertRecorder->fileForChannel (channelIndex);
+            const auto file = concertRecorder->segmentFileFor (channelIndex,
+                                                               concertRecorder->getSegmentIndex());
 
             if (file == juce::File())
                 return {};
+
+            if (channelIndex == 1)
+                std::cerr << "[record] take segment " << concertRecorder->getSegmentIndex()
+                          << " -> " << file.getFileName().toStdString() << std::endl;
 
             concertRecorder->noteTakeFile (channelIndex, file);
             return file;
@@ -2665,6 +2676,7 @@ namespace rrs
 
         concertRecorder = std::move (recorder);
         concertSessionRoot = plan.getRoot();
+        concertUserStopped = false;
         concertTakeFinalized = false;
         concertTakeRolled = false;
         concertSettling = false;
@@ -2695,12 +2707,24 @@ namespace rrs
         return signature;
     }
 
+    void Session::logConcertDeviceChange (const juce::String& previous,
+                                          const juce::String& current) const
+    {
+        std::cerr << "[record] context rebuild: devices " << previous.toStdString()
+                  << " -> " << current.toStdString() << std::endl;
+    }
+
     bool Session::isConcertRecordingReady() const noexcept
     {
         if (concertRecorder == nullptr || concertArmPending || ! inputsConfigured)
             return false;
 
         if (audio.getCurrentSampleRate() <= 0.0 || audio.getNumActiveInputChannels() <= 0)
+            return false;
+
+        // Tracktion builds the wave-device list asynchronously AFTER the device is
+        // open; recording with an empty list guarantees a mid-take rebuild.
+        if (audio.deviceManager().getNumWaveInDevices() <= 0)
             return false;
 
         // The device/MIDI list must have been quiet for a moment: Tracktion's
@@ -2745,6 +2769,21 @@ namespace rrs
             concertTakeRolled = true;
             concertSettling = false;
             return;
+        }
+
+        // The engine discards the running recording (and unlinks its file) on any
+        // playback-graph/device-list rebuild. The recorder preserved the segment
+        // through its hard-link twin; restart the capture into a new segment
+        // instead of ending the take. A deliberate Stop/Pause does NOT restart.
+        if (concertRestartPending
+            || (concertRecorder->segmentLost() && ! concertUserStopped && ! concertTakeFinalized))
+        {
+            if (! concertUserStopped && ! concertTakeFinalized && restartConcertTake())
+                return;
+
+            studioWarnings.addIfNotAlreadyThere (
+                "The take could not be restarted after the audio device was rebuilt.");
+            concertSettling = false;
         }
 
         // A take shorter than one timer tick may stop before `isRecording()` was
@@ -2792,14 +2831,88 @@ namespace rrs
 
         if (concertRecorder->wasInterrupted())
             studioWarnings.addIfNotAlreadyThere (
-                "The engine dropped a take file mid-recording (audio device/graph was rebuilt). "
-                "The audio written so far was preserved and the session is marked degraded.");
+                "The engine rebuilt the audio context during the take; the recording was "
+                "restarted and the lost part is reported in the journal (take.gap).");
 
         concertTakeFinalized = true;
         concertSettling = false;
         removeConcertRecordingNamer();
         restoreConcertRecordingFormat();
         sendChangeMessage();
+    }
+
+    bool Session::restartConcertTake()
+    {
+        if (concertRecorder == nullptr || edit == nullptr)
+            return false;
+
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (! concertRestartPending)
+        {
+            constexpr int maxSegments = 200;
+
+            if (concertRecorder->getSegmentIndex() >= maxSegments)
+                return false;
+
+            // `beginSegment` records the restart and resets the per-segment state.
+            concertRecorder->beginSegment (concertRecorder->getSegmentIndex() + 1);
+
+            concertRestartPending = true;
+            concertRestartDeadlineMs = now + 15000;
+
+            std::cerr << "[record] take lost at " << concertRecorder->getTakeFrames()
+                      << " frames; restarting into segment "
+                      << concertRecorder->getSegmentIndex() << std::endl;
+
+            edit->getTransport().stop (false, false);
+
+            // The device list was rebuilt: re-apply the layout, then re-arm.
+            inputsConfigured = false;
+            configureTracks();
+        }
+
+        if (now > concertRestartDeadlineMs)
+        {
+            std::cerr << "[record] take restart timed out; finalizing what was recorded" << std::endl;
+            concertRestartPending = false;
+            return false;
+        }
+
+        // Do not roll again while the engine is still rebuilding its device list:
+        // the fresh recording would be discarded immediately (which loses the
+        // segment before the recorder can protect it).
+        if (! isConcertRecordingReady())
+            return true;
+
+        if (! armConcertTracks())
+        {
+            // The engine may need another tick to recreate the input instances.
+            concertArmPending = true;
+            std::cerr << "[record] take restart deferred (tracks not armable: "
+                      << lastError.toStdString() << ")" << std::endl;
+            return true;
+        }
+
+        concertRestartPending = false;
+        concertArmPending = false;
+        concertTakeRolled = false;
+        concertSettling = false;
+
+        // `allowRecordingIfNoInputsArmed` is required after a rebuild: the
+        // recreated input instances are not "recording" yet, and the engine would
+        // otherwise silently refuse to roll (it only shows a UI warning).
+        edit->getTransport().record (false, /*allowRecordingIfNoInputsArmed=*/true);
+
+        if (! isRecording())
+        {
+            std::cerr << "[record] take restart deferred (transport did not roll)" << std::endl;
+            return true;
+        }
+
+        std::cerr << "[record] take restarted (segment "
+                  << concertRecorder->getSegmentIndex() << ")" << std::endl;
+        return true;
     }
 
     void Session::endConcertRecording()
@@ -2823,7 +2936,11 @@ namespace rrs
         removeConcertRecordingNamer();
         restoreConcertRecordingFormat();
 
+        // MIDI is restored by the caller AFTER the Edit is gone: re-enabling a
+        // MIDI device rebuilds the playback context, which deadlocks while the
+        // meters/edit are being torn down.
         concertSessionRoot = juce::File();
+        concertUserStopped = false;
         concertTakeFinalized = false;
         concertTakeRolled = false;
         concertArmPending = false;
@@ -3870,6 +3987,8 @@ namespace rrs
             return false;
         }
 
+        concertUserStopped = false;
+
         // A concert take records every preset channel in one pass: make sure the
         // tracks are armed (the first attempt may have run before the engine built
         // its wave-device list) and that the engine's device list has settled —
@@ -3910,7 +4029,7 @@ namespace rrs
         // pre-roll (the "count-in mode not applied to the edit" bug).
         edit->setCountInMode (countInMode);
 
-        edit->getTransport().record (false);
+        edit->getTransport().record (false, /*allowRecordingIfNoInputsArmed=*/concertRecorder != nullptr);
         return true;
     }
 
@@ -6404,6 +6523,9 @@ namespace rrs
 
             if (signature != lastDeviceSignature)
             {
+                if (! lastDeviceSignature.isEmpty() && concertRecorder->isActive())
+                    logConcertDeviceChange (lastDeviceSignature, signature);
+
                 lastDeviceSignature = signature;
                 deviceStableSinceMs = juce::Time::currentTimeMillis();
             }
@@ -6468,7 +6590,7 @@ namespace rrs
             // NOTE: this is a plain guard, NOT a `return` — the rest of
             // timerCallback (FR-REC-8 header finalise, autosave, notifications)
             // must keep running during a take.
-            if (! isRecording() && ! inputChanged)
+            if (! isRecording() && ! inputChanged && concertRecorder == nullptr)
             {
                 bool changed = false;
                 const auto hardwareChannels = juce::jmax (1, audio.getNumActiveInputChannels());

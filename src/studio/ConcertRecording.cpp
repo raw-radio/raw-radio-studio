@@ -711,6 +711,13 @@ namespace rrs
         droppedFrames = 0;
         interrupted = false;
         warnedAboutProtection = false;
+        segmentIndex = 1;
+        currentSegmentLost = false;
+        lossAtMs = 0;
+        framesAtLoss = 0;
+        segmentStartMs = 0;
+        gaps.clear();
+        channels.assign (channels.size(), ChannelState {});
         firstFrameMs = 0;
         lastMinFrames = 0;
         lastGapBaselineFrames = 0;
@@ -728,28 +735,62 @@ namespace rrs
         return true;
     }
 
-    juce::File ConcertRecorder::protectedFileFor (int channelIndex) const
+    juce::File ConcertRecorder::segmentFileFor (int channelIndex, int segment) const
     {
+        const auto index = juce::jlimit (1, maxChannels, channelIndex);
+        const auto segmentNumber = juce::jmax (1, segment);
+
         for (auto& channel : plan.getChannels())
-            if (channel.index == channelIndex)
+            if (channel.index == index)
+            {
+                const auto stem = ConcertSessionPlan::fileNameForChannel (channel.index, channel.role)
+                                      .upToLastOccurrenceOf (".", false, false);
+
                 return plan.getAudioDirectory().getChildFile (".take")
-                           .getChildFile (ConcertSessionPlan::fileNameForChannel (channel.index, channel.role));
+                           .getChildFile (stem + ".seg" + juce::String (segmentNumber) + ".wav");
+            }
 
         return {};
     }
 
-    bool ConcertRecorder::protectTakeFile (ChannelState& state)
+    juce::File ConcertRecorder::protectedSegmentFileFor (int channelIndex, int segment) const
     {
-        if (state.takeFile == juce::File())
+        const auto file = segmentFileFor (channelIndex, segment);
+
+        if (file == juce::File())
+            return {};
+
+        return file.getSiblingFile (file.getFileNameWithoutExtension() + ".prot.wav");
+    }
+
+    ConcertRecorder::Segment& ConcertRecorder::currentSegment (size_t channel)
+    {
+        auto& state = channels[channel];
+
+        if (state.segments.empty())
+            state.segments.resize (1);
+
+        return state.segments.back();
+    }
+
+    bool ConcertRecorder::takeFilesStartedForSegment() const
+    {
+        for (auto& state : channels)
+            if (! state.segments.empty())
+                if (auto& segment = state.segments.back(); segment.measured && segment.frames > 0)
+                    return true;
+
+        return false;
+    }
+
+    bool ConcertRecorder::protectSegment (size_t channelIndex, Segment& state)
+    {
+        if (state.file == juce::File())
             return false;
 
         if (state.protectedFile == juce::File())
-        {
-            const auto index = state.takeFile.getFileName().substring (0, 2).getIntValue();
-
-            if (index > 0)
-                state.protectedFile = protectedFileFor (index);
-        }
+            state.protectedFile = protectedSegmentFileFor (plan.getChannels()[channelIndex].index,
+                                                           segmentIndex);
 
         if (state.protectedFile == juce::File())
             return false;
@@ -757,15 +798,15 @@ namespace rrs
         if (state.protectedFile.existsAsFile())
             return true;
 
-        if (! state.takeFile.existsAsFile())
+        if (! state.file.existsAsFile())
             return false;
 
-        if (! createHardLink (state.takeFile, state.protectedFile))
+        if (! createHardLink (state.file, state.protectedFile))
         {
             if (! warnedAboutProtection)
             {
                 warnedAboutProtection = true;
-                sessionWarnings.add ("Could not hard-link the take files for crash protection ("
+                sessionWarnings.add ("Could not hard-link the take segments for crash protection ("
                                      + state.protectedFile.getParentDirectory().getFullPathName()
                                      + "); a graph rebuild during the take could lose audio.");
             }
@@ -786,9 +827,39 @@ namespace rrs
             if (plan.getChannels()[i].index != channelIndex)
                 continue;
 
-            channels[i].takeFile = file;
-            protectTakeFile (channels[i]);
+            auto& state = currentSegment (i);
+            state.file = file;
+            state.protectedFile = protectedSegmentFileFor (channelIndex, segmentIndex);
+            protectSegment (i, state);
         }
+    }
+
+    void ConcertRecorder::beginSegment (int segment)
+    {
+        if (! active || finalized)
+            return;
+
+        segmentIndex = juce::jmax (segmentIndex + 1, segment);
+        currentSegmentLost = false;
+        segmentStartMs = 0;
+        lastGapBaselineFrames = 0;
+
+        if (lossAtMs == 0)
+            lossAtMs = nowMs();
+
+        // Every channel gets an empty slot for the new segment; the namer fills
+        // the actual paths as the engine creates them.
+        for (auto& state : channels)
+            state.segments.resize ((size_t) segmentIndex);
+
+        auto* event = new juce::DynamicObject();
+        event->setProperty ("kind", "warning");
+        event->setProperty ("code", "take.restarted");
+        event->setProperty ("segment", segmentIndex);
+        event->setProperty ("framesAtRestart", getTakeFrames());
+        appendJournal (juce::var (event));
+
+        lastFramesEventMs = 0;
     }
 
     void ConcertRecorder::appendJournal (juce::var event)
@@ -818,10 +889,19 @@ namespace rrs
 
         for (size_t i = 0; i < channels.size(); ++i)
         {
+            juce::int64 frames = 0;
+            juce::int64 bytes = 0;
+
+            for (auto& segment : channels[i].segments)
+            {
+                frames += segment.measured ? segment.frames : 0;
+                bytes += segment.measured ? segment.bytes : 0;
+            }
+
             auto* entry = new juce::DynamicObject();
             entry->setProperty ("i", plan.getChannels()[i].index);
-            entry->setProperty ("frames", channels[i].frames);
-            entry->setProperty ("writtenBytes", channels[i].bytes);
+            entry->setProperty ("frames", frames);
+            entry->setProperty ("writtenBytes", bytes);
             list.add (juce::var (entry));
         }
 
@@ -844,7 +924,9 @@ namespace rrs
             auto* entry = new juce::DynamicObject();
             entry->setProperty ("index", channel.index);
             entry->setProperty ("file", ConcertSessionPlan::relativeFilePath (channel.index, channel.role));
-            entry->setProperty ("dataOffset", channels[i].dataOffset);
+            const auto& state = channels[i];
+            entry->setProperty ("dataOffset", state.segments.empty() ? (juce::int64) 0
+                                                                    : state.segments.back().dataOffset);
             entry->setProperty ("frameBytes", (juce::int64) (plan.getBitDepth() / 8));
             list.add (juce::var (entry));
         }
@@ -877,74 +959,145 @@ namespace rrs
             return;
 
         const auto now = nowMs();
+        const double rate = (double) plan.getSampleRate();
         bool anyMeasured = false;
-        juce::int64 minFrames = std::numeric_limits<juce::int64>::max();
+        juce::int64 minTotal = std::numeric_limits<juce::int64>::max();
+        juce::int64 maxTotal = 0;
 
-        for (auto& state : channels)
+        for (size_t c = 0; c < channels.size(); ++c)
         {
-            if (state.takeFile == juce::File())
+            auto& state = channels[c];
+            auto& segment = currentSegment (c);
+
+            if (segment.file == juce::File())
                 continue;
 
-            if (! state.takeFile.existsAsFile())
+            if (! segment.file.existsAsFile())
             {
-                // The engine unlinked the take (a Tracktion graph rebuild discards
-                // the recording context and deletes its file). The hard-link twin
-                // still holds the inode, so the audio written so far survives; the
-                // take is truncated and finalized as degraded.
-                if (state.measured && state.frames > 0 && ! state.lost)
+                // The engine unlinked the segment (a Tracktion graph rebuild
+                // discards the recording context and deletes its file). The
+                // hard-link twin still holds the inode, so nothing is lost; the
+                // session restarts the take into the next segment.
+                if (segment.measured && segment.frames > 0 && ! segment.lost)
                 {
-                    state.lost = true;
+                    segment.lost = true;
+                    currentSegmentLost = true;
                     interrupted = true;
+                    lossAtMs = now;
+                    framesAtLoss = getTakeFrames();
 
-                    const auto channelIndex = plan.getChannels()[&state - channels.data()].index;
-
-                    if (state.protectedFile.existsAsFile())
+                    if (segment.protectedFile.existsAsFile())
                         sessionWarnings.add ("The engine dropped the take file for channel "
-                                             + juce::String (channelIndex)
+                                             + juce::String (plan.getChannels()[c].index)
                                              + " mid-take (audio preserved: "
-                                             + juce::String (state.frames) + " frames).");
+                                             + juce::String (segment.frames) + " frames).");
 
                     auto* event = new juce::DynamicObject();
                     event->setProperty ("kind", "warning");
                     event->setProperty ("code", "take.file-lost");
-                    event->setProperty ("channel", channelIndex);
-                    event->setProperty ("frames", state.frames);
+                    event->setProperty ("channel", plan.getChannels()[c].index);
+                    event->setProperty ("segment", segmentIndex);
+                    event->setProperty ("frames", segment.frames);
                     appendJournal (juce::var (event));
                 }
 
-                if (state.lost && state.measured)
-                {
-                    // Keep the measured numbers: they describe the preserved twin.
-                    anyMeasured = true;
-                    minFrames = juce::jmin (minFrames, state.frames);
-                }
+                if (! segment.lost && ! segment.measured)
+                    continue;
+            }
+            else
+            {
+                if (! segment.measured)
+                    protectSegment (c, segment);
 
-                continue;
+                const auto info = readWavInfo (segment.file);
+
+                if (! info.valid)
+                    continue;
+
+                const bool firstFramesOfSegment = segment.frames == 0 && info.frames > 0;
+
+                segment.frames = info.frames;
+                segment.dataOffset = info.dataOffset;
+                segment.bytes = info.dataBytes;
+                segment.numChannels = info.channels;
+                segment.bitsPerSample = info.bitsPerSample;
+                segment.sampleRate = info.sampleRate;
+                segment.rf64 = info.rf64;
+                segment.measured = true;
+
+                // A new segment started producing frames: close the gap that the
+                // engine's rebuild opened. The length is the wall-clock distance
+                // between the loss and the first new frame (the only estimate the
+                // engine gives us).
+                if (firstFramesOfSegment && segmentIndex > 1 && lossAtMs > 0)
+                {
+                    const auto gapFrames = juce::jmax ((juce::int64) 0,
+                                                       (juce::int64) ((double) (now - lossAtMs)
+                                                                      * rate / 1000.0));
+
+                    Gap gap;
+                    gap.startFrame = juce::jmax ((juce::int64) 0, framesAtLoss);
+                    gap.frames = gapFrames;
+
+                    if (gapFrames > 0)
+                    {
+                        gaps.push_back (gap);
+
+                        auto* event = new juce::DynamicObject();
+                        event->setProperty ("kind", "warning");
+                        event->setProperty ("code", "take.gap");
+                        event->setProperty ("segment", segmentIndex);
+                        event->setProperty ("startFrame", gap.startFrame);
+                        event->setProperty ("frames", gap.frames);
+                        appendJournal (juce::var (event));
+                    }
+
+                    lossAtMs = 0;
+                }
             }
 
-            if (! state.measured)
-                protectTakeFile (state);
+            juce::int64 total = 0;
 
-            const auto info = readWavInfo (state.takeFile);
+            for (auto& seg : state.segments)
+                total += seg.measured ? seg.frames : 0;
 
-            if (! info.valid)
-                continue;
-
-            state.frames = info.frames;
-            state.dataOffset = info.dataOffset;
-            state.bytes = info.dataBytes;
-            state.measured = true;
+            state.measuredFrames = total;
             anyMeasured = true;
-            minFrames = juce::jmin (minFrames, info.frames);
+            minTotal = juce::jmin (minTotal, total);
+            maxTotal = juce::jmax (maxTotal, total);
+        }
+
+        // A restart that never produced a single frame (the engine discarded the
+        // fresh recording before our timer could protect it) counts as another
+        // loss, so the session restarts once more instead of silently ending.
+        if (! currentSegmentLost && segmentIndex > 1 && segmentEmptySinceMs > 0
+            && now - segmentEmptySinceMs > 2000 && ! takeFilesStartedForSegment())
+        {
+            currentSegmentLost = true;
+            interrupted = true;
+
+            auto* event = new juce::DynamicObject();
+            event->setProperty ("kind", "warning");
+            event->setProperty ("code", "take.file-lost");
+            event->setProperty ("segment", segmentIndex);
+            event->setProperty ("frames", (juce::int64) 0);
+            appendJournal (juce::var (event));
         }
 
         if (! anyMeasured)
             return;
 
-        if (firstFrameMs == 0 && minFrames > 0)
+        if (firstFrameMs == 0 && minTotal > 0)
             firstFrameMs = now;
 
-        lastMinFrames = minFrames;
+        if (segmentStartMs == 0 && maxTotal > 0)
+            segmentStartMs = now;
+
+        if (segmentEmptySinceMs > 0 && takeFilesStartedForSegment())
+            segmentEmptySinceMs = 0;
+
+        juce::ignoreUnused (maxTotal);
+        lastMinFrames = (minTotal == std::numeric_limits<juce::int64>::max()) ? 0 : minTotal;
 
         if (! takeFilesStarted)
         {
@@ -962,12 +1115,21 @@ namespace rrs
 
         // Gap detection (estimated). JUCE reports device errors only for start
         // failures, so a stream gap is derived from the wall clock versus the
-        // payload on disk. Writer buffering (< 1 s) never fires.
-        if (takeStartMs > 0)
+        // payload of the CURRENT segment (a restart starts a new wall-clock
+        // window, so the segments' own timings are what matters).
+        if (segmentStartMs > 0)
         {
-            const double rate = (double) plan.getSampleRate();
-            const juce::int64 expected = (juce::int64) ((double) (now - takeStartMs) * rate / 1000.0);
-            const juce::int64 deficit = expected - minFrames;
+            juce::int64 segmentFrames = 0;
+
+            for (auto& state : channels)
+                if (! state.segments.empty())
+                    segmentFrames = juce::jmax (segmentFrames,
+                                                state.segments.back().measured ? state.segments.back().frames
+                                                                               : (juce::int64) 0);
+
+            const juce::int64 elapsed = juce::jmax ((juce::int64) 0, now - segmentStartMs);
+            const juce::int64 expected = (juce::int64) ((double) elapsed * rate / 1000.0);
+            const juce::int64 deficit = expected - segmentFrames;
 
             if (deficit > lastGapBaselineFrames + (juce::int64) rate)
             {
@@ -1066,33 +1228,36 @@ namespace rrs
 
         if (finalised)
         {
+            // Every entry describes the ASSEMBLED file that is really on disk —
+            // never a segment, never a path that only exists in memory.
             for (size_t i = 0; i < channels.size(); ++i)
             {
-                const auto& state = channels[i];
+                const auto& channel = plan.getChannels()[i];
+                const auto finalFile = plan.fileForChannel (channel.index);
+                const auto info = readWavInfo (finalFile);
 
-                if (! state.measured)
+                if (! info.valid || info.frames <= 0)
                     continue;
 
-                const auto& channel = plan.getChannels()[i];
                 auto* entry = new juce::DynamicObject();
                 entry->setProperty ("channelIndex", channel.index);
                 entry->setProperty ("path", ConcertSessionPlan::relativeFilePath (channel.index, channel.role));
-                entry->setProperty ("format", state.rf64 ? "rf64" : "wav");
-                entry->setProperty ("dataOffset", state.dataOffset);
-                entry->setProperty ("frames", state.frames);
-                entry->setProperty ("bytes", state.bytes);
+                entry->setProperty ("format", info.rf64 ? "rf64" : "wav");
+                entry->setProperty ("dataOffset", info.dataOffset);
+                entry->setProperty ("frames", info.frames);
+                entry->setProperty ("bytes", info.dataBytes);
 
                 if (withHashes)
                 {
-                    const auto digest = sha256OfFile (state.takeFile);
+                    const auto digest = sha256OfFile (finalFile);
 
                     if (digest.isNotEmpty())
                         entry->setProperty ("sha256", digest);
                 }
 
                 fileList.add (juce::var (entry));
-                payloadBytes += state.bytes;
-                minFrames = juce::jmin (minFrames, state.frames);
+                payloadBytes += info.dataBytes;
+                minFrames = juce::jmin (minFrames, info.frames);
             }
         }
 
@@ -1216,14 +1381,14 @@ namespace rrs
 
         for (auto& state : channels)
         {
-            if (! state.measured || state.frames <= 0)
+            if (! state.measured || state.measuredFrames <= 0)
             {
                 anyMissing = true;
                 continue;
             }
 
-            minFrames = juce::jmin (minFrames, state.frames);
-            maxFrames = juce::jmax (maxFrames, state.frames);
+            minFrames = juce::jmin (minFrames, state.measuredFrames);
+            maxFrames = juce::jmax (maxFrames, state.measuredFrames);
         }
 
         if (maxFrames == 0)
@@ -1232,19 +1397,270 @@ namespace rrs
             return "failed";
         }
 
-        if (interrupted)
+        // The cm schema fixes the degradedReason enum, so an engine discard that
+        // was recovered by a restart is reported as `device-lost` (it IS a lost
+        // device/graph). The restart count and the gaps live in the journal and in
+        // the `--record-session` report, which cm does not constrain.
+        if (anyMissing || interrupted || minFrames != maxFrames)
         {
-            degradedReason = "device-lost";
-            return "degraded";
-        }
-
-        if (anyMissing || minFrames != maxFrames)
-        {
-            degradedReason = "channel-error";
+            degradedReason = interrupted ? "device-lost" : "channel-error";
             return "degraded";
         }
 
         return "completed";
+    }
+
+    //==============================================================================
+    // Segment assembly: the engine writes one WAV per segment (a graph rebuild
+    // starts a new one); the session contract wants exactly one file per channel.
+    //==============================================================================
+    namespace
+    {
+        bool writeCanonicalWavHeader (juce::OutputStream& out, juce::int64 frames,
+                                      int sampleRate, int numChannels, int bitsPerSample)
+        {
+            const juce::int64 frameBytes = (juce::int64) numChannels * (bitsPerSample / 8);
+            const juce::int64 dataBytes = frames * frameBytes;
+
+            auto writeU32 = [&out] (juce::uint32 value)
+            {
+                char bytes[4] = { (char) (value & 0xff), (char) ((value >> 8) & 0xff),
+                                  (char) ((value >> 16) & 0xff), (char) ((value >> 24) & 0xff) };
+                out.write (bytes, 4);
+            };
+            auto writeU16 = [&out] (juce::uint16 value)
+            {
+                char bytes[2] = { (char) (value & 0xff), (char) ((value >> 8) & 0xff) };
+                out.write (bytes, 2);
+            };
+
+            out.write ("RIFF", 4);
+            writeU32 ((juce::uint32) (36 + dataBytes));
+            out.write ("WAVE", 4);
+            out.write ("fmt ", 4);
+            writeU32 (16);
+            writeU16 (1);                                   // PCM
+            writeU16 ((juce::uint16) numChannels);
+            writeU32 ((juce::uint32) sampleRate);
+            writeU32 ((juce::uint32) (sampleRate * frameBytes));
+            writeU16 ((juce::uint16) frameBytes);
+            writeU16 ((juce::uint16) bitsPerSample);
+            out.write ("data", 4);
+            writeU32 ((juce::uint32) dataBytes);
+
+            return out.getPosition() == 44;
+        }
+
+        bool copyPayload (const juce::File& source, juce::int64 dataOffset, juce::int64 dataBytes,
+                          juce::OutputStream& out)
+        {
+            juce::FileInputStream in (source);
+
+            if (! in.openedOk() || ! in.setPosition (dataOffset))
+                return false;
+
+            constexpr int chunkSize = 1 << 20;
+            juce::HeapBlock<char> buffer ((size_t) chunkSize);
+            juce::int64 remaining = dataBytes;
+
+            while (remaining > 0)
+            {
+                const auto want = (int) juce::jmin ((juce::int64) chunkSize, remaining);
+                const auto got = in.read (buffer.getData(), want);
+
+                if (got <= 0)
+                    return false;
+
+                if (! out.write (buffer.getData(), (size_t) got))
+                    return false;
+
+                remaining -= got;
+            }
+
+            return true;
+        }
+    }
+
+    bool ConcertRecorder::assembleChannel (size_t channelIndex, juce::String& error)
+    {
+        auto& state = channels[channelIndex];
+        const auto& channel = plan.getChannels()[channelIndex];
+        const auto finalFile = plan.fileForChannel (channel.index);
+
+        // A segment the engine unlinked is read from its hard-link twin (same
+        // inode, so the payload is complete and exact).
+        struct Source
+        {
+            juce::File file;
+            juce::File engineFile;
+            juce::File twin;
+            juce::int64 dataOffset = 0;
+            juce::int64 bytes = 0;
+            juce::int64 frames = 0;
+            int numChannels = 0;
+            int bitsPerSample = 0;
+            double sampleRate = 0.0;
+            bool fromTwin = false;
+        };
+
+        std::vector<Source> present;
+        juce::int64 totalFrames = 0;
+
+        for (auto& segment : state.segments)
+        {
+            Source source;
+            source.engineFile = segment.file;
+            source.twin = segment.protectedFile;
+
+            const bool engineFileThere = segment.file != juce::File() && segment.file.existsAsFile();
+            const bool twinThere = segment.protectedFile != juce::File()
+                                && segment.protectedFile.existsAsFile();
+
+            if (! engineFileThere && ! twinThere)
+                continue;
+
+            source.file = engineFileThere ? segment.file : segment.protectedFile;
+            source.fromTwin = ! engineFileThere;
+
+            const auto info = readWavInfo (source.file);
+
+            if (! info.valid || info.frames <= 0)
+                continue;
+
+            source.dataOffset = info.dataOffset;
+            source.bytes = info.dataBytes;
+            source.frames = info.frames;
+            source.numChannels = info.channels;
+            source.bitsPerSample = info.bitsPerSample;
+            source.sampleRate = info.sampleRate;
+
+            totalFrames += source.frames;
+            present.push_back (source);
+        }
+
+        if (present.empty())
+            return false;
+
+        auto cleanup = [&present]
+        {
+            for (auto& source : present)
+            {
+                if (source.engineFile != juce::File() && source.engineFile.existsAsFile()
+                    && source.engineFile != source.file)
+                    source.engineFile.deleteFile();
+
+                if (source.twin != juce::File() && source.twin.existsAsFile()
+                    && source.twin != source.file)
+                    source.twin.deleteFile();
+            }
+        };
+
+        // One segment: rename (no copy). The engine's own header stays valid and
+        // `files[].dataOffset` keeps pointing at its payload.
+        if (present.size() == 1)
+        {
+            auto& source = present.front();
+
+            if (source.file != finalFile)
+            {
+                finalFile.deleteFile();
+
+                if (! source.file.moveFileTo (finalFile))
+                {
+                    error = "Could not move the take into " + finalFile.getFullPathName();
+                    return false;
+                }
+            }
+
+            cleanup();
+            source.file = finalFile;
+
+            const auto info = readWavInfo (finalFile);
+
+            if (! info.valid || info.frames <= 0)
+            {
+                error = "The assembled take is not a valid WAV: " + finalFile.getFullPathName();
+                return false;
+            }
+
+            state.measuredFrames = info.frames;
+            state.measured = true;
+            state.segments = { Segment {} };
+            state.segments[0].frames = info.frames;
+            return true;
+        }
+
+        // Several segments: concatenate the payloads sample-exactly into a fresh
+        // canonical WAV (mono 24-bit at the session rate; the engine writes that).
+        const auto& first = present.front();
+
+        if (first.numChannels != 1 || first.bitsPerSample != 24
+            || juce::roundToInt (first.sampleRate) != plan.getSampleRate())
+        {
+            error = "Unexpected take format (only mono 24-bit/48 kHz is supported): "
+                  + first.file.getFullPathName();
+            return false;
+        }
+
+        const auto temp = finalFile.getSiblingFile (finalFile.getFileNameWithoutExtension()
+                                                    + ".assembling.wav");
+        temp.deleteFile();
+
+        {
+            auto out = temp.createOutputStream();
+
+            if (out == nullptr || ! out->openedOk())
+            {
+                error = "Could not write " + temp.getFullPathName();
+                return false;
+            }
+
+            if (! writeCanonicalWavHeader (*out, totalFrames, plan.getSampleRate(), 1, 24))
+            {
+                error = "Could not write the WAV header for " + temp.getFullPathName();
+                return false;
+            }
+
+            for (auto& source : present)
+                if (! copyPayload (source.file, source.dataOffset, source.bytes, *out))
+                {
+                    error = "Could not copy " + source.file.getFullPathName()
+                          + " into the assembled take";
+                    out.reset();
+                    temp.deleteFile();
+                    return false;
+                }
+
+            out->flush();
+            out.reset();
+        }
+
+        finalFile.deleteFile();
+
+        if (! temp.moveFileTo (finalFile))
+        {
+            error = "Could not move the assembled take into " + finalFile.getFullPathName();
+            temp.deleteFile();
+            return false;
+        }
+
+        const auto info = readWavInfo (finalFile);
+
+        if (! info.valid || info.frames != totalFrames)
+        {
+            error = "The assembled take is inconsistent (" + juce::String (info.frames)
+                  + " vs " + juce::String (totalFrames) + " frames): "
+                  + finalFile.getFullPathName();
+            return false;
+        }
+
+        cleanup();
+
+        state.measuredFrames = info.frames;
+        state.measured = true;
+        state.segments = { Segment {} };
+        state.segments[0].frames = info.frames;
+        return true;
     }
 
     bool ConcertRecorder::finalize (const bool synchronousHashes)
@@ -1254,72 +1670,51 @@ namespace rrs
 
         active = false;
 
-        // A last measurement so `files[]` reflects what is on disk (the writer
-        // has closed the files by the time the caller finalizes). A take the
-        // engine unlinked mid-take is restored from its hard-link twin: the
-        // document must never reference a file that is not there.
-        for (auto& state : channels)
+        // The engine has closed the files by now (the caller finalizes after the
+        // transport stopped and the sizes settled): assemble one WAV per channel.
+        for (size_t c = 0; c < channels.size(); ++c)
         {
-            if (state.takeFile == juce::File())
+            auto& state = channels[c];
+
+            if (state.segments.empty())
                 continue;
 
-            const auto finalFile = state.takeFile;
+            juce::String assembleError;
 
-            if (! finalFile.existsAsFile())
+            if (! assembleChannel (c, assembleError))
             {
-                if (state.protectedFile.existsAsFile())
-                {
-                    if (! state.protectedFile.moveFileTo (finalFile))
-                    {
-                        sessionWarnings.add ("Could not restore the take file "
-                                             + finalFile.getFullPathName()
-                                             + " from its protected copy.");
-                        state.lost = true;
-                        continue;
-                    }
+                if (assembleError.isNotEmpty())
+                    sessionWarnings.add (assembleError);
 
-                    state.lost = true;
-                    interrupted = true;
-                }
-                else
-                {
-                    state.lost = true;
-                    continue;
-                }
-            }
-            else if (state.protectedFile.existsAsFile())
-            {
-                // The engine kept its file: the twin is no longer needed.
-                state.protectedFile.deleteFile();
+                continue;
             }
 
+            const auto finalFile = plan.fileForChannel (plan.getChannels()[c].index);
             const auto info = readWavInfo (finalFile);
 
             if (! info.valid || info.frames <= 0)
             {
-                state.measured = false;
-                state.frames = 0;
-                state.bytes = 0;
+                state.measuredFrames = 0;
                 continue;
             }
 
-            state.frames = info.frames;
-            state.dataOffset = info.dataOffset;
-            state.bytes = info.dataBytes;
-            state.rf64 = info.rf64;
-            state.measured = true;
+            state.measuredFrames = info.frames;
         }
 
-        // Drop the staging directory once it is empty (a leftover `.take` would
-        // otherwise sit next to the takes forever). A twin that could not be
-        // restored is kept: losing audio is worse than a leftover file.
-        bool anyProtectedLeft = false;
+        // `statusForFinalize` reads per-channel totals.
+        for (auto& state : channels)
+            state.measured = state.measuredFrames > 0;
+
+        // Drop the staging directory once it is empty (a twin that could not be
+        // assembled is kept: losing audio is worse than a leftover file).
+        bool anyStagingLeft = false;
 
         for (auto& state : channels)
-            if (state.protectedFile.existsAsFile())
-                anyProtectedLeft = true;
+            for (auto& segment : state.segments)
+                if (segment.protectedFile.existsAsFile() || segment.file.existsAsFile())
+                    anyStagingLeft = true;
 
-        if (! anyProtectedLeft)
+        if (! anyStagingLeft)
             plan.getAudioDirectory().getChildFile (".take").deleteRecursively();
 
         juce::String degradedReason;
@@ -1381,8 +1776,9 @@ namespace rrs
         juce::int64 total = 0;
 
         for (auto& state : channels)
-            if (state.measured)
-                total += state.bytes;
+            for (auto& segment : state.segments)
+                if (segment.measured)
+                    total += segment.bytes;
 
         return total;
     }

@@ -1217,6 +1217,15 @@ namespace rrs
             still re-initialising (and a take started now would be discarded). */
         juce::String deviceSignature() const;
 
+        /** Restarts the take into the next segment after the engine discarded the
+            running recording (graph/device-list rebuild). Returns false when the
+            take cannot continue (no audio device / arming failed). */
+        bool restartConcertTake();
+
+        /** One line on every device/format change during a concert take
+            (`[record] context rebuild: …`) so the trigger is visible in the log. */
+        void logConcertDeviceChange (const juce::String& previous, const juce::String& current) const;
+
         /** Resolves the engine track a recovered take belongs to from its file
             name (`<session>_<track>_Take_<n>.wav`, as produced by
             `StudioEngineBehaviour::getFileForNewAudioRecording`). Falls back to
@@ -1412,6 +1421,12 @@ namespace rrs
             `reloadAllContextDevices()` DISCARDS a running take). */
         juce::String lastDeviceSignature;
         juce::int64 deviceStableSinceMs = 0;
+        /** True once the user pressed Stop/Pause for the concert take (an engine
+            discard, by contrast, is restarted automatically). */
+        bool concertUserStopped = false;
+        /** A restart is in progress (the device may need a tick to come back). */
+        bool concertRestartPending = false;
+        juce::int64 concertRestartDeadlineMs = 0;
         juce::int64 concertSettleSinceMs = 0;
         juce::int64 concertSettleBytes = -1;
         juce::int64 concertSettleBytesAtMs = 0;

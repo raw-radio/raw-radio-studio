@@ -444,6 +444,15 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
         COMMAND ${Python3_EXECUTABLE}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_open_project_verify.py"
                 $<TARGET_FILE:raw_radio_studio>)
+
+    # Epic 9 (R2-A1): a concert take must survive the engine's mid-take context
+    # rebuild (and the restart must be reported honestly). `--churn-after`
+    # injects the engine's own rebuild; the check skips when the machine has no
+    # input device (it is about the restart logic, not the sound card).
+    add_test(NAME raw_radio_studio_concert_churn
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
+                $<TARGET_FILE:raw_radio_studio>)
 endif()
 
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------
@@ -475,6 +484,7 @@ if(RAW_RADIO_STUDIO_ENABLE_ASAN AND NOT MSVC)
     # same one-shot fontconfig suppression as the console test binaries.
     if(Python3_Interpreter_FOUND AND NOT WIN32)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_open_project_verify)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_churn)
     endif()
 
     set_tests_properties(${_rrs_sanitized_tests}

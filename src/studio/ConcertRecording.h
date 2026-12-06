@@ -184,12 +184,42 @@ namespace rrs
             deferred until the take files exist, so its `dataOffset` is real). */
         bool begin (juce::String& error);
 
-        /** Records where the engine writes `channelIndex`'s take. Called from the
-            recording-file namer on the message thread. Also hard-links the file
-            to a protected twin under `audiofiles/.take/`, so a Tracktion graph
+        /** Records where the engine writes `channelIndex`'s take for the CURRENT
+            segment. Called from the recording-file namer on the message thread.
+            Also hard-links the file to a protected twin, so a Tracktion graph
             rebuild mid-take (`clearNodes()` discards the recording context and
             unlinks the take) cannot destroy the audio we already have. */
         void noteTakeFile (int channelIndex, const juce::File& file);
+
+        /** Starts segment `segment` (1-based). The first segment is implicit at
+            `begin`; every engine discard restarts the take into a new segment.
+            Emits `take.restarted` (segment, framesAtRestart) and remembers the
+            moment of the loss so a `take.gap` event can be derived. */
+        void beginSegment (int segment);
+
+        /** The current (1-based) segment index. */
+        int getSegmentIndex() const noexcept              { return segmentIndex; }
+
+        /** Engine path of a channel's segment (`audiofiles/.take/NN_role.segK.wav`). */
+        juce::File segmentFileFor (int channelIndex, int segment) const;
+
+        /** True when the current segment's file was unlinked by the engine and no
+            audio of the new segment has been seen yet — i.e. the take must be
+            restarted (or finalized degraded). */
+        bool segmentLost() const noexcept                 { return currentSegmentLost; }
+
+        /** How many times the take was restarted after an engine discard. */
+        int getRestartCount() const noexcept              { return segmentIndex - 1; }
+
+        /** One wall-clock gap between segments (frames at 48 kHz). */
+        struct Gap
+        {
+            juce::int64 startFrame = 0;   ///< Timeline frame where audio is missing.
+            juce::int64 frames = 0;       ///< Estimated missing frames.
+        };
+
+        /** Gaps detected across restarts (empty when nothing was lost). */
+        const std::vector<Gap>& getGaps() const noexcept   { return gaps; }
 
         /** Periodic bookkeeping: `frames` (<= 2 s apart) and gap detection. */
         void tick();
@@ -243,25 +273,46 @@ namespace rrs
         juce::var readRecordJson() const;
 
     private:
-        struct ChannelState
+        /** One take segment of one channel (the engine writes a new file after
+            every graph rebuild; the recorder concatenates them at finalize). */
+        struct Segment
         {
-            juce::File takeFile;          ///< The path the engine writes.
-            juce::File protectedFile;     ///< Hard-link twin under `audiofiles/.take/`.
+            juce::File file;              ///< The path the engine writes.
+            juce::File protectedFile;     ///< Hard-link twin of this segment.
             juce::int64 frames = 0;
             juce::int64 dataOffset = 0;
             juce::int64 bytes = 0;
+            int numChannels = 0;
+            int bitsPerSample = 0;
+            double sampleRate = 0.0;
             bool measured = false;
+            bool lost = false;            ///< The engine unlinked this segment.
             bool rf64 = false;
-            bool lost = false;            ///< The engine unlinked the take path.
         };
 
-        /** Creates/refreshes the hard-link twin of a channel's take (POSIX
-            `link()`: a second name for the same inode, so an unlink of the
-            engine's path keeps the data). Returns false when the file does not
-            exist yet or the filesystem refuses a hard link. */
-        bool protectTakeFile (ChannelState&);
+        struct ChannelState
+        {
+            std::vector<Segment> segments;   ///< Index 0 = segment 1.
+            juce::int64 measuredFrames = 0;  ///< Frames of the assembled take.
+            bool measured = false;           ///< The assembled file exists.
+        };
 
-        juce::File protectedFileFor (int channelIndex) const;
+        Segment& currentSegment (size_t channel);
+
+        /** True when the CURRENT segment already produced frames. */
+        bool takeFilesStartedForSegment() const;
+
+        /** Creates/refreshes the hard-link twin of a segment (POSIX `link()`: a
+            second name for the same inode, so an unlink of the engine's path
+            keeps the data). */
+        bool protectSegment (size_t channel, Segment&);
+
+        juce::File protectedSegmentFileFor (int channelIndex, int segment) const;
+
+        /** Concatenates the segment payloads of `channelIndex` into
+            `audiofiles/NN_<role>.wav` (24-bit/48 kHz mono, sample exact). A single
+            segment is renamed instead of copied. */
+        bool assembleChannel (size_t channelIndex, juce::String& error);
 
         juce::var buildDocument (const juce::String& status,
                                  const juce::String& degradedReason,
@@ -284,10 +335,17 @@ namespace rrs
         bool takeFilesStarted = false;
         bool headerWritten = false;
         bool interrupted = false;
+        bool currentSegmentLost = false;
         bool warnedAboutProtection = false;
+        int segmentIndex = 1;
         int seq = 0;
         int xrunCount = 0;
         juce::int64 droppedFrames = 0;
+        juce::int64 lossAtMs = 0;
+        juce::int64 framesAtLoss = 0;
+        juce::int64 segmentStartMs = 0;
+        juce::int64 segmentEmptySinceMs = 0;
+        std::vector<Gap> gaps;
 
         juce::int64 takeStartMs = 0;
         juce::int64 lastFramesEventMs = 0;
