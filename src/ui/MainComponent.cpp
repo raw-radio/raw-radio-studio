@@ -56,7 +56,8 @@ namespace rrs
         addAndMakeVisible (statusLabel);
         addAndMakeVisible (selectionLabel);
 
-        for (auto* button : { &newButton, &openButton, &closeButton, &saveButton, &saveAsButton,
+        for (auto* button : { &newButton, &openButton, &concertButton, &closeButton, &saveButton,
+                              &saveAsButton,
                               &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
                               &stemsButton, &pluginsButton, &routingButton,
@@ -139,6 +140,12 @@ namespace rrs
         openButton.setIconName ("folder-open");
         openButton.setIconOnly (true);
         openButton.setTooltip ("Open session");
+        // Epic 9: concert-master import (read-only). Kept as its own action so a
+        // cm project is never confused with a `.tracktionedit` session.
+        concertButton.setIconName ("waveform");
+        concertButton.setIconOnly (true);
+        concertButton.setTooltip ("Open a concert session (concert-master project or recording root) "
+                                  "read-only: one track per channel, roles, regions and markers");
         saveButton.setIconName ("floppy-disk");
         saveButton.setIconOnly (true);
         saveButton.setTooltip ("Save session");
@@ -297,6 +304,7 @@ namespace rrs
 
         newButton.onClick       = [this] { newSession(); };
         openButton.onClick      = [this] { openSession(); };
+        concertButton.onClick   = [this] { openConcertSession(); };
         closeButton.onClick     = [this] { closeSession(); };
         saveButton.onClick      = [this] { saveSession(); };
         saveAsButton.onClick    = [this] { saveSessionAs(); };
@@ -713,6 +721,7 @@ namespace rrs
 
         newButton.setEnabled (! busy);
         openButton.setEnabled (! busy);
+        concertButton.setEnabled (! busy);
         closeButton.setEnabled (hasEdit && ! busy);
 
         recordButton.setButtonText (session.isRecording() ? "Stop rec" : "Record");
@@ -1043,6 +1052,75 @@ namespace rrs
         });
     }
 
+    void MainComponent::openConcertSession()
+    {
+        if (exportInProgress || stemsInProgress)
+            return;
+
+        confirmUnsavedChanges ("Open concert session", [this]
+        {
+            auto startDir = lastDirectories != nullptr
+                                ? lastDirectories->getDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                 paths::projectsDirectory())
+                                : paths::projectsDirectory();
+
+            auto chooser = std::make_shared<juce::FileChooser> ("Open concert session", startDir);
+
+            chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectDirectories,
+                                  [this, chooser] (const juce::FileChooser& fc)
+                                  {
+                                      const auto directory = fc.getResult();
+
+                                      if (directory == juce::File())
+                                          return;
+
+                                      if (lastDirectories != nullptr)
+                                          lastDirectories->rememberDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                              directory);
+
+                                      const auto loaded = StudioProject::load (directory);
+
+                                      if (! loaded.success)
+                                      {
+                                          showStatus (loaded.error, true);
+                                          return;
+                                      }
+
+                                      if (! session.openConcertSession (*loaded.project))
+                                      {
+                                          showStatus (session.getLastError(), true);
+                                          return;
+                                      }
+
+                                      // FR-CM-7: read-only provenance in the title.
+                                      sessionProvenanceTitle = loaded.project->getConcert();
+                                      onSessionOpened();
+
+                                      const auto provenance = loaded.project->getProvenanceText();
+                                      const auto summary = juce::String ((int) loaded.project->getChannels().size())
+                                                               + " track(s), "
+                                                               + juce::String ((int) session.getMarkers().size())
+                                                               + " marker(s)/region(s).";
+
+                                      // A bare recording root has no cm project: the
+                                      // studio writes its state next to the recording.
+                                      // Say so explicitly instead of silently.
+                                      if (loaded.project->isRecordingSession()
+                                          || ! loaded.project->getWarnings().isEmpty())
+                                      {
+                                          juce::StringArray messages (loaded.project->getWarnings());
+                                          messages.add (provenance);
+                                          showStatus (messages.joinIntoString ("  "), true);
+                                      }
+                                      else
+                                      {
+                                          showStatus (provenance + "  -  " + summary);
+                                      }
+                                  });
+        });
+    }
+
     void MainComponent::closeSession()
     {
         if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
@@ -1060,6 +1138,7 @@ namespace rrs
                 return;
 
             self->session.close();
+            self->sessionProvenanceTitle.clear();
             self->titleLabel.setText ("raw-radio-studio   -   No session", juce::dontSendNotification);
 
             if (self->settings != nullptr)
@@ -1643,13 +1722,19 @@ namespace rrs
         // Remove track can never target a track index from the previous edit.
         selectClip (-1, -1);
 
+        // Concert provenance belongs to the concert-master import only.
+        if (! session.isConcertSession())
+            sessionProvenanceTitle.clear();
+
         // Epic 8 phase 2: build the clip-thumbnail cache for the new session's
         // clips now (off the paint path). LW-2: the live-take thumbnails belong to
         // the previous session's takes — drop them with it.
         liveThumbnails.clear();
         preloadClipThumbnails();
 
-        titleLabel.setText ("raw-radio-studio   -   " + session.getSessionName(),
+        titleLabel.setText ("raw-radio-studio   -   "
+                                + (sessionProvenanceTitle.isNotEmpty() ? sessionProvenanceTitle
+                                                                       : session.getSessionName()),
                             juce::dontSendNotification);
 
         if (settings != nullptr)
@@ -4116,14 +4201,15 @@ namespace rrs
         // Groups: [New][Open][Save][Save As] · [Close][Import][Normalize][Export]
         // [Add track][Remove track][MIDI track][Piano roll] · [Settings][About]
         // — all icon-only now.
-        BrandButton* const buttons[] = { &newButton, &openButton, &saveButton, &saveAsButton,
+        BrandButton* const buttons[] = { &newButton, &openButton, &concertButton,
+                                         &saveButton, &saveAsButton,
                                          &closeButton, &importButton, &normaliseButton, &exportButton,
                                          &exportRegionButton, &clearRegionButton,
                                          &stemsButton, &pluginsButton, &routingButton,
                                          &addTrackButton, &removeTrackButton,
                                          &midiTrackButton, &pianoRollButton,
                                          &settingsButton, &aboutButton };
-        const int groups[] = { 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2 };
+        const int groups[] = { 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2 };
         constexpr int numButtons = (int) std::size (buttons);
 
         std::vector<Item> items;

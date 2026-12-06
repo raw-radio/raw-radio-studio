@@ -703,6 +703,97 @@ namespace
         std::cout << "  MIDI self-test:     PASS (instrument rendered non-silent)" << std::endl;
         return 0;
     }
+
+    // Epic 9 (stage R1) headless acceptance hook: open a concert-master session
+    // (or a bare recording root) exactly as "Open concert session" does, print
+    // what was imported, and (with `--verify`) fail on a structural mismatch.
+    // No window, no audio device (`AudioEngine (false)`).
+    int runOpenConcertProject (const juce::String& path, bool verify)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        const auto loaded = rrs::StudioProject::load (juce::File (path));
+
+        if (! loaded.success)
+        {
+            std::cerr << "error: " << loaded.error << std::endl;
+            return 1;
+        }
+
+        const auto& project = *loaded.project;
+
+        rrs::AudioEngine audio (false);
+        rrs::Session session (audio);
+
+        if (! session.openConcertSession (project))
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        const auto markers = session.getMarkers();
+        int regions = 0;
+
+        for (auto& marker : markers)
+            if (marker.isRegion)
+                ++regions;
+
+        const auto groups = session.getLinkGroups();
+
+        std::cout << "raw-radio-studio concert session\n"
+                  << "  source:        " << (project.isRecordingSession() ? "recording root" : "concert-master project")
+                  << "\n  root:          " << project.getRoot().getFullPathName()
+                  << "\n  manifest:      " << project.getRecordingJson().getRelativePathFrom (project.getRoot())
+                  << "\n  provenance:    " << project.getProvenanceText()
+                  << "\n  tracks:        " << session.getNumAudioTracks()
+                  << "\n  markers:       " << (int) markers.size() - regions
+                  << "\n  regions:       " << regions
+                  << "\n  link groups:   " << (int) groups.size()
+                  << "\n  studio dir:    " << session.getStudioDirectory().getFullPathName()
+                  << "\n  edit:          " << session.getEditFile().getFullPathName()
+                  << std::endl;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            const auto clips = session.getClips (i);
+            std::cout << "    [" << i << "] " << session.getTrackName (i)
+                      << "  clips=" << (int) clips.size()
+                      << (clips.empty() ? juce::String()
+                                        : "  length=" + juce::String (clips.front().lengthSeconds, 3) + " s")
+                      << "  armed=" << (session.isTrackArmed (i) ? "yes" : "no")
+                      << std::endl;
+        }
+
+        for (auto& group : groups)
+            std::cout << "    link " << group.id << " (" << group.kind << "): "
+                      << group.roles.joinIntoString (" + ")
+                      << "  lead=" << session.getTrackName (group.leadTrackIndex)
+                      << std::endl;
+
+        for (auto& warning : project.getWarnings())
+            std::cout << "  warning: " << warning << std::endl;
+
+        if (! verify)
+            return 0;
+
+        bool ok = session.getNumAudioTracks() == (int) project.getChannels().size();
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            if (session.isTrackArmed (i) || session.getClips (i).size() != 1)
+                ok = false;
+        }
+
+        if ((int) markers.size() != (int) project.getMarkers().size())
+            ok = false;
+
+        for (auto& group : groups)
+            if (group.trackIndices.size() != group.roles.size())
+                ok = false;
+
+        std::cout << "  verify:        " << (ok ? "PASS" : "FAIL") << std::endl;
+        return ok ? 0 : 1;
+    }
 }
 
 class RawRadioStudioApplication final : public juce::JUCEApplication
@@ -931,6 +1022,19 @@ int main (int argc, char* argv[])
             deviceSubstring = args[deviceIndex + 1];
 
         return runSelfTestRecord (secondsText, outputPath, deviceSubstring, multitrack);
+    }
+
+    if (args.contains ("--open-project"))
+    {
+        const auto index = args.indexOf ("--open-project");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --open-project <project-or-recording-dir> [--verify]\n";
+            return 2;
+        }
+
+        return runOpenConcertProject (args[index + 1], args.contains ("--verify"));
     }
 
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;

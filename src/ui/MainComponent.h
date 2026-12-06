@@ -83,6 +83,10 @@ namespace rrs
 
         void newSession();
         void openSession();
+        /** Epic 9 (FR-CM-1…4): opens a concert-master project / recording session
+            read-only and builds the studio session from it. Writes only into
+            `<session>/studio/`. */
+        void openConcertSession();
         void closeSession();
         void saveSession();
         void saveSessionAs();
@@ -311,6 +315,7 @@ namespace rrs
         Timeline timeline { session };
 
         BrandButton newButton { "New" }, openButton { "Open" };
+        BrandButton concertButton { "Concert" };
         BrandButton closeButton { "Close" };
         BrandButton saveButton { "Save" }, saveAsButton { "Save As" };
         BrandButton importButton { "Import" };
@@ -356,6 +361,11 @@ namespace rrs
         juce::ComboBox midiInputBox;
 
         juce::Label titleLabel, transportLabel, statusLabel;
+
+        /** Concert-master provenance shown in the title while a concert session is
+            open (FR-CM-7); empty for ordinary sessions. Read-only: the UI has no
+            editor for it. */
+        juce::String sessionProvenanceTitle;
 
         /** Shows the current region-selection start/end (FR-EXP-2). */
         juce::Label selectionLabel;
