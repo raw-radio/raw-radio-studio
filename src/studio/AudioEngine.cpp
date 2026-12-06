@@ -133,9 +133,21 @@ namespace rrs
         recordingsDirectory = std::move (newDirectory);
     }
 
+    void StudioEngineBehaviour::setRecordingNamer (RecordingNamer namer)
+    {
+        recordingNamer = std::move (namer);
+    }
+
     juce::File StudioEngineBehaviour::getFileForNewAudioRecording (te::Track& track,
                                                                    const juce::String& fileExtension)
     {
+        // A concert session (Epic 9, R2-A1) installs its own namer: the cm
+        // contract fixes the take files to `audiofiles/NN_<role>.wav`. An empty
+        // result means "not mine" and falls through to the ordinary path below.
+        if (recordingNamer != nullptr)
+            if (const auto file = recordingNamer (track, fileExtension); file != juce::File())
+                return file;
+
         // Returning an empty file lets the engine fall back to its default
         // pattern; we always provide one so takes land in the session's
         // Recordings/ folder, which is what the crash-recovery scan looks at.

@@ -202,6 +202,7 @@ target_sources(raw_radio_studio PRIVATE
     src/main.cpp
     src/studio/AudioEngine.cpp
     src/studio/AudioImport.cpp
+    src/studio/ConcertRecording.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
@@ -284,6 +285,7 @@ target_link_libraries(raw_radio_studio PRIVATE
     tracktion::tracktion_graph
     juce::juce_audio_devices
     juce::juce_audio_utils
+    juce::juce_cryptography
     juce::juce_gui_extra
     juce::juce_recommended_warning_flags
     Threads::Threads)
@@ -320,6 +322,7 @@ juce_add_console_app(raw_radio_studio_tests
 
 target_sources(raw_radio_studio_tests PRIVATE
     tests/test_studio.cpp
+    src/studio/ConcertRecording.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
@@ -343,6 +346,7 @@ target_link_libraries(raw_radio_studio_tests PRIVATE
     RawRadioStudioAssets
     rrs_signalsmith_stretch
     juce::juce_audio_formats
+    juce::juce_cryptography
     juce::juce_graphics
     juce::juce_core
     juce::juce_recommended_warning_flags)
@@ -369,6 +373,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     tests/test_integration.cpp
     src/studio/AudioEngine.cpp
     src/studio/AudioImport.cpp
+    src/studio/ConcertRecording.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp
@@ -413,6 +418,7 @@ target_link_libraries(raw_radio_studio_integration_tests PRIVATE
     tracktion::tracktion_engine
     tracktion::tracktion_graph
     juce::juce_audio_utils
+    juce::juce_cryptography
     juce::juce_gui_extra
     juce::juce_recommended_warning_flags
     Threads::Threads)

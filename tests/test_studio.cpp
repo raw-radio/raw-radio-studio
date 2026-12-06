@@ -15,6 +15,7 @@
 #include "studio/DeviceError.h"
 #include "studio/DeviceSelection.h"
 #include "studio/AppPaths.h"
+#include "studio/ConcertRecording.h"
 #include "studio/InputMapping.h"
 #include "studio/LastDirectoryStore.h"
 #include "studio/PluginPresets.h"
@@ -40,6 +41,7 @@
 
 #include <vector>
 
+#include <algorithm>
 #include <cmath>
 #include <climits>
 #include <limits>
@@ -3756,4 +3758,645 @@ TEST_CASE ("StudioProject accepts a path to the manifest instead of its director
         CHECK (loaded.project->getRoot() == root);
         CHECK (loaded.project->isRecordingSession());
     }
+}
+
+//==============================================================================
+// Epic 9 (stage R2-A1): concert-master compatible recording session.
+//
+// `ConcertRecording.cpp` is engine-free, so the whole on-disk contract (file
+// names, record.json v3, journal.jsonl, sha256, reopening through StudioProject)
+// is exercised here with synthetic take files instead of audio hardware:
+// `noteTakeFile` + `tick` + `finalize` stand in for what the Tracktion take
+// writer does during a real recording.
+namespace
+{
+    /** Writes a mono 24-bit/48 kHz WAV with `frames` frames (a stand-in for the
+        engine's take file). */
+    juce::File writeTakeWav (const juce::File& file, juce::int64 frames,
+                             double sampleRate = 48000.0, int numChannels = 1)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions{}
+                                               .withSampleRate (sampleRate)
+                                               .withNumChannels (numChannels)
+                                               .withBitsPerSample (24));
+
+        if (writer == nullptr)
+            return {};
+
+        juce::AudioBuffer<float> buffer (numChannels, (int) juce::jmax ((juce::int64) 1, frames));
+        buffer.clear();
+
+        for (int ch = 0; ch < numChannels; ++ch)
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                buffer.setSample (ch, i, 0.01f * (float) ((i % 97) - 48));
+
+        writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
+        writer.reset();
+        return file;
+    }
+
+    /** A RIFF/WAVE file with a `JUNK` chunk before `fmt`, so `data` does NOT sit
+        at the canonical offset 44 (mirrors the `bext`/`iXML` chunks the engine
+        writes). `declaredDataBytes` < 0 writes the real payload size. */
+    juce::File writeWavWithJunk (const juce::File& file, juce::int64 frames,
+                                 juce::int64 declaredDataBytes = -1)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::MemoryOutputStream out;
+        auto writeU32 = [&out] (juce::uint32 value)
+        {
+            char bytes[4] = { (char) (value & 0xff), (char) ((value >> 8) & 0xff),
+                              (char) ((value >> 16) & 0xff), (char) ((value >> 24) & 0xff) };
+            out.write (bytes, 4);
+        };
+        auto writeU16 = [&out] (juce::uint16 value)
+        {
+            char bytes[2] = { (char) (value & 0xff), (char) ((value >> 8) & 0xff) };
+            out.write (bytes, 2);
+        };
+
+        const juce::int64 dataBytes = frames * 3;
+        const juce::uint32 announced = declaredDataBytes < 0 ? (juce::uint32) dataBytes
+                                                             : (juce::uint32) declaredDataBytes;
+
+        out.write ("RIFF", 4);
+        writeU32 ((juce::uint32) (4 + (8 + 36) + (8 + 16) + (8 + dataBytes)));
+        out.write ("WAVE", 4);
+        out.write ("JUNK", 4);
+        writeU32 (36);
+
+        for (int i = 0; i < 36; ++i)
+            out.writeByte (0);
+
+        out.write ("fmt ", 4);
+        writeU32 (16);
+        writeU16 (1);                       // PCM
+        writeU16 (1);                       // mono
+        writeU32 (48000);
+        writeU32 (48000 * 3);               // byte rate
+        writeU16 (3);                       // block align
+        writeU16 (24);
+        out.write ("data", 4);
+        writeU32 (announced);
+
+        for (juce::int64 i = 0; i < dataBytes; ++i)
+            out.writeByte ((char) (i % 251 == 0 ? 7 : 0));
+
+        out.flush();
+
+        juce::FileOutputStream stream (file);
+        stream.write (out.getData(), out.getDataSize());
+        stream.flush();
+        return file;
+    }
+
+    /** The required top-level keys of record.schema.json (v3). `clips` is
+        required by the allOf branch, not by the `required` list. */
+    const char* const requiredRecordFields[] = {
+        "schemaVersion", "sessionId", "slug", "concert", "createdAt", "createdBy", "status",
+        "language", "device", "format", "tap", "channels", "gainPolicy", "backup", "monitor",
+        "telemetry", "journal", "files", "clips", "edits", "repair", "summary", "runbookVersion"
+    };
+
+    void checkRequiredRecordFields (const juce::var& record)
+    {
+        auto* object = record.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        for (auto* field : requiredRecordFields)
+            CHECK_MESSAGE (object->hasProperty (field), "missing record.json field: " << field);
+
+        for (auto& entry : object->getProperties())
+        {
+            bool known = false;
+
+            for (auto* field : requiredRecordFields)
+                if (entry.name.toString() == field)
+                    known = true;
+
+            CHECK_MESSAGE (known, "unexpected record.json field: " << entry.name);
+        }
+    }
+
+    juce::StringArray readJournalLines (const juce::File& file)
+    {
+        juce::StringArray lines;
+        lines.addLines (file.loadFileAsString());
+        lines.removeEmptyStrings();
+        return lines;
+    }
+}
+
+TEST_CASE ("ConcertSessionPlan: roles, slugs and file names follow the cm convention (DATA-31..35)")
+{
+    using Plan = rrs::ConcertSessionPlan;
+
+    CHECK (Plan::sanitizeRole ("kick") == "kick");
+    CHECK (Plan::sanitizeRole ("Vocal 1") == "vocal_1");
+    CHECK (Plan::sanitizeRole ("Room L") == "room_l");
+    CHECK (Plan::sanitizeRole ("../etc") == "etc");
+    CHECK (Plan::sanitizeRole ("../../passwd") == "passwd");
+    CHECK (Plan::sanitizeRole ("a/b\\c") == "a_b_c");
+    CHECK (Plan::sanitizeRole ("   ") == "unknown");
+    CHECK (Plan::sanitizeRole ("") == "unknown");
+    CHECK (Plan::sanitizeRole ("!!!") == "unknown");
+    // Cyrillic is transliterated (cm's `slugify_concert` table), not dropped.
+    CHECK (Plan::sanitizeRole (juce::String::fromUTF8 ("\xd0\x91\xd0\xbe\xd1\x87\xd0\xba\xd0\xb0"))
+           == "bochka");
+    CHECK (Plan::sanitizeRole (juce::String::fromUTF8 ("\xd0\x9c\xd0\xb8\xd0\xba\xd1\x80\xd0\xbe\xd1\x84\xd0\xbe\xd0\xbd 2"))
+           == "mikrofon_2");
+
+    CHECK (Plan::fileNameForChannel (1, "kick") == "01_kick.wav");
+    CHECK (Plan::fileNameForChannel (18, "Room R") == "18_room_r.wav");
+    CHECK (Plan::fileNameForChannel (7, "../x") == "07_x.wav");
+
+    CHECK (Plan::slugify ("RAW Fest 2026") == "raw-fest-2026");
+    CHECK (Plan::slugify (juce::String::fromUTF8 ("\xd0\x9b\xd0\xb8\xd1\x81\xd1\x81\xd0\xb0 Day 04.12.26"))
+           == "lissa-day-04-12-26");
+    CHECK (Plan::slugify ("") == "concert");
+
+    const auto id = Plan::makeSessionId (1770000000000LL, 0x00abcdef);
+    CHECK (id.startsWith ("rec-"));
+    CHECK (id.length() == 26);
+    CHECK (id.endsWith ("-abcdef"));
+
+    CHECK (Plan::presetRoles ("band-18").size() == 18);
+    CHECK (Plan::presetNames ("band-18").size() == 18);
+    CHECK (Plan::presetRoles ("board-2") == juce::StringArray { "board_l", "board_r" });
+    CHECK (Plan::presetRoles ("nope").isEmpty());
+}
+
+TEST_CASE ("ConcertSessionPlan::fromRequest sanitises roles, rejects duplicates and empty lists")
+{
+    const auto parent = studioUnitScratchDir ("concert-plan");
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "RAW Fest 2026";
+
+    SUBCASE ("an empty role list is rejected")
+    {
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("at least one"));
+    }
+
+    SUBCASE ("a dirty role is sanitised with a warning, not silently")
+    {
+        request.roles = { "Kick", "../room L" };
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        INFO (error);
+        REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+        REQUIRE (plan.getChannels().size() == 2);
+        CHECK (plan.getChannels()[0].role == "kick");
+        CHECK (plan.getChannels()[1].role == "room_l");
+        CHECK (plan.getChannels()[1].name == "room_l");
+        CHECK (plan.getChannels()[1].hardwareInput == 2);
+        CHECK (warnings.size() == 2);
+        CHECK (plan.fileForChannel (2).getFileName() == "02_room_l.wav");
+        CHECK (plan.getRoot() == parent.getChildFile ("raw-fest-2026"));
+    }
+
+    SUBCASE ("duplicate roles (case-insensitively) are a session error")
+    {
+        request.roles = { "mic_1", "MIC 1" };
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("Duplicate"));
+    }
+
+    SUBCASE ("a non-48 kHz or non-24-bit device is refused, never resampled")
+    {
+        request.roles = { "mic_1" };
+        request.sampleRate = 44100;
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("48000"));
+
+        request.sampleRate = 48000;
+        request.bitDepth = 16;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("24-bit"));
+    }
+
+    SUBCASE ("an unwritable destination is reported")
+    {
+        auto locked = parent.getChildFile ("locked");
+        locked.createDirectory();
+
+        if (! locked.setReadOnly (true))
+        {
+            MESSAGE ("skipped: cannot drop write permission");
+            return;
+        }
+
+        auto nested = locked.getChildFile ("session");
+        const bool stillWritable = nested.createDirectory() && nested.deleteRecursively();
+
+        if (stillWritable)
+        {
+            locked.setReadOnly (false);
+            MESSAGE ("skipped: running with privileges that ignore directory permissions");
+            return;
+        }
+
+        rrs::ConcertSessionRequest unwritable = request;
+        unwritable.roles = { "mic_1" };
+        unwritable.parentDirectory = nested;
+
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+
+        const bool planned = rrs::ConcertSessionPlan::fromRequest (unwritable, plan, error, warnings);
+
+        locked.setReadOnly (false);     // restore before asserting/cleanup
+
+        CHECK_FALSE (planned);
+        CHECK (error.isNotEmpty());
+    }
+}
+
+TEST_CASE ("ConcertRecorder writes a cm-compatible session (record.json v3, journal.jsonl)")
+{
+    auto parent = studioUnitScratchDir ("concert-record");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "RAW Fest 2026";
+    request.roles = { "kick", "snare", "room_l" };
+    request.deviceKind = "XR18";
+    request.deviceName = "Behringer XR18";
+    request.deviceBackend = "alsa";
+    request.deviceId = "hw:CARD=XR18";
+    request.bufferFrames = 256;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+    INFO (error);
+    CHECK (plan.getRecordFile().existsAsFile());
+    CHECK (plan.getJournalFile().existsAsFile());
+    CHECK (plan.getAudioDirectory().isDirectory());
+
+    // While recording: the document is valid but has no files/clips yet.
+    {
+        auto record = recorder.readRecordJson();
+        checkRequiredRecordFields (record);
+        CHECK (record.getProperty ("status", juce::var()).toString() == "recording");
+        CHECK (record.getProperty ("files", juce::var()).getArray() != nullptr);
+        CHECK (record.getProperty ("files", juce::var()).getArray()->isEmpty());
+    }
+
+    // The engine's take files, one per channel (0.25 s == 12000 frames).
+    const juce::int64 frames = 12000;
+
+    for (int i = 1; i <= 3; ++i)
+    {
+        const auto file = writeTakeWav (plan.fileForChannel (i), frames);
+        REQUIRE (file.existsAsFile());
+        recorder.noteTakeFile (i, file);
+    }
+
+    recorder.tick();
+    CHECK (recorder.hasTakeFiles());
+    CHECK (recorder.getTakeFrames() == frames);
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+    CHECK_FALSE (recorder.isActive());
+
+    // --- record.json --------------------------------------------------------
+    const auto record = recorder.readRecordJson();
+    checkRequiredRecordFields (record);
+
+    CHECK (record.getProperty ("schemaVersion", juce::var()).toString() == "3");
+    CHECK (record.getProperty ("runbookVersion", juce::var()).toString() == "3");
+    CHECK (record.getProperty ("slug", juce::var()).toString() == "raw-fest-2026");
+    CHECK (record.getProperty ("concert", juce::var()).toString() == "RAW Fest 2026");
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (record.getProperty ("language", juce::var()).toString() == "ru");
+    CHECK (record.getProperty ("createdBy", juce::var()).toString().startsWith ("cm-record/"));
+
+    const auto sessionId = record.getProperty ("sessionId", juce::var()).toString();
+    CHECK (sessionId.startsWith ("rec-"));
+    CHECK (sessionId.length() == 26);
+
+    {
+        const auto format = record.getProperty ("format", juce::var());
+        CHECK ((int) format.getProperty ("sampleRate", juce::var()) == 48000);
+        CHECK (format.getProperty ("sampleFormat", juce::var()).toString() == "int24");
+        CHECK ((int) format.getProperty ("bitDepth", juce::var()) == 24);
+        CHECK (format.getProperty ("endianness", juce::var()).toString() == "little");
+        CHECK (format.getProperty ("channelLayout", juce::var()).toString() == "mono");
+
+        const auto device = record.getProperty ("device", juce::var());
+        CHECK (device.getProperty ("kind", juce::var()).toString() == "XR18");
+        CHECK (device.getProperty ("backend", juce::var()).toString() == "alsa");
+        CHECK ((int) device.getProperty ("bufferFrames", juce::var()) == 256);
+    }
+
+    {
+        auto* channels = record.getProperty ("channels", juce::var()).getArray();
+        REQUIRE (channels != nullptr);
+        REQUIRE (channels->size() == 3);
+
+        const juce::StringArray expectedRoles { "kick", "snare", "room_l" };
+        const juce::StringArray expectedFiles { "01_kick.wav", "02_snare.wav", "03_room_l.wav" };
+
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& channel = channels->getReference (i);
+            CHECK ((int) channel.getProperty ("index", juce::var()) == i + 1);
+            CHECK (channel.getProperty ("role", juce::var()).toString() == expectedRoles[i]);
+            CHECK (channel.getProperty ("fileName", juce::var()).toString() == expectedFiles[i]);
+            CHECK ((int) channel.getProperty ("hardwareInput", juce::var()) == i + 1);
+            CHECK (plan.getAudioDirectory().getChildFile (expectedFiles[i]).existsAsFile());
+        }
+    }
+
+    {
+        auto* files = record.getProperty ("files", juce::var()).getArray();
+        REQUIRE (files != nullptr);
+        REQUIRE (files->size() == 3);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& entry = files->getReference (i);
+            const auto path = entry.getProperty ("path", juce::var()).toString();
+            CHECK (path == rrs::ConcertSessionPlan::relativeFilePath (i + 1, plan.getChannels()[(size_t) i].role));
+            CHECK (entry.getProperty ("format", juce::var()).toString() == "wav");
+            CHECK ((juce::int64) entry.getProperty ("frames", juce::var()) == frames);
+            CHECK ((juce::int64) entry.getProperty ("bytes", juce::var()) == frames * 3);
+            CHECK ((juce::int64) entry.getProperty ("dataOffset", juce::var()) > 0);
+
+            const auto file = plan.getAudioDirectory().getChildFile (
+                juce::File (path).getFileName());
+            const auto info = rrs::ConcertRecorder::readWavInfo (file);
+            REQUIRE (info.valid);
+            CHECK (info.frames == frames);
+            CHECK (info.dataOffset == (juce::int64) entry.getProperty ("dataOffset", juce::var()));
+            CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+
+            CHECK (entry.getProperty ("sha256", juce::var()).toString()
+                   == rrs::ConcertRecorder::sha256OfFile (file));
+            CHECK (entry.getProperty ("sha256", juce::var()).toString().length() == 64);
+        }
+    }
+
+    {
+        auto* clips = record.getProperty ("clips", juce::var()).getArray();
+        REQUIRE (clips != nullptr);
+        REQUIRE (clips->size() == 3);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& clip = clips->getReference (i);
+            CHECK (clip.getProperty ("id", juce::var()).toString() == "c-" + juce::String (i + 1));
+            CHECK ((juce::int64) clip.getProperty ("timelineStartFrame", juce::var()) == 0);
+            CHECK ((juce::int64) clip.getProperty ("lengthFrames", juce::var()) == frames);
+            CHECK ((juce::int64) clip.getProperty ("fadeInFrames", juce::var()) == 0);
+            CHECK ((juce::int64) clip.getProperty ("fadeOutFrames", juce::var()) == 0);
+
+            auto* channels = clip.getProperty ("channels", juce::var()).getArray();
+            auto* sources = clip.getProperty ("sources", juce::var()).getArray();
+            REQUIRE (channels != nullptr);
+            REQUIRE (sources != nullptr);
+            REQUIRE (channels->size() == 1);
+            REQUIRE (sources->size() == 1);
+            CHECK ((int) channels->getReference (0) == i + 1);
+            CHECK ((int) sources->getReference (0).getProperty ("channel", juce::var()) == i + 1);
+            CHECK ((juce::int64) sources->getReference (0).getProperty ("startFrame", juce::var()) == 0);
+        }
+    }
+
+    {
+        const auto edits = record.getProperty ("edits", juce::var());
+        CHECK ((int) edits.getProperty ("version", juce::var()) == 1);
+        auto* markers = edits.getProperty ("markers", juce::var()).getArray();
+        REQUIRE (markers != nullptr);
+        CHECK (markers->isEmpty());
+
+        const auto summary = record.getProperty ("summary", juce::var());
+        CHECK (summary.getProperty ("durationSec", juce::var()).isDouble());
+        CHECK ((double) summary.getProperty ("durationSec", juce::var())
+               == doctest::Approx ((double) frames / 48000.0).epsilon (0.001));
+        CHECK (summary.getProperty ("degradedReason", juce::var()).isVoid());
+        CHECK (summary.getProperty ("startedAt", juce::var()).toString().endsWith ("Z"));
+        CHECK (summary.getProperty ("finishedAt", juce::var()).toString().endsWith ("Z"));
+
+        const auto repair = record.getProperty ("repair", juce::var());
+        CHECK_FALSE ((bool) repair.getProperty ("required", juce::var()));
+
+        const auto journal = record.getProperty ("journal", juce::var());
+        CHECK (journal.getProperty ("path", juce::var()).toString() == "journal.jsonl");
+        CHECK ((int) journal.getProperty ("formatVersion", juce::var()) == 1);
+        CHECK ((juce::int64) journal.getProperty ("framesFlushed", juce::var()) == frames);
+        CHECK ((juce::int64) journal.getProperty ("lastSeq", juce::var()) > 0);
+    }
+
+    // --- journal.jsonl ------------------------------------------------------
+    {
+        const auto lines = readJournalLines (plan.getJournalFile());
+        REQUIRE (lines.size() >= 3);
+
+        int expectedSeq = 1;
+
+        for (auto& line : lines)
+        {
+            const auto event = juce::JSON::parse (line);
+            INFO (line);
+            REQUIRE (event.isObject());
+            CHECK ((int) event.getProperty ("v", juce::var()) == 1);
+            CHECK ((int) event.getProperty ("seq", juce::var()) == expectedSeq++);
+            CHECK (event.getProperty ("at", juce::var()).toString().endsWith ("Z"));
+            CHECK (event.getProperty ("kind", juce::var()).toString().isNotEmpty());
+        }
+
+        CHECK (juce::JSON::parse (lines[0]).getProperty ("kind", juce::var()).toString() == "header");
+        CHECK (juce::JSON::parse (lines[lines.size() - 1]).getProperty ("kind", juce::var()).toString() == "stop");
+
+        bool sawFrames = false;
+
+        for (auto& line : lines)
+        {
+            const auto event = juce::JSON::parse (line);
+
+            if (event.getProperty ("kind", juce::var()).toString() != "frames")
+                continue;
+
+            sawFrames = true;
+            auto* list = event.getProperty ("ch", juce::var()).getArray();
+            REQUIRE (list != nullptr);
+            REQUIRE (list->size() == 3);
+            CHECK ((juce::int64) list->getReference (0).getProperty ("frames", juce::var()) == frames);
+            CHECK ((juce::int64) list->getReference (0).getProperty ("writtenBytes", juce::var()) == frames * 3);
+        }
+
+        CHECK (sawFrames);
+
+        const auto header = juce::JSON::parse (lines[0]);
+        auto* headerChannels = header.getProperty ("channels", juce::var()).getArray();
+        REQUIRE (headerChannels != nullptr);
+        REQUIRE (headerChannels->size() == 3);
+        CHECK (headerChannels->getReference (0).getProperty ("file", juce::var()).toString()
+               == "audiofiles/01_kick.wav");
+        CHECK ((juce::int64) headerChannels->getReference (0).getProperty ("frameBytes", juce::var()) == 3);
+    }
+
+    // --- the just-recorded session opens through StudioProject---------------
+    {
+        const auto loaded = rrs::StudioProject::load (plan.getRoot());
+        INFO (loaded.error);
+        REQUIRE (loaded.success);
+
+        const auto& project = *loaded.project;
+        CHECK (project.isRecordingSession());
+        CHECK (project.getSchemaVersion() == "3");
+        CHECK (project.getSlug() == "raw-fest-2026");
+        CHECK (project.getStatus() == "completed");
+        CHECK (project.getChannels().size() == 3);
+        CHECK (project.getMarkers().empty());
+        REQUIRE (project.getChannels().size() == 3);
+        CHECK (project.getChannels()[0].role == "kick");
+        CHECK (project.getChannels()[2].role == "room_l");
+        CHECK (project.getChannels()[0].lengthSeconds
+               == doctest::Approx ((double) frames / 48000.0).epsilon (0.01));
+
+        // A bare recording root carries at most the documented "no cm project"
+        // note: no structural warnings (roles, file names, files[] all agree).
+        for (auto& warning : project.getWarnings())
+        {
+            INFO (warning);
+            CHECK (warning.containsIgnoreCase ("recording session"));
+        }
+    }
+}
+
+TEST_CASE ("ConcertRecorder reports a missing channel as degraded and fills hashes asynchronously")
+{
+    auto parent = studioUnitScratchDir ("concert-degraded");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Short Set";
+    request.roles = { "board_l", "board_r" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    // Only the first channel produced a file.
+    const auto file = writeTakeWav (plan.fileForChannel (1), 4800);
+    recorder.noteTakeFile (1, file);
+    recorder.tick();
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/false));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
+    CHECK (record.getProperty ("summary", juce::var()).getProperty ("degradedReason", juce::var()).toString()
+           == "channel-error");
+    CHECK ((bool) record.getProperty ("repair", juce::var()).getProperty ("required", juce::var()));
+
+    // The asynchronous hash pass rewrites record.json; poll for it (bounded).
+    bool sawHash = false;
+    const auto deadline = juce::Time::currentTimeMillis() + 5000;
+
+    while (juce::Time::currentTimeMillis() < deadline)
+    {
+        const auto current = recorder.readRecordJson();
+        auto* files = current.getProperty ("files", juce::var()).getArray();
+
+        if (files != nullptr && ! files->isEmpty()
+            && files->getReference (0).getProperty ("sha256", juce::var()).toString().length() == 64)
+        {
+            sawHash = true;
+            break;
+        }
+
+        juce::Thread::sleep (20);
+    }
+
+    CHECK (sawHash);
+    if (sawHash)
+        CHECK (recorder.readRecordJson().getProperty ("files", juce::var()).getArray()
+                   ->getReference (0).getProperty ("sha256", juce::var()).toString()
+               == rrs::ConcertRecorder::sha256OfFile (file));
+
+    // A session with no audio at all is `failed`, with the empty timeline.
+    auto secondParent = studioUnitScratchDir ("concert-empty");
+
+    rrs::ConcertSessionRequest emptyRequest = request;
+    emptyRequest.parentDirectory = secondParent;
+    emptyRequest.concert = "Nothing Recorded";
+
+    rrs::ConcertSessionPlan emptyPlan;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (emptyRequest, emptyPlan, error, warnings));
+
+    rrs::ConcertRecorder emptyRecorder (emptyPlan);
+    REQUIRE (emptyRecorder.begin (error));
+    REQUIRE (emptyRecorder.finalize (true));
+
+    const auto emptyRecord = emptyRecorder.readRecordJson();
+    CHECK (emptyRecord.getProperty ("status", juce::var()).toString() == "failed");
+    CHECK (emptyRecord.getProperty ("clips", juce::var()).getArray() != nullptr);
+    CHECK (emptyRecord.getProperty ("clips", juce::var()).getArray()->isEmpty());
+    CHECK (emptyRecord.getProperty ("files", juce::var()).getArray()->isEmpty());
+}
+
+TEST_CASE ("ConcertRecorder reads a data offset shifted by a JUNK chunk")
+{
+    const auto dir = studioUnitScratchDir ("concert-wavinfo");
+
+    const auto canonical = writeTakeWav (dir.getChildFile ("canonical.wav"), 1000);
+    const auto info = rrs::ConcertRecorder::readWavInfo (canonical);
+    REQUIRE (info.valid);
+    CHECK (info.channels == 1);
+    CHECK (info.bitsPerSample == 24);
+    CHECK (info.sampleRate == 48000.0);
+    CHECK (info.frames == 1000);
+    CHECK (info.dataOffset >= 44);
+
+    const auto shifted = writeWavWithJunk (dir.getChildFile ("shifted.wav"), 1000);
+    const auto shiftedInfo = rrs::ConcertRecorder::readWavInfo (shifted);
+    REQUIRE (shiftedInfo.valid);
+    CHECK (shiftedInfo.dataOffset == 12 + 8 + 36 + 8 + 16 + 8);
+    CHECK (shiftedInfo.frames == 1000);
+    CHECK (shiftedInfo.dataBytes == 3000);
+
+    // A header the writer has not finalised yet (data size 0) still yields the
+    // payload frames from the file size — that is what the live journal uses.
+    const auto live = writeWavWithJunk (dir.getChildFile ("live.wav"), 500, 0);
+    const auto liveInfo = rrs::ConcertRecorder::readWavInfo (live);
+    REQUIRE (liveInfo.valid);
+    CHECK (liveInfo.frames == 500);
+
+    CHECK_FALSE (rrs::ConcertRecorder::readWavInfo (dir.getChildFile ("missing.wav")).valid);
 }

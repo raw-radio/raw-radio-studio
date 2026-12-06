@@ -9105,3 +9105,40 @@ TEST_CASE ("import audio outside the project resolves after save/reopen")
         CHECK (clips[0].sourceFile == audioFile);
     }
 }
+
+//==============================================================================
+// Epic 9 (stage R2-A1): concert recording session wiring.
+//
+// A real concert take needs audio hardware (the engine writes the files), so this
+// suite covers the device-less contract: starting a concert session without an
+// open input device is a clean refusal that creates nothing on disk, and the
+// ordinary (non-concert) path is unaffected. The on-disk format itself is
+// covered by `ConcertRecorder` unit tests with synthetic take files.
+TEST_CASE ("concert recording: a device-less session is refused and writes nothing")
+{
+    auto dir = scratchDirectory ("concert-record-nodevice");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "No Device";
+    request.roles = { "kick", "snare" };
+
+    CHECK_FALSE (session.beginConcertRecording (request));
+    CHECK (session.getLastError().contains ("input device"));
+    CHECK_FALSE (session.isConcertRecordingSession());
+    CHECK (session.getConcertSessionRoot() == juce::File());
+
+    // Nothing was created: the refusal happens before any directory/manifest is
+    // written (a concert folder left behind would look like a broken session).
+    CHECK_FALSE (dir.getChildFile ("no-device").existsAsFile());
+    CHECK_FALSE (dir.getChildFile ("no-device").getChildFile ("record.json").existsAsFile());
+
+    // The ordinary recording path still behaves as before (arm a track first).
+    REQUIRE (session.createNew (dir.getChildFile ("ordinary.tracktionedit")));
+    CHECK_FALSE (session.record());                     // no armed track yet
+    CHECK (session.getLastError().contains ("Arm a track"));
+    CHECK_FALSE (session.isConcertRecordingSession());
+}

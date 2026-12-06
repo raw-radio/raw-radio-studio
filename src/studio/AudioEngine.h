@@ -13,6 +13,7 @@
 
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <functional>
 #include <memory>
 
 namespace rrs
@@ -29,6 +30,15 @@ namespace rrs
 
         void setRecordingsDirectory (juce::File newDirectory);
 
+        /** Concert-session recording (Epic 9, R2-A1): when set, this namer decides
+            the take file for every recording track, replacing the ordinary
+            `Recordings/<session>_<track>_Take_<n>.wav` naming. An empty result
+            falls back to the default naming, so the ordinary path is unchanged
+            when no concert session is active. Called on the message thread from
+            `WaveInputDevice::prepareToRecordTarget`. */
+        using RecordingNamer = std::function<juce::File (tracktion::Track&, const juce::String& fileExtension)>;
+        void setRecordingNamer (RecordingNamer namer);
+
         juce::File getFileForNewAudioRecording (tracktion::Track&, const juce::String& fileExtension) override;
 
         bool shouldOpenAudioInputByDefault() override     { return audioDevicesEnabled; }
@@ -43,6 +53,7 @@ namespace rrs
     private:
         bool audioDevicesEnabled = true;
         juce::File recordingsDirectory;
+        RecordingNamer recordingNamer;
     };
 
     /** UIBehaviour that gives hosted plugins a real editor window (Epic 3).

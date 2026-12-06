@@ -244,6 +244,11 @@ namespace rrs
     Session::~Session()
     {
         stopTimer();
+
+        // A concert session must never be left claiming "recording": finalize its
+        // manifest while the Edit (and the engine's take files) still exist.
+        endConcertRecording();
+
         detachMeter();
         detachMeters();
         endRecordPassMutes();
@@ -386,6 +391,10 @@ namespace rrs
     // "Open" passes true so an existing session is loaded.
     bool Session::createOrOpenEdit (const juce::File& file, bool loadIfExists)
     {
+        // A concert recording session belongs to the Edit being replaced:
+        // finalize its manifest first so the folder is never left "recording".
+        endConcertRecording();
+
         endRecordPassMutes();
         detachMeter();
         edit.reset();
@@ -2453,6 +2462,335 @@ namespace rrs
     }
 
     //==============================================================================
+    // Concert-master recording session (Epic 9, stage R2-A1)
+    //
+    // The studio writes one take per concert session: the engine's take files are
+    // named by the installed `RecordingNamer` into `<root>/audiofiles/NN_<role>.wav`
+    // and a `ConcertRecorder` keeps `record.json`/`journal.jsonl` in step. Nothing
+    // here touches the audio thread; the namer runs on the message thread inside
+    // `WaveInputDevice::prepareToRecordTarget`.
+    void Session::installConcertRecordingNamer()
+    {
+        audio.behaviour().setRecordingNamer ([this] (te::Track& track, const juce::String& fileExtension) -> juce::File
+        {
+            if (concertRecorder == nullptr || ! concertRecorder->isActive() || edit == nullptr)
+                return {};
+
+            if (fileExtension.isNotEmpty() && ! fileExtension.equalsIgnoreCase (".wav"))
+                return {};
+
+            auto* audioTrack = dynamic_cast<te::AudioTrack*> (&track);
+
+            if (audioTrack == nullptr || ! isInputTrack (*audioTrack))
+                return {};
+
+            const auto index = te::getAudioTracks (*edit).indexOf (audioTrack);
+
+            if (index < 0)
+                return {};
+
+            // Track order == channel order: `beginConcertRecording` created exactly
+            // one mono input track per channel.
+            const int channelIndex = index + 1;
+            const auto file = concertRecorder->fileForChannel (channelIndex);
+
+            if (file == juce::File())
+                return {};
+
+            concertRecorder->noteTakeFile (channelIndex, file);
+            return file;
+        });
+    }
+
+    void Session::removeConcertRecordingNamer()
+    {
+        audio.behaviour().setRecordingNamer (nullptr);
+    }
+
+    void Session::applyConcertRecordingFormat()
+    {
+        concertDeviceBitDepths.clear();
+
+        auto& dm = audio.deviceManager();
+
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+        {
+            auto* device = dm.getWaveInDevice (i);
+
+            if (device == nullptr)
+                continue;
+
+            const int previous = device->getBitDepth();
+
+            if (previous == 24)
+                continue;
+
+            concertDeviceBitDepths.push_back ({ i, previous });
+            device->setBitDepth (24);
+        }
+    }
+
+    void Session::restoreConcertRecordingFormat()
+    {
+        auto& dm = audio.deviceManager();
+
+        for (const auto& entry : concertDeviceBitDepths)
+            if (entry.first < dm.getNumWaveInDevices())
+                if (auto* device = dm.getWaveInDevice (entry.first))
+                    if (device->getBitDepth() == 24)
+                        device->setBitDepth (entry.second);
+
+        concertDeviceBitDepths.clear();
+    }
+
+    bool Session::beginConcertRecording (const ConcertSessionRequest& requestIn)
+    {
+        lastError.clear();
+
+        if (isRecording())
+        {
+            lastError = "Stop the current take before starting a concert session.";
+            return false;
+        }
+
+        if (! audio.hasActiveDevice() || audio.getNumActiveInputChannels() <= 0)
+        {
+            lastError = "Open an input device with at least one channel before "
+                        "recording a concert session.";
+            return false;
+        }
+
+        auto request = requestIn;
+
+#if JUCE_MAC
+        request.deviceBackend = "coreaudio";
+#elif JUCE_LINUX
+        request.deviceBackend = "alsa";
+#else
+        request.deviceBackend = "none";
+#endif
+
+        const auto deviceName = audio.getCurrentDeviceName();
+        request.deviceName = deviceName.isNotEmpty() ? deviceName : juce::String ("Audio interface");
+        request.deviceKind = deviceName.containsIgnoreCase ("XR18") ? juce::String ("XR18")
+                                                                    : juce::String ("audio-interface");
+        request.deviceId = deviceName;
+        request.bufferFrames = audio.getCurrentBufferSize();
+        request.sampleRate = juce::roundToInt (audio.getCurrentSampleRate());
+
+        if (request.sampleRate <= 0)
+            request.sampleRate = 48000;
+
+        ConcertSessionPlan plan;
+        juce::StringArray planWarnings;
+
+        if (! ConcertSessionPlan::fromRequest (request, plan, lastError, planWarnings))
+            return false;
+
+        const int channels = (int) plan.getChannels().size();
+
+        if (channels > audio.getNumActiveInputChannels())
+        {
+            lastError = "The session has " + juce::String (channels)
+                      + " channel(s) but the open device exposes only "
+                      + juce::String (audio.getNumActiveInputChannels()) + " input(s).";
+            return false;
+        }
+
+        // Replaces the current Edit: the caller has already cleared the
+        // unsaved-changes prompt (UI) or is headless.
+        endConcertRecording();
+
+        const auto studioDirectory = plan.getRoot().getChildFile ("studio");
+
+        if (! studioDirectory.createDirectory())
+        {
+            lastError = "Could not create the session's studio folder:\n"
+                      + studioDirectory.getFullPathName();
+            return false;
+        }
+
+        const auto studioEditFile = studioDirectory.getChildFile ("session.tracktionedit");
+
+        if (! createOrOpenEdit (studioEditFile, false))
+            return false;
+
+        setMasterGainDb (0.0f);
+
+        // One mono input track per channel, in channel order. Track order IS the
+        // channel identity (the namer maps track index -> channel index).
+        for (auto* track : te::getAudioTracks (*edit))
+            edit->deleteTrack (track);
+
+        for (auto& channel : plan.getChannels())
+        {
+            auto track = edit->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*edit),
+                                                    nullptr, true);
+
+            if (track == nullptr)
+            {
+                lastError = "Could not create the track for channel \"" + channel.role + "\".";
+                edit.reset();
+                return false;
+            }
+
+            track->setName (channel.role);
+            writeTrackMapping (*track, InputMapping { channel.index - 1, 1, InputLayout::Mono });
+        }
+
+        inputsConfigured = false;
+        configureTracks();
+
+        // cm files are 24-bit int: force the depth for this take and restore the
+        // user's setting when the session ends.
+        applyConcertRecordingFormat();
+
+        // The engine may still be building its wave-device list (asynchronous):
+        // arming then fails on a perfectly healthy device, so a failure is NOT
+        // fatal here — the timer retries and `record()` retries once more.
+        concertArmPending = ! armConcertTracks();
+
+        auto recorder = std::make_unique<ConcertRecorder> (plan);
+        juce::String beginError;
+
+        if (! recorder->begin (beginError))
+        {
+            lastError = beginError;
+            restoreConcertRecordingFormat();
+            return false;
+        }
+
+        for (auto& warning : planWarnings)
+            studioWarnings.addIfNotAlreadyThere (warning);
+
+        concertRecorder = std::move (recorder);
+        concertSessionRoot = plan.getRoot();
+        concertTakeFinalized = false;
+        concertTakeRolled = false;
+        concertSettling = false;
+        concertSettleBytes = -1;
+        concertSettleSinceMs = 0;
+        studioWarnings.clear();
+
+        installConcertRecordingNamer();
+
+        save();
+        sendChangeMessage();
+        return true;
+    }
+
+    bool Session::armConcertTracks()
+    {
+        if (edit == nullptr)
+            return false;
+
+        for (int i = 0; i < getNumAudioTracks(); ++i)
+            if (! setTrackArmed (i, true))
+            {
+                const auto problem = getTrackInputProblem (i);
+                lastError = "Could not arm \"" + getTrackName (i) + "\": "
+                          + (problem.isNotEmpty() ? problem
+                                                  : juce::String ("no input device assigned yet."));
+                return false;
+            }
+
+        clearLastError();
+        return true;
+    }
+
+    void Session::pollConcertRecording()
+    {
+        if (concertRecorder == nullptr || concertRecorder->isFinalized())
+            return;
+
+        concertRecorder->tick();
+
+        if (! concertRecorder->isActive())
+            return;
+
+        if (isRecording())
+        {
+            concertTakeRolled = true;
+            concertSettling = false;
+            return;
+        }
+
+        // A take shorter than one timer tick may stop before `isRecording()` was
+        // ever seen true: the take files prove it rolled.
+        if (! concertTakeRolled && concertRecorder->hasTakeFiles())
+            concertTakeRolled = true;
+
+        // Not rolling: finalize once the engine has closed the take files. The
+        // stop is asynchronous (Tracktion's RecordStopper), so wait for the byte
+        // count to settle instead of trusting `isRecording() == false` alone.
+        if (! concertTakeRolled)
+            return;
+
+        const auto now = juce::Time::currentTimeMillis();
+        const auto bytes = concertRecorder->getTotalBytes();
+
+        if (! concertSettling)
+        {
+            concertSettling = true;
+            concertSettleSinceMs = now;
+            concertSettleBytes = bytes;
+            concertSettleBytesAtMs = now;
+            return;
+        }
+
+        if (bytes != concertSettleBytes)
+        {
+            concertSettleBytes = bytes;
+            concertSettleBytesAtMs = now;
+            return;
+        }
+
+        const bool settled = now - concertSettleBytesAtMs >= 400;
+        const bool timedOut = now - concertSettleSinceMs >= 5000;
+
+        if (! settled && ! timedOut)
+            return;
+
+        if (! concertRecorder->finalize (false))
+            studioWarnings.addIfNotAlreadyThere ("The concert manifest could not be finalized: "
+                                                 + concertRecorder->getLastError());
+
+        concertTakeFinalized = true;
+        concertSettling = false;
+        removeConcertRecordingNamer();
+        restoreConcertRecordingFormat();
+        sendChangeMessage();
+    }
+
+    void Session::endConcertRecording()
+    {
+        if (concertRecorder != nullptr)
+        {
+            if (concertRecorder->isActive())
+            {
+                if (edit != nullptr)
+                    edit->getTransport().stop (false, false);
+
+                concertRecorder->finalize (false);
+            }
+
+            concertRecorder.reset();
+        }
+
+        removeConcertRecordingNamer();
+        restoreConcertRecordingFormat();
+
+        concertSessionRoot = juce::File();
+        concertTakeFinalized = false;
+        concertTakeRolled = false;
+        concertArmPending = false;
+        concertSettling = false;
+        concertSettleBytes = -1;
+        concertSettleBytesAtMs = 0;
+        concertSettleSinceMs = 0;
+    }
+
+    //==============================================================================
     // Timeline position / seek (Epic 4 groundwork: a clickable timeline).
     double Session::getPositionSeconds() const
     {
@@ -3475,6 +3813,28 @@ namespace rrs
     {
         if (edit == nullptr)
             return false;
+
+        // A concert session records exactly one take: cm appends further takes to
+        // the same WAV (FR-CLP-02), which the studio does not implement yet — and
+        // Tracktion would truncate the existing take. Refuse instead of destroying
+        // the recording.
+        if (concertTakeFinalized)
+        {
+            lastError = "This concert session already holds its take. Start a new "
+                        "concert session to record another one.";
+            return false;
+        }
+
+        // A concert take records every preset channel in one pass: make sure the
+        // tracks are armed (the first attempt may have run before the engine built
+        // its wave-device list).
+        if (concertRecorder != nullptr && concertArmPending)
+        {
+            if (! armConcertTracks())
+                return false;
+
+            concertArmPending = false;
+        }
 
         if (! isAnyTrackArmed())
         {
@@ -5478,6 +5838,10 @@ namespace rrs
         // Halt playback/recording before the Edit is torn down.
         edit->getTransport().stop (false, false);
 
+        // A concert recording session is finalized (never left "recording") while
+        // its Edit and take files still exist.
+        endConcertRecording();
+
         // Drop any autosave temp version *before* the Edit goes away: a
         // deliberately-closed project must leave no stale recovery artifact
         // behind (otherwise the next launch would prompt for a resolved session).
@@ -5975,6 +6339,22 @@ namespace rrs
             return;
 
         refreshMetersIfNeeded();
+
+        // Concert session (Epic 9, R2-A1): journal `frames` while the take rolls
+        // and finalize the manifest once the transport stopped and the engine
+        // closed the files.
+        pollConcertRecording();
+
+        // Arming can only complete once the engine built its wave-device list.
+        if (concertArmPending && concertRecorder != nullptr && ! isRecording())
+        {
+            if (armConcertTracks())
+            {
+                concertArmPending = false;
+                save();
+                sendChangeMessage();
+            }
+        }
 
         // Input assignment can only complete once the engine has rebuilt its
         // (asynchronous) wave device list. Retry until it succeeds, then persist.

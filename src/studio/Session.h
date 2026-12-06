@@ -13,11 +13,14 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "AudioEngine.h"
+#include "ConcertRecording.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
 #include "MeterCache.h"
@@ -267,6 +270,44 @@ namespace rrs
         /** Moves the playhead to the session start (0) without changing the
             transport state ("Go to start" / skip-back). */
         void goToStart();
+
+        //==============================================================================
+        // Concert-master recording session (Epic 9, stage R2-A1)
+        //
+        // Creates a *new* Edit under `<parent>/<slug>/studio/`, one MONO input
+        // track per requested role (hardware input N -> channel N, armed), and an
+        // active `ConcertRecorder` that makes the engine write
+        // `audiofiles/NN_<role>.wav` instead of `Recordings/…`, keeping
+        // `record.json` + `journal.jsonl` in step. The take is finalized when the
+        // transport stops (or the session is closed): `files[]`, `clips[]`,
+        // `summary`, `stop` event.
+        //
+        // `request` supplies the user's choices (destination, concert name,
+        // slug, roles); the device fields are filled from the live engine. The
+        // caller is responsible for the unsaved-changes prompt: the current Edit
+        // is replaced. The ordinary (non-concert) recording path is unaffected.
+        bool beginConcertRecording (const ConcertSessionRequest& request);
+
+        /** True while a concert recording session owns the current Edit (from
+            `beginConcertRecording` until the session is closed/another opens). */
+        bool isConcertRecordingSession() const noexcept   { return concertSessionRoot != juce::File(); }
+
+        /** True while the concert tracks still need arming (the engine had not
+            bound its input devices yet at `beginConcertRecording`). */
+        bool needsConcertArming() const noexcept          { return concertArmPending; }
+
+        /** True once the concert session's single take has been finalized (a
+            second Record press is refused: cm appends takes to one file, the
+            studio records one pass per session). */
+        bool hasConcertTake() const noexcept              { return concertTakeFinalized; }
+
+        /** `<parent>/<slug>` of the concert session (empty for ordinary
+            sessions). */
+        juce::File getConcertSessionRoot() const noexcept { return concertSessionRoot; }
+
+        /** The active recorder (null for ordinary sessions / after finalize).
+            Exposed for the UI/headless status lines and for the tests. */
+        const ConcertRecorder* getConcertRecorder() const noexcept { return concertRecorder.get(); }
 
         /** Current transport position in seconds (0 when there is no session). */
         double getPositionSeconds() const;
@@ -1140,6 +1181,31 @@ namespace rrs
         void clearInterruptionMarker();
         juce::Array<juce::File> findReferencedRecordings() const;
 
+        // --- Concert recording session (Epic 9, R2-A1) ---
+        /** Installs/removes the engine namer that maps a recording track to
+            `audiofiles/NN_<role>.wav`. */
+        void installConcertRecordingNamer();
+        void removeConcertRecordingNamer();
+
+        /** Forces every wave input device to 24-bit for the take, remembering the
+            previous depth so the user's ordinary sessions are not changed. */
+        void applyConcertRecordingFormat();
+        void restoreConcertRecordingFormat();
+
+        /** Timer work: journal `frames`, and finalizes the take once the transport
+            stopped and the engine closed the files (sizes settled). */
+        void pollConcertRecording();
+
+        /** Finalizes (as degraded) and forgets the active concert session. Safe to
+            call always; part of `createOrOpenEdit`/`close`/the destructor so a
+            session folder is never left claiming "recording". */
+        void endConcertRecording();
+
+        /** Arms every concert track; false when at least one has no input device
+            yet (the engine builds its wave-device list asynchronously, so this is
+            retried from the timer and again in `record()`). */
+        bool armConcertTracks();
+
         /** Resolves the engine track a recovered take belongs to from its file
             name (`<session>_<track>_Take_<n>.wav`, as produced by
             `StudioEngineBehaviour::getFileForNewAudioRecording`). Falls back to
@@ -1313,6 +1379,27 @@ namespace rrs
         /** Outcome of the last `importOrphanedRecordings()` (see the public
             `RecordingRecoveryReport`). */
         RecordingRecoveryReport lastRecordingRecovery;
+
+        // --- Concert recording session (Epic 9, R2-A1) ---
+        /** Active session writer (null for ordinary sessions and after the take
+            is finalized). */
+        std::unique_ptr<ConcertRecorder> concertRecorder;
+        /** `<parent>/<slug>` of the concert session; empty for ordinary ones. */
+        juce::File concertSessionRoot;
+        /** A take has been recorded and finalized in this session. */
+        bool concertTakeFinalized = false;
+        /** The transport has actually rolled for this take (guards the settle
+            check against the count-in window right after `record()`). */
+        bool concertTakeRolled = false;
+        /** Waiting for the engine to close the take files (size-settled). */
+        bool concertSettling = false;
+        /** Arming is retried until the engine has bound the input devices. */
+        bool concertArmPending = false;
+        juce::int64 concertSettleSinceMs = 0;
+        juce::int64 concertSettleBytes = -1;
+        juce::int64 concertSettleBytesAtMs = 0;
+        /** Bit depth each wave device had before the take (device index, depth). */
+        std::vector<std::pair<int, int>> concertDeviceBitDepths;
 
         juce::String lastError;
 

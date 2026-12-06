@@ -1,0 +1,275 @@
+// raw-radio-studio — concert-master compatible recording session (Epic 9, stage R2-A1).
+//
+// The studio can record a **concert-master (cm) recording session**: one WAV per
+// input channel named exactly like `cm-record` writes it, plus the two manifests
+// that make the result readable by `cm-record`/`cm import` without conversion:
+//
+//   <parent>/<slug>/
+//     record.json                 # cm session contract, schemaVersion "3"
+//     journal.jsonl               # append-only frame journal (minimal, FR-JRN)
+//     audiofiles/NN_<role>.wav    # mono, 48 kHz, 24-bit int, one per channel
+//
+// Nothing here touches the audio thread: the Tracktion take files are written by
+// the engine exactly as before (the only change is *where* the transport asks for
+// the file name), and this module observes them from the message thread (sizes
+// for the journal, headers/hashes at finalize). The ordinary (non-concert)
+// recording path is untouched: `StudioEngineBehaviour::getFileForNewAudioRecording`
+// keeps its `Recordings/<session>_<track>_Take_<n>.wav` naming until a concert
+// session installs a namer.
+//
+// Contract notes (`concert-master/docs/RECORDER_SPEC.md` §6.4/§6.5 and
+// `docs/record.schema.json`):
+//
+//   * `channels[].fileName` = `NN_<sanitize_role(role)>.wav` (DATA-32/33);
+//   * `channels[]` are 1..N in track order, `hardwareInput` is 1-based;
+//   * `clips[]` (v3) holds one whole-file clip per channel at `timelineStartFrame`
+//     = 0 — the studio records a single take per session (cm appends a new take
+//     to the same WAV; the studio refuses a second pass instead of overwriting);
+//   * `journal.jsonl` is the minimal cm shape: `header`, periodic `frames`
+//     (<= 2 s apart), `xrun` on a detected stream gap, `stop`;
+//   * `files[].sha256` is the whole-file digest; it is filled asynchronously
+//     after the take (the message thread must not hash gigabytes) or
+//     synchronously on explicit request (tests).
+//
+// This module is engine-free (JUCE core + audio-formats) so the whole format can
+// be unit-tested without audio hardware.
+
+#pragma once
+
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_core/juce_core.h>
+
+#include <memory>
+#include <vector>
+
+namespace rrs
+{
+    /** One capture channel of a concert session (1-based `index` = `NN`). */
+    struct ConcertChannel
+    {
+        int index = 0;                  ///< 1..32, unique.
+        juce::String role;              ///< Sanitised role, `[a-z0-9_]`.
+        juce::String name;              ///< Human name (`Kick`, `Room L`, …).
+        int hardwareInput = 0;          ///< 1-based device input that feeds it.
+    };
+
+    /** What the user asked for (raw, before sanitisation/validation). */
+    struct ConcertSessionRequest
+    {
+        juce::File parentDirectory;     ///< Session root = `<parent>/<slug>`.
+        juce::String slug;              ///< Empty -> derived from `concert`.
+        juce::String concert;           ///< Human concert name (required).
+        juce::String language = "ru";   ///< `ru` | `en` (DATA-21).
+        juce::String presetId;          ///< Display only (never written to the document).
+        juce::StringArray roles;        ///< 1..32 raw roles, one per channel.
+        juce::StringArray names;        ///< Optional display names (same count).
+
+        // Device snapshot (filled by `Session` from the live engine).
+        juce::String deviceKind;        ///< e.g. `XR18` (free form, non-empty).
+        juce::String deviceName;
+        juce::String deviceBackend = "none"; ///< `coreaudio` | `alsa` | `none`.
+        juce::String deviceId;
+        int bufferFrames = 0;
+        int sampleRate = 48000;         ///< Only 48000 is accepted (DATA-06).
+        int bitDepth = 24;              ///< Only 24 (int24) is accepted.
+    };
+
+    /** The validated, on-disk shape of a session (pure data, unit-testable). */
+    class ConcertSessionPlan
+    {
+    public:
+        /** Validates `request` and builds the plan. On failure `error` explains
+            why and `plan` is untouched; recoverable input problems (a role that
+            had to be sanitised, a missing display name) are appended to
+            `warnings`. The parent directory is created here. */
+        static bool fromRequest (const ConcertSessionRequest& request,
+                                 ConcertSessionPlan& plan,
+                                 juce::String& error,
+                                 juce::StringArray& warnings);
+
+        // --- pure helpers (exposed for the UI and the unit tests) -----------
+        /** DATA-32: transliterate -> slug (dashes) -> `_`, empty becomes
+            `unknown`. */
+        static juce::String sanitizeRole (const juce::String& role);
+        /** DATA-03: path-safe concert slug (`a-z0-9-`, max 64), `concert` when
+            the input has no usable characters. */
+        static juce::String slugify (const juce::String& concert);
+        /** DATA-33: `NN_<sanitize_role(role)>.wav`. */
+        static juce::String fileNameForChannel (int index, const juce::String& role);
+        /** DATA-02: `rec-YYYYMMDD-HHMMSS-<6 lowercase hex>`. */
+        static juce::String makeSessionId (juce::int64 nowMs, juce::uint32 randomBits);
+        /** Built-in role presets (mirrors the cm recorder presets by role/name):
+            `band-18`, `band-8`, `board-2`. Unknown ids return an empty array. */
+        static juce::StringArray presetRoles (const juce::String& presetId);
+        static juce::StringArray presetNames (const juce::String& presetId);
+        /** Preset ids, in menu order. */
+        static juce::StringArray presetIds();
+        /** Default role for channel `index` (`mic_1`, `mic_2`, …). */
+        static juce::String defaultRole (int index);
+
+        // --- plan data ------------------------------------------------------
+        const juce::File& getRoot() const noexcept                   { return root; }
+        const juce::String& getSessionId() const noexcept            { return sessionId; }
+        const juce::String& getSlug() const noexcept                 { return slug; }
+        const juce::String& getConcert() const noexcept              { return concert; }
+        const juce::String& getLanguage() const noexcept              { return language; }
+        const juce::String& getPresetId() const noexcept              { return presetId; }
+        const juce::String& getDeviceKind() const noexcept            { return deviceKind; }
+        const juce::String& getDeviceName() const noexcept            { return deviceName; }
+        const juce::String& getDeviceBackend() const noexcept         { return deviceBackend; }
+        const juce::String& getDeviceId() const noexcept              { return deviceId; }
+        const juce::String& getCreatedAt() const noexcept             { return createdAt; }
+        int getBufferFrames() const noexcept                          { return bufferFrames; }
+        int getSampleRate() const noexcept                            { return sampleRate; }
+        int getBitDepth() const noexcept                              { return bitDepth; }
+
+        const std::vector<ConcertChannel>& getChannels() const noexcept { return channels; }
+
+        /** `<root>/record.json`. */
+        juce::File getRecordFile() const;
+        /** `<root>/journal.jsonl`. */
+        juce::File getJournalFile() const;
+        /** `<root>/audiofiles`. */
+        juce::File getAudioDirectory() const;
+        /** Absolute path of a channel's WAV, or an empty File for a bad index. */
+        juce::File fileForChannel (int channelIndex) const;
+        /** Root-relative path written to `files[].path` (`audiofiles/NN_role.wav`). */
+        static juce::String relativeFilePath (int channelIndex, const juce::String& role);
+
+    private:
+        juce::File root;
+        juce::String sessionId, slug, concert, language, createdAt, presetId;
+        juce::String deviceKind, deviceName, deviceBackend, deviceId;
+        int bufferFrames = 0;
+        int sampleRate = 48000;
+        int bitDepth = 24;
+        std::vector<ConcertChannel> channels;
+    };
+
+    /** Writes one concert session: `record.json`, `journal.jsonl` and the
+        per-channel bookkeeping around the engine-recorded WAVs.
+
+        Message-thread only (it is driven by `Session`'s timer), except the
+        optional background hash pass, which only reads finished files and
+        rewrites `record.json` atomically. */
+    class ConcertRecorder
+    {
+    public:
+        /** What the recorder measured from a take's WAV. */
+        struct WavInfo
+        {
+            bool valid = false;
+            juce::int64 dataOffset = 0;     ///< First payload byte.
+            juce::int64 frames = 0;
+            juce::int64 dataBytes = 0;
+            int channels = 0;
+            int bitsPerSample = 0;
+            double sampleRate = 0.0;
+            bool rf64 = false;
+        };
+
+        /** Walks the RIFF/RF64 chunk list (fmt + data, plus any `bext`/`iXML`
+            the engine wrote) and derives frames from the payload. Re-read on
+            every call, so a growing file can be polled. */
+        static WavInfo readWavInfo (const juce::File& file);
+
+        /** Whole-file SHA-256 (lowercase hex), or an empty string on error. */
+        static juce::String sha256OfFile (const juce::File& file);
+
+        explicit ConcertRecorder (ConcertSessionPlan plan);
+        ~ConcertRecorder();
+
+        /** Creates `<root>/audiofiles`, writes `record.json` (status
+            `recording`) and opens `journal.jsonl` (the `header` event is
+            deferred until the take files exist, so its `dataOffset` is real). */
+        bool begin (juce::String& error);
+
+        /** Records where the engine writes `channelIndex`'s take. Called from the
+            recording-file namer on the message thread. */
+        void noteTakeFile (int channelIndex, const juce::File& file);
+
+        /** Periodic bookkeeping: `frames` (<= 2 s apart) and gap detection. */
+        void tick();
+
+        /** Finalises: `files[]` (frames/bytes/sha256), `clips[]`, `summary`,
+            the `stop` event and the final `record.json`. `status` is `completed`
+            unless a channel is missing or its length differs (`degraded` /
+            `failed`, `degradedReason: channel-error`). When `synchronousHashes`
+            is false the digests are filled by a background pass (the document is
+            valid without them — DATA-15 marks `sha256` optional). */
+        bool finalize (bool synchronousHashes = false);
+
+        bool isActive() const noexcept                    { return active; }
+        bool isFinalized() const noexcept                 { return finalized; }
+        const juce::String& getLastError() const noexcept { return lastError; }
+        const ConcertSessionPlan& getPlan() const noexcept { return plan; }
+        juce::File getRecordFile() const                  { return plan.getRecordFile(); }
+
+        /** True once this take's files were seen (the take really produced audio). */
+        bool hasTakeFiles() const noexcept                { return takeFilesStarted; }
+
+        /** `journal.lastSeq` (0 before `begin`). */
+        int getLastSeq() const noexcept                   { return seq; }
+
+        /** Shortest measured channel in frames (0 before the first file). */
+        juce::int64 getTakeFrames() const noexcept        { return lastMinFrames; }
+
+        /** Sum of the payload bytes measured across channels (settle check). */
+        juce::int64 getTotalBytes() const noexcept;
+
+        /** Absolute take path of a channel, or an empty File for a bad index. */
+        juce::File fileForChannel (int channelIndex) const { return plan.fileForChannel (channelIndex); }
+
+        /** How many stream gaps the recorder reported. */
+        int getXrunCount() const noexcept                 { return xrunCount; }
+
+        /** Re-reads `record.json` (used by the tests to observe the asynchronous
+            hash pass). */
+        juce::var readRecordJson() const;
+
+    private:
+        struct ChannelState
+        {
+            juce::File takeFile;
+            juce::int64 frames = 0;
+            juce::int64 dataOffset = 0;
+            juce::int64 bytes = 0;
+            bool measured = false;
+            bool rf64 = false;
+        };
+
+        juce::var buildDocument (const juce::String& status,
+                                 const juce::String& degradedReason,
+                                 bool finalised,
+                                 bool withHashes) const;
+        bool writeRecord (const juce::String& status, juce::String& error);
+        void appendJournal (juce::var event);
+        void appendHeaderEvent();
+        void appendFramesEvent (juce::int64 nowMs);
+        void appendXrunEvent (juce::int64 lostFrames, juce::int64 nowMs);
+        juce::String statusForFinalize (juce::String& degradedReason) const;
+
+        ConcertSessionPlan plan;
+        std::vector<ChannelState> channels;
+        std::unique_ptr<juce::FileOutputStream> journal;
+
+        bool active = false;
+        bool finalized = false;
+        bool takeFilesStarted = false;
+        bool headerWritten = false;
+        int seq = 0;
+        int xrunCount = 0;
+        juce::int64 droppedFrames = 0;
+
+        juce::int64 takeStartMs = 0;
+        juce::int64 lastFramesEventMs = 0;
+        juce::int64 lastGapBaselineFrames = 0;
+        juce::int64 lastMinFrames = 0;
+        juce::int64 startedAtMs = 0;
+        juce::int64 finishedAtMs = 0;
+
+        juce::String lastError;
+
+        JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ConcertRecorder)
+    };
+}
