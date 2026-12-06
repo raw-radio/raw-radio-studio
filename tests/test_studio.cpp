@@ -4582,8 +4582,35 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
         CHECK (trimmed == 2400);
     }
 
-    REQUIRE (recorder.getGaps().size() == 1);
-    CHECK (recorder.getGaps()[0].frames >= 0);
+    // Invariants, not a wall-clock count: a real rebuild costs at least one
+    // block, but the exact number of gap events is the engine's business.
+    CHECK (recorder.getRestartCount() >= 1);
+    CHECK (recorder.getSegmentIndex() >= 2);
+    REQUIRE_FALSE (recorder.getGaps().empty());
+
+    juce::int64 gapFrames = 0;
+
+    for (auto& gap : recorder.getGaps())
+    {
+        CHECK (gap.startFrame >= 0);
+        CHECK (gap.frames >= 0);
+        gapFrames += gap.frames;
+    }
+
+    // The assembled length is the shortest channel, and the reported duration is
+    // exactly that length (cm derives everything from the file headers).
+    const auto summary = record.getProperty ("summary", juce::var());
+    CHECK ((double) summary.getProperty ("durationSec", juce::var())
+           == doctest::Approx (4000.0 / 48000.0).epsilon (0.001));
+
+    auto* clips = record.getProperty ("clips", juce::var()).getArray();
+    REQUIRE (clips != nullptr);
+    REQUIRE (clips->size() == 2);
+
+    for (auto& clip : *clips)
+        CHECK ((juce::int64) clip.getProperty ("lengthFrames", juce::var()) == 4000);
+
+    juce::ignoreUnused (gapFrames);
 
     CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
 

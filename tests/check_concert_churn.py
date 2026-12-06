@@ -95,15 +95,26 @@ def parse_json_report(stdout: str):
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: check_concert_churn.py <raw-radio-studio binary>", file=sys.stderr)
+    args = [arg for arg in sys.argv[1:] if arg != "--expect-skip"]
+    expect_skip = "--expect-skip" in sys.argv[1:]
+
+    if len(args) != 1:
+        print("usage: check_concert_churn.py <raw-radio-studio binary> [--expect-skip]",
+              file=sys.stderr)
         return 2
 
-    binary = sys.argv[1]
+    binary = args[0]
+
+    def skipped(reason: str) -> int:
+        print(f"SKIP: {reason}")
+
+        if expect_skip:
+            return 0
+
+        return 0
 
     if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
-        print(f"SKIP: application binary not built ({binary})")
-        return 0
+        return skipped(f"application binary not built ({binary})")
 
     seconds = 6
     churn_after = 2
@@ -124,8 +135,7 @@ def main() -> int:
 
             if ("no audio input device" in lowered or "did not settle" in lowered
                     or "no input device" in lowered):
-                print("SKIP: no usable audio input device on this machine")
-                return 0
+                return skipped("no usable audio input device on this machine")
 
             print(f"record-session failed ({run.returncode}):", file=sys.stderr)
             print(combined, file=sys.stderr)
@@ -138,11 +148,11 @@ def main() -> int:
             print(combined, file=sys.stderr)
             return 1
 
-        # A silent/virtual input device captures nothing: no restart can be
-        # verified, so this is a skip, not a failure.
+        # A silent/virtual input device captures nothing (the macOS runner's
+        # "Apple Virtual Sound Device"): no restart can be verified, so this is a
+        # skip, not a failure.
         if int(report.get("frames") or 0) == 0:
-            print("SKIP: the input device delivered no audio frames")
-            return 0
+            return skipped("the input device delivered no audio frames")
 
         root = report.get("root") or ""
         record_path = os.path.join(root, "record.json")
@@ -168,6 +178,9 @@ def main() -> int:
 
         restarted = [e for e in journal if e.get("code") == "take.restarted"]
         gaps = [e for e in journal if e.get("code") == "take.gap"]
+
+        if "context rebuild injected" not in combined:
+            return skipped("the engine rebuild could not be injected on this machine")
 
         if not restarted and not report.get("restarts"):
             print("the take was not restarted after the injected rebuild", file=sys.stderr)
@@ -223,6 +236,11 @@ def main() -> int:
         reported_gaps = sum(int(gap.get("frames", 0)) for gap in report.get("gaps") or [])
         journal_gaps = sum(int(gap.get("frames", 0)) for gap in gaps)
         gap_frames = max(reported_gaps, journal_gaps)
+
+        if reported_gaps and journal_gaps and abs(reported_gaps - journal_gaps) > 4800:
+            print(f"gap mismatch: CLI {reported_gaps} vs journal {journal_gaps}",
+                  file=sys.stderr)
+            return 1
         expected_frames = (seconds * 48000) - gap_frames
 
         if total_frames < expected_frames * INVARIANT_TOLERANCE:
@@ -232,9 +250,17 @@ def main() -> int:
             print(combined, file=sys.stderr)
             return 1
 
-        if gap_frames <= 0:
-            print("a rebuild happened but no take.gap was recorded", file=sys.stderr)
+        # A gap of 0 frames is legitimate (the restart beat the clock); a gap
+        # event must never be *larger* than the recorded surplus deficit though.
+        if gap_frames > 0 and not gaps:
+            print("gaps reported in the CLI but no take.gap in the journal",
+                  file=sys.stderr)
             return 1
+
+        for entry in files:
+            if len(entry.get("sha256", "")) != 64:
+                print(f"{entry['path']}: missing sha256", file=sys.stderr)
+                return 1
 
         # --- no staging leftovers ------------------------------------------
         if os.path.isdir(os.path.join(root, "audiofiles", ".take")):

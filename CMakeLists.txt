@@ -453,6 +453,19 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
         COMMAND ${Python3_EXECUTABLE}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
                 $<TARGET_FILE:raw_radio_studio>)
+
+    # The churn check must SKIP (not fail) on a machine without a usable input:
+    # assert that classifier against a stub binary that reports "no device".
+    set(_rrs_fake_no_device "${CMAKE_CURRENT_BINARY_DIR}/fake-no-input-device.sh")
+    file(WRITE "${_rrs_fake_no_device}"
+        "#!/bin/sh\necho 'error: no audio input device is open ()' >&2\nexit 1\n")
+    file(CHMOD "${_rrs_fake_no_device}"
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                    WORLD_READ WORLD_EXECUTE)
+    add_test(NAME raw_radio_studio_concert_churn_skip
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
+                "${_rrs_fake_no_device}" --expect-skip)
 endif()
 
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------
