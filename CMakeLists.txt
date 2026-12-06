@@ -207,6 +207,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
+    src/studio/StudioProject.cpp
     src/studio/TimeStretch.cpp
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
@@ -324,7 +325,8 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/TimeStretch.cpp
     src/studio/WavRepair.cpp
     src/ui/BrandFonts.cpp
-    src/ui/IconCache.cpp)
+    src/ui/IconCache.cpp
+    src/studio/StudioProject.cpp)
 
 target_include_directories(raw_radio_studio_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -371,6 +373,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
+    src/studio/StudioProject.cpp
     src/studio/TimeStretch.cpp
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
@@ -395,7 +398,9 @@ target_compile_definitions(raw_radio_studio_integration_tests PRIVATE
     JUCE_STRICT_REFCOUNTEDPOINTER=1
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LV2=$<BOOL:${RAW_RADIO_STUDIO_ENABLE_LV2}>
-    JUCE_STANDALONE_APPLICATION=1)
+    JUCE_STANDALONE_APPLICATION=1
+    # Session::writeStudioNotes stamps the sidecar; keep it in step with the app.
+    RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio_integration_tests PRIVATE JUCE_PLUGINHOST_AU=1)

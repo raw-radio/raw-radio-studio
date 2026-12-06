@@ -19,6 +19,7 @@
 #include "studio/LastDirectoryStore.h"
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
+#include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
@@ -3217,3 +3218,330 @@ TEST_CASE ("WavRepair leaves a valid WAV and a non-WAV untouched")
 }
 
 
+
+//==============================================================================
+// Epic 9 / stage R1 (FR-CM-1…7): concert-master session import — parser.
+//
+// The parser is engine-free, so these exercise the whole validation surface
+// (schema version, 48 kHz, channel/file counts, missing/broken WAVs, marker and
+// region shapes) plus the `studio/notes.json` sidecar round-trip without a
+// Tracktion `Edit`.
+namespace
+{
+    juce::File writeStudioChannelWav (const juce::File& file, double seconds,
+                                      int numChannels = 1, double sampleRate = 48000.0)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions{}
+                                               .withSampleRate (sampleRate)
+                                               .withNumChannels (numChannels)
+                                               .withBitsPerSample (24));
+
+        if (writer == nullptr)
+            return {};
+
+        const auto numSamples = juce::jmax (1, (int) (sampleRate * seconds));
+        juce::AudioBuffer<float> buffer (numChannels, numSamples);
+        buffer.clear();
+
+        if (! writer->writeFromAudioSampleBuffer (buffer, 0, numSamples))
+            return {};
+
+        writer.reset();
+        return file;
+    }
+
+    juce::String channelBlock (int index, const juce::String& role, const juce::String& name,
+                               int hardwareInput, const juce::String& fileName)
+    {
+        return "{ \"index\": " + juce::String (index)
+             + ", \"role\": \"" + role
+             + "\", \"name\": \"" + name
+             + "\", \"hardwareInput\": " + juce::String (hardwareInput)
+             + ", \"fileName\": \"" + fileName + "\" }";
+    }
+
+    juce::String fileBlock (int index, const juce::String& fileName)
+    {
+        return "{ \"channelIndex\": " + juce::String (index)
+             + ", \"path\": \"" + fileName + "\", \"format\": \"wav\", \"dataOffset\": 0, "
+               "\"frames\": 4800, \"bytes\": 14400 }";
+    }
+
+    /** A minimal but structurally complete v3 manifest for `roles`
+        (`NN_<role>.wav` in `raw/tracks/`). */
+    juce::String makeV3Manifest (const juce::StringArray& roles,
+                                 double sampleRate,
+                                 const juce::String& markersJson,
+                                 int filesOverride = -1)
+    {
+        juce::StringArray channelArray, fileArray;
+
+        for (int i = 0; i < roles.size(); ++i)
+        {
+            const auto fileName = juce::String (i + 1).paddedLeft ('0', 2) + "_" + roles[i] + ".wav";
+            channelArray.add (channelBlock (i + 1, roles[i], roles[i], i + 1, fileName));
+
+            if (filesOverride < 0 || i < filesOverride)
+                fileArray.add (fileBlock (i + 1, fileName));
+        }
+
+        return juce::String ("{\n  \"schemaVersion\": \"3\",\n")
+             + "  \"sessionId\": \"rec-20261204-162917-c4124a\",\n"
+             + "  \"slug\": \"lissa-day-041226\",\n"
+             + "  \"concert\": \"lissa day 041226\",\n"
+             + "  \"createdAt\": \"2026-12-04T16:29:17.350908Z\",\n"
+             + "  \"status\": \"completed\",\n"
+             + "  \"format\": { \"sampleRate\": " + juce::String (sampleRate, 0)
+             + ", \"sampleFormat\": \"int24\", \"bitDepth\": 24, \"container\": \"auto\", "
+               "\"endianness\": \"little\", \"channelLayout\": \"mono\" },\n"
+             + "  \"channels\": [ " + channelArray.joinIntoString (", ") + " ],\n"
+             + "  \"files\": [ " + fileArray.joinIntoString (", ") + " ],\n"
+             + "  \"edits\": { \"version\": 1, \"markers\": [ " + markersJson + " ] }\n"
+             + "}\n";
+    }
+
+    struct ConcertFixture
+    {
+        juce::File root;
+
+        explicit ConcertFixture (const juce::String& name, const juce::StringArray& roles,
+                                 const juce::String& markersJson = {},
+                                 double sampleRate = 48000.0, int filesOverride = -1)
+        {
+            root = studioUnitScratchDir ("studio-project-" + name);
+            auto tracks = root.getChildFile ("raw").getChildFile ("tracks");
+
+            for (int i = 0; i < roles.size(); ++i)
+                writeStudioChannelWav (tracks.getChildFile (juce::String (i + 1).paddedLeft ('0', 2)
+                                                            + "_" + roles[i] + ".wav"),
+                                       0.1);
+
+            const auto manifest = makeV3Manifest (roles, sampleRate, markersJson, filesOverride);
+            auto manifestFile = root.getChildFile ("raw").getChildFile ("recording.json");
+            manifestFile.getParentDirectory().createDirectory();
+            manifestFile.replaceWithText (manifest);
+
+            root.getChildFile ("session.json")
+                .replaceWithText ("{ \"schemaVersion\": \"1.0\", \"project\": { \"title\": \"Lissa Day 04.12.26\" } }");
+        }
+    };
+}
+
+TEST_CASE ("StudioProject loads a v3 concert project: roles, markers, region, link group")
+{
+    ConcertFixture fixture ("ok", { "mic_1", "mic_2", "room_l", "room_r" },
+                            "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+                            "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, "
+                            "\"endFrame\": 24000, \"label\": \"\\u041d\\u0438\\u043a\\u043e - "
+                            "\\u0442\\u0440\\u0435\\u043a 1\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    const auto& project = *loaded.project;
+    CHECK (project.getKind() == StudioProject::Kind::concertProject);
+    CHECK (project.getRecordingJson() == fixture.root.getChildFile ("raw").getChildFile ("recording.json"));
+    CHECK (project.getStudioDirectory() == fixture.root.getChildFile ("studio"));
+    CHECK_FALSE (project.isRecordingSession());
+
+    REQUIRE (project.getChannels().size() == 4);
+    CHECK (project.getChannels()[0].index == 1);
+    CHECK (project.getChannels()[0].role == "mic_1");
+    CHECK (project.getChannels()[2].role == "room_l");
+    CHECK (project.getChannels()[2].numChannels == 1);
+    CHECK (project.getChannels()[2].lengthSeconds == doctest::Approx (0.1).epsilon (0.05));
+    CHECK (project.getChannels()[3].file.existsAsFile());
+
+    REQUIRE (project.getMarkers().size() == 2);
+    CHECK_FALSE (project.getMarkers()[0].isRegion());
+    CHECK (project.getMarkers()[0].label == "Start");
+    CHECK (project.getMarkers()[0].startSeconds (48000.0) == doctest::Approx (0.1));
+    CHECK (project.getMarkers()[1].isRegion());
+    CHECK (project.getMarkers()[1].label == juce::String::fromUTF8 ("Нико - трек 1"));
+    CHECK (project.getMarkers()[1].endSeconds (48000.0) == doctest::Approx (0.5));
+
+    REQUIRE (project.getLinkGroups().size() == 1);
+    CHECK (project.getLinkGroups()[0].id == "pair_room");
+    CHECK (project.getLinkGroups()[0].roles == juce::StringArray { "room_l", "room_r" });
+    CHECK (project.getLinkGroups()[0].leadRole == "room_l");
+
+    // `session.json` supplies the human title for the read-only provenance.
+    CHECK (project.getProvenanceText().contains ("Lissa Day 04.12.26"));
+    CHECK (project.getProvenanceText().contains ("4 ch"));
+    CHECK (project.getWarnings().isEmpty());
+}
+
+TEST_CASE ("StudioProject rejects an unsupported schema version with a re-import hint")
+{
+    ConcertFixture fixture ("v2", { "mic_1" });
+    auto manifest = fixture.root.getChildFile ("raw").getChildFile ("recording.json");
+    manifest.replaceWithText (manifest.loadFileAsString().replace ("\"schemaVersion\": \"3\"",
+                                                                   "\"schemaVersion\": \"2\""));
+
+    const auto loaded = StudioProject::load (fixture.root);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("v3"));
+    CHECK (loaded.error.contains ("cm import"));
+}
+
+TEST_CASE ("StudioProject rejects a session that is not 48 kHz (no silent resampling)")
+{
+    ConcertFixture fixture ("rate", { "mic_1" }, {}, 44100.0);
+    const auto loaded = StudioProject::load (fixture.root);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("48000"));
+}
+
+TEST_CASE ("StudioProject reports a channel/file count mismatch, a missing WAV and a broken WAV")
+{
+    SUBCASE ("channel/file count mismatch")
+    {
+        ConcertFixture fixture ("count", { "mic_1", "mic_2" }, {}, 48000.0, 1);
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("channel/file count mismatch"));
+    }
+
+    SUBCASE ("missing timeline WAV")
+    {
+        ConcertFixture fixture ("missing", { "mic_1" });
+        fixture.root.getChildFile ("raw").getChildFile ("tracks").getChildFile ("01_mic_1.wav").deleteFile();
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("01_mic_1.wav"));
+    }
+
+    SUBCASE ("broken WAV")
+    {
+        ConcertFixture fixture ("broken", { "mic_1" });
+        fixture.root.getChildFile ("raw").getChildFile ("tracks").getChildFile ("01_mic_1.wav")
+            .replaceWithText ("not a wav at all");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("WAV"));
+    }
+}
+
+TEST_CASE ("StudioProject rejects a region whose endFrame is not after its frame")
+{
+    ConcertFixture fixture ("badregion", { "mic_1" },
+                            "{ \"id\": \"m-9\", \"kind\": \"region\", \"frame\": 4800, "
+                            "\"endFrame\": 4800, \"label\": \"Empty\" }");
+    const auto loaded = StudioProject::load (fixture.root);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("endFrame"));
+}
+
+TEST_CASE ("StudioProject refuses a directory that is neither a cm project nor a recording root")
+{
+    const auto dir = studioUnitScratchDir ("studio-project-empty");
+    const auto loaded = StudioProject::load (dir);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("raw/recording.json"));
+    CHECK (loaded.error.contains ("record.json"));
+}
+
+TEST_CASE ("StudioProject opens a bare recording root read-only, with an explicit warning")
+{
+    const auto root = studioUnitScratchDir ("recording-root");
+    writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("01_mic_1.wav"), 0.1);
+    writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("02_room_l.wav"), 0.1);
+    writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("03_room_r.wav"), 0.1);
+
+    root.getChildFile ("record.json").replaceWithText (
+        makeV3Manifest ({ "mic_1", "room_l", "room_r" }, 48000.0,
+                        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 48000, \"label\": \"Song 1\" }"));
+
+    const auto loaded = StudioProject::load (root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getKind() == StudioProject::Kind::recordingSession);
+    CHECK (loaded.project->isRecordingSession());
+    CHECK (loaded.project->getStudioDirectory() == root.getChildFile ("studio"));
+    REQUIRE (loaded.project->getChannels().size() == 3);
+    CHECK (loaded.project->getChannels()[1].file.getParentDirectory() == root.getChildFile ("audiofiles"));
+    REQUIRE (loaded.project->getLinkGroups().size() == 1); // room_l + room_r
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("next to the recording"));
+}
+
+TEST_CASE ("StudioProject ignores an unreferenced extra WAV and warns on a stereo source")
+{
+    ConcertFixture fixture ("stereo", { "board_l", "board_r" });
+    // Replace the mono board_l with a stereo file: imported as a stereo track.
+    writeStudioChannelWav (fixture.root.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("01_board_l.wav"),
+                           0.1, 2);
+
+    const auto loaded = StudioProject::load (fixture.root);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getChannels()[0].numChannels == 2);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("stereo"));
+}
+
+TEST_CASE ("StudioProject notes.json round-trips the role map, markers and link groups")
+{
+    const auto studioDir = studioUnitScratchDir ("studio-notes").getChildFile ("studio");
+
+    StudioProject::Notes notes;
+    notes.studioVersion = "0.1.3";
+    notes.sourceKind = "concert-project";
+    notes.slug = "lissa-day-041226";
+    notes.concert = juce::String::fromUTF8 ("Lissa Day");
+    notes.sampleRate = 48000;
+    notes.channelCount = 2;
+
+    juce::DynamicObject::Ptr track (new juce::DynamicObject());
+    track->setProperty ("trackIndex", 0);
+    track->setProperty ("channelIndex", 3);
+    track->setProperty ("role", "room_l");
+    track->setProperty ("file", "../raw/tracks/03_room_l.wav");
+    notes.tracks.add (juce::var (track.get()));
+
+    juce::DynamicObject::Ptr region (new juce::DynamicObject());
+    region->setProperty ("id", "m-1");
+    region->setProperty ("kind", "region");
+    region->setProperty ("label", juce::String::fromUTF8 ("Нико - трек 1"));
+    region->setProperty ("startFrame", (juce::int64) 52102776);
+    region->setProperty ("endFrame", (juce::int64) 56912432);
+    notes.markers.add (juce::var (region.get()));
+
+    juce::DynamicObject::Ptr group (new juce::DynamicObject());
+    group->setProperty ("id", "pair_room");
+    group->setProperty ("kind", "stereo_pair");
+    juce::Array<juce::var> roles { juce::var ("room_l"), juce::var ("room_r") };
+    juce::Array<juce::var> indices { juce::var (0), juce::var (1) };
+    group->setProperty ("roles", roles);
+    group->setProperty ("trackIndices", indices);
+    notes.linkGroups.add (juce::var (group.get()));
+
+    juce::String error;
+    REQUIRE (StudioProject::writeNotesFile (studioDir, notes, error));
+    REQUIRE (error.isEmpty());
+
+    StudioProject::Notes restored;
+    REQUIRE (StudioProject::readNotesFile (studioDir, restored, error));
+    CHECK (restored.version == 1);
+    CHECK (restored.slug == "lissa-day-041226");
+    CHECK (restored.concert == juce::String::fromUTF8 ("Lissa Day"));
+    REQUIRE (restored.tracks.size() == 1);
+    CHECK (restored.tracks[0].getProperty (juce::Identifier ("role"), {}).toString() == "room_l");
+    REQUIRE (restored.markers.size() == 1);
+    CHECK ((juce::int64) restored.markers[0].getProperty (juce::Identifier ("endFrame"), {}) == 56912432);
+    REQUIRE (restored.linkGroups.size() == 1);
+    CHECK (restored.linkGroups[0].getProperty (juce::Identifier ("id"), {}).toString() == "pair_room");
+}
+
+TEST_CASE ("StudioProject sanitises a role into the cm file stem")
+{
+    CHECK (StudioProject::fileStemForChannel (3, "Room L") == "03_room_l.wav");
+    CHECK (StudioProject::fileStemForChannel (18, "vox-2!") == "18_vox_2_.wav");
+    CHECK (StudioProject::fileStemForChannel (1, "") == "01_channel.wav");
+}
