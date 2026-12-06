@@ -2600,6 +2600,20 @@ namespace rrs
 
         const int channels = (int) plan.getChannels().size();
 
+        // FR-CAP-10/22: refuse before a single byte is written when the volume
+        // cannot hold the take plus head-room.
+        {
+            juce::String spaceError;
+            juce::int64 neededBytes = 0, reserveBytes = 0;
+            const auto freeBytes = plan.getRoot().getBytesFreeOnVolume();
+
+            if (! plan.checkFreeSpace (freeBytes, spaceError, neededBytes, reserveBytes))
+            {
+                lastError = spaceError;
+                return false;
+            }
+        }
+
         if (channels > audio.getNumActiveInputChannels())
         {
             lastError = "The session has " + juce::String (channels)
@@ -2763,6 +2777,62 @@ namespace rrs
 
         if (! concertRecorder->isActive())
             return;
+
+        // FR-CAP-20/21: the audio device disappeared (unplugged, driver dropped,
+        // sample rate gone). Stop and finalize immediately — never keep a "take"
+        // that would silently record nothing.
+        // FR-CAP-20/21. A graph rebuild keeps the wave-device list alive (the
+        // restart path handles it); a LOST device empties it (and/or the audio
+        // device itself is closed). Require the condition to persist for a moment
+        // so a one-tick blip during a rebuild is not mistaken for a loss.
+        if (! concertUserStopped && ! concertTakeFinalized && concertRecorder->isActive())
+        {
+            const bool gone = ! audio.hasActiveDevice()
+                           || audio.getCurrentSampleRate() <= 0.0
+                           || audio.deviceManager().getNumWaveInDevices() <= 0;
+
+            const auto nowMs = juce::Time::currentTimeMillis();
+
+            if (! gone)
+            {
+                deviceGoneSinceMs = 0;
+            }
+            else
+            {
+                if (deviceGoneSinceMs == 0)
+                    deviceGoneSinceMs = nowMs;
+
+                if (nowMs - deviceGoneSinceMs < 250)
+                    return;     // give the engine a tick to come back
+            }
+        }
+
+        if (! concertUserStopped && ! concertTakeFinalized && concertRecorder->isActive()
+            && (! audio.hasActiveDevice() || audio.getCurrentSampleRate() <= 0.0
+                || audio.deviceManager().getNumWaveInDevices() <= 0))
+        {
+            deviceGoneSinceMs = 0;
+            concertRecorder->noteDeviceLost ("audio-device-disappeared");
+            concertRecorder->flushAndSync();
+
+            if (edit != nullptr)
+                edit->getTransport().stop (false, false);
+
+            if (! concertRecorder->finalize (concertRecorder->getPlan().getSynchronousHashes()))
+                studioWarnings.addIfNotAlreadyThere ("The concert manifest could not be finalized: "
+                                                     + concertRecorder->getLastError());
+
+            for (auto& warning : concertRecorder->getWarnings())
+                studioWarnings.addIfNotAlreadyThere (warning);
+
+            concertTakeFinalized = true;
+            concertSettling = false;
+            concertRestartPending = false;
+            removeConcertRecordingNamer();
+            restoreConcertRecordingFormat();
+            sendChangeMessage();
+            return;
+        }
 
         if (isRecording())
         {
@@ -6300,6 +6370,17 @@ namespace rrs
     {
         if (edit == nullptr || editFile == juce::File() || ! isRecording())
             return;
+
+        // Concert takes live in `<root>/audiofiles/.take/` (segments), not in the
+        // session's `Recordings/` folder: repair/flush those too, so the audio and
+        // its header hit the disk at this timer's period (<= 2 s, FR-CAP-9/12).
+        if (concertRecorder != nullptr && concertRecorder->isActive())
+        {
+            for (auto& file : concertRecorder->activeSegmentFiles())
+                (void) wavrepair::repairTruncatedHeader (file);
+
+            concertRecorder->flushAndSync();
+        }
 
         const auto recordingsDir = paths::recordingsDirectoryFor (editFile);
 

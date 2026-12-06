@@ -75,6 +75,10 @@ namespace rrs
         /** Compute the whole-file sha256 in `finalize()` instead of a background
             pass. A headless run that exits right after finalize needs it. */
         bool synchronousHashes = false;
+
+        /** Known take length in seconds (0 = unknown: the UI/`--seconds` path).
+            Drives the pre-recording disk preflight and the preallocation size. */
+        double durationLimitSeconds = 0.0;
     };
 
     /** The validated, on-disk shape of a session (pure data, unit-testable). */
@@ -110,6 +114,23 @@ namespace rrs
         /** Default role for channel `index` (`mic_1`, `mic_2`, …). */
         static juce::String defaultRole (int index);
 
+        // --- disk guard (FR-CAP-10/22) --------------------------------------
+        /** Bytes one take needs: `channels * 48000 * 3` per second. */
+        static juce::int64 bytesForSeconds (int channels, double seconds);
+        /** The duration the disk guard/preallocation assumes when the take length
+            is unknown (15 min, the cm recorder's start reservation). */
+        static constexpr double defaultReservationSeconds = 900.0;
+        /** Head-room kept free on top of the take's own requirement. */
+        static constexpr juce::int64 minimumReserveBytes = (juce::int64) 2 * 1024 * 1024 * 1024;
+
+        /** Pre-flight against the volume's free space. Pure (the caller supplies
+            `freeBytes`), so the refusal path is unit-testable without a disk.
+            `neededBytes` is the take's own requirement (duration limit or the
+            15 min reservation), `reserveBytes` the head-room kept free. Fills
+            `error` with a human message when there is not enough space. */
+        bool checkFreeSpace (juce::int64 freeBytes, juce::String& error,
+                             juce::int64& neededBytes, juce::int64& reserveBytes) const;
+
         // --- plan data ------------------------------------------------------
         const juce::File& getRoot() const noexcept                   { return root; }
         const juce::String& getSessionId() const noexcept            { return sessionId; }
@@ -123,6 +144,7 @@ namespace rrs
         const juce::String& getDeviceId() const noexcept              { return deviceId; }
         const juce::String& getCreatedAt() const noexcept             { return createdAt; }
         int getBufferFrames() const noexcept                          { return bufferFrames; }
+        double getDurationLimitSeconds() const noexcept                { return durationLimitSeconds; }
         int getSampleRate() const noexcept                            { return sampleRate; }
         int getBitDepth() const noexcept                              { return bitDepth; }
         bool getSynchronousHashes() const noexcept                    { return synchronousHashes; }
@@ -148,6 +170,7 @@ namespace rrs
         int sampleRate = 48000;
         int bitDepth = 24;
         bool synchronousHashes = false;
+        double durationLimitSeconds = 0.0;
         std::vector<ConcertChannel> channels;
     };
 
@@ -261,6 +284,29 @@ namespace rrs
         /** How many stream gaps the recorder reported. */
         int getXrunCount() const noexcept                 { return xrunCount; }
 
+        /** Total frames the restarts lost (sum of `gaps[]`). */
+        juce::int64 getGapsTotalFrames() const noexcept;
+
+        /** Frames trimmed from the longest channels at finalize (equal lengths). */
+        juce::int64 getTrimmedFrames() const noexcept     { return trimmedFrames; }
+
+        /** Bytes reserved on disk for the take (preallocation). */
+        juce::int64 getPreallocatedBytes() const noexcept { return preallocatedBytes; }
+
+        /** True when the audio device disappeared during the take (the session is
+            finalized `degraded` / `device-lost`; there is no auto-resume). */
+        bool wasDeviceLost() const noexcept               { return deviceLost; }
+
+        /** Records the device loss in the journal; the caller stops + finalizes. */
+        void noteDeviceLost (const juce::String& reason);
+
+        /** Flushes/fsyncs the take files Tracktion is writing (`fsync` on the
+            inode, so a crash right after this leaves complete data on disk). */
+        bool flushAndSync();
+
+        /** Files of the CURRENT segment (for the in-progress header finaliser). */
+        juce::Array<juce::File> activeSegmentFiles() const;
+
         /** True when the engine unlinked a take file mid-take (the audio was kept
             through the protected twin; the session is finalized degraded). */
         bool wasInterrupted() const noexcept              { return interrupted; }
@@ -287,6 +333,7 @@ namespace rrs
             juce::int64 frames = 0;
             juce::int64 dataOffset = 0;
             juce::int64 bytes = 0;
+            juce::int64 reservedBytes = 0;   ///< Preallocated extent for this segment.
             int numChannels = 0;
             int bitsPerSample = 0;
             double sampleRate = 0.0;
@@ -343,7 +390,10 @@ namespace rrs
         bool headerWritten = false;
         bool interrupted = false;
         bool currentSegmentLost = false;
+        bool deviceLost = false;
         bool warnedAboutProtection = false;
+        juce::int64 trimmedFrames = 0;
+        juce::int64 preallocatedBytes = 0;
         int segmentIndex = 1;
         int seq = 0;
         int xrunCount = 0;

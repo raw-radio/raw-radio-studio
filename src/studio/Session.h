@@ -1427,6 +1427,8 @@ namespace rrs
         /** A restart is in progress (the device may need a tick to come back). */
         bool concertRestartPending = false;
         juce::int64 concertRestartDeadlineMs = 0;
+        /** When the input path first looked gone (device-loss grace period). */
+        juce::int64 deviceGoneSinceMs = 0;
         juce::int64 concertSettleSinceMs = 0;
         juce::int64 concertSettleBytes = -1;
         juce::int64 concertSettleBytesAtMs = 0;

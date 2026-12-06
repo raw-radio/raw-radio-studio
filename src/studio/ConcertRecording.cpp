@@ -13,10 +13,14 @@
 
 #if JUCE_MAC || JUCE_LINUX || JUCE_ANDROID || JUCE_BSD
  #include <cerrno>
+ #include <fcntl.h>
+ #include <sys/stat.h>
  #include <unistd.h>
  #define RRS_POSIX_HARDLINKS 1
+ #define RRS_POSIX_FALLOCATE 1
 #else
  #define RRS_POSIX_HARDLINKS 0
+ #define RRS_POSIX_FALLOCATE 0
 #endif
 
 #ifndef RAW_RADIO_STUDIO_VERSION
@@ -287,6 +291,74 @@ namespace rrs
            #endif
         }
 
+        /** Reserves `bytes` of disk space for `file` WITHOUT changing its size, so
+            the recorder's frame accounting (file size while the engine writes) is
+            unaffected. Best effort: a filesystem that cannot preallocate returns
+            false and the take simply relies on the preflight. */
+        bool reserveFileSpace (const juce::File& file, juce::int64 bytes)
+        {
+           #if RRS_POSIX_FALLOCATE
+            if (bytes <= 0 || ! file.existsAsFile())
+                return false;
+
+            const auto fd = ::open (file.getFullPathName().toRawUTF8(), O_RDWR);
+
+            if (fd < 0)
+                return false;
+
+            bool ok = false;
+
+           #if JUCE_LINUX || JUCE_ANDROID
+            // FALLOC_FL_KEEP_SIZE: allocate blocks, keep the file length.
+            ok = ::fallocate (fd, 0x01 /* FALLOC_FL_KEEP_SIZE */, 0, (off_t) bytes) == 0;
+           #elif JUCE_MAC
+            fstore_t store = {};
+            store.fst_flags = F_ALLOCATECONTIG;
+            store.fst_posmode = F_PEOFPOSMODE;
+            store.fst_offset = 0;
+            store.fst_length = (off_t) bytes;
+
+            if (::fcntl (fd, F_PREALLOCATE, &store) == -1)
+            {
+                store.fst_flags = F_ALLOCATEALL;
+                ok = ::fcntl (fd, F_PREALLOCATE, &store) != -1;
+            }
+            else
+            {
+                ok = true;
+            }
+           #endif
+
+            ::close (fd);
+            return ok;
+           #else
+            juce::ignoreUnused (file, bytes);
+            return false;
+           #endif
+        }
+
+        /** `fsync` on an existing file (an independent fd, so it works while the
+            engine holds its own writer handle). */
+        bool syncFileToDisk (const juce::File& file)
+        {
+           #if RRS_POSIX_FALLOCATE
+            if (! file.existsAsFile())
+                return false;
+
+            const auto fd = ::open (file.getFullPathName().toRawUTF8(), O_RDONLY);
+
+            if (fd < 0)
+                return false;
+
+            const bool ok = ::fsync (fd) == 0;
+            ::close (fd);
+            return ok;
+           #else
+            juce::ignoreUnused (file);
+            return false;
+           #endif
+        }
+
         juce::uint32 readU32 (const juce::uint8* p)
         {
             return (juce::uint32) p[0] | ((juce::uint32) p[1] << 8)
@@ -385,6 +457,52 @@ namespace rrs
     juce::String ConcertSessionPlan::defaultRole (int index)
     {
         return "mic_" + juce::String (juce::jlimit (1, maxChannels, index));
+    }
+
+    juce::int64 ConcertSessionPlan::bytesForSeconds (int channels, double seconds)
+    {
+        if (channels <= 0 || seconds <= 0.0)
+            return 0;
+
+        return (juce::int64) (juce::jmax (1, channels) * 48000.0 * 3.0 * seconds);
+    }
+
+    bool ConcertSessionPlan::checkFreeSpace (juce::int64 freeBytes, juce::String& error,
+                                             juce::int64& neededBytes, juce::int64& reserveBytes) const
+    {
+        error.clear();
+        neededBytes = 0;
+        reserveBytes = 0;
+
+        if (channels.empty())
+            return true;    // nothing to record (defensive: fromRequest rejects it)
+
+        const auto duration = durationLimitSeconds > 0.0 ? durationLimitSeconds
+                                                          : defaultReservationSeconds;
+
+        neededBytes = bytesForSeconds ((int) channels.size(), duration);
+        reserveBytes = juce::jmax (neededBytes / 4, minimumReserveBytes);
+
+        const auto required = neededBytes + reserveBytes;
+
+        if (freeBytes >= required)
+            return true;
+
+        const auto describe = [] (juce::int64 bytes)
+        {
+            return juce::String (bytes / (1024.0 * 1024.0 * 1024.0), 1) + " GB";
+        };
+
+        error = "Not enough free disk space for a "
+              + juce::String ((int) channels.size()) + "-channel take"
+              + (durationLimitSeconds > 0.0
+                     ? " of " + juce::String (durationLimitSeconds / 60.0, 0) + " min"
+                     : juce::String (" (no duration limit: reserving ")
+                           + juce::String (defaultReservationSeconds / 60.0, 0) + " min)")
+              + ": need " + describe (neededBytes)
+              + " + " + describe (reserveBytes) + " head-room, free "
+              + describe (juce::int64 (freeBytes > 0 ? freeBytes : 0)) + ".";
+        return false;
     }
 
     //==============================================================================
@@ -498,6 +616,7 @@ namespace rrs
         plan.sampleRate = 48000;
         plan.bitDepth = 24;
         plan.synchronousHashes = request.synchronousHashes;
+        plan.durationLimitSeconds = juce::jmax (0.0, request.durationLimitSeconds);
         plan.bufferFrames = juce::jlimit (0, 65536, request.bufferFrames);
         plan.deviceBackend = request.deviceBackend;
         plan.deviceKind = request.deviceKind.trim().isNotEmpty() ? request.deviceKind.trim()
@@ -1010,6 +1129,38 @@ namespace rrs
                 if (! segment.measured)
                     protectSegment (c, segment);
 
+                // FR-CAP-9/22: reserve the take's extents up front (blocks only:
+                // the file length is untouched, so the size-derived frame count in
+                // our journal stays honest). Grows in steps when the writer fills
+                // 75 % of the reservation; a filesystem without preallocation is
+                // tolerated (the preflight already checked free space).
+                const auto reservationStep = ConcertSessionPlan::bytesForSeconds (1, 300.0); // 5 min
+
+                const auto wanted = plan.getDurationLimitSeconds() > 0.0
+                                        ? ConcertSessionPlan::bytesForSeconds (1, plan.getDurationLimitSeconds())
+                                        : ConcertSessionPlan::bytesForSeconds (1, ConcertSessionPlan::defaultReservationSeconds);
+
+                const auto written = juce::jmax ((juce::int64) 0, segment.file.getSize() - segment.dataOffset);
+
+                if (segment.reservedBytes == 0)
+                {
+                    if (reserveFileSpace (segment.file, wanted))
+                    {
+                        segment.reservedBytes = wanted;
+                        preallocatedBytes += wanted;
+                    }
+                }
+                else if (written > segment.reservedBytes * 3 / 4)
+                {
+                    const auto grown = segment.reservedBytes + reservationStep;
+
+                    if (reserveFileSpace (segment.file, grown))
+                    {
+                        preallocatedBytes += grown - segment.reservedBytes;
+                        segment.reservedBytes = grown;
+                    }
+                }
+
                 const auto info = readWavInfo (segment.file);
 
                 if (! info.valid)
@@ -1372,6 +1523,74 @@ namespace rrs
                                     error);
     }
 
+    juce::int64 ConcertRecorder::getGapsTotalFrames() const noexcept
+    {
+        juce::int64 total = 0;
+
+        for (auto& gap : gaps)
+            total += gap.frames;
+
+        return total;
+    }
+
+    void ConcertRecorder::noteDeviceLost (const juce::String& reason)
+    {
+        if (! active || finalized || deviceLost)
+            return;
+
+        deviceLost = true;
+        interrupted = true;
+
+        auto* event = new juce::DynamicObject();
+        event->setProperty ("kind", "warning");
+        event->setProperty ("code", "device.lost");
+        event->setProperty ("reason", reason.isNotEmpty() ? reason : juce::String ("unknown"));
+        event->setProperty ("segment", segmentIndex);
+        event->setProperty ("frames", getTakeFrames());
+        appendJournal (juce::var (event));
+
+        sessionWarnings.add ("The audio device was lost: " + reason
+                             + ". The take was stopped and finalized.");
+    }
+
+    bool ConcertRecorder::flushAndSync()
+    {
+        if (! active && ! finalized)
+            return false;
+
+        bool ok = true;
+
+        for (auto& state : channels)
+            for (auto& segment : state.segments)
+            {
+                if (segment.file != juce::File() && segment.file.existsAsFile())
+                    ok = syncFileToDisk (segment.file) && ok;
+
+                if (segment.protectedFile != juce::File() && segment.protectedFile.existsAsFile())
+                    ok = syncFileToDisk (segment.protectedFile) && ok;
+            }
+
+        return ok;
+    }
+
+    juce::Array<juce::File> ConcertRecorder::activeSegmentFiles() const
+    {
+        juce::Array<juce::File> files;
+
+        for (size_t i = 0; i < channels.size(); ++i)
+        {
+            if (channels[i].segments.empty())
+                continue;
+
+            const auto& segment = channels[i].segments.back();
+
+            if (segment.file != juce::File() && segment.file.existsAsFile())
+                files.add (segment.file);
+        }
+
+        return files;
+    }
+
     juce::String ConcertRecorder::statusForFinalize (juce::String& degradedReason) const
     {
         degradedReason.clear();
@@ -1402,9 +1621,9 @@ namespace rrs
         // was recovered by a restart is reported as `device-lost` (it IS a lost
         // device/graph). The restart count and the gaps live in the journal and in
         // the `--record-session` report, which cm does not constrain.
-        if (anyMissing || interrupted || minFrames != maxFrames)
+        if (deviceLost || anyMissing || interrupted || minFrames != maxFrames)
         {
-            degradedReason = interrupted ? "device-lost" : "channel-error";
+            degradedReason = (deviceLost || interrupted) ? "device-lost" : "channel-error";
             return "degraded";
         }
 
@@ -1450,6 +1669,69 @@ namespace rrs
             writeU32 ((juce::uint32) dataBytes);
 
             return out.getPosition() == 44;
+        }
+
+        /** Trims a WAV to `frames` IN PLACE (no copy): truncates the payload and
+            rewrites the RIFF/`data` sizes. Used when a single segment is a little
+            longer than the shortest channel — copying gigabytes to drop one block
+            would be absurd. */
+        bool trimWavInPlace (const juce::File& file, juce::int64 frames, juce::String& error)
+        {
+            const auto info = ConcertRecorder::readWavInfo (file);
+
+            if (! info.valid || info.channels <= 0 || info.bitsPerSample <= 0)
+            {
+                error = "Cannot trim " + file.getFullPathName() + ": unreadable WAV header";
+                return false;
+            }
+
+            const auto frameBytes = (juce::int64) info.channels * (info.bitsPerSample / 8);
+            const auto targetSize = info.dataOffset + frames * frameBytes;
+
+            if (targetSize > file.getSize())
+            {
+                error = "Cannot trim " + file.getFullPathName() + ": shorter than requested";
+                return false;
+            }
+
+            juce::FileOutputStream out (file);      // opens O_RDWR, does NOT truncate
+
+            if (! out.openedOk())
+            {
+                error = "Cannot open " + file.getFullPathName() + " for trimming";
+                return false;
+            }
+
+            char sizeField[4] = {};
+
+            auto writeU32Field = [&out, &sizeField] (juce::int64 position, juce::int64 value)
+            {
+                sizeField[0] = (char) (value & 0xff);
+                sizeField[1] = (char) ((value >> 8) & 0xff);
+                sizeField[2] = (char) ((value >> 16) & 0xff);
+                sizeField[3] = (char) ((value >> 24) & 0xff);
+
+                return out.setPosition (position) && out.write (sizeField, 4);
+            };
+
+            // Truncate first (it flushes), then patch the sizes.
+            if (! out.setPosition (targetSize) || ! out.truncate())
+            {
+                error = "Cannot truncate " + file.getFullPathName();
+                return false;
+            }
+
+            const bool ok = writeU32Field (info.dataOffset - 4, targetSize - info.dataOffset)
+                         && writeU32Field (4, targetSize - 8);
+
+            if (! ok)
+            {
+                error = "Cannot rewrite the header of " + file.getFullPathName();
+                return false;
+            }
+
+            out.flush();
+            return true;
         }
 
         bool copyPayload (const juce::File& source, juce::int64 dataOffset, juce::int64 dataBytes,
@@ -1557,11 +1839,11 @@ namespace rrs
             }
         };
 
-        // One segment of exactly the session length: rename (no copy). The
-        // engine's own header stays valid and `files[].dataOffset` keeps pointing
-        // at its payload.
-        if (present.size() == 1 && present.front().frames == limitFrames
-            && present.front().numChannels == 1 && present.front().bitsPerSample == 24)
+        // One segment: rename (no copy) and, when it is a little longer than the
+        // shortest channel, trim it in place. The engine's own header stays
+        // valid, and `files[].dataOffset` keeps pointing at its payload.
+        if (present.size() == 1 && present.front().numChannels == 1
+            && present.front().bitsPerSample == 24)
         {
             auto& source = present.front();
 
@@ -1579,11 +1861,30 @@ namespace rrs
             cleanup();
             source.file = finalFile;
 
-            const auto info = readWavInfo (finalFile);
+            auto info = readWavInfo (finalFile);
 
             if (! info.valid || info.frames <= 0)
             {
                 error = "The assembled take is not a valid WAV: " + finalFile.getFullPathName();
+                return false;
+            }
+
+            // Always truncate to the exact payload: this both enforces the equal
+            // length invariant and releases the preallocated tail (FR-FILE-08), so
+            // the archived take does not keep a 15-minute extent on disk.
+            const auto targetFrames = juce::jmin (info.frames, limitFrames);
+
+            if (targetFrames < info.frames || info.dataOffset + info.dataBytes != finalFile.getSize())
+            {
+                if (! trimWavInPlace (finalFile, targetFrames, error))
+                    return false;
+            }
+
+            info = readWavInfo (finalFile);
+
+            if (! info.valid || info.frames != juce::jmin (source.frames, limitFrames))
+            {
+                error = "The trimmed take is inconsistent: " + finalFile.getFullPathName();
                 return false;
             }
 
@@ -1703,6 +2004,11 @@ namespace rrs
         if (! active)
             return false;
 
+        // FR-CAP-9/12, NFR-CAP-4: force the audio (and our journal) out to disk
+        // BEFORE the manifest is written, so a stop/crash right after finalize
+        // cannot leave a record.json that describes data still in page cache.
+        flushAndSync();
+
         active = false;
 
         // The engine has closed the files by now (the caller finalizes after the
@@ -1772,7 +2078,7 @@ namespace rrs
 
         // Report the invariant trim: `cm` needs equal channel lengths, and the
         // engine's own counts are not block-aligned across devices.
-        const auto trimmedFrames = maxTotal > minTotal ? maxTotal - minTotal : 0;
+        trimmedFrames = maxTotal > minTotal ? maxTotal - minTotal : 0;
 
         if (trimmedFrames > 0)
         {

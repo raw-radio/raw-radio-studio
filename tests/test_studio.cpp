@@ -4621,3 +4621,282 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
     CHECK (loaded.project->getStatus() == "degraded");
     CHECK (loaded.project->getChannels().size() == 2);
 }
+
+//==============================================================================
+// Epic 9 (R2-A2): recording safety — disk guard, device loss, flush, RF64.
+namespace
+{
+    /** Builds a minimal RF64/WAVE file the way a crashed writer leaves it: a
+        `ds64` chunk with zeroed 64-bit sizes and a `data` chunk marked
+        0xFFFFFFFF, but real payload bytes on disk. */
+    juce::File writeRf64WithZeroedDs64 (const juce::File& file, juce::int64 frames)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::MemoryOutputStream out;
+
+        auto putU32 = [&out] (juce::uint32 v)
+        {
+            char b[4] = { (char) (v & 0xff), (char) ((v >> 8) & 0xff),
+                          (char) ((v >> 16) & 0xff), (char) ((v >> 24) & 0xff) };
+            out.write (b, 4);
+        };
+        auto putU16 = [&out] (juce::uint16 v)
+        {
+            char b[2] = { (char) (v & 0xff), (char) ((v >> 8) & 0xff) };
+            out.write (b, 2);
+        };
+        auto putU64 = [&out] (juce::uint64 v)
+        {
+            char b[8] = {};
+
+            for (int i = 0; i < 8; ++i)
+                b[i] = (char) ((v >> (8 * i)) & 0xff);
+
+            out.write (b, 8);
+        };
+
+        const juce::int64 dataBytes = frames * 3;
+
+        out.write ("RF64", 4);
+        putU32 (0xffffffffu);                       // RF64 marker
+        out.write ("WAVE", 4);
+        out.write ("ds64", 4);
+        putU32 (28);
+        putU64 (0);                                 // riffSize: zeroed by the crash
+        putU64 (0);                                 // dataSize: zeroed
+        putU64 (0);                                 // sampleCount: zeroed
+        putU32 (0);                                 // tableLength (ds64 body is 28 bytes)
+        out.write ("fmt ", 4);
+        putU32 (16);
+        putU16 (1);                                 // PCM
+        putU16 (1);                                 // mono
+        putU32 (48000);
+        putU32 (48000 * 3);
+        putU16 (3);
+        putU16 (24);
+        out.write ("data", 4);
+        putU32 (0xffffffffu);                       // RF64 convention
+
+        for (juce::int64 i = 0; i < dataBytes; ++i)
+            out.writeByte ((char) (i % 251 == 0 ? 9 : 0));
+
+        out.flush();
+
+        juce::FileOutputStream stream (file);
+        stream.write (out.getData(), out.getDataSize());
+        stream.flush();
+        return file;
+    }
+
+    juce::uint64 readU64At (const juce::File& file, juce::int64 offset)
+    {
+        juce::FileInputStream in (file);
+        char b[8] = {};
+
+        if (! in.setPosition (offset) || in.read (b, 8) != 8)
+            return 0;
+
+        juce::uint64 v = 0;
+
+        for (int i = 7; i >= 0; --i)
+            v = (v << 8) | (juce::uint8) b[i];
+
+        return v;
+    }
+}
+
+TEST_CASE ("ConcertSessionPlan::checkFreeSpace refuses a take that does not fit (FR-CAP-10/22)")
+{
+    const auto parent = studioUnitScratchDir ("concert-preflight");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Space";
+    request.roles = juce::StringArray { "r01", "r02", "r03", "r04",
+                                        "r05", "r06", "r07", "r08" };
+    request.durationLimitSeconds = 3600.0;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    const auto needed = rrs::ConcertSessionPlan::bytesForSeconds (8, 3600.0);
+    CHECK (needed == (juce::int64) 8 * 48000 * 3 * 3600);
+
+    juce::int64 neededBytes = 0, reserveBytes = 0;
+    CHECK (plan.checkFreeSpace (needed * 4, error, neededBytes, reserveBytes));
+    CHECK (neededBytes == needed);
+    CHECK (reserveBytes >= rrs::ConcertSessionPlan::minimumReserveBytes);
+    CHECK (error.isEmpty());
+
+    // One byte short of "needed + head-room" must refuse, with both numbers in
+    // the message (the UI shows it verbatim).
+    CHECK_FALSE (plan.checkFreeSpace (needed + reserveBytes - 1, error, neededBytes, reserveBytes));
+    CHECK (error.contains ("Not enough free disk space"));
+    CHECK (error.contains ("GB"));
+
+    // Unknown duration (the `--seconds`/UI path) reserves 15 min.
+    request.durationLimitSeconds = 0.0;
+    rrs::ConcertSessionPlan unknown;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, unknown, error, warnings));
+
+    juce::int64 unknownNeeded = 0, unknownReserve = 0;
+    CHECK (unknown.checkFreeSpace (juce::int64 (1) << 40, error, unknownNeeded, unknownReserve));
+    CHECK (unknownNeeded == rrs::ConcertSessionPlan::bytesForSeconds (8, 900.0));
+}
+
+TEST_CASE ("wavrepair recomputes the RF64 ds64 sizes after a crash (FR-CAP-8)")
+{
+    const auto dir = studioUnitScratchDir ("wavrepair-rf64");
+    const auto file = writeRf64WithZeroedDs64 (dir.getChildFile ("take-rf64.wav"), 1000);
+    REQUIRE (file.existsAsFile());
+
+    const auto result = rrs::wavrepair::repairTruncatedHeader (file);
+    INFO (result.detail);
+    REQUIRE (result.wasRepaired());
+    CHECK (result.dataBytes == 3000);
+    CHECK (result.sampleFrames == 1000);
+
+    // ds64: riffSize (offset 20), dataSize (28), sampleCount (36).
+    CHECK (readU64At (file, 20) == (juce::uint64) (file.getSize() - 8));
+    CHECK (readU64At (file, 28) == (juce::uint64) 3000);
+    CHECK (readU64At (file, 36) == (juce::uint64) 1000);
+
+    // Idempotent: a second pass finds the header consistent.
+    const auto second = rrs::wavrepair::repairTruncatedHeader (file);
+    CHECK (second.status == rrs::wavrepair::Result::Status::consistent);
+
+    // An RF64 without a leading ds64 chunk is reported, never corrupted.
+    const auto brokenDir = studioUnitScratchDir ("wavrepair-rf64-broken");
+    const auto broken = brokenDir.getChildFile ("no-ds64.wav");
+    {
+        juce::MemoryOutputStream bytes;
+        bytes.write ("RF64", 4);
+        bytes.write ("\xff\xff\xff\xff", 4);
+        bytes.write ("WAVE", 4);
+        bytes.write ("fmt ", 4);
+        bytes.write ("\x10\x00\x00\x00", 4);
+        char zeros[16] = {};
+        bytes.write (zeros, 16);
+
+        juce::FileOutputStream stream (broken);
+        stream.write (bytes.getData(), bytes.getDataSize());
+        stream.flush();
+    }
+
+    const auto brokenResult = rrs::wavrepair::repairTruncatedHeader (broken);
+    INFO (brokenResult.detail);
+    CHECK (brokenResult.status == rrs::wavrepair::Result::Status::failed);
+}
+
+TEST_CASE ("ConcertRecorder records a device loss and finalizes degraded (FR-CAP-20/21)")
+{
+    auto parent = studioUnitScratchDir ("concert-device-loss");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Lost";
+    request.roles = { "r01", "r02" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    const auto first = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    const auto second = writeTakeWav (recorder.segmentFileFor (2, 1), 4800);
+    recorder.noteTakeFile (1, first);
+    recorder.noteTakeFile (2, second);
+    recorder.tick();
+
+    recorder.noteDeviceLost ("audio-device-disappeared");
+    CHECK (recorder.wasDeviceLost());
+    REQUIRE (recorder.finalize (true));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString()
+           == "device-lost");
+
+    bool sawDeviceLost = false;
+
+    for (auto& line : readJournalLines (plan.getJournalFile()))
+    {
+        const auto event = juce::JSON::parse (line);
+
+        if (event.getProperty ("code", juce::var()).toString() == "device.lost")
+        {
+            sawDeviceLost = true;
+            CHECK (event.getProperty ("reason", juce::var()).toString().isNotEmpty());
+        }
+    }
+
+    CHECK (sawDeviceLost);
+
+    // The files are still complete and consistent.
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+        CHECK ((juce::int64) entry.getProperty ("frames", juce::var()) == 4800);
+        CHECK (entry.getProperty ("sha256", juce::var()).toString().length() == 64);
+    }
+}
+
+TEST_CASE ("ConcertRecorder trims a single long segment in place (equal lengths)")
+{
+    auto parent = studioUnitScratchDir ("concert-trim-single");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Trim";
+    request.roles = { "a", "b" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    // One segment per channel, but one block longer on channel 1.
+    const auto first = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    const auto second = writeTakeWav (recorder.segmentFileFor (2, 1), 4288);
+    recorder.noteTakeFile (1, first);
+    recorder.noteTakeFile (2, second);
+    recorder.tick();
+
+    REQUIRE (recorder.finalize (true));
+    CHECK (recorder.getTrimmedFrames() == 512);
+
+    const auto record = recorder.readRecordJson();
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.frames == 4288);
+        CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
+        CHECK (file.getSize() == info.dataOffset + info.dataBytes);   // trimmed in place, no tail
+    }
+}

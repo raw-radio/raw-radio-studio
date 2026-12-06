@@ -466,6 +466,18 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
         COMMAND ${Python3_EXECUTABLE}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
                 "${_rrs_fake_no_device}" --expect-skip)
+
+    # Epic 9 (R2-A2): a lost device must auto-stop and finalize `degraded`
+    # (`device.lost`), with consistent, equal-length files and no auto-resume.
+    add_test(NAME raw_radio_studio_concert_device_loss
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_device_loss.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    add_test(NAME raw_radio_studio_concert_device_loss_skip
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_device_loss.py"
+                "${_rrs_fake_no_device}" --expect-skip)
 endif()
 
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------
@@ -498,6 +510,7 @@ if(RAW_RADIO_STUDIO_ENABLE_ASAN AND NOT MSVC)
     if(Python3_Interpreter_FOUND AND NOT WIN32)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_open_project_verify)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_churn)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_device_loss)
     endif()
 
     set_tests_properties(${_rrs_sanitized_tests}

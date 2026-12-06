@@ -963,7 +963,9 @@ namespace
                                  const juce::String& slug,
                                  const juce::String& preset,
                                  double seconds,
-                                 double churnAfterSeconds = 0.0)
+                                 double churnAfterSeconds = 0.0,
+                                 double durationLimitSeconds = 0.0,
+                                 double deviceLossAfterSeconds = 0.0)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -986,6 +988,7 @@ namespace
         request.presetId = preset;
         request.roles = roles;
         request.synchronousHashes = true;   // the CLI exits right after finalize
+        request.durationLimitSeconds = durationLimitSeconds;
 
         if (request.roles.isEmpty())
         {
@@ -1075,10 +1078,30 @@ namespace
 
         bool churnDone = false;
 
+        // Diagnostic (`--simulate-device-loss-after <s>`): close the audio device
+        // mid-take, the way an unplug/driver drop looks to the app.
+        double lossAt = 0.0;
+
+        if (deviceLossAfterSeconds > 0.0 && startedAt > 0.0)
+        {
+            lossAt = startedAt + deviceLossAfterSeconds * 1000.0;
+            std::cout << "record-session: simulating a device loss after "
+                      << deviceLossAfterSeconds << " s" << std::endl;
+        }
+
+        bool lossDone = false;
+
         // Stop at the end of the window, or as soon as the session is finalized
         // (the engine can end a take on its own when it reloads the device list).
         while (! session.hasConcertTake() && juce::Time::getMillisecondCounterHiRes() < deadline)
         {
+            if (lossAt > 0.0 && ! lossDone && juce::Time::getMillisecondCounterHiRes() >= lossAt)
+            {
+                lossDone = true;
+                audio.deviceManager().closeDevices();
+                std::cout << "record-session: audio device closed" << std::endl;
+            }
+
             if (churnAt > 0.0 && ! churnDone && juce::Time::getMillisecondCounterHiRes() >= churnAt)
             {
                 churnDone = true;
@@ -1134,6 +1157,10 @@ namespace
         const bool interrupted = recorder != nullptr && recorder->wasInterrupted();
         const int restarts = recorder != nullptr ? recorder->getRestartCount() : 0;
         const int segments = recorder != nullptr ? recorder->getSegmentIndex() : 0;
+        const juce::int64 gapsTotal = recorder != nullptr ? recorder->getGapsTotalFrames() : 0;
+        const juce::int64 trimmed = recorder != nullptr ? recorder->getTrimmedFrames() : 0;
+        const juce::int64 preallocated = recorder != nullptr ? recorder->getPreallocatedBytes() : 0;
+        const bool deviceLost = recorder != nullptr && recorder->wasDeviceLost();
 
         juce::Array<juce::var> gaps;
 
@@ -1158,6 +1185,11 @@ namespace
         report->setProperty ("frames", takeFrames);
         report->setProperty ("seconds", (double) takeFrames / 48000.0);
         report->setProperty ("xruns", xruns);
+        report->setProperty ("xrunsTotal", xruns);
+        report->setProperty ("gapsTotalFrames", gapsTotal);
+        report->setProperty ("trimmedFrames", trimmed);
+        report->setProperty ("preallocatedBytes", preallocated);
+        report->setProperty ("deviceLost", deviceLost);
         report->setProperty ("interrupted", interrupted);
         report->setProperty ("restarts", restarts);
         report->setProperty ("segments", segments);
@@ -1483,12 +1515,20 @@ int main (int argc, char* argv[])
         const auto churnText = valueAfter ("--churn-after");
         const double churnAfter = churnText.isNotEmpty() ? churnText.getDoubleValue() : 0.0;
 
+        const auto limitText = valueAfter ("--duration-limit");
+        const double durationLimit = limitText.isNotEmpty() ? limitText.getDoubleValue() : 0.0;
+
+        const auto lossText = valueAfter ("--simulate-device-loss-after");
+        const double lossAfter = lossText.isNotEmpty() ? lossText.getDoubleValue() : 0.0;
+
         return runRecordConcertSession (destination, roles,
                                         concert.isNotEmpty() ? concert : juce::String ("Concert"),
                                         valueAfter ("--slug"),
                                         valueAfter ("--preset"),
                                         seconds,
-                                        churnAfter);
+                                        churnAfter,
+                                        durationLimit,
+                                        lossAfter);
     }
 
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
