@@ -53,26 +53,13 @@ namespace rrs
                 if (value->isDouble())
                 {
                     const auto d = (double) *value;
+                    const auto integral = std::floor (d);
 
-                    if (d >= 0.0 && d < 9.0e15 && d == std::floor (d))
+                    if (d >= 0.0 && d < 9.0e15 && std::abs (d - integral) < 1.0e-9)
                     {
-                        out = (juce::int64) d;
+                        out = (juce::int64) integral;
                         return true;
                     }
-                }
-            }
-
-            return false;
-        }
-
-        bool readDouble (const juce::var& parent, const char* name, double& out)
-        {
-            if (auto* value = member (parent, name))
-            {
-                if (value->isInt() || value->isInt64() || value->isDouble())
-                {
-                    out = (double) *value;
-                    return true;
                 }
             }
 
@@ -98,6 +85,10 @@ namespace rrs
             return result;
         }
 
+        /** Largest frame accepted from a manifest (≈52 million years at 48 kHz).
+            Guards `int64` JSON values from overflowing sample maths downstream. */
+        constexpr juce::int64 maxMarkerFrame = 9000000000000000LL;
+
         /** cm data rules: lowercase ASCII, `[a-z0-9_]`, everything else becomes
             `_` (roles are already sanitised by cm; this only covers hand-edited
             manifests). */
@@ -117,6 +108,34 @@ namespace rrs
         juce::String defaultFileName (int index, const juce::String& role)
         {
             return juce::String (index).paddedLeft ('0', 2) + "_" + sanitiseRole (role) + ".wav";
+        }
+
+        /** True for a `channels[].fileName` that cannot escape the audio
+            directory: exactly `NN_<role>.wav` with the two-digit index matching
+            the channel, lowercase `[a-z0-9_]`, no separators and no `..`. */
+        bool isValidChannelFileName (int index, const juce::String& name)
+        {
+            const auto prefix = juce::String (index).paddedLeft ('0', 2) + "_";
+
+            if (! name.startsWith (prefix) || ! name.endsWith (".wav"))
+                return false;
+
+            if (name.contains ("/") || name.contains ("\\") || name.contains (".."))
+                return false;
+
+            if (name != name.toLowerCase())
+                return false;
+
+            const auto stem = name.dropLastCharacters (4);
+
+            if (stem.length() <= prefix.length())
+                return false;
+
+            for (auto c : stem)
+                if (! (juce::CharacterFunctions::isLetterOrDigit (c) || c == '_'))
+                    return false;
+
+            return true;
         }
 
         /** A channel source's real audio properties. Returns an error string when
@@ -186,7 +205,18 @@ namespace rrs
         auto target = path;
 
         if (target.existsAsFile())
-            target = target.getParentDirectory();
+        {
+            // Accept a path to the manifest itself, not only its directory:
+            // `raw/recording.json` lives one level below the project root, while
+            // `record.json` / `session.json` sit in the root.
+            const auto name = target.getFileName();
+
+            if (name.equalsIgnoreCase ("recording.json")
+                && target.getParentDirectory().getFileName().equalsIgnoreCase ("raw"))
+                target = target.getParentDirectory().getParentDirectory();
+            else
+                target = target.getParentDirectory();
+        }
 
         if (! target.isDirectory())
         {
@@ -250,6 +280,10 @@ namespace rrs
         readString (manifest, "createdAt", project.createdAt);
         readString (manifest, "status", project.status);
 
+        if (project.status == "degraded" || project.status == "failed")
+            project.warnings.add ("The source session status is \"" + project.status
+                                  + "\": it may be incomplete — verify it with `cm-record verify`.");
+
         juce::int64 sampleRate = 0;
 
         if (auto* format = member (manifest, "format"))
@@ -278,6 +312,7 @@ namespace rrs
         {
             std::set<int> usedIndices;
             std::set<juce::String> usedFileNames;
+            std::set<juce::String> usedRoles;
 
             for (auto& entry : *channelsVar->getArray())
             {
@@ -298,8 +333,26 @@ namespace rrs
                     continue;
                 }
 
-                if (! readString (entry, "fileName", channel.fileName) || channel.fileName.isEmpty())
+                const bool hadFileName = readString (entry, "fileName", channel.fileName)
+                                             && channel.fileName.isNotEmpty();
+
+                if (! hadFileName)
+                {
                     channel.fileName = defaultFileName (channel.index, "channel");
+                    project.warnings.add ("Channel " + juce::String (channel.index)
+                                          + " has no fileName; using \"" + channel.fileName + "\".");
+                }
+                else if (! isValidChannelFileName (channel.index, channel.fileName))
+                {
+                    // Path safety is a hard error: a crafted fileName could point
+                    // anywhere (`../../etc`, an absolute path, another channel).
+                    problems.add ("channel " + juce::String (channel.index)
+                                  + " has an unsafe fileName \"" + channel.fileName
+                                  + "\" (expected "
+                                  + juce::String (channel.index).paddedLeft ('0', 2)
+                                  + "_<role>.wav inside the audio directory)");
+                    continue;
+                }
 
                 if (! readString (entry, "role", channel.role) || channel.role.isEmpty())
                 {
@@ -313,6 +366,10 @@ namespace rrs
 
                 if (! readString (entry, "name", channel.name) || channel.name.isEmpty())
                     channel.name = channel.role;
+
+                if (! usedRoles.insert (channel.role.toLowerCase()).second)
+                    project.warnings.add ("Duplicate channel role \"" + channel.role
+                                          + "\"; tracks are matched by channel index, not by name.");
 
                 const auto fileNameKey = channel.fileName.toLowerCase();
 
@@ -345,12 +402,41 @@ namespace rrs
         }
 
         // File-count cross-check: `files[]` is the recorder's per-channel manifest
-        // (v3 requires it); a mismatch means the session is incomplete.
+        // (v3 requires it); a mismatch means the session is incomplete. Entries
+        // that do not describe the opened channels are reported, not fatal: the
+        // timeline audio in `raw/tracks` is what the studio actually reads.
         if (auto* files = arrayMember (manifest, "files"))
         {
             if (channelsVar != nullptr && files->size() != channelsVar->size())
                 problems.add ("channel/file count mismatch: " + juce::String (channelsVar->size())
                               + " channels but " + juce::String (files->size()) + " files[] entries");
+
+            std::set<int> listedChannels;
+
+            for (auto& entry : *files->getArray())
+            {
+                juce::int64 channelIndex = 0;
+                juce::String filePath;
+
+                if (! readInt (entry, "channelIndex", channelIndex) || channelIndex < 1 || channelIndex > 32)
+                {
+                    project.warnings.add ("files[] has an entry without a valid 1-based channelIndex.");
+                    continue;
+                }
+
+                if (! listedChannels.insert ((int) channelIndex).second)
+                    project.warnings.add ("files[] lists channel " + juce::String (channelIndex)
+                                          + " more than once.");
+
+                if (! readString (entry, "path", filePath) || filePath.isEmpty())
+                    project.warnings.add ("files[] entry for channel " + juce::String (channelIndex)
+                                          + " has no path.");
+            }
+
+            for (auto& channel : project.channels)
+                if (listedChannels.find (channel.index) == listedChannels.end())
+                    project.warnings.add ("files[] has no entry for channel "
+                                          + juce::String (channel.index) + ".");
         }
         else
         {
@@ -358,6 +444,9 @@ namespace rrs
         }
 
         // --- edits.markers[] --------------------------------------------------
+        //
+        // Markers are metadata (FR-CM-2), not audio: a malformed or unsupported
+        // entry is skipped with a warning and never makes a session unusable.
         if (auto* edits = member (manifest, "edits"))
         {
             if (auto* markersVar = arrayMember (*edits, "markers"))
@@ -372,31 +461,52 @@ namespace rrs
                     readString (entry, "kind", marker.kind);
                     readString (entry, "label", marker.label);
 
-                    if (! readInt (entry, "frame", frame) || frame < 0)
+                    const auto describe = marker.id.isNotEmpty() ? marker.id : marker.label;
+
+                    if (! readInt (entry, "frame", frame) || frame < 0 || frame > maxMarkerFrame)
                     {
-                        problems.add ("a marker has no valid non-negative frame");
+                        project.warnings.add ("Skipped marker \"" + describe
+                                              + "\": no valid non-negative frame.");
                         continue;
                     }
 
                     marker.startFrame = frame;
 
-                    if (marker.kind == "region")
+                    if (marker.kind == "point")
                     {
-                        if (! readInt (entry, "endFrame", endFrame) || endFrame <= frame)
+                        marker.endFrame = frame;
+                    }
+                    else if (marker.kind == "region")
+                    {
+                        if (! readInt (entry, "endFrame", endFrame) || endFrame > maxMarkerFrame)
                         {
-                            problems.add ("region \"" + marker.label + "\" has endFrame <= frame");
+                            project.warnings.add ("Skipped region \"" + describe + "\": missing endFrame.");
                             continue;
+                        }
+
+                        if (endFrame < frame)
+                        {
+                            project.warnings.add ("Skipped region \"" + describe
+                                                  + "\": endFrame < frame.");
+                            continue;
+                        }
+
+                        if (endFrame == frame)
+                        {
+                            // cm writes a zero-length region legally (`end_frame <
+                            // frame` is its only invalid form). Keep the label as a
+                            // one-sample region instead of rejecting the session.
+                            endFrame = frame + 1;
+                            project.warnings.add ("Region \"" + describe
+                                                  + "\" has zero length; imported as a one-sample region.");
                         }
 
                         marker.endFrame = endFrame;
                     }
-                    else if (marker.kind == "point")
-                    {
-                        marker.endFrame = frame;
-                    }
                     else
                     {
-                        problems.add ("marker \"" + marker.id + "\" has unknown kind \"" + marker.kind + "\"");
+                        project.warnings.add ("Skipped marker \"" + describe + "\": unknown kind \""
+                                              + marker.kind + "\".");
                         continue;
                     }
 
@@ -553,8 +663,8 @@ namespace rrs
 
         auto copyArray = [] (const juce::var& parent, const char* name, juce::Array<juce::var>& out)
         {
-            if (auto* value = arrayMember (parent, name))
-                if (auto* items = value->getArray())
+            if (auto* memberValue = arrayMember (parent, name))
+                if (auto* items = memberValue->getArray())
                     out = *items;
         };
 

@@ -35,11 +35,12 @@ namespace rrs
     public:
         /** Where the session was opened from.
             * `concertProject`   — a cm project: `session.json` + `raw/recording.json`
-                                  + `raw/tracks/*.wav`; studio state goes to
-                                  `<project>/studio/`.
+                                  + `raw/tracks/<NN>_<role>.wav`; studio state goes
+                                  to `<project>/studio/`.
             * `recordingSession` — a bare cm recording root: `record.json` +
-                                  `audiofiles/*.wav`; the studio state goes to
-                                  `<root>/studio/` (with an explicit warning). */
+                                  `audiofiles/<NN>_<role>.wav`; the studio state
+                                  goes to `<root>/studio/` (with an explicit
+                                  warning). */
         enum class Kind
         {
             concertProject,
@@ -63,7 +64,9 @@ namespace rrs
         };
 
         /** One `edits.markers[]` entry. `kind` is `"point"` or `"region"`;
-            a region carries `endFrame > startFrame`, a point does not. */
+            a region carries `endFrame >= startFrame` (cm also writes zero-length
+            regions, which are imported as a one-sample region with a warning),
+            a point does not. */
         struct Marker
         {
             juce::String id;

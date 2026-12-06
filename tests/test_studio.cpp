@@ -3430,14 +3430,66 @@ TEST_CASE ("StudioProject reports a channel/file count mismatch, a missing WAV a
     }
 }
 
-TEST_CASE ("StudioProject rejects a region whose endFrame is not after its frame")
+TEST_CASE ("StudioProject imports a cm-legal zero-length region as a one-sample region")
 {
-    ConcertFixture fixture ("badregion", { "mic_1" },
+    // cm validates only `end_frame < frame`, so `end_frame == frame` is legal and
+    // must not reject the whole session (FR-CM-2 is metadata).
+    ConcertFixture fixture ("zero-region", { "mic_1" },
                             "{ \"id\": \"m-9\", \"kind\": \"region\", \"frame\": 4800, "
                             "\"endFrame\": 4800, \"label\": \"Empty\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getChannels().size() == 1);
+    REQUIRE (loaded.project->getMarkers().size() == 1);
+    CHECK (loaded.project->getMarkers()[0].isRegion());
+    CHECK (loaded.project->getMarkers()[0].endFrame == 4801);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("zero length"));
+}
+
+TEST_CASE ("StudioProject skips an inverted region and an unknown marker kind without failing the session")
+{
+    ConcertFixture fixture ("bad-markers", { "mic_1" },
+                            "{ \"id\": \"m-1\", \"kind\": \"region\", \"frame\": 4800, "
+                            "\"endFrame\": 2400, \"label\": \"Inverted\" },"
+                            "{ \"id\": \"m-2\", \"kind\": \"cue\", \"frame\": 9600, "
+                            "\"label\": \"Cue\" },"
+                            "{ \"id\": \"m-3\", \"kind\": \"point\", \"frame\": 14400, "
+                            "\"label\": \"Kept\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getMarkers().size() == 1);
+    CHECK (loaded.project->getMarkers()[0].label == "Kept");
+    const auto warnings = loaded.project->getWarnings().joinIntoString (" ");
+    CHECK (warnings.contains ("endFrame < frame"));
+    CHECK (warnings.contains ("unknown kind"));
+}
+
+TEST_CASE ("StudioProject skips a marker with an unusable frame (1e18) instead of failing")
+{
+    ConcertFixture fixture ("huge-frame", { "mic_1" },
+                            "{ \"id\": \"m-1\", \"kind\": \"point\", "
+                            "\"frame\": 1000000000000000000, \"label\": \"Huge\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getMarkers().empty());
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("no valid non-negative frame"));
+}
+
+TEST_CASE ("StudioProject rejects a manifest that is not valid JSON (NaN frame)")
+{
+    ConcertFixture fixture ("nan-frame", { "mic_1" },
+                            "{ \"id\": \"m-1\", \"kind\": \"point\", "
+                            "\"frame\": NaN, \"label\": \"NaN\" }");
+
     const auto loaded = StudioProject::load (fixture.root);
     CHECK_FALSE (loaded.success);
-    CHECK (loaded.error.contains ("endFrame"));
+    CHECK (loaded.error.contains ("Could not parse"));
 }
 
 TEST_CASE ("StudioProject refuses a directory that is neither a cm project nor a recording root")
@@ -3470,6 +3522,22 @@ TEST_CASE ("StudioProject opens a bare recording root read-only, with an explici
     CHECK (loaded.project->getChannels()[1].file.getParentDirectory() == root.getChildFile ("audiofiles"));
     REQUIRE (loaded.project->getLinkGroups().size() == 1); // room_l + room_r
     CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("next to the recording"));
+}
+
+TEST_CASE ("StudioProject warns about a degraded/failed source session status")
+{
+    for (auto* status : { "degraded", "failed" })
+    {
+        ConcertFixture fixture ("status", { "mic_1" });
+        auto manifest = fixture.root.getChildFile ("raw").getChildFile ("recording.json");
+        manifest.replaceWithText (manifest.loadFileAsString().replace ("\"status\": \"completed\"",
+                                                                       "\"status\": \"" + juce::String (status) + "\""));
+
+        const auto loaded = StudioProject::load (fixture.root);
+        INFO (status);
+        REQUIRE (loaded.success);
+        CHECK (loaded.project->getWarnings().joinIntoString (" ").contains (status));
+    }
 }
 
 TEST_CASE ("StudioProject ignores an unreferenced extra WAV and warns on a stereo source")
@@ -3544,4 +3612,148 @@ TEST_CASE ("StudioProject sanitises a role into the cm file stem")
     CHECK (StudioProject::fileStemForChannel (3, "Room L") == "03_room_l.wav");
     CHECK (StudioProject::fileStemForChannel (18, "vox-2!") == "18_vox_2_.wav");
     CHECK (StudioProject::fileStemForChannel (1, "") == "01_channel.wav");
+}
+
+//------------------------------------------------------------------------------
+// Manifest-shape negatives (review R1): channel identity/path safety and the
+// v3 structural blocks. Marker problems are warnings (tested above); everything
+// that could point the import at the wrong audio is a hard error.
+namespace
+{
+    struct RawConcertFixture
+    {
+        juce::File root;
+
+        RawConcertFixture (const juce::String& name, const juce::StringArray& channelBlocks,
+                           const juce::StringArray& fileBlocks, const juce::String& markersJson,
+                           bool includeFormat = true)
+        {
+            root = studioUnitScratchDir ("studio-raw-" + name);
+
+            juce::String manifest ("{ \"schemaVersion\": \"3\", \"slug\": \"s\", \"concert\": \"c\", ");
+
+            if (includeFormat)
+                manifest << "\"format\": { \"sampleRate\": 48000 }, ";
+
+            manifest << "\"channels\": [ " << channelBlocks.joinIntoString (", ") << " ], "
+                     << "\"files\": [ " << fileBlocks.joinIntoString (", ") << " ], "
+                     << "\"edits\": { \"version\": 1, \"markers\": [ " << markersJson << " ] } }\n";
+
+            auto file = root.getChildFile ("raw").getChildFile ("recording.json");
+            file.getParentDirectory().createDirectory();
+            file.replaceWithText (manifest);
+        }
+    };
+}
+
+TEST_CASE ("StudioProject rejects duplicate and out-of-range channel indices")
+{
+    SUBCASE ("duplicate index")
+    {
+        RawConcertFixture fixture ("dup-index",
+                                   { channelBlock (1, "mic_1", "mic_1", 1, "01_mic_1.wav"),
+                                     channelBlock (1, "mic_2", "mic_2", 2, "01_mic_2.wav") },
+                                   { fileBlock (1, "01_mic_1.wav") }, "");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("duplicate channel index"));
+    }
+
+    SUBCASE ("index above 32")
+    {
+        RawConcertFixture fixture ("index-33",
+                                   { channelBlock (33, "mic_1", "mic_1", 1, "33_mic_1.wav") },
+                                   { fileBlock (33, "33_mic_1.wav") }, "");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("valid 1-based index"));
+    }
+}
+
+TEST_CASE ("StudioProject rejects a missing format block and an empty channel list")
+{
+    SUBCASE ("missing format")
+    {
+        RawConcertFixture fixture ("no-format",
+                                   { channelBlock (1, "mic_1", "mic_1", 1, "01_mic_1.wav") },
+                                   { fileBlock (1, "01_mic_1.wav") }, "", false);
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("missing format"));
+    }
+
+    SUBCASE ("empty channels")
+    {
+        RawConcertFixture fixture ("no-channels", {}, {}, "");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("channels[] is empty"));
+    }
+}
+
+TEST_CASE ("StudioProject rejects a fileName that could escape the audio directory")
+{
+    struct Case { const char* fileName; };
+    const Case cases[] = { { "../01_mic_1.wav" }, { "01_../mic_1.wav" },
+                           { "01_mic/1.wav" }, { "/tmp/01_mic_1.wav" } };
+
+    for (auto& testCase : cases)
+    {
+        RawConcertFixture fixture ("unsafe-name",
+                                   { channelBlock (1, "mic_1", "mic_1", 1, testCase.fileName) },
+                                   { fileBlock (1, "01_mic_1.wav") }, "");
+        const auto loaded = StudioProject::load (fixture.root);
+
+        INFO ("fileName: " << testCase.fileName);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("unsafe fileName"));
+    }
+}
+
+TEST_CASE ("StudioProject warns (not fails) on duplicate roles and keeps both channels")
+{
+    RawConcertFixture fixture ("dup-role",
+                               { channelBlock (1, "mic_1", "mic_1", 1, "01_mic_1.wav"),
+                                 channelBlock (2, "mic_1", "mic_1", 2, "02_mic_1.wav") },
+                               { fileBlock (1, "01_mic_1.wav"), fileBlock (2, "02_mic_1.wav") },
+                               "");
+
+    writeStudioChannelWav (fixture.root.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("01_mic_1.wav"), 0.1);
+    writeStudioChannelWav (fixture.root.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("02_mic_1.wav"), 0.1);
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getChannels().size() == 2);
+    CHECK (loaded.project->getChannels()[0].role == "mic_1");
+    CHECK (loaded.project->getChannels()[1].role == "mic_1");
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("Duplicate channel role"));
+}
+
+TEST_CASE ("StudioProject accepts a path to the manifest instead of its directory")
+{
+    SUBCASE ("raw/recording.json")
+    {
+        ConcertFixture fixture ("manifest-path", { "mic_1" });
+        const auto loaded = StudioProject::load (fixture.root.getChildFile ("raw")
+                                                     .getChildFile ("recording.json"));
+        INFO (loaded.error);
+        REQUIRE (loaded.success);
+        CHECK (loaded.project->getRoot() == fixture.root);
+    }
+
+    SUBCASE ("record.json")
+    {
+        const auto root = studioUnitScratchDir ("manifest-record");
+        writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("01_mic_1.wav"), 0.1);
+        root.getChildFile ("record.json").replaceWithText (makeV3Manifest ({ "mic_1" }, 48000.0, ""));
+
+        const auto loaded = StudioProject::load (root.getChildFile ("record.json"));
+        INFO (loaded.error);
+        REQUIRE (loaded.success);
+        CHECK (loaded.project->getRoot() == root);
+        CHECK (loaded.project->isRecordingSession());
+    }
 }
