@@ -10,7 +10,8 @@ overdub → rough mix → export** — not beat-making. It is a **standalone,
 local-only** application: no accounts, no cloud, no integration with any web
 service (finished recordings are uploaded by hand, outside the app).
 
-> **Direction: the concert pipeline — record, mix, master** (planned, not implemented).
+> **Direction: the concert pipeline — record, mix, master** (in progress: stage R1 — read-only
+> import — is delivered and accepted; R2–R7 planned).
 > The studio is being extended into the studio's single application for concert
 > sessions recorded by the sibling **`concert-master`** pipeline: it will **record**
 > 18–32 channels into a `cm`-compatible session directory (own writer thread,
@@ -30,8 +31,10 @@ service (finished recordings are uploaded by hand, outside the app).
 > time-stretch), and MIDI with a piano roll and virtual instruments. **Epics 6–7**
 > (auto-update + packaging polish, and hardening/hardware acceptance) are **open**;
 > **Epic 8** (Arrangement UX) is **defined but not started**; **Epic 9** (concert
-> pipeline) has stage **R1 — read-only concert-master session import — delivered**
-> on `feat/mix-mastering` (not yet merged or tagged), with stages R2–R7 open
+> pipeline) has stage **R1 — read-only concert-master session import — delivered and
+> accepted on the real `lissa-day-041226` session (macOS, 2026-12-06: 4 channels → 4
+> tracks, 1 region, 1 link pair, JSON `--verify` `ok: true`, nothing written into the
+> session)** on `feat/mix-mastering` (not yet merged or tagged), with stages R2–R7 open
 > (see [`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)). The living per-epic status is in
 > the `docs/EPIC*_GAPS.md` files (see the
 > [docs index](docs/README.md)); the canonical roadmap is
@@ -50,7 +53,7 @@ service (finished recordings are uploaded by hand, outside the app).
 | **6 — Auto-update + packaging polish** | Sparkle (macOS) / AppImageUpdate (Linux); release automation. | ⏳ open |
 | **7 — Hardening** | Crash-recovery UX, performance validation (16 tracks, ~32 plugins, < 10 ms), scanner-crash isolation, soak testing; on-hardware acceptance. | ⏳ open |
 | **8 — Arrangement UX** | Device sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording (see [`EPIC8_GAPS.md`](docs/EPIC8_GAPS.md)). | ⏳ defined, not started |
-| **9 — Concert pipeline** | *Planned:* (R2) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, writer thread, RF64, preallocation/disk guard, device-loss auto-stop, presets, per-channel meters/arming, monitoring) — gated by soak parity; (R1, **delivered**) open a session **read-only** (markers → named regions); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, NFR-CAP-*, NFR-MM-* in [`STUDIO_SPEC.md §3.10/§3.9/§4.9/§4.8`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ⏳ **R1 delivered**; R2–R7 open |
+| **9 — Concert pipeline** | *Planned:* (R2) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, writer thread, RF64, preallocation/disk guard, device-loss auto-stop, presets, per-channel meters/arming, monitoring) — gated by soak parity; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, NFR-CAP-*, NFR-MM-* in [`STUDIO_SPEC.md §3.10/§3.9/§4.9/§4.8`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted**; R2–R7 open |
 
 ## Known limitations
 

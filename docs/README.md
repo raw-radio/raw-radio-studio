@@ -45,8 +45,10 @@ licensing/corresponding-source section).
   status; **phase 1a delivered**, phases 1b/2/3/4/5 open.
 - [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
   master) live status; **stage R1 (read-only concert-master session import)
-  delivered**, stages R2–R7 open, with the R1 known limitations and the
-  unresolved acceptance-fixture (G0) discrepancy.
+  delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
+  stages R2–R7 open, with the R1 known limitations, the acceptance evidence
+  (§1.6), the 18-channel recording baseline (R2 entry, §3.1.1) and the resolved
+  acceptance-fixture (G0) discrepancy.
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
   (stages R1…R7, acceptance checklists, gates G0–G14, risks).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &

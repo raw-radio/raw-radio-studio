@@ -1,7 +1,8 @@
 # Epic 9 — Concert pipeline: record, mix, master — gaps and live status
 
-> **Status: stage R1 (concert-master session import) delivered on `feat/mix-mastering`, not yet
-> merged or tagged; stages R2–R7 not started.** Live status of the whole epic lives here; the
+> **Status: stage R1 (concert-master session import) delivered and accepted on the real session
+> (macOS, 2026-12-06) on `feat/mix-mastering`, not yet merged or tagged; stages R2–R7 not started.**
+> Live status of the whole epic lives here; the
 > decomposition into tasks, acceptance criteria and gates is
 > [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md); canonical requirements are
 > [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9 (`FR-CM-*`, `FR-MM-*`), §3.10 (`FR-CAP-*`),
@@ -27,6 +28,11 @@ Stage R1 is «open a concert-master session read-only and hear it». Three commi
 | `aa82b99` | `feat(studio): add concert-master session model (v3 manifest + notes sidecar)` | `src/studio/StudioProject.{h,cpp}`, unit tests |
 | `3e31907` | `feat(session): open concert sessions read-only (tracks, markers, link groups)` | `src/studio/Session.{h,cpp}`, integration tests |
 | `e54ab58` | `feat(ui): "Open concert session" action and headless --open-project` | `src/main.cpp`, `src/ui/MainComponent.{h,cpp}`, `LastDirectoryStore` |
+
+After those three, review fixes landed on the same branch: `975c2bf` (manifest parser hardening),
+`0093aa5` (relative source resolution, concert identity), `e3e501f` (toolbar group table, warning
+style, JSON `--verify`) — **`e3e501f` is the build that passed acceptance** (§1.6) — and `8fa9b9b`
+(ASan-CI guard for the verify test, §2.13).
 
 ### 1.1 Model — `rrs::StudioProject` (`src/studio/StudioProject.h/cpp`)
 
@@ -80,13 +86,17 @@ Stage R1 is «open a concert-master session read-only and hear it». Three commi
   the summary (`N track(s), M marker(s)/region(s)`) or the explicit «studio state lives next to the
   recording» warning for a bare recording root / non-empty parser warnings.
 - `raw-radio-studio --open-project <project-or-recording-dir> [--verify]` runs the same import
-  **headless** (no window, no audio device) and prints source kind, root, manifest, provenance,
-  track/clip counts, marker/region counts, link groups, studio dir and edit path, per-track clip
-  length and arming, link groups and warnings.
+  **headless** (no window, no audio device). Without `--verify` it prints human-readable lines:
+  source kind, root, manifest, provenance, track/clip counts, marker/region counts, link groups,
+  studio dir and edit path, per-track clip length and arming, link groups and warnings. With
+  `--verify` the same data is printed as a **single JSON object** (`ok`, `source`, `root`, `slug`,
+  `concert`, `sampleRate`, `channels`, `tracks`, `markers`, `regions`, `linkGroups`, `studioDir`,
+  `editFile`, `warnings[]`, `checks{…}`).
 - `--verify` is a **structural** check only: track count equals `channels[]` count, no track armed,
   exactly one clip per track, marker count equals `edits.markers` count, every link group has as
   many tracks as roles. It does not hash the source (that is the integration test's job) and does
-  not measure timings. Exit code 0 on PASS, 1 on FAIL or load error.
+  not measure timings. Exit code 0 on PASS, 1 on FAIL or load error. The verify path **writes
+  nothing**: no `studio/`, no `.tracktionedit` (the acceptance run §1.6 checks exactly this).
 
 ### 1.4 Tests
 
@@ -102,8 +112,9 @@ Stage R1 is «open a concert-master session read-only and hear it». Three commi
   cm project, bare recording root, and re-open without re-import or marker duplication.
 
 The fixtures are **synthetic** (generated in the test into a scratch directory): 4-channel project,
-18-channel project, recording root. `--verify` itself is exercised by the same code path but no test
-asserts on its stdout — see §3.5.
+18-channel project, recording root. `--verify` also has its own CTest
+(`raw_radio_studio_open_project_verify`, `tests/check_open_project_verify.py`): valid project → exit
+0 with a parseable JSON report, schema v2 → non-zero, and no `studio/` written.
 
 ### 1.5 Acceptance (PLAN §6, stage R1)
 
@@ -113,13 +124,36 @@ asserts on its stdout — see §3.5.
 | One track per `channels[]`, names = `role`/`name`, order = `index` | delivered |
 | One clip per track from `raw/tracks/`, length = file (±1 sample); `edits.clips` not re-applied | delivered (tested at ±1 % of a 0.4 s fixture) |
 | Stereo: 2 channels, L≠R | **partial** — a stereo source is imported as a stereo clip and is not downmixed, but the test only asserts a *warning* on a stereo source; no rendering assertion yet |
-| All `point` markers visible; `region` named and clickable; Cyrillic OK | **partial** — markers/regions exist in the engine with correct times and labels (tested), but they are **not drawn** in the timeline and **not clickable** (§2) |
-| Link pairs `room_*`/`board_*`; lead fader → both, gain once, undo = 1 step | **partial** — model + `setLinkGroupGainDb/Pan` + default pan delivered; no UI, no undo grouping, no render assertion |
+| All `point` markers visible; `region` named and clickable; Cyrillic OK | **partial** — markers/regions exist in the engine with correct times and labels (tested), but they are **not drawn** in the timeline and **not clickable** (§2.1); deferred to R4-5, R1 is accepted with this limitation |
+| Link pairs `room_*`/`board_*`; lead fader → both, gain once, undo = 1 step | **partial** — model + `setLinkGroupGainDb/Pan` + default pan delivered; no UI, no undo grouping, no render assertion (R4-2) |
 | `raw/recording.json`, `raw/tracks/*`, `session.json` sha256 unchanged | delivered (integration snapshot) |
 | `studio/session.tracktionedit` + `notes.json`; re-open without re-import; relocation OK | **partial** — file + sidecar + re-open tested; **relocation (moved directory) is not covered by any test** |
 | FR-CM-5: changed source → offer a markers-only update | **not implemented** (§3.5) |
 | Provenance read-only | delivered (title + status line + `--open-project` output) |
-| `--open-project --verify`: JSON + exit 0; broken → exit 1 | **partial** — exit code semantics delivered, output is **plain text, not JSON**; no automated test |
+| `--open-project --verify`: JSON + exit 0; broken → exit 1 | **delivered** — one JSON object (`ok`, `source`, `sampleRate`, `channels`, `tracks`, `markers`, `regions`, `linkGroups`, `studioDir`, `editFile`, `warnings[]`, `checks{…}`) and exit 0/1; covered by CTest `raw_radio_studio_open_project_verify` (`tests/check_open_project_verify.py`) |
+| **Run on the real acceptance session `lissa-day-041226`** | **delivered & accepted 2026-12-06** — headless `--verify` `ok: true`, exit 0, no `studio/` created; UI: 4 tracks play back (§1.6) |
+
+### 1.6 Acceptance on the real session (2026-12-06, macOS)
+
+Accepted by the owner on real material, not on a synthetic fixture. Build: CI artifact of GitHub
+Actions run `47644052759`, HEAD `e3e501f` (installed as `/Applications/raw-radio-studio.app`).
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | `raw-radio-studio --open-project ~/concerts/projects/lissa-day-041226 --verify` | `ok: true`, `source: "concert-project"`, `sampleRate: 48000`, `channels: 4`, `tracks: 4`, `markers: 0`, `regions: 1`, `linkGroups: 1`, `warnings: []`, `checks{tracksMatch, oneClipPerTrack, nothingArmed, markersMatch, linkGroupsValid}` all `true`, exit 0 |
+| 2 | Read-only proof in that same run | neither `studio/` nor a `.tracktionedit` appeared inside the project: `--verify` stays non-persisting, so the FR-CM-3/FR-CM-4 write path was not entered |
+| 3 | `raw-radio-studio --open-project ~/concerts/lissa-day-041226` (bare recording root) | `ok: true`, `source: "recording-root"`, the expected warning about `<root>/studio` (studio state would live next to the recording) and exit 0 |
+| 4 | UI acceptance (owner, macOS) | opened `lissa-day-041226` in the app: «отобразились 4 трека, всё проигрывается, всё ок» |
+
+What was imported (read from the data, §4): 4 mono channels `mic_1, mic_2, room_l, room_r` at
+48 kHz/24-bit, 55:45; 1 region «Нико - трек 1» (frames 52 102 776 … 56 912 432); 1 import-default
+link pair `room_l` + `room_r`; no point markers.
+
+**R1 is accepted for what it contracts** — read-only open, one playback track per channel, markers
+and regions in the model, link pairs in the model, `<root>/studio/` persistence, JSON `--verify`.
+The limitations of §2 stay open on their own schedule (markers not drawn → R4-5; zoom/peaks → R3;
+meters → R4-1; link-group UI → R4-2; `Renders/` → R6-7; relocation test → R1 follow-up/R3); they are
+deferred scope, not re-opened R1 defects.
 
 ## 2. Known limitations of R1 (verified in the code, not fixed)
 
@@ -155,21 +189,29 @@ These are deliberate/deferred, not defects to be re-discovered:
 8. **Relocating a cm project is claimed but untested.** Relative path resolution was fixed and the
    design is portable, yet no test moves `<cm-project>/` (or `studio/`) to a new path and reopens.
    Treat «перенос ок» as **not verified**.
-9. **The real acceptance fixture was never opened by this code.** Only synthetic 4- and
-   18-channel fixtures were. The real session `lissa-day-041226` — **4 channels × 55:45**
-   (`mic_1, mic_2, room_l, room_r`, 48 kHz/24-bit, one region) — was **not run** through
-   `--open-project` or `--verify`; it is the intended acceptance material for R1/R4/R6 (§4), so this
-   remains the first thing to do on the build box. The «18 channels» figure in the spec was wrong
-   and is fixed there (§4).
-10. **`--verify` is not JSON and has no test.** It prints human-readable lines (see §1.3) and no
-    test asserts the exit code; the plan's R1-7 wording («JSON») is not what shipped. Either the
-    plan or the code has to move in R2.
+9. **~~The real acceptance fixture was never opened by this code.~~ Resolved 2026-12-06 (§1.6).**
+   The real session `lissa-day-041226` — 4 channels × 55:45 (`mic_1, mic_2, room_l, room_r`,
+   48 kHz/24-bit, one region) — now passes `--open-project --verify` (`ok: true`, exit 0) and opens
+   in the UI with all four tracks playing. The «18 channels» figure stays corrected in the spec
+   (§4); 18 is the XR18 input count, not the size of `lissa`.
+10. **~~`--verify` is not JSON and has no test.~~ Resolved 2026-12-06.** `--verify` prints a single
+    JSON object (`ok`, `source`, `sampleRate`, `channels`, `tracks`, `markers`, `regions`,
+    `linkGroups`, `studioDir`, `editFile`, `warnings[]`, `checks{…}`) and exits 0/1; CTest
+    `raw_radio_studio_open_project_verify` (`tests/check_open_project_verify.py`) asserts the JSON,
+    the exit codes, a broken manifest → non-zero, and that nothing is written into the project.
 11. **No `record.json`-change detection (FR-CM-5).** Reopening an existing `studio/` never notices
     that `raw/recording.json` gained markers; there is no «update markers only» offer and no
     `origin: studio` policy for hand-made markers.
 12. **`cm` fallback path (clips, no `raw/tracks/`) is not implemented** — `[target]` in §3.9.2 and
     still open; a project whose audio was imported with `--audio`/`--audio-dir` is rejected
     (missing timeline WAVs).
+13. **ASan job: the new `raw_radio_studio_open_project_verify` CTest failed on `e3e501f`** with a
+    missing application binary (the ASan configuration built only the two console test targets, so
+    the helper hit `FileNotFoundError`). CI wiring, **not** an R1 code defect and **not** a reason to
+    withhold acceptance — the acceptance run above is a Release artifact. Fix landed in `8fa9b9b`:
+    the helper prints `SKIP: application binary not built` and exits 0 when the binary is absent, and
+    the ASan job now also builds `raw_radio_studio` so `--verify` is actually instrumented.
+    **Status: fix in the tree, green ASan CI run still pending.**
 
 ## 3. Open items by stage (R2–R7)
 
@@ -178,14 +220,16 @@ stated otherwise. Requirement IDs point at `STUDIO_SPEC.md`.
 
 ### 3.1 R2 — concert recording (18–32 channels, gate)
 
-The whole stage is open. No writer thread, no `record.json` v3 writer, no `journal.jsonl`, no
+The whole stage is open, except the measurement base measured on 2026-12-06 (§3.1.1: 18-channel
+capture, equal lengths, 1:1 input→file mapping). No writer thread, no `record.json` v3 writer, no
+`journal.jsonl`, no
 preallocation/disk guard/fsync, no per-channel meters/arming, no presets, no device-loss auto-stop,
 no `CmVerify` wrapper.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
 | R2-0 — freeze the `record.json` v3 contract + journal gate-minimum vs full parity (R2-A/R2-B) | FR-CAP-1, FR-CAP-12, R8 | open — blocks R2 |
-| R2-1 — measurement base: 18/32 channels, CPU/RT, RF64 fact | FR-CAP-16, NFR-CAP-3 | open |
+| R2-1 — measurement base: 18/32 channels, CPU/RT, RF64 fact | FR-CAP-16, NFR-CAP-3 | **partial** — 18-channel capture, equal lengths and 1:1 mapping measured 2026-12-06 (§3.1.1); 32 channels, CPU/RT and the RF64 fact still open |
 | R2-2 — `WavRepair` handles RF64 (`ds64`, no false «consistent») | FR-CAP-8 | open — today `WavRepair` reports RF64 as consistent without checking |
 | R2-3 — prealloc, disk guard, preflight | FR-CAP-9, FR-CAP-10, FR-CAP-22 | open |
 | R2-4/R2-5 — flush policy + channel-length equality; device-loss detection | FR-CAP-9, FR-CAP-11, FR-CAP-20 | open — device loss today writes silence silently |
@@ -201,6 +245,25 @@ no `CmVerify` wrapper.
 | R2-16 — RF64 ≥ 9 h drill (outside the gate) | FR-CAP-7/8 | **not run** |
 | R2-17 — switch gate + dual-path runbook + sign-off (D31) | NFR-CAP-1…5, ADR 0005 | open — gate **not passed**, live concerts stay on `cm-record` |
 | R2-18/R2-19 — full journal parity, crash-injection matrix (conditional R2-B) | FR-CAP-12 | open, **conditional** — needs an owner decision on journal volume |
+
+#### 3.1.1 Baseline recording — the 18-channel capture path (2026-12-06, entry to R2)
+
+First measured evidence that the *existing* tracking path can carry concert-sized takes, taken
+before any R2 code exists. Run on macOS with `raw-radio-studio` **v0.1.3**, XR18 over USB loopback
+(1 → 18 inputs) and an 18-channel tone file (ch *K* = *K*·100 Hz, −18 dBFS):
+**18 mono channels were written — 18 files, `pcm_s24le` / 48 kHz / 1 channel, duration
+111.516333 s in all 18 (spread 0)**, i.e. equal channel lengths and a sample-aligned start/stop.
+The input→file mapping is identical, **no shift**: every direct channel carries exactly its expected
+tone of the 100…1600 Hz grid (proven one-to-one on channels 3…16 = 300…1600 Hz, −18 dBFS spectrum /
+−21 dBFS RMS). Channels 1/2 carried a real external source in this take (laptop audio) and 17/18 are
+aux inputs outside the loop, so those four are excluded from the mapping check, as expected.
+Report: `~/concerts/_acceptance/baseline-xr18-2026-12-06/report.md` (raw verifier output
+`verify.txt`, checker `_acceptance/loopback/verify_loopback.py`).
+
+What this does **not** show: no `record.json`/`journal.jsonl` was written (the take is a
+`.tracktionedit` session with 18 WAVs in `~/Downloads/Recordings/`), no preallocation/disk guard, no
+per-channel meters or presets, no RF64, no xrun accounting, no device-loss handling. It is the
+`R2-1` measurement base and the input to the gate work, not R2 delivered.
 
 ### 3.2 R3 — responsiveness + time zoom
 
@@ -267,7 +330,8 @@ SLA numbers are **not measured**; no benchmark exists (`--bench-project` is not 
 | Item | Requirement | Next stage |
 |------|-------------|-----------|
 | Markers/regions drawn + clickable, next/prev, zoom-to-region | FR-CM-2 (UI), FR-MM-4 | R4-5 |
-| `--verify` output as JSON (or plan amended to match the text output) + a test for exit codes | R1-7 | R2 (docs/plan sync) |
+| ~~`--verify` output as JSON + a test for exit codes~~ — shipped 2026-12-06 (§1.6, `tests/check_open_project_verify.py`) | R1-7 | **closed** |
+| ASan CI: the verify CTest must skip without the application binary (fix `8fa9b9b`), green run pending | — | CI follow-up |
 | Relocation test: move `<cm-project>/` and reopen | FR-CM-4 | R1 follow-up / R3 |
 | `Renders/` and `cache/peaks/` created on first use | FR-CM-4 | R6-7 / R3-3 |
 | FR-CM-5: markers-only re-import offer (`origin: studio`, no mix rewrite) | FR-CM-5 | R2/R3 |
@@ -293,14 +357,17 @@ Consequences now written into the docs: the SLA envelope (§4.8, NFR-MM-1…4) i
 
 **Still open (not G0):** the perf numbers themselves — the 18-channel 56-min fixture has **not been
 generated or measured** yet (no `--bench-project`), so `R3-7`/G9 are open. The real `lissa` session
-has still not been opened by the studio code (§2.9). Soak A/B, the RF64 drill and the `kill -9` drill
-(R2) are untouched by this resolution.
+**has now been opened** by the studio code and passed R1 acceptance (§1.6); R4/R6 still have to be
+accepted on it. Soak A/B, the RF64 drill and the `kill -9` drill (R2) are untouched by G0; the
+18-channel capture baseline of §3.1.1 is measurement input for R2, not a soak.
 
 ## 5. Verification performed so far
 
 - **Source of truth for this file:** the repository at `feat/mix-mastering` (`aa82b99`, `3e31907`,
-  `e54ab58`), read directly (`StudioProject.h/cpp`, `Session.h/cpp` concert-session paths,
-  `src/main.cpp` `runOpenConcertProject`, `MainComponent` open action, `MixerPanel` metering) and
+  `e54ab58`, plus the review fixes `975c2bf`, `0093aa5`, `e3e501f`, `8fa9b9b`), read directly
+  (`StudioProject.h/cpp`, `Session.h/cpp` concert-session paths, `src/main.cpp`
+  `runOpenConcertProject` — the JSON report fields, `tests/check_open_project_verify.py`,
+  `CMakeLists.txt` CTest registration, `src/ui/MainComponent` open action, `MixerPanel` metering) and
   `git diff 65631fb..e54ab58 -- tests/` for the test inventory.
 - **Fixture facts (§4) read from the data, not inferred:** `~/concerts/lissa-day-041226/record.json`
   (`channels[]`, `format`, `device.hardwareInputs`, `files[].frames`, `edits.markers[]`) and
@@ -311,9 +378,15 @@ has still not been opened by the studio code (§2.9). Soak A/B, the RF64 drill a
   build paralyses the working Mac); the suites run on the remote Linux box
   (`il@192.168.2.105`, `~/projects/raw-radio/`). No test count or pass/fail number is asserted in
   this document beyond the 14 added test cases counted from git.
-- **Not run at all:** the real `lissa-day-041226` (4 ch × 55:45) through `--open-project`/`--verify`,
-  the generated 18-channel 56-min SLA fixture (never generated, never benchmarked), Soak A/B, the
-  RF64 drill and the `kill -9` drill (R2, gate D31).
+- **Acceptance run (§1.6), reported by the owner, 2026-12-06:** macOS build from the CI artifact of
+  run `47644052759` at `e3e501f`; commands and JSON above; read-only confirmed by the absence of
+  `studio/` in `~/concerts/projects/lissa-day-041226` after `--verify`; UI acceptance by the owner.
+- **Baseline recording (§3.1.1), 2026-12-06:** `raw-radio-studio` v0.1.3, 18-channel XR18 loopback,
+  report and `ffprobe`/spectrum output in
+  `~/concerts/_acceptance/baseline-xr18-2026-12-06/`.
+- **Not run at all:** the generated 18-channel 56-min SLA fixture (never generated, never
+  benchmarked), Soak A/B, the RF64 drill and the `kill -9` drill (R2, gate D31), and a relocation
+  test for `<cm-project>/`.
 
 ## 6. Related
 

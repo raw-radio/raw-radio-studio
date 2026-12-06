@@ -5,11 +5,12 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.9.0
+> **Document version:** 1.9.1
 > **Last updated:** 2026 (Epic 9 extended: concert **recording moves into the studio** — native recorder,
 > cm-compatible session format, RF64 writer, journal + runtime recovery, soak-parity switch gate; plus
 > the previously defined mixing & mastering role. **Stage R1 (read-only session import, mixing host
-> contract) delivered; the rest not implemented** — see
+> contract) delivered and accepted on the real session (macOS, 2026-12-06); the rest not implemented**
+> — see
 > [§3.10](#310-concert-recording--native-recorder-planned), [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host),
 > [§4.9](#49-recording-soak-parity--gate), [§9](#9-roadmap-epics-09) and [`docs/adr/`](adr/README.md).
 > Epic 8 (Arrangement UX) remains defined, not started — [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md))
@@ -345,12 +346,14 @@ MVP bar.
 
 ### 3.9 Mixing & Mastering (the studio as the mix/master host)
 
-> **Status: the import contract is delivered, mixing/mastering is planned.** Epic 9,
+> **Status: the import contract is delivered and accepted, mixing/mastering is planned.** Epic 9,
 > [§9](#9-roadmap-epics-09). Stage **R1** — read-only `record.json` v3 import (tracks and roles,
-> markers → named regions, link pairs, `<cm-project>/studio/` persistence) — **is delivered**
-> (FR-CM-1…4, FR-CM-6, FR-CM-7); the live status and its known limitations are in
-> [`EPIC9_GAPS.md`](EPIC9_GAPS.md). The mixing/mastering requirements of §3.9.3 are still
-> `planned`.
+> markers → named regions, link pairs, `<cm-project>/studio/` persistence) — **is delivered and
+> accepted on the real `lissa-day-041226` session** (macOS, 2026-12-06: 4 channels → 4 tracks, one
+> region, one link pair, `--verify` JSON `ok: true`, nothing written into the session)
+> (FR-CM-1…4, FR-CM-6, FR-CM-7); the live status, the acceptance evidence and its known limitations
+> are in [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6/§2. The mixing/mastering requirements of §3.9.3 are
+> still `planned`.
 > It records the owner decision that `raw-radio-studio` — **not an external DAW** — is where concert
 > recordings are mixed and mastered, and freezes the contract with the deterministic reference
 > renderer of the **concert-master** pipeline (`cm-record` → `cm mix` → `cm master` → `cm deliver`,
@@ -387,20 +390,24 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-CM-6 | A stereo pair of channel roles (`room_l` + `room_r`, `board_l` + `board_r`) imports as a **linked mono pair** (FR-MM-5) with one fader/pan/automation set. The name convention is the *import default only* — the pairing itself is explicit metadata. | [hard] | delivered (R1 model; pair UI in R4) |
 | FR-CM-7 | Show the source provenance read-only in the UI (slug, concert title, sample rate, channel count, recording start). Never editable. | [target] | delivered (R1) |
 
-> **FR-CM-1…4 / FR-CM-6 / FR-CM-7 — delivered in Epic 9 stage R1.** `StudioProject` parses the
+> **FR-CM-1…4 / FR-CM-6 / FR-CM-7 — delivered in Epic 9 stage R1 and accepted on the real session.**
+> `StudioProject` parses the
 > v3 manifest read-only (v2/v1 rejected, fixed 48 kHz without silent resampling) and
 > `Session::openConcertSession` builds one playback-only track per channel with a whole-file clip,
 > imports markers/regions at exact frame times, derives the `*_l`/`*_r` link pairs and persists
 > `<cm-project>/studio/{session.tracktionedit,notes.json}`; re-opening opens the studio project
-> instead of re-importing. Gaps of that stage — markers not drawn/clickable, no link-pair UI,
+> instead of re-importing. Acceptance on `lissa-day-041226` (macOS, 2026-12-06, §9 «Acceptance
+> evidence»): 4 channels → 4 tracks, region «Нико - трек 1», link pair `room_l`+`room_r`,
+> `--open-project --verify` → JSON `ok: true`, exit 0, and **no `studio/` created** (read-only path
+> proven). Gaps of that stage — markers not drawn/clickable, no link-pair UI,
 > no `Renders/`, `notes.json` rewritten on every open, stereo sources accepted as a stereo clip,
-> relocation untested, the real `lissa-day-041226` session never opened by this code — are tracked in
-> [`EPIC9_GAPS.md`](EPIC9_GAPS.md); FR-CM-5 (markers-only re-import) is still open.
+> relocation untested — are tracked in
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2; FR-CM-5 (markers-only re-import) is still open.
 
 > **Fallback path (open).** For cm projects whose audio was imported without a timeline render
 > (`--audio` / `--audio-dir`, so `raw/tracks/` is absent and `channels[].source_file` points at the
 > capture WAVs), a clip-aware import (`edits.clips` → Tracktion clips) is `[target]` and **not** part
-> of the M1 acceptance. Tracked as an open Epic 9 item when the gaps file for the epic is created.
+> of the M1 acceptance. Tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2.12.
 
 #### 3.9.3 Mixing & mastering requirements
 
@@ -1351,9 +1358,10 @@ punch/loop-record `[target]`; both are annotated in their gaps docs.
 **Depends on:** Epic 4 (arrangement editor) and Epic 5 (delivered baseline); build/verification
 uses the Epic 7 CI/ASan infrastructure.
 
-### Epic 9 — Concert pipeline: record, mix, master (R1 delivered, R2–R7 planned)
+### Epic 9 — Concert pipeline: record, mix, master (R1 delivered & accepted, R2–R7 planned)
 
-**Status: stage R1 is delivered; stages R2–R7 are not started.** Live status, limitations and the
+**Status: stage R1 is delivered and accepted on the real session (macOS, 2026-12-06); stages R2–R7
+are not started.** Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
 into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-planned)) and mixing/mastering
 ([§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host)). It adds **no DSP of its own**
@@ -1372,7 +1380,7 @@ recording second.
 
 | Stage | Scope | Requirements |
 |-------|-------|--------------|
-| **R1 — Import** | read-only `record.json` v3 → mono tracks + markers/named regions; `<cm-project>/studio/` persistence; linked `*_l`/`*_r` pairs. **Delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md)). | FR-CM-1…7 |
+| **R1 — Import** | read-only `record.json` v3 → mono tracks + markers/named regions; `<cm-project>/studio/` persistence; linked `*_l`/`*_r` pairs. **Delivered & accepted** on `lissa-day-041226` ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6). | FR-CM-1…7 |
 | **R2 — Record** | native 18–32 channel capture into a cm-compatible session: writer thread, journal, RF64 via JUCE, prealloc/disk-guard/fsync, channel-length equality, device-loss auto-stop, presets, per-channel meters/arming, monitoring. Switch gate: soak parity ([§4.9](#49-recording-soak-parity--gate)). | FR-CAP-1…22, NFR-CAP-1…5 |
 | **R3 — Performance & zoom (SLA)** | session sizes of stage-R2/R1 material open and stay responsive: open ≤ 10 s, first audio ≤ 2 s, 60 fps zoom/scroll, non-blocking peak scan with progress. | NFR-MM-1…4, FR-MM-14, FR-EXP reuse |
 | **R4 — Mixer** | stereo meters per track/master, master plugin chain UI, region scope (focus/solo/meters), export of selected tracks with progress + cancel. | FR-MM-5, 7, 8, 12, 13 |
@@ -1389,7 +1397,10 @@ only (D31).
 
 - **Real session (R1, R4, R6 and the usability half of R3):** `lissa-day-041226` — **4 mono channels
   × 55:45** at 48 kHz/24-bit (`mic_1, mic_2, room_l, room_r`), with the region «Нико - трек 1»
-  (frames 52 102 776 … 56 912 432). R6 is accepted by an **A/B against the finished `cm` reference
+  (frames 52 102 776 … 56 912 432). **R1 is accepted on it** (macOS, 2026-12-06): `--open-project
+  --verify` → JSON `ok: true`, 4 channels → 4 tracks, 1 region, 1 link pair (`room_l`+`room_r`),
+  exit 0, **no `studio/` written**; the owner opened the same session in the UI and all 4 tracks
+  play back. R6 is accepted by an **A/B against the finished `cm` reference
   master** of that region — measured **−13.6 LUFS / −1.9 dBTP** — within NFR-MM-5
   ([§4.8](#48-mixing--mastering-responsiveness-sla)).
 - **Scale / SLA fixture (the perf half of R3):** a **synthetic 18-channel, 56-minute** project
@@ -1398,8 +1409,8 @@ only (D31).
 - **Recording (R2):** the two soak protocols in [`docs/RECORDING_SOAK.md`](RECORDING_SOAK.md) —
   2 h × 18 channels and 3 h × 32 channels, i.e. recorder physics, unrelated to the mix session.
 
-> **Epic 9 — R1 delivered; R2–R7 open.** Import code exists (read-only `record.json` v3, one
-> playback-only track per channel, markers → named regions, `*_l`/`*_r` link pairs,
+> **Epic 9 — R1 delivered and accepted; R2–R7 open.** Import code exists (read-only `record.json` v3,
+> one playback-only track per channel, markers → named regions, `*_l`/`*_r` link pairs,
 > `<cm-project>/studio/` persistence) — its limitations are listed in
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md). Still absent: the concert recorder (no journal, no
 > preallocation/disk guard, no per-channel metering, no device-loss handling), region scope,
@@ -1427,7 +1438,7 @@ Epic 0 ──► Epic 1 ──► Epic 2 ──► Epic 3 ──► Epic 4 ─�
 - Epic 7 depends on everything; it is the final hardening gate.
 - Epic 8 (Arrangement UX) builds on the Epic 4 arrangement editor and uses the Epic 7
   CI/ASan/`.dmg` infrastructure for its per-phase verification.
-- Epic 9 (Concert pipeline, planned) builds on Epic 3 (plugins, cue mixes), Epic 4
+- Epic 9 (Concert pipeline, R1 import delivered) builds on Epic 3 (plugins, cue mixes), Epic 4
   (editing/undo) and the Epic 8 waveform + zoom phases; stage R2 (recording) also depends on the
   existing device/I-O layer (§5.3) and on the `cm-record` CLI only for verification. It is
   *independent of the Epic 6 release-polish track* and can be developed once Epics 1–5 are
