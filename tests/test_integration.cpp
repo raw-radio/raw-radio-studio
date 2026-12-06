@@ -71,6 +71,7 @@ int main (int argc, char** argv)
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <new>
 #include <set>
@@ -8605,4 +8606,360 @@ TEST_CASE ("WV screenshot fixture (RRS_WV_FIXTURE=<dir>)")
         std::cout << "[wv-fixture] installed to " << target.getFullPathName()
                   << " (the app profile was not touched)" << std::endl;
     }
+}
+
+//==============================================================================
+// Epic 9 / stage R1 (FR-CM-1…7): "Open concert session" end-to-end.
+//
+// Builds a synthetic concert-master project / recording root on disk (mono
+// timeline WAVs + record.json v3 with markers), opens it through the real
+// `Session` (no audio device), and asserts the imported Edit: one playback-only
+// track per channel, whole-file clips, engine markers/region, link groups, the
+// `studio/` sidecar — and that the source session is byte-for-byte untouched.
+namespace
+{
+    juce::String concertChannelJson (int index, const juce::String& role)
+    {
+        const auto fileName = juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav";
+
+        return "{ \"index\": " + juce::String (index)
+             + ", \"role\": \"" + role + "\", \"name\": \"" + role
+             + "\", \"hardwareInput\": " + juce::String (index)
+             + ", \"fileName\": \"" + fileName + "\" }";
+    }
+
+    juce::String concertFileJson (int index, const juce::String& role)
+    {
+        const auto fileName = juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav";
+
+        return "{ \"channelIndex\": " + juce::String (index)
+             + ", \"path\": \"audiofiles/" + fileName + "\", \"format\": \"wav\", "
+               "\"dataOffset\": 0, \"frames\": 19200, \"bytes\": 57600 }";
+    }
+
+    /** Writes a complete v3 session (manifest + one mono WAV per role) either as a
+        cm project (`raw/recording.json` + `raw/tracks/` + optional session.json) or
+        as a bare recording root (`record.json` + `audiofiles/`). */
+    struct ConcertFixtureDir
+    {
+        ConcertFixtureDir (const juce::File& root, const juce::StringArray& roles,
+                           const juce::String& markersJson, bool asProject,
+                           double seconds = 0.4)
+        {
+            if (asProject)
+                root.getChildFile ("session.json")
+                    .replaceWithText ("{ \"schemaVersion\": \"1.0\", "
+                                      "\"project\": { \"title\": \"Lissa Day 04.12.26\" } }");
+
+            const auto audioDir = asProject ? root.getChildFile ("raw").getChildFile ("tracks")
+                                            : root.getChildFile ("audiofiles");
+            audioDir.createDirectory();
+
+            juce::StringArray channels, files;
+
+            for (int i = 0; i < roles.size(); ++i)
+            {
+                const auto fileName = juce::String (i + 1).paddedLeft ('0', 2) + "_" + roles[i] + ".wav";
+                writeSineWav (audioDir.getChildFile (fileName), 48000.0, seconds, 0.1f, 220.0, 1);
+                channels.add (concertChannelJson (i + 1, roles[i]));
+                files.add (concertFileJson (i + 1, roles[i]));
+            }
+
+            const auto manifest = juce::String ("{\n  \"schemaVersion\": \"3\",\n")
+                + "  \"sessionId\": \"rec-20261204-162917-c4124a\",\n"
+                + "  \"slug\": \"lissa-day-041226\",\n"
+                + "  \"concert\": \"lissa day 041226\",\n"
+                + "  \"createdAt\": \"2026-12-04T16:29:17.350908Z\",\n"
+                + "  \"status\": \"completed\",\n"
+                + "  \"format\": { \"sampleRate\": 48000, \"sampleFormat\": \"int24\", "
+                  "\"bitDepth\": 24, \"container\": \"auto\", \"endianness\": \"little\", "
+                  "\"channelLayout\": \"mono\" },\n"
+                + "  \"channels\": [ " + channels.joinIntoString (", ") + " ],\n"
+                + "  \"files\": [ " + files.joinIntoString (", ") + " ],\n"
+                + "  \"edits\": { \"version\": 1, \"markers\": [ " + markersJson + " ] }\n"
+                + "}\n";
+
+            const auto manifestFile = asProject ? root.getChildFile ("raw").getChildFile ("recording.json")
+                                                : root.getChildFile ("record.json");
+            manifestFile.getParentDirectory().createDirectory();
+            manifestFile.replaceWithText (manifest);
+        }
+    };
+
+    /** Cheap content fingerprint (FNV-1a over the bytes + the size). The test
+        binaries do not link juce_cryptography, and we only need "did the source
+        change at all". */
+    juce::String fileFingerprint (const juce::File& file)
+    {
+        juce::MemoryBlock data;
+
+        if (! file.loadFileAsData (data))
+            return {};
+
+        juce::uint64 hash = 1469598103934665603ull;
+        const auto* bytes = static_cast<const juce::uint8*> (data.getData());
+
+        for (size_t i = 0; i < data.getSize(); ++i)
+        {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+
+        return juce::String::toHexString ((juce::int64) hash) + ":" + juce::String (file.getSize());
+    }
+
+    struct SourceSnapshot
+    {
+        std::map<juce::String, juce::String> hashes;
+
+        explicit SourceSnapshot (const juce::File& root)
+        {
+            for (auto& file : { root.getChildFile ("raw").getChildFile ("recording.json"),
+                                root.getChildFile ("record.json"),
+                                root.getChildFile ("session.json") })
+                if (file.existsAsFile())
+                    hashes[file.getFullPathName()] = fileFingerprint (file);
+        }
+
+        void addWavs (const juce::File& directory)
+        {
+            juce::Array<juce::File> files;
+            directory.findChildFiles (files, juce::File::findFiles, false, "*.wav");
+
+            for (auto& file : files)
+                hashes[file.getFullPathName()] = fileFingerprint (file);
+        }
+
+        bool unchanged (const juce::File& root) const
+        {
+            for (auto& [path, hash] : hashes)
+                if (fileFingerprint (juce::File (path)) != hash)
+                    return false;
+
+            juce::ignoreUnused (root);
+            return true;
+        }
+    };
+}
+
+TEST_CASE ("concert session: opens a cm project read-only with tracks, roles, region and link pair")
+{
+    auto dir = scratchDirectory ("concert-project");
+    const juce::String roles[] = { "mic_1", "mic_2", "room_l", "room_r" };
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, \"endFrame\": 24000, "
+        "\"label\": \"\\u041d\\u0438\\u043a\\u043e - \\u0442\\u0440\\u0435\\u043a 1\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { roles[0], roles[1], roles[2], roles[3] },
+                               markersJson, true);
+
+    SourceSnapshot snapshot (dir);
+    snapshot.addWavs (dir.getChildFile ("raw").getChildFile ("tracks"));
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getEdit() != nullptr);
+    CHECK (session.isConcertSession());
+
+    // FR-CM-1: one track per channel, named by role.
+    REQUIRE (session.getNumAudioTracks() == 4);
+
+    for (int i = 0; i < 4; ++i)
+    {
+        CHECK (session.getTrackName (i) == roles[i]);
+        CHECK_FALSE (session.isTrackArmed (i));
+
+        const auto clips = session.getClips (i);
+        REQUIRE (clips.size() == 1);
+        CHECK (clips[0].startSeconds == doctest::Approx (0.0));
+        CHECK (clips[0].lengthSeconds == doctest::Approx (0.4).epsilon (0.01));
+
+        const auto expectedFile = dir.getChildFile ("raw").getChildFile ("tracks")
+                                     .getChildFile (juce::String (i + 1).paddedLeft ('0', 2)
+                                                    + "_" + roles[i] + ".wav");
+        // The clip references the timeline WAV (no copy). Tracktion resolves the
+        // saved relative path via `editFileRetriever`, so compare the file name
+        // and existence rather than the un-normalised `../` path string.
+        CHECK (clips[0].sourceFile.getFileName() == expectedFile.getFileName());
+        CHECK (clips[0].sourceFile.existsAsFile());
+    }
+
+    // No channel is an input track; nothing can be armed.
+    CHECK (session.getInputTrackIndices().isEmpty());
+    CHECK_FALSE (session.setTrackArmed (0, true));
+
+    // FR-CM-2: point marker + named region, exact frame→seconds mapping.
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    CHECK_FALSE (markers[0].isRegion);
+    CHECK (markers[0].name == "Start");
+    CHECK (markers[0].startSeconds == doctest::Approx (0.1).epsilon (0.001));
+    CHECK (markers[1].isRegion);
+    CHECK (markers[1].name == juce::String::fromUTF8 ("Нико - трек 1"));
+    CHECK (markers[1].startSeconds == doctest::Approx (0.2).epsilon (0.001));
+    CHECK (markers[1].endSeconds == doctest::Approx (0.5).epsilon (0.001));
+
+    // FR-CM-6: room_l + room_r are one linked pair, hard-panned by default.
+    const auto groups = session.getLinkGroups();
+    REQUIRE (groups.size() == 1);
+    CHECK (groups[0].roles == juce::StringArray { "room_l", "room_r" });
+    CHECK (groups[0].trackIndices == juce::Array<int> { 2, 3 });
+    CHECK (groups[0].leadTrackIndex == 2);
+    CHECK (session.getTrackPan (2) == doctest::Approx (-1.0f));
+    CHECK (session.getTrackPan (3) == doctest::Approx (1.0f));
+
+    // FR-CM-4: the studio state lives in <project>/studio only.
+    const auto studioDir = dir.getChildFile ("studio");
+    CHECK (studioDir.isDirectory());
+    CHECK (studioDir.getChildFile ("session.tracktionedit").existsAsFile());
+    CHECK (studioDir.getChildFile ("notes.json").existsAsFile());
+
+    // FR-CM-3: the source project is untouched.
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+TEST_CASE ("concert session: an 18-channel cm project imports every channel, roles and its link pair")
+{
+    auto dir = scratchDirectory ("concert-18ch");
+
+    juce::StringArray roles;
+    for (int i = 1; i <= 16; ++i)
+        roles.add ("mic_" + juce::String (i));
+
+    roles.add ("room_l");
+    roles.add ("room_r");
+
+    ConcertFixtureDir fixture (dir, roles,
+                               "{ \"id\": \"m-1\", \"kind\": \"region\", \"frame\": 4800, "
+                               "\"endFrame\": 9600, \"label\": \"Song A\" }",
+                               true);
+
+    SourceSnapshot snapshot (dir);
+    snapshot.addWavs (dir.getChildFile ("raw").getChildFile ("tracks"));
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK_FALSE (loaded.project->isRecordingSession());
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 18);
+    CHECK (session.getTrackName (0) == "mic_1");
+    CHECK (session.getTrackName (17) == "room_r");
+    CHECK (session.getClips (17).size() == 1);
+
+    const auto groups = session.getLinkGroups();
+    REQUIRE (groups.size() == 1);
+    CHECK (groups[0].trackIndices == juce::Array<int> { 16, 17 });
+
+    CHECK (dir.getChildFile ("studio").getChildFile ("session.tracktionedit").existsAsFile());
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+TEST_CASE ("concert session: a bare recording root writes its studio state next to the recording")
+{
+    auto dir = scratchDirectory ("concert-recording-root");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l", "room_r" },
+                               "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 9600, "
+                               "\"label\": \"Song 1\" }",
+                               false);
+
+    SourceSnapshot snapshot (dir);
+    snapshot.addWavs (dir.getChildFile ("audiofiles"));
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->isRecordingSession());
+    REQUIRE (loaded.project->getWarnings().size() > 0);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("next to the recording"));
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 3);
+    CHECK (session.getTrackName (1) == "room_l");
+    CHECK (session.getMarkers().size() == 1);
+    CHECK (dir.getChildFile ("studio").getChildFile ("notes.json").existsAsFile());
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+TEST_CASE ("concert session: re-opening the studio project does not re-import or duplicate markers")
+{
+    auto dir = scratchDirectory ("concert-reopen");
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"A\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"point\", \"frame\": 9600, \"label\": \"B\" },"
+        "{ \"id\": \"m-3\", \"kind\": \"region\", \"frame\": 14400, \"endFrame\": 19200, \"label\": \"C\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, markersJson, true);
+    SourceSnapshot snapshot (dir);
+    snapshot.addWavs (dir.getChildFile ("raw").getChildFile ("tracks"));
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getMarkers().size() == 3);
+        REQUIRE (session.getNumAudioTracks() == 2);
+
+        // Adjust the linked pair, then persist it with the studio project.
+        REQUIRE (session.setLinkGroupGainDb (0, -6.0f));
+        REQUIRE (session.setLinkGroupPan (0, 0.5f));
+        CHECK (session.save());
+    }
+
+    const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+    REQUIRE (editFile.existsAsFile());
+    const auto editMtime = editFile.getLastModificationTime();
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        CHECK (session.isConcertSession());
+        CHECK (session.getNumAudioTracks() == 2);
+        CHECK (session.getMarkers().size() == 3); // no duplicates on reopen
+        CHECK (session.getClips (0).size() == 1);
+
+        // The linked pair survived the reopen: -6 dB on both members and the
+        // pair pan re-applied as lead = -1 + 0.5.
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getLinkGroupGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (session.getTrackGainDb (1) == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (session.getTrackPan (0) == doctest::Approx (-0.5f).epsilon (0.01));
+        CHECK (session.getTrackPan (1) == doctest::Approx (1.0f).epsilon (0.01));
+
+        session.close();
+    }
+
+    // Reopening opened the existing edit rather than re-importing: the file was
+    // not rewritten by the read-only reopen.
+    CHECK (editFile.getLastModificationTime() == editMtime);
+    CHECK (snapshot.unchanged (dir));
 }

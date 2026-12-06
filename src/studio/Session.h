@@ -22,6 +22,7 @@
 #include "InputMapping.h"
 #include "MeterCache.h"
 #include "PluginPresets.h"
+#include "StudioProject.h"
 
 namespace rrs
 {
@@ -168,6 +169,71 @@ namespace rrs
             file is referenced, never copied or modified. Returns false on failure
             with getLastError() set. */
         bool importAudioFile (const juce::File& sourceFile);
+
+        //==============================================================================
+        // Concert-master session import (Epic 9 / stage R1; FR-CM-1…7)
+        //
+        // A concert session is imported **read-only** from a `StudioProject`:
+        // one playback-only mono track per `channels[]` entry (track name = role,
+        // clip spans the whole `raw/tracks` file from timeline 0 — the cm timeline
+        // is already flattened), named regions/markers from `edits.markers`, and
+        // explicit link groups for stereo role pairs. No input mapping, no arming,
+        // no `edits.clips` re-application, and nothing is ever written into the
+        // cm project outside `<project>/studio/`.
+        //
+        // Re-opening the same session opens the existing
+        // `<project>/studio/session.tracktionedit` (FR-CM-4) instead of
+        // re-importing. Message-thread only.
+        bool openConcertSession (const StudioProject&);
+
+        /** True when the current session came from a concert-master session. */
+        bool isConcertSession() const noexcept              { return studioProject != nullptr; }
+
+        /** The imported source description (nullptr for ordinary sessions). */
+        const StudioProject* getStudioProject() const noexcept { return studioProject.get(); }
+
+        /** Directory the studio project is persisted in (`<root>/studio`), or an
+            empty file when the session is not a concert session. */
+        juce::File getStudioDirectory() const;
+
+        /** An explicit link group (linked mono pair). Indices are engine track
+            indices; `leadTrackIndex` owns the single control set. */
+        struct LinkedTrackGroup
+        {
+            juce::String id;
+            juce::String kind;                  ///< "stereo_pair" today.
+            juce::StringArray roles;            ///< Member roles, in channel order.
+            juce::Array<int> trackIndices;      ///< Member engine track indices.
+            int leadTrackIndex = -1;
+        };
+
+        /** Link groups of the open concert session (empty otherwise). */
+        std::vector<LinkedTrackGroup> getLinkGroups() const;
+
+        /** Applies one fader value to every member of the group (dB). The caller
+            persists (`save()`), mirroring the per-track mixer setters. */
+        bool setLinkGroupGainDb (int groupIndex, float db);
+        float getLinkGroupGainDb (int groupIndex) const;
+
+        /** The pair's single pan/balance control: 0 keeps the import default
+            (left member hard left, right member hard right); negative/positive
+            shifts both members together, clamped at the extremes. */
+        bool setLinkGroupPan (int groupIndex, float pan);
+        float getLinkGroupPan (int groupIndex) const;
+
+        /** A marker/region as the engine currently holds it. Regions carry an
+            end time; points have `endSeconds == startSeconds` (within one sample). */
+        struct MarkerInfo
+        {
+            int markerId = 0;
+            juce::String name;
+            bool isRegion = false;
+            double startSeconds = 0.0;
+            double endSeconds = 0.0;
+        };
+
+        /** All engine markers on the open edit, ordered by position. */
+        std::vector<MarkerInfo> getMarkers() const;
 
         //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
@@ -935,6 +1001,41 @@ namespace rrs
         /** True when the track is a record/input track (marked at creation). */
         bool isInputTrack (const tracktion::AudioTrack&) const;
 
+        /** Points the edit's relative-media resolution at `sessionFile`'s
+            directory (Tracktion's default only resolves via the ProjectManager,
+            which this app does not use). */
+        void applyRelativePathResolver (const juce::File& sessionFile);
+
+        //==========================================================================
+        // Concert-session import internals (Epic 9)
+        /** True when the track is an imported playback-only track (a concert
+            channel or an imported backing track marked at creation). Such a track
+            never owns a hardware input, so it is never armable / input-mapped. */
+        static bool isPlaybackOnlyTrack (const tracktion::AudioTrack&);
+
+        /** True when the edit carries at least one playback-only track. The Epic 1
+            "track 0 is the record track" fallback (and the input bootstrap in
+            `configureTracks`) must not fire for such a session. */
+        bool hasPlaybackOnlyTracks() const;
+
+        /** Builds the concert Edit body: clears the default track, adds one
+            playback track per channel with a whole-file clip, imports markers and
+            regions, and applies the link-group pan defaults. */
+        bool buildConcertEdit (const StudioProject&);
+
+        /** Engine track index whose name equals `role` (the channel role is the
+            track name), or -1. */
+        int findTrackIndexByRole (const juce::String& role) const;
+
+        /** Restores link groups from `notes.json` (falling back to the import
+            defaults when the sidecar is absent or refers to stale tracks). */
+        void restoreLinkGroups (const StudioProject&);
+
+        /** Writes `<studio>/notes.json` (provenance, role→track map, markers,
+            link groups). Best-effort: a failure sets the status error, it never
+            aborts an otherwise valid open. */
+        bool writeStudioNotes();
+
         /** True when the track is a MIDI/instrument track (Epic 5 marker). */
         bool isMidiTrack (const tracktion::AudioTrack&) const;
 
@@ -1086,6 +1187,12 @@ namespace rrs
         AudioEngine& audio;
         std::unique_ptr<tracktion::Edit> edit;
         juce::File editFile;
+
+        /** Imported concert-master session (Epic 9), null for ordinary sessions. */
+        std::unique_ptr<StudioProject> studioProject;
+
+        /** Explicit link groups of the imported concert session. */
+        std::vector<LinkedTrackGroup> linkGroups;
 
         /** User plugin presets (FR-MIX-6); root overridable for tests. */
         PluginPresets presets;

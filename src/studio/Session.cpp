@@ -35,6 +35,13 @@ namespace rrs
         // on the Track's ValueTree so it survives save/open.
         const juce::Identifier idMidiTrack    { "rrsMidiTrack" };
 
+        // Epic 9: marks an imported, playback-only track (concert-master channel
+        // or imported backing track). Such a track has no hardware input, so the
+        // Epic 1 "track 0 is the record track" fallback and the input bootstrap in
+        // `configureTracks` must skip it — otherwise opening a concert session
+        // would turn its first channel into a live input track.
+        const juce::Identifier idPlaybackTrack { "rrsPlaybackTrack" };
+
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
         // created), the original input mapping is snapshotted here so removing
@@ -159,6 +166,15 @@ namespace rrs
         const juce::Identifier idCueReturn { "rrsCueReturn" };
         const juce::Identifier idCueBus    { "rrsCueBus" };
         const juce::Identifier idCueName   { "rrsCueName" };
+
+        /** Reads a string-valued member of a JSON object into `out` (Epic 9
+            `studio/notes.json` sidecar). Missing/non-string leaves it empty. */
+        void readStringMember (const juce::var& object, const char* name, juce::String& out)
+        {
+            if (auto* dynamic = object.getDynamicObject())
+                if (auto* value = dynamic->getProperties().getVarPointer (juce::Identifier (name)))
+                    out = value->toString();
+        }
     }
 
     //==============================================================================
@@ -310,6 +326,11 @@ namespace rrs
         detachMeter();
         edit.reset();
 
+        // A concert import belongs to the Edit being replaced; `openConcertSession`
+        // re-establishes it after this call.
+        studioProject.reset();
+        linkGroups.clear();
+
         auto& engine = audio.engine();
 
         if (loadIfExists && file.existsAsFile())
@@ -327,6 +348,13 @@ namespace rrs
         editFile = file;
         edit->playInStopEnabled = true;
         inputsConfigured = false;
+
+        // Resolve relative media paths against this session file. Tracktion only
+        // does that through the ProjectManager (we have no project), so without an
+        // explicit resolver a saved relative source — exactly what a concert
+        // session produces (`../raw/tracks/NN_role.wav`, FR-CM-4 portable
+        // project) — would resolve against the process CWD and be lost on reopen.
+        applyRelativePathResolver (file);
 
         // Restore the app-level master state. The real fader gain and the mute
         // state are read from their own Edit-state properties so they stay
@@ -439,6 +467,50 @@ namespace rrs
         return (bool) track.state.getProperty (idInputTrack, false);
     }
 
+    void Session::applyRelativePathResolver (const juce::File& sessionFile)
+    {
+        if (edit == nullptr)
+            return;
+
+        // Tracktion's own resolution goes through the ProjectManager (this app has
+        // no project), so a saved relative source would be resolved against the
+        // process CWD and lost on reopen. Two conventions exist in the engine and
+        // both must be honoured, distinguished lexically so the resolver stays
+        // free of disk I/O (it can be called while an edit is being prepared):
+        //   * capture/import clips store a path relative to the session DIRECTORY
+        //     (`Recordings/Take.wav`) — no leading `..`;
+        //   * `cm`-style references store `source.getRelativePathFrom (editFile)`,
+        //     i.e. relative to the session FILE, which always starts with `..`
+        //     (`../../raw/tracks/NN_role.wav`).
+        edit->filePathResolver = [sessionFile] (const juce::String& path) -> juce::File
+        {
+            if (juce::File::isAbsolutePath (path))
+                return juce::File (path);
+
+            if (path.startsWith (".."))
+                return sessionFile.getChildFile (path);
+
+            return sessionFile.getParentDirectory().getChildFile (path);
+        };
+    }
+
+    bool Session::isPlaybackOnlyTrack (const te::AudioTrack& track)
+    {
+        return (bool) track.state.getProperty (idPlaybackTrack, false);
+    }
+
+    bool Session::hasPlaybackOnlyTracks() const
+    {
+        if (edit == nullptr)
+            return false;
+
+        for (auto* track : te::getAudioTracks (*edit))
+            if (isPlaybackOnlyTrack (*track))
+                return true;
+
+        return false;
+    }
+
     juce::Array<int> Session::inputTrackIndices() const
     {
         juce::Array<int> indices;
@@ -454,8 +526,11 @@ namespace rrs
 
         // Back-compat: an Epic 1 session (or one opened before this version)
         // has no markers; the first track is the record track. Epic 5: a MIDI
-        // track is never an input track, so it is not chosen here.
-        if (indices.isEmpty() && ! tracks.isEmpty() && ! isMidiTrack (*tracks[0]))
+        // track is never an input track, so it is not chosen here. Epic 9: a
+        // playback-only track (concert channel / imported backing track) is never
+        // promoted to the record track either.
+        if (indices.isEmpty() && ! tracks.isEmpty() && ! isMidiTrack (*tracks[0])
+            && ! isPlaybackOnlyTrack (*tracks[0]))
             indices.add (0);
 
         return indices;
@@ -1052,6 +1127,9 @@ namespace rrs
         // Epic 1: a brand-new session starts with one input track. Note that
         // `createEmptyEdit` already adds a default track, so we mark/rename the
         // existing first track rather than only handling the zero-track case.
+        // Epic 9: an imported concert session is playback-only — it must never
+        // gain an input track (or have a channel converted into one) on open.
+        if (! hasPlaybackOnlyTracks())
         {
             auto tracks = te::getAudioTracks (*edit);
 
@@ -1505,6 +1583,436 @@ namespace rrs
             return false;
 
         clearLastError();
+        return true;
+    }
+
+    //==============================================================================
+    // Concert-master session import (Epic 9 / stage R1)
+    //
+    // Contract: docs/STUDIO_SPEC.md §3.9.2 (FR-CM-1…7). The source session is
+    // read-only; every write goes to `<root>/studio/`.
+    bool Session::openConcertSession (const StudioProject& project)
+    {
+        clearSelection();
+
+        const auto studioDir = project.getStudioDirectory();
+
+        if (! studioDir.isDirectory() && ! studioDir.createDirectory())
+        {
+            lastError = "Could not create the studio directory:\n" + studioDir.getFullPathName();
+            return false;
+        }
+
+        const auto studioEditFile = studioDir.getChildFile ("session.tracktionedit");
+        const bool reopen = studioEditFile.existsAsFile();
+
+        if (reopen)
+        {
+            // FR-CM-4: re-opening the same session opens the existing studio
+            // project instead of re-importing (no re-import, no marker duplicates).
+            if (! open (studioEditFile))
+                return false;
+
+            if (getNumAudioTracks() == 0)
+            {
+                lastError = "The studio project for this session has no tracks:\n"
+                          + studioEditFile.getFullPathName()
+                          + "\nDelete the studio folder to re-import the session.";
+                return false;
+            }
+        }
+        else
+        {
+            if (! createOrOpenEdit (studioEditFile, false))
+                return false;
+
+            if (! buildConcertEdit (project))
+                return false;
+
+            // Unity master like every fresh RAW Radio session (createNew does the
+            // same); a reopened studio project keeps its stored value.
+            setMasterGainDb (0.0f);
+
+            if (! save())
+                return false;
+        }
+
+        studioProject = std::make_unique<StudioProject> (project);
+        restoreLinkGroups (project);
+
+        writeInterruptionMarker();
+        configureTracks();
+        sendChangeMessage();
+
+        // The sidecar is the audit trail for a reopened project; failing to write
+        // it is reported but does not invalidate an otherwise openable session.
+        if (writeStudioNotes())
+            clearLastError();
+
+        return true;
+    }
+
+    bool Session::buildConcertEdit (const StudioProject& project)
+    {
+        // `createEmptyEdit` adds one default (input) track. A concert session is
+        // playback-only, so start from an empty track list.
+        for (auto* track : te::getAudioTracks (*edit))
+            edit->deleteTrack (track);
+
+        for (auto& channel : project.getChannels())
+        {
+            auto track = edit->insertNewAudioTrack (te::TrackInsertPoint::getEndOfTracks (*edit),
+                                                    nullptr, true);
+
+            if (track == nullptr)
+            {
+                lastError = "Could not create a track for channel \"" + channel.role + "\".";
+                return false;
+            }
+
+            // Playback-only: no hardware input, never armable/input-mappable.
+            track->state.setProperty (idPlaybackTrack, true, nullptr);
+            track->setName (channel.role.isNotEmpty() ? channel.role : channel.name);
+
+            // FR-CM-1: the cm timeline is already flattened into `raw/tracks`, so
+            // one whole-file clip from 0 is the entire import — `edits.clips` is
+            // provenance and is deliberately not re-applied.
+            const auto length = te::TimeDuration::fromSeconds (channel.lengthSeconds);
+            const te::ClipPosition position { { te::TimePosition(), length }, {} };
+            auto clip = track->insertWaveClip (channel.role, channel.file, position, false);
+
+            if (clip == nullptr)
+            {
+                lastError = "Could not reference the channel audio:\n" + channel.file.getFullPathName();
+                return false;
+            }
+
+            clip->setName (channel.name.isNotEmpty() ? channel.name : channel.role);
+        }
+
+        // FR-CM-2: `edits.markers` → engine markers/regions. Frames are integer
+        // and the session is fixed at 48 kHz, so the mapping is exact.
+        auto& markerManager = edit->getMarkerManager();
+        int markerNumber = 1;
+
+        for (auto& source : project.getMarkers())
+        {
+            const auto start = te::TimePosition::fromSamples (source.startFrame, 48000.0);
+            const auto length = source.isRegion()
+                                    ? te::TimeDuration::fromSamples (source.endFrame - source.startFrame, 48000.0)
+                                    : te::TimeDuration::fromSamples (1, 48000.0);
+
+            auto marker = markerManager.createMarker (markerNumber++, start, length,
+                                                      te::Clip::syncAbsolute, nullptr);
+
+            if (marker != nullptr)
+                marker->setName (source.label.isNotEmpty() ? source.label : source.id);
+            else if (! lastError.isNotEmpty())
+                lastError = "Could not import marker \"" + source.label + "\".";
+        }
+
+        // FR-CM-6: the import default is a hard-panned linked pair for `*_l`/`*_r`.
+        for (auto& group : project.getLinkGroups())
+        {
+            for (int i = 0; i < group.roles.size(); ++i)
+            {
+                const auto trackIndex = findTrackIndexByRole (group.roles[i]);
+
+                if (trackIndex < 0)
+                    continue;
+
+                setTrackPan (trackIndex, i == 0 ? -1.0f : 1.0f);
+            }
+        }
+
+        edit->restartPlayback();
+        return true;
+    }
+
+    int Session::findTrackIndexByRole (const juce::String& role) const
+    {
+        const auto count = getNumAudioTracks();
+
+        for (int i = 0; i < count; ++i)
+            if (getTrackName (i) == role)
+                return i;
+
+        return -1;
+    }
+
+    juce::File Session::getStudioDirectory() const
+    {
+        return studioProject != nullptr ? studioProject->getStudioDirectory() : juce::File();
+    }
+
+    std::vector<Session::LinkedTrackGroup> Session::getLinkGroups() const
+    {
+        return linkGroups;
+    }
+
+    void Session::restoreLinkGroups (const StudioProject& project)
+    {
+        linkGroups.clear();
+
+        StudioProject::Notes notes;
+        juce::String notesError;
+
+        if (StudioProject::readNotesFile (project.getStudioDirectory(), notes, notesError))
+        {
+            for (auto& value : notes.linkGroups)
+            {
+                LinkedTrackGroup group;
+                readStringMember (value, "id", group.id);
+                readStringMember (value, "kind", group.kind);
+
+                const auto rolesValue = value.getProperty (juce::Identifier ("roles"), {});
+
+                if (auto* roles = rolesValue.getArray())
+                    for (auto& role : *roles)
+                        group.roles.add (role.toString());
+
+                const auto numTracks = getNumAudioTracks();
+                bool valid = ! group.roles.isEmpty();
+
+                juce::String leadRole;
+                readStringMember (value, "leadRole", leadRole);
+
+                const auto indicesValue = value.getProperty (juce::Identifier ("trackIndices"), {});
+
+                if (auto* indices = indicesValue.getArray())
+                {
+                    for (auto& index : *indices)
+                    {
+                        const auto trackIndex = (int) index;
+
+                        if ((index.isInt() || index.isInt64()) && trackIndex >= 0 && trackIndex < numTracks)
+                            group.trackIndices.add (trackIndex);
+                        else
+                            valid = false;
+                    }
+                }
+                else
+                {
+                    valid = false;
+                }
+
+                if (group.trackIndices.size() != group.roles.size())
+                    valid = false;
+
+                // The sidecar belongs to this project only if the member tracks
+                // still carry the recorded roles (a hand-edited/replaced edit is
+                // rejected rather than linking the wrong tracks).
+                if (valid)
+                    for (int i = 0; i < group.roles.size(); ++i)
+                        if (getTrackName (group.trackIndices[i]) != group.roles[i])
+                            valid = false;
+
+                if (valid)
+                {
+                    group.leadTrackIndex = juce::jmax (0, group.roles.indexOf (leadRole));
+                    group.leadTrackIndex = group.trackIndices[group.leadTrackIndex];
+                    linkGroups.push_back (group);
+                }
+            }
+        }
+
+        if (! linkGroups.empty())
+            return;
+
+        // No usable sidecar: rebuild the import defaults from the source session.
+        for (auto& source : project.getLinkGroups())
+        {
+            LinkedTrackGroup group;
+            group.id = source.id;
+            group.kind = source.kind;
+            group.roles = source.roles;
+
+            for (auto& role : source.roles)
+            {
+                const auto trackIndex = findTrackIndexByRole (role);
+
+                if (trackIndex >= 0)
+                    group.trackIndices.add (trackIndex);
+            }
+
+            if (group.trackIndices.size() != group.roles.size())
+                continue;
+
+            group.leadTrackIndex = group.trackIndices[0];
+            linkGroups.push_back (group);
+        }
+    }
+
+    bool Session::setLinkGroupGainDb (int groupIndex, float db)
+    {
+        if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
+            return false;
+
+        const auto clamped = juce::jlimit (-100.0f, 12.0f, db);
+        bool applied = false;
+
+        for (auto trackIndex : linkGroups[(size_t) groupIndex].trackIndices)
+            applied = setTrackGainDb (trackIndex, clamped) || applied;
+
+        return applied;
+    }
+
+    float Session::getLinkGroupGainDb (int groupIndex) const
+    {
+        if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
+            return 0.0f;
+
+        const auto lead = linkGroups[(size_t) groupIndex].leadTrackIndex;
+        return lead >= 0 ? getTrackGainDb (lead) : 0.0f;
+    }
+
+    bool Session::setLinkGroupPan (int groupIndex, float pan)
+    {
+        if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
+            return false;
+
+        const auto& group = linkGroups[(size_t) groupIndex];
+
+        if (group.trackIndices.isEmpty())
+            return false;
+
+        const auto shifted = juce::jlimit (-1.0f, 1.0f, pan);
+        bool applied = false;
+
+        for (int i = 0; i < group.trackIndices.size(); ++i)
+        {
+            // 0 = import default (first member hard left, last hard right);
+            // panning the pair shifts both members together.
+            const auto base = group.trackIndices.size() == 1
+                                  ? 0.0f
+                                  : (i == 0 ? -1.0f : 1.0f);
+            applied = setTrackPan (group.trackIndices[i], juce::jlimit (-1.0f, 1.0f, base + shifted))
+                      || applied;
+        }
+
+        return applied;
+    }
+
+    float Session::getLinkGroupPan (int groupIndex) const
+    {
+        if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
+            return 0.0f;
+
+        const auto& group = linkGroups[(size_t) groupIndex];
+
+        if (group.leadTrackIndex < 0)
+            return 0.0f;
+
+        // Inverse of the default mapping: the lead (left) sits at -1 + pan.
+        return juce::jlimit (-1.0f, 1.0f, getTrackPan (group.leadTrackIndex) + 1.0f);
+    }
+
+    std::vector<Session::MarkerInfo> Session::getMarkers() const
+    {
+        std::vector<MarkerInfo> result;
+
+        if (edit == nullptr)
+            return result;
+
+        for (auto* marker : edit->getMarkerManager().getMarkers())
+        {
+            if (marker == nullptr)
+                continue;
+
+            MarkerInfo info;
+            info.markerId = marker->getMarkerID();
+            info.name = marker->getName();
+            info.startSeconds = marker->getPosition().getStart().inSeconds();
+            info.endSeconds = info.startSeconds + marker->getPosition().getLength().inSeconds();
+            info.isRegion = marker->getPosition().getLength().inSeconds() > 2.0 / 48000.0;
+            result.push_back (info);
+        }
+
+        std::sort (result.begin(), result.end(),
+                   [] (const MarkerInfo& a, const MarkerInfo& b) { return a.startSeconds < b.startSeconds; });
+
+        return result;
+    }
+
+    bool Session::writeStudioNotes()
+    {
+        if (studioProject == nullptr)
+            return false;
+
+        const auto& project = *studioProject;
+
+        StudioProject::Notes notes;
+        notes.studioVersion = RAW_RADIO_STUDIO_VERSION;
+        notes.sourceKind = project.isRecordingSession() ? "recording-session" : "concert-project";
+        notes.sourceRoot = project.getRoot().getFullPathName();
+        notes.recordingFile = project.getRecordingJson().getRelativePathFrom (project.getRoot());
+        notes.schemaVersion = project.getSchemaVersion();
+        notes.slug = project.getSlug();
+        notes.concert = project.getConcert();
+        notes.createdAt = project.getCreatedAt();
+        notes.status = project.getStatus();
+        notes.sampleRate = project.getSampleRate();
+        notes.channelCount = (int) project.getChannels().size();
+        notes.warnings = project.getWarnings();
+
+        for (auto& channel : project.getChannels())
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+            object->setProperty ("trackIndex", findTrackIndexByRole (channel.role));
+            object->setProperty ("channelIndex", channel.index);
+            object->setProperty ("role", channel.role);
+            object->setProperty ("name", channel.name);
+            object->setProperty ("file", channel.file.getRelativePathFrom (project.getRoot()));
+            notes.tracks.add (juce::var (object.get()));
+        }
+
+        for (auto& marker : project.getMarkers())
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+            object->setProperty ("id", marker.id);
+            object->setProperty ("kind", marker.kind);
+            object->setProperty ("label", marker.label);
+            object->setProperty ("startFrame", marker.startFrame);
+            object->setProperty ("endFrame", marker.endFrame);
+            object->setProperty ("startSeconds", marker.startSeconds (project.getSampleRate()));
+            object->setProperty ("endSeconds", marker.isRegion()
+                                                   ? marker.endSeconds (project.getSampleRate())
+                                                   : marker.startSeconds (project.getSampleRate()));
+            notes.markers.add (juce::var (object.get()));
+        }
+
+        for (auto& group : linkGroups)
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+            object->setProperty ("id", group.id);
+            object->setProperty ("kind", group.kind);
+
+            juce::StringArray roles (group.roles);
+            juce::Array<juce::var> roleList;
+
+            for (auto& role : roles)
+                roleList.add (role);
+            object->setProperty ("roles", roleList);
+
+            juce::Array<juce::var> indexList;
+            for (auto trackIndex : group.trackIndices)
+                indexList.add (trackIndex);
+            object->setProperty ("trackIndices", indexList);
+
+            object->setProperty ("leadRole", group.leadTrackIndex >= 0
+                                                 ? getTrackName (group.leadTrackIndex)
+                                                 : juce::String());
+            notes.linkGroups.add (juce::var (object.get()));
+        }
+
+        juce::String error;
+
+        if (! StudioProject::writeNotesFile (project.getStudioDirectory(), notes, error))
+        {
+            lastError = error;
+            return false;
+        }
+
         return true;
     }
 
@@ -4764,6 +5272,7 @@ namespace rrs
         // relative-path resolution at the new file. Without this, Tracktion keeps
         // writing back to the original path and recovery scans the wrong place.
         edit->editFileRetriever = [file] { return file; };
+        applyRelativePathResolver (file);
 
         editFile = file;
         audio.behaviour().setRecordingsDirectory (paths::recordingsDirectoryFor (file));
