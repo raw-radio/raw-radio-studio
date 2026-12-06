@@ -8708,37 +8708,40 @@ namespace
         return juce::String::toHexString ((juce::int64) hash) + ":" + juce::String (file.getSize());
     }
 
+    /** Every file under the session root EXCEPT `<root>/studio/` (the only place
+        the studio may write), with a content fingerprint. Comparing the whole
+        tree catches both modified files and NEW files outside `studio/`. */
     struct SourceSnapshot
     {
-        std::map<juce::String, juce::String> hashes;
+        std::map<juce::String, juce::String> files;
 
         explicit SourceSnapshot (const juce::File& root)
         {
-            for (auto& file : { root.getChildFile ("raw").getChildFile ("recording.json"),
-                                root.getChildFile ("record.json"),
-                                root.getChildFile ("session.json") })
-                if (file.existsAsFile())
-                    hashes[file.getFullPathName()] = fileFingerprint (file);
+            capture (root);
         }
 
-        void addWavs (const juce::File& directory)
+        static bool isStudioPath (const juce::File& root, const juce::File& file)
         {
-            juce::Array<juce::File> files;
-            directory.findChildFiles (files, juce::File::findFiles, false, "*.wav");
-
-            for (auto& file : files)
-                hashes[file.getFullPathName()] = fileFingerprint (file);
+            const auto relative = file.getRelativePathFrom (root);
+            return relative == "studio" || relative.startsWith ("studio/");
         }
 
-        bool unchanged (const juce::File& root) const
+        static std::map<juce::String, juce::String> current (const juce::File& root)
         {
-            for (auto& [path, hash] : hashes)
-                if (fileFingerprint (juce::File (path)) != hash)
-                    return false;
+            std::map<juce::String, juce::String> result;
+            juce::Array<juce::File> found;
+            root.findChildFiles (found, juce::File::findFiles, true);
 
-            juce::ignoreUnused (root);
-            return true;
+            for (auto& file : found)
+                if (! isStudioPath (root, file))
+                    result[file.getFullPathName()] = fileFingerprint (file);
+
+            return result;
         }
+
+        void capture (const juce::File& root)       { files = current (root); }
+
+        bool unchanged (const juce::File& root) const { return current (root) == files; }
     };
 }
 
@@ -8756,7 +8759,6 @@ TEST_CASE ("concert session: opens a cm project read-only with tracks, roles, re
                                markersJson, true);
 
     SourceSnapshot snapshot (dir);
-    snapshot.addWavs (dir.getChildFile ("raw").getChildFile ("tracks"));
 
     const auto loaded = StudioProject::load (dir);
     INFO (loaded.error);
@@ -8845,7 +8847,6 @@ TEST_CASE ("concert session: an 18-channel cm project imports every channel, rol
                                true);
 
     SourceSnapshot snapshot (dir);
-    snapshot.addWavs (dir.getChildFile ("raw").getChildFile ("tracks"));
 
     const auto loaded = StudioProject::load (dir);
     INFO (loaded.error);
@@ -8881,7 +8882,6 @@ TEST_CASE ("concert session: a bare recording root writes its studio state next 
                                false);
 
     SourceSnapshot snapshot (dir);
-    snapshot.addWavs (dir.getChildFile ("audiofiles"));
 
     const auto loaded = StudioProject::load (dir);
     INFO (loaded.error);
@@ -8914,7 +8914,6 @@ TEST_CASE ("concert session: re-opening the studio project does not re-import or
 
     ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, markersJson, true);
     SourceSnapshot snapshot (dir);
-    snapshot.addWavs (dir.getChildFile ("raw").getChildFile ("tracks"));
 
     const auto loaded = StudioProject::load (dir);
     REQUIRE (loaded.success);
@@ -8934,7 +8933,6 @@ TEST_CASE ("concert session: re-opening the studio project does not re-import or
 
     const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
     REQUIRE (editFile.existsAsFile());
-    const auto editMtime = editFile.getLastModificationTime();
 
     {
         AudioEngine audio (false);
@@ -8945,6 +8943,11 @@ TEST_CASE ("concert session: re-opening the studio project does not re-import or
         CHECK (session.getNumAudioTracks() == 2);
         CHECK (session.getMarkers().size() == 3); // no duplicates on reopen
         CHECK (session.getClips (0).size() == 1);
+
+        // The clip still resolves to the source WAV after the save/reopen (the
+        // relative-path resolver, review R1 item 3).
+        CHECK (session.getClips (0)[0].sourceFile.existsAsFile());
+        CHECK (session.getMarkers()[2].isRegion);
 
         // The linked pair survived the reopen: -6 dB on both members and the
         // pair pan re-applied as lead = -1 + 0.5.
@@ -8958,8 +8961,147 @@ TEST_CASE ("concert session: re-opening the studio project does not re-import or
         session.close();
     }
 
-    // Reopening opened the existing edit rather than re-importing: the file was
-    // not rewritten by the read-only reopen.
-    CHECK (editFile.getLastModificationTime() == editMtime);
+    // Reopening opened the existing edit rather than re-importing; the source
+    // tree (everything outside `studio/`) is untouched.
     CHECK (snapshot.unchanged (dir));
+}
+
+//==============================================================================
+// Review R1: startup restore and stable track identity.
+//
+// The startup "last session" path calls `Session::open(<edit>)`, so a concert
+// studio project must be detected there and re-open with its concert context.
+// Link-group identity must survive a renamed member and duplicate cm roles.
+TEST_CASE ("concert session: opening the studio edit restores the concert context (startup restore)")
+{
+    auto dir = scratchDirectory ("concert-restore");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" },
+                               "{ \"id\": \"m-1\", \"kind\": \"region\", \"frame\": 4800, "
+                               "\"endFrame\": 9600, \"label\": \"Song A\" }",
+                               true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    const auto studioEdit = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getLinkGroups().size() == 1);
+    }
+
+    REQUIRE (studioEdit.existsAsFile());
+
+    // What the startup restore does: a plain `open()` of the stored last session.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (studioEdit));
+
+        CHECK (session.isConcertSession());
+        REQUIRE (session.getStudioProject() != nullptr);
+        CHECK (session.getStudioProject()->getConcert() == loaded.project->getConcert());
+        CHECK (session.getStudioDirectory() == dir.getChildFile ("studio"));
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getMarkers().size() == 1);
+    }
+}
+
+TEST_CASE ("concert session: a renamed member keeps its link pair (channel identity, not track name)")
+{
+    auto dir = scratchDirectory ("concert-rename");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" },
+                               "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    const auto studioEdit = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getLinkGroups().size() == 1);
+
+        REQUIRE (session.setTrackName (0, "Renamed room L"));
+        REQUIRE (session.save());
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (studioEdit));
+
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getLinkGroups()[0].trackIndices == juce::Array<int> { 0, 1 });
+    }
+}
+
+TEST_CASE ("concert session: duplicate cm roles are kept as distinct tracks in the sidecar")
+{
+    auto dir = scratchDirectory ("concert-dup-role");
+
+    // cm roles are not unique — only `fileName`/`index` are.
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "mic_1" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("Duplicate channel role"));
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 2);
+    CHECK (session.getTrackName (0) == "mic_1");
+    CHECK (session.getTrackName (1) == "mic_1");
+    CHECK (session.getClips (0).size() == 1);
+    CHECK (session.getClips (1).size() == 1);
+
+    StudioProject::Notes notes;
+    juce::String error;
+    REQUIRE (StudioProject::readNotesFile (dir.getChildFile ("studio"), notes, error));
+    REQUIRE (notes.tracks.size() == 2);
+    CHECK ((int) notes.tracks[0].getProperty (juce::Identifier ("trackIndex"), {}) == 0);
+    CHECK ((int) notes.tracks[1].getProperty (juce::Identifier ("trackIndex"), {}) == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// Review R1 item 3: a backing-track import outside the project must survive a
+// save/reopen. Tracktion resolves a stored relative source through the
+// ProjectManager (absent here), so the studio's own resolver owns this.
+TEST_CASE ("import audio outside the project resolves after save/reopen")
+{
+    auto dir = scratchDirectory ("import-reopen");
+    auto editFile = dir.getChildFile ("project").getChildFile ("Import Session.tracktionedit");
+    auto audioFile = dir.getChildFile ("audio").getChildFile ("minus.wav");
+    audioFile.getParentDirectory().createDirectory();
+    writeSineWav (audioFile, 48000.0, 0.25);
+    REQUIRE (audioFile.existsAsFile());
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (audioFile));
+        REQUIRE (session.getNumAudioTracks() == 2);
+        REQUIRE (session.save());
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+
+        REQUIRE (session.getNumAudioTracks() == 2);
+        const auto clips = session.getClips (1);
+        REQUIRE (clips.size() == 1);
+        INFO ("resolved source: " << clips[0].sourceFile.getFullPathName());
+        CHECK (clips[0].sourceFile.existsAsFile());
+        CHECK (clips[0].sourceFile == audioFile);
+    }
 }

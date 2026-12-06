@@ -184,7 +184,16 @@ namespace rrs
         // Re-opening the same session opens the existing
         // `<project>/studio/session.tracktionedit` (FR-CM-4) instead of
         // re-importing. Message-thread only.
-        bool openConcertSession (const StudioProject&);
+        //
+        // `persist == false` is the read-only diagnostic path (`--verify`): the
+        // Edit is built in memory and NOTHING is written — no `studio/` creation,
+        // no `.tracktionedit`, no `notes.json`, no session lock.
+        bool openConcertSession (const StudioProject&, bool persist = true);
+
+        /** Non-fatal problems hit while importing the concert session (a marker
+            the engine refused, a zero-length region, …). Mirrored into
+            `notes.json` and shown in the status line. */
+        juce::StringArray getStudioWarnings() const           { return studioWarnings; }
 
         /** True when the current session came from a concert-master session. */
         bool isConcertSession() const noexcept              { return studioProject != nullptr; }
@@ -1023,9 +1032,24 @@ namespace rrs
             regions, and applies the link-group pan defaults. */
         bool buildConcertEdit (const StudioProject&);
 
-        /** Engine track index whose name equals `role` (the channel role is the
-            track name), or -1. */
+        /** Engine track index whose name equals `role`, or -1. Name matching is a
+            LEGACY fallback only: cm roles are not unique, so identity comes from
+            the per-track `rrsStudioChannel` index. */
         int findTrackIndexByRole (const juce::String& role) const;
+
+        /** Engine track index whose `rrsStudioChannel` equals `channelIndex`, or
+            -1. This is the concert-session track identity (roles may repeat). */
+        int findTrackIndexByChannel (int channelIndex) const;
+
+        /** Plain `.tracktionedit` open (no concert-session detection).
+            `markInterruption == false` is the read-only diagnostic path: it does
+            not touch the app-data session lock. */
+        bool openEditFile (const juce::File& file, bool markInterruption = true);
+
+        /** True when `sessionFile` is a concert studio edit
+            (`<root>/studio/session.tracktionedit` with a session manifest next to
+            it); `rootOut` receives `<root>`. */
+        static bool isConcertStudioEdit (const juce::File& sessionFile, juce::File& rootOut);
 
         /** Restores link groups from `notes.json` (falling back to the import
             defaults when the sidecar is absent or refers to stale tracks). */
@@ -1193,6 +1217,9 @@ namespace rrs
 
         /** Explicit link groups of the imported concert session. */
         std::vector<LinkedTrackGroup> linkGroups;
+
+        /** Non-fatal import problems (see getStudioWarnings). */
+        juce::StringArray studioWarnings;
 
         /** User plugin presets (FR-MIX-6); root overridable for tests. */
         PluginPresets presets;

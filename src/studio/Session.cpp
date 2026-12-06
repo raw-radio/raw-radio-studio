@@ -42,6 +42,18 @@ namespace rrs
         // would turn its first channel into a live input track.
         const juce::Identifier idPlaybackTrack { "rrsPlaybackTrack" };
 
+        // Epic 9: stable concert-session identity. cm roles are NOT unique (only
+        // `fileName`/`index` are), so link groups, the notes sidecar and marker
+        // ownership key on the recorded channel index, never on the track name
+        // (which the user may rename).
+        const juce::Identifier idStudioChannel { "rrsStudioChannel" };
+
+        // Epic 9: marks an engine marker clip as an imported REGION. Tracktion has
+        // no point/region flag, and the engine substitutes a bar for a zero-length
+        // marker, so the length cannot distinguish a one-sample region from a
+        // point marker reliably.
+        const juce::Identifier idStudioRegion { "rrsStudioRegion" };
+
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
         // created), the original input mapping is snapshotted here so removing
@@ -297,23 +309,75 @@ namespace rrs
 
     bool Session::open (const juce::File& file)
     {
-        // Drop the previous session's region selection (transient, not
-        // serialised): otherwise the region highlight and Export-region would
-        // use times from the session that was just replaced (FR-EXP-2).
-        clearSelection();
-
         if (! file.existsAsFile())
         {
             lastError = "Session file does not exist:\n" + file.getFullPathName();
             return false;
         }
 
+        // Epic 9 (FR-CM-4): a saved concert studio project under
+        // `<root>/studio/session.tracktionedit` re-opens with its concert context
+        // (provenance, link groups, studio project), not as an anonymous session.
+        // This is the path the startup "last session" restore and the ordinary
+        // Open chooser take.
+        juce::File concertRoot;
+
+        if (isConcertStudioEdit (file, concertRoot))
+        {
+            const auto loaded = StudioProject::load (concertRoot);
+
+            if (loaded.success)
+                return openConcertSession (*loaded.project);
+
+            // The mix is the user's work and must still open; the source session
+            // being unreadable is reported, not fatal.
+            const auto sourceError = loaded.error;
+            const bool opened = openEditFile (file);
+
+            if (opened)
+                lastError = "The concert source is unavailable, opened the saved mix only.\n" + sourceError;
+
+            return opened;
+        }
+
+        return openEditFile (file);
+    }
+
+    bool Session::openEditFile (const juce::File& file, bool markInterruption)
+    {
+        // Drop the previous session's region selection (transient, not
+        // serialised): otherwise the region highlight and Export-region would
+        // use times from the session that was just replaced (FR-EXP-2).
+        clearSelection();
+
         if (! createOrOpenEdit (file, true))
             return false;
 
-        writeInterruptionMarker();
+        if (markInterruption)
+            writeInterruptionMarker();
+
         configureTracks();
         sendChangeMessage();
+        return true;
+    }
+
+    bool Session::isConcertStudioEdit (const juce::File& sessionFile, juce::File& rootOut)
+    {
+        if (! sessionFile.getFileName().equalsIgnoreCase ("session.tracktionedit"))
+            return false;
+
+        const auto studioDirectory = sessionFile.getParentDirectory();
+
+        if (! studioDirectory.getFileName().equalsIgnoreCase ("studio"))
+            return false;
+
+        const auto root = studioDirectory.getParentDirectory();
+
+        if (! root.getChildFile ("raw").getChildFile ("recording.json").existsAsFile()
+            && ! root.getChildFile ("record.json").existsAsFile())
+            return false;
+
+        rootOut = root;
         return true;
     }
 
@@ -474,23 +538,32 @@ namespace rrs
 
         // Tracktion's own resolution goes through the ProjectManager (this app has
         // no project), so a saved relative source would be resolved against the
-        // process CWD and lost on reopen. Two conventions exist in the engine and
-        // both must be honoured, distinguished lexically so the resolver stays
-        // free of disk I/O (it can be called while an edit is being prepared):
-        //   * capture/import clips store a path relative to the session DIRECTORY
-        //     (`Recordings/Take.wav`) — no leading `..`;
-        //   * `cm`-style references store `source.getRelativePathFrom (editFile)`,
-        //     i.e. relative to the session FILE, which always starts with `..`
-        //     (`../../raw/tracks/NN_role.wav`).
+        // process CWD and lost on reopen. Tracktion has TWO relative conventions,
+        // decided by `File::getRelativePathFrom` at save time, which treats its
+        // argument as a directory only when that file does NOT exist yet (`File`
+        // normalises `..` lexically, so the file component is cancelled):
+        //   * edit file already saved (capture/import, later saves) — path is
+        //     relative to the session DIRECTORY (`Recordings/Take.wav`,
+        //     `../audio/minus.wav`);
+        //   * edit file not yet on disk (the first concert import) — path is
+        //     relative to the session FILE (`../../raw/tracks/NN_role.wav`).
+        // Prefer the directory form (the common case) and fall back to the file
+        // form when only that resolves. The `existsAsFile` probes are bounded
+        // stats; the engine resolves sources on load/prepare, not in the audio
+        // callback (the callback plays already-open files).
         edit->filePathResolver = [sessionFile] (const juce::String& path) -> juce::File
         {
             if (juce::File::isAbsolutePath (path))
                 return juce::File (path);
 
-            if (path.startsWith (".."))
-                return sessionFile.getChildFile (path);
+            const auto byDirectory = sessionFile.getParentDirectory().getChildFile (path);
 
-            return sessionFile.getParentDirectory().getChildFile (path);
+            if (byDirectory.existsAsFile())
+                return byDirectory;
+
+            const auto byFile = sessionFile.getChildFile (path);
+
+            return byFile.existsAsFile() ? byFile : byDirectory;
         };
     }
 
@@ -1184,6 +1257,19 @@ namespace rrs
         const int numInputTracks = indices.size();
 
         auto& dm = audio.deviceManager();
+
+        // Epic 9: a concert session is playback-only. There is nothing to bind
+        // and nothing to retry, so record the (empty) input state explicitly —
+        // including the device signature — instead of returning false here 10
+        // times a second (which the timer would answer with a save each tick).
+        if (numInputTracks == 0 && hasPlaybackOnlyTracks())
+        {
+            appliedWaveDeviceCount = dm.getNumWaveInDevices();
+            appliedInputChannelCount = juce::jmax (0, audio.getNumActiveInputChannels());
+            inputsConfigured = true;
+            return true;
+        }
+
         const int deviceChannels = juce::jmax (0, audio.getNumActiveInputChannels());
 
         // Snapshot the previous device assignment BEFORE clearing, so a placed
@@ -1591,64 +1677,87 @@ namespace rrs
     //
     // Contract: docs/STUDIO_SPEC.md §3.9.2 (FR-CM-1…7). The source session is
     // read-only; every write goes to `<root>/studio/`.
-    bool Session::openConcertSession (const StudioProject& project)
+    bool Session::openConcertSession (const StudioProject& project, bool persist)
     {
         clearSelection();
+        studioWarnings.clear();
 
         const auto studioDir = project.getStudioDirectory();
-
-        if (! studioDir.isDirectory() && ! studioDir.createDirectory())
-        {
-            lastError = "Could not create the studio directory:\n" + studioDir.getFullPathName();
-            return false;
-        }
-
         const auto studioEditFile = studioDir.getChildFile ("session.tracktionedit");
         const bool reopen = studioEditFile.existsAsFile();
 
-        if (reopen)
+        if (! persist && ! reopen)
         {
-            // FR-CM-4: re-opening the same session opens the existing studio
-            // project instead of re-importing (no re-import, no marker duplicates).
-            if (! open (studioEditFile))
-                return false;
-
-            if (getNumAudioTracks() == 0)
-            {
-                lastError = "The studio project for this session has no tracks:\n"
-                          + studioEditFile.getFullPathName()
-                          + "\nDelete the studio folder to re-import the session.";
-                return false;
-            }
-        }
-        else
-        {
+            // Read-only diagnostic path (`--verify`): build the Edit in memory
+            // and never touch `<root>/studio/`.
             if (! createOrOpenEdit (studioEditFile, false))
                 return false;
 
             if (! buildConcertEdit (project))
                 return false;
 
-            // Unity master like every fresh RAW Radio session (createNew does the
-            // same); a reopened studio project keeps its stored value.
             setMasterGainDb (0.0f);
-
-            if (! save())
+        }
+        else
+        {
+            if (! studioDir.isDirectory() && ! studioDir.createDirectory())
+            {
+                lastError = "Could not create the studio directory:\n" + studioDir.getFullPathName();
                 return false;
+            }
+
+            if (reopen)
+            {
+                // FR-CM-4: re-opening the same session opens the existing studio
+                // project instead of re-importing (no marker duplicates). Use the
+                // plain path here — `open()` would recurse into this function.
+                if (! openEditFile (studioEditFile, persist))
+                    return false;
+
+                if (getNumAudioTracks() == 0)
+                {
+                    lastError = "The studio project for this session has no tracks:\n"
+                              + studioEditFile.getFullPathName()
+                              + "\nDelete the studio folder to re-import the session.";
+                    return false;
+                }
+            }
+            else
+            {
+                if (! createOrOpenEdit (studioEditFile, false))
+                    return false;
+
+                if (! buildConcertEdit (project))
+                {
+                    edit.reset();
+                    editFile = juce::File();
+                    return false;
+                }
+
+                // Unity master like every fresh RAW Radio session (createNew does
+                // the same); a reopened studio project keeps its stored value.
+                setMasterGainDb (0.0f);
+
+                if (! save())
+                    return false;
+            }
         }
 
         studioProject = std::make_unique<StudioProject> (project);
         restoreLinkGroups (project);
 
-        writeInterruptionMarker();
+        if (persist)
+            writeInterruptionMarker();
+
         configureTracks();
         sendChangeMessage();
 
         // The sidecar is the audit trail for a reopened project; failing to write
-        // it is reported but does not invalidate an otherwise openable session.
-        if (writeStudioNotes())
-            clearLastError();
+        // it is reported in `lastError` but does not invalidate the open session.
+        if (persist && ! writeStudioNotes())
+            return true;
 
+        clearLastError();
         return true;
     }
 
@@ -1671,7 +1780,10 @@ namespace rrs
             }
 
             // Playback-only: no hardware input, never armable/input-mappable.
+            // The channel index is the stable identity (cm roles may repeat and
+            // the user may rename the track).
             track->state.setProperty (idPlaybackTrack, true, nullptr);
+            track->state.setProperty (idStudioChannel, channel.index, nullptr);
             track->setName (channel.role.isNotEmpty() ? channel.role : channel.name);
 
             // FR-CM-1: the cm timeline is already flattened into `raw/tracks`, so
@@ -1698,25 +1810,43 @@ namespace rrs
         for (auto& source : project.getMarkers())
         {
             const auto start = te::TimePosition::fromSamples (source.startFrame, 48000.0);
+            const auto regionLength = source.endFrame > source.startFrame ? source.endFrame - source.startFrame : 1;
             const auto length = source.isRegion()
-                                    ? te::TimeDuration::fromSamples (source.endFrame - source.startFrame, 48000.0)
+                                    ? te::TimeDuration::fromSamples (regionLength, 48000.0)
                                     : te::TimeDuration::fromSamples (1, 48000.0);
 
             auto marker = markerManager.createMarker (markerNumber++, start, length,
                                                       te::Clip::syncAbsolute, nullptr);
 
-            if (marker != nullptr)
-                marker->setName (source.label.isNotEmpty() ? source.label : source.id);
-            else if (! lastError.isNotEmpty())
-                lastError = "Could not import marker \"" + source.label + "\".";
+            if (marker == nullptr)
+            {
+                // Metadata only: never fail the import, report it instead.
+                studioWarnings.add ("Could not import marker \""
+                                    + (source.label.isNotEmpty() ? source.label : source.id) + "\".");
+                continue;
+            }
+
+            marker->setName (source.label.isNotEmpty() ? source.label : source.id);
+
+            if (source.isRegion())
+                marker->state.setProperty (idStudioRegion, true, nullptr);
         }
 
         // FR-CM-6: the import default is a hard-panned linked pair for `*_l`/`*_r`.
+        auto trackForRole = [this, &project] (const juce::String& role) -> int
+        {
+            for (auto& channel : project.getChannels())
+                if (channel.role.equalsIgnoreCase (role))
+                    return findTrackIndexByChannel (channel.index);
+
+            return -1;
+        };
+
         for (auto& group : project.getLinkGroups())
         {
             for (int i = 0; i < group.roles.size(); ++i)
             {
-                const auto trackIndex = findTrackIndexByRole (group.roles[i]);
+                const auto trackIndex = trackForRole (group.roles[i]);
 
                 if (trackIndex < 0)
                     continue;
@@ -1740,6 +1870,18 @@ namespace rrs
         return -1;
     }
 
+    int Session::findTrackIndexByChannel (int channelIndex) const
+    {
+        const auto count = getNumAudioTracks();
+
+        for (int i = 0; i < count; ++i)
+            if (auto* track = getTrack (i))
+                if ((int) track->state.getProperty (idStudioChannel, -1) == channelIndex)
+                    return i;
+
+        return -1;
+    }
+
     juce::File Session::getStudioDirectory() const
     {
         return studioProject != nullptr ? studioProject->getStudioDirectory() : juce::File();
@@ -1753,6 +1895,13 @@ namespace rrs
     void Session::restoreLinkGroups (const StudioProject& project)
     {
         linkGroups.clear();
+
+        auto isValidConcertTrack = [this] (int trackIndex) -> bool
+        {
+            auto* track = getTrack (trackIndex);
+            return track != nullptr && isPlaybackOnlyTrack (*track)
+                   && track->state.hasProperty (idStudioChannel);
+        };
 
         StudioProject::Notes notes;
         juce::String notesError;
@@ -1771,7 +1920,6 @@ namespace rrs
                     for (auto& role : *roles)
                         group.roles.add (role.toString());
 
-                const auto numTracks = getNumAudioTracks();
                 bool valid = ! group.roles.isEmpty();
 
                 juce::String leadRole;
@@ -1785,7 +1933,8 @@ namespace rrs
                     {
                         const auto trackIndex = (int) index;
 
-                        if ((index.isInt() || index.isInt64()) && trackIndex >= 0 && trackIndex < numTracks)
+                        if ((index.isInt() || index.isInt64()) && trackIndex >= 0
+                            && trackIndex < getNumAudioTracks() && isValidConcertTrack (trackIndex))
                             group.trackIndices.add (trackIndex);
                         else
                             valid = false;
@@ -1799,18 +1948,13 @@ namespace rrs
                 if (group.trackIndices.size() != group.roles.size())
                     valid = false;
 
-                // The sidecar belongs to this project only if the member tracks
-                // still carry the recorded roles (a hand-edited/replaced edit is
-                // rejected rather than linking the wrong tracks).
-                if (valid)
-                    for (int i = 0; i < group.roles.size(); ++i)
-                        if (getTrackName (group.trackIndices[i]) != group.roles[i])
-                            valid = false;
-
                 if (valid)
                 {
-                    group.leadTrackIndex = juce::jmax (0, group.roles.indexOf (leadRole));
-                    group.leadTrackIndex = group.trackIndices[group.leadTrackIndex];
+                    // Identity is the recorded channel index, never the track name:
+                    // renaming a member must not break the pair.
+                    const auto leadPosition = juce::jmax (0, group.roles.indexOf (leadRole));
+                    group.leadTrackIndex = group.trackIndices[juce::jmin (leadPosition,
+                                                                         group.trackIndices.size() - 1)];
                     linkGroups.push_back (group);
                 }
             }
@@ -1820,6 +1964,17 @@ namespace rrs
             return;
 
         // No usable sidecar: rebuild the import defaults from the source session.
+        // Resolve a role to its channel index first — roles may repeat, but the
+        // channel index is unique by definition.
+        auto channelIndexForRole = [&project] (const juce::String& role) -> int
+        {
+            for (auto& channel : project.getChannels())
+                if (channel.role.equalsIgnoreCase (role))
+                    return channel.index;
+
+            return -1;
+        };
+
         for (auto& source : project.getLinkGroups())
         {
             LinkedTrackGroup group;
@@ -1829,7 +1984,7 @@ namespace rrs
 
             for (auto& role : source.roles)
             {
-                const auto trackIndex = findTrackIndexByRole (role);
+                const auto trackIndex = findTrackIndexByChannel (channelIndexForRole (role));
 
                 if (trackIndex >= 0)
                     group.trackIndices.add (trackIndex);
@@ -1914,6 +2069,12 @@ namespace rrs
         if (edit == nullptr)
             return result;
 
+        // A tick of the session rate's worth of samples marks a point marker; the
+        // kind is authoritative for imported regions (see idStudioRegion), the
+        // length is only the fallback for markers created before this property.
+        const auto sampleRate = studioProject != nullptr ? (double) studioProject->getSampleRate()
+                                                         : 48000.0;
+
         for (auto* marker : edit->getMarkerManager().getMarkers())
         {
             if (marker == nullptr)
@@ -1924,7 +2085,8 @@ namespace rrs
             info.name = marker->getName();
             info.startSeconds = marker->getPosition().getStart().inSeconds();
             info.endSeconds = info.startSeconds + marker->getPosition().getLength().inSeconds();
-            info.isRegion = marker->getPosition().getLength().inSeconds() > 2.0 / 48000.0;
+            info.isRegion = marker->state.hasProperty (idStudioRegion)
+                            || marker->getPosition().getLength().inSeconds() > 1.5 / sampleRate;
             result.push_back (info);
         }
 
@@ -1955,10 +2117,15 @@ namespace rrs
         notes.channelCount = (int) project.getChannels().size();
         notes.warnings = project.getWarnings();
 
+        for (auto& warning : studioWarnings)
+            notes.warnings.addIfNotAlreadyThere (warning);
+
         for (auto& channel : project.getChannels())
         {
             juce::DynamicObject::Ptr object (new juce::DynamicObject());
-            object->setProperty ("trackIndex", findTrackIndexByRole (channel.role));
+            const auto trackIndex = findTrackIndexByChannel (channel.index);
+            object->setProperty ("trackIndex", trackIndex >= 0 ? trackIndex
+                                                               : findTrackIndexByRole (channel.role));
             object->setProperty ("channelIndex", channel.index);
             object->setProperty ("role", channel.role);
             object->setProperty ("name", channel.name);
