@@ -282,7 +282,7 @@ namespace rrs
 
         if (project.status == "degraded" || project.status == "failed")
             project.warnings.add ("The source session status is \"" + project.status
-                                  + "\": it may be incomplete — verify it with `cm-record verify`.");
+                                  + "\": it may be incomplete - verify it with `cm-record verify`.");
 
         juce::int64 sampleRate = 0;
 

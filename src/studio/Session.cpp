@@ -2617,10 +2617,17 @@ namespace rrs
             }
         }
 
-        if (channels > audio.getNumActiveInputChannels())
+        int highestInput = 0;
+
+        for (auto& channel : plan.getChannels())
+            highestInput = juce::jmax (highestInput, channel.hardwareInput);
+
+        if (highestInput > audio.getNumActiveInputChannels()
+            || channels > audio.getNumActiveInputChannels())
         {
-            lastError = "The session has " + juce::String (channels)
-                      + " channel(s) but the open device exposes only "
+            lastError = "The session needs device input " + juce::String (highestInput)
+                      + " (" + juce::String (channels) + " channel(s)) but the open device "
+                        "exposes only "
                       + juce::String (audio.getNumActiveInputChannels()) + " input(s).";
             return false;
         }
@@ -2663,7 +2670,32 @@ namespace rrs
             }
 
             track->setName (channel.role);
-            writeTrackMapping (*track, InputMapping { channel.index - 1, 1, InputLayout::Mono });
+
+            // The session channel index (NN) is 1..N in selection order; the
+            // hardware input stays the REAL device input (sparse selections keep
+            // their mapping, cm reads `channels[].hardwareInput`).
+            writeTrackMapping (*track, InputMapping { channel.hardwareInput - 1, 1, InputLayout::Mono });
+            track->state.setProperty (idStudioChannel, channel.index, nullptr);
+        }
+
+        // Stereo pairs: track index == plan channel order - 1.
+        concertPairs.clear();
+
+        for (auto& pair : plan.getPairs())
+        {
+            int left = -1, right = -1;
+
+            for (size_t i = 0; i < plan.getChannels().size(); ++i)
+            {
+                if (plan.getChannels()[i].hardwareInput == pair.first)
+                    left = (int) plan.getChannels()[i].index - 1;
+
+                if (plan.getChannels()[i].hardwareInput == pair.second)
+                    right = (int) plan.getChannels()[i].index - 1;
+            }
+
+            if (left >= 0 && right >= 0 && left != right)
+                concertPairs.push_back ({ juce::jmin (left, right), juce::jmax (left, right) });
         }
 
         inputsConfigured = false;
@@ -2704,6 +2736,12 @@ namespace rrs
         studioWarnings.clear();
 
         installConcertRecordingNamer();
+
+        if (! concertPairs.empty())
+        {
+            applyConcertPairFolders();
+            writeConcertPairsToNotes();
+        }
 
         save();
         sendChangeMessage();
@@ -2750,6 +2788,114 @@ namespace rrs
         constexpr juce::int64 stableForMs = 1500;
         const auto now = juce::Time::currentTimeMillis();
         return deviceStableSinceMs > 0 && now - deviceStableSinceMs >= stableForMs;
+    }
+
+    int Session::getConcertPairPartner (int trackIndex) const noexcept
+    {
+        for (auto& pair : concertPairs)
+        {
+            if (pair.first == trackIndex)
+                return pair.second;
+
+            if (pair.second == trackIndex)
+                return pair.first;
+        }
+
+        return -1;
+    }
+
+    bool Session::isConcertPairLeader (int trackIndex) const noexcept
+    {
+        for (auto& pair : concertPairs)
+            if (pair.first == trackIndex)
+                return true;
+
+        return false;
+    }
+
+    bool Session::applyConcertPairFolders()
+    {
+        if (edit == nullptr || concertPairs.empty())
+            return false;
+
+        auto audioTracks = te::getAudioTracks (*edit);
+        bool created = false;
+
+        for (auto& pair : concertPairs)
+        {
+            if (pair.first < 0 || pair.second >= audioTracks.size())
+                continue;
+
+            auto* left = audioTracks[pair.first];
+            auto* right = audioTracks[pair.second];
+
+            if (left == nullptr || right == nullptr)
+                continue;
+
+            // One submix folder per pair: both mono tracks live inside it, so an
+            // insert on the pair is not duplicated per channel.
+            auto folder = edit->insertNewFolderTrack (te::TrackInsertPoint (left, nullptr),
+                                                      nullptr, /*asSubmix=*/true);
+
+            if (folder == nullptr)
+                continue;
+
+            folder->setName ("pair " + left->getName() + " + " + right->getName());
+            folder->state.setProperty (juce::Identifier ("rrsConcertPair"), true, nullptr);
+
+            edit->moveTrack (te::Track::Ptr (left), te::TrackInsertPoint (folder.get(), nullptr));
+            edit->moveTrack (te::Track::Ptr (right), te::TrackInsertPoint (folder.get(), left));
+            created = true;
+        }
+
+        if (created)
+            sendChangeMessage();
+
+        return created;
+    }
+
+    bool Session::writeConcertPairsToNotes()
+    {
+        if (concertSessionRoot == juce::File() || concertPairs.empty())
+            return false;
+
+        auto studioDir = concertSessionRoot.getChildFile ("studio");
+
+        if (! studioDir.createDirectory())
+            return false;
+
+        StudioProject::Notes notes;
+        notes.studioVersion = "raw-radio-studio";
+        notes.sourceKind = "recording-session";
+        notes.sourceRoot = concertSessionRoot.getFullPathName();
+        notes.recordingFile = "record.json";
+        notes.channelCount = (int) concertPairs.size() * 2;
+
+        for (auto& pair : concertPairs)
+        {
+            const auto leftRole = getTrackName (pair.first);
+            const auto rightRole = getTrackName (pair.second);
+
+            auto* group = new juce::DynamicObject();
+            group->setProperty ("id", "pair_" + leftRole);
+            group->setProperty ("kind", "stereo_pair");
+            group->setProperty ("leadRole", leftRole);
+
+            juce::Array<juce::var> roles;
+            roles.add (leftRole);
+            roles.add (rightRole);
+            group->setProperty ("roles", juce::var (roles));
+
+            juce::Array<juce::var> indices;
+            indices.add (pair.first);
+            indices.add (pair.second);
+            group->setProperty ("trackIndices", juce::var (indices));
+
+            notes.linkGroups.add (juce::var (group));
+        }
+
+        juce::String error;
+        return StudioProject::writeNotesFile (studioDir, notes, error);
     }
 
     bool Session::armConcertTracks()
@@ -3018,6 +3164,7 @@ namespace rrs
         // MIDI device rebuilds the playback context, which deadlocks while the
         // meters/edit are being torn down.
         concertSessionRoot = juce::File();
+        concertPairs.clear();
         concertUserStopped = false;
         concertTakeFinalized = false;
         concertTakeRolled = false;

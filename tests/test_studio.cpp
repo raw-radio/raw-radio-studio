@@ -27,6 +27,7 @@
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
+#include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
@@ -4905,68 +4906,140 @@ TEST_CASE ("ConcertRecorder trims a single long segment in place (equal lengths)
 
 //==============================================================================
 // Epic 9 (R2-A3): concert recording UI model (no GUI) and N-channel meters.
-TEST_CASE ("ConcertRecordSetup: presets, preview, validation and disk preflight")
+TEST_CASE ("ConcertRecordSetup: checkbox rows, presets, pairs, validation and preflight")
 {
     rrs::ConcertRecordSetup setup;
     setup.concert = "RAW Fest 2026";
 
-    SUBCASE ("presets fill the roles and keep a stable preview")
+    SUBCASE ("the device inputs become rows, all selected by default")
     {
-        setup.applyPreset ("board-2");
-        CHECK (setup.roles == juce::StringArray { "board_l", "board_r" });
+        setup.configureForDevice (18);
+        REQUIRE (setup.rows.size() == 18);
+        CHECK (setup.getSelectedCount() == 18);
+        CHECK (setup.rows[0].hardwareInput == 1);
+        CHECK (setup.rows[17].hardwareInput == 18);
+        CHECK (setup.rows[0].role == "kick");        // band-18 preset matches 18 inputs
+    }
 
+    SUBCASE ("a preset names its rows, selects exactly them and auto-pairs *_l/*_r")
+    {
+        setup.configureForDevice (18);
         setup.applyPreset ("band-18");
-        REQUIRE (setup.roles.size() == 18);
-        CHECK (setup.roles[0] == "kick");
-        CHECK (setup.roles[17] == "room_r");
+
+        CHECK (setup.getSelectedCount() == 18);
+        CHECK (setup.rows[16].role == "room_l");
+        CHECK (setup.rows[17].role == "room_r");
+        CHECK (setup.isPaired (16));                 // room_l + room_r
+        CHECK_FALSE (setup.isPaired (0));
 
         const auto preview = setup.preview();
         INFO (preview.error);
         REQUIRE (preview.isValid());
-        REQUIRE (preview.fileNames.size() == 18);
         CHECK (preview.fileNames[0] == "01_kick.wav");
         CHECK (preview.fileNames[17] == "18_room_r.wav");
-        CHECK (preview.warnings.isEmpty());
     }
 
-    SUBCASE ("a manual role list is sanitised and previewed like cm writes it")
+    SUBCASE ("a sparse selection keeps the hardware map and numbers 1..N")
     {
-        setup.presetId = "custom";
-        setup.roles = juce::StringArray { "Kick", "Room L", "../etc" };
+        setup.configureForDevice (18);
+        setup.selectAll (false);
+
+        for (int index : { 0, 1, 8, 9 })
+            setup.rows[(size_t) index].enabled = true;
+
+        setup.prunePairs();
 
         const auto preview = setup.preview();
         INFO (preview.error);
         REQUIRE (preview.isValid());
-        CHECK (preview.normalisedRoles == juce::StringArray { "kick", "room_l", "etc" });
-        CHECK (preview.fileNames == juce::StringArray { "01_kick.wav", "02_room_l.wav",
-                                                        "03_etc.wav" });
-        CHECK (preview.warnings.size() == 3);
+        REQUIRE (preview.fileNames.size() == 4);
+        CHECK (preview.fileNames[0] == "01_kick.wav");     // input 1
+        CHECK (preview.fileNames[1] == "02_snare.wav");    // input 2
+        CHECK (preview.fileNames[2] == "03_keys.wav");     // input 9
+        CHECK (preview.fileNames[3] == "04_vox1.wav");     // input 10
+
+        const auto request = setup.makeRequest (juce::File ("/tmp"), true);
+        REQUIRE (request.inputs.size() == 4);
+        CHECK (request.inputs[2] == 9);
+        CHECK (request.inputs[3] == 10);
+        CHECK (request.roles[2] == "keys");
     }
 
-    SUBCASE ("duplicate roles and empty lists are fatal, with a reason")
+    SUBCASE ("all / none / invert and pair pruning")
     {
-        setup.presetId = "custom";
-        setup.roles = juce::StringArray { "kick", "KICK" };
-        CHECK_FALSE (setup.preview().isValid());
-        CHECK (setup.preview().error.contains ("Duplicate"));
+        setup.configureForDevice (4);
+        setup.rows[0].role = "a";
+        setup.rows[1].role = "b";
+        setup.rows[2].role = "c";
+        setup.rows[3].role = "d";
+        setup.setPaired (0, true);
+        CHECK (setup.isPaired (0));
 
-        setup.roles = {};
-        CHECK_FALSE (setup.preview().isValid());
-        CHECK (setup.preview().error.contains ("at least one"));
+        setup.selectAll (false);
+        CHECK (setup.getSelectedCount() == 0);
+        CHECK_FALSE (setup.isPaired (0));            // pair dropped with the selection
 
-        juce::StringArray tooMany;
+        setup.invertSelection();
+        CHECK (setup.getSelectedCount() == 4);
 
-        for (int i = 0; i < 33; ++i)
-            tooMany.add ("r" + juce::String (i));
+        setup.setPaired (1, true);
+        CHECK (setup.isPaired (1));
+        setup.setPaired (2, true);                    // clears the neighbouring pair
+        CHECK_FALSE (setup.isPaired (1));
+        CHECK (setup.isPaired (2));
+    }
 
-        setup.roles = tooMany;
-        CHECK_FALSE (setup.preview().isValid());
-        CHECK (setup.preview().error.contains ("32"));
+    SUBCASE ("duplicates, an empty role and no selection are fatal with the row index")
+    {
+        setup.configureForDevice (4);
+        setup.rows[0].role = "kick";
+        setup.rows[1].role = "KICK";
+
+        auto preview = setup.preview();
+        CHECK_FALSE (preview.isValid());
+        CHECK (preview.error.contains ("Duplicate"));
+        REQUIRE (preview.duplicateRows.size() == 4);
+        CHECK (preview.duplicateRows[1]);
+
+        setup.rows[1].role = "snare";
+        setup.rows[2].role = "";
+        preview = setup.preview();
+        CHECK_FALSE (preview.isValid());
+        CHECK (preview.errorRow == 2);
+
+        setup.rows[2].role = "hat";
+        CHECK (setup.preview().isValid());
+
+        setup.selectAll (false);
+        preview = setup.preview();
+        CHECK_FALSE (preview.isValid());
+        CHECK (preview.error.contains ("at least one"));
+    }
+
+    SUBCASE ("settings round-trip keeps the selection, roles and pairs")
+    {
+        setup.configureForDevice (18);
+        setup.applyPreset ("band-18");
+        setup.rows[3].enabled = false;
+
+        rrs::ConcertRecordSetup restored;
+        juce::String error;
+        INFO (error);
+        REQUIRE (rrs::ConcertRecordSetup::fromVar (setup.toVar(), restored, error));
+
+        REQUIRE (restored.rows.size() == 18);
+        CHECK (restored.getSelectedCount() == 17);
+        CHECK (restored.rows[16].role == "room_l");
+        CHECK (restored.isPaired (16));
+        CHECK_FALSE (restored.rows[3].enabled);
+        CHECK (restored.concert == setup.concert);
     }
 
     SUBCASE ("the disk preflight uses the duration limit (or the 15 min reservation)")
     {
-        setup.roles = juce::StringArray { "r01", "r02" };
+        setup.configureForDevice (2);
+        setup.rows[0].role = "r01";
+        setup.rows[1].role = "r02";
         setup.durationMinutes = 60.0;
 
         const auto needed = rrs::ConcertSessionPlan::bytesForSeconds (2, 3600.0);
@@ -4974,7 +5047,6 @@ TEST_CASE ("ConcertRecordSetup: presets, preview, validation and disk preflight"
         CHECK (space.fits);
         CHECK (space.neededBytes == needed);
         CHECK (space.reserveBytes >= rrs::ConcertSessionPlan::minimumReserveBytes);
-        CHECK (space.message.isEmpty());
 
         space = setup.space (needed);
         CHECK_FALSE (space.fits);
@@ -5046,4 +5118,65 @@ TEST_CASE ("InputLevels keeps one peak/RMS slot per channel (up to 32)")
     levels.reset();
     CHECK (levels.peekPeak (0) == doctest::Approx (0.0f));
     CHECK (levels.peekPeak (6) == doctest::Approx (0.0f));
+}
+
+TEST_CASE ("clip move keeps its length and stops at the session end (R2-A3 drag fix)")
+{
+    using rrs::clipsnap::moveRange;
+
+    // Moving right keeps the length exactly (the old code let the end run past the
+    // viewport, where the clamped x-mapping pinned it to the right edge -> the clip
+    // looked like it was shrinking).
+    auto moved = moveRange (10.0, 30.0, 5.0, 0.0);
+    CHECK (moved.start == doctest::Approx (15.0));
+    CHECK (moved.length() == doctest::Approx (30.0));
+
+    // Moving left keeps the length too.
+    moved = moveRange (20.0, 10.0, -7.0, 60.0);
+    CHECK (moved.start == doctest::Approx (13.0));
+    CHECK (moved.length() == doctest::Approx (10.0));
+
+    // The clip cannot start before 0 (length preserved).
+    moved = moveRange (2.0, 8.0, -5.0, 60.0);
+    CHECK (moved.start == doctest::Approx (0.0));
+    CHECK (moved.length() == doctest::Approx (8.0));
+
+    // Variant (b): the clip stops as a whole at the session end, never shrinks.
+    moved = moveRange (50.0, 20.0, 100.0, 60.0);
+    CHECK (moved.start == doctest::Approx (40.0));
+    CHECK (moved.end == doctest::Approx (60.0));
+    CHECK (moved.length() == doctest::Approx (20.0));
+
+    // A clip longer than the session simply sits at 0 (still the same length).
+    moved = moveRange (5.0, 90.0, 50.0, 60.0);
+    CHECK (moved.start == doctest::Approx (0.0));
+    CHECK (moved.length() == doctest::Approx (90.0));
+
+    // Unknown session length (0) -> only the left edge is clamped.
+    moved = moveRange (10.0, 10.0, 1000.0, 0.0);
+    CHECK (moved.start == doctest::Approx (1010.0));
+    CHECK (moved.length() == doctest::Approx (10.0));
+}
+
+TEST_CASE ("the meter panel picks its source from the transport state (R2-A3)")
+{
+    using rrs::meterpanel::Source;
+    using rrs::meterpanel::decide;
+
+    // Recording or monitoring -> the live inputs, whatever else is happening.
+    CHECK (decide (true, false, false, 0.0f, 0.0f) == Source::input);
+    CHECK (decide (false, true, false, 0.0f, 0.5f) == Source::input);
+    CHECK (decide (true, true, true, 0.0f, 0.5f) == Source::input);
+
+    // Playback (nothing armed) -> the master bus.
+    CHECK (decide (false, false, true, 0.5f, 0.0f) == Source::master);
+    CHECK (decide (false, false, true, 0.0f, 0.0f) == Source::master);
+
+    // Idle and silent -> collapsed (no fake levels).
+    CHECK (decide (false, false, false, 0.0f, 0.0f) == Source::collapsed);
+
+    // Idle but something still flows (e.g. a monitor left on) -> show that bus.
+    CHECK (decide (false, false, false, 0.2f, 0.0f) == Source::input);
+    CHECK (decide (false, false, false, 0.0f, 0.2f) == Source::master);
+    CHECK (decide (false, false, false, 0.2f, 0.5f) == Source::master);
 }

@@ -63,6 +63,13 @@ namespace rrs
         juce::String presetId;          ///< Display only (never written to the document).
         juce::StringArray roles;        ///< 1..32 raw roles, one per channel.
         juce::StringArray names;        ///< Optional display names (same count).
+        /** 1-based device input per role (same count). Empty = identity map
+            (role i comes from input i). A sparse map (1,2,9,10) keeps the session
+            channels numbered 1..N while `hardwareInput` stays the real input. */
+        std::vector<int> inputs;
+        /** Adjacent hardware-input pairs edited as one strip (`room_l`+`room_r`).
+            The take is still two mono files. */
+        std::vector<std::pair<int, int>> pairs;
 
         // Device snapshot (filled by `Session` from the live engine).
         juce::String deviceKind;        ///< e.g. `XR18` (free form, non-empty).
@@ -155,6 +162,7 @@ namespace rrs
         bool getSynchronousHashes() const noexcept                    { return synchronousHashes; }
 
         const std::vector<ConcertChannel>& getChannels() const noexcept { return channels; }
+        const std::vector<std::pair<int, int>>& getPairs() const noexcept { return pairs; }
 
         /** `<root>/record.json`. */
         juce::File getRecordFile() const;
@@ -177,6 +185,7 @@ namespace rrs
         bool synchronousHashes = false;
         double durationLimitSeconds = 0.0;
         std::vector<ConcertChannel> channels;
+        std::vector<std::pair<int, int>> pairs;   ///< Hardware-input pairs (1-based).
     };
 
     /** Writes one concert session: `record.json`, `journal.jsonl` and the

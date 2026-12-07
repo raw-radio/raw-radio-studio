@@ -56,6 +56,22 @@ namespace rrs::timeline_view
         return left + (int) std::lround (juce::jlimit (0.0, 1.0, frac) * (double) spanPx);
     }
 
+    /** Same map as `xForTime`, but WITHOUT the strip clamp: material outside the
+        window keeps its true x (negative or past the right edge). The dragged clip
+        uses this so moving it out of view never looks like it is shrinking — the
+        component clips the drawing, the geometry stays honest. */
+    inline int xForTimeUnclamped (double seconds, Window window, juce::Rectangle<int> area) noexcept
+    {
+        const auto left = area.getX() + hInset;
+        const auto right = area.getRight() - hInset;
+        const auto spanPx = juce::jmax (1, right - left);
+        const auto frac = window.spanSeconds > 0.0
+                              ? (seconds - window.originSeconds) / window.spanSeconds
+                              : 0.0;
+
+        return left + (int) std::lround (frac * (double) spanPx);
+    }
+
     /** Inverse of `xForTime`: the time under an x position. */
     inline double timeForX (int x, Window window, juce::Rectangle<int> area) noexcept
     {

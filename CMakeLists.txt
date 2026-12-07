@@ -216,6 +216,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/WavRepair.cpp
     src/ui/ConcertRecordDialog.cpp
     src/ui/ConcertTracksPanel.cpp
+    src/ui/MeterPanel.cpp
     src/ui/DevicePanel.cpp
     src/ui/InputMeter.cpp
     src/ui/MixerPanel.cpp
@@ -486,6 +487,13 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
         COMMAND ${Python3_EXECUTABLE}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_device_loss.py"
                 "${_rrs_fake_no_device}" --expect-skip)
+
+    # The UI strings must stay ASCII: the app's LookAndFeel font has no glyph for
+    # typographic punctuation (U+2026 renders as "tofu" in the menus).
+    add_test(NAME raw_radio_studio_ui_ascii
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ui_ascii.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------

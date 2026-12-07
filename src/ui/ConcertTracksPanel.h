@@ -22,7 +22,9 @@ namespace rrs
     class ConcertChannelStrip final : public juce::Component
     {
     public:
-        ConcertChannelStrip (Session& session, int trackIndex);
+        /** @param partnerTrack  the paired track (stereo pair: one strip, two
+                                meters, arm/mute applied to both), or -1. */
+        ConcertChannelStrip (Session& session, int trackIndex, int partnerTrack = -1);
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -37,8 +39,9 @@ namespace rrs
 
         juce::Label indexLabel, roleLabel, inputLabel, stateLabel;
         juce::TextButton armButton { "Arm" }, muteButton { "M" };
-        float meterDb = -100.0f;
-        float peakHoldDb = -100.0f;
+        const int partner = -1;
+        float meterDb[2] { -100.0f, -100.0f };
+        float peakHoldDb[2] { -100.0f, -100.0f };
         bool recording = false;
         bool hasSignal = false;
 

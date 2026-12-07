@@ -1,14 +1,17 @@
 // raw-radio-studio — "Record a concert session" dialog (Epic 9, R2-A3).
 //
 // A thin view over `ConcertRecordSetup`: destination folder (chosen by the
-// caller), concert name/slug, optional duration limit, role preset or a manual
-// role list, the `NN_<role>.wav` preview, validation and the disk preflight. The
-// dialog never starts anything itself — `onAccept` receives the validated setup
-// and MainComponent runs `Session::beginConcertRecording`.
+// caller), concert name/slug, optional duration limit, role preset, and a
+// CHECKBOX LIST with one row per device input (`№ входа | [x] писать | роль |
+// NN_<role>.wav | пара`), plus all/none/invert, duplicate highlighting, the disk
+// preflight and the remaining-time preview. Nothing is recorded until `onAccept`.
 
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+
+#include <memory>
+#include <vector>
 
 #include "studio/ConcertRecordSetup.h"
 
@@ -21,8 +24,6 @@ namespace rrs
                              juce::File parentDirectory,
                              std::function<void (const ConcertRecordSetup&)> onAccept);
 
-        /** Shows the dialog modally over `owner`; `onAccept` runs only when the
-            setup is valid and the disk preflight passes. */
         static void launch (juce::Component* owner,
                             ConcertRecordSetup setup,
                             juce::File parentDirectory,
@@ -32,32 +33,35 @@ namespace rrs
         void resized() override;
 
     private:
+        class RoleRow;
+        friend class RoleRow;
+
         void applyEditorsToSetup();
+        void rebuildRows();
         void refresh ();
+        void onRowEdited (int rowIndex);
+        void onRowPaired (int rowIndex, bool shouldPair);
 
         ConcertRecordSetup setup;
         const juce::File parent;
         std::function<void (const ConcertRecordSetup&)> accepted;
 
-        juce::Label title;
-        juce::Label destinationLabel;
+        juce::Label title, destinationLabel;
         juce::Label concertLabel { {}, "Concert name" };
         juce::Label slugLabel { {}, "Session folder (a-z, 0-9, -)" };
         juce::Label durationLabel { {}, "Duration limit, min (empty = no limit)" };
         juce::Label presetLabel { {}, "Channel preset" };
-        juce::Label rolesLabel { {}, "Roles (comma separated, one per channel)" };
+        juce::Label inputsLabel { {}, "Inputs to record" };
         juce::Label previewTitle { {}, "Files" };
-        juce::Label preview;
-        juce::Label spaceLabel;
-        juce::Label errorLabel;
+        juce::Label preview, spaceLabel, errorLabel;
 
-        juce::TextEditor concertEditor;
-        juce::TextEditor slugEditor;
-        juce::TextEditor durationEditor;
+        juce::TextEditor concertEditor, slugEditor, durationEditor, rolesHelp;
         juce::ComboBox presetBox;
-        juce::TextEditor rolesEditor;
-        juce::TextButton recordButton { "Record" };
-        juce::TextButton cancelButton { "Cancel" };
+        juce::TextButton allButton { "All" }, noneButton { "None" }, invertButton { "Invert" };
+        juce::TextButton recordButton { "Record" }, cancelButton { "Cancel" };
+        juce::Viewport rowsViewport;
+        juce::Component rowsContent;
+        std::vector<std::unique_ptr<RoleRow>> rowComponents;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ConcertRecordDialog)
     };

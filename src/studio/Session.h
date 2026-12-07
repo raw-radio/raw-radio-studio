@@ -310,6 +310,16 @@ namespace rrs
             Exposed for the UI/headless status lines and for the tests. */
         const ConcertRecorder* getConcertRecorder() const noexcept { return concertRecorder.get(); }
 
+        /** Stereo pairs of a concert session, as TRACK index pairs (a pair is
+            edited/monitored as one strip; the take stays two mono files). */
+        const std::vector<std::pair<int, int>>& getConcertPairs() const noexcept { return concertPairs; }
+
+        /** Partner track of `trackIndex` in a stereo pair, or -1. */
+        int getConcertPairPartner (int trackIndex) const noexcept;
+
+        /** True when `trackIndex` starts a pair (the strip that draws both meters). */
+        bool isConcertPairLeader (int trackIndex) const noexcept;
+
         /** Current transport position in seconds (0 when there is no session). */
         double getPositionSeconds() const;
 
@@ -1429,6 +1439,13 @@ namespace rrs
         bool concertTakeRolled = false;
         /** Waiting for the engine to close the take files (size-settled). */
         bool concertSettling = false;
+        /** Concert stereo pairs (track index pairs) and the submix folders that
+            carry their insert chain. */
+        std::vector<std::pair<int, int>> concertPairs;
+        /** Applies `concertPairs`: moves each pair into one submix folder (so an
+            insert on the pair is not duplicated) and writes `studio/notes.json`. */
+        bool applyConcertPairFolders();
+        bool writeConcertPairsToNotes();
         /** Arming is retried until the engine has bound the input devices. */
         bool concertArmPending = false;
         /** Device/MIDI-list signature of the last timer tick and when it last

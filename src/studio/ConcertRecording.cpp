@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <ctime>
+#include <set>
 #include <limits>
 #include <thread>
 
@@ -592,10 +593,33 @@ namespace rrs
             return false;
         }
 
+        if (! request.inputs.empty() && (int) request.inputs.size() != request.roles.size())
+        {
+            error = "The input map has " + juce::String ((int) request.inputs.size())
+                  + " entries for " + juce::String (request.roles.size()) + " roles.";
+            return false;
+        }
+
         juce::StringArray seenRoles;
+        std::set<int> usedInputs;
 
         for (int i = 0; i < request.roles.size(); ++i)
         {
+            const int hardwareInput = request.inputs.empty() ? i + 1 : request.inputs[(size_t) i];
+
+            if (hardwareInput < 1 || hardwareInput > maxChannels)
+            {
+                error = "Channel " + juce::String (i + 1) + " maps to input "
+                      + juce::String (hardwareInput) + " (must be 1.." + juce::String (maxChannels) + ").";
+                return false;
+            }
+
+            if (! usedInputs.insert (hardwareInput).second)
+            {
+                error = "Input " + juce::String (hardwareInput) + " is used by more than one channel.";
+                return false;
+            }
+
             const auto rawRole = request.roles[i].trim();
             const auto role = sanitizeRole (rawRole);
 
@@ -617,12 +641,28 @@ namespace rrs
             ConcertChannel channel;
             channel.index = i + 1;
             channel.role = role;
-            channel.hardwareInput = i + 1;
+            channel.hardwareInput = hardwareInput;
             channel.name = i < request.names.size() && request.names[i].trim().isNotEmpty()
                                ? request.names[i].trim()
                                : role;
 
             plan.channels.push_back (channel);
+        }
+
+        // Pairs must reference two selected inputs and be adjacent.
+        std::set<int> selectedInputs;
+
+        for (auto& ch : plan.channels)
+            selectedInputs.insert (ch.hardwareInput);
+
+        for (auto& pair : request.pairs)
+        {
+            if (! selectedInputs.count (pair.first) || ! selectedInputs.count (pair.second)
+                || pair.first == pair.second)
+                continue;
+
+            plan.pairs.push_back ({ juce::jmin (pair.first, pair.second),
+                                    juce::jmax (pair.first, pair.second) });
         }
 
         plan.root = request.parentDirectory.getChildFile (slug);

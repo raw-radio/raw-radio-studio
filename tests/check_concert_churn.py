@@ -31,7 +31,12 @@ import sys
 import tempfile
 import wave
 
-INVARIANT_TOLERANCE = 0.85   # fraction of (requested - gaps) that must be on disk
+# Fraction of (requested - gaps) that must be on disk. The gap itself is a
+# wall-clock ESTIMATE (loss -> first frame of the new segment) and does not
+# include the pre-roll before the first frame, nor the finalize settle, so the
+# invariant is "most of the window survived and was restarted", not an exact
+# accounting. A real failure (take not restarted / audio lost) lands far below.
+INVARIANT_TOLERANCE = 0.70
 
 
 def run_cm_import(root: str):

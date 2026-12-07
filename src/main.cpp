@@ -405,7 +405,7 @@ namespace
         if (capturedFrames <= 0)
         {
             std::cerr << "error: the device delivered no audio frames. On macOS this is "
-                         "usually a microphone (TCC) permission denial — grant mic access "
+                         "usually a microphone (TCC) permission denial - grant mic access "
                          "to raw-radio-studio in System Settings > Privacy & Security > "
                          "Microphone, or run from a terminal that has permission."
                       << std::endl;

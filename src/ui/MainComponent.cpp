@@ -75,7 +75,8 @@ namespace rrs
         selectionLabel.setText ("No region selected", juce::dontSendNotification);
 
         addAndMakeVisible (titleLabel);
-        addAndMakeVisible (inputMeter);
+        addAndMakeVisible (meterPanel);
+        meterPanel.setWidthChangedCallback ([this] { resized(); });
         addAndMakeVisible (mixerPanel);
         addChildComponent (concertTracksPanel);
         concertTracksPanel.setRemainingProvider ([this]
@@ -125,7 +126,7 @@ namespace rrs
             selectTrack (trackIndex);
             pluginBrowser.setTargetTrack (trackIndex);
             showStatus ("Created a new MIDI track \"" + session.getTrackName (trackIndex)
-                        + "\" for the instrument — your input track and its monitoring are untouched.");
+                        + "\" for the instrument - your input track and its monitoring are untouched.");
         };
         routingPanel.onClose = [this] { routingPanel.setVisible (false); };
 
@@ -233,8 +234,8 @@ namespace rrs
         removeTrackButton.setIconName ("trash");
         removeTrackButton.setIconOnly (true);
         removeTrackButton.setTooltip ("Remove track (deletes the whole track and all its "
-                                      "clips). Removes the selected track — click a lane header "
-                                      "to select one, even a track with no clips — or the last "
+                                      "clips). Removes the selected track - click a lane header "
+                                      "to select one, even a track with no clips - or the last "
                                       "track when none is selected. Use it to remove an imported "
                                       "backing track. To delete only a clip, use Delete.");
 
@@ -1102,8 +1103,8 @@ namespace rrs
             return;
 
         juce::PopupMenu menu;
-        menu.addItem (1, "Open concert session…");
-        menu.addItem (2, "Record a concert session…");
+        menu.addItem (1, "Open concert session...");
+        menu.addItem (2, "Record a concert session...");
 
         auto safeThis = juce::Component::SafePointer<MainComponent> (this);
 
@@ -1234,14 +1235,15 @@ namespace rrs
 
                                       const int deviceChannels = juce::jmax (1, audio.getNumActiveInputChannels());
 
+                                      setup.configureForDevice (deviceChannels);
+
                                       for (auto& id : ConcertRecordSetup::presetIds())
                                           if (ConcertRecordSetup::presetRoles (id).size() == deviceChannels)
+                                          {
                                               setup.presetId = id;
-
-                                      setup.applyPreset (setup.presetId);
-
-                                      if (setup.roles.isEmpty() || setup.presetId == "custom")
-                                          setup.roles = ConcertRecordSetup::defaultRolesForChannelCount (deviceChannels);
+                                              setup.applyPreset (id);
+                                              break;
+                                          }
 
                                       ConcertRecordDialog::launch (this, setup, parent,
                                           [this, parent] (const ConcertRecordSetup& accepted)
@@ -2397,8 +2399,18 @@ namespace rrs
                                 fadeOut = dragPreviewFadeOut;
                             }
 
-                            const auto x1 = Timeline::xForTime (startSeconds, window, trackTimelineArea);
-                            const auto x2 = Timeline::xForTime (endSeconds, window, trackTimelineArea);
+                            // The dragged clip keeps its true geometry even when it
+                            // leaves the window: `xForTime` clamps (right for clips
+                            // that merely sit off-screen), the drag preview must not
+                            // be clamped or it would look like it shrinks.
+                            const auto x1 = isDraggedClip
+                                                ? timeline_view::xForTimeUnclamped (startSeconds, window,
+                                                                                    trackTimelineArea)
+                                                : Timeline::xForTime (startSeconds, window, trackTimelineArea);
+                            const auto x2 = isDraggedClip
+                                                ? timeline_view::xForTimeUnclamped (endSeconds, window,
+                                                                                    trackTimelineArea)
+                                                : Timeline::xForTime (endSeconds, window, trackTimelineArea);
                             auto r = juce::Rectangle<int> (x1, clipBand.getY(),
                                                            juce::jmax (3, x2 - x1),
                                                            clipBand.getHeight());
@@ -2763,7 +2775,7 @@ namespace rrs
         }
 
         auto middle = bottom;
-        inputMeter.setBounds (middle.removeFromRight (180).reduced (2));
+        meterPanel.setBounds (middle.removeFromRight (meterPanel.getPreferredWidth()).reduced (2));
         middle.removeFromRight (6);
 
         // Lane scrollbar gutter on the right edge of the lanes, left of the meter
@@ -3240,7 +3252,7 @@ namespace rrs
                 if (liveRect.contains (e.getPosition()))
                 {
                     showStatus (session.getTrackName (index)
-                                + " is recording — the take keeps running. Click the arm control to stop it.");
+                                + " is recording - the take keeps running. Click the arm control to stop it.");
                     return;
                 }
             }
@@ -3296,8 +3308,15 @@ namespace rrs
             case ClipDragMode::move:
             {
                 const auto clipLength = dragOriginalEnd - dragOriginalStart;
-                dragPreviewStart = juce::jmax (0.0, dragOriginalStart + delta);
-                dragPreviewEnd = dragPreviewStart + clipLength;
+
+                // Variant (b): the clip moves as a whole, keeps its exact length and
+                // stops before the session end. It is never "squeezed" by the
+                // viewport (the old `jmax(0, …)`-only clamp let the end run past the
+                // window, where `xForTime` pinned it to the right edge).
+                const auto move = clipsnap::moveRange (dragOriginalStart, clipLength, delta,
+                                                       session.getTimelineLengthSeconds());
+                dragPreviewStart = move.start;
+                dragPreviewEnd = move.end;
 
                 if (snapping)
                 {

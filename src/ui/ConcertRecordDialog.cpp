@@ -9,10 +9,102 @@ namespace rrs
 {
     namespace
     {
-        constexpr int rowHeight = 26;
+        constexpr int rowHeight = 28;
         constexpr int gap = 6;
     }
 
+    //==============================================================================
+    class ConcertRecordDialog::RoleRow final : public juce::Component
+    {
+    public:
+        RoleRow (ConcertRecordDialog& ownerDialog, int rowIndex)
+            : dialog (ownerDialog), index (rowIndex)
+        {
+            inputLabel.setFont (brand::monoRegular (12.0f));
+            inputLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+            addAndMakeVisible (inputLabel);
+
+            enabledBox.setButtonText ({});
+            enabledBox.setTooltip ("Record this device input");
+            enabledBox.onClick = [this] { dialog.onRowEdited (index); };
+            addAndMakeVisible (enabledBox);
+
+            roleEditor.setFont (brand::monoRegular (12.0f));
+            roleEditor.setSelectAllWhenFocused (true);
+            roleEditor.onTextChange = [this] { dialog.onRowEdited (index); };
+            addAndMakeVisible (roleEditor);
+
+            pairBox.setButtonText ("pair");
+            pairBox.setTooltip ("Edit and monitor this input together with the next one "
+                                "(stereo pair); the take stays two mono files");
+            pairBox.onClick = [this] { dialog.onRowPaired (index, pairBox.getToggleState()); };
+            addAndMakeVisible (pairBox);
+
+            preview.setFont (brand::monoRegular (11.0f));
+            preview.setColour (juce::Label::textColourId, brand::textSecondary);
+            addAndMakeVisible (preview);
+        }
+
+        void update (const ConcertRecordSetup::ChannelRow& row, int channelNumber,
+                     bool isDuplicate, bool canPair)
+        {
+            inputLabel.setText (juce::String (row.hardwareInput).paddedLeft ('0', 2),
+                                juce::dontSendNotification);
+            enabledBox.setToggleState (row.enabled, juce::dontSendNotification);
+            roleEditor.setText (row.role, false);
+            roleEditor.setColour (juce::TextEditor::textColourId,
+                                  isDuplicate ? juce::Colour (0xffe06c6c) : brand::textPrimary);
+            pairBox.setToggleState (row.paired, juce::dontSendNotification);
+            pairBox.setEnabled (canPair && row.enabled);
+
+            if (row.enabled)
+                preview.setText ("> " + juce::String (channelNumber).paddedLeft ('0', 2) + "_"
+                                     + ConcertSessionPlan::sanitizeRole (row.role) + ".wav",
+                                 juce::dontSendNotification);
+            else
+                preview.setText ("not recorded", juce::dontSendNotification);
+
+            preview.setColour (juce::Label::textColourId,
+                               row.enabled ? brand::textSecondary : juce::Colour (0xff6b6b6b));
+        }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (2, 2);
+
+            inputLabel.setBounds (area.removeFromLeft (28));
+            enabledBox.setBounds (area.removeFromLeft (26));
+            pairBox.setBounds (area.removeFromRight (74));
+            area.removeFromRight (6);
+            preview.setBounds (area.removeFromRight (150));
+            roleEditor.setBounds (area);
+        }
+
+        int getIndex() const noexcept { return index; }
+        juce::String getRole() const { return roleEditor.getText().trim(); }
+        bool isEnabledRow() const { return enabledBox.getToggleState(); }
+
+        void paintDuplicate()
+        {
+            roleEditor.setColour (juce::TextEditor::textColourId, juce::Colour (0xffe06c6c));
+            repaint();
+        }
+
+        void clearDuplicate()
+        {
+            roleEditor.setColour (juce::TextEditor::textColourId, brand::textPrimary);
+            repaint();
+        }
+
+    private:
+        ConcertRecordDialog& dialog;
+        const int index;
+        juce::Label inputLabel, preview;
+        juce::ToggleButton enabledBox, pairBox;
+        juce::TextEditor roleEditor;
+    };
+
+    //==============================================================================
     ConcertRecordDialog::ConcertRecordDialog (ConcertRecordSetup initialSetup,
                                               juce::File parentDirectory,
                                               std::function<void (const ConcertRecordSetup&)> onAccept)
@@ -20,22 +112,20 @@ namespace rrs
         , parent (std::move (parentDirectory))
         , accepted (std::move (onAccept))
     {
-        setSize (620, 560);
-        setLookAndFeel (nullptr);
+        setSize (720, 620);
 
         title.setText ("Record a concert session", juce::dontSendNotification);
         title.setFont (brand::uiSemiBold (18.0f));
         title.setColour (juce::Label::textColourId, brand::textPrimary);
         addAndMakeVisible (title);
 
-        destinationLabel.setText ("Destination: " + parent.getFullPathName()
-                                      + " / <session folder>",
+        destinationLabel.setText ("Destination: " + parent.getFullPathName() + " / <session folder>",
                                   juce::dontSendNotification);
         destinationLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         destinationLabel.setFont (brand::monoRegular (12.0f));
         addAndMakeVisible (destinationLabel);
 
-        for (auto* label : { &concertLabel, &slugLabel, &durationLabel, &presetLabel, &rolesLabel })
+        for (auto* label : { &concertLabel, &slugLabel, &durationLabel, &presetLabel, &inputsLabel })
         {
             label->setColour (juce::Label::textColourId, brand::textSecondary);
             label->setFont (brand::monoRegular (12.0f));
@@ -68,36 +158,31 @@ namespace rrs
                 presetBox.addItem (id, itemId++);
         }
 
-        {
-            const auto ids = ConcertRecordSetup::presetIds();
-            const auto index = ids.indexOf (setup.presetId);
-            presetBox.setSelectedId (index >= 0 ? index + 2 : 1, juce::dontSendNotification);
-        }
-
         presetBox.onChange = [this]
         {
             const auto ids = ConcertRecordSetup::presetIds();
             const auto selected = presetBox.getSelectedId();
 
             if (selected >= 2 && selected - 2 < ids.size())
-            {
                 setup.applyPreset (ids[selected - 2]);
-                rolesEditor.setText (setup.roles.joinIntoString (","), false);
-            }
             else
-            {
                 setup.presetId = "custom";
-            }
 
-            refresh();
+            rebuildRows();
         };
 
         addAndMakeVisible (presetBox);
 
-        rolesEditor.setMultiLine (true, true);
-        rolesEditor.setText (setup.roles.joinIntoString (","));
-        rolesEditor.onTextChange = [this] { refresh(); };
-        addAndMakeVisible (rolesEditor);
+        allButton.onClick = [this] { setup.selectAll (true); rebuildRows(); };
+        noneButton.onClick = [this] { setup.selectAll (false); rebuildRows(); };
+        invertButton.onClick = [this] { setup.invertSelection(); rebuildRows(); };
+        addAndMakeVisible (allButton);
+        addAndMakeVisible (noneButton);
+        addAndMakeVisible (invertButton);
+
+        rowsViewport.setViewedComponent (&rowsContent, false);
+        rowsViewport.setScrollBarsShown (true, false);
+        addAndMakeVisible (rowsViewport);
 
         previewTitle.setFont (brand::uiSemiBold (13.0f));
         previewTitle.setColour (juce::Label::textColourId, brand::textPrimary);
@@ -141,7 +226,7 @@ namespace rrs
         addAndMakeVisible (recordButton);
         addAndMakeVisible (cancelButton);
 
-        refresh();
+        rebuildRows();
     }
 
     void ConcertRecordDialog::launch (juce::Component* owner,
@@ -175,25 +260,75 @@ namespace rrs
         const auto selected = presetBox.getSelectedId();
         setup.presetId = selected >= 2 && selected - 2 < ids.size() ? ids[selected - 2] : "custom";
 
-        juce::StringArray roles;
-        roles.addTokens (rolesEditor.getText(), ",;\n", "");
-        roles.trim();
-        roles.removeEmptyStrings();
-        setup.roles = roles;
+        for (auto& row : rowComponents)
+            if (row != nullptr && row->getIndex() < (int) setup.rows.size())
+            {
+                auto& target = setup.rows[(size_t) row->getIndex()];
+                target.enabled = row->isEnabledRow();
+                target.role = row->getRole();
+            }
+
+        setup.prunePairs();
     }
 
-    void ConcertRecordDialog::refresh()
+    void ConcertRecordDialog::onRowEdited (int)
     {
         applyEditorsToSetup();
+        refresh();
+    }
 
+    void ConcertRecordDialog::onRowPaired (int rowIndex, bool shouldPair)
+    {
+        applyEditorsToSetup();
+        setup.setPaired (rowIndex, shouldPair);
+        rebuildRows();
+    }
+
+    void ConcertRecordDialog::rebuildRows()
+    {
+        rowComponents.clear();
+        rowsContent.removeAllChildren();
+
+        const auto previewResult = setup.preview();
+        int channelNumber = 0;
+
+        for (int i = 0; i < (int) setup.rows.size(); ++i)
+        {
+            const auto& row = setup.rows[(size_t) i];
+
+            if (row.enabled)
+                ++channelNumber;
+
+            auto component = std::make_unique<RoleRow> (*this, i);
+            const bool duplicate = i < (int) previewResult.duplicateRows.size()
+                                 && previewResult.duplicateRows[(size_t) i];
+            const bool canPair = i + 1 < (int) setup.rows.size();
+
+            component->update (row, channelNumber, duplicate, canPair);
+            rowsContent.addAndMakeVisible (*component);
+            rowComponents.push_back (std::move (component));
+        }
+
+        resized();
+        refresh();
+    }
+
+    void ConcertRecordDialog::refresh ()
+    {
         const auto result = setup.preview();
+
+        {
+            const auto ids = ConcertRecordSetup::presetIds();
+            const auto index = ids.indexOf (setup.presetId);
+            presetBox.setSelectedId (index >= 0 ? index + 2 : 1, juce::dontSendNotification);
+        }
 
         juce::StringArray lines;
 
         for (int i = 0; i < result.fileNames.size(); ++i)
             lines.add ("  audiofiles/" + result.fileNames[i]);
 
-        preview.setText (lines.isEmpty() ? juce::String ("  (no channels)")
+        preview.setText (lines.isEmpty() ? juce::String ("  (no channels selected)")
                                          : lines.joinIntoString ("\n"),
                          juce::dontSendNotification);
 
@@ -227,7 +362,20 @@ namespace rrs
         errorLabel.setText (problems.joinIntoString ("\n"), juce::dontSendNotification);
 
         recordButton.setEnabled (result.isValid() && space.fits);
-        resized();
+
+        for (auto& row : rowComponents)
+        {
+            if (row == nullptr || row->getIndex() >= (int) result.duplicateRows.size())
+                continue;
+
+            // Re-apply the duplicate highlight (the preview is the source of truth).
+            const bool duplicate = result.duplicateRows[(size_t) row->getIndex()];
+
+            if (duplicate)
+                row->paintDuplicate();
+            else
+                row->clearDuplicate();
+        }
     }
 
     void ConcertRecordDialog::paint (juce::Graphics& g)
@@ -240,14 +388,13 @@ namespace rrs
         auto area = getLocalBounds().reduced (16);
 
         title.setBounds (area.removeFromTop (24));
-        area.removeFromTop (2);
         destinationLabel.setBounds (area.removeFromTop (16));
-        area.removeFromTop (8);
+        area.removeFromTop (6);
 
-        auto row = [&area] (juce::Label& label, juce::Component& field)
+        auto row = [&area] (juce::Label& label, juce::Component& field, int labelWidth = 180)
         {
             auto line = area.removeFromTop (rowHeight);
-            label.setBounds (line.removeFromLeft (200));
+            label.setBounds (line.removeFromLeft (labelWidth));
             field.setBounds (line);
             area.removeFromTop (gap);
         };
@@ -257,16 +404,34 @@ namespace rrs
         row (durationLabel, durationEditor);
         row (presetLabel, presetBox);
 
-        rolesLabel.setBounds (area.removeFromTop (16));
-        rolesEditor.setBounds (area.removeFromTop (72));
+        auto inputsHeader = area.removeFromTop (rowHeight);
+        inputsLabel.setBounds (inputsHeader.removeFromLeft (120));
+        invertButton.setBounds (inputsHeader.removeFromRight (90));
+        inputsHeader.removeFromRight (4);
+        noneButton.setBounds (inputsHeader.removeFromRight (90));
+        inputsHeader.removeFromRight (4);
+        allButton.setBounds (inputsHeader.removeFromRight (90));
         area.removeFromTop (gap);
+
+        rowsViewport.setBounds (area.removeFromTop (juce::jmin (240, juce::jmax (120, area.getHeight() - 220))));
+        area.removeFromTop (gap);
+
+        int y = 0;
+
+        for (auto& rowComponent : rowComponents)
+        {
+            rowComponent->setBounds (0, y, juce::jmax (200, rowsViewport.getWidth() - 16), rowHeight);
+            y += rowHeight;
+        }
+
+        rowsContent.setSize (juce::jmax (200, rowsViewport.getWidth() - 16), juce::jmax (y, 1));
 
         previewTitle.setBounds (area.removeFromTop (16));
-        preview.setBounds (area.removeFromTop (86));
+        preview.setBounds (area.removeFromTop (juce::jmin (86, juce::jmax (30, area.getHeight() - 100))));
         area.removeFromTop (gap);
 
-        spaceLabel.setBounds (area.removeFromTop (32));
-        errorLabel.setBounds (area.removeFromTop (32));
+        spaceLabel.setBounds (area.removeFromTop (30));
+        errorLabel.setBounds (area.removeFromTop (30));
 
         auto buttons = area.removeFromBottom (32);
         cancelButton.setBounds (buttons.removeFromRight (110));

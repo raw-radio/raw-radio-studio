@@ -30,6 +30,7 @@
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
 #include "ui/ConcertTracksPanel.h"
+#include "ui/MeterPanel.h"
 #include "ui/PluginBrowser.h"
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
@@ -309,8 +310,9 @@ namespace rrs
         AudioEngine audio;
         Session session { audio };
         DevicePanel devicePanel { audio };
-        InputMeter inputMeter { session.getInputLevels(),
-                                [this] { return audio.getNumActiveInputChannels(); } };
+        /** Epic 9 (R2-A3): source-aware right-hand meter. Live inputs while
+            recording/monitoring, master during playback, collapsed when idle. */
+        MeterPanel meterPanel { session };
         MixerPanel mixerPanel { session };
 
         /** Epic 8 phase 1a: the device panel moves from a full-width top region
