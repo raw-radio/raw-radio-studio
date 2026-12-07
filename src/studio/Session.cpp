@@ -1760,7 +1760,37 @@ namespace rrs
         if (persist)
             writeInterruptionMarker();
 
+        // R2-A3d: a playback-only session must be audible: keep/reopen the audio
+        // device and allocate the playback context (nothing is armed here, so no
+        // input path is needed for playback).
+        if (persist)
+            ensureAudioDeviceOpen();
+
         configureTracks();
+
+        // R2-A3d: the studio edit of a recorded session can still reference the
+        // RAW take files (`studio/Recordings/*` from an ordinary record pass, or
+        // the deleted `.take/` segments). Point every channel at the canonical
+        // `audiofiles/NN_<role>.wav` from `record.json` (or `raw/tracks` for a cm
+        // project) — idempotent, and it never touches an already canonical clip.
+        if (persist)
+        {
+            const auto remapped = remapConcertClipsToCanonical (project.getChannels());
+
+            if (remapped)
+                studioWarnings.add ("Clip sources were re-pointed at the canonical "
+                                    "audiofiles/*.wav of the session.");
+
+            const auto resolution = inspectConcertClips();
+
+            if (! resolution.missing.isEmpty())
+            {
+                studioWarnings.add ("Missing audio for " + juce::String (resolution.missing.size())
+                                    + " clip(s), e.g. " + resolution.missing[0]);
+                lastError = "Missing audio: " + resolution.missing[0];
+            }
+        }
+
         sendChangeMessage();
 
         // The sidecar is the audit trail for a reopened project; failing to write
@@ -3057,6 +3087,25 @@ namespace rrs
             studioWarnings.addIfNotAlreadyThere (
                 "The engine rebuilt the audio context during the take; the recording was "
                 "restarted and the lost part is reported in the journal (take.gap).");
+
+        // R2-A3d: the engine's clips still point at the take segments, which the
+        // assembly just deleted. Re-point them at the canonical files so the
+        // studio edit plays back after the take.
+        {
+            std::vector<StudioProject::Channel> canonical;
+
+            for (auto& channel : concertRecorder->getPlan().getChannels())
+            {
+                StudioProject::Channel entry;
+                entry.index = channel.index;
+                entry.role = channel.role;
+                entry.name = channel.name;
+                entry.file = concertRecorder->getPlan().fileForChannel (channel.index);
+                canonical.push_back (entry);
+            }
+
+            remapConcertClipsToCanonical (canonical);
+        }
 
         concertTakeFinalized = true;
         concertSettling = false;
@@ -6545,6 +6594,138 @@ namespace rrs
         // already consistent and are left untouched.
         for (auto& file : recordingsDir.findChildFiles (juce::File::findFiles, false, "*.wav"))
             (void) wavrepair::repairTruncatedHeader (file);
+    }
+
+    bool Session::ensureAudioDeviceOpen()
+    {
+        if (audio.hasActiveDevice())
+        {
+            if (edit != nullptr)
+            {
+                edit->getTransport().ensureContextAllocated();
+                edit->restartPlayback();
+            }
+
+            return true;
+        }
+
+        // Re-open with the CURRENT (saved) setup, keeping both sides independent:
+        // an empty name means "keep what is configured for that side".
+        const auto inputName = audio.getCurrentInputDeviceName();
+        const auto outputName = audio.getCurrentOutputDeviceName();
+
+        const auto error = audio.applyDeviceSetup (inputName, outputName, 48000.0, 0);
+
+        if (! audio.hasActiveDevice())
+        {
+            lastError = "audio device is not running: "
+                      + (error.isNotEmpty() ? error : juce::String ("no device could be opened"));
+            return false;
+        }
+
+        if (edit != nullptr)
+        {
+            edit->getTransport().ensureContextAllocated();
+            edit->restartPlayback();
+        }
+
+        return true;
+    }
+
+    bool Session::remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels)
+    {
+        if (edit == nullptr || channels.empty())
+            return false;
+
+        auto audioTracks = te::getAudioTracks (*edit);
+        bool changed = false;
+
+        // Track order == channel order for a concert session (the recording path
+        // builds them that way; the import path uses the same order).
+        for (size_t i = 0; i < channels.size() && i < (size_t) audioTracks.size(); ++i)
+        {
+            const auto& channel = channels[i];
+            auto* track = audioTracks[(int) i];
+
+            if (track == nullptr || ! channel.file.existsAsFile())
+                continue;
+
+            // Idempotent: one clip already pointing at the canonical file -> done.
+            const auto existing = track->getClips();
+
+            if (existing.size() == 1)
+                if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (existing.getFirst()))
+                    if (audioClip->getOriginalFile() == channel.file)
+                        continue;
+
+            double lengthSeconds = 0.0;
+
+            {
+                juce::AudioFormatManager formats;
+                formats.registerBasicFormats();
+
+                if (auto reader = std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (channel.file)))
+                    if (reader->sampleRate > 0.0)
+                        lengthSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+            }
+
+            if (lengthSeconds <= 0.0)
+                continue;
+
+            // Copy first: `removeFromParent()` mutates the track's clip list.
+            const auto toRemove = track->getClips();
+
+            for (auto* clip : toRemove)
+                if (clip != nullptr)
+                    clip->removeFromParent();
+
+            const te::ClipPosition position { { te::TimePosition(),
+                                                te::TimeDuration::fromSeconds (lengthSeconds) }, {} };
+
+            auto clip = track->insertWaveClip (channel.role, channel.file, position, false);
+
+            if (clip != nullptr)
+            {
+                clip->setName (channel.name.isNotEmpty() ? channel.name : channel.role);
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            edit->restartPlayback();
+            save();
+            sendChangeMessage();
+        }
+
+        return changed;
+    }
+
+    Session::ClipResolution Session::inspectConcertClips() const
+    {
+        ClipResolution result;
+
+        if (edit == nullptr)
+            return result;
+
+        for (auto* track : te::getAudioTracks (*edit))
+        {
+            for (auto* clip : track->getClips())
+            {
+                if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clip))
+                {
+                    ++result.total;
+                    const auto file = audioClip->getOriginalFile();
+
+                    if (file.existsAsFile())
+                        ++result.resolved;
+                    else
+                        result.missing.add (file.getFullPathName());
+                }
+            }
+        }
+
+        return result;
     }
 
     //==============================================================================

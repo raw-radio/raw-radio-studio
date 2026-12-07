@@ -751,6 +751,23 @@ namespace
         const auto markers = session.getMarkers();
         int regions = 0;
 
+        // R2-A3d diagnostics: does every clip resolve on disk, is the engine's
+        // audio device open (headless here), how long is the edit, what is muted?
+        const auto resolution = session.inspectConcertClips();
+        juce::StringArray mutedTracks;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+            if (session.isTrackMuted (i))
+                mutedTracks.add (session.getTrackName (i));
+
+        const auto editLength = session.getEdit() != nullptr
+                                    ? session.getEdit()->getLength().inSeconds()
+                                    : 0.0;
+        const auto deviceOpen = audio.hasActiveDevice();
+        const auto deviceName = audio.getCurrentDeviceName();
+        const auto deviceRate = audio.getCurrentSampleRate();
+        const auto deviceBuffer = audio.getCurrentBufferSize();
+
         for (auto& marker : markers)
             if (marker.isRegion)
                 ++regions;
@@ -821,7 +838,9 @@ namespace
                 linkGroupsValid = false;
 
         const bool ok = tracksMatch && everyTrackHasOneClip && nothingArmed
-                        && markersMatch && linkGroupsValid;
+                        && markersMatch && linkGroupsValid
+                        && resolution.missing.isEmpty() && resolution.total > 0
+                        && editLength > 0.0;
 
         auto* root = new juce::DynamicObject();
         root->setProperty ("tool", "raw-radio-studio");
@@ -840,6 +859,35 @@ namespace
         root->setProperty ("linkGroups", (int) groups.size());
         root->setProperty ("studioDir", session.getStudioDirectory().getFullPathName());
         root->setProperty ("editFile", session.getEditFile().getFullPathName());
+        root->setProperty ("editLengthSeconds", editLength);
+
+        auto* clips = new juce::DynamicObject();
+        clips->setProperty ("total", resolution.total);
+        clips->setProperty ("resolved", resolution.resolved);
+        clips->setProperty ("allResolved", resolution.missing.isEmpty() && resolution.total > 0);
+
+        juce::Array<juce::var> missing;
+
+        for (auto& path : resolution.missing)
+            missing.add (path);
+
+        clips->setProperty ("missing", juce::var (missing));
+        root->setProperty ("clips", juce::var (clips));
+
+        auto* device = new juce::DynamicObject();
+        device->setProperty ("headless", true);          // --verify disables devices
+        device->setProperty ("opened", deviceOpen);
+        device->setProperty ("name", deviceName);
+        device->setProperty ("sampleRate", deviceRate);
+        device->setProperty ("bufferSize", deviceBuffer);
+        root->setProperty ("audioDevice", juce::var (device));
+
+        juce::Array<juce::var> muted;
+
+        for (auto& name : mutedTracks)
+            muted.add (name);
+
+        root->setProperty ("mutedTracks", juce::var (muted));
 
         juce::Array<juce::var> warnings;
 

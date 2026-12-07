@@ -83,6 +83,24 @@ namespace rrs::timeline_view
         return window.originSeconds + frac * juce::jmax (0.0, window.spanSeconds);
     }
 
+    /** Pans `window` so `rightSeconds` (+ margin) is visible, WITHOUT changing its
+        span (the zoom). Used while dragging a clip past the edge: the view follows
+        the clip instead of re-fitting the whole session (which would re-scale
+        everything on screen). */
+    inline Window panToKeepVisible (Window window, double spanSeconds,
+                                    double rightSeconds, double marginSeconds) noexcept
+    {
+        Window out = window;
+        out.spanSeconds = juce::jmax (minSpanSeconds, spanSeconds);
+
+        const auto needed = rightSeconds + juce::jmax (0.0, marginSeconds);
+
+        if (needed > out.originSeconds + out.spanSeconds)
+            out.originSeconds = juce::jmax (0.0, needed - out.spanSeconds);
+
+        return out;
+    }
+
     /** The window that spans `lengthSeconds` from the left edge — the classic
         "whole timeline fitted" view, and the span base the take freeze starts from. */
     inline Window fromLength (double lengthSeconds) noexcept

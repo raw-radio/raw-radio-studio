@@ -282,6 +282,35 @@ namespace rrs
         // is replaced. The ordinary (non-concert) recording path is unaffected.
         bool beginConcertRecording (const ConcertSessionRequest& request);
 
+        /** Epic 9 (R2-A3d): re-points the concert tracks' clips at the CANONICAL
+            `audiofiles/NN_<role>.wav` files (the take segments are deleted at
+            finalize, and an older edit may reference `Recordings/*`). One
+            full-length clip per channel, exactly like the cm import. Saves the
+            edit when something changed. */
+        bool remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels);
+
+        /** Diagnostic: how many clips resolve on disk, and which files are missing. */
+        struct ClipResolution
+        {
+            int total = 0;
+            int resolved = 0;
+            juce::StringArray missing;
+        };
+
+        ClipResolution inspectConcertClips() const;
+
+        /** Epic 9 (R2-A3d): makes sure an audio device is OPEN and the playback
+            context is allocated. A playback-only concert session must be audible
+            (master meter + transport) even though nothing is armed; a device the
+            engine closed must be reopened here. Returns false and fills
+            `lastError` when no device could be opened. */
+        bool ensureAudioDeviceOpen();
+
+        /** True when the open edit is a playback-only import (a concert project or
+            a recording root): it has playback tracks and no input tracks, so the
+            Monitor button and arming have nothing to act on. */
+        bool isPlaybackOnlySession() const noexcept { return hasPlaybackOnlyTracks(); }
+
         /** True while a concert recording session owns the current Edit (from
             `beginConcertRecording` until the session is closed/another opens). */
         bool isConcertRecordingSession() const noexcept   { return concertSessionRoot != juce::File(); }
@@ -1123,6 +1152,7 @@ namespace rrs
             link groups). Best-effort: a failure sets the status error, it never
             aborts an otherwise valid open. */
         bool writeStudioNotes();
+
 
         /** True when the track is a MIDI/instrument track (Epic 5 marker). */
         bool isMidiTrack (const tracktion::AudioTrack&) const;

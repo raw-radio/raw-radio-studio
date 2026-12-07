@@ -170,6 +170,28 @@ def check_recorded_session(binary: str, tmp: str) -> int:
         print(f"expected 0 regions, got {result.get('regions')}", file=sys.stderr)
         return 1
 
+    # R2-A3d diagnostics: every clip must resolve on disk, the edit must have
+    # length, and the headless run must say so explicitly (opened=false).
+    clips = result.get("clips") or {}
+
+    if clips.get("total") != 3 or clips.get("resolved") != 3 or not clips.get("allResolved"):
+        print(f"clips not fully resolved: {clips}", file=sys.stderr)
+        return 1
+
+    if clips.get("missing"):
+        print(f"missing clip files: {clips['missing']}", file=sys.stderr)
+        return 1
+
+    if float(result.get("editLengthSeconds") or 0.0) <= 0.0:
+        print(f"edit has no length: {result.get('editLengthSeconds')}", file=sys.stderr)
+        return 1
+
+    device = result.get("audioDevice") or {}
+
+    if device.get("headless") is not True or device.get("opened") is not False:
+        print(f"unexpected audioDevice report: {device}", file=sys.stderr)
+        return 1
+
     # --verify is read-only: opening the recording must not write studio state.
     if os.path.exists(os.path.join(root, "studio")):
         print("--verify wrote <root>/studio/ for the recorded session", file=sys.stderr)

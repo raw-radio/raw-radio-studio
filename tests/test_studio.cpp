@@ -5152,6 +5152,35 @@ TEST_CASE ("clip move keeps its length and may go past the session end (DAW beha
     CHECK (timelineLengthAfterMove (0.0, 12.5) == doctest::Approx (12.5));
 }
 
+TEST_CASE ("a clip drag pans the window and never changes the zoom (R2-A3d)")
+{
+    using rrs::timeline_view::Window;
+    using rrs::timeline_view::panToKeepVisible;
+
+    const Window base { 0.0, 60.0 };     // 60 s fitted across the viewport
+
+    // The dragged clip's end is still inside: nothing moves, span untouched.
+    auto window = panToKeepVisible (base, base.spanSeconds, 40.0, 1.0);
+    CHECK (window.originSeconds == doctest::Approx (0.0));
+    CHECK (window.spanSeconds == doctest::Approx (60.0));
+
+    // Pushed past the right edge: the window PANS (origin moves) but the span
+    // (the zoom) is EXACTLY the same — the arrangement must not re-scale.
+    window = panToKeepVisible (base, base.spanSeconds, 90.0, 1.0);
+    CHECK (window.spanSeconds == doctest::Approx (60.0));
+    CHECK (window.originSeconds == doctest::Approx (31.0));   // 91 - 60
+
+    // Even if the timeline length grows during the drag, the frozen span wins.
+    const Window grown { 0.0, 200.0 };
+    window = panToKeepVisible (grown, 60.0, 90.0, 1.0);
+    CHECK (window.spanSeconds == doctest::Approx (60.0));
+    CHECK (window.originSeconds == doctest::Approx (31.0));
+
+    // seconds-per-pixel is a pure function of the span: unchanged by the pan.
+    const auto areaWidth = 600.0;
+    CHECK ((60.0 / areaWidth) == doctest::Approx (window.spanSeconds / areaWidth));
+}
+
 TEST_CASE ("the meter panel source never changes the panel width (R2-A3b)")
 {
     using rrs::meterpanel::Source;

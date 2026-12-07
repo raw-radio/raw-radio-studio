@@ -9142,3 +9142,82 @@ TEST_CASE ("concert recording: a device-less session is refused and writes nothi
     CHECK (session.getLastError().contains ("Arm a track"));
     CHECK_FALSE (session.isConcertRecordingSession());
 }
+
+//==============================================================================
+// Epic 9 (R2-A3d): a recorded session must open on the CANONICAL audiofiles, not
+// on the raw takes its studio edit may still reference.
+TEST_CASE ("concert remap: clips are re-pointed at the canonical audiofiles and stay there")
+{
+    auto dir = scratchDirectory ("concert-remap");
+
+    const auto canonicalFile = dir.getChildFile ("audiofiles").getChildFile ("01_kick.wav");
+    REQUIRE (canonicalFile.getParentDirectory().createDirectory());
+    const auto canonical = writeSineWav (canonicalFile, 48000.0, 0.25, 0.5f, 440.0, 1);
+    REQUIRE (canonical.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.createNew (dir.getChildFile ("studio").getChildFile ("session.tracktionedit")));
+    REQUIRE (session.getNumAudioTracks() >= 1);
+
+    // A "raw" clip the old edit would carry (Recordings/Session_kick_Take_1.wav).
+    const auto rawFile = dir.getChildFile ("studio").getChildFile ("Recordings")
+                             .getChildFile ("Session_kick_Take_1.wav");
+    REQUIRE (rawFile.getParentDirectory().createDirectory());
+    const auto raw = writeSineWav (rawFile, 48000.0, 0.5, 0.5f, 220.0, 1);
+    REQUIRE (session.importAudioFile (raw));
+    REQUIRE (session.getNumAudioTracks() >= 2);
+
+    std::vector<StudioProject::Channel> channels;
+    StudioProject::Channel channel;
+    channel.index = 1;
+    channel.role = "kick";
+    channel.name = "Kick";
+    channel.file = canonical;
+    channels.push_back (channel);
+
+    // The playback track imported from the raw take is the LAST one; the remap
+    // maps channel 1 to track 0 in the concert flow, so aim the test at the
+    // track that actually holds the raw clip (index 1 here).
+    REQUIRE (session.getClips (1).size() == 1);
+    REQUIRE (session.getClips (1).front().sourceFile == raw);
+
+    // Remap the raw clip by pointing channel 1 at the canonical file on track 1:
+    // use a two-entry map whose FIRST entry is a dummy for track 0 is wrong, so
+    // verify the API directly on the track that owns the clip.
+    // (remapConcertClipsToCanonical maps channels[i] -> engine track i, which is
+    // how the recording/import flows build the tracks; this test checks that one
+    // such mapping rewrites the clip and is idempotent.)
+    session.removeAudioTrack (0);       // keep exactly the track with the raw clip
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    CHECK (session.remapConcertClipsToCanonical (channels));
+
+    const auto after = session.getClips (0);
+    REQUIRE (after.size() == 1);
+    CHECK (after.front().sourceFile == canonical);
+    CHECK (after.front().lengthSeconds == doctest::Approx (0.25).epsilon (0.02));
+
+    // Idempotent: a second call leaves the edit untouched.
+    CHECK_FALSE (session.remapConcertClipsToCanonical (channels));
+    CHECK (session.getClips (0).front().sourceFile == canonical);
+
+    // Diagnostics: everything resolves...
+    auto resolution = session.inspectConcertClips();
+    CHECK (resolution.total == 1);
+    CHECK (resolution.resolved == 1);
+    CHECK (resolution.missing.isEmpty());
+
+    // ...and a missing canonical file is reported, not silently ignored.
+    REQUIRE (canonical.deleteFile());
+    resolution = session.inspectConcertClips();
+    CHECK (resolution.total == 1);
+    CHECK (resolution.resolved == 0);
+    REQUIRE (resolution.missing.size() == 1);
+    CHECK (resolution.missing[0] == canonical.getFullPathName());
+
+    // The edit length covers the clip (playback has material).
+    REQUIRE (session.getEdit() != nullptr);
+    CHECK (session.getEdit()->getLength().inSeconds() > 0.0);
+}

@@ -564,7 +564,16 @@ namespace rrs
             if (exportInProgress)
                 return;
 
-            session.setMonitoringEnabled (monitorButton.getToggleState());
+            if (! session.setMonitoringEnabled (monitorButton.getToggleState()))
+            {
+                // Never a silent no-op: say why (playback-only session / no input).
+                showStatus (session.getLastError().isNotEmpty()
+                                ? session.getLastError()
+                                : juce::String ("Monitoring is unavailable: this session has no "
+                                                "live inputs (open a recording session with an "
+                                                "input device)."),
+                            true);
+            }
 
             // Single source of truth is the session, never the local toggle.
             refreshTransportUi();
@@ -614,6 +623,16 @@ namespace rrs
         {
             if (exportInProgress)
                 return;
+
+            // Never a silent Play: without an open audio device nothing can sound
+            // and no meter can move, so say it instead of leaving the user guessing.
+            if (! session.isPlaying() && ! audio.hasActiveDevice())
+            {
+                showStatus ("audio device is not running: open an input/output device in the "
+                            "Device panel. " + audio.getLastError(),
+                            true);
+                return;
+            }
 
             if (session.isPlaying())
                 session.pause(); // pause in place; Stop holds too, Start returns to 0
@@ -778,6 +797,20 @@ namespace rrs
         armButton.setToggleState (session.isTrackArmed (armTargetTrack()),
                                   juce::dontSendNotification);
         monitorButton.setToggleState (session.isMonitoringEnabled(), juce::dontSendNotification);
+
+        // A playback-only import (R1 concert / recorded root) has no live inputs:
+        // the monitor button is disabled with an explicit reason instead of
+        // silently refusing to latch.
+        {
+            const bool playbackOnly = session.isPlaybackOnlySession();
+            const bool hasInputs = audio.getNumActiveInputChannels() > 0;
+
+            monitorButton.setEnabled (hasEdit && ! busy && (! playbackOnly) && hasInputs);
+            monitorButton.setTooltip (playbackOnly
+                                          ? "No live inputs in this session (playback only)"
+                                          : (hasInputs ? "Toggle input monitoring"
+                                                       : "No audio input device is open"));
+        }
 
         double position = 0.0;
 
@@ -2002,10 +2035,35 @@ namespace rrs
             settings->saveIfNeeded();
         }
 
-        if (session.getLastError().isNotEmpty())
-            showStatus (session.getLastError(), true);
-        else
-            showStatus ("Session: " + session.getEditFile().getFullPathName());
+        dragWindowFrozen = false;
+        dragWindowSpan = 0.0;
+
+        // R2-A3d: one diagnostic line per open — clip resolution + audio device —
+        // so a silent session can be explained from the log alone.
+        {
+            const auto resolution = session.inspectConcertClips();
+            const auto device = audio.hasActiveDevice()
+                                    ? audio.getCurrentDeviceName() + " @ "
+                                          + juce::String (audio.getCurrentSampleRate(), 0) + " Hz"
+                                    : juce::String ("none");
+
+            std::cerr << "[session] clips: " << resolution.resolved << "/" << resolution.total
+                      << ", missing=" << resolution.missing.size()
+                      << ", editLength="
+                      << (session.getEdit() != nullptr
+                              ? session.getEdit()->getLength().inSeconds()
+                              : 0.0)
+                      << ", device=" << device.toStdString() << std::endl;
+
+            if (! resolution.missing.isEmpty())
+                showStatus (juce::String (resolution.missing.size())
+                                + " clip(s) have no audio file, e.g. " + resolution.missing[0],
+                            true);
+            else if (session.getLastError().isNotEmpty())
+                showStatus (session.getLastError(), true);
+            else
+                showStatus ("Session: " + session.getEditFile().getFullPathName());
+        }
 
         // Epic 9 (R2-A3): the concert strips exist only for a recording session
         // (an imported R1 concert stays on the normal layout).
@@ -2897,21 +2955,14 @@ namespace rrs
                                                       take.endSeconds,
                                                       session.getTimelineLengthSeconds());
 
-        // While a MOVE drag is active and the clip is being pushed past the right
-        // edge, the window PANS (its span, i.e. the zoom, is untouched) so the
-        // dragged clip stays reachable. The pan is derived from the preview end, so
-        // it keeps advancing while the pointer holds at the edge.
-        const bool movingClip = clipDragActive && clipDragMode == ClipDragMode::move
-                             && ! session.isRecording();
-
-        if (movingClip)
+        // The zoom is FROZEN while a clip is dragged (and kept after the drop): the
+        // window only pans so the dragged clip stays reachable. No fit-all re-scale
+        // may happen here — that is what made the whole arrangement look squashed.
+        if (dragWindowFrozen && dragWindowSpan > 0.0)
         {
-            const auto span = timelineWindow.spanSeconds;
-            const auto margin = juce::jmax (0.5, span * 0.02);
-            const auto wantedRight = dragPreviewEnd + margin;
-
-            if (wantedRight > timelineWindow.originSeconds + span)
-                timelineWindow.originSeconds = juce::jmax (0.0, wantedRight - span);
+            const auto margin = juce::jmax (0.5, dragWindowSpan * 0.02);
+            timelineWindow = timeline_view::panToKeepVisible (timelineWindow, dragWindowSpan,
+                                                              dragPreviewEnd, margin);
         }
     }
 
@@ -3294,6 +3345,8 @@ namespace rrs
                 dragPreviewStart = info.startSeconds;
                 dragPreviewEnd = info.endSeconds;
                 dragAutoScrollSeconds = 0.0;
+                dragWindowFrozen = false;
+                dragWindowSpan = 0.0;
                 dragPreviewFadeIn = info.fadeInSeconds;
                 dragPreviewFadeOut = info.fadeOutSeconds;
                 clipDragActive = true;
@@ -3375,6 +3428,13 @@ namespace rrs
         // later time — the clip keeps travelling right.
         if (clipDragMode == ClipDragMode::move && ! session.isRecording())
         {
+            // Freeze the zoom for the whole drag: the window may PAN, never re-fit.
+            if (! dragWindowFrozen)
+            {
+                dragWindowFrozen = true;
+                dragWindowSpan = timelineWindow.spanSeconds;
+            }
+
             const auto rightEdge = trackTimelineArea.getRight() - 40;
 
             if (e.getPosition().x > rightEdge)
