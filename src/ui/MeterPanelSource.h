@@ -12,16 +12,25 @@ namespace rrs::meterpanel
 {
     enum class Source
     {
-        collapsed,  ///< Idle and silent: a narrow strip, no bars.
         input,      ///< Live inputs (record / monitor).
         master      ///< Playback: the master bus (L/R).
     };
+
+    /** Panel width for a manual collapse state. The width NEVER depends on the
+        transport: only the user's toggle changes it (the layout must not jump). */
+    inline int widthFor (bool collapsed) noexcept
+    {
+        return collapsed ? 22 : 180;
+    }
 
     /** @param recording   the transport is recording
         @param monitoring  the input monitor is enabled
         @param playing     the transport is playing
         @param inputPeak   loudest live input (linear, 0 = silent)
-        @param masterPeak  loudest master sample (linear, 0 = silent) */
+        @param masterPeak  loudest master sample (linear, 0 = silent)
+
+        The panel is never hidden automatically: when nothing runs it keeps
+        showing the idle (zero) meters of a sensible bus. */
     inline Source decide (bool recording, bool monitoring, bool playing,
                           float inputPeak, float masterPeak) noexcept
     {
@@ -31,26 +40,18 @@ namespace rrs::meterpanel
         if (playing)
             return Source::master;
 
-        // Nothing is running: only show a bus that is actually producing signal
-        // (e.g. monitoring was switched off while audio still flows).
+        // Idle: pick the bus that still carries signal (fade-out tails), otherwise
+        // the inputs — the default, and what the owner expects to sit at zero.
         constexpr float silent = 1.0e-4f;
 
-        if (inputPeak > silent || masterPeak > silent)
-            return inputPeak >= masterPeak ? Source::input : Source::master;
+        if (masterPeak > silent && masterPeak > inputPeak)
+            return Source::master;
 
-        return Source::collapsed;
+        return Source::input;
     }
-
-    inline bool isCollapsed (Source source) noexcept { return source == Source::collapsed; }
 
     inline const char* labelFor (Source source) noexcept
     {
-        switch (source)
-        {
-            case Source::input:  return "IN";
-            case Source::master: return "MASTER";
-            case Source::collapsed:
-            default:             return "";
-        }
+        return source == Source::master ? "MASTER" : "IN";
     }
 }

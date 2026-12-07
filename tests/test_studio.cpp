@@ -5120,63 +5120,61 @@ TEST_CASE ("InputLevels keeps one peak/RMS slot per channel (up to 32)")
     CHECK (levels.peekPeak (6) == doctest::Approx (0.0f));
 }
 
-TEST_CASE ("clip move keeps its length and stops at the session end (R2-A3 drag fix)")
+TEST_CASE ("clip move keeps its length and may go past the session end (DAW behaviour)")
 {
     using rrs::clipsnap::moveRange;
+    using rrs::clipsnap::timelineLengthAfterMove;
 
-    // Moving right keeps the length exactly (the old code let the end run past the
-    // viewport, where the clamped x-mapping pinned it to the right edge -> the clip
-    // looked like it was shrinking).
-    auto moved = moveRange (10.0, 30.0, 5.0, 0.0);
+    // Moving right keeps the length exactly.
+    auto moved = moveRange (10.0, 30.0, 5.0);
     CHECK (moved.start == doctest::Approx (15.0));
     CHECK (moved.length() == doctest::Approx (30.0));
 
     // Moving left keeps the length too.
-    moved = moveRange (20.0, 10.0, -7.0, 60.0);
+    moved = moveRange (20.0, 10.0, -7.0);
     CHECK (moved.start == doctest::Approx (13.0));
     CHECK (moved.length() == doctest::Approx (10.0));
 
-    // The clip cannot start before 0 (length preserved).
-    moved = moveRange (2.0, 8.0, -5.0, 60.0);
+    // The clip cannot start before 0.
+    moved = moveRange (2.0, 8.0, -5.0);
     CHECK (moved.start == doctest::Approx (0.0));
     CHECK (moved.length() == doctest::Approx (8.0));
 
-    // Variant (b): the clip stops as a whole at the session end, never shrinks.
-    moved = moveRange (50.0, 20.0, 100.0, 60.0);
-    CHECK (moved.start == doctest::Approx (40.0));
-    CHECK (moved.end == doctest::Approx (60.0));
+    // Past the current end is ALLOWED (a full-length clip must be movable): the
+    // model never shrinks and never clamps on the right.
+    moved = moveRange (50.0, 20.0, 100.0);
+    CHECK (moved.start == doctest::Approx (150.0));
     CHECK (moved.length() == doctest::Approx (20.0));
 
-    // A clip longer than the session simply sits at 0 (still the same length).
-    moved = moveRange (5.0, 90.0, 50.0, 60.0);
-    CHECK (moved.start == doctest::Approx (0.0));
-    CHECK (moved.length() == doctest::Approx (90.0));
-
-    // Unknown session length (0) -> only the left edge is clamped.
-    moved = moveRange (10.0, 10.0, 1000.0, 0.0);
-    CHECK (moved.start == doctest::Approx (1010.0));
-    CHECK (moved.length() == doctest::Approx (10.0));
+    // The timeline grows to the clip's new end (and never shrinks).
+    CHECK (timelineLengthAfterMove (60.0, moved.end) == doctest::Approx (170.0));
+    CHECK (timelineLengthAfterMove (200.0, 170.0) == doctest::Approx (200.0));
+    CHECK (timelineLengthAfterMove (0.0, 12.5) == doctest::Approx (12.5));
 }
 
-TEST_CASE ("the meter panel picks its source from the transport state (R2-A3)")
+TEST_CASE ("the meter panel source never changes the panel width (R2-A3b)")
 {
     using rrs::meterpanel::Source;
     using rrs::meterpanel::decide;
+    using rrs::meterpanel::widthFor;
 
     // Recording or monitoring -> the live inputs, whatever else is happening.
     CHECK (decide (true, false, false, 0.0f, 0.0f) == Source::input);
     CHECK (decide (false, true, false, 0.0f, 0.5f) == Source::input);
     CHECK (decide (true, true, true, 0.0f, 0.5f) == Source::input);
 
-    // Playback (nothing armed) -> the master bus.
+    // Playback -> the master bus.
     CHECK (decide (false, false, true, 0.5f, 0.0f) == Source::master);
     CHECK (decide (false, false, true, 0.0f, 0.0f) == Source::master);
 
-    // Idle and silent -> collapsed (no fake levels).
-    CHECK (decide (false, false, false, 0.0f, 0.0f) == Source::collapsed);
-
-    // Idle but something still flows (e.g. a monitor left on) -> show that bus.
+    // Idle: the panel stays visible (no auto-collapse), inputs by default.
+    CHECK (decide (false, false, false, 0.0f, 0.0f) == Source::input);
     CHECK (decide (false, false, false, 0.2f, 0.0f) == Source::input);
+    // A decaying master tail while idle still shows master.
     CHECK (decide (false, false, false, 0.0f, 0.2f) == Source::master);
-    CHECK (decide (false, false, false, 0.2f, 0.5f) == Source::master);
+
+    // Width depends ONLY on the user's collapse state, never on the source.
+    CHECK (widthFor (false) == 180);
+    CHECK (widthFor (true) == 22);
 }
+

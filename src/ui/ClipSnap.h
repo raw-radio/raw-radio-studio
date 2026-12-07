@@ -32,26 +32,31 @@ namespace rrs::clipsnap
         double length() const noexcept { return end - start; }
     };
 
-    /** Whole-clip move: the length is preserved EXACTLY, the clip cannot start
-        before 0, and it cannot be pushed past the end of the session (variant "b":
-        the clip stops as a whole instead of being squeezed by the viewport).
+    /** Whole-clip move: the length is preserved EXACTLY and the clip cannot start
+        before 0. Moving it PAST the current session end is allowed — the DAW
+        behaviour: the timeline grows to the clip's new end (see
+        `timelineLengthAfterMove`). The old right clamp made a full-length clip
+        immovable.
 
         @param originalStart  clip start before the drag
         @param clipLength     clip length (end - start) before the drag
-        @param deltaSeconds   mouse movement in seconds
-        @param sessionSeconds session length (0 = unknown -> no right clamp) */
+        @param deltaSeconds   mouse movement in seconds */
     inline MoveRange moveRange (double originalStart, double clipLength,
-                                double deltaSeconds, double sessionSeconds) noexcept
+                                double deltaSeconds) noexcept
     {
         const auto length = juce::jmax (0.0, clipLength);
-        const auto maxStart = sessionSeconds > 0.0 ? juce::jmax (0.0, sessionSeconds - length) : -1.0;
-
-        auto start = juce::jmax (0.0, originalStart + deltaSeconds);
-
-        if (maxStart >= 0.0)
-            start = juce::jmin (start, maxStart);
-
+        const auto start = juce::jmax (0.0, originalStart + deltaSeconds);
         return { start, start + length };
+    }
+
+    /** The timeline length after a move: never shorter than before, and always
+        covering the clip's new end (so the moved clip is not "lost" past the old
+        end). */
+    inline double timelineLengthAfterMove (double previousLengthSeconds,
+                                           double clipEndSeconds) noexcept
+    {
+        return juce::jmax (juce::jmax (0.0, previousLengthSeconds),
+                           juce::jmax (0.0, clipEndSeconds));
     }
 
     struct SnapResult

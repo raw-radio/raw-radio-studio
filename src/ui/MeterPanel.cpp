@@ -25,7 +25,28 @@ namespace rrs
 
     MeterPanel::MeterPanel (Session& s) : session (s)
     {
+        collapseButton.setTooltip ("Collapse / expand the meters");
+        collapseButton.onClick = [this]
+        {
+            setCollapsed (! collapsed, /*notify=*/true);
+        };
+        addAndMakeVisible (collapseButton);
+
         startTimerHz (30);
+    }
+
+    void MeterPanel::setCollapsed (bool shouldCollapse, bool notify)
+    {
+        if (collapsed == shouldCollapse)
+            return;
+
+        collapsed = shouldCollapse;
+        collapseButton.setButtonText (collapsed ? ">" : "<");
+        resized();
+        repaint();
+
+        if (notify && onCollapsedChanged != nullptr)
+            onCollapsedChanged (collapsed);
     }
 
     MeterPanel::~MeterPanel()
@@ -33,14 +54,14 @@ namespace rrs
         stopTimer();
     }
 
-    void MeterPanel::setWidthChangedCallback (std::function<void()> callback)
+    void MeterPanel::setCollapsedChangedCallback (std::function<void (bool)> callback)
     {
-        onWidthChanged = std::move (callback);
+        onCollapsedChanged = std::move (callback);
     }
 
     int MeterPanel::getPreferredWidth() const noexcept
     {
-        return meterpanel::isCollapsed (source) ? collapsedWidth : expandedWidth;
+        return meterpanel::widthFor (collapsed);
     }
 
     void MeterPanel::timerCallback()
@@ -69,15 +90,9 @@ namespace rrs
                                                  inputPeak,
                                                  juce::jmax (masterPeak, masterPeakR));
 
-        if (decided != source)
-        {
-            source = decided;
-
-            if (onWidthChanged != nullptr)
-                onWidthChanged();
-
-            resized();
-        }
+        // The source may switch (IN <-> MASTER) but the panel WIDTH never does:
+        // only the user's collapse button changes the layout.
+        source = decided;
 
         bars.clear();
 
@@ -106,15 +121,14 @@ namespace rrs
             }
         }
 
-        if (! meterpanel::isCollapsed (source))
-            repaint();
+        repaint();
     }
 
     void MeterPanel::paint (juce::Graphics& g)
     {
         auto bounds = getLocalBounds().reduced (4);
 
-        if (meterpanel::isCollapsed (source))
+        if (collapsed)
         {
             g.setColour (brand::bgElevated.withAlpha (0.35f));
             g.fillRoundedRectangle (bounds.toFloat(), 3.0f);
@@ -136,6 +150,20 @@ namespace rrs
             auto row = bounds.removeFromTop (rowHeight);
             drawBar (g, row.reduced (0, 1), bar.caption, bar.peak, bar.hold);
         }
+    }
+
+    void MeterPanel::resized()
+    {
+        auto area = getLocalBounds().reduced (4);
+
+        if (collapsed)
+        {
+            collapseButton.setBounds (area.removeFromTop (18));
+            return;
+        }
+
+        auto titleRow = area.removeFromTop (16);
+        collapseButton.setBounds (titleRow.removeFromRight (20));
     }
 
     void MeterPanel::drawBar (juce::Graphics& g, juce::Rectangle<int> area,

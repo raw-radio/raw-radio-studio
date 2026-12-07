@@ -24,13 +24,18 @@ namespace rrs
         explicit MeterPanel (Session&);
         ~MeterPanel() override;
 
-        /** Called when the collapsed state changes (the owner re-lays out). */
-        void setWidthChangedCallback (std::function<void()> callback);
+        /** Manual collapse only (a button); never driven by the transport. */
+        void setCollapsed (bool shouldCollapse, bool notify = false);
+        bool isCollapsed() const noexcept { return collapsed; }
+
+        /** Called when the user toggles the panel (the owner persists + re-lays out). */
+        void setCollapsedChangedCallback (std::function<void (bool)> callback);
 
         int getPreferredWidth() const noexcept;
         meterpanel::Source getSource() const noexcept { return source; }
 
         void paint (juce::Graphics&) override;
+        void resized() override;
 
         static constexpr int expandedWidth = 180;
         static constexpr int collapsedWidth = 22;
@@ -41,8 +46,10 @@ namespace rrs
                       float peak, float hold) const;
 
         Session& session;
-        std::function<void()> onWidthChanged;
-        meterpanel::Source source = meterpanel::Source::collapsed;
+        std::function<void (bool)> onCollapsedChanged;
+        meterpanel::Source source = meterpanel::Source::input;
+        bool collapsed = false;
+        juce::TextButton collapseButton { "<" };
 
         struct Bar
         {

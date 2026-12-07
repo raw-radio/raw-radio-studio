@@ -76,7 +76,16 @@ namespace rrs
 
         addAndMakeVisible (titleLabel);
         addAndMakeVisible (meterPanel);
-        meterPanel.setWidthChangedCallback ([this] { resized(); });
+        meterPanel.setCollapsedChangedCallback ([this] (bool collapsed)
+        {
+            if (settings != nullptr)
+            {
+                settings->setValue ("meterPanelCollapsed", collapsed);
+                settings->saveIfNeeded();
+            }
+
+            resized();
+        });
         addAndMakeVisible (mixerPanel);
         addChildComponent (concertTracksPanel);
         concertTracksPanel.setRemainingProvider ([this]
@@ -1234,20 +1243,66 @@ namespace rrs
                                                       + juce::Time::getCurrentTime().formatted ("%Y-%m-%d");
 
                                       const int deviceChannels = juce::jmax (1, audio.getNumActiveInputChannels());
+                                      bool restored = false;
 
-                                      setup.configureForDevice (deviceChannels);
+                                      // Last choice (roles/checkboxes/pairs/limit), like
+                                      // the other dialogs. Rows are keyed by the device
+                                      // input, so a different interface still maps
+                                      // sensibly (missing inputs fall back to defaults).
+                                      if (settings != nullptr && settings->containsKey ("concertRecordSetup"))
+                                      {
+                                          ConcertRecordSetup saved;
+                                          juce::String ignored;
 
-                                      for (auto& id : ConcertRecordSetup::presetIds())
-                                          if (ConcertRecordSetup::presetRoles (id).size() == deviceChannels)
+                                          if (ConcertRecordSetup::fromVar (
+                                                  juce::JSON::parse (settings->getValue ("concertRecordSetup")),
+                                                  saved, ignored)
+                                              && ! saved.rows.empty())
                                           {
-                                              setup.presetId = id;
-                                              setup.applyPreset (id);
-                                              break;
+                                              setup = saved;
+                                              restored = true;
+
+                                              for (int i = 1; i <= deviceChannels; ++i)
+                                              {
+                                                  const auto found = std::find_if (
+                                                      setup.rows.begin(), setup.rows.end(),
+                                                      [i] (const auto& row) { return row.hardwareInput == i; });
+
+                                                  if (found == setup.rows.end())
+                                                      setup.rows.push_back ({ i, false,
+                                                                              ConcertSessionPlan::defaultRole (i), false });
+                                              }
+
+                                              std::sort (setup.rows.begin(), setup.rows.end(),
+                                                         [] (const auto& a, const auto& b)
+                                                         { return a.hardwareInput < b.hardwareInput; });
+                                              setup.prunePairs();
                                           }
+                                      }
+
+                                      if (! restored)
+                                      {
+                                          setup.configureForDevice (deviceChannels);
+
+                                          for (auto& id : ConcertRecordSetup::presetIds())
+                                              if (ConcertRecordSetup::presetRoles (id).size() == deviceChannels)
+                                              {
+                                                  setup.presetId = id;
+                                                  setup.applyPreset (id);
+                                                  break;
+                                              }
+                                      }
 
                                       ConcertRecordDialog::launch (this, setup, parent,
                                           [this, parent] (const ConcertRecordSetup& accepted)
                                           {
+                                              if (settings != nullptr)
+                                              {
+                                                  settings->setValue ("concertRecordSetup",
+                                                                      juce::JSON::toString (accepted.toVar()));
+                                                  settings->saveIfNeeded();
+                                              }
+
                                               const auto request = accepted.makeRequest (parent,
                                                                                          /*synchronousHashes=*/false);
 
@@ -2178,6 +2233,10 @@ namespace rrs
         waveformScale = clipwave::waveformScaleFromString (settings->getValue ("ui.waveformScale"));
         waveformNormalise = clipwave::waveformNormaliseFromString (
             settings->getValue ("ui.waveformNormalise"));
+
+        // R2-A3: the meter panel's collapse is a USER choice (the width never
+        // follows the transport, so the layout must not jump).
+        meterPanel.setCollapsed (settings->getBoolValue ("meterPanelCollapsed", false));
     }
 
     //==============================================================================
@@ -2837,6 +2896,23 @@ namespace rrs
                                                       take.startSeconds,
                                                       take.endSeconds,
                                                       session.getTimelineLengthSeconds());
+
+        // While a MOVE drag is active and the clip is being pushed past the right
+        // edge, the window PANS (its span, i.e. the zoom, is untouched) so the
+        // dragged clip stays reachable. The pan is derived from the preview end, so
+        // it keeps advancing while the pointer holds at the edge.
+        const bool movingClip = clipDragActive && clipDragMode == ClipDragMode::move
+                             && ! session.isRecording();
+
+        if (movingClip)
+        {
+            const auto span = timelineWindow.spanSeconds;
+            const auto margin = juce::jmax (0.5, span * 0.02);
+            const auto wantedRight = dragPreviewEnd + margin;
+
+            if (wantedRight > timelineWindow.originSeconds + span)
+                timelineWindow.originSeconds = juce::jmax (0.0, wantedRight - span);
+        }
     }
 
     juce::Rectangle<int> MainComponent::clipRectFor (int trackIndex, const Session::ClipInfo& info) const
@@ -3217,6 +3293,7 @@ namespace rrs
                 dragMouseDownSeconds = mouseSeconds;
                 dragPreviewStart = info.startSeconds;
                 dragPreviewEnd = info.endSeconds;
+                dragAutoScrollSeconds = 0.0;
                 dragPreviewFadeIn = info.fadeInSeconds;
                 dragPreviewFadeOut = info.fadeOutSeconds;
                 clipDragActive = true;
@@ -3291,7 +3368,21 @@ namespace rrs
         const auto mouseSeconds = Timeline::timeForX (e.getPosition().x,
                                                       currentTimelineWindow(),
                                                       trackTimelineArea);
-        const auto delta = mouseSeconds - dragMouseDownSeconds;
+        // Auto-scroll: while a MOVE drag holds the pointer near the timeline's
+        // right edge, pan the window by a small step per event (the span/zoom is
+        // unchanged, so nothing on screen scales). `refreshTimelineWindow()`
+        // applies the offset, which in turn makes `timeForX` at the edge map to a
+        // later time — the clip keeps travelling right.
+        if (clipDragMode == ClipDragMode::move && ! session.isRecording())
+        {
+            const auto rightEdge = trackTimelineArea.getRight() - 40;
+
+            if (e.getPosition().x > rightEdge)
+                dragAutoScrollSeconds += juce::jmax (0.05, timelineWindow.spanSeconds * 0.01);
+        }
+
+        const auto delta = mouseSeconds - dragMouseDownSeconds
+                         + (clipDragMode == ClipDragMode::move ? dragAutoScrollSeconds : 0.0);
         constexpr double minLen = 0.01;
 
         // Snap is on by default; holding Alt bypasses it for one drag so clips can
@@ -3309,12 +3400,11 @@ namespace rrs
             {
                 const auto clipLength = dragOriginalEnd - dragOriginalStart;
 
-                // Variant (b): the clip moves as a whole, keeps its exact length and
-                // stops before the session end. It is never "squeezed" by the
-                // viewport (the old `jmax(0, …)`-only clamp let the end run past the
-                // window, where `xForTime` pinned it to the right edge).
-                const auto move = clipsnap::moveRange (dragOriginalStart, clipLength, delta,
-                                                       session.getTimelineLengthSeconds());
+                // The clip moves as a whole and keeps its exact length; it MAY go
+                // past the current session end (the timeline grows to it, DAW
+                // style). Holding the drag at the right edge pans the window
+                // (`dragAutoScrollSeconds`), so a full-length clip is movable.
+                const auto move = clipsnap::moveRange (dragOriginalStart, clipLength, delta);
                 dragPreviewStart = move.start;
                 dragPreviewEnd = move.end;
 

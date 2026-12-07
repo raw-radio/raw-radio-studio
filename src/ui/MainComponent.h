@@ -537,6 +537,8 @@ namespace rrs
         double dragOriginalStart = 0.0, dragOriginalEnd = 0.0;
         double dragOriginalFadeIn = 0.0, dragOriginalFadeOut = 0.0;
         double dragPreviewStart = 0.0, dragPreviewEnd = 0.0;
+        /** Seconds the window has panned while a move drag holds the right edge. */
+        double dragAutoScrollSeconds = 0.0;
         double dragPreviewFadeIn = 0.0, dragPreviewFadeOut = 0.0;
         bool clipDragActive = false;
 
