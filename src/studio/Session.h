@@ -294,7 +294,10 @@ namespace rrs
         {
             int total = 0;
             int resolved = 0;
+            /** Engine-resolved files that do not exist (what playback would read). */
             juce::StringArray missing;
+            /** Stored source strings that are still relative (legacy TE convention). */
+            juce::StringArray relativeSources;
         };
 
         ClipResolution inspectConcertClips() const;

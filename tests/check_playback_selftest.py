@@ -106,6 +106,70 @@ def main() -> int:
 
         print(f"playback selftest: OK (callbacks={report.get('deviceCallbackCount')}, "
               f"master={report.get('masterPeakDb'):.1f} dB)")
+
+        # Regression for the `../../audiofiles/...` ambiguity: record a session,
+        # open+save it (the remap writes ABSOLUTE sources), reopen it and check the
+        # transport really plays.
+        session_dir = os.path.join(tmp, "recorded")
+
+        made = subprocess.run([binary, "--selftest-concert-session", session_dir,
+                               "--roles", "kick,snare"],
+                              capture_output=True, text=True, timeout=240)
+
+        if made.returncode != 0:
+            print("selftest-concert-session failed:", file=sys.stderr)
+            print(made.stdout, made.stderr, file=sys.stderr)
+            return 1
+
+        session_report = parse_json_report(made.stdout)
+        root = (session_report or {}).get("root") or ""
+
+        if not os.path.isdir(root):
+            print(f"session root missing: {root!r}", file=sys.stderr)
+            return 1
+
+        opened = subprocess.run([binary, "--open-project", root],
+                                capture_output=True, text=True, timeout=240)
+
+        if opened.returncode != 0:
+            print("opening the recorded session failed:", file=sys.stderr)
+            print(opened.stdout, opened.stderr, file=sys.stderr)
+            return 1
+
+        with open(os.path.join(root, "studio", "session.tracktionedit"), encoding="utf-8") as handle:
+            edit_xml = handle.read()
+
+        stored = [part.split('"')[1] for part in edit_xml.split("source=")[1:] if '"' in part]
+
+        if not stored or any(not os.path.isabs(path) for path in stored):
+            print(f"clip sources are not absolute after save: {stored[:3]}", file=sys.stderr)
+            return 1
+
+        replay = subprocess.run([binary, "--selftest-playback", root, "--seconds", "2"],
+                                capture_output=True, text=True, timeout=240)
+
+        if replay.returncode != 0:
+            print("replay selftest failed:", file=sys.stderr)
+            print(replay.stdout, replay.stderr, file=sys.stderr)
+            return 1
+
+        replay_report = parse_json_report(replay.stdout) or {}
+
+        if not replay_report.get("transportPlaying") or not replay_report.get("playbackContextAllocated"):
+            print(f"reopened session does not play: {replay_report}", file=sys.stderr)
+            return 1
+
+        if float(replay_report.get("masterPeakDb") or -100.0) <= -60.0:
+            print(f"reopened session is silent: {replay_report.get('masterPeakDb')} dB",
+                  file=sys.stderr)
+            return 1
+
+        if int(replay_report.get("clipsResolved") or 0) != int(replay_report.get("clipsTotal") or -1):
+            print(f"reopened session has unresolved clips: {replay_report}", file=sys.stderr)
+            return 1
+
+        print(f"reopen+save+replay: OK (master={replay_report.get('masterPeakDb'):.1f} dB, "
+              f"callbacks={replay_report.get('deviceCallbackCount')})")
         return 0
 
 

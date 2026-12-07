@@ -872,6 +872,32 @@ namespace
             missing.add (path);
 
         clips->setProperty ("missing", juce::var (missing));
+
+        // Per-clip detail: the stored source string and what the ENGINE resolves it
+        // to. This is the field that would have caught the `../../audiofiles/...`
+        // ambiguity (a stored path that only "exists" through a lexical accident).
+        juce::Array<juce::var> perClip;
+
+        if (auto* edit = session.getEdit())
+            for (auto* track : tracktion::getAudioTracks (*edit))
+                for (auto* clip : track->getClips())
+                    if (auto* audioClip = dynamic_cast<tracktion::AudioClipBase*> (clip))
+                    {
+                        auto* entry = new juce::DynamicObject();
+                        entry->setProperty ("stored", audioClip->getSourceFileReference().source.get());
+                        entry->setProperty ("resolved", audioClip->getOriginalFile().getFullPathName());
+                        entry->setProperty ("exists", audioClip->getOriginalFile().existsAsFile());
+                        perClip.add (juce::var (entry));
+                    }
+
+        clips->setProperty ("clips", juce::var (perClip));
+
+        juce::Array<juce::var> relative;
+
+        for (auto& stored : resolution.relativeSources)
+            relative.add (stored);
+
+        clips->setProperty ("relativeSources", juce::var (relative));
         root->setProperty ("clips", juce::var (clips));
 
         auto* device = new juce::DynamicObject();

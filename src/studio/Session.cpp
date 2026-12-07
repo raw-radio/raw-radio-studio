@@ -1778,8 +1778,12 @@ namespace rrs
             const auto remapped = remapConcertClipsToCanonical (project.getChannels());
 
             if (remapped)
+            {
                 studioWarnings.add ("Clip sources were re-pointed at the canonical "
                                     "audiofiles/*.wav of the session.");
+                std::cerr << "[session] clip sources re-pointed at absolute audiofiles/*.wav"
+                          << std::endl;
+            }
 
             const auto resolution = inspectConcertClips();
 
@@ -6679,13 +6683,7 @@ namespace rrs
             if (track == nullptr || ! channel.file.existsAsFile())
                 continue;
 
-            // Idempotent: one clip already pointing at the canonical file -> done.
-            const auto existing = track->getClips();
-
-            if (existing.size() == 1)
-                if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (existing.getFirst()))
-                    if (audioClip->getOriginalFile() == channel.file)
-                        continue;
+            const auto canonical = channel.file.getFullPathName();
 
             double lengthSeconds = 0.0;
 
@@ -6701,7 +6699,39 @@ namespace rrs
             if (lengthSeconds <= 0.0)
                 continue;
 
-            // Copy first: `removeFromParent()` mutates the track's clip list.
+            const auto clipsOnTrack = track->getClips();
+
+            // Fast path: exactly one wave clip on the canonical file, stored as an
+            // ABSOLUTE path. Nothing to do (idempotent).
+            if (clipsOnTrack.size() == 1)
+            {
+                if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clipsOnTrack.getFirst()))
+                {
+                    const auto stored = audioClip->getSourceFileReference().source.get();
+                    const auto resolved = audioClip->getOriginalFile();
+
+                    if (juce::File::isAbsolutePath (stored) && resolved == channel.file
+                        && resolved.existsAsFile())
+                        continue;
+
+                    // Same clip, wrong/relative source: re-point it IN PLACE (keeps
+                    // the name/fades and cannot lose the clip).
+                    audioClip->getSourceFileReference().setToFile (
+                        channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
+
+                    if (lengthSeconds > 0.0
+                        && audioClip->getPosition().getLength().inSeconds() > lengthSeconds + 0.001)
+                        audioClip->setEnd (audioClip->getPosition().getStart()
+                                           + te::TimeDuration::fromSeconds (lengthSeconds),
+                                           false);
+
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // Otherwise rebuild the channel's clips: one full-length clip on the
+            // canonical file, absolute path.
             const auto toRemove = track->getClips();
 
             for (auto* clip : toRemove)
@@ -6715,6 +6745,8 @@ namespace rrs
 
             if (clip != nullptr)
             {
+                clip->getSourceFileReference().setToFile (
+                    channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
                 clip->setName (channel.name.isNotEmpty() ? channel.name : channel.role);
                 changed = true;
             }
@@ -6744,12 +6776,17 @@ namespace rrs
                 if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clip))
                 {
                     ++result.total;
-                    const auto file = audioClip->getOriginalFile();
 
-                    if (file.existsAsFile())
+                    const auto stored = audioClip->getSourceFileReference().source.get();
+                    const auto resolved = audioClip->getOriginalFile();
+
+                    if (resolved.existsAsFile())
                         ++result.resolved;
                     else
-                        result.missing.add (file.getFullPathName());
+                        result.missing.add (resolved.getFullPathName());
+
+                    if (! juce::File::isAbsolutePath (stored))
+                        result.relativeSources.add (stored);
                 }
             }
         }

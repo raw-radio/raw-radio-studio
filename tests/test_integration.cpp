@@ -9199,6 +9199,21 @@ TEST_CASE ("concert remap: clips are re-pointed at the canonical audiofiles and 
     CHECK (after.front().sourceFile == canonical);
     CHECK (after.front().lengthSeconds == doctest::Approx (0.25).epsilon (0.02));
 
+    // R2-A3d: the stored source must be ABSOLUTE — a relative path is exactly what
+    // made the engine look in `~/concerts/audiofiles/` on the owner's Mac.
+    {
+        const auto tracks = te::getAudioTracks (*session.getEdit());
+        REQUIRE (! tracks.isEmpty());
+        const auto clips = tracks.getFirst()->getClips();
+        REQUIRE (! clips.isEmpty());
+
+        if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clips.getFirst()))
+        {
+            CHECK (juce::File::isAbsolutePath (audioClip->getSourceFileReference().source.get()));
+            CHECK (audioClip->getOriginalFile() == canonical);
+        }
+    }
+
     // Idempotent: a second call leaves the edit untouched.
     CHECK_FALSE (session.remapConcertClipsToCanonical (channels));
     CHECK (session.getClips (0).front().sourceFile == canonical);
