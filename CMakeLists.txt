@@ -488,6 +488,14 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_device_loss.py"
                 "${_rrs_fake_no_device}" --expect-skip)
 
+    # R2-A3d: the playback graph must reach the device — transport, playback
+    # context, device callbacks and a non-silent master meter. Skips without a
+    # device, so CI runners without audio stay green.
+    add_test(NAME raw_radio_studio_playback_selftest
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_playback_selftest.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
     # The UI strings must stay ASCII: the app's LookAndFeel font has no glyph for
     # typographic punctuation (U+2026 renders as "tofu" in the menus).
     add_test(NAME raw_radio_studio_ui_ascii
@@ -527,6 +535,7 @@ if(RAW_RADIO_STUDIO_ENABLE_ASAN AND NOT MSVC)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_open_project_verify)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_churn)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_device_loss)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_playback_selftest)
     endif()
 
     set_tests_properties(${_rrs_sanitized_tests}

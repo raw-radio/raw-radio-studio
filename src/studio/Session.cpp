@@ -2461,7 +2461,19 @@ namespace rrs
     void Session::play()
     {
         if (edit != nullptr)
+        {
+            std::cerr << "[playback] play(): contextBefore="
+                      << (int) edit->getTransport().isPlayContextActive()
+                      << " shouldPlay=" << (int) edit->shouldPlay()
+                      << " rendering=" << (int) edit->isRendering()
+                      << " length=" << edit->getLength().inSeconds() << std::endl;
+
             edit->getTransport().play (false);
+
+            std::cerr << "[playback] play(): playing=" << (int) edit->getTransport().isPlaying()
+                      << " contextAfter=" << (int) edit->getTransport().isPlayContextActive()
+                      << std::endl;
+        }
     }
 
     void Session::pause()
@@ -6598,12 +6610,26 @@ namespace rrs
 
     bool Session::ensureAudioDeviceOpen()
     {
+        std::cerr << "[playback] ensure device: active=" << (int) audio.hasActiveDevice()
+                  << " name=" << audio.getCurrentDeviceName().toStdString()
+                  << " rate=" << audio.getCurrentSampleRate()
+                  << " edit=" << (edit != nullptr ? 1 : 0)
+                  << " stage=" << (edit != nullptr
+                                       ? (edit->isRendering() ? "rendering"
+                                                              : (edit->shouldPlay() ? "playable"
+                                                                                    : "play-disabled"))
+                                       : "no-edit")
+                  << std::endl;
+
         if (audio.hasActiveDevice())
         {
             if (edit != nullptr)
             {
                 edit->getTransport().ensureContextAllocated();
                 edit->restartPlayback();
+
+                std::cerr << "[playback] device already open: contextAfter="
+                          << (int) edit->getTransport().isPlayContextActive() << std::endl;
             }
 
             return true;
@@ -6627,6 +6653,9 @@ namespace rrs
         {
             edit->getTransport().ensureContextAllocated();
             edit->restartPlayback();
+
+            std::cerr << "[playback] device reopened: contextAfter="
+                      << (int) edit->getTransport().isPlayContextActive() << std::endl;
         }
 
         return true;

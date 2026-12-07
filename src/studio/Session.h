@@ -299,6 +299,14 @@ namespace rrs
 
         ClipResolution inspectConcertClips() const;
 
+        /** True when the transport owns a live playback context (the graph that
+            feeds the device). Diagnostic: a playing transport with no context
+            moves the playhead but cannot make a sound. */
+        bool isPlaybackContextAllocated() const noexcept
+        {
+            return edit != nullptr && edit->getTransport().isPlayContextActive();
+        }
+
         /** Epic 9 (R2-A3d): makes sure an audio device is OPEN and the playback
             context is allocated. A playback-only concert session must be audible
             (master meter + transport) even though nothing is armed; a device the

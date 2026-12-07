@@ -1005,6 +1005,134 @@ namespace
         return plan.getRecordFile().existsAsFile() ? 0 : 1;
     }
 
+    // Epic 9 (R2-A3d) headless playback self-test: open a concert session (or a
+    // WAV) with the REAL audio device, roll the transport and report what the
+    // graph actually did. This is the instrument for "device is open but nothing
+    // sounds": transport, playback context, device callback count and master level.
+    int runSelfTestPlayback (const juce::String& path, double seconds)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        const juce::File target (path);
+        bool opened = false;
+
+        if (target.isDirectory())
+        {
+            const auto loaded = rrs::StudioProject::load (target);
+
+            if (! loaded.success)
+            {
+                std::cerr << "error: " << loaded.error << std::endl;
+                return 1;
+            }
+
+            opened = session.openConcertSession (*loaded.project);
+        }
+        else if (target.existsAsFile())
+        {
+            auto editFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("rrs-playback-selftest")
+                                .getChildFile ("session.tracktionedit");
+            editFile.getParentDirectory().createDirectory();
+
+            opened = session.createNew (editFile) && session.importAudioFile (target);
+        }
+        else
+        {
+            std::cerr << "error: not a session directory or WAV: " << path << std::endl;
+            return 2;
+        }
+
+        if (! opened)
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        // Count real device callbacks: a playing transport with 0 callbacks means
+        // the audio thread is dead (the graph is not being pulled).
+        struct CallbackCounter final : public juce::AudioIODeviceCallback
+        {
+            std::atomic<int> blocks { 0 };
+
+            void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int,
+                                                   int, const juce::AudioIODeviceCallbackContext&) override
+            {
+                blocks.fetch_add (1, std::memory_order_relaxed);
+            }
+
+            void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+            void audioDeviceStopped() override {}
+        } counter;
+
+        audio.deviceManager().deviceManager.addAudioCallback (&counter);
+
+        // Let the engine settle (context allocation, meter plugins, first blocks).
+        for (int i = 0; i < 50; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        const auto callbacksBeforePlay = counter.blocks.load();
+
+        session.play();
+
+        const int ticks = juce::jmax (1, (int) (juce::jmax (0.5, seconds) * 20));
+        float masterPeakDb = -100.0f;
+        float masterRmsDb = -100.0f;
+        float peekPeakDb = -100.0f;
+
+        for (int i = 0; i < ticks; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            const auto reading = session.readMasterMeter();
+            masterPeakDb = juce::jmax (masterPeakDb, reading.peakDb[0], reading.peakDb[1]);
+            masterRmsDb = juce::jmax (masterRmsDb, reading.peakDb[0], reading.peakDb[1]);
+
+            const auto peek = session.peekMasterMeter();
+            peekPeakDb = juce::jmax (peekPeakDb, peek.peakDb[0], peek.peakDb[1]);
+        }
+
+        const auto transportPlaying = session.isPlaying();
+        const auto contextAllocated = session.isPlaybackContextAllocated();
+
+        session.stop();
+
+        audio.deviceManager().deviceManager.removeAudioCallback (&counter);
+
+        const auto resolution = session.inspectConcertClips();
+        const auto deviceOpen = audio.hasActiveDevice();
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "selftest-playback");
+        report->setProperty ("path", path);
+        report->setProperty ("headless", ! deviceOpen);
+        report->setProperty ("deviceOpened", deviceOpen);
+        report->setProperty ("deviceName", audio.getCurrentDeviceName());
+        report->setProperty ("sampleRate", audio.getCurrentSampleRate());
+        report->setProperty ("transportPlaying", transportPlaying);
+        report->setProperty ("playbackContextAllocated", contextAllocated);
+        report->setProperty ("deviceCallbackCount", counter.blocks.load() - callbacksBeforePlay);
+        report->setProperty ("deviceCallbackCountTotal", counter.blocks.load());
+        report->setProperty ("masterPeakDb", (double) masterPeakDb);
+        report->setProperty ("masterRmsDb", (double) masterRmsDb);
+        report->setProperty ("peekMasterPeakDb", (double) peekPeakDb);
+        report->setProperty ("editLengthSeconds",
+                             session.getEdit() != nullptr ? session.getEdit()->getLength().inSeconds() : 0.0);
+        report->setProperty ("clipsTotal", resolution.total);
+        report->setProperty ("clipsResolved", resolution.resolved);
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+
+        // One-shot diagnostic: the artefacts are already on disk (or none), and the
+        // engine can deadlock in its teardown on some cards after a rebuild.
+        std::_Exit (0);
+    }
+
     int runRecordConcertSession (const juce::String& destination,
                                  const juce::StringArray& roles,
                                  const juce::String& concert,
@@ -1520,6 +1648,25 @@ int main (int argc, char* argv[])
         }
 
         return runSelfTestConcertSession (args[index + 1], roles);
+    }
+
+    if (args.contains ("--selftest-playback"))
+    {
+        const auto index = args.indexOf ("--selftest-playback");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --selftest-playback <session-dir|file.wav> [--seconds 3]\n";
+            return 2;
+        }
+
+        double seconds = 3.0;
+        const auto secondsIndex = args.indexOf ("--seconds");
+
+        if (secondsIndex >= 0 && secondsIndex + 1 < args.size())
+            seconds = args[secondsIndex + 1].getDoubleValue();
+
+        return runSelfTestPlayback (args[index + 1], seconds);
     }
 
     if (args.contains ("--record-session"))
