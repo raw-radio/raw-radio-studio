@@ -342,7 +342,9 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
   on is blocked while any input trim is above 0 dB; when input and output are the same device, an
   explicit «use HEADPHONES, speakers will feed back» warning is shown.
 - **Console vs Studio**: `Console` = the performer is heard through the desk only (studio soft
-  monitor off, concert default); `Studio` = the studio's soft monitor on (studio default). The
+  monitor off — the concert default); `Studio` = the studio's soft monitor on. Neither is a default
+  on open: since the P0 fix every session starts in `Console`/off, and `Studio` needs an explicit
+  action. The
   **gate** (`monitorGateEnabled`, default ON) turns soft monitoring off for the armed inputs while a
   take rolls and restores it on stop — the recorded file is not affected.
 - **Output ceiling**: the studio output is hard-clamped to **−1 dBFS** in the last
