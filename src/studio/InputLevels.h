@@ -39,6 +39,12 @@ namespace rrs
         void push (int channel, const float* const* data, int numChannelsToUse,
                    int numFrames) noexcept;
 
+        /** Stores an already-measured level (linear gain) in `channel`. Used by the
+            per-DEVICE level-measurer clients (message thread), which keep metering
+            alive across playback-context rebuilds and are independent of the
+            monitor mode. */
+        void pushValue (int channel, float level) noexcept;
+
         float peekPeak (int channel) const noexcept;
         float peekRms (int channel) const noexcept;
     };

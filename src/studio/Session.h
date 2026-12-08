@@ -1511,16 +1511,26 @@ namespace rrs
             session (concert projects have their own full notes writer). */
         bool writeStudioTakeNotes();
 
-        /** Per-input-track level consumers (one slot per channel, up to 32). They
-            are attached to the engine's input instances on the message thread and
-            only ever do atomic stores on the audio thread. */
-        struct InputChannelConsumer;
+        /** Per-DEVICE input level meters (one slot per hardware channel, up to 32).
+            They are attached to the `WaveInputDevice`'s own level measurer on the
+            message thread and read on the UI timer. Device measurers survive a
+            playback-context rebuild and are fed regardless of the monitor mode, so
+            meters never depend on monitoring (owner bug: Monitor off killed them). */
+        struct InputDeviceMeterClient
+        {
+            tracktion::LevelMeasurer::Client client;
+            /** WEAK: the device (and its measurer) can be destroyed by a device
+                loss / audio-device restart before the Session detaches. */
+            juce::WeakReference<tracktion::LevelMeasurer> measurer;
+            int channel = 0;            ///< 0-based hardware channel slot.
+        };
+
         void attachChannelMeters();
         void detachChannelMeters();
-        std::vector<std::unique_ptr<InputChannelConsumer>> channelConsumers;
-        /** Weak: the playback context (and its instances) is rebuilt by the
-            engine, so a raw pointer would dangle and `removeConsumer` would crash. */
-        std::vector<juce::WeakReference<tracktion::InputDeviceInstance>> channelConsumerInstances;
+        void refreshInputDeviceMeters();
+        std::vector<std::unique_ptr<InputDeviceMeterClient>> inputDeviceMeters;
+        /** Number of enabled wave-in devices the meters were attached for. */
+        int inputDeviceMeterCount = -1;
         bool inputsConfigured = false;
 
         /** Layout applied by the last successful `configureTracks()` (RT-3/RT-4):

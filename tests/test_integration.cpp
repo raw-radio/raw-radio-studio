@@ -9545,3 +9545,160 @@ TEST_CASE ("model recording: 'New track from this input' creates an engine track
 
     session.close();
 }
+
+//==============================================================================
+// Regression (owner, Mac + XR18): the Monitor button must only affect what is
+// HEARD. Turning soft monitoring off must not kill capture, meters or recording.
+TEST_CASE ("monitor off: input meters keep moving and a take still records (owner bug)")
+{
+    auto dir = scratchDirectory ("monitor-off-capture");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MonitorOff.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 4));
+
+    // Three model inputs + three armed tracks (the owner's mic / room_l / room_r).
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 3; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = hw == 1 ? "mic" : (hw == 2 ? "room_l" : "room_r");
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "mic");
+        model.addTrack (2, "room_l");
+        model.addTrack (3, "room_r");
+
+        for (int track = 1; track <= 3; ++track)
+            REQUIRE (model.setTrackArmed (track, true));
+
+        session.setInputTrackModel (model);
+
+        // The panel applies the model to the engine on every edit; mirror that so
+        // the tracks exist and the device layout settles before Record.
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+        REQUIRE (session.getNumAudioTracks() >= 3);
+    }
+
+    juce::AudioBuffer<float> input (4, 256);
+
+    for (int ch = 0; ch < 4; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.2f + 0.1f * (float) ch);
+
+    // Drives the graph and pumps the message thread until `condition` holds (the
+    // input meters are fed through the UI timer, so a fixed number of pumps would
+    // be timing-dependent).
+    auto feedUntilMeters = [&] (auto&& condition)
+    {
+        for (int i = 0; i < 400; ++i)
+        {
+            for (int block = 0; block < 4; ++block)
+                player->process (input);
+
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (condition())
+                return true;
+        }
+
+        return condition();
+    };
+
+    auto metersAlive = [&session]
+    {
+        return session.peekInputMeter (0).peak > 0.05f
+            && session.peekInputMeter (1).peak > 0.05f
+            && session.peekInputMeter (2).peak > 0.05f;
+    };
+
+    // Monitoring ON first (the state before the owner pressed the button).
+    CHECK (session.setMonitoringEnabled (true));
+    REQUIRE (feedUntilMeters (metersAlive));
+
+    // ---- The owner presses Monitor (off) ----
+    REQUIRE (session.setMonitoringEnabled (false));
+    REQUIRE (feedUntilMeters (metersAlive));
+
+    // Meters are capture-side: they MUST keep moving with monitoring off.
+    INFO ("meter peaks after monitor off: " << session.peekInputMeter (0).peak << ", "
+                                            << session.peekInputMeter (1).peak << ", "
+                                            << session.peekInputMeter (2).peak);
+    CHECK (session.peekInputMeter (0).peak > 0.05f);
+    CHECK (session.peekInputMeter (1).peak > 0.05f);
+    CHECK (session.peekInputMeter (2).peak > 0.05f);
+
+    // ...and a take must still record with a non-zero level.
+    session.setPositionSeconds (1.0);
+
+    juce::String reason;
+    const bool canRecord = session.canStartModelRecording (reason);
+    INFO (reason);
+    REQUIRE (canRecord);
+    REQUIRE (session.record());
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (! tracks.empty() && ! tracks[0].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() == 3);
+    REQUIRE (tracks[0].takes.size() == 1);
+
+    const auto file = session.getTakeDirectory().getChildFile (tracks[0].takes[0].fileName);
+    REQUIRE (file.existsAsFile());
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    REQUIRE (reader->lengthInSamples > 0);
+
+    const auto start = reader->lengthInSamples / 2;
+    const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+    juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+    REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+
+    INFO ("recorded peak with monitoring off: " << recorded.getMagnitude (0, num));
+    CHECK (recorded.getMagnitude (0, num) > 0.1f);      // input channel 0 = 0.2
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}

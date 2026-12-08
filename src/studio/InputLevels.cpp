@@ -58,6 +58,16 @@ namespace rrs
         push (channel, data, nullptr, numChannelsToUse, numFrames);
     }
 
+    void InputLevels::pushValue (int channel, float level) noexcept
+    {
+        if (channel < 0 || channel >= maxChannels)
+            return;
+
+        const auto value = juce::jlimit (0.0f, 8.0f, level);
+        peak[channel].store (value, std::memory_order_relaxed);
+        rms[channel].store (value, std::memory_order_relaxed);
+    }
+
     float InputLevels::peekPeak (int channel) const noexcept
     {
         return channel >= 0 && channel < maxChannels
