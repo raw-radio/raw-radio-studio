@@ -453,6 +453,22 @@ namespace rrs
     }
 
     //==============================================================================
+    bool InputTrackModel::sanitizeArmedTracks (juce::StringArray& warnings)
+    {
+        bool changed = false;
+
+        for (auto& track : tracks)
+            if (track.armed && track.inputHardware == 0)
+            {
+                track.armed = false;
+                warnings.addIfNotAlreadyThere ("Track " + juce::String (track.index)
+                                               + " was armed without an input; disarmed.");
+                changed = true;
+            }
+
+        return changed;
+    }
+
     juce::var InputTrackModel::toVar() const
     {
         auto* root = new juce::DynamicObject();

@@ -133,6 +133,19 @@ namespace rrs::timeline_view
         return clamp (view, sessionLengthSeconds);
     }
 
+    /** Per-frame update used by the arrangement: the first frame fits once, every
+        later frame keeps the user's span and only follows the playhead. */
+    inline ViewState updateFrame (ViewState view, bool initialised, double sessionLengthSeconds,
+                                  double playheadSeconds) noexcept
+    {
+        if (! initialised)
+            return followPlayhead (clamp (fitAll (sessionLengthSeconds, true), sessionLengthSeconds),
+                                   playheadSeconds, sessionLengthSeconds);
+
+        return followPlayhead (clamp (view, sessionLengthSeconds), playheadSeconds,
+                               sessionLengthSeconds);
+    }
+
     /** Serialisation for the settings file (`rrsTimelineView`). */
     inline juce::var toVar (const ViewState& view)
     {

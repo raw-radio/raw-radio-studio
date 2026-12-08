@@ -5564,3 +5564,56 @@ TEST_CASE ("Timeline view: growing the session never changes the zoom, follow pa
     const auto restored = fromVar (toVar (zoomed), fitAll (10.0));
     CHECK (restored == zoomed);
 }
+
+//==============================================================================
+// Owner report: a saved model with an ARMED track that has no input must be
+// repaired on load (Tracktion would otherwise bind it to the first device).
+TEST_CASE ("Inputs/Tracks model: armed-without-input is repaired on load")
+{
+    using rrs::InputTrackModel;
+
+    // A hand-edited/legacy document: track 1 points at input 1, track 2 is "None"
+    // but armed.
+    const auto json = juce::JSON::parse (R"({
+        "version": 1,
+        "inputs": [ { "hardwareInput": 1, "enabled": true, "role": "mic_1", "armed": false, "trimDb": 0 } ],
+        "tracks": [
+            { "index": 1, "name": "mic_1", "input": 1, "volumeDb": 0, "pan": 0, "armed": true },
+            { "index": 2, "name": "spare", "input": 0, "volumeDb": 0, "pan": 0, "armed": true }
+        ]
+    })");
+
+    InputTrackModel model;
+    juce::String error;
+    REQUIRE (model.fromVar (json, error));
+
+    juce::StringArray warnings;
+    CHECK (model.sanitizeArmedTracks (warnings));
+    CHECK_FALSE (model.getTracks()[1].armed);
+    CHECK (model.getTracks()[0].armed);              // valid arm untouched
+    CHECK (warnings.size() == 1);
+    CHECK (model.validate().ok);
+}
+
+TEST_CASE ("Timeline view: the recording frame update keeps the span while the session grows")
+{
+    using namespace rrs::timeline_view;
+
+    auto view = fitAll (60.0, true);
+    CHECK (view.spanSeconds == doctest::Approx (60.0));
+
+    // Simulate a 60 s take: every frame grows the session and moves the playhead.
+    for (int frame = 0; frame < 600; ++frame)
+    {
+        const auto length = 60.0 + (double) frame * 0.1;     // session grows
+        const auto playhead = 59.5 + (double) frame * 0.1;
+
+        view = updateFrame (view, true, length, playhead);
+        REQUIRE (view.spanSeconds == doctest::Approx (60.0));
+        CHECK (view.originSeconds >= 0.0);
+    }
+
+    // After the stop nothing re-fits either.
+    const auto stopped = updateFrame (view, true, 120.0, 120.0);
+    CHECK (stopped.spanSeconds == doctest::Approx (60.0));
+}

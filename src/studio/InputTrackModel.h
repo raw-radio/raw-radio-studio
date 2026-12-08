@@ -182,6 +182,11 @@ namespace rrs
 
         bool isEmpty() const noexcept { return inputs.empty() && tracks.empty(); }
 
+        /** Load-time repair: an ARMED track without an input is invalid (the
+            engine would bind it to the first device). Disarms it and reports why.
+            Returns true when something changed. */
+        bool sanitizeArmedTracks (juce::StringArray& warnings);
+
         juce::var toVar() const;
         bool fromVar (const juce::var& value, juce::String& error);
 

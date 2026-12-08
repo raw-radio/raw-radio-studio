@@ -9568,6 +9568,10 @@ TEST_CASE ("monitor off: input meters keep moving and a take still records (owne
     std::unique_ptr<te::test_utilities::EnginePlayer> player;
     REQUIRE (setupModelRecordingDevice (audio, session, player, 4));
 
+    // The physical input side must be OPEN without any monitoring (owner: meters
+    // only came alive after Monitor because the device was output-only).
+    CHECK (audio.getNumActiveInputChannels() >= 3);
+
     // Three model inputs + three armed tracks (the owner's mic / room_l / room_r).
     {
         auto model = session.getInputTrackModel();
@@ -9864,4 +9868,236 @@ TEST_CASE ("input trim and Monitor: trim changes the take, Monitor never stops r
 
     session.setMonitoringEnabled (false);
     session.close();
+}
+
+//==============================================================================
+// Owner (Mac, XR18): changing ONE track's input must not disarm the others, and
+// three armed tracks on ch1/ch15/ch16 must each record their own input.
+TEST_CASE ("model inputs: changing one input keeps the other arms and each track records its own channel")
+{
+    auto dir = scratchDirectory ("model-inputs-18");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Inputs18.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 18));
+
+    auto armAllAndSettle = [&] (int input1)
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 18; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "in_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (input1, "t1");
+        model.addTrack (15, "t2");
+        model.addTrack (16, "t3");
+
+        for (int track = 1; track <= 3; ++track)
+            REQUIRE (model.setTrackArmed (track, true));
+
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 400; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+    };
+
+    armAllAndSettle (1);
+
+    // The owner selects channel 14 for track 1.
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackInput (1, 14));
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+    }
+
+    const auto& afterChange = session.getInputTrackModel();
+    REQUIRE (afterChange.getTracks().size() == 3);
+    CHECK (afterChange.getTracks()[0].armed);
+    CHECK (afterChange.getTracks()[1].armed);      // must NOT be reset
+    CHECK (afterChange.getTracks()[2].armed);
+
+    // The engine must mirror the model for all three tracks.
+    {
+        const auto& model = session.getInputTrackModel();
+
+        for (auto& binding : model.getTracks())
+            for (int index = 0; index < session.getNumAudioTracks(); ++index)
+                if (auto* track = session.getTrack (index))
+                    if (track->itemID.toString() == binding.engineItemID)
+                    {
+                        CHECK (session.isTrackArmed (index));
+                        break;
+                    }
+    }
+
+    // Record with a distinct constant level on each used channel.
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    input.applyGain (0.0f);
+
+    const float levelFor[18] = { 0.1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2f, 0.3f, 0.4f };
+
+    for (int ch = 0; ch < 18; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, levelFor[ch]);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 400; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (tracks.size() == 3 && ! tracks[0].takes.empty() && ! tracks[1].takes.empty()
+            && ! tracks[2].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() == 3);
+    REQUIRE (tracks[0].takes.size() >= 1);
+    REQUIRE (tracks[1].takes.size() >= 1);
+    REQUIRE (tracks[2].takes.size() >= 1);
+
+    const float expected[3] = { 0.2f, 0.3f, 0.4f };   // track1 ch14, t2 ch15, t3 ch16
+
+    for (int t = 0; t < 3; ++t)
+    {
+        const auto file = session.getTakeDirectory().getChildFile (tracks[(size_t) t].takes.back().fileName);
+        REQUIRE (file.existsAsFile());
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        REQUIRE (reader->lengthInSamples > 0);
+
+        const auto start = reader->lengthInSamples / 2;
+        const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+
+        INFO ("track " << t + 1 << " file " << tracks[(size_t) t].takes.back().fileName
+                       << " peak " << recorded.getMagnitude (0, num) << " expected " << expected[t]);
+        CHECK (recorded.getMagnitude (0, num) == doctest::Approx (expected[t]).epsilon (0.08f));
+    }
+
+    CHECK (tracks[0].takes.back().fileName != tracks[1].takes.back().fileName);
+    CHECK (tracks[1].takes.back().fileName != tracks[2].takes.back().fileName);
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
+// Owner report: the 3-input model (1, 15, 16) must survive save/open exactly —
+// inputs, track bindings, arm and trim (the file used to come back as the
+// 2-input studio default).
+TEST_CASE ("model persistence: inputs 1/15/16, bindings, arm and trim survive save and reopen")
+{
+    auto dir = scratchDirectory ("model-persist");
+    const auto file = dir.getChildFile ("Persist.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (file));
+
+        auto model = session.getInputTrackModel();
+
+        std::vector<rrs::InputSource> inputs;
+
+        for (auto hw : { 1, 15, 16 })
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "mic_" + juce::String (hw);
+            source.trimDb = hw == 15 ? -3.0f : 0.0f;
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "one");
+        model.addTrack (15, "fifteen");
+        model.addTrack (16, "sixteen");
+
+        REQUIRE (model.setTrackArmed (1, true));
+        REQUIRE (model.setTrackArmed (2, true));
+        REQUIRE (model.setTrackArmed (3, true));
+
+        session.setInputTrackModel (model);
+        session.save();
+
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+
+    const auto& model = reopened.getInputTrackModel();
+    REQUIRE (model.getInputs().size() == 3);
+    CHECK (model.getInputs()[0].hardwareInput == 1);
+    CHECK (model.getInputs()[1].hardwareInput == 15);
+    CHECK (model.getInputs()[2].hardwareInput == 16);
+    CHECK (model.getInputs()[1].trimDb == doctest::Approx (-3.0));
+    CHECK (model.getInputs()[1].enabled);
+    CHECK (model.getInputs()[1].role == "mic_15");
+
+    REQUIRE (model.getTracks().size() == 3);
+    CHECK (model.getTracks()[0].inputHardware == 1);
+    CHECK (model.getTracks()[1].inputHardware == 15);
+    CHECK (model.getTracks()[2].inputHardware == 16);
+    CHECK (model.getTracks()[0].armed);
+    CHECK (model.getTracks()[1].armed);
+    CHECK (model.getTracks()[2].armed);
+    CHECK (model.getTracks()[1].name == "fifteen");
+
+    reopened.close();
 }

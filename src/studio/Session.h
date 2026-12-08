@@ -1500,6 +1500,9 @@ namespace rrs
         /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
         InputTrackModel inputTrackModel;
         void loadInputTrackModelFromEdit();
+        /** True when the edit carried a stored `rrsInputTrackModel` (even if it
+            failed to parse): the studio-default seed must never overwrite it. */
+        bool hadStoredInputTrackModel = false;
         void storeInputTrackModelInEdit();
 
         // --- R2b-2 model-driven recording ---
@@ -1568,6 +1571,15 @@ namespace rrs
         std::unique_ptr<InputTap> inputTap;
         std::atomic<float> inputTrimGain[InputLevels::maxChannels] {};
         void refreshInputTrimGains();
+        /** Re-applies the MODEL's arm state to the engine after a re-target /
+            device rebuild (Tracktion creates destinations unarmed, which is what
+            silently disarmed the other tracks when one input changed). */
+        void syncModelArmsToEngine();
+
+        /** SAFETY/USABILITY: keeps the physical INPUT channels open while the
+            session has enabled model inputs (meters must work without Monitor). */
+        void ensureInputChannelsOpen();
+
         /** Re-asserts the model's trim on the LIVE WaveInputDevices. Tracktion's
             track devices share one property key, so any device reload can reset
             the gain; this is called immediately before the take rolls. */

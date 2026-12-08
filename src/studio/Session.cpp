@@ -413,8 +413,8 @@ namespace rrs
         // R2b-2: a studio session with no model adopts the studio default (inputs
         // 1..2 enabled, one track on input 1). Concert projects and playback-only
         // imports keep their own (empty) model: they are not recorded this way.
-        if (inputTrackModel.isEmpty() && ! isConcertRecordingSession()
-            && ! hasPlaybackOnlyTracks())
+        if (inputTrackModel.isEmpty() && ! hadStoredInputTrackModel
+            && ! isConcertRecordingSession() && ! hasPlaybackOnlyTracks())
         {
             inputTrackModel = InputTrackModel::studioDefault (2);
             storeInputTrackModelInEdit();
@@ -472,6 +472,7 @@ namespace rrs
         // and the persisted monitor mode/gate.
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
+        ensureInputChannelsOpen();
 
         startTimerHz (10);
         lastAutosaveMs = juce::Time::getMillisecondCounterHiRes();
@@ -1505,6 +1506,10 @@ namespace rrs
 
         inputsConfigured = true;
         ++inputApplyCount;
+
+        // Tracktion re-targets create UNARMED destinations; the model is the
+        // source of truth, so re-assert it (owner: changing one input disarmed all).
+        syncModelArmsToEngine();
 
         // A channel missing/occupied is a real, user-facing error (RT-2b);
         // report it instead of clearing it with the success path.
@@ -6342,6 +6347,7 @@ namespace rrs
         audio.behaviour().setRecordingsDirectory (paths::recordingsDirectoryFor (file));
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
+        ensureInputChannelsOpen();
         splitRequestAttempts = 0; // fresh session: reset the split-retry budget
         sendChangeMessage();
         clearLastError();
@@ -6725,6 +6731,7 @@ namespace rrs
     void Session::loadInputTrackModelFromEdit()
     {
         inputTrackModel = InputTrackModel {};
+        hadStoredInputTrackModel = false;
 
         if (edit == nullptr)
             return;
@@ -6734,6 +6741,7 @@ namespace rrs
         if (stored.isEmpty())
             return;
 
+        hadStoredInputTrackModel = true;
         juce::String error;
 
         if (! inputTrackModel.fromVar (juce::JSON::parse (stored), error))
@@ -6741,7 +6749,13 @@ namespace rrs
             inputTrackModel = InputTrackModel {};
             studioWarnings.addIfNotAlreadyThere ("The saved input/track model could not be read: "
                                                  + error);
+            return;
         }
+
+        // A persisted "armed but no input" track is invalid: Tracktion would bind
+        // it to whatever device it finds first (owner: "records the wrong input").
+        // Fix it on load (and persist the fix) instead of applying it silently.
+        inputTrackModel.sanitizeArmedTracks (studioWarnings);
     }
 
     //==============================================================================
@@ -7068,6 +7082,88 @@ namespace rrs
         save();
         sendChangeMessage();
         return true;
+    }
+
+    void Session::syncModelArmsToEngine()
+    {
+        if (edit == nullptr || isConcertRecordingSession())
+            return;
+
+        std::map<int, int> armedTargetByInput;
+
+        for (auto& binding : inputTrackModel.getTracks())
+            if (binding.armed && binding.inputHardware > 0)
+                armedTargetByInput.emplace (binding.inputHardware, binding.index);
+
+        for (auto& binding : inputTrackModel.getTracks())
+        {
+            if (binding.engineItemID.isEmpty())
+                continue;
+
+            auto engineIndex = -1;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == binding.engineItemID)
+                    {
+                        engineIndex = index;
+                        break;
+                    }
+
+            if (engineIndex < 0)
+                continue;
+
+            bool shouldArm = binding.armed;
+
+            if (shouldArm && binding.inputHardware > 0)
+                if (auto found = armedTargetByInput.find (binding.inputHardware);
+                    found != armedTargetByInput.end())
+                    shouldArm = found->second == binding.index;
+
+            if (isTrackArmed (engineIndex) != shouldArm)
+                setTrackArmed (engineIndex, shouldArm);
+        }
+    }
+
+    void Session::ensureInputChannelsOpen()
+    {
+        if (edit == nullptr || isConcertRecordingSession())
+            return;
+
+        bool modelNeedsInputs = false;
+
+        for (auto& source : inputTrackModel.getInputs())
+            if (source.enabled)
+            {
+                modelNeedsInputs = true;
+                break;
+            }
+
+        if (! modelNeedsInputs || audio.getNumActiveInputChannels() > 0)
+            return;
+
+        // The GUI can come up with the physical input side closed (output-only
+        // setup); the meters then have no buffers at all until Monitor opens the
+        // inputs. Re-open with the current/persisted input device so metering and
+        // recording work without monitoring.
+        auto input = audio.getCurrentInputDeviceName();
+
+        if (input.isEmpty())
+        {
+            const auto names = audio.getInputDeviceNames();
+
+            if (! names.isEmpty())
+                input = names[0];
+        }
+
+        if (input.isEmpty())
+            return;
+
+        if (auto error = audio.applyInputDeviceSetup (input); error.isNotEmpty())
+            std::cerr << "[device] could not open input channels: " << error.toStdString() << std::endl;
+        else
+            std::cerr << "[device] input channels opened: " << input.toStdString()
+                      << " (" << audio.getNumActiveInputChannels() << " ch)" << std::endl;
     }
 
     void Session::applyInputTrimToDevices()
@@ -8132,6 +8228,11 @@ namespace rrs
                 sendChangeMessage();
             }
         }
+
+        // Physical input channels must stay open for metering/recording even with
+        // Monitor OFF (GUI opens output-only on some devices).
+        if (! isRecording())
+            ensureInputChannelsOpen();
 
         // Input assignment can only complete once the engine has rebuilt its
         // (asynchronous) wave device list. Retry until it succeeds, then persist.
