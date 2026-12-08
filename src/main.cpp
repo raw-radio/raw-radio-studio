@@ -18,6 +18,7 @@
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
 #include "studio/Session.h"
+#include "ui/TimelineViewState.h"
 #include "studio/WavExport.h"
 #include "ui/BrandFonts.h"
 #include "ui/BrandLookAndFeel.h"
@@ -1164,6 +1165,126 @@ namespace
     // REAL device, samples the per-channel input levels for N seconds, turns soft
     // monitoring OFF, samples again, turns it back ON, samples again, and prints a
     // JSON report (per channel peaks + device/meter diagnostics).
+    // `--bench-project <session|edit> [--seconds N]`: R3 SLA instrument. Opens the
+    // project, measures the open time and (with a device) the time to first sound,
+    // then simulates timeline scroll/zoom and reports whether the span stayed fixed
+    // while the session grew.
+    int runBenchProject (const juce::String& path, double seconds)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        const juce::File target (path);
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        bool opened = false;
+
+        if (target.isDirectory())
+        {
+            const auto loaded = rrs::StudioProject::load (target);
+
+            if (loaded.success)
+                opened = session.openConcertSession (*loaded.project);
+        }
+        else if (target.existsAsFile())
+        {
+            opened = session.open (target);
+        }
+        else
+        {
+            target.getParentDirectory().createDirectory();
+            opened = session.createNew (target);
+        }
+
+        const auto openMs = juce::Time::getMillisecondCounterHiRes() - started;
+
+        if (! opened)
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        for (int i = 0; i < 50; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        // First sound (only measurable with a device).
+        double firstSoundMs = -1.0;
+
+        if (audio.hasActiveDevice())
+        {
+            const auto playStart = juce::Time::getMillisecondCounterHiRes();
+            session.play();
+
+            for (int i = 0; i < 150; ++i)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+                const auto reading = session.readMasterMeter();
+
+                if (reading.peakDb[0] > -60.0f || reading.peakDb[1] > -60.0f)
+                {
+                    firstSoundMs = juce::Time::getMillisecondCounterHiRes() - playStart;
+                    break;
+                }
+            }
+
+            session.stop();
+        }
+
+        // Simulated scroll over a GROWING session: the span must not change.
+        using namespace rrs::timeline_view;
+        auto view = fitAll (60.0, true);
+        const auto span0 = view.spanSeconds;
+        bool spanStable = true;
+
+        const auto scrollStart = juce::Time::getMillisecondCounterHiRes();
+
+        for (int frame = 0; frame < 600; ++frame)
+        {
+            const auto length = 60.0 + (double) frame;          // session grows
+            view = clamp (view, length);
+            view = followPlayhead (view, 55.0 + (double) frame * 0.05, length);
+
+            if (std::abs (view.spanSeconds - span0) > 1.0e-9)
+                spanStable = false;
+        }
+
+        const auto scrollMs = juce::Time::getMillisecondCounterHiRes() - scrollStart;
+
+        // Simulated zoom churn.
+        const auto zoomStart = juce::Time::getMillisecondCounterHiRes();
+
+        for (int i = 0; i < 1000; ++i)
+            view = zoomAt (view, (i % 2) == 0 ? 1.03 : 1.0 / 1.03, 10.0, 600.0);
+
+        const auto zoomMs = juce::Time::getMillisecondCounterHiRes() - zoomStart;
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "bench-project");
+        report->setProperty ("path", path);
+        report->setProperty ("seconds", seconds);
+        report->setProperty ("opened", opened);
+        report->setProperty ("deviceOpened", audio.hasActiveDevice());
+        report->setProperty ("tracks", session.getNumAudioTracks());
+        report->setProperty ("editLengthSeconds",
+                             session.getEdit() != nullptr ? session.getEdit()->getLength().inSeconds() : 0.0);
+        report->setProperty ("openMs", openMs);
+        report->setProperty ("firstSoundMs", firstSoundMs);
+        report->setProperty ("spanSeconds", span0);
+        report->setProperty ("spanStableWhileGrowing", spanStable);
+        report->setProperty ("scrollFrames", 600);
+        report->setProperty ("scrollMathMs", scrollMs);
+        report->setProperty ("scrollFps", scrollMs > 0.0 ? 600.0 / (scrollMs / 1000.0) : 0.0);
+        report->setProperty ("zoomOps", 1000);
+        report->setProperty ("zoomMathMs", zoomMs);
+        report->setProperty ("zoomOpsPerSec", zoomMs > 0.0 ? 1000.0 / (zoomMs / 1000.0) : 0.0);
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+        std::_Exit (0);
+    }
+
     int runSelfTestInputs (const juce::String& path, double seconds,
                            const juce::String& deviceSubstring = {},
                            bool allowMonitor = false)
@@ -2088,6 +2209,26 @@ int main (int argc, char* argv[])
         }
 
         return runSelfTestConcertSession (args[index + 1], roles);
+    }
+
+    if (args.contains ("--bench-project"))
+    {
+        const auto index = args.indexOf ("--bench-project");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --bench-project <session-dir|file.tracktionedit> "
+                         "[--seconds 3]\n";
+            return 2;
+        }
+
+        double seconds = 3.0;
+        const auto secondsIndex = args.indexOf ("--seconds");
+
+        if (secondsIndex >= 0 && secondsIndex + 1 < args.size())
+            seconds = args[secondsIndex + 1].getDoubleValue();
+
+        return runBenchProject (args[index + 1], seconds);
     }
 
     if (args.contains ("--selftest-inputs"))

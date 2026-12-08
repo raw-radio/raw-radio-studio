@@ -35,6 +35,7 @@
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
 #include "ui/Timeline.h"
+#include "ui/TimelineViewState.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/TrackLaneLayout.h"
 
@@ -512,6 +513,11 @@ namespace rrs
             the ONE value this frame draws and hits with. */
         rrs::timeline_view::TakeFrozenWindow timelineWindowTracker;
         rrs::timeline_view::Window timelineWindow { 0.0, 1.0 };
+
+        /** R3: the user's time zoom / pan (fit-all replaced the old implicit fit). */
+        rrs::timeline_view::ViewState timelineView;
+        bool timelineViewInitialised = false;
+        void persistTimelineView();
 
         /** Global lane-height preset: 0 compact (56) / 1 normal (72) / 2 large (96). */
         int trackHeightPreset = 1;

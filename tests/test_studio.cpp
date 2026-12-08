@@ -17,6 +17,8 @@
 #include "studio/AppPaths.h"
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
+#include "ui/TimelineMapping.h"
+#include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
 #include "studio/InputTrackModel.h"
 #include "studio/ConcertRecording.h"
@@ -5496,4 +5498,69 @@ TEST_CASE ("Inputs/Tracks model: takes are numbered, predictable and never reuse
         // The crash-recovery matcher keys on `_<track>_Take_`.
         CHECK (InputTrackModel::takeFileName ("S", "Input 10", 2).contains ("_Input 10_Take_"));
     }
+}
+
+//==============================================================================
+// Epic 9 (R3): the arrangement's time window is a USER setting. Growing the
+// session must never re-fit (squeeze) it; follow pans with the SAME span.
+TEST_CASE ("Timeline view: growing the session never changes the zoom, follow pans with a fixed span")
+{
+    using namespace rrs::timeline_view;
+
+    auto view = fitAll (60.0);                      // first open: whole session
+    CHECK (view.spanSeconds == doctest::Approx (60.0));
+    CHECK (view.originSeconds == 0.0);
+
+    // Recording grows the session: the SPAN stays exactly the user's value.
+    const auto before = view;
+    view = clamp (view, 60.0);                      // same length
+    CHECK (view.spanSeconds == before.spanSeconds);
+
+    view = clamp (view, 600.0);                     // 10x longer
+    CHECK (view.spanSeconds == before.spanSeconds);
+    CHECK (view.spanSeconds == doctest::Approx (60.0));
+
+    // Follow: OFF does nothing, ON pans when the head nears the right edge.
+    view.followPlayhead = false;
+    CHECK (followPlayhead (view, 59.9, 600.0) == view);
+
+    view.followPlayhead = true;
+    const auto panned = followPlayhead (view, 59.9, 600.0);
+    CHECK (panned.spanSeconds == view.spanSeconds);          // zoom untouched
+    CHECK (panned.originSeconds > view.originSeconds);       // window moved right
+
+    // Playhead still inside the window: no movement.
+    CHECK (followPlayhead (view, 10.0, 600.0) == view);
+
+    // Explicit fit changes the span; afterwards nothing re-fits on its own.
+    auto fitted = fitAll (600.0, true);
+    CHECK (fitted.spanSeconds == doctest::Approx (600.0));
+    CHECK (clamp (fitted, 1200.0).spanSeconds == fitted.spanSeconds);
+
+    // Zoom keeps the anchor time stationary.
+    auto zoomed = zoomAt (fitted, 2.0, 120.0, 600.0);
+    CHECK (zoomed.spanSeconds == doctest::Approx (300.0));
+    const auto anchorBefore = (120.0 - fitted.originSeconds) / fitted.spanSeconds;
+    const auto anchorAfter = (120.0 - zoomed.originSeconds) / zoomed.spanSeconds;
+    CHECK (anchorAfter == doctest::Approx (anchorBefore).epsilon (0.0001));
+
+    // Zoom to a region, clamped to the session.
+    const auto region = zoomToRange (fitted, 100.0, 130.0, 600.0);
+    CHECK (region.spanSeconds > 30.0);
+    CHECK (region.originSeconds <= 100.0);
+
+    // Drag-pan keeps the span (only the origin moves).
+    Window w { 0.0, 60.0 };
+    const auto dragged = panToKeepVisible (w, w.spanSeconds, 75.0, 1.0);
+    CHECK (dragged.spanSeconds == doctest::Approx (60.0));
+    CHECK (dragged.originSeconds == doctest::Approx (16.0));
+
+    // Scroll clamps at both ends without changing the zoom.
+    const auto scrolledLeft = scrollBy (fitted, -1000.0, 600.0);
+    CHECK (scrolledLeft.originSeconds == doctest::Approx (0.0));
+    CHECK (scrolledLeft.spanSeconds == doctest::Approx (fitted.spanSeconds));
+
+    // Settings round-trip.
+    const auto restored = fromVar (toVar (zoomed), fitAll (10.0));
+    CHECK (restored == zoomed);
 }

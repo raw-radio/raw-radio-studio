@@ -1873,6 +1873,16 @@ namespace rrs
         applyLoadedUiState();
     }
 
+    void MainComponent::persistTimelineView()
+    {
+        if (settings != nullptr)
+        {
+            settings->setValue ("ui.timelineView",
+                                juce::JSON::toString (timeline_view::toVar (timelineView)));
+            settings->saveIfNeeded();
+        }
+    }
+
     void MainComponent::saveSettings()
     {
         if (settings != nullptr && session.getEditFile() != juce::File())
@@ -2289,6 +2299,10 @@ namespace rrs
         // WV-2: the view is stored as TEXT and parsed with the clipwave helpers, so
         // a MISSING key and an UNREADABLE one both land on the same default
         // (`clipwave::defaultWaveform*`, defined in one place in ClipWaveform.h).
+        timelineView = timeline_view::fromVar (juce::JSON::parse (settings->getValue ("ui.timelineView")),
+                                               timeline_view::fitAll (10.0));
+        timelineViewInitialised = false;
+
         waveformScale = clipwave::waveformScaleFromString (settings->getValue ("ui.waveformScale"));
         waveformNormalise = clipwave::waveformNormaliseFromString (
             settings->getValue ("ui.waveformNormalise"));
@@ -2947,18 +2961,23 @@ namespace rrs
 
     void MainComponent::refreshTimelineWindow()
     {
-        const auto take = session.getActiveTake();
+        const auto length = session.getTimelineLengthSeconds();
 
-        timelineWindow = timelineWindowTracker.update (session.isRecording(),
-                                                      take.active,
-                                                      take.file.hashCode64(),
-                                                      take.startSeconds,
-                                                      take.endSeconds,
-                                                      session.getTimelineLengthSeconds());
+        // R3 (owner): the span is a USER setting. Growing the session (recording,
+        // a clip dragged past the end, a new clip on the right) must NEVER re-fit
+        // it — that re-fit is what visibly squeezed every clip while recording.
+        // Fit-all only runs on an explicit command or on the first project open.
+        if (! timelineViewInitialised)
+        {
+            timelineView = timeline_view::fitAll (length, true);
+            timelineViewInitialised = true;
+        }
 
-        // The zoom is FROZEN while a clip is dragged (and kept after the drop): the
-        // window only pans so the dragged clip stays reachable. No fit-all re-scale
-        // may happen here - that is what made the whole arrangement look squashed.
+        timelineView = timeline_view::clamp (timelineView, length);
+        timelineView = timeline_view::followPlayhead (timelineView,
+                                                      session.getPositionSeconds(), length);
+        timelineWindow = { timelineView.originSeconds, timelineView.spanSeconds };
+
         if (dragWindowFrozen && dragWindowSpan > 0.0)
         {
             const auto margin = juce::jmax (0.5, dragWindowSpan * 0.02);
@@ -3231,6 +3250,34 @@ namespace rrs
 
     void MainComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
+        // R3: Cmd/Ctrl + wheel = time zoom at the pointer, Shift + wheel = time pan.
+        // The plain wheel keeps the vertical lane scroll below.
+        const bool zoomMod = e.mods.isCommandDown() || e.mods.isCtrlDown();
+        const bool panMod = e.mods.isShiftDown();
+
+        if ((zoomMod || panMod) && session.getEdit() != nullptr
+            && trackTimelineArea.contains (e.getPosition()))
+        {
+            const auto length = session.getTimelineLengthSeconds();
+            const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
+
+            if (zoomMod)
+            {
+                const auto factor = std::pow (1.3, (double) wheel.deltaY * 4.0);
+                timelineView = timeline_view::zoomAt (timelineView, factor, anchor, length);
+            }
+            else
+            {
+                const auto delta = -(double) wheel.deltaY * timelineView.spanSeconds * 0.2;
+                timelineView = timeline_view::scrollBy (timelineView, delta, length);
+            }
+
+            timelineViewInitialised = true;
+            persistTimelineView();
+            repaint();
+            return;
+        }
+
         // Epic 8 phase 1a: the wheel scrolls the track lanes vertically. The
         // ruler / header never scroll (only the pointer over `trackLaneArea`
         // scrolls); other locations fall through so child components (mixer,
@@ -3637,6 +3684,66 @@ namespace rrs
             heldHotkeyCodes.addIfNotAlreadyThere (keyCode);
             return false;
         };
+
+        // R3: time zoom / fit. Plain +/- and Home (no modifier), never while the
+        // piano roll or an export is active.
+        if (! transportHotkeysAllowed || mods.isCommandDown() || mods.isAltDown())
+        {
+            // fall through to the other shortcuts below
+        }
+        else if (code == '+' || code == '=' || code == juce::KeyPress::numberPadAdd)
+        {
+            if (isRepeat (code))
+                return true;
+
+            const auto anchor = session.getPositionSeconds();
+            timelineView = timeline_view::zoomAt (timelineView, 1.5, anchor,
+                                                  session.getTimelineLengthSeconds());
+            timelineViewInitialised = true;
+            persistTimelineView();
+            repaint();
+            return true;
+        }
+        else if (code == '-' || code == '_' || code == juce::KeyPress::numberPadSubtract)
+        {
+            if (isRepeat (code))
+                return true;
+
+            const auto anchor = session.getPositionSeconds();
+            timelineView = timeline_view::zoomAt (timelineView, 1.0 / 1.5, anchor,
+                                                  session.getTimelineLengthSeconds());
+            timelineViewInitialised = true;
+            persistTimelineView();
+            repaint();
+            return true;
+        }
+        else if (code == juce::KeyPress::homeKey
+                 || (code == 'f' && ! mods.isShiftDown()))
+        {
+            if (isRepeat (code))
+                return true;
+
+            timelineView = timeline_view::fitAll (session.getTimelineLengthSeconds(),
+                                                  timelineView.followPlayhead);
+            timelineViewInitialised = true;
+            persistTimelineView();
+            repaint();
+            showStatus ("Timeline: fit whole session.");
+            return true;
+        }
+        else if (code == 'F')
+        {
+            if (isRepeat (code))
+                return true;
+
+            timelineView.followPlayhead = ! timelineView.followPlayhead;
+            persistTimelineView();
+            repaint();
+            showStatus (timelineView.followPlayhead
+                            ? "Timeline follow: ON (playhead keeps the view moving)."
+                            : "Timeline follow: OFF (the view stays put).");
+            return true;
+        }
 
         if (mods.isCommandDown() && (code == 'z' || code == 'Z'))
         {
