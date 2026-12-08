@@ -803,7 +803,19 @@ namespace rrs
         float getTrackPan (int trackIndex) const;
         bool setTrackMute (int trackIndex, bool shouldMute);
         bool isTrackMuted (int trackIndex) const;
+        bool hasSoloedTrack() const;
+        bool soloBypassForRender = false;
+        /** Solo flags lifted for the duration of a render (restored after). */
+        std::vector<int> soloLiftedForRender;
+        /** App-level solo: when any track is soloed, every NON-solo track is
+            muted for LISTENING (Tracktion's `setSolo` alone does not silence the
+            others in our graph). The derived mute never reaches a render: call
+            `setSoloBypassForRender(true)` around an export. */
         bool setTrackSolo (int trackIndex, bool shouldSolo);
+
+        /** Lifts/re-applies the solo-derived mutes. Used around offline renders so
+            exports contain every track regardless of the solo state. */
+        void setSoloBypassForRender (bool bypass);
         bool isTrackSolo (int trackIndex) const;
 
         bool setMasterGainDb (float db);

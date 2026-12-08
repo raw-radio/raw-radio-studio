@@ -54,6 +54,8 @@ namespace rrs
         const juce::Identifier idMonitorGate { "rrsMonitorGate" };
         // R4-3: monitor-only limiter state { enabled, ceilingDb }.
         const juce::Identifier idMonitorLimiter { "rrsMonitorLimiter" };
+        // Explicit (user) mute, kept apart from the solo-derived listening mute.
+        const juce::Identifier idExplicitMute { "rrsExplicitMute" };
 
         // Epic 9: marks an engine marker clip as an imported REGION. Tracktion has
         // no point/region flag, and the engine substitutes a bar for a zero-length
@@ -4514,7 +4516,12 @@ namespace rrs
         if (track == nullptr)
             return false;
 
-        track->setMute (shouldMute);
+        // The EXPLICIT mute is remembered separately from the solo-derived one, so
+        // un-soloing restores exactly what the engineer muted.
+        track->state.setProperty (idExplicitMute, shouldMute, nullptr);
+
+        const bool derived = ! soloBypassForRender && hasSoloedTrack() && ! track->isSolo (false);
+        track->setMute (shouldMute || derived);
         sendChangeMessage();
         return true;
     }
@@ -4523,10 +4530,56 @@ namespace rrs
     {
         auto* track = getTrack (trackIndex);
 
-        // Explicit mute only (FR-MIX-1): `isMuted(true)` also folds in mute-by-
-        // destination/parent, which would light the strip's "M" for a track the
-        // user never muted (and make the M/S toggle unrecoverable).
-        return track != nullptr && track->isMuted (false);
+        // Explicit mute only: the solo-derived listening mute must not light the
+        // strip's "M" (and must not become sticky).
+        return track != nullptr && (bool) track->state.getProperty (idExplicitMute, false);
+    }
+
+    void Session::setSoloBypassForRender (bool bypass)
+    {
+        // Tracktion's offline renderer honours SOLO itself (it renders only the
+        // soloed tracks), so the bypass must lift the solo FLAGS, not just the
+        // derived mutes. The previous solo state is restored afterwards.
+        if (bypass && ! soloBypassForRender)
+        {
+            soloLiftedForRender.clear();
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->isSolo (false))
+                    {
+                        soloLiftedForRender.push_back (index);
+                        track->setSolo (false);
+                    }
+        }
+        else if (! bypass && soloBypassForRender)
+        {
+            for (auto index : soloLiftedForRender)
+                if (auto* track = getTrack (index))
+                    track->setSolo (true);
+
+            soloLiftedForRender.clear();
+        }
+
+        soloBypassForRender = bypass;
+
+        for (int index = 0; index < getNumAudioTracks(); ++index)
+            if (auto* track = getTrack (index))
+            {
+                const bool explicitMute = (bool) track->state.getProperty (idExplicitMute, false);
+                const bool derived = ! soloBypassForRender && hasSoloedTrack() && ! track->isSolo (false);
+                track->setMute (explicitMute || derived);
+            }
+    }
+
+    bool Session::hasSoloedTrack() const
+    {
+        for (int index = 0; index < getNumAudioTracks(); ++index)
+            if (auto* track = getTrack (index))
+                if (track->isSolo (false))
+                    return true;
+
+        return false;
     }
 
     bool Session::setTrackSolo (int trackIndex, bool shouldSolo)
@@ -4537,6 +4590,9 @@ namespace rrs
             return false;
 
         track->setSolo (shouldSolo);
+
+        // Recompute the LISTENING mutes for every track (solo silences the rest).
+        setSoloBypassForRender (soloBypassForRender);
         sendChangeMessage();
         return true;
     }

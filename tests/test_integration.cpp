@@ -10240,3 +10240,89 @@ TEST_CASE ("mixer: mute during recording does not affect the recorded file")
 
     session.close();
 }
+
+//==============================================================================
+// R4: solo is a LISTENING feature. Exports must contain every track (bypass),
+// while the solo-derived mute is what the monitor hears. Also: the fader is
+// verified by RENDER (a meter poll is read-and-clear and timing-dependent).
+TEST_CASE ("solo is bypassed in renders; fader measured by render")
+{
+    auto dir = scratchDirectory ("solo-render");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SoloRender.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.5, 0.2f);
+    REQUIRE (tone.existsAsFile());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.importAudioFile (tone));
+
+    const int firstTone = session.getNumAudioTracks() - 3;
+
+    auto renderPeak = [&] (const juce::String& name) -> float
+    {
+        const auto file = dir.getChildFile (name);
+        file.deleteFile();
+
+        std::atomic<bool> done { false };
+        std::shared_ptr<WavExport::Handle> handle = WavExport::start (
+            *session.getEdit(), file,
+            [&done] (bool, juce::File, juce::String) { done.store (true); });
+
+        for (int i = 0; i < 1200 && ! done.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        REQUIRE (done.load());
+        handle.reset();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        REQUIRE (reader->lengthInSamples > 0);
+
+        const auto start = reader->lengthInSamples / 3;
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&buffer, 0, num, start, true, true));
+        return buffer.getMagnitude (0, num);
+    };
+
+    // Solo one track: the other two are muted FOR LISTENING.
+    REQUIRE (session.setTrackSolo (firstTone, true));
+    REQUIRE (session.getTrack (firstTone + 1) != nullptr);
+    CHECK (session.getTrack (firstTone + 1)->isMuted (false));     // derived listening mute
+    CHECK_FALSE (session.getTrack (firstTone)->isMuted (false));
+    CHECK_FALSE (session.isTrackMuted (firstTone + 1));            // no explicit mute
+
+    const auto soloRender = renderPeak ("solo.wav");
+
+    session.setSoloBypassForRender (true);
+    const auto bypassRender = renderPeak ("bypass.wav");
+    session.setSoloBypassForRender (false);
+
+    INFO ("solo render peak " << soloRender << ", bypass peak " << bypassRender);
+    CHECK (bypassRender > soloRender * 2.0f);       // all three tracks are back
+    REQUIRE (session.setTrackSolo (firstTone, false));
+
+    // Fader via render: -12 dB on a single tone track.
+    REQUIRE (session.setTrackGainDb (firstTone + 1, 0.0f));
+    REQUIRE (session.setTrackGainDb (firstTone + 2, -100.0f));
+    REQUIRE (session.setTrackGainDb (firstTone, 0.0f));
+
+    // Mute the neighbours for a clean single-track measurement (explicit mute).
+    REQUIRE (session.setTrackMute (firstTone + 1, true));
+    REQUIRE (session.setTrackMute (firstTone + 2, true));
+
+    const auto unity = renderPeak ("unity.wav");
+    REQUIRE (session.setTrackGainDb (firstTone, -12.0f));
+    const auto minus12 = renderPeak ("minus12.wav");
+
+    const auto ratioDb = juce::Decibels::gainToDecibels (minus12 / juce::jmax (1.0e-9f, unity), -100.0f);
+    INFO ("fader render: unity " << unity << ", -12 " << minus12 << " -> " << ratioDb << " dB");
+    CHECK (ratioDb == doctest::Approx (-12.0).epsilon (1.0 / 12.0));
+
+    session.close();
+}

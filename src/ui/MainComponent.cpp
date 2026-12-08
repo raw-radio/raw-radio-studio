@@ -1687,6 +1687,10 @@ namespace rrs
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
+        // SOLO BYPASS: solo mutes the non-solo tracks for LISTENING only; the
+        // export must contain every track (and the bypass is always lifted after).
+        session.setSoloBypassForRender (true);
+
         exportHandle = WavExport::start (
             *session.getEdit(), file,
             [safe] (bool success, juce::File result, juce::String error)
@@ -1695,6 +1699,8 @@ namespace rrs
 
                 if (self == nullptr)
                     return;
+
+                self->session.setSoloBypassForRender (false);
 
                 if (self->exportMetronomeWasEnabled)
                     self->session.setMetronomeEnabled (true);
