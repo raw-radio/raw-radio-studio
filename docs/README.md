@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.9.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.10.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -18,7 +18,8 @@ licensing/corresponding-source section).
 
 - [`../README.md`](../README.md) — project overview, build, run, and license.
 - [`USAGE.md`](USAGE.md) — step-by-step usage guide (plugins, presets, routing,
-  cue mixes, stems export, region export) using the actual UI names.
+  cue mixes, stems/region export, concert recording, overdub takes, Monitor/trim/meters)
+  using the actual UI names.
 - [`USAGE_RU.md`](USAGE_RU.md) — Russian translation of the usage guide (the
   English [`USAGE.md`](USAGE.md) is authoritative if they diverge).
 - [`../DEPENDENCIES.md`](../DEPENDENCIES.md) — pinned submodules, exact SHAs, and
@@ -46,9 +47,13 @@ licensing/corresponding-source section).
 - [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
   master) live status; **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
-  stages R2–R7 open, with the R1 known limitations, the acceptance evidence
-  (§1.6), the 18-channel recording baseline (R2 entry, §3.1.1) and the resolved
-  acceptance-fixture (G0) discrepancy.
+  **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
+  delivered (2026-12-06 … 2026-12-08)**, **R3 in progress** (user zoom/follow +
+  `--bench-project` in, the SLA unmeasured), R4–R7 open, the
+  **soak gate not passed**; with the known limitations of every delivered stage
+  (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
+  the monitoring incident (§3.6) and the resolved acceptance-fixture (G0)
+  discrepancy (§6).
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
   (stages R1…R7, acceptance checklists, gates G0–G14, risks).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &

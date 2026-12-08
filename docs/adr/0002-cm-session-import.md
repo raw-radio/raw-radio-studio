@@ -4,7 +4,7 @@
 - **Date:** 2026
 - **Decision register:** [`STUDIO_SPEC.md` §12](../STUDIO_SPEC.md#12-decisions-baseline-adr-style-table), row **D27**
 - **Requirements:** [FR-CM-1…7](../STUDIO_SPEC.md#392-concert-master-session-import-contract), FR-MM-4, FR-MM-5
-- **Related:** [ADR 0001](0001-mixing-mastering-in-studio.md) (mix/master role), [§5.9](../STUDIO_SPEC.md#59-concert-master-session-import-planned-epic-9), NG1
+- **Related:** [ADR 0001](0001-mixing-mastering-in-studio.md) (mix/master role), [§5.9](../STUDIO_SPEC.md#59-concert-master-session-import-delivered-epic-9-r1), NG1
 
 ## Context
 

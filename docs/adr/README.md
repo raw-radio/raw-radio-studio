@@ -19,6 +19,6 @@ alternatives and the consequences we accept.
 
 Requirement IDs introduced alongside these decisions live in
 [§3.9](../STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host) (`FR-CM-*`,
-`FR-MM-*`), [§3.10](../STUDIO_SPEC.md#310-concert-recording--native-recorder-planned) (`FR-CAP-*`),
+`FR-MM-*`), [§3.10](../STUDIO_SPEC.md#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open) (`FR-CAP-*`),
 [§4.8](../STUDIO_SPEC.md#48-mixing--mastering-responsiveness-sla) (`NFR-MM-*`) and
 [§4.9](../STUDIO_SPEC.md#49-recording-soak-parity--gate) (`NFR-CAP-*`).

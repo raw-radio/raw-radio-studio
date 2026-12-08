@@ -1,10 +1,14 @@
 # Concert recording — soak protocol and switch gate
 
-Goal: prove that the studio's **native recorder** ([`STUDIO_SPEC.md` §3.10](STUDIO_SPEC.md#310-concert-recording--native-recorder-planned))
+Goal: prove that the studio's **native recorder** ([`STUDIO_SPEC.md` §3.10](STUDIO_SPEC.md#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open))
 can hold a real concert: 18–32 channels, multi-hour, 48 kHz / 24-bit, on the same machine, cable and
 interface as the show — and that the resulting session is **byte-clean by `cm-record`'s own rules**.
 
-**Status: not yet run.** This document is the protocol for stage **R2** of Epic 9; the gate is
+**Status: not yet run.** The recorder side of stage **R2-A** is delivered (2026-12-06 … 2026-12-08:
+journal + flush ≤2 s, preallocation/disk guard, device-loss auto-stop, equal channel lengths, RF64
+repair), but **no soak has been executed**, and one of the criteria below is **blocked**: re-opening
+a crashed session cannot yet finalise channels from `journal.jsonl` — the journal is written but
+never replayed (FR-CAP-14 «partial», [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §4.2 п. 1). The gate is
 [D31](STUDIO_SPEC.md#12-decisions-baseline-adr-style-table), reasoned in
 [ADR 0005](adr/0005-recorder-switch-gate.md). Until the sign-off table below is green, **live
 concerts are recorded with `cm-record`** and the studio records training sessions only (double path).
@@ -17,7 +21,7 @@ concerts are recorded with `cm-record`** and the studio records training session
 |-------|----------|
 | The capture path never drops frames under concert load | 0 `xrun` events, 0 lost frames, equal frame counts across channels |
 | The session is a valid `cm` session | `cm-record verify <session>` exit 0, `cm-record repair --dry-run` clean |
-| The writer survives a crash | `kill -9` drill: re-open finalises from `journal.jsonl` with no external tools |
+| The writer survives a crash | `kill -9` drill: re-open finalises from `journal.jsonl` with no external tools — **blocked until journal replay exists** (FR-CAP-14) |
 | Long sessions are trustworthy | ≥ 9 h RF64 drill (separate — see §5) |
 | The UI does not starve the writer | meters at 32 channels, waveform/peak scan running, 60 fps timeline during the run |
 

@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner decision)
 - **Date:** 2026
 - **Decision register:** [`STUDIO_SPEC.md` §12](../STUDIO_SPEC.md#12-decisions-baseline-adr-style-table), row **D29**
-- **Requirements:** [FR-CAP-1…22](../STUDIO_SPEC.md#310-concert-recording--native-recorder-planned), [NFR-CAP-1…5](../STUDIO_SPEC.md#49-recording-soak-parity--gate)
+- **Requirements:** [FR-CAP-1…27](../STUDIO_SPEC.md#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open), [NFR-CAP-1…5](../STUDIO_SPEC.md#49-recording-soak-parity--gate)
 - **Related:** [ADR 0004](0004-cm-compatible-recording-format.md) (format), [ADR 0005](0005-recorder-switch-gate.md) (gate), NG13, NG14, D23
 
 ## Context

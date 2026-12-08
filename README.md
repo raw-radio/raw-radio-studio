@@ -11,16 +11,18 @@ local-only** application: no accounts, no cloud, no integration with any web
 service (finished recordings are uploaded by hand, outside the app).
 
 > **Direction: the concert pipeline — record, mix, master** (in progress: stage R1 — read-only
-> import — is delivered and accepted; R2–R7 planned).
+> import — is delivered and accepted; stage R2-A — the native recorder — and the owner's R2b
+> overdub stage are delivered; the soak gate is not passed; R3 is in progress (time zoom and the
+> benchmark harness are in, the SLA is not measured), R4–R7 planned).
 > The studio is being extended into the studio's single application for concert
-> sessions recorded by the sibling **`concert-master`** pipeline: it will **record**
-> 18–32 channels into a `cm`-compatible session directory (own writer thread,
-> journal, RF64, crash recovery), open that session — or one recorded by `cm-record` —
-> **read-only** with its markers and regions, mix it with third-party plugins,
-> master it to a LUFS / true-peak target and deliver 24-bit WAV. No DSP of our own,
-> no external DAW, no bit-exact reproducibility promise, no MP3 in-app, and no
+> sessions recorded by the sibling **`concert-master`** pipeline: it **records**
+> 18–32 channels into a `cm`-compatible session directory (`record.json` v3 + `journal.jsonl` +
+> `audiofiles/`, preallocation, disk guard, device-loss auto-stop, RF64 repair), opens that session —
+> or one recorded by `cm-record` — **read-only** with its markers and regions, mixes it with
+> third-party plugins, masters it to a LUFS / true-peak target and delivers 24-bit WAV. No DSP of our
+> own, no external DAW, no bit-exact reproducibility promise, no MP3 in-app, and no
 > live-concert switch until soak parity passes.
-> See [`docs/STUDIO_SPEC.md` §3.10](docs/STUDIO_SPEC.md#310-concert-recording--native-recorder-planned)
+> See [`docs/STUDIO_SPEC.md` §3.10](docs/STUDIO_SPEC.md#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)
 > (recording) and [§3.9](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host)
 > (mixing/mastering), plus [ADR 0001](docs/adr/0001-mixing-mastering-in-studio.md) …
 > [ADR 0005](docs/adr/0005-recorder-switch-gate.md).
@@ -34,7 +36,11 @@ service (finished recordings are uploaded by hand, outside the app).
 > pipeline) has stage **R1 — read-only concert-master session import — delivered and
 > accepted on the real `lissa-day-041226` session (macOS, 2026-12-06: 4 channels → 4
 > tracks, 1 region, 1 link pair, JSON `--verify` `ok: true`, nothing written into the
-> session)** on `feat/mix-mastering` (not yet merged or tagged), with stages R2–R7 open
+> session)**, stage **R2-A — the native concert recorder** and the owner's **R2b**
+> overdub stage (Inputs/Tracks, takes from the cursor, monitor modes, input trim)
+> **delivered** on `feat/mix-mastering` (2026-12-06 … 2026-12-08, not yet merged or
+> tagged), **R3 in progress** (user zoom + follow scroll + `--bench-project` landed 2026-12-08;
+> the 18-channel 56-minute SLA is not measured), R4–R7 open, and the recorder's **soak gate not passed**
 > (see [`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)). The living per-epic status is in
 > the `docs/EPIC*_GAPS.md` files (see the
 > [docs index](docs/README.md)); the canonical roadmap is
@@ -53,43 +59,56 @@ service (finished recordings are uploaded by hand, outside the app).
 | **6 — Auto-update + packaging polish** | Sparkle (macOS) / AppImageUpdate (Linux); release automation. | ⏳ open |
 | **7 — Hardening** | Crash-recovery UX, performance validation (16 tracks, ~32 plugins, < 10 ms), scanner-crash isolation, soak testing; on-hardware acceptance. | ⏳ open |
 | **8 — Arrangement UX** | Device sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording (see [`EPIC8_GAPS.md`](docs/EPIC8_GAPS.md)). | ⏳ defined, not started |
-| **9 — Concert pipeline** | *Planned:* (R2) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, writer thread, RF64, preallocation/disk guard, device-loss auto-stop, presets, per-channel meters/arming, monitoring) — gated by soak parity; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, NFR-CAP-*, NFR-MM-* in [`STUDIO_SPEC.md §3.10/§3.9/§4.9/§4.8`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted**; R2–R7 open |
+| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, NFR-CAP-*, NFR-MM-* in [`STUDIO_SPEC.md §3.10/§3.9/§4.9/§4.8`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4–R7 open; soak gate not passed |
 
 ## Known limitations
 
 - **One audio device at a time.** The engine opens a single input device and a
   single output device (no multi-interface aggregation); all I/O therefore shares
   one clock, with no cross-device drift compensation or resampling.
-- **Metering is 2 channels** per track/master (L/R), drawn as **one bar** showing
-  `max(L,R)` — no per-channel meters and no separate L/R bars yet.
-- **No horizontal time zoom** — the timeline always fits the whole session
-  (pixels-per-second zoom is Epic 8 phase 4, FR-MM-14).
+- **Track/master metering is 2 channels** (L/R), drawn as **one bar** showing `max(L,R)` — no
+  separate L/R bars yet. The **recording input meters** (up to 32 physical channels, Epic 9
+  R2/R2b) are a separate subsystem and are already per-channel.
+- **Zoom is user-controlled now, but the SLA is unproven.** The arrangement window is a persisted
+  user view (Cmd/Ctrl+wheel zoom at the pointer, Shift+wheel pan, `F` Fit, `Shift+F` follow) and is no
+  longer re-fitted when the session grows (Epic 9 R3, `d91b3b2`); peak caching and the 18-channel
+  56-minute SLA numbers are still open (FR-MM-14, NFR-MM-1…4).
 - **Imported markers and regions are not drawn.** Epic 9 stage R1 imports a concert-master
   session's markers/regions into the Edit (FR-CM-2), but the timeline has no marker bar, hit
   testing or zoom-to-region yet; there is no fader/pan **automation** either
   (`AutomatableParameter` exists upstream but is not wired, FR-ED-7 / FR-MM-6, Epic 9 R4/R5).
 - **The master bus has no plugin-chain UI** — `PluginBrowser` inserts effects on
   tracks only (FR-MM-8, planned).
-- **No loudness meter or mastering render yet** — a concert-master session can be opened
-  **read-only** (Epic 9 stage R1), but there is no LUFS meter and no LUFS/true-peak render: mixes
-  are today's WAV exports, not normalised masters (Epic 9 R6, see
+- **No loudness meter or mastering render yet** — there is no LUFS meter and no LUFS/true-peak
+  render: mixes are today's WAV exports, not normalised masters (Epic 9 R6, see
   [`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)).
-- **No concert recorder yet.** Capture today is the tracking path: there is no
-  18–32-channel arm/record UI, meters are a two-channel accumulator
-  (`peak[2]`/`rms[2]`), and there is no `record.json`/`journal.jsonl`, no
-  preallocation, no disk guard and no device-loss auto-stop (Epic 9 stage R2).
-- **Live concerts are still recorded with `cm-record`.** The studio's recorder may
-  replace it only after soak parity (2 h × 18 ch, 3 h × 32 ch, `cm-record verify`
-  green, `kill -9` drill) — see [`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md).
-  Until then the studio records training sessions only.
-- **`WavRepair` does not handle RF64**: it reports an RF64 take as `consistent`
-  without examining it (a take never reaches 4 GiB, a concert channel can).
-- **RF64 writing itself is JUCE's** and untested here above 4 GiB: the switch
-  happens at ≈ 8.28 h per 24-bit/48 kHz mono channel, so no current test covers it.
+- **The concert recorder has no runtime recovery from its journal.** R2-A writes and flushes
+  `journal.jsonl` (≤ 2 s) and keeps every growing take readable, but re-opening a crashed session does
+  **not** finalise channels from the last valid line, and there is no in-app `cm-record verify|repair`
+  wrapper: verify with the CLI ([`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §4.2).
+- **A restart-assembled take is a plain WAV.** When a take had to be restarted after an engine
+  rebuild, the segments are concatenated into a fresh canonical WAV; there is no RF64 writer for that
+  merged file, so an assembled take above 4 GiB (≈ 8.28 h of 24-bit/48 kHz mono) is out of contract.
+  Single-segment takes keep JUCE's own automatic RF64 switch, and `WavRepair` now checks RF64 `ds64`
+  headers instead of reporting them `consistent` unexamined.
+- **No `xrun` counter in the UI** — dropouts are journalled as `xrun` events and counted in the
+  headless report only.
+- **A duplicate take is a copy of the primary take.** Two armed tracks on one input are allowed, but
+  the engine records an input once, so the second track receives a byte copy of the first take.
+- **Record channel presets are built in** (`band-18`, `band-8`, `board-2`; roles → channel N); there
+  is no JSON import/export of a channel map yet.
+- **Live concerts are still recorded with `cm-record`.** The studio's recorder replaces it only after
+  soak parity (2 h × 18 ch, 3 h × 32 ch, `cm-record verify` green, `kill -9` drill) — **neither soak
+  has been run**, so the studio records training sessions only; see
+  [`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md).
+- **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
+  never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
+  shows an acoustic-loop warning, and the studio output is hard-limited at −1 dBFS. Speakers with an
+  open microphone are how you get feedback.
+- **Per-track output routing to arbitrary output pairs is out of scope** — the mix plays through the
+  studio master (Out 1/2); master and submix-folder (bus) outputs still cannot be routed to a
+  specific physical output pair.
 - **No punch-in/out and no loop-recording** (FR-REC-7, a `[target]`).
-- **Master and submix-folder (bus) outputs cannot be routed to a specific physical
-  output pair** — only individual audio tracks and cue returns can be assigned to a
-  hardware output pair.
 - **Plugin hosting is in-process** (only *scanning* is out-of-process), so a
   crashing plugin can take down the host (decision D23).
 - **CLAP is not supported** (NG4); **LV2 hosting is on by default** (opt out with
@@ -163,13 +182,29 @@ raw-radio-studio --selftest-multitrack <s> <out>    # per-input-channel WAVs + p
 raw-radio-studio --selftest-plugin-scan [--rescan]  # out-of-process scan, print hosted formats + count
 raw-radio-studio --selftest-time-stretch <s>        # Signalsmith Stretch smoke path
 raw-radio-studio --selftest-midi [<out.wav>]        # render a MIDI clip through the stand-in instrument
+# Epic 9 (concert pipeline):
+raw-radio-studio --open-project <dir> [--verify]    # open a cm project / recording root; --verify = read-only JSON report
+raw-radio-studio --selftest-concert-session <dir>   # write a cm-compatible session from synthetic audio (no device)
+raw-radio-studio --record-session <dir>             # record a cm-compatible session from the real device
+        [--roles a,b,c] [--concert "Name"] [--slug folder] [--preset band-18] [--seconds N]
+        [--churn-after N] [--simulate-device-loss-after N]   # diagnostics: engine rebuild / unplug
+raw-radio-studio --selftest-playback <dir|file.wav> [--seconds N]   # does the graph pull the device?
+raw-radio-studio --selftest-inputs <session|edit> [--seconds N] [--device "<substr>"] [--allow-monitor]
+                                                     # input meters / Monitor / trim; monitoring stays OFF
+                                                     # unless --allow-monitor (headphones only)
+raw-radio-studio --bench-project <session|edit> [--seconds N]
+                                                     # R3: openMs, firstSoundMs, spanStableWhileGrowing,
+                                                     # scrollFps, zoomOpsPerSec as JSON
 ```
 
 ## Tests
 
-Unit tests (`raw_radio_studio_tests`) and headless integration tests
-(`raw_radio_studio_integration_tests`, linked against the real engine with no
-audio device) run via CTest:
+Unit tests (`raw_radio_studio_tests`, 112 cases) and headless integration tests
+(`raw_radio_studio_integration_tests`, 121 cases; linked against the real engine with no
+audio device) run via CTest, together with the headless helpers
+(`raw_radio_studio_open_project_verify`, `…_concert_churn`, `…_concert_device_loss`,
+`…_playback_selftest`, `…_inputs_selftest`, `…_ui_ascii` — 10 CTests in total; the
+device-dependent ones skip with exit 0 when no input device is present):
 
 ```bash
 ctest --test-dir build -C Release --output-on-failure

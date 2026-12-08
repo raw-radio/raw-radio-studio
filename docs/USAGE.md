@@ -265,43 +265,98 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 
 ---
 
-## 10. Record a concert in the studio (planned)
+## 10. Record a concert in the studio (R2-A, delivered)
 
-> **Status: planned (Epic 9 stage R2) — not in the current build.** There is no 18–32-channel
-> record panel, no per-channel meters, no presets, no `record.json`/`journal.jsonl`, no
-> preallocation or disk guard, and no device-loss auto-stop. See `docs/STUDIO_SPEC.md` §3.10
-> and [`adr/0003`](adr/0003-native-recorder.md)–[`0005`](adr/0005-recorder-switch-gate.md).
+> **Status: recording is implemented (Epic 9, stage R2-A, 2026-12-06 … 2026-12-08).** The studio
+> writes a `cm`-compatible directory — `record.json` v3, `journal.jsonl`,
+> `audiofiles/NN_<role>.wav` (mono, 48 kHz/24-bit) — with preallocation + disk guard, device-loss
+> auto-stop, equal channel lengths and per-channel meters. **The soak gate is not passed**, so live
+> concerts are still recorded with `cm-record` and the studio records **training** sessions. What is
+> still missing (recovery from the journal, a `cm-record verify|repair` wrapper, an `xrun` counter in
+> the UI) is listed in [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §4.2/§5.1 and `docs/STUDIO_SPEC.md` §3.10.
 
-> **Until the soak gate passes, live concerts are recorded with `cm-record`.** The studio
-> records training sessions; `cm-record` remains the production recorder. Protocol and pass
-> criteria: [`RECORDING_SOAK.md`](RECORDING_SOAK.md).
+1. **Toolbar.** The waveform icon opens the menu **"Record a concert session…"**. Pick a
+   **destination folder** first (e.g. `~/concerts`), then the record dialog opens.
+2. **"Record a concert session" dialog.**
+   - **Concert** (required), **Slug** (folder name; empty = derived from the concert name);
+   - **Duration** — limit in minutes; empty = no limit;
+   - **Preset** — `Custom roles`, `band-18`, `band-8`, `board-2` (roles and names; input *N* →
+     channel *N*);
+   - **input rows** — enable checkbox, editable **role** (drives the file name `NN_<role>.wav`) and a
+     **pair** checkbox (a stereo pair is edited/monitored together, still two mono files);
+   - **All / None / Invert**, a summary and the live space line (`Free / required / head-room`).
+   **Record** stays disabled while the setup is invalid or the disk cannot hold the session. The last
+   setup is remembered for next time.
+3. **Recording.** After confirmation the studio waits for the device to settle (a graph rebuild
+   mid-take discards the recording), then rolls and creates `<destination>/<slug>/`.
+4. **Meters.** The meter panel shows per-channel peak/clip for every recording channel, and it is
+   live independently of the monitoring mode.
+5. **Stop.** Every channel is finalised, lengths are trimmed to the shortest channel (never padded),
+   `files[]` gets frames/bytes/sha256 and the `stop` event is written.
+6. **Verify with the external CLI:** `cm-record verify <session>`, deep repair via
+   `cm-record repair`. The studio does not duplicate them (there is no in-app wrapper yet).
 
-The intended flow:
+> **No custom RF64 writer is needed:** JUCE switches a file to RF64 past 4 GiB itself (≈ 8.28 h per
+> channel at 24-bit/48 kHz), and `WavRepair` now checks the `ds64` header instead of reporting RF64
+> `consistent` unexamined. Limitation: when a take had to be restarted after an engine rebuild, the
+> segments are assembled into a plain WAV — an assembled take above 4 GiB is out of contract.
 
-1. **Session.** New recording session → directory `~/concerts/<slug>/`; the studio creates
-   `record.json` (v3), `journal.jsonl` and `audiofiles/NN_<role>.wav` (mono, 48 kHz/24-bit) —
-   the same format `cm-record` writes, so the session opens there too.
-2. **Channel preset.** Pick a preset (e.g. `band-18`): the ordered roles, names and inputs.
-   Roles name the files (`NN_<role>.wav`, NFC; a case-insensitive collision is a session error).
-3. **Channels and arming.** One track per channel (18–32), input mapping per track, arm per
-   channel or "record all", a peak + clip meter per channel.
-4. **Preflight.** 48 kHz, the device exposes every requested channel, the directory is writable,
-   free space is sufficient (ETA shown). Better to refuse at the start than at hour two.
-5. **Monitoring.** Inputs are audible while recording; monitor level is adjustable (the Epic 3
-   cue mixes still apply). No overdub/punch-in in this release.
-6. **Record.** Audio and the journal flush together at least every 2 s; overruns (`xrun`) and
-   lost frames are counted and shown.
-7. **Stop.** Every channel is finalised from the journal; channel lengths must agree.
-8. **Verify with the external CLI:** `cm-record verify <session>` (deep check; repair via
-   `cm-record repair`). The studio does not duplicate these — it shows their result.
-
-> **No custom RF64 writer is needed:** JUCE switches a file to RF64 past 4 GiB itself
-> (≈ 8.28 h per channel at 24-bit/48 kHz). The requirement is that such files open, continue
-> and repair correctly.
+> **Device-loss auto-stop.** If the interface disappears (unplug, driver drop), recording stops, the
+> session is finalised `degraded` / `device-lost` and the journal gets `device.lost`. There is no
+> auto-resume; the warning appears in the status line.
 
 ---
 
-## 11. Open a concert-master session and mix it (import delivered, mixing planned)
+## 11. Record a duplicate take from the same input (R2b)
+
+> **Owner stage R2b (2026-12-08).** The **Inputs / Tracks** panels appear for a studio session; a
+> concert session stays straight-line (one take per channel).
+
+1. **Inputs (what we record)** — the enabled physical interface channels: **On** checkbox, role, meter,
+   **Arm**, a **trim** slider and a **CLIP** indicator. `+ Input` at the end of the list enables the
+   next input.
+2. **Tracks (where we record)** — an unbounded list: name, input selector (`None` + enabled inputs),
+   volume, pan, **Arm**, a `dupe` badge. `+ Track` appends a track; the **New** button on a track row
+   is **"New track from this input"** (a new track bound to the same input — the "second take" flow).
+3. **One input may feed several tracks.** Both tracks show `dupe` and recording proceeds, but the
+   second track receives a **copy** of the first track's file (the engine records an input once).
+4. **Record from the cursor.** Put the playhead where you want, press **Record**: the take starts
+   there and **adds** a clip; earlier takes stay (an overlapping older clip is muted, not deleted).
+   Take names are unique (`<session>_<track>_Take_<n>.wav`); the take list appears in the track-name
+   tooltip and in `<session>/studio/notes.json`.
+5. **Monitor and Gate** (panel header): `Console` = the performer is heard through the desk only
+   (default); `Studio` = the studio soft monitor is on. **Gate** keeps the armed inputs out of the
+   soft monitor while a take rolls, so the voice is not doubled. The gate never affects the file.
+
+---
+
+## 12. Monitoring and levels: Monitor, trim, meters
+
+> **Rule: monitoring is headphones-only.** Soft monitoring is **off** by default and is never turned
+> on automatically (not on open, not on record, not on a device change) — it needs an explicit
+> action. Speakers plus an open microphone is an acoustic feedback loop; on 2026-12-08 exactly that
+> howled through the PA on an XR18 (see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3.6).
+
+- **Monitor** (Inputs/Tracks panel) — `Console` ⇄ `Studio`. Toggling it **during** a take never stops
+  the take: the intent is applied after the pass.
+- **trim** (−24 … +6 dB) — digital gain on the **input**, applied before recording and before the
+  monitor bus: it changes the file, what you hear and the meters (meters show the post-trim level).
+  Values above 0 dB need an explicit confirmation ("Boost") and are headphones-only; the model clamps
+  at +6 dB.
+- **CLIP** lights when the trimmed signal reaches 0 dBFS — lower the trim.
+- **Safety interlocks:** monitoring cannot be enabled while any input trim is above 0 dB; if input
+  and output are the same device (built-in mic + speakers), enabling monitoring shows an explicit
+  feedback warning. The studio output is hard-limited at **−1 dBFS** regardless.
+- **Input meters are always live** — independent of Monitor/Gate/Console/Studio. A meter that dies
+  after toggling Monitor is a defect, not a mode.
+
+> **Self-check:** `raw-radio-studio --selftest-inputs <session|tracktionedit> [--seconds N]
+> [--device "<substr>"] [--allow-monitor]` prints JSON with OFF/ON phase levels and the monitoring
+> intent. Without `--allow-monitor` monitoring is **never** enabled (`monitorSkipped: true`).
+
+---
+
+## 13. Open a concert-master session and mix it (import delivered, mixing planned)
 
 > **Status: session import is implemented (Epic 9 stage R1); the rest of the section is
 > planned.** Opening a cm project or a bare recording root **read-only** works in the current
@@ -352,9 +407,9 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
 | Time-stretched clips | `Processed/` next to the session file |
 | Autosave temp version | `.tmp_<session name>` next to the session file |
 | Plugin presets | `<app data>/raw-radio-studio/Presets/<plugin-key>/<name>.rrspreset` |
-| Concert recording session (planned) | `~/concerts/<slug>/` — `record.json`, `journal.jsonl`, `audiofiles/NN_<role>.wav` |
-| concert-master mix project (planned) | `<cm-project>/studio/session.tracktionedit` |
-| Per-region notes/status (planned) | `<cm-project>/studio/notes.json` |
+| Concert recording session (R2-A) | `<destination>/<slug>/` — `record.json`, `journal.jsonl`, `audiofiles/NN_<role>.wav` |
+| concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
+| Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
 | Studio renders (planned) | `<cm-project>/studio/Renders/` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.
