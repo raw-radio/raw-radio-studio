@@ -161,6 +161,13 @@ namespace rrs
                              "duplicate take; each track gets its own file)");
             dupe.setVisible (false);
             addAndMakeVisible (dupe);
+
+            // R2b-2: the owner's "second take of the same input" flow, right on the
+            // track row (arm stays off on the new track).
+            newFromInput.setButtonText ("New");
+            newFromInput.setTooltip ("New track from this input (inserted after this track)");
+            newFromInput.onClick = [this] { panel.onNewTrackFromInput (index); };
+            addAndMakeVisible (newFromInput);
         }
 
         int getIndex() const noexcept { return index; }
@@ -200,6 +207,23 @@ namespace rrs
 
             armed.setToggleState (track.armed, juce::dontSendNotification);
 
+            juce::String takesTip ("Takes: ");
+
+            if (track.takes.empty())
+                takesTip << "none yet";
+            else
+            {
+                takesTip << (int) track.takes.size() << " (";
+
+                for (size_t i = 0; i < track.takes.size(); ++i)
+                    takesTip << (i > 0 ? ", " : "") << track.takes[i].fileName;
+
+                takesTip << ")";
+            }
+
+            name.setTooltip (takesTip);
+            newFromInput.setEnabled (track.inputHardware > 0);
+
             const bool isDupe = track.armed && model.isDuplicateArmedInput (track.inputHardware);
             dupe.setText (isDupe ? "dupe" : juce::String(), juce::dontSendNotification);
             dupe.setVisible (isDupe);
@@ -213,7 +237,9 @@ namespace rrs
             name.setBounds (area.removeFromLeft (110));
             area.removeFromLeft (4);
             input.setBounds (area.removeFromLeft (150));
-            area.removeFromLeft (6);
+            area.removeFromLeft (4);
+            newFromInput.setBounds (area.removeFromLeft (46));
+            area.removeFromLeft (4);
             armed.setBounds (area.removeFromRight (52));
             area.removeFromRight (4);
             dupe.setBounds (area.removeFromRight (38));
@@ -230,6 +256,7 @@ namespace rrs
         juce::ComboBox input;
         juce::Slider volume, pan;
         juce::ToggleButton armed;
+        juce::TextButton newFromInput;
         juce::Label dupe;
         std::vector<int> offeredInputs;
     };
@@ -268,6 +295,25 @@ namespace rrs
         tracksViewport.setViewedComponent (&tracksContent, false);
         tracksViewport.setScrollBarsShown (true, false);
         addAndMakeVisible (tracksViewport);
+
+        // R2b-2: where the performer is heard (console = the desk only, studio =
+        // the studio's soft monitor) and the owner's monitor gate.
+        monitorLabel.setFont (brand::monoRegular (11.0f));
+        monitorLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+        monitorLabel.setText ("Monitor", juce::dontSendNotification);
+        addAndMakeVisible (monitorLabel);
+
+        monitorMode.addItem ("Console", 1);
+        monitorMode.addItem ("Studio", 2);
+        monitorMode.setTooltip ("Console: heard through the desk only. Studio: the "
+                                "studio's soft monitor is on.");
+        monitorMode.onChange = [this] { onMonitorModeChanged (monitorMode.getSelectedId()); };
+        addAndMakeVisible (monitorMode);
+
+        monitorGate.setTooltip ("While a take rolls, keep the armed inputs out of the "
+                                "studio monitor (no double monitoring)");
+        monitorGate.onClick = [this] { onMonitorGateChanged (monitorGate.getToggleState()); };
+        addAndMakeVisible (monitorGate);
 
         refreshStructure();
         startTimerHz (20);
@@ -383,6 +429,54 @@ namespace rrs
             report ("Track " + juce::String (trackIndex)
                         + " records the same input as another armed track (duplicate take).",
                     false);
+    }
+
+    void InputsTracksPanel::onNewTrackFromInput (int trackIndex)
+    {
+        const auto* binding = session.getInputTrackModel().findTrack (trackIndex);
+
+        if (binding == nullptr || binding->inputHardware <= 0)
+        {
+            report ("This track has no input to copy.", true);
+            return;
+        }
+
+        // Capture the input BEFORE the call: inserting the new model track
+        // invalidates the binding pointer.
+        const auto hardwareInput = binding->inputHardware;
+        const auto created = session.createTrackFromInput (trackIndex, hardwareInput);
+
+        if (created < 0)
+        {
+            report (session.getLastError().isNotEmpty() ? session.getLastError()
+                                                        : juce::String ("Could not add the track."),
+                    true);
+            return;
+        }
+
+        refreshStructure();
+        report ("Track " + juce::String (created) + " created from input "
+                    + juce::String (hardwareInput).paddedLeft ('0', 2)
+                    + " (arm is off).",
+                false);
+    }
+
+    void InputsTracksPanel::onMonitorModeChanged (int modeIndex)
+    {
+        session.setMonitoringMode (modeIndex == 2 ? Session::MonitoringMode::studio
+                                                  : Session::MonitoringMode::console);
+        report (modeIndex == 2 ? "Monitoring: studio soft monitor."
+                               : "Monitoring: desk only (studio output silent).",
+                false);
+        refreshStructure();
+    }
+
+    void InputsTracksPanel::onMonitorGateChanged (bool shouldEnable)
+    {
+        session.setMonitorGateEnabled (shouldEnable);
+        report (shouldEnable ? "Monitor gate on: armed inputs are kept out of the studio monitor."
+                             : "Monitor gate off: the studio keeps monitoring during a take.",
+                false);
     }
 
     void InputsTracksPanel::addNextDisabledInput()
@@ -505,6 +599,14 @@ namespace rrs
 
         if (header.getText() != text)
             header.setText (text, juce::dontSendNotification);
+
+        const auto modeId = session.isMonitoringModeStudio() ? 2 : 1;
+
+        if (monitorMode.getSelectedId() != modeId)
+            monitorMode.setSelectedId (modeId, juce::dontSendNotification);
+
+        if (monitorGate.getToggleState() != session.isMonitorGateEnabled())
+            monitorGate.setToggleState (session.isMonitorGateEnabled(), juce::dontSendNotification);
     }
 
     void InputsTracksPanel::timerCallback()
@@ -551,7 +653,14 @@ namespace rrs
     {
         auto area = getLocalBounds().reduced (8, 4);
 
-        header.setBounds (area.removeFromTop (22));
+        auto headerRow = area.removeFromTop (22);
+        monitorGate.setBounds (headerRow.removeFromRight (54));
+        headerRow.removeFromRight (4);
+        monitorMode.setBounds (headerRow.removeFromRight (88));
+        headerRow.removeFromRight (4);
+        monitorLabel.setBounds (headerRow.removeFromRight (56));
+        headerRow.removeFromRight (8);
+        header.setBounds (headerRow);
 
         area.removeFromTop (2);
 

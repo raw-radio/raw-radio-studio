@@ -169,6 +169,12 @@ namespace rrs
 
     int InputTrackModel::addTrack (int hardwareInput, const juce::String& name)
     {
+        return addTrackAfter (0, hardwareInput, name);
+    }
+
+    int InputTrackModel::addTrackAfter (int afterTrackIndex, int hardwareInput,
+                                        const juce::String& name)
+    {
         if (hardwareInput != 0 && findInput (hardwareInput) == nullptr)
             return -1;
 
@@ -189,9 +195,83 @@ namespace rrs
         }
 
         track.inputHardware = hardwareInput;
-        tracks.push_back (track);
+
+        // Insert right AFTER the reference track (the owner's "second take of the
+        // same input" flow), otherwise append. Arm stays OFF: a freshly added
+        // track must never start recording by accident.
+        int insertionPosition = (int) tracks.size();
+
+        if (afterTrackIndex > 0)
+            for (int i = 0; i < (int) tracks.size(); ++i)
+                if (tracks[(size_t) i].index == afterTrackIndex)
+                {
+                    insertionPosition = i + 1;
+                    break;
+                }
+
+        tracks.insert (tracks.begin() + insertionPosition, track);
         renumberTracks();
-        return tracks.back().index;
+
+        return insertionPosition + 1;
+    }
+
+    int InputTrackModel::allocateTakeNumber (int trackIndex)
+    {
+        auto* track = findTrack (trackIndex);
+
+        if (track == nullptr)
+            return 0;
+
+        const auto number = juce::jmax (1, track->nextTake);
+        track->nextTake = number + 1;
+        return number;
+    }
+
+    bool InputTrackModel::addTakeRecord (int trackIndex, const TakeRecord& take)
+    {
+        auto* track = findTrack (trackIndex);
+
+        if (track == nullptr)
+            return false;
+
+        track->takes.push_back (take);
+        track->nextTake = juce::jmax (track->nextTake, take.number + 1);
+        return true;
+    }
+
+    juce::String InputTrackModel::fileNameToken (const juce::String& text)
+    {
+        juce::String token;
+
+        for (auto character : text.trim())
+        {
+            if (juce::CharacterFunctions::isLetterOrDigit (character))
+                token << juce::String::charToString (juce::CharacterFunctions::toLowerCase (character));
+            else if (token.isNotEmpty() && ! token.endsWithChar ('-'))
+                token << '-';
+        }
+
+        token = token.trimCharactersAtEnd ("-");
+
+        if (token.isEmpty())
+            token = "track";
+
+        return token.substring (0, 40);
+    }
+
+    juce::String InputTrackModel::takeFileName (const juce::String& sessionToken,
+                                                const juce::String& trackName,
+                                                int takeNumber)
+    {
+        auto session = sessionToken.trim().isEmpty() ? juce::String ("Session")
+                                                     : sessionToken.trim();
+        auto track = trackName.trim().isEmpty() ? juce::String ("Track") : trackName.trim();
+
+        // The `<session>_<track>_Take_<n>.wav` shape is load-bearing: the crash
+        // recovery scan routes an orphaned take back to its track by matching the
+        // `_<track>_Take_` infix (`Session::trackForRecoveredTake`).
+        return juce::File::createLegalFileName (session + "_" + track + "_Take_"
+                                                + juce::String (juce::jmax (1, takeNumber)) + ".wav");
     }
 
     bool InputTrackModel::removeTrack (int trackIndex)
@@ -391,6 +471,28 @@ namespace rrs
             entry->setProperty ("volumeDb", (double) track.volumeDb);
             entry->setProperty ("pan", (double) track.pan);
             entry->setProperty ("armed", track.armed);
+            entry->setProperty ("nextTake", track.nextTake);
+
+            if (track.engineItemID.isNotEmpty())
+                entry->setProperty ("engineItemID", track.engineItemID);
+
+            if (! track.takes.empty())
+            {
+                juce::Array<juce::var> takeList;
+
+                for (auto& take : track.takes)
+                {
+                    auto* takeEntry = new juce::DynamicObject();
+                    takeEntry->setProperty ("number", take.number);
+                    takeEntry->setProperty ("file", take.fileName);
+                    takeEntry->setProperty ("start", take.startSeconds);
+                    takeEntry->setProperty ("end", take.endSeconds);
+                    takeList.add (juce::var (takeEntry));
+                }
+
+                entry->setProperty ("takes", juce::var (takeList));
+            }
+
             trackList.add (juce::var (entry));
         }
 
@@ -452,6 +554,32 @@ namespace rrs
                 track.volumeDb = (float) (double) object->getProperty (juce::Identifier ("volumeDb"));
                 track.pan = (float) (double) object->getProperty (juce::Identifier ("pan"));
                 track.armed = (bool) object->getProperty (juce::Identifier ("armed"));
+                track.engineItemID = object->getProperty (juce::Identifier ("engineItemID")).toString();
+                track.nextTake = juce::jmax (1, (int) object->getProperty (juce::Identifier ("nextTake")));
+
+                if (auto* takeList = object->getProperty (juce::Identifier ("takes")).getArray())
+                {
+                    for (auto& takeValue : *takeList)
+                    {
+                        auto* takeObject = takeValue.getDynamicObject();
+
+                        if (takeObject == nullptr)
+                            continue;
+
+                        TakeRecord take;
+                        take.number = juce::jmax (0, (int) takeObject->getProperty (juce::Identifier ("number")));
+                        take.fileName = takeObject->getProperty (juce::Identifier ("file")).toString();
+                        take.startSeconds = (double) takeObject->getProperty (juce::Identifier ("start"));
+                        take.endSeconds = (double) takeObject->getProperty (juce::Identifier ("end"));
+
+                        if (take.fileName.isNotEmpty())
+                            track.takes.push_back (take);
+                    }
+
+                    for (auto& take : track.takes)
+                        track.nextTake = juce::jmax (track.nextTake, take.number + 1);
+                }
+
                 newTracks.push_back (track);
             }
         }

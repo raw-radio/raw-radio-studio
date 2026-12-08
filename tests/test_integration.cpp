@@ -9236,3 +9236,312 @@ TEST_CASE ("concert remap: clips are re-pointed at the canonical audiofiles and 
     REQUIRE (session.getEdit() != nullptr);
     CHECK (session.getEdit()->getLength().inSeconds() > 0.0);
 }
+
+//==============================================================================
+// Epic 9 (R2b-2): recording by the Inputs/Tracks model. A take starts at the
+// CURSOR (not at 0), every pass gets its own uniquely named file, the previous
+// takes stay in the edit, and the take list is mirrored to `studio/notes.json`.
+namespace
+{
+    /** Opens a hosted 2-in device, splits it per channel and waits for the
+        session's input layout to apply. */
+    bool setupModelRecordingDevice (AudioEngine& audio, Session& session,
+                                    std::unique_ptr<te::test_utilities::EnginePlayer>& player,
+                                    int channels = 2)
+    {
+        te::HostedAudioDeviceInterface::Parameters params;
+        params.sampleRate = 48000.0;
+        params.blockSize = 256;
+        params.inputChannels = channels;
+        params.outputChannels = 2;
+
+        player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+        auto& dm = audio.deviceManager();
+        dm.setAllWaveInputsToNumChannels (1);
+
+        for (int i = 0; i < 300; ++i)
+        {
+            dm.dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured() && dm.getNumWaveInDevices() >= channels)
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        return dm.getNumWaveInDevices() >= channels && session.isInputConfigured();
+    }
+
+    /** Runs one model-driven pass from `atSeconds` and pumps the message loop
+        until `expectedTakes` is recorded on the FIRST model track. */
+    bool runModelPass (Session& session, te::test_utilities::EnginePlayer& player,
+                       double atSeconds, float amplitude, int expectedTakes)
+    {
+        session.setPositionSeconds (atSeconds);
+
+        if (! session.record())
+            return false;
+
+        juce::AudioBuffer<float> input (2, 256);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int s = 0; s < input.getNumSamples(); ++s)
+                input.setSample (ch, s, amplitude);
+
+        for (int block = 0; block < 80; ++block)
+            player.process (input);
+
+        session.stop();
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            const auto& tracks = session.getInputTrackModel().getTracks();
+
+            if (! tracks.empty() && (int) tracks[0].takes.size() >= expectedTakes)
+                return true;
+        }
+
+        return false;
+    }
+}
+
+TEST_CASE ("model recording: takes start at the cursor and never reuse a file name")
+{
+    auto dir = scratchDirectory ("model-record-cursor");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Overdub.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 1);
+    CHECK (session.getInputTrackModel().getTracks()[0].inputHardware == 1);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    // Arm through the MODEL (the UI path — the engine follows on record()).
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (runModelPass (session, *player, 2.0, 0.5f, 1));
+
+    const auto& modelAfterFirst = session.getInputTrackModel();
+    REQUIRE (modelAfterFirst.getTracks()[0].takes.size() == 1);
+
+    auto firstTake = modelAfterFirst.getTracks()[0].takes[0];
+    const auto takeDir = session.getTakeDirectory();
+    const auto firstFile = takeDir.getChildFile (firstTake.fileName);
+
+    INFO ("take 1 = " << firstTake.fileName << " start " << firstTake.startSeconds);
+    CHECK (firstFile.existsAsFile());
+    CHECK (firstTake.fileName.contains ("_Take_1"));
+    CHECK (firstTake.startSeconds == doctest::Approx (2.0).epsilon (0.06));
+    CHECK (firstTake.endSeconds > firstTake.startSeconds + 0.1);
+
+    // Second pass from the cursor (over the tail of the first take): a NEW file,
+    // the first one untouched.
+    REQUIRE (runModelPass (session, *player, 2.2, 0.25f, 2));
+
+    const auto& modelAfterSecond = session.getInputTrackModel();
+    REQUIRE (modelAfterSecond.getTracks()[0].takes.size() == 2);
+
+    const auto secondTake = modelAfterSecond.getTracks()[0].takes[1];
+    const auto secondFile = takeDir.getChildFile (secondTake.fileName);
+
+    INFO ("take 2 = " << secondTake.fileName << " start " << secondTake.startSeconds);
+    CHECK (secondFile.existsAsFile());
+    CHECK (secondTake.fileName != firstTake.fileName);
+    CHECK (secondTake.fileName.contains ("_Take_2"));
+    CHECK (secondTake.startSeconds == doctest::Approx (2.2).epsilon (0.06));
+    CHECK (firstFile.existsAsFile());                     // never deleted
+
+    // Both clips live on the track; the older one is muted (take stack), the new
+    // one plays.
+    auto* engineTrack = session.getTrack (0);
+    REQUIRE (engineTrack != nullptr);
+    REQUIRE (engineTrack->getClips().size() >= 2);
+
+    int audible = 0;
+
+    for (auto* clip : engineTrack->getClips())
+        if (! clip->isMuted())
+            ++audible;
+
+    CHECK (audible == 1);
+
+    // The audit sidecar carries the model (and thus the take list).
+    const auto notes = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notes.existsAsFile());
+    CHECK (notes.loadFileAsString().contains ("_Take_2"));
+
+    session.close();
+}
+
+TEST_CASE ("model recording: two armed tracks on one input write two separate files")
+{
+    auto dir = scratchDirectory ("model-record-dupe");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Dupe.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+
+        // "New track from this input": same input, arm OFF by default.
+        const int dupe = model.addTrackAfter (1, 1, "Double");
+        REQUIRE (dupe == 2);
+        CHECK_FALSE (model.getTracks()[1].armed);
+        REQUIRE (model.setTrackArmed (dupe, true));
+        CHECK (model.isDuplicateArmedInput (1));
+
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (runModelPass (session, *player, 0.5, 0.4f, 1));
+
+    // The duplicate gets a copy in its OWN file (Tracktion records one target per
+    // input device, so the studio duplicates the primary take).
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (tracks.size() >= 2 && ! tracks[1].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() >= 2);
+    REQUIRE (tracks[0].takes.size() == 1);
+    REQUIRE (tracks[1].takes.size() == 1);
+
+    const auto takeDir = session.getTakeDirectory();
+    CHECK (takeDir.getChildFile (tracks[0].takes[0].fileName).existsAsFile());
+    CHECK (takeDir.getChildFile (tracks[1].takes[0].fileName).existsAsFile());
+    CHECK (tracks[0].takes[0].fileName != tracks[1].takes[0].fileName);
+    CHECK (tracks[1].takes[0].fileName.contains ("_Double_Take_"));
+
+    session.setMonitoringEnabled (false);
+
+    for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        session.setTrackArmed (i, false);
+
+    session.close();
+}
+
+TEST_CASE ("model recording: the monitor gate never attenuates the recorded file and is restored")
+{
+    auto dir = scratchDirectory ("model-record-gate");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Gate.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    CHECK (session.getMonitoringMode() == Session::MonitoringMode::studio);
+    CHECK (session.isMonitorGateEnabled());       // overdub default
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    const auto before = session.isMonitoringEnabled();
+
+    REQUIRE (session.record());
+    CHECK (session.isMonitorGateActive());
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.5f);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+    CHECK_FALSE (session.isMonitorGateActive());     // restored on stop
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.getInputTrackModel().getTracks()[0].takes.empty())
+            break;
+    }
+
+    const auto& take = session.getInputTrackModel().getTracks()[0].takes;
+    REQUIRE (take.size() == 1);
+
+    const auto file = session.getTakeDirectory().getChildFile (take[0].fileName);
+    REQUIRE (file.existsAsFile());
+
+    // The gate touches monitoring only: the file carries the full input level.
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    REQUIRE (reader->lengthInSamples > 0);
+
+    const auto start = reader->lengthInSamples / 2;
+    const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+    juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+    REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+    CHECK (recorded.getMagnitude (0, num) == doctest::Approx (0.5f).epsilon (0.05f));
+
+    juce::ignoreUnused (before);
+    session.close();
+}
+
+TEST_CASE ("model recording: 'New track from this input' creates an engine track on the same input")
+{
+    auto dir = scratchDirectory ("model-record-new-track");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("NewTrack.tracktionedit")));
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    const auto before = session.getNumAudioTracks();
+    const auto index = session.createTrackFromInput (1, 1);
+
+    REQUIRE (index == 2);
+    CHECK (session.getNumAudioTracks() == before + 1);
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 2);
+    CHECK (model.getTracks()[1].inputHardware == 1);
+    CHECK_FALSE (model.getTracks()[1].armed);
+
+    // The new engine track is a live input track on the SAME mono channel.
+    auto* track = session.getTrack (session.getNumAudioTracks() - 1);
+    REQUIRE (track != nullptr);
+    CHECK (session.getTrackInputMapping (session.getNumAudioTracks() - 1).layout == InputLayout::Mono);
+    CHECK (session.getTrackInputMapping (session.getNumAudioTracks() - 1).firstChannel == 0);
+
+    session.close();
+}

@@ -5427,3 +5427,73 @@ TEST_CASE ("Inputs/Tracks panel layout keeps a readable minimum and scrolls inst
     CHECK (contentWidth (800, minColumnWidth) == 800);
     CHECK (contentWidth (0, minColumnWidth) == minColumnWidth);
 }
+
+//==============================================================================
+// Epic 9 (R2b-2): take bookkeeping + "New track from this input".
+TEST_CASE ("Inputs/Tracks model: takes are numbered, predictable and never reused")
+{
+    using rrs::InputTrackModel;
+
+    SUBCASE ("a new track can be inserted right after another track with the same input")
+    {
+        auto model = InputTrackModel::concertPreset (4);
+        const int added = model.addTrackAfter (2, 2, "Double");
+
+        REQUIRE (added == 3);
+        REQUIRE (model.getTracks().size() == 5);
+        CHECK (model.getTracks()[2].name == "Double");
+        CHECK (model.getTracks()[2].inputHardware == 2);
+        CHECK_FALSE (model.getTracks()[2].armed);
+        CHECK (model.getTracks()[3].index == 4);     // renumbered after the insert
+        CHECK (model.getTracks()[3].inputHardware == 3); // old track 3 moved down
+    }
+
+    SUBCASE ("an unknown insertion point appends and a bad input is refused")
+    {
+        auto model = InputTrackModel::concertPreset (2);
+        const int appended = model.addTrackAfter (99, 1, "Extra");
+        CHECK (appended == 3);
+        CHECK (model.addTrackAfter (1, 7, "Nope") == -1);
+        CHECK (model.getTracks().size() == 3);
+    }
+
+    SUBCASE ("take numbers increment and survive a JSON round-trip")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        CHECK (model.allocateTakeNumber (1) == 1);
+        CHECK (model.allocateTakeNumber (1) == 2);
+
+        rrs::TakeRecord take;
+        take.number = 2;
+        take.fileName = "s_lead-take2.wav";
+        take.startSeconds = 12.5;
+        take.endSeconds = 18.25;
+        CHECK (model.addTakeRecord (1, take));
+
+        // A hand-edited/ahead counter is never pulled back.
+        CHECK (model.allocateTakeNumber (1) == 3);
+        CHECK (model.allocateTakeNumber (99) == 0);
+
+        InputTrackModel restored;
+        juce::String error;
+        INFO (error);
+        REQUIRE (restored.fromVar (model.toVar(), error));
+        CHECK (restored == model);
+        REQUIRE (restored.getTracks()[0].takes.size() == 1);
+        CHECK (restored.getTracks()[0].takes[0].fileName == "s_lead-take2.wav");
+        CHECK (restored.getTracks()[0].takes[0].startSeconds == doctest::Approx (12.5));
+        CHECK (restored.getTracks()[0].nextTake == 4);
+    }
+
+    SUBCASE ("take file names are unique, legal and recovery-compatible")
+    {
+        CHECK (InputTrackModel::fileNameToken ("Lead Vox #2") == "lead-vox-2");
+        CHECK (InputTrackModel::fileNameToken ("   ") == "track");
+        CHECK (InputTrackModel::takeFileName ("Rap 06.12", "Lead Vox", 3)
+                   == "Rap 06.12_Lead Vox_Take_3.wav");
+        CHECK (InputTrackModel::takeFileName ({}, {}, 1) == "Session_Track_Take_1.wav");
+
+        // The crash-recovery matcher keys on `_<track>_Take_`.
+        CHECK (InputTrackModel::takeFileName ("S", "Input 10", 2).contains ("_Input 10_Take_"));
+    }
+}

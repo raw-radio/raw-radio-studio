@@ -328,6 +328,61 @@ namespace rrs
             the migration for an existing concert session with no model yet. */
         void adoptConcertInputModel (int channels, const juce::StringArray& roles);
 
+        //==============================================================================
+        // Recording by the Inputs/Tracks model (Epic 9, stage R2b-2)
+
+        /** Where the performer hears the record input: through the mixing desk only
+            (`console` — the studio outputs nothing, concert default) or through the
+            studio's soft monitor (`studio` — overdub default). */
+        enum class MonitoringMode { console, studio };
+
+        void setMonitoringMode (MonitoringMode mode);
+        MonitoringMode getMonitoringMode() const noexcept                { return monitoringMode; }
+        bool isMonitoringModeStudio() const noexcept
+        {
+            return monitoringMode == MonitoringMode::studio;
+        }
+
+        /** The monitor GATE (owner request): while a take rolls the armed inputs
+            are not soft-monitored by the studio, so nothing is heard twice (desk +
+            studio) and the recorded file is untouched. On by default (overdub);
+            off keeps the studio monitor live during the take. */
+        void setMonitorGateEnabled (bool shouldEnable);
+        bool isMonitorGateEnabled() const noexcept                      { return monitorGateEnabled; }
+        bool isMonitorGateActive() const noexcept                       { return ! gatedDevices.empty(); }
+
+        /** Brings the ENGINE in line with the model: creates a missing input track
+            per model track, maps each track to its mono hardware channel (or None),
+            applies the name and the arm state. Never deletes tracks or clips. */
+        bool applyInputTrackModelToEngine();
+
+        /** R2b-2 "New track from this input": appends (or inserts after
+            `afterTrackIndex`) a model track on the same input, arm OFF, plus its
+            engine track. Returns the new 1-based model index, or -1. */
+        int createTrackFromInput (int afterTrackIndex, int hardwareInput);
+
+        /** Can a model-driven take start? Real errors only: no armed track, an
+            armed track without an (enabled/existing) input, no armed input track
+            in the engine, no open device. Duplicate takes are fine. */
+        bool canStartModelRecording (juce::String& reason) const;
+
+        /** Directory the studio takes are written to (`<session>/Recordings`). */
+        juce::File getTakeDirectory() const;
+
+        /** True once the Inputs/Tracks model drives recording in this session (a
+            model track is armed; otherwise the legacy engine-level path is used). */
+        bool isModelDrivenSession() const noexcept
+        {
+            if (isConcertRecordingSession())
+                return false;
+
+            for (auto& track : inputTrackModel.getTracks())
+                if (track.armed)
+                    return true;
+
+            return false;
+        }
+
         /** Epic 9 (R2-A3d): makes sure an audio device is OPEN and the playback
             context is allocated. A playback-only concert session must be audible
             (master meter + transport) even though nothing is armed; a device the
@@ -1421,6 +1476,40 @@ namespace rrs
         InputTrackModel inputTrackModel;
         void loadInputTrackModelFromEdit();
         void storeInputTrackModelInEdit();
+
+        // --- R2b-2 model-driven recording ---
+        MonitoringMode monitoringMode = MonitoringMode::studio;
+        bool monitorGateEnabled = true;
+
+        struct GatedDevice
+        {
+            tracktion::InputDevice* device = nullptr;
+            tracktion::InputDevice::MonitorMode previous = tracktion::InputDevice::MonitorMode::on;
+        };
+        std::vector<GatedDevice> gatedDevices;
+        /** True between `record()` and the pass being captured (auto-stop too). */
+        bool modelTakeActive = false;
+        /** File names the take namer handed out during this pass (used to tell the
+            NEW clips from the previous takes when the pass is captured). */
+        juce::StringArray pendingTakeFiles;
+
+        void storeMonitoringStateInEdit();
+        void loadMonitoringStateFromEdit();
+        void beginMonitorGate();
+        void endMonitorGate();
+        /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
+            concert namer overrides it while a concert session is active and it is
+            restored when the concert session ends. */
+        void installStudioTakeNamer();
+        /** Called from `record()` for a model-driven session (not concert). */
+        bool startModelTake();
+        /** Timer hook: captures the finished pass into the model + `notes.json`. */
+        void pollModelRecording();
+        void captureModelTakes();
+        juce::String takeSessionToken() const;
+        /** Writes the audit sidecar `<session>/studio/notes.json` for an ordinary
+            session (concert projects have their own full notes writer). */
+        bool writeStudioTakeNotes();
 
         /** Per-input-track level consumers (one slot per channel, up to 32). They
             are attached to the engine's input instances on the message thread and

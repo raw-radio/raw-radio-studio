@@ -38,6 +38,23 @@ namespace rrs
         }
     };
 
+    /** One completed take of a track (R2b-2): the engine clip's file on disk and
+        where it sits on the timeline. Stored in the model so `notes.json` carries
+        an auditable take list per track. */
+    struct TakeRecord
+    {
+        int number = 0;                 ///< 1-based take ordinal within the track.
+        juce::String fileName;          ///< File name only (recordings directory).
+        double startSeconds = 0.0;
+        double endSeconds = 0.0;
+
+        bool operator== (const TakeRecord& other) const noexcept
+        {
+            return number == other.number && fileName == other.fileName
+                && startSeconds == other.startSeconds && endSeconds == other.endSeconds;
+        }
+    };
+
     struct TrackBinding
     {
         int index = 0;              ///< 1-based track ordinal (stable while the set lives).
@@ -47,11 +64,25 @@ namespace rrs
         float pan = 0.0f;           ///< -1 (left) .. +1 (right).
         bool armed = false;
 
+        /** R2b-2: engine track identity, so a model track keeps pointing at the
+            same engine track when the model order changes (a track inserted in
+            the middle). Empty for a track whose engine track is not created yet
+            (legacy sessions are matched by ordinal on the first sync). */
+        juce::String engineItemID;
+
+        /** R2b-2: next take number handed to the recording namer. A counter, not
+            `takes.size() + 1`, so a failed/zero-length take never reuses a name
+            (Tracktion deletes zero-length files by name). */
+        int nextTake = 1;
+        std::vector<TakeRecord> takes;
+
         bool operator== (const TrackBinding& other) const noexcept
         {
             return index == other.index && name == other.name
                 && inputHardware == other.inputHardware && volumeDb == other.volumeDb
-                && pan == other.pan && armed == other.armed;
+                && pan == other.pan && armed == other.armed
+                && engineItemID == other.engineItemID
+                && nextTake == other.nextTake && takes == other.takes;
         }
     };
 
@@ -69,6 +100,7 @@ namespace rrs
 
         const std::vector<InputSource>& getInputs() const noexcept       { return inputs; }
         const std::vector<TrackBinding>& getTracks() const noexcept      { return tracks; }
+        std::vector<TrackBinding>& getTracks() noexcept                  { return tracks; }
 
         void setInputs (std::vector<InputSource> newInputs);
         void setTracks (std::vector<TrackBinding> newTracks);
@@ -86,6 +118,27 @@ namespace rrs
         /** Appends a track bound to `inputHardware` (0 = None) and returns its
             1-based index, or -1 when the input does not exist. */
         int addTrack (int inputHardware, const juce::String& name = {});
+
+        /** R2b-2 "New track from this input": inserts a track right AFTER
+            `afterTrackIndex` (0/invalid = append at the end), bound to the same
+            input, arm OFF. Returns the new 1-based index, or -1 on a bad input. */
+        int addTrackAfter (int afterTrackIndex, int inputHardware, const juce::String& name = {});
+
+        /** R2b-2: hands out the next take number for `trackIndex` and bumps the
+            counter (call ONCE when a take starts). Returns 0 for an unknown track. */
+        int allocateTakeNumber (int trackIndex);
+
+        /** R2b-2: appends a completed take (and keeps `nextTake` ahead of it). */
+        bool addTakeRecord (int trackIndex, const TakeRecord& take);
+
+        /** Filename-safe token for a track name (`Lead Vox` -> `lead-vox`), used
+            by the take naming scheme. Empty name -> `track`. */
+        static juce::String fileNameToken (const juce::String& text);
+
+        /** R2b-2 take file name: `<session>_<track>_take<N>.wav`. */
+        static juce::String takeFileName (const juce::String& sessionToken,
+                                          const juce::String& trackName,
+                                          int takeNumber);
         bool removeTrack (int trackIndex);
         TrackBinding* findTrack (int trackIndex);
         const TrackBinding* findTrack (int trackIndex) const;

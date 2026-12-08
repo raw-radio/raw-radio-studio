@@ -48,6 +48,10 @@ namespace rrs
         // (which the user may rename).
         const juce::Identifier idStudioChannel { "rrsStudioChannel" };
         const juce::Identifier idInputTrackModel { "rrsInputTrackModel" };
+        // R2b-2: where the performer is monitored (console / studio) and the
+        // owner's monitor gate (do not soft-monitor the input being recorded).
+        const juce::Identifier idMonitoringMode { "rrsMonitoringMode" };
+        const juce::Identifier idMonitorGate { "rrsMonitorGate" };
 
         // Epic 9: marks an engine marker clip as an imported REGION. Tracktion has
         // no point/region flag, and the engine substitutes a bar for a zero-length
@@ -435,6 +439,16 @@ namespace rrs
         // R2b-1: the Inputs/Tracks model lives in the edit state.
         loadInputTrackModelFromEdit();
 
+        // R2b-2: a studio session with no model adopts the studio default (inputs
+        // 1..2 enabled, one track on input 1). Concert projects and playback-only
+        // imports keep their own (empty) model: they are not recorded this way.
+        if (inputTrackModel.isEmpty() && ! isConcertRecordingSession()
+            && ! hasPlaybackOnlyTracks())
+        {
+            inputTrackModel = InputTrackModel::studioDefault (2);
+            storeInputTrackModelInEdit();
+        }
+
         // Restore the app-level master state. The real fader gain and the mute
         // state are read from their own Edit-state properties so they stay
         // independent of the master volume plugin (which stores -100 dB while
@@ -482,6 +496,11 @@ namespace rrs
 
         // Direct recorded takes into <sessionDir>/Recordings/.
         audio.behaviour().setRecordingsDirectory (paths::recordingsDirectoryFor (file));
+
+        // R2b-2: predictable, unique take names (`<session>_<track>_Take_<n>.wav`)
+        // and the persisted monitor mode/gate.
+        installStudioTakeNamer();
+        loadMonitoringStateFromEdit();
 
         startTimerHz (10);
         lastAutosaveMs = juce::Time::getMillisecondCounterHiRes();
@@ -2525,6 +2544,7 @@ namespace rrs
             concertUserStopped = true;
 
         endRecordPassMutes();
+        endMonitorGate();
         edit->getTransport().stop (false, false);
 
         // Stop holds the playhead where it stopped (owner request): it does NOT
@@ -2588,7 +2608,10 @@ namespace rrs
 
     void Session::removeConcertRecordingNamer()
     {
+        // Back to the studio take namer (`<session>_<track>_Take_<n>.wav`; it is
+        // a no-op while a concert recorder still owns the session).
         audio.behaviour().setRecordingNamer (nullptr);
+        installStudioTakeNamer();
     }
 
     void Session::applyConcertRecordingFormat()
@@ -2806,6 +2829,10 @@ namespace rrs
         studioWarnings.clear();
 
         installConcertRecordingNamer();
+
+        // Concert = the performer is heard through the desk only: the studio never
+        // soft-monitors it (monitor gate / console mode).
+        setMonitoringMode (MonitoringMode::console);
 
         {
             juce::StringArray roles;
@@ -4333,6 +4360,17 @@ namespace rrs
                 return false;
             }
         }
+
+        // R2b-2: an ordinary (studio) session records by the Inputs/Tracks model —
+        // from the CURRENT transport position, into NEW takes — as soon as a MODEL
+        // track is armed (the panel path). A session with no armed model track
+        // keeps the legacy engine-level path untouched.
+        const bool modelArmed = std::any_of (inputTrackModel.getTracks().begin(),
+                                             inputTrackModel.getTracks().end(),
+                                             [] (const TrackBinding& track) { return track.armed; });
+
+        if (concertRecorder == nullptr && modelArmed)
+            return startModelTake();
 
         if (! isAnyTrackArmed())
         {
@@ -6301,6 +6339,8 @@ namespace rrs
 
         editFile = file;
         audio.behaviour().setRecordingsDirectory (paths::recordingsDirectoryFor (file));
+        installStudioTakeNamer();
+        loadMonitoringStateFromEdit();
         splitRequestAttempts = 0; // fresh session: reset the split-retry budget
         sendChangeMessage();
         clearLastError();
@@ -6332,6 +6372,9 @@ namespace rrs
         // Restore any clips muted for an in-progress record pass before the Edit
         // is torn down, so the saved/closed state never carries a stale mute.
         endRecordPassMutes();
+        endMonitorGate();
+        modelTakeActive = false;
+        pendingTakeFiles.clear();
 
         // Halt playback/recording before the Edit is torn down.
         edit->getTransport().stop (false, false);
@@ -6689,6 +6732,730 @@ namespace rrs
             studioWarnings.addIfNotAlreadyThere ("The saved input/track model could not be read: "
                                                  + error);
         }
+    }
+
+    //==============================================================================
+    // R2b-2: recording by the Inputs/Tracks model
+
+    juce::String Session::takeSessionToken() const
+    {
+        return editFile != juce::File() ? editFile.getFileNameWithoutExtension()
+                                        : juce::String ("Session");
+    }
+
+    juce::File Session::getTakeDirectory() const
+    {
+        return editFile != juce::File() ? paths::recordingsDirectoryFor (editFile)
+                                        : juce::File();
+    }
+
+    void Session::storeMonitoringStateInEdit()
+    {
+        if (edit == nullptr)
+            return;
+
+        edit->state.setProperty (idMonitoringMode, (int) monitoringMode, nullptr);
+        edit->state.setProperty (idMonitorGate, monitorGateEnabled, nullptr);
+    }
+
+    void Session::loadMonitoringStateFromEdit()
+    {
+        monitoringMode = isConcertRecordingSession() ? MonitoringMode::console
+                                                     : MonitoringMode::studio;
+        monitorGateEnabled = true;
+
+        if (edit != nullptr)
+        {
+            if (edit->state.hasProperty (idMonitoringMode))
+                monitoringMode = (int) edit->state.getProperty (idMonitoringMode) == (int) MonitoringMode::console
+                                     ? MonitoringMode::console
+                                     : MonitoringMode::studio;
+
+            if (edit->state.hasProperty (idMonitorGate))
+                monitorGateEnabled = (bool) edit->state.getProperty (idMonitorGate);
+        }
+
+        setMonitoringEnabled (monitoringMode == MonitoringMode::studio);
+    }
+
+    void Session::setMonitoringMode (MonitoringMode mode)
+    {
+        monitoringMode = mode;
+        storeMonitoringStateInEdit();
+        setMonitoringEnabled (mode == MonitoringMode::studio);
+    }
+
+    void Session::setMonitorGateEnabled (bool shouldEnable)
+    {
+        monitorGateEnabled = shouldEnable;
+
+        if (! shouldEnable)
+            endMonitorGate();
+
+        storeMonitoringStateInEdit();
+        sendChangeMessage();
+    }
+
+    void Session::beginMonitorGate()
+    {
+        endMonitorGate();
+
+        if (edit == nullptr || ! monitorGateEnabled)
+            return;
+
+        std::set<tracktion::InputDevice*> seen;
+
+        for (auto& track : inputTrackModel.getTracks())
+        {
+            if (! track.armed || track.inputHardware <= 0)
+                continue;
+
+            InputMapping mapping;
+            mapping.layout = InputLayout::Mono;
+            mapping.firstChannel = juce::jlimit (0, 31, track.inputHardware - 1);
+            mapping.numChannels = 1;
+
+            auto* device = resolveInputDeviceFor (mapping);
+
+            if (device == nullptr || ! seen.insert (device).second)
+                continue;
+
+            const auto previous = device->getMonitorMode();
+
+            if (previous == tracktion::InputDevice::MonitorMode::off)
+                continue;
+
+            GatedDevice gated;
+            gated.device = device;
+            gated.previous = previous;
+            gatedDevices.push_back (gated);
+            device->setMonitorMode (tracktion::InputDevice::MonitorMode::off);
+        }
+    }
+
+    void Session::endMonitorGate()
+    {
+        for (auto& gated : gatedDevices)
+            if (gated.device != nullptr)
+                gated.device->setMonitorMode (gated.previous);
+
+        gatedDevices.clear();
+    }
+
+    bool Session::applyInputTrackModelToEngine()
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session first.";
+            return false;
+        }
+
+        // A concert session's tracks are the cm channel rails: they are never
+        // rewired here (the concert path must stay bit-identical, R2-A1..A3e).
+        if (isConcertRecordingSession())
+            return true;
+
+        auto& tracks = inputTrackModel.getTracks();
+        std::set<juce::String> claimed;
+
+        for (auto& track : tracks)
+            if (track.engineItemID.isNotEmpty())
+                claimed.insert (track.engineItemID);
+
+        // Model track order no longer has to mirror the engine order: each model
+        // track carries the engine track's itemID. Legacy tracks (no ID yet —
+        // a session from R2b-1) adopt the first unclaimed input track in order.
+        auto engineIndexFor = [this] (const juce::String& itemID)
+        {
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == itemID)
+                        return index;
+
+            return -1;
+        };
+
+        bool changed = false;
+
+        for (auto& binding : tracks)
+        {
+            auto engineIndex = binding.engineItemID.isNotEmpty()
+                                   ? engineIndexFor (binding.engineItemID)
+                                   : -1;
+
+            if (engineIndex < 0)
+            {
+                const auto indices = inputTrackIndices();
+
+                for (auto candidate : indices)
+                    if (auto* track = getTrack (candidate))
+                        if (claimed.insert (track->itemID.toString()).second)
+                        {
+                            engineIndex = candidate;
+                            binding.engineItemID = track->itemID.toString();
+                            changed = true;
+                            break;
+                        }
+            }
+
+            if (engineIndex < 0)
+            {
+                // No free input track to adopt: append one (never deletes).
+                engineIndex = addAudioTrack (binding.name);
+
+                if (engineIndex < 0)
+                    return false;
+
+                if (auto* track = getTrack (engineIndex))
+                {
+                    binding.engineItemID = track->itemID.toString();
+                    claimed.insert (binding.engineItemID);
+                    changed = true;
+                }
+            }
+
+            auto* track = getTrack (engineIndex);
+
+            if (track == nullptr)
+                continue;
+
+            InputMapping mapping;
+
+            if (binding.inputHardware > 0)
+            {
+                mapping.layout = InputLayout::Mono;
+                mapping.firstChannel = juce::jlimit (0, 31, binding.inputHardware - 1);
+                mapping.numChannels = 1;
+            }
+            else
+            {
+                mapping.layout = InputLayout::None;
+            }
+
+            if (readTrackMapping (engineIndex) != mapping)
+                if (setTrackInputMapping (engineIndex, mapping))
+                    changed = true;
+
+            if (binding.name.isNotEmpty() && track->getName() != binding.name)
+            {
+                track->setName (binding.name);
+                changed = true;
+            }
+        }
+
+        // Arming: Tracktion gives one input device ONE record target, so only the
+        // FIRST armed model track per input is armed in the engine; duplicate
+        // armed tracks on that input get a copy of the take at capture time.
+        std::map<int, int> armedTargetByInput;
+
+        for (auto& binding : tracks)
+            if (binding.armed && binding.inputHardware > 0)
+                armedTargetByInput.emplace (binding.inputHardware, binding.index);
+
+        for (auto& binding : tracks)
+        {
+            auto engineIndex = binding.engineItemID.isNotEmpty()
+                                   ? engineIndexFor (binding.engineItemID)
+                                   : -1;
+
+            if (engineIndex < 0)
+                continue;
+
+            bool shouldEngineArm = binding.armed;
+
+            if (shouldEngineArm && binding.inputHardware > 0)
+                if (auto found = armedTargetByInput.find (binding.inputHardware);
+                    found != armedTargetByInput.end())
+                    shouldEngineArm = found->second == binding.index;
+
+            if (isTrackArmed (engineIndex) != shouldEngineArm)
+                if (setTrackArmed (engineIndex, shouldEngineArm))
+                    changed = true;
+        }
+
+        if (changed)
+        {
+            storeInputTrackModelInEdit();
+            sendChangeMessage();
+        }
+
+        return true;
+    }
+
+    int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session first.";
+            return -1;
+        }
+
+        const auto modelIndex = inputTrackModel.addTrackAfter (afterTrackIndex, hardwareInput);
+
+        if (modelIndex < 0)
+        {
+            lastError = "That input does not exist.";
+            return -1;
+        }
+
+        storeInputTrackModelInEdit();
+
+        if (! applyInputTrackModelToEngine())
+        {
+            inputTrackModel.removeTrack (modelIndex);
+            storeInputTrackModelInEdit();
+            sendChangeMessage();
+            return -1;
+        }
+
+        storeInputTrackModelInEdit();
+        save();
+        sendChangeMessage();
+        return modelIndex;
+    }
+
+    bool Session::canStartModelRecording (juce::String& reason) const
+    {
+        reason.clear();
+
+        const auto validation = inputTrackModel.validate();
+
+        if (! validation.ok)
+        {
+            reason = validation.error;
+            return false;
+        }
+
+        bool anyArmed = false;
+
+        for (auto& track : inputTrackModel.getTracks())
+            if (track.armed)
+            {
+                anyArmed = true;
+                break;
+            }
+
+        if (! anyArmed)
+        {
+            reason = "Arm a track before recording.";
+            return false;
+        }
+
+        if (edit == nullptr)
+        {
+            reason = "Open a session first.";
+            return false;
+        }
+
+        if (audio.getNumActiveInputChannels() <= 0)
+        {
+            reason = "No input device is open. Choose one in the Device panel.";
+            return false;
+        }
+
+        if (! isInputConfigured())
+        {
+            reason = "The input layout is still settling; try Record again in a moment.";
+            return false;
+        }
+
+        // The engine is the last word: every armed model track must resolve to a
+        // real input track, and at least ONE armed track per input must be the
+        // engine's live record target (a duplicate armed track is served by a copy
+        // of that take, never by a second engine target).
+        auto engineIndexFor = [this] (const juce::String& itemID)
+        {
+            if (itemID.isEmpty())
+                return -1;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == itemID)
+                        return index;
+
+            return -1;
+        };
+
+        std::set<int> inputsWithLiveTarget;
+
+        for (auto& binding : inputTrackModel.getTracks())
+        {
+            if (! binding.armed)
+                continue;
+
+            const auto engineIndex = engineIndexFor (binding.engineItemID);
+
+            if (engineIndex < 0)
+            {
+                reason = "Track " + juce::String (binding.index)
+                       + " is armed but has no engine track.";
+                return false;
+            }
+
+            if (isTrackArmed (engineIndex) && binding.inputHardware > 0)
+                inputsWithLiveTarget.insert (binding.inputHardware);
+        }
+
+        for (auto& binding : inputTrackModel.getTracks())
+        {
+            if (! binding.armed)
+                continue;
+
+            if (binding.inputHardware > 0 && inputsWithLiveTarget.count (binding.inputHardware) > 0)
+                continue;
+
+            if (! isTrackArmed (engineIndexFor (binding.engineItemID)))
+            {
+                reason = "Track " + juce::String (binding.index)
+                       + " is armed but the engine has no live input for it.";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool Session::startModelTake()
+    {
+        if (! applyInputTrackModelToEngine())
+            return false;
+
+        juce::String reason;
+
+        if (! canStartModelRecording (reason))
+        {
+            lastError = reason;
+            return false;
+        }
+
+        pendingTakeFiles.clear();
+
+        // Owner's monitor gate: the studio must not soft-monitor the inputs it is
+        // recording (the performer hears himself through the desk). The recorded
+        // file is unaffected — the gate only touches virtual monitor busses.
+        beginMonitorGate();
+        beginRecordPassMutes();
+
+        edit->setCountInMode (countInMode);
+
+        // Tracktion records from the CURRENT transport position: this is the
+        // "record from the cursor" behaviour (nothing rewinds to 0 here).
+        edit->getTransport().record (false, false);
+        modelTakeActive = true;
+
+        storeInputTrackModelInEdit();
+        return true;
+    }
+
+    void Session::pollModelRecording()
+    {
+        if (! modelTakeActive)
+            return;
+
+        if (edit != nullptr && isRecording())
+            return;
+
+        // A count-in leaves the transport "recording" before any audio lands; the
+        // pass is only over once the transport really stopped.
+        if (edit != nullptr && edit->getTransport().isPlaying())
+            return;
+
+        modelTakeActive = false;
+        endMonitorGate();
+        captureModelTakes();
+    }
+
+    void Session::captureModelTakes()
+    {
+        if (edit == nullptr || isConcertRecordingSession() || pendingTakeFiles.isEmpty())
+        {
+            pendingTakeFiles.clear();
+            return;
+        }
+
+        bool changed = false;
+
+        // Take number parsed back from the file name (`…_Take_<n>.wav`); the namer
+        // allocated it, so no extra bookkeeping is needed.
+        auto takeNumberFromFile = [] (const juce::String& fileName)
+        {
+            const auto marker = fileName.lastIndexOfIgnoreCase ("_Take_");
+
+            if (marker < 0)
+                return 1;
+
+            const auto digits = fileName.substring (marker + 6)
+                                        .retainCharacters ("0123456789");
+            return juce::jmax (1, digits.getIntValue());
+        };
+
+        struct NewTake
+        {
+            int trackIndex = 0;         // 1-based model index
+            juce::File file;
+            double start = 0.0;
+            double end = 0.0;
+        };
+
+        std::vector<NewTake> newTakes;
+
+        for (auto& binding : inputTrackModel.getTracks())
+        {
+            auto engineIndex = -1;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == binding.engineItemID)
+                    {
+                        engineIndex = index;
+                        break;
+                    }
+
+            auto* engineTrack = getTrack (engineIndex);
+
+            if (engineTrack == nullptr)
+                continue;
+
+            for (auto* clip : engineTrack->getClips())
+            {
+                auto* wave = dynamic_cast<te::WaveAudioClip*> (clip);
+
+                if (wave == nullptr)
+                    continue;
+
+                const auto file = wave->getOriginalFile();
+
+                if (! pendingTakeFiles.contains (file.getFileName()))
+                    continue;
+
+                const bool known = std::any_of (binding.takes.begin(), binding.takes.end(),
+                                                [&file] (const TakeRecord& take)
+                                                { return take.fileName == file.getFileName(); });
+
+                if (known)
+                    continue;
+
+                TakeRecord take;
+                take.number = takeNumberFromFile (file.getFileName());
+                take.fileName = file.getFileName();
+                take.startSeconds = wave->getPosition().getStart().inSeconds();
+                take.endSeconds = wave->getPosition().getEnd().inSeconds();
+
+                inputTrackModel.addTakeRecord (binding.index, take);
+                newTakes.push_back ({ binding.index, file, take.startSeconds, take.endSeconds });
+                changed = true;
+            }
+        }
+
+        // Duplicate takes (owner request): two ARMED tracks on one input. Tracktion
+        // gives one input device ONE record target, so only the first track gets a
+        // file from the engine; every other armed track on the same input receives
+        // a copy of that take — its own file, its own clip, same position.
+        for (auto& binding : inputTrackModel.getTracks())
+        {
+            if (! binding.armed || binding.inputHardware <= 0)
+                continue;
+
+            const auto primary = std::find_if (newTakes.begin(), newTakes.end(),
+                                               [this, &binding] (const NewTake& take)
+                                               {
+                                                   const auto* other = inputTrackModel.findTrack (take.trackIndex);
+                                                   return other != nullptr
+                                                       && other->inputHardware == binding.inputHardware;
+                                               });
+
+            if (primary == newTakes.end())
+                continue;
+
+            if (primary->trackIndex == binding.index)
+                continue;
+
+            const bool alreadyHasTake = std::any_of (binding.takes.begin(), binding.takes.end(),
+                                                     [primary] (const TakeRecord& take)
+                                                     { return take.startSeconds == primary->start; });
+
+            if (alreadyHasTake)
+                continue;
+
+            auto engineIndex = -1;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == binding.engineItemID)
+                    {
+                        engineIndex = index;
+                        break;
+                    }
+
+            auto* engineTrack = getTrack (engineIndex);
+
+            if (engineTrack == nullptr || ! primary->file.existsAsFile())
+                continue;
+
+            auto takeNumber = inputTrackModel.allocateTakeNumber (binding.index);
+            auto targetName = InputTrackModel::takeFileName (takeSessionToken(), binding.name, takeNumber);
+            auto target = getTakeDirectory().getChildFile (targetName);
+
+            while (target.existsAsFile())
+            {
+                ++takeNumber;
+                targetName = InputTrackModel::takeFileName (takeSessionToken(), binding.name, takeNumber);
+                target = getTakeDirectory().getChildFile (targetName);
+            }
+
+            if (! primary->file.copyFileTo (target))
+                continue;
+
+            const auto start = te::TimePosition::fromSeconds (primary->start);
+            const auto length = te::TimeDuration::fromSeconds (juce::jmax (0.05, primary->end - primary->start));
+
+            if (engineTrack->insertWaveClip (binding.name, target, { { start, length }, {} }, false) == nullptr)
+            {
+                target.deleteFile();
+                continue;
+            }
+
+            TakeRecord take;
+            take.number = takeNumber;
+            take.fileName = targetName;
+            take.startSeconds = primary->start;
+            take.endSeconds = primary->end;
+
+            inputTrackModel.addTakeRecord (binding.index, take);
+            changed = true;
+        }
+
+        // Non-destructive take stack: a NEW take replaces the previous one in the
+        // monitoring path, so the older clips that overlap it are muted (they stay
+        // in the edit and in the model — nothing is deleted).
+        for (auto& newTake : newTakes)
+        {
+            auto* binding = inputTrackModel.findTrack (newTake.trackIndex);
+
+            if (binding == nullptr)
+                continue;
+
+            auto engineIndex = -1;
+
+            for (int index = 0; index < getNumAudioTracks(); ++index)
+                if (auto* track = getTrack (index))
+                    if (track->itemID.toString() == binding->engineItemID)
+                    {
+                        engineIndex = index;
+                        break;
+                    }
+
+            auto* engineTrack = getTrack (engineIndex);
+
+            if (engineTrack == nullptr)
+                continue;
+
+            for (auto* clip : engineTrack->getClips())
+            {
+                if (clip == nullptr || clip->isMuted())
+                    continue;
+
+                if (auto* waveClip = dynamic_cast<te::WaveAudioClip*> (clip))
+                    if (waveClip->getOriginalFile() == newTake.file)
+                        continue;
+
+                const auto start = clip->getPosition().getStart().inSeconds();
+                const auto end = clip->getPosition().getEnd().inSeconds();
+
+                if (start < newTake.end && end > newTake.start)
+                    clip->setMuted (true);
+            }
+        }
+
+        pendingTakeFiles.clear();
+
+        if (changed)
+        {
+            storeInputTrackModelInEdit();
+            save();
+            writeStudioTakeNotes();
+            sendChangeMessage();
+        }
+    }
+
+    bool Session::writeStudioTakeNotes()
+    {
+        if (editFile == juce::File() || isConcertRecordingSession())
+            return false;
+
+        auto directory = editFile.getParentDirectory().getChildFile ("studio");
+
+        if (! directory.createDirectory())
+            return false;
+
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("version", 1);
+        root->setProperty ("session", takeSessionToken());
+        root->setProperty ("inputTrackModel", inputTrackModel.toVar());
+
+        return directory.getChildFile ("notes.json")
+                        .replaceWithText (juce::JSON::toString (juce::var (root), true));
+    }
+
+    void Session::installStudioTakeNamer()
+    {
+        audio.behaviour().setRecordingNamer ([this] (te::Track& track,
+                                                     const juce::String& fileExtension) -> juce::File
+        {
+            // The concert namer (installed by `installConcertRecordingNamer`) owns
+            // the session while a concert take is armed/finalizing.
+            if (concertRecorder != nullptr)
+                return {};
+
+            if (editFile == juce::File())
+                return {};
+
+            if (fileExtension.isNotEmpty() && ! fileExtension.equalsIgnoreCase (".wav"))
+                return {};
+
+            auto* audioTrack = dynamic_cast<te::AudioTrack*> (&track);
+
+            if (audioTrack == nullptr)
+                return {};
+
+            auto directory = paths::recordingsDirectoryFor (editFile);
+
+            if (! directory.createDirectory())
+                return {};
+
+            // Model track that owns this engine track (by itemID; a brand-new
+            // engine track may not be in the model yet and falls back to its name).
+            TrackBinding* binding = nullptr;
+
+            for (auto& candidate : inputTrackModel.getTracks())
+                if (candidate.engineItemID.isNotEmpty()
+                    && candidate.engineItemID == audioTrack->itemID.toString())
+                {
+                    binding = &candidate;
+                    break;
+                }
+
+            const auto name = binding != nullptr && binding->name.isNotEmpty() ? binding->name
+                                                                               : audioTrack->getName();
+            auto number = binding != nullptr ? inputTrackModel.allocateTakeNumber (binding->index) : 1;
+            auto file = directory.getChildFile (InputTrackModel::takeFileName (takeSessionToken(), name,
+                                                                              number));
+
+            // The model counter can lag behind files left by an older session
+            // version: never hand out an existing name.
+            while (file.existsAsFile())
+            {
+                ++number;
+                file = directory.getChildFile (InputTrackModel::takeFileName (takeSessionToken(), name,
+                                                                             number));
+            }
+
+            if (binding != nullptr)
+                storeInputTrackModelInEdit();
+
+            pendingTakeFiles.add (file.getFileName());
+            return file;
+        });
     }
 
     bool Session::ensureAudioDeviceOpen()
@@ -7182,6 +7949,10 @@ namespace rrs
         // and finalize the manifest once the transport stopped and the engine
         // closed the files.
         pollConcertRecording();
+
+        // R2b-2: capture the finished model-driven take (unique file, takes list,
+        // duplicate tracks, non-destructive mute of earlier overlapping takes).
+        pollModelRecording();
 
         // Arming can only complete once the engine built its wave-device list.
         if (concertArmPending && concertRecorder != nullptr && ! isRecording())

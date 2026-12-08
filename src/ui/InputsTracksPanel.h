@@ -7,10 +7,11 @@
 //   TRACKS — every model track: name, input selector (None + enabled inputs),
 //            volume, pan, arm.
 //
-// The panels only edit the MODEL (persisted in the edit state and mirrored into
-// `studio/notes.json`); the engine-side recording that consumes the model is the
-// next stage (R2b-2). Meter drawing is shared with the mixer (`peekTrackMeter`
-// for tracks, `peekInputMeter` for inputs) — no separate metering path.
+// R2b-2: the model drives the engine. `Record` applies it (`Session::record`),
+// starts at the CURSOR into a NEW uniquely named take, and the panel offers
+// "New track from this input" plus the monitor mode / monitor gate. Meter drawing
+// is shared with the mixer (`peekTrackMeter` for tracks, `peekInputMeter` for
+// inputs) — no separate metering path.
 
 #pragma once
 
@@ -49,6 +50,10 @@ namespace rrs
         void onTrackVolume (int trackIndex, float db);
         void onTrackPan (int trackIndex, float pan);
         void onTrackArmed (int trackIndex, bool shouldArm);
+        /** R2b-2 "New track from this input": same input, inserted right after. */
+        void onNewTrackFromInput (int trackIndex);
+        void onMonitorModeChanged (int modeIndex);
+        void onMonitorGateChanged (bool shouldEnable);
 
         void paint (juce::Graphics&) override;
         void resized() override;
@@ -76,6 +81,9 @@ namespace rrs
         juce::Label inputsTitle, tracksTitle;
         juce::TextButton addInputButton { "+ Input" };
         juce::TextButton addTrackButton { "+ Track" };
+        juce::Label monitorLabel;
+        juce::ComboBox monitorMode;
+        juce::ToggleButton monitorGate { "Gate" };
         juce::Viewport inputsViewport, tracksViewport;
         juce::Component inputsContent, tracksContent;
         std::vector<std::unique_ptr<InputRow>> inputRows;
