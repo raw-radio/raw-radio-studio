@@ -60,7 +60,8 @@ namespace rrs
             armed.setToggleState (source.armed, juce::dontSendNotification);
             armed.setEnabled (source.enabled);
 
-            if (! role.isBeingEdited() && role.getText() != source.role)
+            // Do not fight the user while the field has focus.
+            if (! role.hasKeyboardFocus (true) && role.getText() != source.role)
                 role.setText (source.role, false);
 
             role.setEnabled (source.enabled);
