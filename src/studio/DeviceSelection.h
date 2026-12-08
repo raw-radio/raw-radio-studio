@@ -48,3 +48,77 @@ namespace rrs
         return selection;
     }
 }
+
+//==============================================================================
+// Persisted audio-device setup (Settings.xml `audio_device_setup`).
+//
+// Tracktion persists the last device setup, but its restore is not guaranteed to
+// happen before the app touches the device (measured on macOS: the built-in
+// mic/speakers were opened while Settings.xml still asked for XR18). These pure
+// helpers parse the persisted element and decide whether a reopen is needed, so
+// the decision is unit-testable and the app never silently keeps the wrong device.
+namespace rrs::device_setup
+{
+    struct Persisted
+    {
+        bool valid = false;
+        juce::String typeName;
+        juce::String inputName;
+        juce::String outputName;
+        double sampleRate = 0.0;
+        int bufferSize = 0;
+    };
+
+    /** Parses a `<DEVICESETUP …/>` element (null-safe). */
+    inline Persisted parse (const juce::XmlElement* setup)
+    {
+        Persisted persisted;
+
+        if (setup == nullptr || ! setup->hasTagName ("DEVICESETUP"))
+            return persisted;
+
+        persisted.typeName = setup->getStringAttribute ("deviceType");
+        persisted.inputName = setup->getStringAttribute ("audioInputDeviceName");
+        persisted.outputName = setup->getStringAttribute ("audioOutputDeviceName");
+        persisted.sampleRate = setup->getDoubleAttribute ("audioDeviceRate", 0.0);
+        persisted.bufferSize = setup->getIntAttribute ("audioDeviceBufferSize", 0);
+        persisted.valid = persisted.inputName.isNotEmpty() || persisted.outputName.isNotEmpty();
+        return persisted;
+    }
+
+    /** True when the persisted setup asks for a device other than the one that is
+        open. An unset side (empty name) never forces a reopen. */
+    inline bool needsReopen (const Persisted& persisted,
+                             const juce::String& currentInput,
+                             const juce::String& currentOutput) noexcept
+    {
+        if (! persisted.valid)
+            return false;
+
+        if (persisted.inputName.isNotEmpty() && persisted.inputName != currentInput)
+            return true;
+
+        if (persisted.outputName.isNotEmpty() && persisted.outputName != currentOutput)
+            return true;
+
+        return false;
+    }
+
+    /** One-line description for the startup log (`XR18/XR18 @48000 hw`). */
+    inline juce::String describe (const Persisted& persisted)
+    {
+        const auto input = persisted.inputName.isNotEmpty() ? persisted.inputName : juce::String ("-");
+        const auto output = persisted.outputName.isNotEmpty() ? persisted.outputName : juce::String ("-");
+
+        juce::String text;
+        text << input << "/" << output;
+
+        if (persisted.sampleRate > 0.0)
+            text << " @" << (int) persisted.sampleRate;
+
+        if (persisted.bufferSize > 0)
+            text << " / " << persisted.bufferSize;
+
+        return text;
+    }
+}

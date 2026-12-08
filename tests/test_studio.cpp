@@ -5207,3 +5207,46 @@ TEST_CASE ("the meter panel source never changes the panel width (R2-A3b)")
     CHECK (widthFor (true) == 22);
 }
 
+
+//==============================================================================
+// R2-A3e: the persisted audio device must win over whatever the engine opened.
+TEST_CASE ("persisted audio device setup is parsed and preferred over the open device")
+{
+    using namespace rrs::device_setup;
+
+    const juce::XmlElement* xml = nullptr;
+    juce::XmlElement owned ("DEVICESETUP");
+    owned.setAttribute ("deviceType", "CoreAudio");
+    owned.setAttribute ("audioOutputDeviceName", "XR18");
+    owned.setAttribute ("audioInputDeviceName", "XR18");
+    owned.setAttribute ("audioDeviceRate", "48000.0");
+    owned.setAttribute ("audioDeviceBufferSize", "512");
+
+    const auto parsed = parse (&owned);
+    CHECK (parsed.valid);
+    CHECK (parsed.typeName == "CoreAudio");
+    CHECK (parsed.inputName == "XR18");
+    CHECK (parsed.outputName == "XR18");
+    CHECK (parsed.sampleRate == doctest::Approx (48000.0));
+    CHECK (parsed.bufferSize == 512);
+    CHECK (rrs::device_setup::describe (parsed) == "XR18/XR18 @48000 / 512");
+
+    // The measured macOS case: built-in devices are open, XR18 is persisted.
+    CHECK (needsReopen (parsed, "Microphone MacBook Pro", "Speakers MacBook Pro"));
+    CHECK (needsReopen (parsed, "XR18", "Speakers MacBook Pro"));
+    CHECK_FALSE (needsReopen (parsed, "XR18", "XR18"));
+
+    // Nothing persisted -> never force a reopen (first run uses the default).
+    CHECK_FALSE (parse (nullptr).valid);
+    CHECK_FALSE (parse (xml).valid);
+    CHECK_FALSE (needsReopen (Persisted {}, "", ""));
+
+    // Only one side persisted: that side alone can force the reopen.
+    juce::XmlElement outputOnly ("DEVICESETUP");
+    outputOnly.setAttribute ("audioOutputDeviceName", "XR18");
+    const auto partial = parse (&outputOnly);
+    CHECK (partial.valid);
+    CHECK (partial.inputName.isEmpty());
+    CHECK (needsReopen (partial, "anything", "Speakers"));
+    CHECK_FALSE (needsReopen (partial, "anything", "XR18"));
+}

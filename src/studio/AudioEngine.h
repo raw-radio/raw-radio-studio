@@ -116,6 +116,16 @@ namespace rrs
         double getCurrentSampleRate() const;
         int getCurrentBufferSize() const;
 
+        /** Applies the persisted `audio_device_setup` from Settings.xml when the
+            engine opened a different device (measured: the built-in mic/speakers
+            instead of the saved XR18). Never swaps silently: an unavailable
+            persisted device is reported in `getLastError()` and in the log. */
+        void applyPersistedDeviceSetup();
+        /** Re-applies the persisted setup if the CURRENT device differs from it.
+            Used by `Session::ensureAudioDeviceOpen()`. Returns true when it
+            re-opened the persisted device. */
+        bool restorePersistedDeviceIfNeeded();
+
         /** The spec default for Epic 1 (NFR-A-4). */
         static constexpr double defaultSampleRate = 48000.0;
 
@@ -152,6 +162,7 @@ namespace rrs
     private:
         void enforceDirectAlsaOnStartup();
         void ensureDefaultSampleRateOnFirstRun();
+
 
         std::unique_ptr<tracktion::Engine> enginePtr;
         juce::String lastError;

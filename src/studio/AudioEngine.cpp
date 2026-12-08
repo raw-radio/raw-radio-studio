@@ -197,6 +197,12 @@ namespace rrs
         }
 
         enforceDirectAlsaOnStartup();
+
+        // Only a real device manager can open devices: the headless test engine
+        // must never touch the (inert) device manager.
+        if (useAudioDevices)
+            applyPersistedDeviceSetup();
+
         ensureDefaultSampleRateOnFirstRun();
 
         std::cout << "Audio device: in=\""
@@ -466,6 +472,83 @@ namespace rrs
     }
 
     //==============================================================================
+    void AudioEngine::applyPersistedDeviceSetup()
+    {
+        const auto persisted = rrs::device_setup::parse (
+            enginePtr->getPropertyStorage().getXmlProperty (te::SettingID::audio_device_setup).get());
+
+        if (! persisted.valid)
+            return;
+
+        std::cerr << "[device] persisted: " << rrs::device_setup::describe (persisted).toStdString()
+                  << " (" << persisted.typeName.toStdString() << ")" << std::endl;
+
+        const auto currentInput = getCurrentInputDeviceName();
+        const auto currentOutput = getCurrentOutputDeviceName();
+
+        if (! rrs::device_setup::needsReopen (persisted, currentInput, currentOutput))
+        {
+            std::cerr << "[device] opened: " << currentInput.toStdString() << "/"
+                      << currentOutput.toStdString() << " (matches persisted)" << std::endl;
+            return;
+        }
+
+        // Validate BEFORE calling setAudioDeviceSetup: JUCE deletes the current
+        // device while validating, so a stale name would otherwise kill the only
+        // working device and leave the app silent.
+        const auto inputs = getInputDeviceNames();
+        const auto outputs = getOutputDeviceNames();
+
+        const bool inputOk = persisted.inputName.isEmpty() || inputs.contains (persisted.inputName);
+        const bool outputOk = persisted.outputName.isEmpty() || outputs.contains (persisted.outputName);
+
+        if (! inputOk || ! outputOk)
+        {
+            const auto missing = ! inputOk ? persisted.inputName : persisted.outputName;
+            lastError = "Saved audio device \"" + missing
+                      + "\" is not available. Choose a device in the Device panel.";
+            std::cerr << "[device] fallback: keeping " << currentInput.toStdString() << "/"
+                      << currentOutput.toStdString() << " - " << lastError.toStdString()
+                      << std::endl;
+            return;
+        }
+
+        if (restorePersistedDeviceIfNeeded())
+            std::cerr << "[device] opened: " << getCurrentInputDeviceName().toStdString() << "/"
+                      << getCurrentOutputDeviceName().toStdString() << " @"
+                      << (int) getCurrentSampleRate() << std::endl;
+        else
+            std::cerr << "[device] fallback: keeping " << currentInput.toStdString() << "/"
+                      << currentOutput.toStdString() << " (" << lastError.toStdString() << ")"
+                      << std::endl;
+    }
+
+    bool AudioEngine::restorePersistedDeviceIfNeeded()
+    {
+        const auto persisted = rrs::device_setup::parse (
+            enginePtr->getPropertyStorage().getXmlProperty (te::SettingID::audio_device_setup).get());
+
+        if (! persisted.valid)
+            return false;
+
+        if (! rrs::device_setup::needsReopen (persisted, getCurrentInputDeviceName(),
+                                              getCurrentOutputDeviceName()))
+            return false;
+
+        const auto error = applyDeviceSetup (persisted.inputName, persisted.outputName,
+                                             persisted.sampleRate > 0.0 ? persisted.sampleRate
+                                                                        : defaultSampleRate,
+                                             persisted.bufferSize);
+
+        if (error.isNotEmpty())
+        {
+            lastError = "Saved audio device is unavailable: " + error;
+            return false;
+        }
+
+        return true;
+    }
+
     void AudioEngine::ensureDefaultSampleRateOnFirstRun()
     {
         // The spec default is 48 kHz (NFR-A-4). Only enforce it before the user

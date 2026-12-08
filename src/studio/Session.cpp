@@ -6614,6 +6614,15 @@ namespace rrs
 
     bool Session::ensureAudioDeviceOpen()
     {
+        // Prefer the PERSISTED setup over "whatever happens to be open": the
+        // engine can come up on the built-in devices while Settings.xml still
+        // asks for the interface (measured on macOS).
+        if (audio.restorePersistedDeviceIfNeeded())
+            std::cerr << "[playback] re-opened the persisted device: "
+                      << audio.getCurrentInputDeviceName().toStdString() << "/"
+                      << audio.getCurrentOutputDeviceName().toStdString() << " @"
+                      << (int) audio.getCurrentSampleRate() << std::endl;
+
         std::cerr << "[playback] ensure device: active=" << (int) audio.hasActiveDevice()
                   << " name=" << audio.getCurrentDeviceName().toStdString()
                   << " rate=" << audio.getCurrentSampleRate()
