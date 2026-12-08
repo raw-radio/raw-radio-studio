@@ -499,6 +499,14 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_playback_selftest.py"
                 $<TARGET_FILE:raw_radio_studio>)
 
+    # Input meters must not depend on the Monitor button (owner bug): the level
+    # tap is the raw audio-device input, sampled before/after OFF/ON toggles.
+    # SKIPs without a live input signal.
+    add_test(NAME raw_radio_studio_inputs_selftest
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_inputs_selftest.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
     # The UI strings must stay ASCII: the app's LookAndFeel font has no glyph for
     # typographic punctuation (U+2026 renders as "tofu" in the menus).
     add_test(NAME raw_radio_studio_ui_ascii
@@ -539,6 +547,7 @@ if(RAW_RADIO_STUDIO_ENABLE_ASAN AND NOT MSVC)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_churn)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_device_loss)
         list(APPEND _rrs_sanitized_tests raw_radio_studio_playback_selftest)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_inputs_selftest)
     endif()
 
     set_tests_properties(${_rrs_sanitized_tests}

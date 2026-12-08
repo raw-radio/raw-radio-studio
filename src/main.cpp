@@ -1159,6 +1159,226 @@ namespace
         std::_Exit (0);
     }
 
+    // `--selftest-inputs <session|tracktionedit> [--seconds N]`: the instrument for
+    // "the input meters die when Monitor is pressed". Opens the session with the
+    // REAL device, samples the per-channel input levels for N seconds, turns soft
+    // monitoring OFF, samples again, turns it back ON, samples again, and prints a
+    // JSON report (per channel peaks + device/meter diagnostics).
+    int runSelfTestInputs (const juce::String& path, double seconds,
+                           const juce::String& deviceSubstring = {})
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        const juce::File target (path);
+        bool opened = false;
+
+        if (target.isDirectory())
+        {
+            const auto loaded = rrs::StudioProject::load (target);
+
+            if (! loaded.success)
+            {
+                std::cerr << "error: " << loaded.error << std::endl;
+                return 1;
+            }
+
+            opened = session.openConcertSession (*loaded.project);
+        }
+        else if (target.existsAsFile())
+        {
+            opened = session.open (target);
+        }
+        else
+        {
+            target.getParentDirectory().createDirectory();
+            opened = session.createNew (target);
+        }
+
+        if (! opened)
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        if (deviceSubstring.isNotEmpty())
+        {
+            juce::String matched;
+
+            for (auto& name : audio.getInputDeviceNames())
+                if (name.containsIgnoreCase (deviceSubstring))
+                {
+                    matched = name;
+                    break;
+                }
+
+            if (matched.isEmpty())
+            {
+                std::cerr << "error: no input device matching \"" << deviceSubstring
+                          << "\"\n";
+                printAvailableInputDevices (audio);
+                return 3;
+            }
+
+            if (auto error = audio.applyInputDeviceSetup (matched); error.isNotEmpty())
+            {
+                std::cerr << "error: could not open input device \"" << matched
+                          << "\": " << error << std::endl;
+                return 1;
+            }
+        }
+        else if (! session.ensureAudioDeviceOpen())
+        {
+            // An explicit `--device` was opened above; `ensureAudioDeviceOpen`
+            // would re-open the PERSISTED device and silently undo it.
+            std::cerr << "[selftest-inputs] no audio device: "
+                      << session.getLastError().toStdString() << std::endl;
+        }
+
+        const auto settle = []
+        {
+            for (int i = 0; i < 100; ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        };
+
+        settle();
+
+        constexpr int maxChannels = 8;
+
+        auto samplePhase = [&] (double secondsToSample, juce::Array<float>& peaks)
+        {
+            peaks.resize (maxChannels);
+            peaks.fill (0.0f);
+
+            const int ticks = juce::jmax (1, (int) (juce::jmax (0.25, secondsToSample) * 10.0));
+
+            for (int i = 0; i < ticks; ++i)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+                for (int ch = 0; ch < maxChannels; ++ch)
+                    peaks.setUnchecked (ch, juce::jmax (peaks[ch], session.peekInputMeter (ch).peak));
+            }
+        };
+
+        // Each phase is snapshotted RIGHT AFTER its sampling window: reading the
+        // diagnostics at the end would only ever report the final state.
+        auto takeSnapshot = [&] ()
+        {
+            const auto diag = session.getInputMeterDiagnostics();
+
+            auto* object = new juce::DynamicObject();
+            object->setProperty ("waveInDevices", diag.waveInDevices);
+            object->setProperty ("inputDeviceMeters", diag.meterClients);
+            object->setProperty ("inputDeviceMeterCount", diag.meterCountSnapshot);
+            object->setProperty ("monitoringEnabled", diag.monitoringEnabled);
+
+            juce::Array<juce::var> enabled;
+
+            for (auto value : diag.deviceEnabled)
+                enabled.add (value ? 1 : 0);
+
+            object->setProperty ("deviceEnabled", juce::var (enabled));
+
+            juce::Array<juce::var> names;
+
+            for (auto& name : diag.deviceNames)
+                names.add (name);
+
+            object->setProperty ("deviceNames", juce::var (names));
+
+            juce::Array<juce::var> slots;
+
+            for (auto value : diag.slots)
+                slots.add ((double) value);
+
+            object->setProperty ("slots", juce::var (slots));
+
+            return juce::var (object);
+        };
+
+        juce::Array<float> before, afterOff, afterOn;
+        juce::var beforeSnapshot, afterOffSnapshot, afterOnSnapshot;
+
+        // Baseline: monitoring ON (the state the owner has when he presses the
+        // button — the press is what turns it OFF).
+        session.setMonitoringEnabled (true);
+        settle();
+        samplePhase (seconds, before);
+        beforeSnapshot = takeSnapshot();
+
+        const bool monitoringOffApplied = session.setMonitoringEnabled (false);
+        std::cerr << "[selftest-inputs] monitoring off applied=" << (int) monitoringOffApplied
+                  << std::endl;
+        settle();
+        samplePhase (seconds, afterOff);
+        afterOffSnapshot = takeSnapshot();
+
+        session.setMonitoringEnabled (true);
+        settle();
+        samplePhase (seconds, afterOn);
+        afterOnSnapshot = takeSnapshot();
+
+        // Owner report #1: after the first press the meters never came back, so
+        // repeated toggles must be exercised too.
+        juce::Array<float> afterRepeat;
+
+        for (int i = 0; i < 5; ++i)
+        {
+            session.setMonitoringEnabled (false);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+            session.setMonitoringEnabled (true);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+        }
+
+        settle();
+        samplePhase (seconds, afterRepeat);
+        auto afterRepeatSnapshot = takeSnapshot();
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "selftest-inputs");
+        report->setProperty ("path", path);
+        report->setProperty ("seconds", seconds);
+        report->setProperty ("deviceRequested", deviceSubstring);
+        report->setProperty ("deviceOpened", audio.hasActiveDevice());
+        report->setProperty ("deviceName", audio.getCurrentDeviceName());
+        report->setProperty ("sampleRate", audio.getCurrentSampleRate());
+
+        auto addPeaks = [&] (const juce::String& prefix, const juce::Array<float>& peaks)
+        {
+            juce::Array<juce::var> channels;
+
+            for (int ch = 0; ch < peaks.size(); ++ch)
+            {
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty ("input", ch + 1);
+                entry->setProperty ("peak", (double) peaks[ch]);
+                entry->setProperty ("peakDb", (double) juce::Decibels::gainToDecibels (peaks[ch], -100.0f));
+                channels.add (juce::var (entry));
+            }
+
+            report->setProperty (prefix, juce::var (channels));
+        };
+
+        addPeaks ("peaksBefore", before);
+        addPeaks ("peaksAfterOff", afterOff);
+        addPeaks ("peaksAfterOn", afterOn);
+        addPeaks ("peaksAfterRepeat", afterRepeat);
+
+        report->setProperty ("before", beforeSnapshot);
+        report->setProperty ("afterOff", afterOffSnapshot);
+        report->setProperty ("afterOn", afterOnSnapshot);
+        report->setProperty ("afterRepeat", afterRepeatSnapshot);
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+
+        std::_Exit (0);
+    }
+
     int runRecordConcertSession (const juce::String& destination,
                                  const juce::StringArray& roles,
                                  const juce::String& concert,
@@ -1674,6 +1894,32 @@ int main (int argc, char* argv[])
         }
 
         return runSelfTestConcertSession (args[index + 1], roles);
+    }
+
+    if (args.contains ("--selftest-inputs"))
+    {
+        const auto index = args.indexOf ("--selftest-inputs");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --selftest-inputs <session-dir|file.tracktionedit> "
+                         "[--seconds 3]\n";
+            return 2;
+        }
+
+        double seconds = 3.0;
+        const auto secondsIndex = args.indexOf ("--seconds");
+
+        if (secondsIndex >= 0 && secondsIndex + 1 < args.size())
+            seconds = args[secondsIndex + 1].getDoubleValue();
+
+        juce::String deviceSubstring;
+        const auto deviceIndex = args.indexOf ("--device");
+
+        if (deviceIndex >= 0 && deviceIndex + 1 < args.size())
+            deviceSubstring = args[deviceIndex + 1];
+
+        return runSelfTestInputs (args[index + 1], seconds, deviceSubstring);
     }
 
     if (args.contains ("--selftest-playback"))

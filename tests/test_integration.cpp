@@ -9646,6 +9646,16 @@ TEST_CASE ("monitor off: input meters keep moving and a take still records (owne
     REQUIRE (session.setMonitoringEnabled (false));
     REQUIRE (feedUntilMeters (metersAlive));
 
+    // Owner report: the first press used to kill the meters for good, so repeated
+    // OFF/ON cycles must each leave them alive.
+    for (int cycle = 0; cycle < 3; ++cycle)
+    {
+        session.setMonitoringEnabled (false);
+        REQUIRE (feedUntilMeters (metersAlive));
+        session.setMonitoringEnabled (true);
+        REQUIRE (feedUntilMeters (metersAlive));
+    }
+
     // Meters are capture-side: they MUST keep moving with monitoring off.
     INFO ("meter peaks after monitor off: " << session.peekInputMeter (0).peak << ", "
                                             << session.peekInputMeter (1).peak << ", "
@@ -9698,6 +9708,26 @@ TEST_CASE ("monitor off: input meters keep moving and a take still records (owne
 
     INFO ("recorded peak with monitoring off: " << recorded.getMagnitude (0, num));
     CHECK (recorded.getMagnitude (0, num) > 0.1f);      // input channel 0 = 0.2
+
+    session.setMonitoringEnabled (false);
+
+    // Close/open cycles must not lose the meters either (owner: only an app
+    // restart brought them back before).
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("MonitorOff.tracktionedit")));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (feedUntilMeters (metersAlive));
 
     session.setMonitoringEnabled (false);
     session.close();

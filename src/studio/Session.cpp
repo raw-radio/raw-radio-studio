@@ -198,11 +198,22 @@ namespace rrs
     Session::Session (AudioEngine& engineRef)
         : audio (engineRef)
     {
+        // Raw device tap for the input meters (see `InputTap`). Registered for the
+        // whole Session lifetime: the device callback list is independent of
+        // edits, playback contexts and monitor modes.
+        inputTap = std::make_unique<InputTap> (inputLevels);
+        audio.deviceManager().deviceManager.addAudioCallback (inputTap.get());
     }
 
     Session::~Session()
     {
         stopTimer();
+
+        if (inputTap != nullptr)
+        {
+            audio.deviceManager().deviceManager.removeAudioCallback (inputTap.get());
+            inputTap.reset();
+        }
 
         // A concert session must never be left claiming "recording": finalize its
         // manifest while the Edit (and the engine's take files) still exist.
@@ -213,7 +224,6 @@ namespace rrs
         // captured `this` would outlive the object.
         audio.behaviour().setRecordingNamer (nullptr);
 
-        detachMeter();
         detachMeters();
         endRecordPassMutes();
 
@@ -359,7 +369,7 @@ namespace rrs
         endConcertRecording();
 
         endRecordPassMutes();
-        detachMeter();
+        inputLevels.reset();
         edit.reset();
 
         // A concert import belongs to the Edit being replaced; `openConcertSession`
@@ -1490,7 +1500,6 @@ namespace rrs
 
         inputsConfigured = true;
         ++inputApplyCount;
-        ensureMeterAttached();
 
         // A channel missing/occupied is a real, user-facing error (RT-2b);
         // report it instead of clearing it with the success path.
@@ -2455,16 +2464,11 @@ namespace rrs
 
     bool Session::isMonitoringEnabled() const
     {
-        for (auto index : inputTrackIndices())
-            if (auto* device = resolveInputDeviceFor (readTrackMapping (index)))
-                if (device->getMonitorMode() != te::InputDevice::MonitorMode::off)
-                    return true;
-
-        if (hasAnyAssignedInputTrack())
-            if (auto* device = getSelectedWaveInputDevice())
-                return device->getMonitorMode() != te::InputDevice::MonitorMode::off;
-
-        return false;
+        // The INTENT is the source of truth (Monitor button / Console-Studio
+        // selector). The device-level monitor mode is only HOW it is applied, and
+        // probing it made the button/selector disagree with the session after a
+        // device rebuild (owner bug: "monitoring off" still reported on).
+        return monitoringEnabled;
     }
 
     void Session::play()
@@ -6328,7 +6332,6 @@ namespace rrs
             return;
 
         stopTimer();
-        detachMeter();
         detachMeters();
 
         // Restore any clips muted for an in-progress record pass before the Edit
@@ -6360,6 +6363,12 @@ namespace rrs
         inputsConfigured = false;
         masterGainDb = 0.0f;
         masterMuted = false;
+
+        // Session-scoped monitoring state must not leak into the closed session
+        // (the next open restores it from its own edit state).
+        monitoringEnabled = false;
+        monitoringMode = MonitoringMode::studio;
+        monitorGateEnabled = true;
 
         // Drop the applied input layout (review #4/#5): getAppliedInputDeviceIndex
         // must not return a stale index for a closed session, and a new session
@@ -7618,147 +7627,64 @@ namespace rrs
     }
 
     //==============================================================================
-    void Session::ensureMeterAttached()
+    //==============================================================================
+    // Raw audio-device input tap (RT-safe). Reads the hardware inputs exactly as
+    // the device delivers them: independent of the monitor mode, the playback
+    // context, Tracktion's input instances and `WaveInputDevice::enabled`.
+    void Session::InputTap::audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
+                                                              int numInputChannels,
+                                                              float* const*, int, int numSamples,
+                                                              const juce::AudioIODeviceCallbackContext&)
     {
-        if (edit == nullptr)
+        if (inputChannelData == nullptr || numSamples <= 0)
             return;
 
-        if (meterAttached)
+        const auto channels = juce::jmin (numInputChannels, InputLevels::maxChannels);
+
+        for (int ch = 0; ch < channels; ++ch)
         {
-            // The playback context (and thus the instance) may have been rebuilt.
-            // Device meters live on the device object and survive that, so only the
-            // instance-backed single-input meter is checked here.
-            const bool instancesAlive = meterInstance.get() != nullptr;
-            const auto deviceCount = audio.deviceManager().getNumWaveInDevices();
+            const float* pointer = inputChannelData[ch];
 
-            if (instancesAlive && inputDeviceMeterCount == deviceCount)
-                return;
-
-            detachChannelMeters();
-            meterAttached = false;
+            if (pointer != nullptr)
+                levels.push (ch, &pointer, 1, numSamples);
         }
-
-        auto* waveIn = getSelectedWaveInputDevice();
-
-        if (waveIn == nullptr)
-            return;
-
-        if (auto* instance = edit->getCurrentInstanceForInputDevice (waveIn))
-        {
-            instance->addConsumer (this);
-            meterInstance = instance;
-            meterAttached = true;
-        }
-
-        attachChannelMeters();
-    }
-
-    void Session::attachChannelMeters()
-    {
-        detachChannelMeters();
-
-        if (edit == nullptr)
-            return;
-
-        // One meter per ENABLED wave-in device, attached to the DEVICE's own level
-        // measurer. Tracktion feeds that measurer on the audio thread for every
-        // device block regardless of the monitor mode (and even with no input
-        // instance), so capture metering is independent of Monitor/Gate/mode and
-        // survives the playback-context rebuild that `setMonitorMode` triggers.
-        auto& dm = audio.deviceManager();
-
-        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
-        {
-            auto* device = dm.getWaveInDevice (i);
-
-            if (device == nullptr || ! device->isEnabled())
-                continue;
-
-            const auto& channels = device->getChannels();
-
-            if (channels.getNumChannels() <= 0)
-                continue;
-
-            const auto hardwareChannel = (int) channels[0].indexInDevice;
-
-            if (hardwareChannel < 0 || hardwareChannel >= InputLevels::maxChannels)
-                continue;
-
-            auto meter = std::make_unique<InputDeviceMeterClient>();
-            meter->measurer = juce::WeakReference<te::LevelMeasurer> (&device->levelMeasurer);
-            meter->channel = hardwareChannel;
-            meter->client.setNumChannelsUsed (1);
-            device->levelMeasurer.setMode (te::LevelMeasurer::peakMode);
-            device->levelMeasurer.addClient (meter->client);
-            inputDeviceMeters.push_back (std::move (meter));
-        }
-
-        inputDeviceMeterCount = dm.getNumWaveInDevices();
-    }
-
-    void Session::detachChannelMeters()
-    {
-        for (auto& meter : inputDeviceMeters)
-            if (meter != nullptr)
-                if (auto* measurer = meter->measurer.get())
-                    measurer->removeClient (meter->client);
-
-        inputDeviceMeters.clear();
-        inputDeviceMeterCount = -1;
-    }
-
-    void Session::refreshInputDeviceMeters()
-    {
-        for (auto& meter : inputDeviceMeters)
-        {
-            if (meter == nullptr)
-                continue;
-
-            const auto level = meter->client.getAndClearAudioLevel (0);
-            const auto gain = level.dB > -90.0f ? juce::Decibels::decibelsToGain (level.dB, -100.0f)
-                                                : 0.0f;
-            inputLevels.pushValue (meter->channel, gain);
-        }
-    }
-
-    void Session::detachMeter()
-    {
-        detachChannelMeters();
-
-        if (edit != nullptr)
-            for (auto* instance : edit->getAllInputDevices())
-                instance->removeConsumer (this);
-
-        inputLevels.reset();
-        meterAttached = false;
-        meterInstance = nullptr;
     }
 
     void Session::acceptInputBuffer (choc::buffer::ChannelArrayView<float> buffer)
     {
-        // Legacy path (the first input device): slot 0/1 (mono feeds both,
-        // stereo keeps L/R apart). The per-DEVICE meters feed every hardware
-        // channel independently; this keeps the original single-input meter alive.
         const auto numChannels = (int) buffer.getNumChannels();
 
         if (numChannels <= 0)
             return;
 
-        for (int ch = 0; ch < juce::jmin (numChannels, 2); ++ch)
+        for (int ch = 0; ch < juce::jmin (numChannels, InputLevels::maxChannels); ++ch)
         {
             const auto iterator = buffer.getIterator ((choc::buffer::ChannelCount) ch);
             const float* pointer = iterator.sample;
             const int stride = (int) iterator.stride;
             inputLevels.push (ch, &pointer, &stride, 1, (int) buffer.getNumFrames());
         }
+    }
 
-        if (numChannels == 1)
-        {
-            const auto iterator = buffer.getIterator ((choc::buffer::ChannelCount) 0);
-            const float* pointer = iterator.sample;
-            const int stride = (int) iterator.stride;
-            inputLevels.push (1, &pointer, &stride, 1, (int) buffer.getNumFrames());
-        }
+    Session::InputMeterDiagnostics Session::getInputMeterDiagnostics() const
+    {
+        InputMeterDiagnostics info;
+        info.waveInDevices = audio.deviceManager().getNumWaveInDevices();
+        info.meterClients = inputTap != nullptr ? 1 : 0;
+        info.meterCountSnapshot = audio.getNumActiveInputChannels();
+        info.monitoringEnabled = isMonitoringEnabled();
+
+        for (int i = 0; i < info.waveInDevices; ++i)
+            if (auto* device = audio.deviceManager().getWaveInDevice (i))
+            {
+                info.deviceEnabled.add (device->isEnabled());
+                info.deviceNames.add (device->getName());
+            }
+
+        for (int ch = 0; ch < 8; ++ch)
+            info.slots.add (inputLevels.peekPeak (ch));
+
+        return info;
     }
 
     Session::InputMeterReading Session::peekInputMeter (int channel) const noexcept
@@ -7858,19 +7784,14 @@ namespace rrs
             if (metersTrackCount != -1)
                 detachMeters();
 
-            detachChannelMeters();
             return;
         }
 
         if ((int) te::getAudioTracks (*edit).size() != metersTrackCount)
             attachMeters();
 
-        // Device list changed (card switch): re-attach the input meters. Device
-        // meters are independent of monitoring and of the playback context.
-        if (audio.deviceManager().getNumWaveInDevices() != inputDeviceMeterCount)
-            attachChannelMeters();
-
-        refreshInputDeviceMeters();
+        // Input levels come from the raw device tap (registered for the Session
+        // lifetime) — nothing to refresh or re-attach here.
     }
 
     Session::MeterReading Session::readTrackMeter (int trackIndex)
@@ -8053,8 +7974,6 @@ namespace rrs
                 }
             }
         }
-
-        ensureMeterAttached();
 
         const bool playing = isPlaying();
         const bool recording = isRecording();

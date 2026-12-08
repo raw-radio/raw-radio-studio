@@ -4,7 +4,7 @@
 // per-track input assignment/monitoring, the basic mixer (gain/pan/mute/solo +
 // master), autosave, and crash recovery. All heavy audio-thread work goes
 // through the engine; the only audio-thread function we own is the RT-safe
-// `acceptInputBuffer` level accumulator.
+// raw audio-device tap (`InputTap`) level accumulator.
 
 #pragma once
 
@@ -37,8 +37,7 @@ namespace rrs
 
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
-                          private juce::Timer,
-                          public tracktion::InputDeviceInstance::Consumer
+                          private juce::Timer
     {
     public:
         explicit Session (AudioEngine&);
@@ -360,6 +359,21 @@ namespace rrs
             `afterTrackIndex`) a model track on the same input, arm OFF, plus its
             engine track. Returns the new 1-based model index, or -1. */
         int createTrackFromInput (int afterTrackIndex, int hardwareInput);
+
+        /** Diagnostic snapshot for `--selftest-inputs`: what the input-meter path
+            currently sees (devices, clients, enabled flags, first 8 level slots). */
+        struct InputMeterDiagnostics
+        {
+            int waveInDevices = 0;
+            int meterClients = 0;
+            int meterCountSnapshot = 0;
+            bool monitoringEnabled = false;
+            juce::Array<bool> deviceEnabled;
+            juce::Array<juce::String> deviceNames;
+            juce::Array<float> slots;           ///< First 8 InputLevels peaks (linear).
+        };
+
+        InputMeterDiagnostics getInputMeterDiagnostics() const;
 
         /** Can a model-driven take start? Real errors only: no armed track, an
             armed track without an (enabled/existing) input, no armed input track
@@ -1045,6 +1059,12 @@ namespace rrs
 
         InputMeterReading peekInputMeter (int channel) const noexcept;
 
+        /** Pushes one captured input block into the meter accumulator (RT-safe).
+            Diagnostic/test entry point: the LIVE path is the raw device tap
+            (`InputTap`), which reads the hardware buffers directly. Kept public so
+            the allocation-free guarantee of the meter path can be measured. */
+        void acceptInputBuffer (choc::buffer::ChannelArrayView<float>);
+
         /** Peak level (dBFS, one value per channel) + clip/overload flag for a
             track or the master bus. Reads and clears the engine's RT-safe level
             meters; call from the UI timer only (never the audio thread). */
@@ -1164,10 +1184,6 @@ namespace rrs
         //==============================================================================
         juce::String getLastError() const                       { return lastError; }
         void clearLastError()                                   { lastError.clear(); }
-
-        //==============================================================================
-        // InputDeviceInstance::Consumer — called on the audio thread. RT-safe only.
-        void acceptInputBuffer (choc::buffer::ChannelArrayView<float>) override;
 
     private:
         //==============================================================================
@@ -1312,8 +1328,6 @@ namespace rrs
             Returns false when no input device is available to act on. */
         bool applyMonitoringToDevices (bool shouldMonitor);
 
-        void ensureMeterAttached();
-        void detachMeter();
         void writeInterruptionMarker();
         void clearInterruptionMarker();
         juce::Array<juce::File> findReferencedRecordings() const;
@@ -1471,7 +1485,6 @@ namespace rrs
         bool masterMuted = false;
         void applyMasterGain();
         void storeMasterState();
-        bool meterAttached = false;
         /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
         InputTrackModel inputTrackModel;
         void loadInputTrackModelFromEdit();
@@ -1511,26 +1524,29 @@ namespace rrs
             session (concert projects have their own full notes writer). */
         bool writeStudioTakeNotes();
 
-        /** Per-DEVICE input level meters (one slot per hardware channel, up to 32).
-            They are attached to the `WaveInputDevice`'s own level measurer on the
-            message thread and read on the UI timer. Device measurers survive a
-            playback-context rebuild and are fed regardless of the monitor mode, so
-            meters never depend on monitoring (owner bug: Monitor off killed them). */
-        struct InputDeviceMeterClient
+        /** Raw audio-device tap for the INPUT METERS.
+            It reads the hardware input buffers straight from the device callback,
+            so capture metering is completely independent of Tracktion's input
+            instances, its playback-context rebuilds, `WaveInputDevice::enabled`
+            and the monitor mode (owner bug: pressing Monitor killed the meters
+            until the app was restarted). RT-safe: atomics only, no allocation,
+            no locks, no I/O. */
+        struct InputTap final : public juce::AudioIODeviceCallback
         {
-            tracktion::LevelMeasurer::Client client;
-            /** WEAK: the device (and its measurer) can be destroyed by a device
-                loss / audio-device restart before the Session detaches. */
-            juce::WeakReference<tracktion::LevelMeasurer> measurer;
-            int channel = 0;            ///< 0-based hardware channel slot.
+            explicit InputTap (InputLevels& l) : levels (l) {}
+
+            void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
+                                                   int numInputChannels,
+                                                   float* const*, int, int numSamples,
+                                                   const juce::AudioIODeviceCallbackContext&) override;
+
+            void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+            void audioDeviceStopped() override {}
+
+            InputLevels& levels;
         };
 
-        void attachChannelMeters();
-        void detachChannelMeters();
-        void refreshInputDeviceMeters();
-        std::vector<std::unique_ptr<InputDeviceMeterClient>> inputDeviceMeters;
-        /** Number of enabled wave-in devices the meters were attached for. */
-        int inputDeviceMeterCount = -1;
+        std::unique_ptr<InputTap> inputTap;
         bool inputsConfigured = false;
 
         /** Layout applied by the last successful `configureTracks()` (RT-3/RT-4):
@@ -1563,7 +1579,6 @@ namespace rrs
             `configureTracks()` never silently re-enables monitoring the user
             turned off. Defaults to on (Epic 1 auto-monitor). */
         bool monitoringEnabled = true;
-        juce::WeakReference<tracktion::InputDeviceInstance> meterInstance;
 
         bool lastPlaying = false, lastRecording = false, lastArmed = false;
 
