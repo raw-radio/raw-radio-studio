@@ -75,6 +75,8 @@ namespace rrs
             juce::Rectangle<int> pan;
             juce::Rectangle<int> mute;
             juce::Rectangle<int> solo;
+            juce::Rectangle<int> limiterToggle;   ///< Master: monitor limiter on/off.
+            juce::Rectangle<int> limiterCeiling;  ///< Master: ceiling readout (click cycles).
             bool isMaster = false;
             bool isInput = false; ///< Track: record/input track (arm + input chips shown).
             int trackIndex = -1;

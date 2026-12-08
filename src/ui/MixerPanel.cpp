@@ -145,7 +145,9 @@ namespace rrs
 
             if (isMaster)
             {
-                c.mute = buttons.reduced (1);
+                c.mute = buttons.removeFromLeft (buttons.getWidth() / 2).reduced (1);
+                buttons.removeFromLeft (2);
+                c.limiterToggle = buttons.reduced (1);
             }
             else
             {
@@ -153,6 +155,9 @@ namespace rrs
                 buttons.removeFromLeft (2);
                 c.solo = buttons.reduced (1);
             }
+
+            if (isMaster)
+                c.limiterCeiling = inner.removeFromBottom (14).reduced (1, 1);
 
             auto panRow = inner.removeFromBottom (18);
             inner.removeFromBottom (4);
@@ -491,7 +496,19 @@ namespace rrs
         drawChip (strip.mute, "M", muted, brand::record);
 
         if (! strip.isMaster)
+        {
             drawChip (strip.solo, "S", soloed, brand::warning);
+        }
+        else
+        {
+            // R4-3: monitor limiter lives in the master strip (not in the render).
+            drawChip (strip.limiterToggle, "LIM", session.isMonitorLimiterEnabled(),
+                      brand::success);
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::monoRegular (10.0f));
+            g.drawText (juce::String (session.getMonitorLimiterCeilingDb(), 1) + " dB",
+                        strip.limiterCeiling, juce::Justification::centred);
+        }
     }
 
     void MixerPanel::drawMeter (juce::Graphics& g, juce::Rectangle<int> area, const MeterVisual& meter)
@@ -612,6 +629,22 @@ namespace rrs
                 else
                     session.setTrackMute (strip.trackIndex, ! session.isTrackMuted (strip.trackIndex));
 
+                return;
+            }
+
+            if (strip.isMaster && strip.limiterToggle.contains (e.getPosition()))
+            {
+                session.setMonitorLimiterEnabled (! session.isMonitorLimiterEnabled());
+                repaint();
+                return;
+            }
+
+            if (strip.isMaster && strip.limiterCeiling.contains (e.getPosition()))
+            {
+                const auto current = session.getMonitorLimiterCeilingDb();
+                const auto next = current <= -5.5f ? 0.0f : (current <= 0.5f ? -3.0f : -6.0f);
+                session.setMonitorLimiterCeilingDb (next);
+                repaint();
                 return;
             }
 

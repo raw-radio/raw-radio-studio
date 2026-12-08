@@ -10178,3 +10178,65 @@ TEST_CASE ("mixer meters: a hard-left pan yields L > R (stereo metering)")
 
     session.close();
 }
+
+TEST_CASE ("mixer: mute during recording does not affect the recorded file")
+{
+    auto dir = scratchDirectory ("mixer-mute-record");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MuteRec.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 2));
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+    }
+
+    REQUIRE (session.setTrackMute (0, true));      // muted in the monitor
+
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.4f);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.getInputTrackModel().getTracks()[0].takes.empty())
+            break;
+    }
+
+    const auto& takes = session.getInputTrackModel().getTracks()[0].takes;
+    REQUIRE (! takes.empty());
+    const auto file = session.getTakeDirectory().getChildFile (takes.back().fileName);
+    REQUIRE (file.existsAsFile());
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples / 2);
+    juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+    REQUIRE (reader->read (&recorded, 0, num, reader->lengthInSamples / 2, true, true));
+
+    INFO ("recorded peak with monitor mute on: " << recorded.getMagnitude (0, num));
+    CHECK (recorded.getMagnitude (0, num) > 0.1f);
+
+    session.close();
+}
