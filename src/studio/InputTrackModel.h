@@ -103,10 +103,16 @@ namespace rrs
             int hardwareInput = 0;
         };
 
-        /** The recording gate: one input cannot be recorded into two ARMED tracks
-            at the same time; an armed track needs an enabled input; a track may
-            not point at a disabled input. */
+        /** The recording gate. Duplicate recording (the same input into several
+            armed tracks) is DELIBERATELY ALLOWED — the owner records independent
+            duplicate takes; each track gets its own file (R2b-2). Real errors only:
+            an armed track without an input, or a track pointing at a disabled /
+            missing input. */
         Validation validate() const;
+
+        /** True when `hardwareInput` is used by more than one ARMED track (the UI
+            marks those tracks `dupe`; recording still goes ahead). */
+        bool isDuplicateArmedInput (int hardwareInput) const;
 
         /** Pure UI helper: which inputs a track may select. Sharing is allowed, so
             every ENABLED input is offered; the arm conflict is reported by

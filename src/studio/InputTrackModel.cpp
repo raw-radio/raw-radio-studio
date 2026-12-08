@@ -328,29 +328,26 @@ namespace rrs
                 return result;
             }
 
-            if (! track.armed)
-                continue;
-
-            // The gate: the same input cannot be recorded into two tracks at once.
-            for (auto& other : tracks)
-            {
-                if (other.index == track.index || ! other.armed
-                    || other.inputHardware != track.inputHardware)
-                    continue;
-
-                result.ok = false;
-                result.error = "Tracks " + juce::String (track.index) + " and "
-                             + juce::String (other.index) + " are both armed from input "
-                             + juce::String (track.inputHardware)
-                             + "; one input can feed only one armed track at a time.";
-                result.firstTrack = track.index;
-                result.secondTrack = other.index;
-                result.hardwareInput = track.inputHardware;
-                return result;
-            }
+            // NOTE: two armed tracks on the SAME input are valid (owner request:
+            // independent duplicate takes). `isDuplicateArmedInput` marks them in
+            // the UI; the recorder gives each track its own file.
         }
 
         return result;
+    }
+
+    bool InputTrackModel::isDuplicateArmedInput (int hardwareInput) const
+    {
+        if (hardwareInput == 0)
+            return false;
+
+        int count = 0;
+
+        for (auto& track : tracks)
+            if (track.armed && track.inputHardware == hardwareInput && ++count > 1)
+                return true;
+
+        return false;
     }
 
     std::vector<int> InputTrackModel::selectableInputsForTrack (int) const

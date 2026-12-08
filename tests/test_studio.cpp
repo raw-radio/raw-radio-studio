@@ -17,6 +17,7 @@
 #include "studio/AppPaths.h"
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
+#include "studio/InputTrackLayout.h"
 #include "studio/InputTrackModel.h"
 #include "studio/ConcertRecording.h"
 #include "studio/InputMapping.h"
@@ -5298,7 +5299,7 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         CHECK_FALSE (none.validate().ok);                 // no enabled input
     }
 
-    SUBCASE ("one input may feed several tracks until two are armed")
+    SUBCASE ("duplicate recording: two armed tracks on one input are VALID (owner request)")
     {
         auto model = InputTrackModel::studioDefault (2);
         const int second = model.addTrack (1, "Double");
@@ -5306,18 +5307,16 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         CHECK (model.validate().ok);                      // sharing is allowed
 
         CHECK (model.setTrackArmed (1, true));
+        CHECK (model.setTrackArmed (2, true));
+
+        // The owner records independent duplicate takes: this must stay valid.
         CHECK (model.validate().ok);
+        CHECK (model.isDuplicateArmedInput (1));
+        CHECK_FALSE (model.isDuplicateArmedInput (2));
 
-        // Arming the second track on the same input is the recording conflict.
-        model.setTrackArmed (2, true);
-        const auto validation = model.validate();
-        CHECK_FALSE (validation.ok);
-        CHECK (validation.error.contains ("both armed"));
-        CHECK (validation.firstTrack == 1);
-        CHECK (validation.secondTrack == 2);
-        CHECK (validation.hardwareInput == 1);
-
+        // The `dupe` marker is only about armed shares.
         model.setTrackArmed (2, false);
+        CHECK_FALSE (model.isDuplicateArmedInput (1));
         CHECK (model.validate().ok);
     }
 
@@ -5397,4 +5396,34 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
 
         CHECK_FALSE (rrs::InputTrackModel {}.fromVar (juce::var(), error));
     }
+}
+
+TEST_CASE ("Inputs/Tracks panel layout keeps a readable minimum and scrolls instead of squeezing")
+{
+    using namespace rrs::inputpanel;
+
+    // Wide window: the two lists share the width, no horizontal scrolling.
+    auto wide = layoutColumns (1000);
+    CHECK_FALSE (wide.horizontalScroll);
+    CHECK (wide.leftWidth >= minColumnWidth);
+    CHECK (wide.rightWidth >= minColumnWidth);
+    CHECK (wide.leftWidth + wide.gap + wide.rightWidth <= 1000);
+
+    // Narrow window: both lists keep the minimum and the panel scrolls sideways
+    // (the owner's complaint was rows shrinking below readability).
+    auto narrow = layoutColumns (2 * minColumnWidth - 40);
+    CHECK (narrow.horizontalScroll);
+    CHECK (narrow.leftWidth == minColumnWidth);
+    CHECK (narrow.rightWidth == minColumnWidth);
+
+    // Exactly the minimum fits without a scrollbar.
+    auto exact = layoutColumns (minColumnWidth * 2 + columnGap);
+    CHECK_FALSE (exact.horizontalScroll);
+    CHECK (exact.leftWidth == minColumnWidth);
+    CHECK (exact.rightWidth == minColumnWidth);
+
+    // Content width never goes below the minimum.
+    CHECK (contentWidth (100, minColumnWidth) == minColumnWidth);
+    CHECK (contentWidth (800, minColumnWidth) == 800);
+    CHECK (contentWidth (0, minColumnWidth) == minColumnWidth);
 }

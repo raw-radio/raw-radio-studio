@@ -20,6 +20,7 @@
 #include <memory>
 #include <vector>
 
+#include "studio/InputTrackLayout.h"
 #include "studio/InputTrackModel.h"
 
 namespace rrs
@@ -36,8 +37,9 @@ namespace rrs
         /** Rebuilds both lists from the session model (call on session changes). */
         void refreshStructure();
 
-        /** Surfaces a model validation problem (MainComponent -> status line). */
-        void setErrorCallback (std::function<void (const juce::String&)> callback);
+        /** Surfaces a model validation problem or an informational notice
+            (MainComponent -> status line). `isError` picks the colour. */
+        void setNoticeCallback (std::function<void (const juce::String&, bool isError)> callback);
 
         // Row callbacks (the nested row classes are members of this class).
         void onInputEnabled (int hardwareInput, bool shouldEnable);
@@ -67,20 +69,20 @@ namespace rrs
         void applyModel (const InputTrackModel&);   // persists through the session
         void rebuildRows();
         void updateHeader();
-        void reportError (const juce::String& message);
+        void report (const juce::String& message, bool isError = false);
 
         Session& session;
         juce::Label header;
         juce::Label inputsTitle, tracksTitle;
-        juce::TextButton addInputButton { "Add input..." };
-        juce::TextButton newTrackButton { "New track" };
+        juce::TextButton addInputButton { "+ Input" };
+        juce::TextButton addTrackButton { "+ Track" };
         juce::Viewport inputsViewport, tracksViewport;
         juce::Component inputsContent, tracksContent;
         std::vector<std::unique_ptr<InputRow>> inputRows;
         std::vector<std::unique_ptr<TrackRow>> trackRows;
 
         bool rebuilding = false;
-        std::function<void (const juce::String&)> onError;
+        std::function<void (const juce::String&, bool isError)> onNotice;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InputsTracksPanel)
     };

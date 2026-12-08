@@ -37,8 +37,8 @@ namespace rrs
             number.setColour (juce::Label::textColourId, brand::textSecondary);
             addAndMakeVisible (number);
 
-            enabled.setButtonText ({});
-            enabled.setTooltip ("Include this device input in the session");
+            enabled.setButtonText ("On");
+            enabled.setTooltip ("Include this device input in the session (off = its tracks are disarmed)");
             enabled.onClick = [this] { panel.onInputEnabled (hw, enabled.getToggleState()); };
             addAndMakeVisible (enabled);
 
@@ -75,7 +75,7 @@ namespace rrs
             g.fillAll (brand::bgElevated.withAlpha (0.12f));
 
             auto area = getLocalBounds().reduced (6, 5);
-            area.removeFromLeft (numberWidth + 4 + 24 + 4 + roleWidth + 4 + 52 + 6);
+            area.removeFromLeft (numberWidth + 4 + 48 + 4 + roleWidth + 4 + 52 + 6);
 
             auto meter = area.removeFromLeft (inputMeterWidth).reduced (0, 6);
 
@@ -98,7 +98,7 @@ namespace rrs
 
             number.setBounds (area.removeFromLeft (numberWidth));
             area.removeFromLeft (4);
-            enabled.setBounds (area.removeFromLeft (24));
+            enabled.setBounds (area.removeFromLeft (48));
             area.removeFromLeft (4);
             role.setBounds (area.removeFromLeft (roleWidth));
             area.removeFromLeft (4);
@@ -154,6 +154,13 @@ namespace rrs
             armed.setButtonText ("Arm");
             armed.onClick = [this] { panel.onTrackArmed (index, armed.getToggleState()); };
             addAndMakeVisible (armed);
+
+            dupe.setFont (brand::monoRegular (10.0f));
+            dupe.setColour (juce::Label::textColourId, juce::Colour (0xffd1a24a));
+            dupe.setTooltip ("Another armed track records the same input (an independent "
+                             "duplicate take; each track gets its own file)");
+            dupe.setVisible (false);
+            addAndMakeVisible (dupe);
         }
 
         int getIndex() const noexcept { return index; }
@@ -192,6 +199,10 @@ namespace rrs
                 pan.setValue (track.pan, juce::dontSendNotification);
 
             armed.setToggleState (track.armed, juce::dontSendNotification);
+
+            const bool isDupe = track.armed && model.isDuplicateArmedInput (track.inputHardware);
+            dupe.setText (isDupe ? "dupe" : juce::String(), juce::dontSendNotification);
+            dupe.setVisible (isDupe);
             repaint();
         }
 
@@ -205,6 +216,8 @@ namespace rrs
             area.removeFromLeft (6);
             armed.setBounds (area.removeFromRight (52));
             area.removeFromRight (4);
+            dupe.setBounds (area.removeFromRight (38));
+            area.removeFromRight (2);
             pan.setBounds (area.removeFromRight (34));
             area.removeFromRight (4);
             volume.setBounds (area);
@@ -217,6 +230,7 @@ namespace rrs
         juce::ComboBox input;
         juce::Slider volume, pan;
         juce::ToggleButton armed;
+        juce::Label dupe;
         std::vector<int> offeredInputs;
     };
 
@@ -234,16 +248,18 @@ namespace rrs
             addAndMakeVisible (*title);
         }
 
-        inputsTitle.setText ("Inputs", juce::dontSendNotification);
-        tracksTitle.setText ("Tracks", juce::dontSendNotification);
+        inputsTitle.setText ("Inputs (what we record)", juce::dontSendNotification);
+        tracksTitle.setText ("Tracks (where we record)", juce::dontSendNotification);
 
-        addInputButton.onClick = [this] { addNextDisabledInput(); };
+        // The add buttons live at the END of each list (the owner could not find
+        // them in the header), as a normal row of the list.
         addInputButton.setTooltip ("Enable the next device input in this session");
-        addAndMakeVisible (addInputButton);
+        addInputButton.onClick = [this] { addNextDisabledInput(); };
+        inputsContent.addAndMakeVisible (addInputButton);
 
-        newTrackButton.onClick = [this] { addTrackFromFirstEnabledInput(); };
-        newTrackButton.setTooltip ("Create a track that records from the first enabled input");
-        addAndMakeVisible (newTrackButton);
+        addTrackButton.setTooltip ("Create a track that records from the first enabled input");
+        addTrackButton.onClick = [this] { addTrackFromFirstEnabledInput(); };
+        tracksContent.addAndMakeVisible (addTrackButton);
 
         inputsViewport.setViewedComponent (&inputsContent, false);
         inputsViewport.setScrollBarsShown (true, false);
@@ -262,15 +278,15 @@ namespace rrs
         stopTimer();
     }
 
-    void InputsTracksPanel::setErrorCallback (std::function<void (const juce::String&)> callback)
+    void InputsTracksPanel::setNoticeCallback (std::function<void (const juce::String&, bool)> callback)
     {
-        onError = std::move (callback);
+        onNotice = std::move (callback);
     }
 
-    void InputsTracksPanel::reportError (const juce::String& message)
+    void InputsTracksPanel::report (const juce::String& message, bool isError)
     {
-        if (onError != nullptr)
-            onError (message);
+        if (onNotice != nullptr)
+            onNotice (message, isError);
     }
 
     //==============================================================================
@@ -286,8 +302,25 @@ namespace rrs
     void InputsTracksPanel::onInputEnabled (int hardwareInput, bool shouldEnable)
     {
         auto model = session.getInputTrackModel();
+
+        int disarmed = 0;
+
+        if (! shouldEnable)
+            for (auto& track : model.getTracks())
+                if (track.armed && track.inputHardware == hardwareInput)
+                    ++disarmed;
+
         model.setInputEnabled (hardwareInput, shouldEnable);
         applyModel (model);
+
+        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                    + (shouldEnable ? " enabled." : " disabled."),
+                false);
+
+        if (! shouldEnable && disarmed > 0)
+            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " disabled: " + juce::String (disarmed)
+                        + " track(s) were disarmed.", false);
     }
 
     void InputsTracksPanel::onInputRole (int hardwareInput, const juce::String& role)
@@ -334,23 +367,22 @@ namespace rrs
 
         if (shouldArm && ! model.setTrackArmed (trackIndex, true))
         {
-            reportError ("A track can only be armed when it points at an enabled input.");
+            report ("A track can only be armed when it points at an enabled input.", true);
             refreshStructure();
             return;
         }
 
         model.setTrackArmed (trackIndex, shouldArm);
 
-        const auto validation = model.validate();
-
-        if (shouldArm && ! validation.ok && validation.error.contains ("both armed"))
-        {
-            reportError (validation.error);
-            refreshStructure();
-            return;
-        }
+        const auto* armedTrack = model.findTrack (trackIndex);
+        const int hardwareInput = armedTrack != nullptr ? armedTrack->inputHardware : 0;
 
         applyModel (model);
+
+        if (shouldArm && model.isDuplicateArmedInput (hardwareInput))
+            report ("Track " + juce::String (trackIndex)
+                        + " records the same input as another armed track (duplicate take).",
+                    false);
     }
 
     void InputsTracksPanel::addNextDisabledInput()
@@ -382,8 +414,11 @@ namespace rrs
             }
 
             applyModel (model);
+            report ("Input " + juce::String (hw).paddedLeft ('0', 2) + " enabled.", false);
             return;
         }
+
+        report ("Every device input is already enabled.", false);
     }
 
     int InputsTracksPanel::addTrackFromFirstEnabledInput()
@@ -394,7 +429,16 @@ namespace rrs
         const int index = model.addTrack (hw);
 
         if (index > 0)
+        {
             applyModel (model);
+            report ("Track " + juce::String (index) + " created"
+                        + (hw > 0 ? " from input " + juce::String (hw).paddedLeft ('0', 2) : ""),
+                    false);
+        }
+        else
+        {
+            report ("Enable an input first.", true);
+        }
 
         return index;
     }
@@ -432,6 +476,11 @@ namespace rrs
             tracksContent.addAndMakeVisible (*row);
             trackRows.push_back (std::move (row));
         }
+
+        // The add buttons are children of the SAME content components, so they
+        // must come back after `removeAllChildren()`.
+        inputsContent.addAndMakeVisible (addInputButton);
+        tracksContent.addAndMakeVisible (addTrackButton);
 
         rebuilding = false;
         resized();
@@ -502,27 +551,29 @@ namespace rrs
     {
         auto area = getLocalBounds().reduced (8, 4);
 
-        auto headerRow = area.removeFromTop (22);
-        newTrackButton.setBounds (headerRow.removeFromRight (100));
-        headerRow.removeFromRight (6);
-        addInputButton.setBounds (headerRow.removeFromRight (110));
-        headerRow.removeFromRight (8);
-        header.setBounds (headerRow);
+        header.setBounds (area.removeFromTop (22));
 
         area.removeFromTop (2);
 
-        auto inputsArea = area.removeFromLeft (juce::jmax (240, area.getWidth() / 2));
-        area.removeFromLeft (6);
+        const auto columns = rrs::inputpanel::layoutColumns (area.getWidth());
+
+        auto inputsArea = area.removeFromLeft (columns.leftWidth);
+        area.removeFromLeft (columns.gap);
         auto tracksArea = area;
 
         inputsTitle.setBounds (inputsArea.removeFromTop (16));
         tracksTitle.setBounds (tracksArea.removeFromTop (16));
 
+        inputsViewport.setScrollBarsShown (true, columns.horizontalScroll);
+        tracksViewport.setScrollBarsShown (true, columns.horizontalScroll);
+
         inputsViewport.setBounds (inputsArea);
         tracksViewport.setBounds (tracksArea);
 
-        const int inputsWidth = juce::jmax (240, inputsViewport.getWidth() - 14);
-        const int tracksWidth = juce::jmax (260, tracksViewport.getWidth() - 14);
+        const int inputsWidth = rrs::inputpanel::contentWidth (inputsViewport.getWidth() - 14,
+                                                               rrs::inputpanel::minColumnWidth);
+        const int tracksWidth = rrs::inputpanel::contentWidth (tracksViewport.getWidth() - 14,
+                                                               rrs::inputpanel::minColumnWidth);
 
         int y = 0;
 
@@ -533,6 +584,8 @@ namespace rrs
             y += rowHeight;
         }
 
+        addInputButton.setBounds (0, y, inputsWidth, rowHeight);
+        y += rowHeight;
         inputsContent.setSize (inputsWidth, juce::jmax (y, 1));
 
         y = 0;
@@ -543,6 +596,8 @@ namespace rrs
             y += rowHeight;
         }
 
+        addTrackButton.setBounds (0, y, tracksWidth, rowHeight);
+        y += rowHeight;
         tracksContent.setSize (tracksWidth, juce::jmax (y, 1));
     }
 }

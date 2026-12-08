@@ -88,9 +88,9 @@ namespace rrs
         });
         addAndMakeVisible (mixerPanel);
         addChildComponent (inputsTracksPanel);
-        inputsTracksPanel.setErrorCallback ([this] (const juce::String& message)
+        inputsTracksPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
         {
-            showStatus (message, true);
+            showStatus (message, isError);
         });
         addAndMakeVisible (timeline);
         addAndMakeVisible (transportLabel);
@@ -3876,11 +3876,22 @@ namespace rrs
     // against the shared occupancy (`Session::canSetTrackInputMapping`).
     static rrs::input_menu::LayoutAvailability layoutAvailabilityFor (Session& session, int trackIndex)
     {
-        return rrs::input_menu::probeLayoutAvailability (
+        auto availability = rrs::input_menu::probeLayoutAvailability (
             session.getTrackInputMapping (trackIndex),
             juce::jmax (1, session.getNumInputChannels()),
             [&session, trackIndex] (const InputMapping& probe)
             { return session.canSetTrackInputMapping (trackIndex, probe); });
+
+        // R2b fix: a concert session records ONE MONO file per channel (cm
+        // contract), so stereo/multi-channel layouts are never offered there —
+        // "multi" used to swallow the remaining inputs and block other tracks.
+        if (session.isConcertRecordingSession())
+        {
+            availability.stereo = false;
+            availability.multi = false;
+        }
+
+        return availability;
     }
 
     void MainComponent::applyInputMenuResult (int trackIndex, int result)

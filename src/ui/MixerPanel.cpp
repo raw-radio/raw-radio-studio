@@ -705,6 +705,13 @@ namespace rrs
             [this, trackIndex] (const InputMapping& probe)
             { return session.canSetTrackInputMapping (trackIndex, probe); });
 
+        // R2b fix: concert sessions are mono-per-channel; never offer stereo/multi.
+        if (session.isConcertRecordingSession())
+        {
+            availability.stereo = false;
+            availability.multi = false;
+        }
+
         juce::PopupMenu menu;
         menu.addSectionHeader ("Input for " + session.getTrackName (trackIndex));
         menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
