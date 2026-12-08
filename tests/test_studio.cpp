@@ -17,6 +17,7 @@
 #include "studio/AppPaths.h"
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
+#include "studio/InputTrackModel.h"
 #include "studio/ConcertRecording.h"
 #include "studio/InputMapping.h"
 #include "studio/LastDirectoryStore.h"
@@ -5249,4 +5250,151 @@ TEST_CASE ("persisted audio device setup is parsed and preferred over the open d
     CHECK (partial.inputName.isEmpty());
     CHECK (needsReopen (partial, "anything", "Speakers"));
     CHECK_FALSE (needsReopen (partial, "anything", "XR18"));
+}
+
+//==============================================================================
+// Epic 9 (R2b-1): Inputs / Tracks model — bindings, sharing, the recording gate.
+TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track-per-input gate")
+{
+    using rrs::InputTrackModel;
+    using rrs::InputSource;
+    using rrs::TrackBinding;
+
+    SUBCASE ("the concert preset enables every input 1:1 with one track each")
+    {
+        const auto model = InputTrackModel::concertPreset (18);
+
+        REQUIRE (model.getInputs().size() == 18);
+        REQUIRE (model.getTracks().size() == 18);
+        CHECK (model.getInputs()[0].hardwareInput == 1);
+        CHECK (model.getInputs()[0].enabled);
+        CHECK (model.getInputs()[0].role == "mic_1");
+        CHECK (model.getTracks()[0].inputHardware == 1);
+        CHECK (model.getTracks()[17].inputHardware == 18);
+        CHECK (model.validate().ok);
+    }
+
+    SUBCASE ("roles from the concert plan are used when the counts match")
+    {
+        const juce::StringArray roles { "kick", "snare", "room_l", "room_r" };
+        const auto model = InputTrackModel::concertPreset (4, roles);
+
+        CHECK (model.getInputs()[0].role == "kick");
+        CHECK (model.getInputs()[3].role == "room_r");
+        CHECK (model.getTracks()[3].name == "room_r");
+    }
+
+    SUBCASE ("the studio default enables 1..2 inputs and one track")
+    {
+        const auto two = InputTrackModel::studioDefault (2);
+        REQUIRE (two.getInputs().size() == 2);
+        REQUIRE (two.getTracks().size() == 1);
+        CHECK (two.getTracks()[0].inputHardware == 1);
+
+        const auto none = InputTrackModel::studioDefault (0);
+        CHECK (none.getInputs().empty());
+        REQUIRE (none.getTracks().size() == 1);
+        CHECK (none.getTracks()[0].inputHardware == 0);   // None
+        CHECK_FALSE (none.validate().ok);                 // no enabled input
+    }
+
+    SUBCASE ("one input may feed several tracks until two are armed")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        const int second = model.addTrack (1, "Double");
+        REQUIRE (second == 2);
+        CHECK (model.validate().ok);                      // sharing is allowed
+
+        CHECK (model.setTrackArmed (1, true));
+        CHECK (model.validate().ok);
+
+        // Arming the second track on the same input is the recording conflict.
+        model.setTrackArmed (2, true);
+        const auto validation = model.validate();
+        CHECK_FALSE (validation.ok);
+        CHECK (validation.error.contains ("both armed"));
+        CHECK (validation.firstTrack == 1);
+        CHECK (validation.secondTrack == 2);
+        CHECK (validation.hardwareInput == 1);
+
+        model.setTrackArmed (2, false);
+        CHECK (model.validate().ok);
+    }
+
+    SUBCASE ("arming needs an enabled input; disabling an input disarms its tracks")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        CHECK (model.setTrackArmed (1, true));
+        CHECK (model.validate().ok);
+        CHECK (model.setInputEnabled (1, false));
+        CHECK_FALSE (model.getTracks()[0].armed);
+        CHECK_FALSE (model.validate().ok);                // track points at a disabled input
+
+        // Selecting a disabled input is refused; the enabled one is fine.
+        CHECK_FALSE (model.setTrackInput (1, 1));
+        CHECK (model.setTrackInput (1, 2));
+        CHECK (model.validate().ok);
+    }
+
+    SUBCASE ("an armed track without an input is rejected")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        const int none = model.addTrack (0, "Playback");
+        CHECK_FALSE (model.setTrackArmed (none, true));
+
+        // A hand-edited document may still carry that state: validation reports it.
+        auto var = model.toVar();
+        if (auto* object = var.getDynamicObject())
+            if (auto* list = object->getProperty (juce::Identifier ("tracks")).getArray())
+                if (auto* entry = list->getReference (1).getDynamicObject())
+                    entry->setProperty ("armed", true);
+
+        rrs::InputTrackModel parsed;
+        juce::String error;
+        REQUIRE (parsed.fromVar (var, error));
+        const auto validation = parsed.validate();
+        CHECK_FALSE (validation.ok);
+        CHECK (validation.error.contains ("no input"));
+    }
+
+    SUBCASE ("selectable inputs are None plus every enabled input")
+    {
+        const auto model = InputTrackModel::concertPreset (3);
+        const auto selectable = model.selectableInputsForTrack (1);
+
+        REQUIRE (selectable.size() == 4);
+        CHECK (selectable[0] == 0);
+        CHECK (selectable[1] == 1);
+        CHECK (selectable[3] == 3);
+    }
+
+    SUBCASE ("JSON round-trip keeps inputs, bindings, arm, volume and pan")
+    {
+        auto model = InputTrackModel::concertPreset (4);
+        model.setInputArmed (2, true);
+        model.setTrackVolumeDb (3, -6.5f);
+        model.setTrackPan (3, -0.4f);
+        model.setTrackArmed (3, true);
+        model.setTrackInput (4, 2);                       // share input 2
+
+        rrs::InputTrackModel restored;
+        juce::String error;
+        INFO (error);
+        REQUIRE (restored.fromVar (model.toVar(), error));
+        CHECK (restored == model);
+
+        // Tolerant parsing: a track pointing at a missing input falls back to None.
+        auto broken = model.toVar();
+
+        if (auto* object = broken.getDynamicObject())
+            if (auto* list = object->getProperty (juce::Identifier ("tracks")).getArray())
+                if (auto* entry = list->getReference (0).getDynamicObject())
+                    entry->setProperty ("input", 31);
+
+        rrs::InputTrackModel fixed;
+        REQUIRE (fixed.fromVar (broken, error));
+        CHECK (fixed.getTracks()[0].inputHardware == 0);
+
+        CHECK_FALSE (rrs::InputTrackModel {}.fromVar (juce::var(), error));
+    }
 }

@@ -618,6 +618,9 @@ namespace rrs
         juce::Array<juce::var> linkGroupsCopy (linkGroups);
         object->setProperty ("linkGroups", linkGroupsCopy);
 
+        if (! inputTrackModel.isVoid())
+            object->setProperty ("inputTrackModel", inputTrackModel);
+
         juce::Array<juce::var> warningList;
 
         for (auto& warning : warnings)
@@ -644,6 +647,9 @@ namespace rrs
         }
 
         readString (value, "studioVersion", notes.studioVersion);
+        if (auto* model = value.getDynamicObject())
+            notes.inputTrackModel = model->getProperty (juce::Identifier ("inputTrackModel"));
+
         readString (value, "sourceKind", notes.sourceKind);
         readString (value, "sourceRoot", notes.sourceRoot);
         readString (value, "recordingFile", notes.recordingFile);

@@ -22,6 +22,7 @@
 #include "AudioEngine.h"
 #include "ConcertRecording.h"
 #include "InputLevels.h"
+#include "InputTrackModel.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
 #include "MeterCache.h"
@@ -309,6 +310,23 @@ namespace rrs
         {
             return edit != nullptr && edit->getTransport().isPlayContextActive();
         }
+
+        //==============================================================================
+        // Inputs/Tracks model (Epic 9, R2b-1)
+        //
+        // The owner's model: enabled device INPUTS (name/role, arm, meter) and
+        // unbounded TRACKS that each point at one enabled input (or None). The
+        // model is stored in the Edit state (`rrsInputTrackModel`) and mirrored
+        // into `studio/notes.json`; the recording step (R2b-2) will refuse
+        // `validate()` failures (one input into two armed tracks).
+        InputTrackModel& getInputTrackModel() noexcept                  { return inputTrackModel; }
+        const InputTrackModel& getInputTrackModel() const noexcept      { return inputTrackModel; }
+        void setInputTrackModel (const InputTrackModel&);
+
+        /** Builds the concert preset (all inputs enabled 1:1, one track each) from
+            the recorder plan's channels. Used by `beginConcertRecording` and as
+            the migration for an existing concert session with no model yet. */
+        void adoptConcertInputModel (int channels, const juce::StringArray& roles);
 
         /** Epic 9 (R2-A3d): makes sure an audio device is OPEN and the playback
             context is allocated. A playback-only concert session must be audible
@@ -1399,6 +1417,11 @@ namespace rrs
         void applyMasterGain();
         void storeMasterState();
         bool meterAttached = false;
+        /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
+        InputTrackModel inputTrackModel;
+        void loadInputTrackModelFromEdit();
+        void storeInputTrackModelInEdit();
+
         /** Per-input-track level consumers (one slot per channel, up to 32). They
             are attached to the engine's input instances on the message thread and
             only ever do atomic stores on the audio thread. */

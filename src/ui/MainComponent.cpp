@@ -87,15 +87,10 @@ namespace rrs
             resized();
         });
         addAndMakeVisible (mixerPanel);
-        addChildComponent (concertTracksPanel);
-        concertTracksPanel.setRemainingProvider ([this]
+        addChildComponent (inputsTracksPanel);
+        inputsTracksPanel.setErrorCallback ([this] (const juce::String& message)
         {
-            if (! session.isConcertRecordingSession() || concertLimitMinutes <= 0.0)
-                return juce::String();
-
-            return ConcertRecordSetup::formatRemaining (concertLimitMinutes,
-                                                        (juce::Time::currentTimeMillis()
-                                                         - concertTakeStartedMs) / 1000.0);
+            showStatus (message, true);
         });
         addAndMakeVisible (timeline);
         addAndMakeVisible (transportLabel);
@@ -1352,7 +1347,7 @@ namespace rrs
                                               concertTakeStartedMs = 0;
 
                                               onSessionOpened();
-                                              concertTracksPanel.refreshStructure();
+                                              inputsTracksPanel.refreshStructure();
                                               resized();
 
                                               // Wait for the engine to settle (the
@@ -1427,7 +1422,7 @@ namespace rrs
                 self->settings->saveIfNeeded();
             }
 
-            self->concertTracksPanel.setVisible (false);
+            self->inputsTracksPanel.setVisible (false);
             self->concertLimitMinutes = 0.0;
             self->concertTakeStartedMs = 0;
             self->resized();
@@ -2069,7 +2064,7 @@ namespace rrs
         // (an imported R1 concert stays on the normal layout).
         if (session.isConcertRecordingSession())
         {
-            concertTracksPanel.refreshStructure();
+            inputsTracksPanel.refreshStructure();
             resized();
         }
         else
@@ -2847,15 +2842,15 @@ namespace rrs
         // Epic 9 (R2-A3): a concert session shows its per-channel strips in the
         // mixer slot (role/input/meter/arm/mute). The ordinary layout is untouched:
         // the mixer returns as soon as the concert session is closed.
-        concertTracksPanel.setVisible (concertMode);
+        inputsTracksPanel.setVisible (concertMode);
         mixerPanel.setVisible (false);
 
         if (concertMode)
         {
-            const int panelHeight = juce::jmin (ConcertTracksPanel::preferredHeight,
+            const int panelHeight = juce::jmin (InputsTracksPanel::preferredHeight,
                                                 juce::jmax (80, bottom.getHeight() / 2));
 
-            concertTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
+            inputsTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
             bottom.removeFromBottom (8);
         }
         else

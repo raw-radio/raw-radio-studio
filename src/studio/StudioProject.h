@@ -163,6 +163,9 @@ namespace rrs
             juce::Array<juce::var> tracks;      ///< { trackIndex, channelIndex, role, name, file }
             juce::Array<juce::var> markers;     ///< { id, kind, label, startFrame, endFrame, startSeconds, endSeconds }
             juce::Array<juce::var> linkGroups;  ///< { id, kind, leadRole, roles[], trackIndices[] }
+            /** R2b-1: the Inputs/Tracks model (enabled inputs, bindings, arm) as
+                JSON; empty when the studio has not adopted the model yet. */
+            juce::var inputTrackModel;
             juce::StringArray warnings;
 
             juce::var toVar() const;

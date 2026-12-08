@@ -29,7 +29,7 @@
 #include "ui/MeterBallistics.h"
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
-#include "ui/ConcertTracksPanel.h"
+#include "ui/InputsTracksPanel.h"
 #include "ui/MeterPanel.h"
 #include "ui/PluginBrowser.h"
 #include "ui/RoutingPanel.h"
@@ -328,10 +328,10 @@ namespace rrs
         /** Epic 5: piano-roll MIDI editor overlay. */
         PianoRollPanel pianoRoll { session };
 
-        /** Epic 9 (R2-A3): per-channel concert strips (role, input, meter, arm,
-            mute, recording/no-signal). Shown instead of the mixer strip only while
-            a concert recording session is open. */
-        ConcertTracksPanel concertTracksPanel { session };
+        /** Epic 9 (R2b-1): the Inputs / Tracks panels (enabled inputs with meters
+            and arm; tracks with an input selector, volume, pan and arm). Shown
+            instead of the mixer strip for a concert recording session. */
+        InputsTracksPanel inputsTracksPanel { session };
 
         /** Clickable ruler + playhead above the arrangement lanes (owner request:
             position anywhere in the track). */

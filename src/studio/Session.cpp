@@ -47,6 +47,7 @@ namespace rrs
         // ownership key on the recorded channel index, never on the track name
         // (which the user may rename).
         const juce::Identifier idStudioChannel { "rrsStudioChannel" };
+        const juce::Identifier idInputTrackModel { "rrsInputTrackModel" };
 
         // Epic 9: marks an engine marker clip as an imported REGION. Tracktion has
         // no point/region flag, and the engine substitutes a bar for a zero-length
@@ -430,6 +431,9 @@ namespace rrs
         // session produces (`../raw/tracks/NN_role.wav`, FR-CM-4 portable
         // project) — would resolve against the process CWD and be lost on reopen.
         applyRelativePathResolver (file);
+
+        // R2b-1: the Inputs/Tracks model lives in the edit state.
+        loadInputTrackModelFromEdit();
 
         // Restore the app-level master state. The real fader gain and the mute
         // state are read from their own Edit-state properties so they stay
@@ -1760,6 +1764,21 @@ namespace rrs
         if (persist)
             writeInterruptionMarker();
 
+        // R2b-1 migration: an existing concert session (recorded before the
+        // Inputs/Tracks model existed) gets all its channels as enabled inputs and
+        // one track per input, exactly like a fresh concert preset.
+        if (persist && inputTrackModel.isEmpty())
+        {
+            juce::StringArray roles;
+
+            for (auto& channel : project.getChannels())
+                roles.add (channel.role);
+
+            adoptConcertInputModel ((int) project.getChannels().size(), roles);
+            storeInputTrackModelInEdit();
+            save();
+        }
+
         // R2-A3d: a playback-only session must be audible: keep/reopen the audio
         // device and allocate the playback context (nothing is armed here, so no
         // input path is needed for playback).
@@ -2177,6 +2196,11 @@ namespace rrs
             object->setProperty ("file", channel.file.getRelativePathFrom (project.getRoot()));
             notes.tracks.add (juce::var (object.get()));
         }
+
+        // R2b-1: the Inputs/Tracks model is the audit copy of what the session
+        // records from (enabled inputs, track bindings, arm).
+        if (! inputTrackModel.isEmpty())
+            notes.inputTrackModel = inputTrackModel.toVar();
 
         for (auto& marker : project.getMarkers())
         {
@@ -2782,6 +2806,15 @@ namespace rrs
         studioWarnings.clear();
 
         installConcertRecordingNamer();
+
+        {
+            juce::StringArray roles;
+
+            for (auto& channel : plan.getChannels())
+                roles.add (channel.role);
+
+            adoptConcertInputModel ((int) plan.getChannels().size(), roles);
+        }
 
         if (! concertPairs.empty())
         {
@@ -6610,6 +6643,52 @@ namespace rrs
         // already consistent and are left untouched.
         for (auto& file : recordingsDir.findChildFiles (juce::File::findFiles, false, "*.wav"))
             (void) wavrepair::repairTruncatedHeader (file);
+    }
+
+    void Session::setInputTrackModel (const InputTrackModel& model)
+    {
+        inputTrackModel = model;
+        storeInputTrackModelInEdit();
+        save();
+        sendChangeMessage();
+    }
+
+    void Session::adoptConcertInputModel (int channels, const juce::StringArray& roles)
+    {
+        inputTrackModel = InputTrackModel::concertPreset (channels, roles);
+        storeInputTrackModelInEdit();
+    }
+
+    void Session::storeInputTrackModelInEdit()
+    {
+        if (edit == nullptr || inputTrackModel.isEmpty())
+            return;
+
+        edit->state.setProperty (idInputTrackModel,
+                                 juce::JSON::toString (inputTrackModel.toVar(), true),
+                                 nullptr);
+    }
+
+    void Session::loadInputTrackModelFromEdit()
+    {
+        inputTrackModel = InputTrackModel {};
+
+        if (edit == nullptr)
+            return;
+
+        const auto stored = edit->state.getProperty (idInputTrackModel).toString();
+
+        if (stored.isEmpty())
+            return;
+
+        juce::String error;
+
+        if (! inputTrackModel.fromVar (juce::JSON::parse (stored), error))
+        {
+            inputTrackModel = InputTrackModel {};
+            studioWarnings.addIfNotAlreadyThere ("The saved input/track model could not be read: "
+                                                 + error);
+        }
     }
 
     bool Session::ensureAudioDeviceOpen()

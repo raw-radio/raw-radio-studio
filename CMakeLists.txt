@@ -205,6 +205,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
+    src/studio/InputTrackModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
@@ -216,6 +217,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/WavRepair.cpp
     src/ui/ConcertRecordDialog.cpp
     src/ui/ConcertTracksPanel.cpp
+    src/ui/InputsTracksPanel.cpp
     src/ui/MeterPanel.cpp
     src/ui/DevicePanel.cpp
     src/ui/InputMeter.cpp
@@ -330,6 +332,7 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
+    src/studio/InputTrackModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
@@ -383,6 +386,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
+    src/studio/InputTrackModel.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp

@@ -1,0 +1,132 @@
+// raw-radio-studio — Inputs/Tracks model (Epic 9, stage R2b-1).
+//
+// The owner's model for overdub/routing, without any recording logic yet:
+//
+//   * INPUTS are the ENABLED physical device channels (XR18: 18). Each has
+//     `enabled`, a role/name, its `hardwareInput` number, `arm` (record this input)
+//     and a meter (the meter stays in `InputLevels`, not here).
+//   * TRACKS are unbounded. A track points at one ENABLED input (or None), has
+//     volume/pan, an output (Master only for now) and its own `arm`.
+//   * One input may feed SEVERAL tracks; recording the same input into two tracks
+//     AT THE SAME TIME is forbidden — `validate()` reports the conflicting pair
+//     with a message (the recording step will refuse on it).
+//
+// Engine-free (juce_core only) so the whole model, its validation, its JSON
+// round-trip and the concert migration are unit-testable without a device.
+// Persistence: the JSON is stored in the Edit state (`rrsInputTrackModel`) and
+// mirrored into `<session>/studio/notes.json` for audit.
+
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+#include <vector>
+
+namespace rrs
+{
+    struct InputSource
+    {
+        int hardwareInput = 0;      ///< 1-based device input (1..32).
+        bool enabled = false;       ///< Part of this session's input list.
+        juce::String role;          ///< Sanitised role/name (`mic_1`, `kick`, …).
+        bool armed = false;         ///< Record this input.
+
+        bool operator== (const InputSource& other) const noexcept
+        {
+            return hardwareInput == other.hardwareInput && enabled == other.enabled
+                && role == other.role && armed == other.armed;
+        }
+    };
+
+    struct TrackBinding
+    {
+        int index = 0;              ///< 1-based track ordinal (stable while the set lives).
+        juce::String name;
+        int inputHardware = 0;      ///< 0 = None (playback/MIDI track, no live input).
+        float volumeDb = 0.0f;
+        float pan = 0.0f;           ///< -1 (left) .. +1 (right).
+        bool armed = false;
+
+        bool operator== (const TrackBinding& other) const noexcept
+        {
+            return index == other.index && name == other.name
+                && inputHardware == other.inputHardware && volumeDb == other.volumeDb
+                && pan == other.pan && armed == other.armed;
+        }
+    };
+
+    class InputTrackModel
+    {
+    public:
+        /** Concert preset: every device input enabled 1:1 and one track per input
+            (roles from `roles` when the sizes match, else `mic_N`). */
+        static InputTrackModel concertPreset (int hardwareInputs,
+                                              const juce::StringArray& roles = {});
+
+        /** Studio default: `min(hardwareInputs, 2)` inputs enabled and ONE track
+            bound to the first enabled input. */
+        static InputTrackModel studioDefault (int hardwareInputs);
+
+        const std::vector<InputSource>& getInputs() const noexcept       { return inputs; }
+        const std::vector<TrackBinding>& getTracks() const noexcept      { return tracks; }
+
+        void setInputs (std::vector<InputSource> newInputs);
+        void setTracks (std::vector<TrackBinding> newTracks);
+
+        InputSource* findInput (int hardwareInput);
+        const InputSource* findInput (int hardwareInput) const;
+        std::vector<const InputSource*> enabledInputs() const;
+
+        /** Enables/disables an input. Disabling also disarms the tracks bound to it
+            (an armed track without a live input is meaningless). */
+        bool setInputEnabled (int hardwareInput, bool shouldEnable);
+        bool setInputRole (int hardwareInput, const juce::String& role);
+        bool setInputArmed (int hardwareInput, bool shouldArm);
+
+        /** Appends a track bound to `inputHardware` (0 = None) and returns its
+            1-based index, or -1 when the input does not exist. */
+        int addTrack (int inputHardware, const juce::String& name = {});
+        bool removeTrack (int trackIndex);
+        TrackBinding* findTrack (int trackIndex);
+        const TrackBinding* findTrack (int trackIndex) const;
+        bool setTrackInput (int trackIndex, int hardwareInput);
+        bool setTrackArmed (int trackIndex, bool shouldArm);
+        bool setTrackVolumeDb (int trackIndex, float db);
+        bool setTrackPan (int trackIndex, float pan);
+
+        struct Validation
+        {
+            bool ok = true;
+            juce::String error;
+            int firstTrack = -1;    ///< 1-based tracks of the conflict (0 = n/a).
+            int secondTrack = -1;
+            int hardwareInput = 0;
+        };
+
+        /** The recording gate: one input cannot be recorded into two ARMED tracks
+            at the same time; an armed track needs an enabled input; a track may
+            not point at a disabled input. */
+        Validation validate() const;
+
+        /** Pure UI helper: which inputs a track may select. Sharing is allowed, so
+            every ENABLED input is offered; the arm conflict is reported by
+            `validate()` instead of hiding choices. */
+        std::vector<int> selectableInputsForTrack (int trackIndex) const;
+
+        bool isEmpty() const noexcept { return inputs.empty() && tracks.empty(); }
+
+        juce::var toVar() const;
+        bool fromVar (const juce::var& value, juce::String& error);
+
+        bool operator== (const InputTrackModel& other) const noexcept
+        {
+            return inputs == other.inputs && tracks == other.tracks;
+        }
+
+    private:
+        std::vector<InputSource> inputs;
+        std::vector<TrackBinding> tracks;
+
+        void renumberTracks();
+    };
+}
