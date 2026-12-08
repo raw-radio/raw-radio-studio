@@ -116,6 +116,38 @@ def main() -> int:
                           f"({baseline:.1f} -> {value:.1f})", file=sys.stderr)
                     return 1
 
+        # Recording: Monitor toggled MID-TAKE must not stop the take...
+        recording = report.get("recording") or {}
+
+        if recording.get("started"):
+            if not recording.get("stillRecordingAfterToggle"):
+                print("Monitor toggle during recording STOPPED the take", file=sys.stderr)
+                return 1
+
+            if float(recording.get("seconds") or 0.0) < 0.8 * 1.0:
+                print(f"take is too short: {recording.get('seconds')} s", file=sys.stderr)
+                return 1
+
+            if float(recording.get("takePeakDb") or -100.0) <= -60.0:
+                print(f"recorded take is silent ({recording.get('takePeakDb')} dB)",
+                      file=sys.stderr)
+                return 1
+
+        # ...and the input trim must change the recorded file by the trim amount.
+        trim = report.get("trim") or {}
+
+        if trim.get("started"):
+            delta = float(trim.get("deltaDb") or 0.0)
+            zero_peak = float(trim.get("peakAtZeroDb") or 0.0)
+
+            if zero_peak > 0.01:
+                if abs(delta + 12.0) > 1.5:
+                    print(f"trim -12 dB changed the take by {delta:+.1f} dB", file=sys.stderr)
+                    return 1
+
+                print(f"done: meters alive, Monitor mid-take safe, trim {delta:+.1f} dB")
+                return 0
+
         print("input meters survived Monitor off/on (and 5 repeated toggles)")
         return 0
 

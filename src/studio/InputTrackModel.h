@@ -31,10 +31,16 @@ namespace rrs
         juce::String role;          ///< Sanitised role/name (`mic_1`, `kick`, …).
         bool armed = false;         ///< Record this input.
 
+        /** R2b-3: digital input trim (dB) applied by Tracktion's `WaveInputDevice`
+            BEFORE the record tap and the monitor bus, so it changes both what is
+            recorded and what is heard (and the meters show the trimmed level).
+            Range -24..+24, default 0. */
+        float trimDb = 0.0f;
+
         bool operator== (const InputSource& other) const noexcept
         {
             return hardwareInput == other.hardwareInput && enabled == other.enabled
-                && role == other.role && armed == other.armed;
+                && role == other.role && armed == other.armed && trimDb == other.trimDb;
         }
     };
 
@@ -114,6 +120,8 @@ namespace rrs
         bool setInputEnabled (int hardwareInput, bool shouldEnable);
         bool setInputRole (int hardwareInput, const juce::String& role);
         bool setInputArmed (int hardwareInput, bool shouldArm);
+        /** Digital input trim in dB (clamped to -24..+24). */
+        bool setInputTrimDb (int hardwareInput, float db);
 
         /** Appends a track bound to `inputHardware` (0 = None) and returns its
             1-based index, or -1 when the input does not exist. */

@@ -50,6 +50,22 @@ namespace rrs
             armed.setButtonText ("Arm");
             armed.onClick = [this] { panel.onInputArmed (hw, armed.getToggleState()); };
             addAndMakeVisible (armed);
+
+            // R2b-3: digital trim BEFORE the record tap (same value feeds the
+            // monitor bus), so the meter shows what is actually written.
+            trim.setSliderStyle (juce::Slider::LinearHorizontal);
+            trim.setRange (-24.0, 24.0, 0.5);
+            trim.setTextBoxStyle (juce::Slider::TextBoxRight, true, 52, 18);
+            trim.setTooltip ("Input trim (dB): applied BEFORE recording and monitoring");
+            trim.onValueChange = [this] { panel.onInputTrim (hw, (float) trim.getValue()); };
+            addAndMakeVisible (trim);
+
+            clip.setFont (brand::monoRegular (10.0f));
+            clip.setColour (juce::Label::textColourId, juce::Colour (0xffe06c6c));
+            clip.setText ("CLIP", juce::dontSendNotification);
+            clip.setTooltip ("The trimmed input is hitting 0 dBFS: lower the trim");
+            clip.setVisible (false);
+            addAndMakeVisible (clip);
         }
 
         void update (const InputSource& source)
@@ -64,18 +80,30 @@ namespace rrs
             if (! role.hasKeyboardFocus (true) && role.getText() != source.role)
                 role.setText (source.role, false);
 
+            if (! trim.isMouseButtonDown()
+                && std::abs ((float) trim.getValue() - source.trimDb) > 0.01f)
+                trim.setValue (source.trimDb, juce::dontSendNotification);
+
             role.setEnabled (source.enabled);
             repaint();
         }
 
-        void setMeter (float db) { meterDb = db; repaint(); }
+        void setMeter (float db)
+        {
+            meterDb = db;
+            const bool clipping = db > -0.1f;
+            clip.setVisible (clipping);
+
+            if (clipping)
+                repaint();
+        }
 
         void paint (juce::Graphics& g) override
         {
             g.fillAll (brand::bgElevated.withAlpha (0.12f));
 
             auto area = getLocalBounds().reduced (6, 5);
-            area.removeFromLeft (numberWidth + 4 + 48 + 4 + roleWidth + 4 + 52 + 6);
+            area.removeFromLeft (numberWidth + 4 + 48 + 4 + roleWidth + 4 + 96 + 4 + 34 + 4 + 52 + 6);
 
             auto meter = area.removeFromLeft (inputMeterWidth).reduced (0, 6);
 
@@ -102,6 +130,10 @@ namespace rrs
             area.removeFromLeft (4);
             role.setBounds (area.removeFromLeft (roleWidth));
             area.removeFromLeft (4);
+            trim.setBounds (area.removeFromLeft (96));
+            area.removeFromLeft (4);
+            clip.setBounds (area.removeFromLeft (34));
+            area.removeFromLeft (4);
             armed.setBounds (area.removeFromLeft (52));
         }
 
@@ -120,6 +152,8 @@ namespace rrs
         juce::Label number;
         juce::ToggleButton enabled;
         juce::TextEditor role;
+        juce::Slider trim;
+        juce::Label clip;
         juce::ToggleButton armed;
     };
 
@@ -383,6 +417,19 @@ namespace rrs
         auto model = session.getInputTrackModel();
         model.setInputRole (hardwareInput, role);
         applyModel (model);
+    }
+
+    void InputsTracksPanel::onInputTrim (int hardwareInput, float db)
+    {
+        if (! session.setInputTrimDb (hardwareInput, db))
+        {
+            report ("Could not set the input trim.", true);
+            return;
+        }
+
+        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                    + " trim " + juce::String (db, 1) + " dB (recorded and monitored).",
+                false);
     }
 
     void InputsTracksPanel::onInputArmed (int hardwareInput, bool shouldArm)

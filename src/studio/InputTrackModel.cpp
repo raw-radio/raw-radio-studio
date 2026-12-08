@@ -156,6 +156,17 @@ namespace rrs
         return true;
     }
 
+    bool InputTrackModel::setInputTrimDb (int hardwareInput, float db)
+    {
+        auto* input = findInput (hardwareInput);
+
+        if (input == nullptr)
+            return false;
+
+        input->trimDb = juce::jlimit (-24.0f, 24.0f, db);
+        return true;
+    }
+
     bool InputTrackModel::setInputArmed (int hardwareInput, bool shouldArm)
     {
         auto* input = findInput (hardwareInput);
@@ -455,6 +466,7 @@ namespace rrs
             entry->setProperty ("enabled", input.enabled);
             entry->setProperty ("role", input.role);
             entry->setProperty ("armed", input.armed);
+            entry->setProperty ("trimDb", (double) input.trimDb);
             inputList.add (juce::var (entry));
         }
 
@@ -526,6 +538,8 @@ namespace rrs
                 input.enabled = (bool) object->getProperty (juce::Identifier ("enabled"));
                 input.role = object->getProperty (juce::Identifier ("role")).toString();
                 input.armed = (bool) object->getProperty (juce::Identifier ("armed"));
+                input.trimDb = juce::jlimit (-24.0f, 24.0f,
+                                             (float) (double) object->getProperty (juce::Identifier ("trimDb")));
 
                 if (input.hardwareInput < 1 || input.hardwareInput > 32)
                     continue;

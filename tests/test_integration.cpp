@@ -4404,7 +4404,9 @@ TEST_CASE ("user monitoring state survives adding a track (monitor preserved)")
     waitForConfigured();
     REQUIRE (session.isInputConfigured());
 
-    // Epic 1 default: monitoring auto-enabled on a fresh session.
+    // R2b-3: Monitor is OFF by default (owner): the engineer turns it on.
+    CHECK_FALSE (session.isMonitoringEnabled());
+    REQUIRE (session.setMonitoringEnabled (true));
     CHECK (session.isMonitoringEnabled());
 
     // The engineer turns monitoring off...
@@ -6565,6 +6567,7 @@ TEST_CASE ("Epic 5: instrument insert on an input track spawns a MIDI track and 
 
     REQUIRE (session.isInputConfigured());
     REQUIRE (session.getInputTrackIndices().contains (0));
+    REQUIRE (session.setMonitoringEnabled (true));      // R2b-3: default is OFF
     REQUIRE (session.isMonitoringEnabled());
 
     auto* waveInBefore = dm.getDefaultWaveInDevice();
@@ -6736,6 +6739,7 @@ TEST_CASE ("Epic 5: removing an instrument from a converted track restores the i
     CHECK (mappingAfter.numChannels == mappingBefore.numChannels);
 
     dm.dispatchPendingUpdates();
+    REQUIRE (session.setMonitoringEnabled (true));      // R2b-3: default is OFF
     CHECK (session.isMonitoringEnabled());
 
     session.close();
@@ -6801,6 +6805,7 @@ TEST_CASE ("Epic 5: opening a session with no input track recovers a fresh Input
     }
 
     REQUIRE (reopened.isInputConfigured());
+    REQUIRE (reopened.setMonitoringEnabled (true));     // R2b-3: default is OFF
     CHECK (reopened.isMonitoringEnabled());
 
     dm.dispatchPendingUpdates();
@@ -9458,6 +9463,8 @@ TEST_CASE ("model recording: the monitor gate never attenuates the recorded file
     std::unique_ptr<te::test_utilities::EnginePlayer> player;
     REQUIRE (setupModelRecordingDevice (audio, session, player));
 
+    // R2b-3: Monitor is OFF by default; the gate applies in Studio (overdub).
+    session.setMonitoringMode (Session::MonitoringMode::studio);
     CHECK (session.getMonitoringMode() == Session::MonitoringMode::studio);
     CHECK (session.isMonitorGateEnabled());       // overdub default
 
@@ -9728,6 +9735,132 @@ TEST_CASE ("monitor off: input meters keep moving and a take still records (owne
     }
 
     REQUIRE (feedUntilMeters (metersAlive));
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
+// Epic 9 (R2b-3): the input trim is digital gain BEFORE the record tap, Monitor
+// mid-take never stops the take, and Monitor during playback never mutes it.
+TEST_CASE ("input trim and Monitor: trim changes the take, Monitor never stops recording or playback")
+{
+    auto dir = scratchDirectory ("trim-monitor");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Trim.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 2));
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.5f);
+
+    auto recordPass = [&] (double trimDb, bool toggleMonitor) -> double
+    {
+        REQUIRE (session.setInputTrimDb (1, (float) trimDb));
+        session.setPositionSeconds (0.0);
+
+        const auto baseline = (int) session.getInputTrackModel().getTracks()[0].takes.size();
+        REQUIRE (session.record());
+
+        bool stillRecording = true;
+
+        for (int block = 0; block < 80; ++block)
+        {
+            player->process (input);
+
+            if (toggleMonitor && block == 40)
+            {
+                session.setMonitoringEnabled (false);
+                stillRecording = session.isRecording();
+                session.setMonitoringEnabled (true);
+            }
+        }
+
+        CHECK (stillRecording);
+        session.stop();
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if ((int) session.getInputTrackModel().getTracks()[0].takes.size() > baseline)
+                break;
+        }
+
+        const auto& takes = session.getInputTrackModel().getTracks()[0].takes;
+        REQUIRE ((int) takes.size() > baseline);
+
+        const auto file = session.getTakeDirectory().getChildFile (takes.back().fileName);
+        REQUIRE (file.existsAsFile());
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        REQUIRE (reader->lengthInSamples > 0);
+
+        const auto start = reader->lengthInSamples / 2;
+        const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+        return recorded.getMagnitude (0, num);
+    };
+
+    // Monitor toggled MID-TAKE: the take must continue and stay full length.
+    const auto neutralPeak = recordPass (0.0, true);
+    REQUIRE (neutralPeak > 0.1f);
+
+    // Trim -12 dB: the recorded file is ~12 dB quieter (same input level).
+    const auto trimmedPeak = recordPass (-12.0, false);
+    const auto deltaDb = juce::Decibels::gainToDecibels ((float) (trimmedPeak / neutralPeak), -100.0f);
+    INFO ("neutral " << neutralPeak << " trimmed " << trimmedPeak << " delta " << deltaDb);
+    CHECK (deltaDb == doctest::Approx (-12.0).epsilon (1.5 / 12.0));
+
+    // Meters follow the trim (post-trim level).
+    for (int block = 0; block < 20; ++block)
+        player->process (input);
+
+    for (int i = 0; i < 100; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    CHECK (session.peekInputMeter (0).peak == doctest::Approx (0.5f * 0.251f).epsilon (0.35f));
+
+    // Playback + Monitor ON must not mute playback (Monitor only touches inputs).
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+
+    session.setMonitoringEnabled (true);
+    session.play();
+
+    float masterPeak = 0.0f;
+
+    for (int i = 0; i < 100; ++i)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        const auto reading = session.readMasterMeter();
+        masterPeak = juce::jmax (masterPeak, reading.peakDb[0], reading.peakDb[1]);
+    }
+
+    session.stop();
+    INFO ("master peak with Monitor on: " << masterPeak);
+    CHECK (masterPeak > -60.0f);
 
     session.setMonitoringEnabled (false);
     session.close();

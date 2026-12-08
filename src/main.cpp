@@ -1337,9 +1337,172 @@ namespace
         samplePhase (seconds, afterRepeat);
         auto afterRepeatSnapshot = takeSnapshot();
 
+        // ---- Recording phases (owner bug: Monitor mid-take stopped the take; and
+        // the input trim must change the recorded file) --------------------------
+        auto armAllModelTracks = [&]
+        {
+            // Arm ONLY the first model track: with several armed tracks the same
+            // input could be recorded via a duplicate copy, which would hide the
+            // trim under test.
+            auto model = session.getInputTrackModel();
+
+            for (auto& track : model.getTracks())
+                model.setTrackArmed (track.index, track.index == 1);
+
+            session.setInputTrackModel (model);
+            session.applyInputTrackModelToEngine();
+            settle();
+        };
+
+        auto readLatestTake = [&] (int& takeCountOut) -> double
+        {
+            takeCountOut = 0;
+
+            for (auto& track : session.getInputTrackModel().getTracks())
+            {
+                if (track.takes.empty())
+                    continue;
+
+                const auto file = session.getTakeDirectory().getChildFile (track.takes.back().fileName);
+
+                if (! file.existsAsFile())
+                    continue;
+
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> reader (
+                    wav.createReaderFor (new juce::FileInputStream (file), true));
+
+                if (reader == nullptr || reader->lengthInSamples <= 0)
+                    continue;
+
+                const auto total = (juce::int64) reader->lengthInSamples;
+                double peak = 0.0;
+
+                for (juce::int64 start = 0; start < total; start += 4096)
+                {
+                    const auto num = (int) juce::jmin ((juce::int64) 4096, total - start);
+                    juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+
+                    if (! reader->read (&buffer, 0, num, start, true, true))
+                        break;
+
+                    peak = juce::jmax (peak, (double) buffer.getMagnitude (0, num));
+                }
+
+                takeCountOut = (int) track.takes.size();
+                return peak;
+            }
+
+            return 0.0;
+        };
+
+        struct RecordPhase
+        {
+            bool started = false;
+            bool stillRecordingAfterToggle = false;
+            bool toggled = false;
+            double seconds = 0.0;
+            double peak = 0.0;
+            int takeCount = 0;
+            juce::Array<float> peaks;
+        };
+
+        auto runRecordPhase = [&] (double trimDb, bool toggleMonitor) -> RecordPhase
+        {
+            RecordPhase phase;
+
+            armAllModelTracks();
+            session.setInputTrimDb (1, (float) trimDb);
+            settle();
+            session.setPositionSeconds (0.0);
+
+            const auto baselineTakes = session.getInputTrackModel().getTracks().empty()
+                                           ? 0
+                                           : (int) session.getInputTrackModel().getTracks()[0].takes.size();
+
+            phase.started = session.record();
+
+            if (! phase.started)
+                return phase;
+
+            phase.peaks.resize (maxChannels);
+            phase.peaks.fill (0.0f);
+
+            const auto startMs = juce::Time::currentTimeMillis();
+            const auto ticks = juce::jmax (1, (int) (juce::jmax (1.0, seconds) * 10.0));
+            bool toggledThisPhase = false;
+
+            for (int i = 0; i < ticks; ++i)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+                for (int ch = 0; ch < maxChannels; ++ch)
+                    phase.peaks.setUnchecked (ch, juce::jmax (phase.peaks[ch],
+                                                              session.peekInputMeter (ch).peak));
+
+                if (toggleMonitor && ! toggledThisPhase && i + 1 >= ticks / 2)
+                {
+                    session.setMonitoringEnabled (false);
+                    phase.stillRecordingAfterToggle = session.isRecording();
+                    session.setMonitoringEnabled (true);
+                    phase.toggled = true;
+                    toggledThisPhase = true;
+                }
+            }
+
+            phase.seconds = (juce::Time::currentTimeMillis() - startMs) / 1000.0;
+            phase.stillRecordingAfterToggle = phase.stillRecordingAfterToggle || ! toggleMonitor;
+            session.stop();
+
+            for (int i = 0; i < 300; ++i)
+            {
+                session.getEdit()->dispatchPendingUpdatesSynchronously();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+                if (! session.getInputTrackModel().getTracks().empty()
+                    && (int) session.getInputTrackModel().getTracks()[0].takes.size() > baselineTakes)
+                    break;
+            }
+
+            phase.peak = readLatestTake (phase.takeCount);
+            return phase;
+        };
+
+        const auto neutralTake = runRecordPhase (0.0, true);
+        const auto trimmedTake = runRecordPhase (-12.0, false);
+        session.setInputTrimDb (1, 0.0f);
+
+        auto* recording = new juce::DynamicObject();
+        recording->setProperty ("started", neutralTake.started);
+        recording->setProperty ("toggledMonitor", neutralTake.toggled);
+        recording->setProperty ("stillRecordingAfterToggle", neutralTake.stillRecordingAfterToggle);
+        recording->setProperty ("seconds", neutralTake.seconds);
+        recording->setProperty ("takePeak", neutralTake.peak);
+        recording->setProperty ("takePeakDb", (double) juce::Decibels::gainToDecibels ((float) neutralTake.peak, -100.0f));
+        recording->setProperty ("takeCount", neutralTake.takeCount);
+
+        juce::Array<juce::var> duringPeaks;
+
+        for (auto v : neutralTake.peaks)
+            duringPeaks.add ((double) v);
+
+        recording->setProperty ("peaksDuringRecord", juce::var (duringPeaks));
+
+        auto* trim = new juce::DynamicObject();
+        trim->setProperty ("trimDb", -12.0);
+        trim->setProperty ("peakAtZeroDb", (double) neutralTake.peak);
+        trim->setProperty ("peakAtTrimDb", (double) trimmedTake.peak);
+        trim->setProperty ("deltaDb",
+                           (double) juce::Decibels::gainToDecibels ((float) (trimmedTake.peak / juce::jmax (1.0e-9, neutralTake.peak)), -100.0f));
+        trim->setProperty ("takeCount", trimmedTake.takeCount);
+        trim->setProperty ("started", trimmedTake.started);
+        trim->setProperty ("seconds", trimmedTake.seconds);
+
         auto* report = new juce::DynamicObject();
         report->setProperty ("tool", "raw-radio-studio");
         report->setProperty ("command", "selftest-inputs");
+        report->setProperty ("recording", juce::var (recording));
+        report->setProperty ("trim", juce::var (trim));
         report->setProperty ("path", path);
         report->setProperty ("seconds", seconds);
         report->setProperty ("deviceRequested", deviceSubstring);

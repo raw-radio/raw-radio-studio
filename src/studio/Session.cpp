@@ -201,7 +201,10 @@ namespace rrs
         // Raw device tap for the input meters (see `InputTap`). Registered for the
         // whole Session lifetime: the device callback list is independent of
         // edits, playback contexts and monitor modes.
-        inputTap = std::make_unique<InputTap> (inputLevels);
+        for (auto& gain : inputTrimGain)
+            gain.store (1.0f, std::memory_order_relaxed);
+
+        inputTap = std::make_unique<InputTap> (inputLevels, inputTrimGain);
         audio.deviceManager().deviceManager.addAudioCallback (inputTap.get());
     }
 
@@ -370,6 +373,8 @@ namespace rrs
 
         endRecordPassMutes();
         inputLevels.reset();
+        deviceInputLevels.reset();
+        detachDeviceMeters();
         edit.reset();
 
         // A concert import belongs to the Edit being replaced; `openConcertSession`
@@ -2457,6 +2462,16 @@ namespace rrs
         monitoringMode = shouldMonitor ? MonitoringMode::studio : MonitoringMode::console;
         storeMonitoringStateInEdit();
 
+        // `InputDevice::setMonitorMode` calls `restartAllTransports`, whose
+        // `stopIfRecording()` STOPS the take (owner bug: pressing Monitor during
+        // recording ended the take). Keep the intent and apply it after the pass.
+        if (isRecording() || modelTakeActive)
+        {
+            monitorApplyPending = true;
+            sendChangeMessage();
+            return true;
+        }
+
         const bool applied = applyMonitoringToDevices (shouldMonitor);
         sendChangeMessage();
         return applied;
@@ -2511,6 +2526,7 @@ namespace rrs
 
         endRecordPassMutes();
         endMonitorGate();
+        applyPendingMonitorChange();
         edit->getTransport().stop (false, false);
 
         // Stop holds the playhead where it stopped (owner request): it does NOT
@@ -6369,6 +6385,10 @@ namespace rrs
         monitoringEnabled = false;
         monitoringMode = MonitoringMode::studio;
         monitorGateEnabled = true;
+        monitorApplyPending = false;
+        inputLevels.reset();
+        deviceInputLevels.reset();
+        detachDeviceMeters();
 
         // Drop the applied input layout (review #4/#5): getAppliedInputDeviceIndex
         // must not return a stale index for a closed session, and a new session
@@ -6731,8 +6751,7 @@ namespace rrs
 
     void Session::loadMonitoringStateFromEdit()
     {
-        monitoringMode = isConcertRecordingSession() ? MonitoringMode::console
-                                                     : MonitoringMode::studio;
+        monitoringMode = MonitoringMode::console;   // owner default: Monitor OFF
         monitorGateEnabled = true;
 
         if (edit != nullptr)
@@ -6910,7 +6929,29 @@ namespace rrs
                 track->setName (binding.name);
                 changed = true;
             }
+
+            // The model's per-INPUT trim is the per-track input gain Tracktion
+            // applies before recording/monitoring.
+            if (const auto* source = inputTrackModel.findInput (binding.inputHardware))
+            {
+                if (std::abs (getTrackInputGainDb (engineIndex) - source->trimDb) > 0.01f)
+                {
+                    setTrackInputGainDb (engineIndex, source->trimDb);
+                    changed = true;
+                }
+
+                // Tracktion re-creates its WaveInputDevices on a device-list
+                // rebuild, so re-assert the trim on the LIVE device here as well.
+                if (auto* device = resolveInputDeviceFor (mapping))
+                    if (std::abs (device->getInputGainDb() - source->trimDb) > 0.01f)
+                    {
+                        device->setInputGainDb (source->trimDb);
+                        changed = true;
+                    }
+            }
         }
+
+        refreshInputTrimGains();
 
         // Arming: Tracktion gives one input device ONE record target, so only the
         // FIRST armed model track per input is armed in the engine; duplicate
@@ -6949,6 +6990,144 @@ namespace rrs
         }
 
         return true;
+    }
+
+    void Session::refreshInputTrimGains()
+    {
+        for (int hw = 1; hw <= InputLevels::maxChannels; ++hw)
+        {
+            const auto* input = inputTrackModel.findInput (hw);
+            const auto db = input != nullptr ? input->trimDb : 0.0f;
+            inputTrimGain[hw - 1].store (juce::Decibels::decibelsToGain (db, -60.0f),
+                                         std::memory_order_relaxed);
+        }
+    }
+
+    bool Session::setInputTrimDb (int hardwareInput, float db)
+    {
+        if (! inputTrackModel.setInputTrimDb (hardwareInput, db))
+            return false;
+
+        refreshInputTrimGains();
+
+        // Tracktion's input gain is applied to the device buffer BEFORE the record
+        // tap and the monitor bus, so one value covers recording and monitoring.
+        for (auto& binding : inputTrackModel.getTracks())
+            if (binding.inputHardware == hardwareInput && binding.engineItemID.isNotEmpty())
+                for (int index = 0; index < getNumAudioTracks(); ++index)
+                    if (auto* track = getTrack (index))
+                        if (track->itemID.toString() == binding.engineItemID)
+                        {
+                            setTrackInputGainDb (index, db);
+                            break;
+                        }
+
+        // Apply to the LIVE device too (Tracktion only re-reads it from the track
+        // gain during `configureTracks`, which does not run for a trim change).
+        if (hardwareInput > 0)
+        {
+            InputMapping mapping;
+            mapping.layout = InputLayout::Mono;
+            mapping.firstChannel = juce::jlimit (0, 31, hardwareInput - 1);
+            mapping.numChannels = 1;
+
+            if (auto* device = resolveInputDeviceFor (mapping))
+                device->setInputGainDb (db);
+        }
+
+        storeInputTrackModelInEdit();
+        save();
+        sendChangeMessage();
+        return true;
+    }
+
+    void Session::applyInputTrimToDevices()
+    {
+        for (auto& source : inputTrackModel.getInputs())
+        {
+            if (source.hardwareInput <= 0)
+                continue;
+
+            InputMapping mapping;
+            mapping.layout = InputLayout::Mono;
+            mapping.firstChannel = juce::jlimit (0, 31, source.hardwareInput - 1);
+            mapping.numChannels = 1;
+
+            if (auto* device = resolveInputDeviceFor (mapping))
+                device->setInputGainDb (source.trimDb);
+        }
+
+        refreshInputTrimGains();
+    }
+
+    void Session::syncDeviceMeters()
+    {
+        std::vector<tracktion::WaveInputDevice*> devices;
+        auto& dm = audio.deviceManager();
+
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+            if (auto* device = dm.getWaveInDevice (i))
+                devices.push_back (device);
+
+        if (devices == deviceMeterDevices)
+            return;
+
+        detachDeviceMeters();
+        deviceMeterDevices = devices;
+
+        for (auto* device : devices)
+        {
+            const auto& channels = device->getChannels();
+
+            if (channels.getNumChannels() <= 0)
+                continue;
+
+            const auto channel = (int) channels[0].indexInDevice;
+
+            if (channel < 0 || channel >= InputLevels::maxChannels)
+                continue;
+
+            auto meter = std::make_unique<DeviceMeterClient>();
+            meter->measurer = juce::WeakReference<te::LevelMeasurer> (&device->levelMeasurer);
+            meter->channel = channel;
+            meter->client.setNumChannelsUsed (1);
+            device->levelMeasurer.setMode (te::LevelMeasurer::peakMode);
+            device->levelMeasurer.addClient (meter->client);
+            deviceMeters.push_back (std::move (meter));
+        }
+    }
+
+    void Session::detachDeviceMeters()
+    {
+        for (auto& meter : deviceMeters)
+            if (meter != nullptr)
+                if (auto* measurer = meter->measurer.get())
+                    measurer->removeClient (meter->client);
+
+        deviceMeters.clear();
+        deviceMeterDevices.clear();
+    }
+
+    void Session::refreshDeviceMeters()
+    {
+        for (auto& meter : deviceMeters)
+        {
+            if (meter == nullptr)
+                continue;
+
+            const auto level = meter->client.getAndClearAudioLevel (0);
+            const auto gain = juce::Decibels::decibelsToGain (level.dB, -100.0f);
+            deviceInputLevels.pushValue (meter->channel, gain);
+        }
+    }
+
+    void Session::applyPendingMonitorChange()
+    {
+        if (! monitorApplyPending)
+            return;
+
+        monitorApplyPending = false;
+        applyMonitoringToDevices (monitoringEnabled);
     }
 
     int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
@@ -7113,6 +7292,11 @@ namespace rrs
         beginMonitorGate();
         beginRecordPassMutes();
 
+        // LAST before the roll: device reloads (monitor mode / device-list rebuild)
+        // reset the shared track-device properties, so the trim must be re-asserted
+        // here for the recorded file to carry it.
+        applyInputTrimToDevices();
+
         edit->setCountInMode (countInMode);
 
         // Tracktion records from the CURRENT transport position: this is the
@@ -7139,6 +7323,7 @@ namespace rrs
 
         modelTakeActive = false;
         endMonitorGate();
+        applyPendingMonitorChange();
         captureModelTakes();
     }
 
@@ -7645,8 +7830,13 @@ namespace rrs
         {
             const float* pointer = inputChannelData[ch];
 
-            if (pointer != nullptr)
-                levels.push (ch, &pointer, 1, numSamples);
+            if (pointer == nullptr)
+                continue;
+
+            const auto gain = trimGain != nullptr ? trimGain[ch].load (std::memory_order_relaxed)
+                                                  : 1.0f;
+
+            levels.pushScaled (ch, pointer, 1, numSamples, gain);
         }
     }
 
@@ -7682,14 +7872,22 @@ namespace rrs
             }
 
         for (int ch = 0; ch < 8; ++ch)
-            info.slots.add (inputLevels.peekPeak (ch));
+        {
+            info.tapSlots.add (inputLevels.peekPeak (ch));
+            info.deviceSlots.add (deviceInputLevels.peekPeak (ch));
+            info.slots.add (juce::jmax (inputLevels.peekPeak (ch), deviceInputLevels.peekPeak (ch)));
+        }
 
         return info;
     }
 
     Session::InputMeterReading Session::peekInputMeter (int channel) const noexcept
     {
-        return { inputLevels.peekPeak (channel), inputLevels.peekRms (channel) };
+        // TWO independent sources: the raw device tap and the per-device level
+        // measurer. Whichever still sees the input wins — a torn-down Tracktion
+        // device can never blank the meters (owner bug).
+        return { juce::jmax (inputLevels.peekPeak (channel), deviceInputLevels.peekPeak (channel)),
+                 juce::jmax (inputLevels.peekRms (channel), deviceInputLevels.peekRms (channel)) };
     }
 
     //==============================================================================
@@ -7790,8 +7988,11 @@ namespace rrs
         if ((int) te::getAudioTracks (*edit).size() != metersTrackCount)
             attachMeters();
 
-        // Input levels come from the raw device tap (registered for the Session
-        // lifetime) — nothing to refresh or re-attach here.
+        // Two meter sources: the raw tap (registered for the Session lifetime) and
+        // the per-device measurers (re-attached whenever Tracktion recreates its
+        // WaveInputDevice objects, i.e. on every device-list rebuild).
+        syncDeviceMeters();
+        refreshDeviceMeters();
     }
 
     Session::MeterReading Session::readTrackMeter (int trackIndex)

@@ -355,6 +355,12 @@ namespace rrs
             applies the name and the arm state. Never deletes tracks or clips. */
         bool applyInputTrackModelToEngine();
 
+        /** Sets the digital trim (dB) of a MODEL input: applied to every track
+            bound to that input through Tracktion's input gain (which is BEFORE the
+            record tap and the monitor bus, so it changes the recorded file and what
+            is heard) and to the input meters. Persists in the model. */
+        bool setInputTrimDb (int hardwareInput, float db);
+
         /** R2b-2 "New track from this input": appends (or inserts after
             `afterTrackIndex`) a model track on the same input, arm OFF, plus its
             engine track. Returns the new 1-based model index, or -1. */
@@ -370,7 +376,9 @@ namespace rrs
             bool monitoringEnabled = false;
             juce::Array<bool> deviceEnabled;
             juce::Array<juce::String> deviceNames;
-            juce::Array<float> slots;           ///< First 8 InputLevels peaks (linear).
+            juce::Array<float> slots;           ///< First 8 combined peaks (linear).
+            juce::Array<float> tapSlots;        ///< First 8 raw-tap peaks.
+            juce::Array<float> deviceSlots;     ///< First 8 device-measurer peaks.
         };
 
         InputMeterDiagnostics getInputMeterDiagnostics() const;
@@ -1493,6 +1501,10 @@ namespace rrs
         // --- R2b-2 model-driven recording ---
         MonitoringMode monitoringMode = MonitoringMode::studio;
         bool monitorGateEnabled = true;
+        /** A Monitor/Gate change requested WHILE a take rolls: Tracktion's
+            `setMonitorMode` calls `restartAllTransports`, which stops the recording.
+            The change is kept as intent and applied after the take. */
+        bool monitorApplyPending = false;
 
         struct GatedDevice
         {
@@ -1533,7 +1545,7 @@ namespace rrs
             no locks, no I/O. */
         struct InputTap final : public juce::AudioIODeviceCallback
         {
-            explicit InputTap (InputLevels& l) : levels (l) {}
+            InputTap (InputLevels& l, std::atomic<float>* trim) : levels (l), trimGain (trim) {}
 
             void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                                    int numInputChannels,
@@ -1544,9 +1556,41 @@ namespace rrs
             void audioDeviceStopped() override {}
 
             InputLevels& levels;
+            /** Linear gain per hardware channel (the model's trim), applied to the
+                tapped level so the meters show what is actually recorded. */
+            std::atomic<float>* trimGain = nullptr;
         };
 
         std::unique_ptr<InputTap> inputTap;
+        std::atomic<float> inputTrimGain[InputLevels::maxChannels] {};
+        void refreshInputTrimGains();
+        /** Re-asserts the model's trim on the LIVE WaveInputDevices. Tracktion's
+            track devices share one property key, so any device reload can reset
+            the gain; this is called immediately before the take rolls. */
+        void applyInputTrimToDevices();
+
+        /** SECOND, independent input-meter source: the per-DEVICE `LevelMeasurer`
+            of every `WaveInputDevice`. Tracktion recreates those devices on a
+            device-list rebuild, so the clients are re-attached whenever the device
+            pointer set changes (see `syncDeviceMeters`). Combined with the raw tap
+            via `max` in `peekInputMeter`, a dead source can never blank the meter. */
+        struct DeviceMeterClient
+        {
+            tracktion::LevelMeasurer::Client client;
+            /** WEAK: Tracktion destroys its WaveInputDevices on every device-list
+                rebuild, so a raw pointer would be used after free on detach. */
+            juce::WeakReference<tracktion::LevelMeasurer> measurer;
+            int channel = 0;
+        };
+
+        std::vector<std::unique_ptr<DeviceMeterClient>> deviceMeters;
+        std::vector<tracktion::WaveInputDevice*> deviceMeterDevices;
+        InputLevels deviceInputLevels;
+
+        void syncDeviceMeters();
+        void refreshDeviceMeters();
+        void detachDeviceMeters();
+        void applyPendingMonitorChange();
         bool inputsConfigured = false;
 
         /** Layout applied by the last successful `configureTracks()` (RT-3/RT-4):
@@ -1578,7 +1622,7 @@ namespace rrs
             survives reconfiguring the input tracks (reconfigure/add-track), so
             `configureTracks()` never silently re-enables monitoring the user
             turned off. Defaults to on (Epic 1 auto-monitor). */
-        bool monitoringEnabled = true;
+        bool monitoringEnabled = false;
 
         bool lastPlaying = false, lastRecording = false, lastArmed = false;
 

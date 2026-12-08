@@ -46,6 +46,7 @@ namespace rrs
         void onInputEnabled (int hardwareInput, bool shouldEnable);
         void onInputRole (int hardwareInput, const juce::String& role);
         void onInputArmed (int hardwareInput, bool shouldArm);
+        void onInputTrim (int hardwareInput, float db);
         void onTrackInput (int trackIndex, int hardwareInput);
         void onTrackVolume (int trackIndex, float db);
         void onTrackPan (int trackIndex, float pan);

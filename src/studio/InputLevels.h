@@ -39,6 +39,11 @@ namespace rrs
         void push (int channel, const float* const* data, int numChannelsToUse,
                    int numFrames) noexcept;
 
+        /** Measures a mono block with a linear gain applied (trim). No temp
+            buffer: peak and RMS are scaled analytically. */
+        void pushScaled (int channel, const float* data, int stride, int numFrames,
+                         float gain) noexcept;
+
         /** Stores an already-measured level (linear gain) in `channel`. Used by the
             per-DEVICE level-measurer clients (message thread), which keep metering
             alive across playback-context rebuilds and are independent of the

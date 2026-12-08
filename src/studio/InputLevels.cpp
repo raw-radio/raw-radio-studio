@@ -58,6 +58,32 @@ namespace rrs
         push (channel, data, nullptr, numChannelsToUse, numFrames);
     }
 
+    void InputLevels::pushScaled (int channel, const float* data, int stride, int numFrames,
+                                  float gain) noexcept
+    {
+        if (channel < 0 || channel >= maxChannels || data == nullptr || numFrames <= 0)
+            return;
+
+        const auto step = juce::jmax (1, stride);
+        float peakValue = 0.0f;
+        double sumSquares = 0.0;
+
+        for (int i = 0; i < numFrames; ++i)
+        {
+            const auto s = data[(size_t) i * (size_t) step] * gain;
+            const auto a = std::abs (s);
+
+            if (a > peakValue)
+                peakValue = a;
+
+            sumSquares += (double) s * (double) s;
+        }
+
+        peak[channel].store (peakValue, std::memory_order_relaxed);
+        rms[channel].store ((float) std::sqrt (sumSquares / (double) numFrames),
+                            std::memory_order_relaxed);
+    }
+
     void InputLevels::pushValue (int channel, float level) noexcept
     {
         if (channel < 0 || channel >= maxChannels)
