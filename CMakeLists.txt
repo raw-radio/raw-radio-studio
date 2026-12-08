@@ -216,7 +216,6 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
     src/ui/ConcertRecordDialog.cpp
-    src/ui/ConcertTracksPanel.cpp
     src/ui/InputsTracksPanel.cpp
     src/ui/MeterPanel.cpp
     src/ui/DevicePanel.cpp
