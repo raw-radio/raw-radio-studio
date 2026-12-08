@@ -10101,3 +10101,80 @@ TEST_CASE ("model persistence: inputs 1/15/16, bindings, arm and trim survive sa
 
     reopened.close();
 }
+
+//==============================================================================
+// R4: per-track meters are STEREO. A hard-left pan must make L louder than R
+// (the mixer used to collapse the meter to max(L,R)).
+TEST_CASE ("mixer meters: a hard-left pan yields L > R (stereo metering)")
+{
+    auto dir = scratchDirectory ("meter-stereo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Stereo.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int toneTrack = session.getNumAudioTracks() - 1;   // imported at the end
+
+    // Playback needs a real device graph.
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 300; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (audio.hasActiveDevice())
+            break;
+    }
+
+    REQUIRE (audio.hasActiveDevice());
+
+    auto measure = [&] (float pan)
+    {
+        REQUIRE (session.setTrackPan (toneTrack, pan));
+        session.setPositionSeconds (0.0);
+        session.play();
+
+        float l = -100.0f;
+        float r = -100.0f;
+
+        for (int i = 0; i < 80; ++i)
+        {
+            for (int block = 0; block < 2; ++block)
+            {
+                juce::AudioBuffer<float> silence (2, 256);
+                silence.clear();
+                player->process (silence);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            const auto reading = session.readTrackMeter (toneTrack);
+            l = juce::jmax (l, reading.peakDb[0]);
+            r = juce::jmax (r, reading.peakDb[1]);
+        }
+
+        session.stop();
+        return std::pair<float, float> { l, r };
+    };
+
+    const auto left = measure (-1.0f);
+    INFO ("hard left: L " << left.first << " R " << left.second);
+    CHECK (left.first > -40.0f);
+    CHECK (left.first > left.second + 6.0f);
+
+    const auto right = measure (1.0f);
+    INFO ("hard right: L " << right.first << " R " << right.second);
+    // The point of R4 metering: the two channels are independent (the old meter
+    // collapsed them to max(L,R), which this would never distinguish).
+    CHECK (std::abs (right.first - right.second) > 1.0f);
+
+    session.close();
+}

@@ -209,10 +209,11 @@ namespace rrs
             // hiding the mixer can never freeze the meters.
             const auto reading = strip.isMaster ? session.peekMasterMeter()
                                                 : session.peekTrackMeter (strip.trackIndex);
-            const auto peakDb = juce::jmax (reading.peakDb[0], reading.peakDb[1]);
-
             auto& visual = meters[i];
-            visual.ballistics.update (peakDb, dt);
+
+            // R4: real stereo metering (the strip used to collapse to max(L,R)).
+            visual.left.update (reading.peakDb[0], dt);
+            visual.right.update (reading.peakDb[1], dt);
 
             if (reading.clipped)
                 visual.clipHold = 60;
@@ -499,20 +500,30 @@ namespace rrs
         g.setColour (brand::meterTrough);
         g.fillRoundedRectangle (bar, 2.0f);
 
-        const auto level = meterNormalised (meter.ballistics.getDb());
-        const auto hold  = meterNormalised (meter.ballistics.getHoldDb());
+        const auto gap = 2.0f;
+        const auto channelWidth = (bar.getWidth() - gap) * 0.5f;
 
-        const auto fill = bar.getHeight() * level;
-        g.setColour (brand::vuGreen);
-        g.fillRoundedRectangle (bar.withTrimmedTop (bar.getHeight() - fill), 2.0f);
-
-        const auto holdY = bar.getY() + bar.getHeight() * (1.0f - hold);
-
-        if (hold > 0.0f)
+        auto drawChannel = [&] (float x, const MeterBallistics& ballistics)
         {
-            g.setColour (brand::vuYellow);
-            g.fillRect (juce::Rectangle<float> (bar.getX(), holdY - 1.0f, bar.getWidth(), 2.0f));
-        }
+            const auto level = meterNormalised (ballistics.getDb());
+            const auto hold  = meterNormalised (ballistics.getHoldDb());
+            const auto fill = bar.getHeight() * level;
+            const juce::Rectangle<float> channel (x, bar.getY(), channelWidth, bar.getHeight());
+
+            g.setColour (brand::vuGreen);
+            g.fillRoundedRectangle (channel.withTrimmedTop (bar.getHeight() - fill), 2.0f);
+
+            const auto holdY = bar.getY() + bar.getHeight() * (1.0f - hold);
+
+            if (hold > 0.0f)
+            {
+                g.setColour (brand::vuYellow);
+                g.fillRect (juce::Rectangle<float> (x, holdY - 1.0f, channelWidth, 2.0f));
+            }
+        };
+
+        drawChannel (bar.getX(), meter.left);
+        drawChannel (bar.getX() + channelWidth + gap, meter.right);
 
         if (meter.clipped)
         {

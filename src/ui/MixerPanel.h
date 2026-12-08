@@ -82,7 +82,8 @@ namespace rrs
 
         struct MeterVisual
         {
-            MeterBallistics ballistics; ///< smoothed dBFS level + peak hold.
+            MeterBallistics left;      ///< smoothed dBFS L + peak hold.
+            MeterBallistics right;     ///< smoothed dBFS R + peak hold.
             bool clipped = false;
             int clipHold = 0;
         };
