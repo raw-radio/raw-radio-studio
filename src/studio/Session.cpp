@@ -7287,6 +7287,52 @@ namespace rrs
         return modelIndex;
     }
 
+    bool Session::rebuildFromRecordingJson()
+    {
+        if (edit == nullptr || editFile == juce::File())
+        {
+            lastError = "Open the concert project first.";
+            return false;
+        }
+
+        // Concert layout: <root>/studio/<edit>, <root>/record.json + audiofiles/.
+        auto root = editFile.getParentDirectory();
+
+        if (root.getFileName() == "studio")
+            root = root.getParentDirectory();
+
+        if (! root.getChildFile ("record.json").existsAsFile())
+        {
+            lastError = "No record.json found in " + root.getFullPathName();
+            return false;
+        }
+
+        // Backup BEFORE touching anything (owner requirement).
+        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
+        const auto backup = editFile.getSiblingFile (editFile.getFileName() + ".bak-" + stamp);
+
+        if (editFile.existsAsFile() && ! editFile.copyFileTo (backup))
+        {
+            lastError = "Could not back the session up to " + backup.getFullPathName();
+            return false;
+        }
+
+        const auto loaded = StudioProject::load (root);
+
+        if (! loaded.success)
+        {
+            lastError = "record.json could not be loaded: " + loaded.error;
+            return false;
+        }
+
+        if (! openConcertSession (*loaded.project))
+            return false;
+
+        lastError.clear();
+        sendChangeMessage();
+        return true;
+    }
+
     bool Session::canStartModelRecording (juce::String& reason) const
     {
         reason.clear();

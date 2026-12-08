@@ -349,6 +349,34 @@ namespace rrs
         monitorGate.onClick = [this] { onMonitorGateChanged (monitorGate.getToggleState()); };
         addAndMakeVisible (monitorGate);
 
+        // R3-6: recover a concert project from record.json + audiofiles (the
+        // deleted-channel incident). Confirmation + automatic backup.
+        rebuildButton.setTooltip ("Rebuild the concert project from record.json and "
+                                  "audiofiles (backs the session up first)");
+        rebuildButton.onClick = [this]
+        {
+            juce::Component::SafePointer<InputsTracksPanel> safeThis (this);
+            juce::AlertWindow::showOkCancelBox (
+                juce::MessageBoxIconType::WarningIcon,
+                "Rebuild project from record.json",
+                "This rebuilds tracks and clips from record.json + audiofiles. "
+                "The current session is backed up next to the edit first.\n\nContinue?",
+                "Rebuild", "Cancel", nullptr,
+                juce::ModalCallbackFunction::create ([safeThis] (int result)
+                {
+                    if (safeThis == nullptr || result != 1)
+                        return;
+
+                    if (safeThis->session.rebuildFromRecordingJson())
+                        safeThis->report ("Project rebuilt from record.json.", false);
+                    else
+                        safeThis->report ("Rebuild failed: " + safeThis->session.getLastError(), true);
+
+                    safeThis->refreshStructure();
+                }));
+        };
+        addAndMakeVisible (rebuildButton);
+
         refreshStructure();
         startTimerHz (20);
     }
@@ -739,6 +767,9 @@ namespace rrs
 
         auto headerRow = area.removeFromTop (22);
         monitorGate.setBounds (headerRow.removeFromRight (54));
+        headerRow.removeFromRight (4);
+        rebuildButton.setVisible (session.getConcertSessionRoot() != juce::File());
+        rebuildButton.setBounds (headerRow.removeFromRight (72));
         headerRow.removeFromRight (4);
         monitorMode.setBounds (headerRow.removeFromRight (88));
         headerRow.removeFromRight (4);

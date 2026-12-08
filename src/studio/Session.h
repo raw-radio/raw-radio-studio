@@ -370,6 +370,13 @@ namespace rrs
             engine track. Returns the new 1-based model index, or -1. */
         int createTrackFromInput (int afterTrackIndex, int hardwareInput);
 
+        /** R3-6: rebuilds the open concert project from `<root>/record.json` and
+            `audiofiles/` (the incident: a channel file/track was deleted from the
+            edit). Backs the current edit up as `<edit>.bak-<UTC timestamp>` first.
+            Returns false with `lastError` when there is no record.json or the
+            rebuild cannot be opened. */
+        bool rebuildFromRecordingJson();
+
         /** Diagnostic snapshot for `--selftest-inputs`: what the input-meter path
             currently sees (devices, clients, enabled flags, first 8 level slots). */
         struct InputMeterDiagnostics

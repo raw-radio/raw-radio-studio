@@ -85,6 +85,7 @@ namespace rrs
         juce::Label monitorLabel;
         juce::ComboBox monitorMode;
         juce::ToggleButton monitorGate { "Gate" };
+        juce::TextButton rebuildButton { "Rebuild" };
         juce::Viewport inputsViewport, tracksViewport;
         juce::Component inputsContent, tracksContent;
         std::vector<std::unique_ptr<InputRow>> inputRows;

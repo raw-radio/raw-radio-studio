@@ -507,6 +507,12 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_inputs_selftest.py"
                 $<TARGET_FILE:raw_radio_studio>)
 
+    # R3-6: rebuild from record.json creates a backup and restores the tracks.
+    add_test(NAME raw_radio_studio_rebuild_from_record
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_rebuild.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
     # The UI strings must stay ASCII: the app's LookAndFeel font has no glyph for
     # typographic punctuation (U+2026 renders as "tofu" in the menus).
     add_test(NAME raw_radio_studio_ui_ascii

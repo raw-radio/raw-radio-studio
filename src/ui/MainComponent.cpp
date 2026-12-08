@@ -3731,6 +3731,27 @@ namespace rrs
             showStatus ("Timeline: fit whole session.");
             return true;
         }
+        else if (code == 'Z')
+        {
+            if (isRepeat (code))
+                return true;
+
+            if (! session.hasSelection())
+            {
+                showStatus ("Zoom to selection: make a time selection first.", true);
+                return true;
+            }
+
+            timelineView = timeline_view::zoomToRange (timelineView,
+                                                       session.getSelectionStartSeconds(),
+                                                       session.getSelectionEndSeconds(),
+                                                       session.getTimelineLengthSeconds());
+            timelineViewInitialised = true;
+            persistTimelineView();
+            repaint();
+            showStatus ("Timeline: zoomed to the selection.");
+            return true;
+        }
         else if (code == 'F')
         {
             if (isRepeat (code))

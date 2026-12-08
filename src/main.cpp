@@ -1169,6 +1169,70 @@ namespace
     // project, measures the open time and (with a device) the time to first sound,
     // then simulates timeline scroll/zoom and reports whether the span stayed fixed
     // while the session grew.
+    // `--rebuild-from-record <concert-root>`: headless verification of the R3-6
+    // recovery path (record.json + audiofiles -> tracks/clips, with a backup).
+    int runRebuildFromRecord (const juce::String& rootPath)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (false);
+        rrs::Session session (audio);
+
+        const juce::File root (rootPath);
+        const auto loaded = rrs::StudioProject::load (root);
+
+        if (! loaded.success)
+        {
+            std::cerr << "error: " << loaded.error << std::endl;
+            return 1;
+        }
+
+        if (! session.openConcertSession (*loaded.project))
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        const auto tracksBefore = session.getNumAudioTracks();
+        const auto editFile = session.getEditFile();
+        const bool ok = session.rebuildFromRecordingJson();
+        const auto tracksAfter = session.getNumAudioTracks();
+        const auto error = session.getLastError();
+
+        juce::StringArray backups;
+
+        if (editFile != juce::File())
+        {
+            const auto prefix = editFile.getFileName() + ".bak-";
+
+            for (auto& child : editFile.getParentDirectory().findChildFiles (juce::File::findFiles,
+                                                                             false,
+                                                                             editFile.getFileName() + ".bak-*"))
+                backups.add (child.getFileName());
+        }
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "rebuild-from-record");
+        report->setProperty ("root", root.getFullPathName());
+        report->setProperty ("editFile", editFile.getFullPathName());
+        report->setProperty ("ok", ok);
+        report->setProperty ("error", error);
+        report->setProperty ("tracksBefore", tracksBefore);
+        report->setProperty ("tracksAfter", tracksAfter);
+
+        juce::Array<juce::var> list;
+
+        for (auto& name : backups)
+            list.add (name);
+
+        report->setProperty ("backups", juce::var (list));
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+        std::_Exit (ok ? 0 : 1);
+    }
+
     int runBenchProject (const juce::String& path, double seconds)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
@@ -2209,6 +2273,19 @@ int main (int argc, char* argv[])
         }
 
         return runSelfTestConcertSession (args[index + 1], roles);
+    }
+
+    if (args.contains ("--rebuild-from-record"))
+    {
+        const auto index = args.indexOf ("--rebuild-from-record");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --rebuild-from-record <concert-root>\n";
+            return 2;
+        }
+
+        return runRebuildFromRecord (args[index + 1]);
     }
 
     if (args.contains ("--bench-project"))
