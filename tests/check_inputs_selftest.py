@@ -91,6 +91,23 @@ def main() -> int:
             print("SKIP: no input channels reported")
             return 0
 
+        if report.get("monitorSkipped"):
+            # P0: the selftest must NOT enable soft monitoring on real hardware.
+            for key in ("before", "afterOff"):
+                snapshot = report.get(key) or {}
+                if snapshot.get("monitoringEnabled"):
+                    print(f"{key}: selftest enabled soft monitoring without --allow-monitor",
+                          file=sys.stderr)
+                    return 1
+
+            counts = {(report.get(key) or {}).get("waveInDevices")
+                      for key in ("before", "afterOff")}
+
+            if len(counts) != 1 or None in counts:
+                print(f"wave-in device count changed during the meter phases: {counts}",
+                      file=sys.stderr)
+                return 1
+
         live = {ch: db for ch, db in before.items() if db > -60.0}
 
         if not live:
@@ -98,11 +115,15 @@ def main() -> int:
             return 0
 
         after_off = channel_db(report, "peaksAfterOff")
-        after_on = channel_db(report, "peaksAfterOn")
-        after_repeat = channel_db(report, "peaksAfterRepeat")
+        after_on = channel_db(report, "peaksAfterOn") if not report.get("monitorSkipped") else {}
+        after_repeat = channel_db(report, "peaksAfterRepeat") if not report.get("monitorSkipped") else {}
 
-        for name, table in (("afterOff", after_off), ("afterOn", after_on),
-                            ("afterRepeat", after_repeat)):
+        checks = [("afterOff", after_off)]
+
+        if not report.get("monitorSkipped"):
+            checks += [("afterOn", after_on), ("afterRepeat", after_repeat)]
+
+        for name, table in checks:
             for ch, baseline in live.items():
                 value = table.get(ch, -100.0)
 

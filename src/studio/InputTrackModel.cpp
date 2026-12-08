@@ -163,7 +163,8 @@ namespace rrs
         if (input == nullptr)
             return false;
 
-        input->trimDb = juce::jlimit (-24.0f, 24.0f, db);
+        // Monitor-side safety: never above +6 dB (feedback headroom).
+        input->trimDb = juce::jlimit (-24.0f, 6.0f, db);
         return true;
     }
 
@@ -538,7 +539,7 @@ namespace rrs
                 input.enabled = (bool) object->getProperty (juce::Identifier ("enabled"));
                 input.role = object->getProperty (juce::Identifier ("role")).toString();
                 input.armed = (bool) object->getProperty (juce::Identifier ("armed"));
-                input.trimDb = juce::jlimit (-24.0f, 24.0f,
+                input.trimDb = juce::jlimit (-24.0f, 6.0f,
                                              (float) (double) object->getProperty (juce::Identifier ("trimDb")));
 
                 if (input.hardwareInput < 1 || input.hardwareInput > 32)

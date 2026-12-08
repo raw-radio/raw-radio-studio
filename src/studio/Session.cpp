@@ -1,4 +1,4 @@
-// raw-radio-studio — session model (Epic 1 walking skeleton + Epic 2 multitrack).
+// raw-radio-studio - session model (Epic 1 walking skeleton + Epic 2 multitrack).
 
 #include "Session.h"
 
@@ -38,7 +38,7 @@ namespace rrs
         // Epic 9: marks an imported, playback-only track (concert-master channel
         // or imported backing track). Such a track has no hardware input, so the
         // Epic 1 "track 0 is the record track" fallback and the input bootstrap in
-        // `configureTracks` must skip it — otherwise opening a concert session
+        // `configureTracks` must skip it - otherwise opening a concert session
         // would turn its first channel into a live input track.
         const juce::Identifier idPlaybackTrack { "rrsPlaybackTrack" };
 
@@ -62,8 +62,8 @@ namespace rrs
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
         // created), the original input mapping is snapshotted here so removing
-        // the instrument can restore the track to its input state — marker +
-        // channel mapping + monitoring — instead of leaving a dead mic. Only
+        // the instrument can restore the track to its input state - marker +
+        // channel mapping + monitoring - instead of leaving a dead mic. Only
         // tracks carrying `idRestoreAsInput` are restored (native MIDI tracks
         // added via `addMidiTrack` are never touched).
         const juce::Identifier idRestoreAsInput      { "rrsRestoreAsInput" };
@@ -85,8 +85,8 @@ namespace rrs
         // the engine can't loop them natively, so `setClipLoop` butt-joins
         // copies on the timeline). These mark the fallback loop so it can be
         // turned off again deterministically and survive save/open:
-        //   * idLoopCount on the *looped original* — total passes (> 1).
-        //   * idLoopSource on each *generated copy* — the item ID of that
+        //   * idLoopCount on the *looped original* - total passes (> 1).
+        //   * idLoopSource on each *generated copy* - the item ID of that
         //     original, so the copies belonging to it can be found and removed.
         const juce::Identifier idLoopCount  { "rrsLoopCount" };
         const juce::Identifier idLoopSource { "rrsLoopSource" };
@@ -139,7 +139,7 @@ namespace rrs
         }
 
         /** The most recent wave clip on a track, chosen by timeline position so
-            the result is deterministic — Tracktion's `getClips()` order is not
+            the result is deterministic - Tracktion's `getClips()` order is not
             guaranteed to be chronological. A tie on the start time is broken by
             the source file name so repeated calls always pick the same take. */
         te::WaveAudioClip* latestWaveClip (te::AudioTrack& track)
@@ -240,8 +240,8 @@ namespace rrs
             // unconditional `saveTempVersion` bug).
             //
             // Drop the temp version (exactly like Session::close does) and clear
-            // the sentinel, so only a real crash — where this destructor never
-            // runs — is ever flagged as interrupted (FR-REC-8 / FR-PRJ-3).
+            // the sentinel, so only a real crash - where this destructor never
+            // runs - is ever flagged as interrupted (FR-REC-8 / FR-PRJ-3).
             // The EditFileOperations object must be destroyed *before* the Edit:
             // its destructor touches the Edit's engine/project manager.
             {
@@ -402,9 +402,9 @@ namespace rrs
 
         // Resolve relative media paths against this session file. Tracktion only
         // does that through the ProjectManager (we have no project), so without an
-        // explicit resolver a saved relative source — exactly what a concert
+        // explicit resolver a saved relative source - exactly what a concert
         // session produces (`../raw/tracks/NN_role.wav`, FR-CM-4 portable
-        // project) — would resolve against the process CWD and be lost on reopen.
+        // project) - would resolve against the process CWD and be lost on reopen.
         applyRelativePathResolver (file);
 
         // R2b-1: the Inputs/Tracks model lives in the edit state.
@@ -547,10 +547,10 @@ namespace rrs
         // decided by `File::getRelativePathFrom` at save time, which treats its
         // argument as a directory only when that file does NOT exist yet (`File`
         // normalises `..` lexically, so the file component is cancelled):
-        //   * edit file already saved (capture/import, later saves) — path is
+        //   * edit file already saved (capture/import, later saves) - path is
         //     relative to the session DIRECTORY (`Recordings/Take.wav`,
         //     `../audio/minus.wav`);
-        //   * edit file not yet on disk (the first concert import) — path is
+        //   * edit file not yet on disk (the first concert import) - path is
         //     relative to the session FILE (`../../raw/tracks/NN_role.wav`).
         // Prefer the directory form (the common case) and fall back to the file
         // form when only that resolves. The `existsAsFile` probes are bounded
@@ -673,7 +673,7 @@ namespace rrs
 
     tracktion::WaveInputDevice* Session::resolveInputDeviceFor (const InputMapping& mapping) const
     {
-        // RT-4: an unassigned (`None`) track resolves to NO device — otherwise a
+        // RT-4: an unassigned (`None`) track resolves to NO device - otherwise a
         // `firstChannel==0` None track would resolve to device 0 and let trim /
         // monitoring / shared-detection touch another track's device.
         if (mapping.layout == InputLayout::None)
@@ -790,7 +790,7 @@ namespace rrs
         // RT-6/I6 refuses exactly the case the owner named: switching to a STEREO
         // PAIR (a 2-channel span) whose pair would take a channel owned by another
         // track. Two deliberate non-refusals:
-        //   * an identical span shares (RT-4) — `check` already reports None;
+        //   * an identical span shares (RT-4) - `check` already reports None;
         //   * a mono/multi span overlapping an owned channel stays writable so the
         //     planner can report it as a per-track problem (RT-2b pin-invalid) —
         //     the pre-RT-6 behaviour those tests pin.
@@ -800,7 +800,7 @@ namespace rrs
         if (reason != nullptr)
         {
             // Reuse the planner's wording (describeInputProblem) so the refusal and
-            // the per-track problem read identically — one message source (RT-3 M1).
+            // the per-track problem read identically - one message source (RT-3 M1).
             rrs::TrackLayoutResult r;
             r.trackIndex = trackIndex;
             r.firstChannel = mapping.firstChannel;
@@ -872,7 +872,7 @@ namespace rrs
                     juce::ignoreUnused (instance->removeTarget (track->itemID, &edit->getUndoManager()));
 
             // Silence/disable the device only when no other input track still
-            // maps to it — with multitrack, one device can back several tracks.
+            // maps to it - with multitrack, one device can back several tracks.
             bool shared = false;
 
             for (auto index : inputTrackIndices())
@@ -1005,7 +1005,7 @@ namespace rrs
         }
 
         // RT-6: refuse a layout change whose span overlaps a channel owned by a
-        // DIFFERENT span (an identical span is shared — RT-4). The mapping is not
+        // DIFFERENT span (an identical span is shared - RT-4). The mapping is not
         // written, so the previous assignment is untouched (no silent overwrite).
         {
             juce::String conflict;
@@ -1039,7 +1039,7 @@ namespace rrs
         configureTracks();
 
         // RT-7 follow-up (recording-guard hole): NEVER restart playback while a take
-        // is rolling — a restart can disturb/drop it. `configureTracks` already
+        // is rolling - a restart can disturb/drop it. `configureTracks` already
         // refuses mid-take, so the new mapping stays pending (`inputsConfigured ==
         // false`) and the timer's full pass applies it right after the transport
         // stops, i.e. the mapping is remembered but nothing is mutated now.
@@ -1129,7 +1129,7 @@ namespace rrs
 
         // Tracktion clamps clip gain to [-100, +24] dB. A very quiet take (or a
         // target requiring more than +24 dB) is limited, so the take may fall
-        // short of the requested target — report the achieved value instead of
+        // short of the requested target - report the achieved value instead of
         // assuming it landed on target.
         constexpr float minClipGainDb = -100.0f;
         constexpr float maxClipGainDb = 24.0f;
@@ -1196,7 +1196,7 @@ namespace rrs
         refreshMetersIfNeeded();
 
         // RT-3: never (re)group channels, re-target devices or rebuild the
-        // wave-device list while a take is rolling — that drops or skips the
+        // wave-device list while a take is rolling - that drops or skips the
         // recording. timerCallback retries configureTracks() once the transport
         // stops (inputsConfigured stays false meanwhile).
         if (isRecording())
@@ -1205,7 +1205,7 @@ namespace rrs
         // Epic 1: a brand-new session starts with one input track. Note that
         // `createEmptyEdit` already adds a default track, so we mark/rename the
         // existing first track rather than only handling the zero-track case.
-        // Epic 9: an imported concert session is playback-only — it must never
+        // Epic 9: an imported concert session is playback-only - it must never
         // gain an input track (or have a channel converted into one) on open.
         if (! hasPlaybackOnlyTracks())
         {
@@ -1265,7 +1265,7 @@ namespace rrs
 
         // Epic 9: a concert session is playback-only. There is nothing to bind
         // and nothing to retry, so record the (empty) input state explicitly —
-        // including the device signature — instead of returning false here 10
+        // including the device signature - instead of returning false here 10
         // times a second (which the timer would answer with a save each tick).
         if (numInputTracks == 0 && hasPlaybackOnlyTracks())
         {
@@ -1298,10 +1298,10 @@ namespace rrs
         if (deviceChannels <= 0 || dm.getNumWaveInDevices() <= 0)
             return false;
 
-        // Derive the grouping from the tracks' layouts — one WaveInputDevice per
+        // Derive the grouping from the tracks' layouts - one WaveInputDevice per
         // track ("1 track = 1 channel or 1 stereo pair"). If the engine exposed
         // fewer devices than we need, ask for per-channel devices (bounded, and
-        // never during a take — see the guard at the top of configureTracks).
+        // never during a take - see the guard at the top of configureTracks).
         const int neededDevices = juce::jmin (deviceChannels, numInputTracks);
 
         if (dm.getNumWaveInDevices() < neededDevices)
@@ -1309,7 +1309,7 @@ namespace rrs
             if (splitRequestAttempts++ < 2)
             {
                 dm.setAllWaveInputsToNumChannels (1);
-                return false; // async rebuild — retry next tick
+                return false; // async rebuild - retry next tick
             }
 
             lastError = "Not enough input devices on the current audio interface.";
@@ -1319,7 +1319,7 @@ namespace rrs
         splitRequestAttempts = 0;
 
         // ONE rule (RT-1's `planInputLayout`): span validity, occupancy and the
-        // per-track reason all come from the pure planner — Session must not
+        // per-track reason all come from the pure planner - Session must not
         // re-implement them (RT-3 M1/M2).
         std::vector<TrackInputRequest> requests;
         requests.reserve ((size_t) numInputTracks);
@@ -1389,7 +1389,7 @@ namespace rrs
 
             // RT-4: a device is allocated per SPAN, not per track, so two tracks
             // that share an identical span share one device (their channel
-            // configuration is identical — no conflict). `appliedSpanDevice` IS
+            // configuration is identical - no conflict). `appliedSpanDevice` IS
             // the lookup (single source; cleared at the top of this pass).
             const auto sharedSpan = appliedSpanDevice.find (span);
             const bool firstForSpan = sharedSpan == appliedSpanDevice.end();
@@ -1633,7 +1633,7 @@ namespace rrs
 
         // RT-9: removing a track mid-take would drop the take and its file. Refuse
         // for the track that is actually being written (recording + armed), not for
-        // every track — the others may be removed even while a take rolls.
+        // every track - the others may be removed even while a take rolls.
         if (isTrackRecording (index))
         {
             lastError = "Cannot remove a track while it is recording. Stop the take first.";
@@ -1714,7 +1714,7 @@ namespace rrs
             {
                 // FR-CM-4: re-opening the same session opens the existing studio
                 // project instead of re-importing (no marker duplicates). Use the
-                // plain path here — `open()` would recurse into this function.
+                // plain path here - `open()` would recurse into this function.
                 if (! openEditFile (studioEditFile, persist))
                     return false;
 
@@ -1780,7 +1780,7 @@ namespace rrs
         // RAW take files (`studio/Recordings/*` from an ordinary record pass, or
         // the deleted `.take/` segments). Point every channel at the canonical
         // `audiofiles/NN_<role>.wav` from `record.json` (or `raw/tracks` for a cm
-        // project) — idempotent, and it never touches an already canonical clip.
+        // project) - idempotent, and it never touches an already canonical clip.
         if (persist)
         {
             const auto remapped = remapConcertClipsToCanonical (project.getChannels());
@@ -1840,7 +1840,7 @@ namespace rrs
             track->setName (channel.role.isNotEmpty() ? channel.role : channel.name);
 
             // FR-CM-1: the cm timeline is already flattened into `raw/tracks`, so
-            // one whole-file clip from 0 is the entire import — `edits.clips` is
+            // one whole-file clip from 0 is the entire import - `edits.clips` is
             // provenance and is deliberately not re-applied.
             const auto length = te::TimeDuration::fromSeconds (channel.lengthSeconds);
             const te::ClipPosition position { { te::TimePosition(), length }, {} };
@@ -2017,7 +2017,7 @@ namespace rrs
             return;
 
         // No usable sidecar: rebuild the import defaults from the source session.
-        // Resolve a role to its channel index first — roles may repeat, but the
+        // Resolve a role to its channel index first - roles may repeat, but the
         // channel index is unique by definition.
         auto channelIndexForRole = [&project] (const juce::String& role) -> int
         {
@@ -2267,7 +2267,7 @@ namespace rrs
 
     bool Session::isTrackInputChannelAvailable (int trackIndex) const
     {
-        // RT-2b #2: ONE authoritative predicate — available == "no problem".
+        // RT-2b #2: ONE authoritative predicate - available == "no problem".
         // (It used to consult the transiently-rebuilt wave-device list and could
         // disagree with getTrackInputProblem.)
         return getTrackInputProblem (trackIndex).isEmpty();
@@ -2458,9 +2458,28 @@ namespace rrs
 
         // ONE source of truth for the two surfaces (the Monitor button and the
         // Console/Studio selector): monitoring ON == Studio, OFF == Console. Only
-        // the soft monitor changes — capture, meters and recording are unaffected.
+        // the soft monitor changes - capture, meters and recording are unaffected.
         monitoringMode = shouldMonitor ? MonitoringMode::studio : MonitoringMode::console;
         storeMonitoringStateInEdit();
+
+        // SAFETY (P0): monitoring + a boosted input is the feedback recipe. Refuse
+        // to raise the monitor level above 0 dB unless the trim was confirmed
+        // explicitly (the trim dialog already forces headphones).
+        if (shouldMonitor)
+        {
+            for (auto& source : inputTrackModel.getInputs())
+                if (source.trimDb > 0.01f)
+                {
+                    lastError = "Monitoring is blocked: input "
+                              + juce::String (source.hardwareInput)
+                              + " has a trim above 0 dB. Lower the trim (or confirm it) "
+                                "before monitoring.";
+                    monitoringEnabled = false;
+                    monitoringMode = MonitoringMode::console;
+                    sendChangeMessage();
+                    return false;
+                }
+        }
 
         // `InputDevice::setMonitorMode` calls `restartAllTransports`, whose
         // `stopIfRecording()` STOPS the take (owner bug: pressing Monitor during
@@ -2782,7 +2801,7 @@ namespace rrs
 
         // The engine may still be building its wave-device list (asynchronous):
         // arming then fails on a perfectly healthy device, so a failure is NOT
-        // fatal here — the timer retries and `record()` retries once more.
+        // fatal here - the timer retries and `record()` retries once more.
         concertArmPending = ! armConcertTracks();
 
         auto recorder = std::make_unique<ConcertRecorder> (plan);
@@ -3016,7 +3035,7 @@ namespace rrs
             return;
 
         // FR-CAP-20/21: the audio device disappeared (unplugged, driver dropped,
-        // sample rate gone). Stop and finalize immediately — never keep a "take"
+        // sample rate gone). Stop and finalize immediately - never keep a "take"
         // that would silently record nothing.
         // FR-CAP-20/21. A graph rebuild keeps the wave-device list alive (the
         // restart path handles it); a LOST device empties it (and/or the audio
@@ -3339,7 +3358,7 @@ namespace rrs
         // Restore the playhead first so the rebuilt graph starts from where the
         // engineer left it, then rebuild the live playback context. Reallocating
         // the context also re-creates the input-device instances, restoring input
-        // monitoring — the part that stayed dead until a restart before this fix.
+        // monitoring - the part that stayed dead until a restart before this fix.
         transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, state.positionSeconds)));
         transport.ensureContextAllocated();
 
@@ -3387,7 +3406,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Arrangement clip editing (Epic 4 — FR-ED-1/2/3/6)
+    // Arrangement clip editing (Epic 4 - FR-ED-1/2/3/6)
     namespace
     {
         /** Minimum clip length after a trim/split, so a clip can never collapse
@@ -3584,7 +3603,7 @@ namespace rrs
 
             ClipInfo info;
             info.trackIndex = trackIndex;
-            info.clipIndex = -1;   // no clip in the Edit yet — that is the whole point
+            info.clipIndex = -1;   // no clip in the Edit yet - that is the whole point
             info.isWave = true;
             info.sourceFile = file;
 
@@ -3762,7 +3781,7 @@ namespace rrs
                 if (numLoops <= 1)
                 {
                     if (! audioClip->isLooping())
-                        return true; // Already off — no empty undo transaction.
+                        return true; // Already off - no empty undo transaction.
 
                     edit->getUndoManager().beginNewTransaction ("Loop clip");
                     audioClip->disableLooping();
@@ -4309,7 +4328,7 @@ namespace rrs
             return false;
 
         // A concert session records exactly one take: cm appends further takes to
-        // the same WAV (FR-CLP-02), which the studio does not implement yet — and
+        // the same WAV (FR-CLP-02), which the studio does not implement yet - and
         // Tracktion would truncate the existing take. Refuse instead of destroying
         // the recording.
         if (concertTakeFinalized)
@@ -4344,7 +4363,7 @@ namespace rrs
         }
 
         // R2b-2: an ordinary (studio) session records by the Inputs/Tracks model —
-        // from the CURRENT transport position, into NEW takes — as soon as a MODEL
+        // from the CURRENT transport position, into NEW takes - as soon as a MODEL
         // track is armed (the panel path). A session with no armed model track
         // keeps the legacy engine-level path untouched.
         const bool modelArmed = std::any_of (inputTrackModel.getTracks().begin(),
@@ -4383,7 +4402,7 @@ namespace rrs
 
         recordPassActive = true;
 
-        // Every armed track — wave input or MIDI/instrument — has its existing
+        // Every armed track - wave input or MIDI/instrument - has its existing
         // clips muted for the pass so a new take is not played back to the
         // performer (Epic 5: this includes MIDI takes).
         for (int index = 0; index < getNumAudioTracks(); ++index)
@@ -4814,7 +4833,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Instrument hosting (Epic 5 — FR-MIDI-3)
+    // Instrument hosting (Epic 5 - FR-MIDI-3)
     bool Session::trackHasInstrument (int trackIndex) const
     {
         auto* track = getTrack (trackIndex);
@@ -4842,7 +4861,7 @@ namespace rrs
         if (track == nullptr)
             return -1;
 
-        // An input track is the monitoring path — never convert it just to host an
+        // An input track is the monitoring path - never convert it just to host an
         // instrument. Put the instrument on a dedicated MIDI track instead, so the
         // input track keeps its marker, device and monitoring completely intact.
         if (! isInputTrack (*track))
@@ -4859,7 +4878,7 @@ namespace rrs
         // Could not append a MIDI track: fail the insert instead of converting
         // the input track in place. An in-place conversion would detach the
         // hardware input (a momentary mic dropout) and leave a MIDI track with no
-        // instrument if the plugin then failed to load — contradicting "an insert
+        // instrument if the plugin then failed to load - contradicting "an insert
         // must never kill the mic".
         return -1;
     }
@@ -5019,7 +5038,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // MIDI input (Epic 5 — FR-MIDI-1/FR-MIDI-4)
+    // MIDI input (Epic 5 - FR-MIDI-1/FR-MIDI-4)
     juce::StringArray Session::getMidiInputDeviceNames() const
     {
         juce::StringArray names;
@@ -5232,7 +5251,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // MIDI clips + piano-roll note editing (Epic 5 — FR-MIDI-2)
+    // MIDI clips + piano-roll note editing (Epic 5 - FR-MIDI-2)
     te::MidiClip* Session::midiClipAt (int trackIndex, int clipIndex) const
     {
         return dynamic_cast<te::MidiClip*> (clipAt (trackIndex, clipIndex));
@@ -5665,7 +5684,7 @@ namespace rrs
         /** Default cue output pair: device 0 is the control-room/main out, so a
             cue takes the first output pair not already claimed by another cue
             return. Returns an empty string when no free pair exists (the cue then
-            falls back to the main output — "not physically separable" per
+            falls back to the main output - "not physically separable" per
             EPIC2_GAPS).
 
             Choosing the first *free* pair (rather than `returns.size() + 1`)
@@ -5681,7 +5700,7 @@ namespace rrs
             if (numDevices <= 1)
                 return {};
 
-            // Device 0 is the control room / main out — never hand it to a cue.
+            // Device 0 is the control room / main out - never hand it to a cue.
             juce::StringArray claimed;
             claimed.add (devices[0]->getDeviceID());
 
@@ -6671,8 +6690,8 @@ namespace rrs
 
         // While a take is being written, its WAV header is still the placeholder
         // Tracktion wrote at creation (declares 0 samples) until its first ~6 s
-        // flush. Finalising it here — on the message thread, never the audio
-        // thread — makes the on-disk file a valid WAV at any point, shrinking the
+        // flush. Finalising it here - on the message thread, never the audio
+        // thread - makes the on-disk file a valid WAV at any point, shrinking the
         // crash-loss window from ~6 s to this timer's period. Completed takes are
         // already consistent and are left untouched.
         for (auto& file : recordingsDir.findChildFiles (juce::File::findFiles, false, "*.wav"))
@@ -6754,18 +6773,16 @@ namespace rrs
         monitoringMode = MonitoringMode::console;   // owner default: Monitor OFF
         monitorGateEnabled = true;
 
-        if (edit != nullptr)
-        {
-            if (edit->state.hasProperty (idMonitoringMode))
-                monitoringMode = (int) edit->state.getProperty (idMonitoringMode) == (int) MonitoringMode::console
-                                     ? MonitoringMode::console
-                                     : MonitoringMode::studio;
+        if (edit != nullptr && edit->state.hasProperty (idMonitorGate))
+            monitorGateEnabled = (bool) edit->state.getProperty (idMonitorGate);
 
-            if (edit->state.hasProperty (idMonitorGate))
-                monitorGateEnabled = (bool) edit->state.getProperty (idMonitorGate);
-        }
-
-        setMonitoringEnabled (monitoringMode == MonitoringMode::studio);
+        // SAFETY (P0): soft monitoring must NEVER come up on its own - not on open,
+        // not on device change, not on record. The owner enabled it once, the XR18
+        // fed the studio output back into the microphones and the PA howled. It can
+        // only be switched on by an explicit user action (Monitor / Studio selector).
+        monitoringMode = MonitoringMode::console;
+        monitoringEnabled = false;
+        applyMonitoringToDevices (false);
     }
 
     void Session::setMonitoringMode (MonitoringMode mode)
@@ -6992,6 +7009,13 @@ namespace rrs
         return true;
     }
 
+    bool Session::isMonitorFeedbackRisk() const
+    {
+        const auto input = audio.getCurrentInputDeviceName();
+        const auto output = audio.getCurrentOutputDeviceName();
+        return input.isNotEmpty() && input == output;
+    }
+
     void Session::refreshInputTrimGains()
     {
         for (int hw = 1; hw <= InputLevels::maxChannels; ++hw)
@@ -7003,8 +7027,13 @@ namespace rrs
         }
     }
 
-    bool Session::setInputTrimDb (int hardwareInput, float db)
+    bool Session::setInputTrimDb (int hardwareInput, float db, bool confirmPositive)
     {
+        // SAFETY (P0): a positive input trim raises the monitor level too. Above
+        // 0 dB it needs an explicit confirmation from the user.
+        if (db > 0.01f && ! confirmPositive)
+            return false;
+
         if (! inputTrackModel.setInputTrimDb (hardwareInput, db))
             return false;
 
@@ -7288,7 +7317,7 @@ namespace rrs
 
         // Owner's monitor gate: the studio must not soft-monitor the inputs it is
         // recording (the performer hears himself through the desk). The recorded
-        // file is unaffected — the gate only touches virtual monitor busses.
+        // file is unaffected - the gate only touches virtual monitor busses.
         beginMonitorGate();
         beginRecordPassMutes();
 
@@ -7412,7 +7441,7 @@ namespace rrs
         // Duplicate takes (owner request): two ARMED tracks on one input. Tracktion
         // gives one input device ONE record target, so only the first track gets a
         // file from the engine; every other armed track on the same input receives
-        // a copy of that take — its own file, its own clip, same position.
+        // a copy of that take - its own file, its own clip, same position.
         for (auto& binding : inputTrackModel.getTracks())
         {
             if (! binding.armed || binding.inputHardware <= 0)
@@ -7489,7 +7518,7 @@ namespace rrs
 
         // Non-destructive take stack: a NEW take replaces the previous one in the
         // monitoring path, so the older clips that overlap it are muted (they stay
-        // in the edit and in the model — nothing is deleted).
+        // in the edit and in the model - nothing is deleted).
         for (auto& newTake : newTakes)
         {
             auto* binding = inputTrackModel.findTrack (newTake.trackIndex);
@@ -7818,7 +7847,8 @@ namespace rrs
     // context, Tracktion's input instances and `WaveInputDevice::enabled`.
     void Session::InputTap::audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                                               int numInputChannels,
-                                                              float* const*, int, int numSamples,
+                                                              float* const* outputChannelData,
+                                                              int numOutputChannels, int numSamples,
                                                               const juce::AudioIODeviceCallbackContext&)
     {
         if (inputChannelData == nullptr || numSamples <= 0)
@@ -7838,7 +7868,18 @@ namespace rrs
 
             levels.pushScaled (ch, pointer, 1, numSamples, gain);
         }
+
+        // SAFETY (P0): hard clamp the studio output at -1 dBFS. A monitor/PA
+        // feedback loop must never leave the app at full scale; this runs as the
+        // LAST device callback (registered after the engine's) and cannot clip.
+        constexpr float ceiling = 0.8912509f;      // -1 dBFS
+
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+            if (auto* out = outputChannelData[ch])
+                for (int i = 0; i < numSamples; ++i)
+                    out[i] = juce::jlimit (-ceiling, ceiling, out[i]);
     }
+
 
     void Session::acceptInputBuffer (choc::buffer::ChannelArrayView<float> buffer)
     {
@@ -7884,7 +7925,7 @@ namespace rrs
     Session::InputMeterReading Session::peekInputMeter (int channel) const noexcept
     {
         // TWO independent sources: the raw device tap and the per-device level
-        // measurer. Whichever still sees the input wins — a torn-down Tracktion
+        // measurer. Whichever still sees the input wins - a torn-down Tracktion
         // device can never blank the meters (owner bug).
         return { juce::jmax (inputLevels.peekPeak (channel), deviceInputLevels.peekPeak (channel)),
                  juce::jmax (inputLevels.peekRms (channel), deviceInputLevels.peekRms (channel)) };
@@ -8105,14 +8146,14 @@ namespace rrs
         else
         {
             // RT-3 B1: the drift-correction MUST NOT re-resolve a device by
-            // channel-contains — that returns the FIRST device carrying a channel
+            // channel-contains - that returns the FIRST device carrying a channel
             // and lets a stereo device (channels c,c+1) shadow the device of a
             // track on c+1, so one track's config could be overwritten with
             // another's. Use the APPLIED layout (device -> owner track) instead.
             //
-            // RT-7: CHANGE-GATED full re-apply. A real device change — the wave
+            // RT-7: CHANGE-GATED full re-apply. A real device change - the wave
             // device list was rebuilt, OR the ACTIVE INPUT CHANNEL COUNT changed
-            // (a different card: 2 -> 8 -> 2 with the same device count) — drops
+            // (a different card: 2 -> 8 -> 2 with the same device count) - drops
             // `inputsConfigured`, so the next tick re-runs the whole pass
             // (planner + channel configs + targets). When nothing changed, the
             // gate stays shut and no work/save/restartPlayback happens at all —
@@ -8132,7 +8173,7 @@ namespace rrs
             if (inputChanged)
                 inputsConfigured = false;
 
-            // NOTE: this is a plain guard, NOT a `return` — the rest of
+            // NOTE: this is a plain guard, NOT a `return` - the rest of
             // timerCallback (FR-REC-8 header finalise, autosave, notifications)
             // must keep running during a take.
             if (! isRecording() && ! inputChanged && concertRecorder == nullptr)

@@ -1,4 +1,4 @@
-// raw-radio-studio — main window content (Epic 1).
+// raw-radio-studio - main window content (Epic 1).
 
 #include "MainComponent.h"
 
@@ -122,7 +122,7 @@ namespace rrs
 
         // The plugin browser's Track combo follows the timeline selection (never
         // silently defaults to track 0 / the mic input), and an instrument insert
-        // onto an input track spawns a separate MIDI track — select it and report
+        // onto an input track spawns a separate MIDI track - select it and report
         // clearly, so the engineer knows the input path is untouched.
         pluginBrowser.selectedTrackProvider = [this] { return selectedTrackIndex; };
         pluginBrowser.onInstrumentTrackCreated = [this] (int trackIndex)
@@ -418,7 +418,7 @@ namespace rrs
                 const auto name = session.getTrackName (index);
 
                 // RT-2b D1: do not paper over a missing input with a plain success
-                // message — surface the concrete reason on the status line.
+                // message - surface the concrete reason on the status line.
                 const auto problem = session.getTrackInputProblem (index);
 
                 if (problem.isNotEmpty())
@@ -569,6 +569,12 @@ namespace rrs
                                                 "input device)."),
                             true);
             }
+
+            // SAFETY (P0): monitor ON + one device for in and out = feedback loop.
+            if (monitorButton.getToggleState() && session.isMonitorFeedbackRisk())
+                showStatus ("Monitoring ON: input and output are the SAME device - "
+                            "use HEADPHONES only, speakers will feed back.",
+                            true);
 
             // Single source of truth is the session, never the local toggle.
             refreshTransportUi();
@@ -824,7 +830,7 @@ namespace rrs
 
         // Epic 8 phase 1a/1b: the lane scrollbar / hit-rect cache / input-track
         // cache must follow the track set (this runs on every Session change and
-        // at ~10 Hz), not just a window resize — otherwise adding/opening tracks
+        // at ~10 Hz), not just a window resize - otherwise adding/opening tracks
         // would leave the lanes scrolled-but-unscrollable, the scrollbar hidden,
         // or the lane controls using a stale input-track list.
         inputTrackIndexCache = session.getInputTrackIndices();
@@ -1212,7 +1218,7 @@ namespace rrs
                                       // A bare recording root has no cm project (the
                                       // studio writes its state next to the
                                       // recording), and skipped markers are metadata
-                                      // notes — warnings, not errors.
+                                      // notes - warnings, not errors.
                                       juce::StringArray messages;
 
                                       for (auto& warning : loaded.project->getWarnings())
@@ -1893,7 +1899,7 @@ namespace rrs
 
         // Only a clean previous exit (no startup sentinel, no unsaved temp
         // version) may auto-open the last session. Any interruption ALWAYS shows
-        // the dialog below — the user must explicitly Restore or Discard.
+        // the dialog below - the user must explicitly Restore or Discard.
         if (! info.interrupted())
         {
             if (lastSession.existsAsFile())
@@ -2014,7 +2020,7 @@ namespace rrs
 
         // Epic 8 phase 2: build the clip-thumbnail cache for the new session's
         // clips now (off the paint path). LW-2: the live-take thumbnails belong to
-        // the previous session's takes — drop them with it.
+        // the previous session's takes - drop them with it.
         liveThumbnails.clear();
         preloadClipThumbnails();
 
@@ -2033,7 +2039,7 @@ namespace rrs
         dragWindowFrozen = false;
         dragWindowSpan = 0.0;
 
-        // R2-A3d: one diagnostic line per open — clip resolution + audio device —
+        // R2-A3d: one diagnostic line per open - clip resolution + audio device —
         // so a silent session can be explained from the log alone.
         {
             const auto resolution = session.inspectConcertClips();
@@ -2093,7 +2099,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Epic 8 phase 1a — sidebar / lane scroll / height preset state.
+    // Epic 8 phase 1a - sidebar / lane scroll / height preset state.
     //==============================================================================
     void MainComponent::scrollBarMoved (juce::ScrollBar*, double newRangeStart)
     {
@@ -2231,7 +2237,7 @@ namespace rrs
                                                               trackHeightPreset);
 
         // Show the *effective* lane height (what the lanes actually get), not just
-        // the preset — with the 56 px floor + scroll they can differ.
+        // the preset - with the 56 px floor + scroll they can differ.
         juce::String text;
         text << "Lane height: " << laneHeight << " px\n"
              << numTracks << (numTracks == 1 ? " track" : " tracks");
@@ -2296,7 +2302,7 @@ namespace rrs
     void MainComponent::timerCallback()
     {
         // LW-2/M1: once nothing is recording the cached live-take thumbnails are
-        // dead — drop them here (guaranteed to run, so a take's Ptr can never linger
+        // dead - drop them here (guaranteed to run, so a take's Ptr can never linger
         // and the cache can never grow across takes).
         if (liveThumbnails.size() > 0 && ! session.isRecording())
             liveThumbnails.clear();
@@ -2346,7 +2352,7 @@ namespace rrs
     {
         g.fillAll (brand::bgWindow);
 
-        // JIT: ONE window for the whole arrangement this frame — frozen while a take
+        // JIT: ONE window for the whole arrangement this frame - frozen while a take
         // records, so the already-recorded wave cannot move (see
         // `ui/TimelineWindowTracker.h`). The ruler gets the same snapshot pushed, and
         // the mouse handlers refresh it again per event, so painting and hit-testing
@@ -2370,7 +2376,7 @@ namespace rrs
 
             // Epic 8 phase 1a: with vertical scrolling, a lane (or a clip that
             // spills past a scrolled lane) must never be drawn over the ruler
-            // above or the mixer below — clip every lane/clip draw to the
+            // above or the mixer below - clip every lane/clip draw to the
             // arrangement area.
             g.saveState();
             g.reduceClipRegion (trackLaneArea);
@@ -2477,7 +2483,7 @@ namespace rrs
 
                         // LW-1: the take being WRITTEN right now, if any. This also
                         // supplies the "which clip is live" file below, so the input
-                        // device scan happens ONCE per lane per frame — exactly as
+                        // device scan happens ONCE per lane per frame - exactly as
                         // often as before this feature. No new container is built and
                         // no per-pixel allocation happens; the one File copy the
                         // previous code already made per recording track per frame
@@ -2605,7 +2611,7 @@ namespace rrs
 
                         // LW-1/LW-2: the take being written right now has NO clip in
                         // the Edit yet (the engine inserts it only at stop), so the
-                        // growing take is drawn from the Session's live state — through
+                        // growing take is drawn from the Session's live state - through
                         // the SAME path as a real clip, so the WV scale /
                         // normalisation / band layout apply to it unchanged.
                         //
@@ -2614,12 +2620,12 @@ namespace rrs
                         // `clipIndex` to name it (`clipIndex == -1`). A click inside a
                         // live take therefore hits the lane; `mouseDown` swallows it
                         // (selects the track only, never toggling arm) so a click can
-                        // not abort the take — see `clipwave::liveTakeRect`.
+                        // not abort the take - see `clipwave::liveTakeRect`.
                         if (liveTake.has_value())
                         {
                             // DE-DUPLICATION (defensive): the engine drops the recording
                             // context BEFORE it inserts the clip (`applyLastRecording`),
-                            // so today a frame never sees both — this branch guards the
+                            // so today a frame never sees both - this branch guards the
                             // invariant that a file is drawn once even if that ever
                             // changes (and it is what makes the paint path safe to
                             // reorder).
@@ -2712,7 +2718,7 @@ namespace rrs
 
             // Playhead running down the arrangement, using the same x<->time map
             // as the ruler so the two lines up exactly. Not drawn when it lies before
-            // the (frozen, paged) window — pinning it to the left edge would lie.
+            // the (frozen, paged) window - pinning it to the left edge would lie.
             if (session.getEdit() != nullptr && session.getPositionSeconds() >= window.originSeconds)
             {
                 const auto x = (float) Timeline::xForTime (session.getPositionSeconds(),
@@ -2952,7 +2958,7 @@ namespace rrs
 
         // The zoom is FROZEN while a clip is dragged (and kept after the drop): the
         // window only pans so the dragged clip stays reachable. No fit-all re-scale
-        // may happen here — that is what made the whole arrangement look squashed.
+        // may happen here - that is what made the whole arrangement look squashed.
         if (dragWindowFrozen && dragWindowSpan > 0.0)
         {
             const auto margin = juce::jmax (0.5, dragWindowSpan * 0.02);
@@ -3212,7 +3218,7 @@ namespace rrs
 
     double MainComponent::snapThresholdSeconds() const
     {
-        // JIT: the radius is a duration, so it must come from the window's SPAN — using
+        // JIT: the radius is a duration, so it must come from the window's SPAN - using
         // the (growing) timeline length inflated it in pixels for the whole take.
         const auto windowSpan = currentTimelineWindow().spanSeconds;
 
@@ -3267,7 +3273,7 @@ namespace rrs
 
     void MainComponent::mouseDown (const juce::MouseEvent& e)
     {
-        // JIT: this event's window — the same value the last frame drew with (the
+        // JIT: this event's window - the same value the last frame drew with (the
         // tracker only changes at take boundaries / page flips).
         refreshTimelineWindow();
         const auto& window = currentTimelineWindow();
@@ -3352,14 +3358,14 @@ namespace rrs
             }
 
             // Empty lane click selects the track (owner bug fix: a track with no
-            // clips — e.g. after its imported clip was deleted — must still be
+            // clips - e.g. after its imported clip was deleted - must still be
             // targetable by Remove track). Input tracks keep their Epic 1/2
             // click-to-arm behaviour as well.
             selectTrack (index);
 
             // LW-2 (UX guard): the take being written has no clip in the Edit yet, so
             // `hitTestClip` cannot see it and a click inside the growing rectangle
-            // would fall through to the arm toggle below — DISARMING the track and
+            // would fall through to the arm toggle below - DISARMING the track and
             // ABORTING the take the user just clicked on. Swallow it: select the track
             // and say what happened. Same shared geometry as paint(), so the rect the
             // user sees is the rect that swallows the click.
@@ -3420,7 +3426,7 @@ namespace rrs
         // right edge, pan the window by a small step per event (the span/zoom is
         // unchanged, so nothing on screen scales). `refreshTimelineWindow()`
         // applies the offset, which in turn makes `timeForX` at the edge map to a
-        // later time — the clip keeps travelling right.
+        // later time - the clip keeps travelling right.
         if (clipDragMode == ClipDragMode::move && ! session.isRecording())
         {
             // Freeze the zoom for the whole drag: the window may PAN, never re-fit.
@@ -3614,7 +3620,7 @@ namespace rrs
         const auto code = key.getKeyCode();
 
         // Transport/arm hotkeys only act when MainComponent itself owns the
-        // keyboard focus (never when a juce::Button has it — a focused button
+        // keyboard focus (never when a juce::Button has it - a focused button
         // already reacts to Space/R itself) and never while the MIDI piano-roll
         // overlay is open (Space/R would otherwise start the transport/record
         // mid-edit). S/D/L/F (clip edits) are unaffected.
@@ -3643,7 +3649,7 @@ namespace rrs
         }
 
         // RT-9: Cmd/Ctrl+Delete (or Cmd/Ctrl+Backspace) removes the HOVERED track,
-        // else the selected one. Plain Delete stays "delete clip" — the modifier
+        // else the selected one. Plain Delete stays "delete clip" - the modifier
         // keeps the two actions distinct (Mac ⌘⌫, Win/Linux Ctrl+Del). No clash:
         // the only other modified delete-ish shortcut is Cmd+Z (handled above).
         if (mods.isCommandDown()
@@ -3652,11 +3658,11 @@ namespace rrs
             // M2: never act while the MIDI piano-roll overlay is open (the piano
             // roll only consumes the BARE Delete, so Cmd+Delete would otherwise
             // bubble up here and delete a track mid-edit), and only when this
-            // component owns the focus — the same gate as the transport hotkeys.
+            // component owns the focus - the same gate as the transport hotkeys.
             if (! transportHotkeysAllowed)
                 return true;
 
-            // M1: auto-repeat guard, like every other destructive hotkey — holding
+            // M1: auto-repeat guard, like every other destructive hotkey - holding
             // the key must not delete several tracks in a row.
             if (isRepeat (code))
                 return true;
@@ -3793,7 +3799,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Epic 8 phase 1b — in-lane controls (gutter).
+    // Epic 8 phase 1b - in-lane controls (gutter).
     //==============================================================================
     track_lane::LaneControl MainComponent::laneControlAt (int trackIndex, juce::Point<int> p) const
     {
@@ -3821,7 +3827,7 @@ namespace rrs
                 if (! armEnabled)
                 {
                     // Explain WHY an input track is not armable: unassigned
-                    // ("No input") or a concrete channel problem — never a silent
+                    // ("No input") or a concrete channel problem - never a silent
                     // no-op (RT-2b D1/D2, RT-4).
                     const auto problem = session.getTrackInputProblem (trackIndex);
 
@@ -4237,7 +4243,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Epic 8 phase 2 — clip waveforms.
+    // Epic 8 phase 2 - clip waveforms.
     //==============================================================================
     te::SmartThumbnail* MainComponent::ensureClipThumbnail (const juce::File& file)
     {
@@ -4275,7 +4281,7 @@ namespace rrs
     void MainComponent::preloadClipThumbnails()
     {
         // Create the thumbnails for every clip now, so paint() only ever looks
-        // them up (no SmartThumbnail construction inside a frame — it is
+        // them up (no SmartThumbnail construction inside a frame - it is
         // message-thread-only and can read files).
         for (int t = 0; t < session.getNumAudioTracks(); ++t)
             for (const auto& clip : session.getClips (t))
@@ -4313,7 +4319,7 @@ namespace rrs
                 it = clipThumbnails.erase (it);
         }
 
-        // 2) Evict least-recently-used entries while over the cap — never clear
+        // 2) Evict least-recently-used entries while over the cap - never clear
         //    the whole map (that would re-read every file on the next frame).
         constexpr int cap = 128;
 
@@ -4354,7 +4360,7 @@ namespace rrs
                                             (float) r.getWidth(), 1.0f));
 
         // Thumbnail: the engine's live recording thumbnail for the take being
-        // written, otherwise a cached SmartThumbnail (looked up only — created off
+        // written, otherwise a cached SmartThumbnail (looked up only - created off
         // the paint path in preloadClipThumbnails()).
         juce::AudioThumbnailBase* thumb = nullptr;
         double fileLength = 0.0;
@@ -4365,7 +4371,7 @@ namespace rrs
             {
                 // LW-2/M1: `liveThumbnails` holds one Ptr PER TAKE FILE, so drawing
                 // several recording tracks in the same frame re-runs `getThumbnailFor`
-                // at most once per file per take — never once per frame (see
+                // at most once per file per take - never once per frame (see
                 // ui/LiveTakeThumbnails.h). Insertions only happen when a NEW take
                 // file appears; the cache is cleared when recording stops.
                 if (auto* liveThumb = liveThumbnails.get (audio.engine(), clip.sourceFile))
@@ -4408,7 +4414,7 @@ namespace rrs
             clipwave::drawClipWaveform (g, params);
         }
 
-        // Loop iteration hairlines (spec §5.1) — drawn whenever the iteration
+        // Loop iteration hairlines (spec §5.1) - drawn whenever the iteration
         // length is known, independent of the wave block above.
         if (clip.isLooping && thumb != nullptr && fileLength > clip.offsetSeconds + 1.0e-6)
         {
@@ -4605,7 +4611,7 @@ namespace rrs
         // Groups: [New][Open][Concert][Save][Save As] · [Close][Import][Normalize]
         // [Export][Export region][Clear region][Stems][Plugins][Routing]
         // [Add track][Remove track][MIDI track][Piano roll] · [Settings][About]
-        // — all icon-only now. ONE array carries the group of each button: two
+        // - all icon-only now. ONE array carries the group of each button: two
         // parallel arrays previously drifted (20 buttons vs 19 groups) and read
         // past the end of `groups` on every layout.
         struct GroupedButton

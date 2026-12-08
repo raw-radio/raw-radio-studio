@@ -1,4 +1,4 @@
-// raw-radio-studio — Inputs / Tracks panels (Epic 9, stage R2b-1).
+// raw-radio-studio - Inputs / Tracks panels (Epic 9, stage R2b-1).
 
 #include "InputsTracksPanel.h"
 
@@ -378,7 +378,7 @@ namespace rrs
         session.setInputTrackModel (model);
 
         // R2b-2: keep the ENGINE in step with the model right away (tracks, mono
-        // channel per input, names, arm) — the input layout then settles in the
+        // channel per input, names, arm) - the input layout then settles in the
         // background, so pressing Record later is not the first thing that creates
         // the tracks.
         session.applyInputTrackModelToEngine();
@@ -421,6 +421,30 @@ namespace rrs
 
     void InputsTracksPanel::onInputTrim (int hardwareInput, float db)
     {
+        if (db > 0.01f)
+        {
+            // SAFETY (P0): a positive trim lifts the monitor level as well.
+            juce::Component::SafePointer<InputsTracksPanel> safeThis (this);
+            juce::AlertWindow::showOkCancelBox (
+                juce::MessageBoxIconType::WarningIcon,
+                "Input trim above 0 dB",
+                "Boosting the input also raises the monitor level and can feed back "
+                "acoustically. Use HEADPHONES, never speakers.\n\nContinue?",
+                "Boost", "Cancel", nullptr,
+                juce::ModalCallbackFunction::create ([safeThis, hardwareInput, db] (int result)
+                {
+                    if (safeThis == nullptr)
+                        return;
+
+                    if (result == 1)
+                        safeThis->session.setInputTrimDb (hardwareInput, db, true);
+
+                    safeThis->refreshStructure();
+                }));
+            refreshStructure();
+            return;
+        }
+
         if (! session.setInputTrimDb (hardwareInput, db))
         {
             report ("Could not set the input trim.", true);
@@ -518,9 +542,16 @@ namespace rrs
     {
         session.setMonitoringMode (modeIndex == 2 ? Session::MonitoringMode::studio
                                                   : Session::MonitoringMode::console);
-        report (modeIndex == 2 ? "Monitoring: studio soft monitor."
-                               : "Monitoring: desk only (studio output silent).",
-                false);
+
+        if (modeIndex == 2 && session.isMonitorFeedbackRisk())
+            report ("Monitoring ON: input and output are the SAME device - use "
+                    "HEADPHONES only, speakers will feed back.",
+                    true);
+        else
+            report (modeIndex == 2 ? "Monitoring: studio soft monitor (use headphones)."
+                                   : "Monitoring: desk only (studio output silent).",
+                    false);
+
         refreshStructure();
     }
 

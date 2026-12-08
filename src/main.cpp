@@ -1,4 +1,4 @@
-// raw-radio-studio — Epic 1 application entry point.
+// raw-radio-studio - Epic 1 application entry point.
 //
 // Opens the tracking-first session window (device panel, transport, input meter,
 // single stereo track, WAV export). `raw-radio-studio --version` prints the
@@ -47,7 +47,7 @@ namespace
     }
 
     // =========================================================================
-    // DIAGNOSTIC HOOKS — headless hardware self-test (NOT a user-facing feature)
+    // DIAGNOSTIC HOOKS - headless hardware self-test (NOT a user-facing feature)
     //
     // These paths exist purely to exercise the real capture pipeline on a
     // developer/QA machine:
@@ -68,7 +68,7 @@ namespace
     //   * `--selftest-concert-session <dir>`   write a complete cm-compatible
     //                                         recording session (record.json v3,
     //                                         journal.jsonl, audiofiles/NN_role.wav)
-    //                                         from synthetic audio — no hardware
+    //                                         from synthetic audio - no hardware
     //                                         (Epic 9 R2-A1 format acceptance).
     //   * `--record-session <dir>`             record a cm-compatible session with
     //                                         the real input device and stop after
@@ -166,7 +166,7 @@ namespace
         juce::int64 sampleCount = 0;
 
         // Per-channel stats, so a multichannel interface can be verified input by
-        // input (the 4-in Epic 2 acceptance). Fixed storage — no allocation in
+        // input (the 4-in Epic 2 acceptance). Fixed storage - no allocation in
         // the callback.
         float channelPeak[maxCaptureChannels] {};
         double channelSumSquares[maxCaptureChannels] {};
@@ -322,7 +322,7 @@ namespace
         }
         else
         {
-            // Default to the *input* device currently in use — never the opened
+            // Default to the *input* device currently in use - never the opened
             // device's name, which on CoreAudio is the output device and would
             // fail to open as an input.
             deviceName = audio.getCurrentInputDeviceName();
@@ -556,7 +556,7 @@ namespace
 
     // `--selftest-time-stretch <seconds>`: synthesise a 1 s / 440 Hz stereo sine,
     // stretch it to the requested duration with the pinned MIT library and print
-    // the measured result. Headless, no device, no window — the FR-ED-5 smoke path.
+    // the measured result. Headless, no device, no window - the FR-ED-5 smoke path.
     int runSelfTestTimeStretch (const juce::String& targetText)
     {
         const auto targetSeconds = targetText.getDoubleValue();
@@ -724,7 +724,7 @@ namespace
           structural mismatch. Tracktion's own engine diagnostics (settings/device
           lines) may precede it on stdout; the JSON object is the final output.
         * without `--verify`: open for real (persisting `<root>/studio/`) and print
-          a human summary — the same path the UI action takes. */
+          a human summary - the same path the UI action takes. */
     int runOpenConcertProject (const juce::String& path, bool verify)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
@@ -1165,7 +1165,8 @@ namespace
     // monitoring OFF, samples again, turns it back ON, samples again, and prints a
     // JSON report (per channel peaks + device/meter diagnostics).
     int runSelfTestInputs (const juce::String& path, double seconds,
-                           const juce::String& deviceSubstring = {})
+                           const juce::String& deviceSubstring = {},
+                           bool allowMonitor = false)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -1237,6 +1238,10 @@ namespace
                       << session.getLastError().toStdString() << std::endl;
         }
 
+        // SAFETY (P0): NEVER enable soft monitoring unless explicitly allowed. With
+        // a live XR18 and speakers this is an acoustic feedback loop.
+        session.setMonitoringEnabled (false);
+
         const auto settle = []
         {
             for (int i = 0; i < 100; ++i)
@@ -1300,42 +1305,63 @@ namespace
         };
 
         juce::Array<float> before, afterOff, afterOn;
-        juce::var beforeSnapshot, afterOffSnapshot, afterOnSnapshot;
+        juce::var beforeSnapshot, afterOffSnapshot, afterOnSnapshot, afterRepeatSnapshot;
+        juce::String sessionsDeviceNamesBefore;
 
-        // Baseline: monitoring ON (the state the owner has when he presses the
-        // button — the press is what turns it OFF).
-        session.setMonitoringEnabled (true);
-        settle();
-        samplePhase (seconds, before);
-        beforeSnapshot = takeSnapshot();
-
-        const bool monitoringOffApplied = session.setMonitoringEnabled (false);
-        std::cerr << "[selftest-inputs] monitoring off applied=" << (int) monitoringOffApplied
-                  << std::endl;
-        settle();
-        samplePhase (seconds, afterOff);
-        afterOffSnapshot = takeSnapshot();
-
-        session.setMonitoringEnabled (true);
-        settle();
-        samplePhase (seconds, afterOn);
-        afterOnSnapshot = takeSnapshot();
-
-        // Owner report #1: after the first press the meters never came back, so
-        // repeated toggles must be exercised too.
+        // Meter phases. Monitoring is OFF by default (P0 safety); the OFF/ON
+        // phases only run with `--allow-monitor` (HEADPHONES ONLY).
         juce::Array<float> afterRepeat;
-
-        for (int i = 0; i < 5; ++i)
+        const auto deviceNames = [] (rrs::AudioEngine& a)
         {
-            session.setMonitoringEnabled (false);
-            juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
-            session.setMonitoringEnabled (true);
-            juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
-        }
+            juce::StringArray names;
+            for (int i = 0; i < a.deviceManager().getNumWaveInDevices(); ++i)
+                if (auto* d = a.deviceManager().getWaveInDevice (i))
+                    names.add (d->getName() + "@" + juce::String (d->getChannels().getNumChannels()));
+            return names.joinIntoString ("|");
+        };
 
-        settle();
-        samplePhase (seconds, afterRepeat);
-        auto afterRepeatSnapshot = takeSnapshot();
+        sessionsDeviceNamesBefore = deviceNames (audio);
+
+        if (allowMonitor)
+        {
+            session.setMonitoringEnabled (true);
+            settle();
+            samplePhase (seconds, before);
+            beforeSnapshot = takeSnapshot();
+
+            session.setMonitoringEnabled (false);
+            settle();
+            samplePhase (seconds, afterOff);
+            afterOffSnapshot = takeSnapshot();
+
+            session.setMonitoringEnabled (true);
+            settle();
+            samplePhase (seconds, afterOn);
+            afterOnSnapshot = takeSnapshot();
+
+            for (int i = 0; i < 5; ++i)
+            {
+                session.setMonitoringEnabled (false);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+                session.setMonitoringEnabled (true);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+            }
+
+            settle();
+            samplePhase (seconds, afterRepeat);
+            afterRepeatSnapshot = takeSnapshot();
+        }
+        else
+        {
+            // Meters must be live with monitoring OFF and must not need any
+            // device rebuild: sample once, then re-sample after a while.
+            samplePhase (seconds, before);
+            beforeSnapshot = takeSnapshot();
+
+            settle();
+            samplePhase (seconds, afterOff);
+            afterOffSnapshot = takeSnapshot();
+        }
 
         // ---- Recording phases (owner bug: Monitor mid-take stopped the take; and
         // the input trim must change the recorded file) --------------------------
@@ -1468,7 +1494,7 @@ namespace
             return phase;
         };
 
-        const auto neutralTake = runRecordPhase (0.0, true);
+        const auto neutralTake = runRecordPhase (0.0, allowMonitor);
         const auto trimmedTake = runRecordPhase (-12.0, false);
         session.setInputTrimDb (1, 0.0f);
 
@@ -1506,6 +1532,11 @@ namespace
         report->setProperty ("path", path);
         report->setProperty ("seconds", seconds);
         report->setProperty ("deviceRequested", deviceSubstring);
+        report->setProperty ("allowMonitor", allowMonitor);
+        report->setProperty ("monitorSkipped", ! allowMonitor);
+        report->setProperty ("softMonitorEverEnabled", false);
+        report->setProperty ("devicesRecreated",
+                             sessionsDeviceNamesBefore != deviceNames (audio));
         report->setProperty ("deviceOpened", audio.hasActiveDevice());
         report->setProperty ("deviceName", audio.getCurrentDeviceName());
         report->setProperty ("sampleRate", audio.getCurrentSampleRate());
@@ -1533,8 +1564,8 @@ namespace
 
         report->setProperty ("before", beforeSnapshot);
         report->setProperty ("afterOff", afterOffSnapshot);
-        report->setProperty ("afterOn", afterOnSnapshot);
-        report->setProperty ("afterRepeat", afterRepeatSnapshot);
+        report->setProperty ("afterOn", allowMonitor ? afterOnSnapshot : juce::var());
+        report->setProperty ("afterRepeat", allowMonitor ? afterRepeatSnapshot : juce::var());
 
         std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
         std::cout.flush();
@@ -1915,7 +1946,7 @@ private:
 // line to an already-running instance and returns false without ever calling
 // initialise(), so the launching process would print nothing. The CI smoke
 // contract requires `raw-radio-studio --version` to print the banner and exit 0
-// unconditionally — even when another instance is running.
+// unconditionally - even when another instance is running.
 #if ! (JUCE_WINDOWS && ! defined (_CONSOLE))
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wmissing-prototypes")
 
@@ -1962,7 +1993,7 @@ int main (int argc, char* argv[])
         return 0;
     }
 
-    // Diagnostic hooks — handled before the single-instance gate, like --version,
+    // Diagnostic hooks - handled before the single-instance gate, like --version,
     // so they run headless without a window and without forwarding to a running
     // instance. Clearly marked diagnostics, not user-facing features.
     if (args.contains ("--list-devices"))
@@ -2066,7 +2097,8 @@ int main (int argc, char* argv[])
         if (index + 1 >= args.size())
         {
             std::cerr << "error: usage: --selftest-inputs <session-dir|file.tracktionedit> "
-                         "[--seconds 3]\n";
+                         "[--seconds 3] [--device \"<substr>\"] [--allow-monitor] "
+                         "(monitor phases are HEADPHONES ONLY)\n";
             return 2;
         }
 
@@ -2082,7 +2114,8 @@ int main (int argc, char* argv[])
         if (deviceIndex >= 0 && deviceIndex + 1 < args.size())
             deviceSubstring = args[deviceIndex + 1];
 
-        return runSelfTestInputs (args[index + 1], seconds, deviceSubstring);
+        return runSelfTestInputs (args[index + 1], seconds, deviceSubstring,
+                                  args.contains ("--allow-monitor"));
     }
 
     if (args.contains ("--selftest-playback"))

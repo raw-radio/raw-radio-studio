@@ -359,7 +359,11 @@ namespace rrs
             bound to that input through Tracktion's input gain (which is BEFORE the
             record tap and the monitor bus, so it changes the recorded file and what
             is heard) and to the input meters. Persists in the model. */
-        bool setInputTrimDb (int hardwareInput, float db);
+        bool setInputTrimDb (int hardwareInput, float db, bool confirmPositive = false);
+
+        /** True when the input and the output are the SAME device: soft monitoring
+            then feeds the speakers straight back into the microphones. */
+        bool isMonitorFeedbackRisk() const;
 
         /** R2b-2 "New track from this input": appends (or inserts after
             `afterTrackIndex`) a model track on the same input, arm OFF, plus its
