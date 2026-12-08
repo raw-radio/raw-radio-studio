@@ -59,6 +59,8 @@ namespace rrs
         };
 
         std::vector<Bar> bars;
+        /** R4-3: max gain reduction of the monitor limiter since the last tick. */
+        float limiterGrDb = 0.0f;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MeterPanel)
     };

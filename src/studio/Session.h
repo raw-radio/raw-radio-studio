@@ -23,6 +23,7 @@
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
+#include "MonitorLimiter.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
 #include "MeterCache.h"
@@ -354,6 +355,16 @@ namespace rrs
             per model track, maps each track to its mono hardware channel (or None),
             applies the name and the arm state. Never deletes tracks or clips. */
         bool applyInputTrackModelToEngine();
+
+        /** R4-3: MONITOR-ONLY master limiter (never in the render). */
+        void setMonitorLimiterEnabled (bool);
+        bool isMonitorLimiterEnabled() const noexcept;
+        void setMonitorLimiterCeilingDb (float db);
+        float getMonitorLimiterCeilingDb() const noexcept;
+        /** Peak gain reduction since the last call (dB), max-hold. */
+        float readMonitorLimiterGainReductionDb();
+        void storeMonitorLimiterState();
+        void loadMonitorLimiterState();
 
         /** Sets the digital trim (dB) of a MODEL input: applied to every track
             bound to that input through Tracktion's input gain (which is BEFORE the
@@ -1559,6 +1570,7 @@ namespace rrs
             no locks, no I/O. */
         struct InputTap final : public juce::AudioIODeviceCallback
         {
+            MonitorLimiter limiter;
             InputTap (InputLevels& l, std::atomic<float>* trim) : levels (l), trimGain (trim) {}
 
             void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
@@ -1566,7 +1578,12 @@ namespace rrs
                                                    float* const*, int, int numSamples,
                                                    const juce::AudioIODeviceCallbackContext&) override;
 
-            void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+            void audioDeviceAboutToStart (juce::AudioIODevice* device) override
+            {
+                if (device != nullptr)
+                    limiter.prepare (device->getCurrentSampleRate(),
+                                     device->getCurrentBufferSizeSamples(), 2);
+            }
             void audioDeviceStopped() override {}
 
             InputLevels& levels;

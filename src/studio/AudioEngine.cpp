@@ -175,6 +175,7 @@ namespace rrs
 
     //==============================================================================
     AudioEngine::AudioEngine (bool useAudioDevices)
+        : useAudioDevices (useAudioDevices)
     {
         // A custom EngineBehaviour directs recordings into the session folder;
         // the default UIBehaviour (nullptr -> default) shows JUCE alert windows

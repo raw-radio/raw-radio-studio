@@ -52,6 +52,8 @@ namespace rrs
         // owner's monitor gate (do not soft-monitor the input being recorded).
         const juce::Identifier idMonitoringMode { "rrsMonitoringMode" };
         const juce::Identifier idMonitorGate { "rrsMonitorGate" };
+        // R4-3: monitor-only limiter state { enabled, ceilingDb }.
+        const juce::Identifier idMonitorLimiter { "rrsMonitorLimiter" };
 
         // Epic 9: marks an engine marker clip as an imported REGION. Tracktion has
         // no point/region flag, and the engine substitutes a bar for a zero-length
@@ -472,6 +474,7 @@ namespace rrs
         // and the persisted monitor mode/gate.
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
+        loadMonitorLimiterState();
         ensureInputChannelsOpen();
 
         startTimerHz (10);
@@ -6347,6 +6350,7 @@ namespace rrs
         audio.behaviour().setRecordingsDirectory (paths::recordingsDirectoryFor (file));
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
+        loadMonitorLimiterState();
         ensureInputChannelsOpen();
         splitRequestAttempts = 0; // fresh session: reset the split-retry budget
         sendChangeMessage();
@@ -7023,6 +7027,78 @@ namespace rrs
         return true;
     }
 
+    void Session::storeMonitorLimiterState()
+    {
+        if (edit == nullptr || inputTap == nullptr)
+            return;
+
+        auto* object = new juce::DynamicObject();
+        object->setProperty ("enabled", inputTap->limiter.isEnabled());
+        object->setProperty ("ceilingDb", (double) inputTap->limiter.getCeilingDb());
+        edit->state.setProperty (idMonitorLimiter, juce::JSON::toString (juce::var (object), true),
+                                 nullptr);
+    }
+
+    void Session::loadMonitorLimiterState()
+    {
+        if (inputTap == nullptr)
+            return;
+
+        if (edit == nullptr)
+        {
+            inputTap->limiter.setEnabled (true);
+            inputTap->limiter.setCeilingDb (MonitorLimiter::defaultCeilingDb);
+            return;
+        }
+
+        const auto stored = edit->state.getProperty (idMonitorLimiter).toString();
+
+        if (stored.isEmpty())
+            return;
+
+        const auto value = juce::JSON::parse (stored);
+
+        if (auto* object = value.getDynamicObject())
+        {
+            inputTap->limiter.setEnabled ((bool) object->getProperty (juce::Identifier ("enabled")));
+            inputTap->limiter.setCeilingDb ((float) (double) object->getProperty (juce::Identifier ("ceilingDb")));
+        }
+    }
+
+    void Session::setMonitorLimiterEnabled (bool shouldEnable)
+    {
+        if (inputTap != nullptr)
+            inputTap->limiter.setEnabled (shouldEnable);
+
+        storeMonitorLimiterState();
+        sendChangeMessage();
+    }
+
+    bool Session::isMonitorLimiterEnabled() const noexcept
+    {
+        return inputTap != nullptr && inputTap->limiter.isEnabled();
+    }
+
+    void Session::setMonitorLimiterCeilingDb (float db)
+    {
+        if (inputTap != nullptr)
+            inputTap->limiter.setCeilingDb (db);
+
+        storeMonitorLimiterState();
+        sendChangeMessage();
+    }
+
+    float Session::getMonitorLimiterCeilingDb() const noexcept
+    {
+        return inputTap != nullptr ? inputTap->limiter.getCeilingDb()
+                                   : MonitorLimiter::defaultCeilingDb;
+    }
+
+    float Session::readMonitorLimiterGainReductionDb()
+    {
+        return inputTap != nullptr ? inputTap->limiter.getAndClearGainReductionDb() : 0.0f;
+    }
+
     bool Session::isMonitorFeedbackRisk() const
     {
         const auto input = audio.getCurrentInputDeviceName();
@@ -7138,6 +7214,10 @@ namespace rrs
                 modelNeedsInputs = true;
                 break;
             }
+
+        // Headless/test engines drive hosted devices directly: never re-open.
+        if (! audio.isUsingAudioDevices())
+            return;
 
         if (! modelNeedsInputs || audio.getNumActiveInputChannels() > 0)
             return;
@@ -8011,15 +8091,29 @@ namespace rrs
             levels.pushScaled (ch, pointer, 1, numSamples, gain);
         }
 
-        // SAFETY (P0): hard clamp the studio output at -1 dBFS. A monitor/PA
-        // feedback loop must never leave the app at full scale; this runs as the
-        // LAST device callback (registered after the engine's) and cannot clip.
-        constexpr float ceiling = 0.8912509f;      // -1 dBFS
+        // R4-3: MONITOR-ONLY limiter at the very end of the output. Library DSP
+        // (`juce::dsp::Limiter`), never in the edit, so exports are unaffected.
+        bool aliasesInput = false;
 
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-            if (auto* out = outputChannelData[ch])
-                for (int i = 0; i < numSamples; ++i)
-                    out[i] = juce::jlimit (-ceiling, ceiling, out[i]);
+        for (int ch = 0; ch < juce::jmin (numOutputChannels, numInputChannels); ++ch)
+            if (inputChannelData[ch] == outputChannelData[ch])
+                aliasesInput = true;
+
+        if (limiter.isEnabled() && limiter.isPrepared() && ! aliasesInput)
+        {
+            limiter.process (outputChannelData, numOutputChannels, numSamples);
+        }
+        else if (! limiter.isPrepared())
+        {
+            // Until the device has started (no sample rate yet) keep the old hard
+            // safety clamp; once the limiter is live it is the only protection.
+            constexpr float ceiling = 0.8912509f;      // -1 dBFS
+
+            for (int ch = 0; ch < numOutputChannels; ++ch)
+                if (auto* out = outputChannelData[ch])
+                    for (int i = 0; i < numSamples; ++i)
+                        out[i] = juce::jlimit (-ceiling, ceiling, out[i]);
+        }
     }
 
 

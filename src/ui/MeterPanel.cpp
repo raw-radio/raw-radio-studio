@@ -80,6 +80,7 @@ namespace rrs
             inputPeak = juce::jmax (inputPeak, reading.peak);
         }
 
+        limiterGrDb = session.readMonitorLimiterGainReductionDb();
         const auto master = session.peekMasterMeter();
         const auto masterPeak = juce::Decibels::decibelsToGain (master.peakDb[0], silentDb);
         const auto masterPeakR = juce::Decibels::decibelsToGain (master.peakDb[1], silentDb);
@@ -145,10 +146,23 @@ namespace rrs
 
         const auto rowHeight = juce::jmax (3, bounds.getHeight() / (int) bars.size());
 
+        auto summaryRow = bounds.getHeight() > rowHeight * (int) bars.size() + 14
+                              ? bounds.removeFromBottom (12)
+                              : juce::Rectangle<int>();
+
         for (auto& bar : bars)
         {
             auto row = bounds.removeFromTop (rowHeight);
             drawBar (g, row.reduced (0, 1), bar.caption, bar.peak, bar.hold);
+        }
+
+        if (! summaryRow.isEmpty() && source == meterpanel::Source::master)
+        {
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::monoRegular (10.0f));
+            g.drawText (juce::String ("LIM ") + juce::String (session.getMonitorLimiterCeilingDb(), 1)
+                            + " dB  GR " + juce::String (limiterGrDb, 1),
+                        summaryRow, juce::Justification::centredLeft);
         }
     }
 

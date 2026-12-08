@@ -153,6 +153,10 @@ namespace rrs
         juce::String applyInputDeviceSetup (const juce::String& deviceName);
 
         bool hasActiveDevice() const;
+
+        /** False for the headless/test engine (`AudioEngine(false)`), which never
+            opens a real device (hosted test devices are driven directly). */
+        bool isUsingAudioDevices() const noexcept               { return useAudioDevices; }
         double getEstimatedRoundTripLatencyMs() const;
 
         //==============================================================================
@@ -165,6 +169,7 @@ namespace rrs
 
 
         std::unique_ptr<tracktion::Engine> enginePtr;
+        bool useAudioDevices = true;
         juce::String lastError;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)

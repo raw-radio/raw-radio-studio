@@ -205,6 +205,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
+    src/studio/MonitorLimiter.cpp
     src/studio/InputTrackModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
@@ -292,6 +293,7 @@ target_link_libraries(raw_radio_studio PRIVATE
     juce::juce_audio_devices
     juce::juce_audio_utils
     juce::juce_cryptography
+    juce::juce_dsp
     juce::juce_gui_extra
     juce::juce_recommended_warning_flags
     Threads::Threads)
@@ -331,6 +333,7 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
+    src/studio/MonitorLimiter.cpp
     src/studio/InputTrackModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
@@ -356,6 +359,7 @@ target_link_libraries(raw_radio_studio_tests PRIVATE
     rrs_signalsmith_stretch
     juce::juce_audio_formats
     juce::juce_cryptography
+    juce::juce_dsp
     juce::juce_graphics
     juce::juce_core
     juce::juce_recommended_warning_flags)
@@ -385,6 +389,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/ConcertRecordSetup.cpp
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
+    src/studio/MonitorLimiter.cpp
     src/studio/InputTrackModel.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
@@ -431,6 +436,7 @@ target_link_libraries(raw_radio_studio_integration_tests PRIVATE
     tracktion::tracktion_graph
     juce::juce_audio_utils
     juce::juce_cryptography
+    juce::juce_dsp
     juce::juce_gui_extra
     juce::juce_recommended_warning_flags
     Threads::Threads)

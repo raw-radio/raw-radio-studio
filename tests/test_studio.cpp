@@ -20,6 +20,7 @@
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
+#include "studio/MonitorLimiter.h"
 #include "studio/InputTrackModel.h"
 #include "studio/ConcertRecording.h"
 #include "studio/InputMapping.h"
@@ -5616,4 +5617,57 @@ TEST_CASE ("Timeline view: the recording frame update keeps the span while the s
     // After the stop nothing re-fits either.
     const auto stopped = updateFrame (view, true, 120.0, 120.0);
     CHECK (stopped.spanSeconds == doctest::Approx (60.0));
+}
+
+//==============================================================================
+// R4-3: the MONITOR limiter (library juce::dsp::Limiter) holds an overload at its
+// ceiling; disabling it lets the signal through untouched.
+TEST_CASE ("monitor limiter: +12 dB overload is held at -1 dBFS and reports gain reduction")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 512, 2);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    constexpr int numSamples = 512;
+    juce::AudioBuffer<float> buffer (2, numSamples);
+    const auto overload = juce::Decibels::decibelsToGain (12.0f);   // +12 dBFS
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            buffer.setSample (ch, i, overload * (i % 2 == 0 ? 1.0f : -1.0f));
+
+    float peak = 0.0f;
+    float gr = 0.0f;
+
+    // Prime the limiter (its first block only settles the detectors) then measure.
+    for (int block = 0; block < 8; ++block)
+    {
+        // Re-fill every block: re-processing the limiter's own output would keep
+        // attenuating it and the test would measure that, not the limiter.
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < numSamples; ++i)
+                buffer.setSample (ch, i, overload * (i % 2 == 0 ? 1.0f : -1.0f));
+
+        limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
+        peak = buffer.getMagnitude (0, numSamples);
+        gr = juce::jmax (gr, limiter.getAndClearGainReductionDb());
+    }
+
+    const auto peakDb = juce::Decibels::gainToDecibels (peak, -100.0f);
+    INFO ("peak " << peakDb << " dBFS, GR " << gr << " dB");
+    CHECK (peakDb <= -0.5f);                 // never above the -1 dBTP ceiling area
+    CHECK (peakDb >= -3.0f);                 // ...and not gated to silence
+    CHECK (gr > 1.0f);
+
+    // Disabled: transparent.
+    limiter.setEnabled (false);
+    buffer.clear();
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            buffer.setSample (ch, i, 0.5f);
+
+    limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
+    CHECK (buffer.getMagnitude (0, numSamples) == doctest::Approx (0.5f));
 }
