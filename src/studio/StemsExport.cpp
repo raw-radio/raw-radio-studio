@@ -4,6 +4,8 @@
 
 #include "AudioEngine.h"
 
+#include <algorithm>
+
 namespace rrs
 {
     namespace te = tracktion;
@@ -90,7 +92,8 @@ namespace rrs
 
     std::shared_ptr<StemsExport::Handle>
         StemsExport::start (te::Edit& edit, const juce::File& directory,
-                            CompletionCallback callback, bool includeMaster)
+                            CompletionCallback callback, bool includeMaster,
+                            const std::vector<int>& trackIndices)
     {
         auto alive = std::make_shared<std::atomic<bool>> (true);
         auto queue = std::make_shared<te::RenderQueue>();
@@ -124,9 +127,17 @@ namespace rrs
 
         // One stem per track carrying clips (input/record tracks and imported
         // backing tracks). Empty bus/return tracks are skipped.
-        for (auto* track : te::getAudioTracks (edit))
+        const auto tracks = te::getAudioTracks (edit);
+
+        for (int trackIndex = 0; trackIndex < tracks.size(); ++trackIndex)
         {
+            auto* track = tracks[trackIndex];
+
             if (track == nullptr || track->getClips().isEmpty())
+                continue;
+
+            if (! trackIndices.empty()
+                && std::find (trackIndices.begin(), trackIndices.end(), trackIndex) == trackIndices.end())
                 continue;
 
             te::RenderSpecification spec;

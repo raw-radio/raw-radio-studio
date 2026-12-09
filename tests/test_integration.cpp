@@ -10326,3 +10326,63 @@ TEST_CASE ("solo is bypassed in renders; fader measured by render")
 
     session.close();
 }
+
+//==============================================================================
+// R4: export a SELECTION of tracks (2 of 3) and never include the monitor limiter.
+TEST_CASE ("stems export: selected tracks only, monitor limiter not in the render")
+{
+    auto dir = scratchDirectory ("stems-selection");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Sel.tracktionedit")));
+
+    // A deliberately hot tone: the MONITOR limiter (device callback) must never
+    // touch an offline render.
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.9f);
+    REQUIRE (tone.existsAsFile());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.importAudioFile (tone));
+
+    const auto outDir = dir.getChildFile ("out");
+    std::atomic<bool> done { false };
+    int files = -1;
+
+    std::shared_ptr<StemsExport::Handle> handle = StemsExport::start (
+        *session.getEdit(), outDir,
+        [&done, &files] (bool ok, juce::File, int numFiles, juce::String)
+        {
+            done.store (true);
+            files = ok ? numFiles : -1;
+        },
+        /*includeMaster*/ false,
+        /*trackIndices*/ { session.getNumAudioTracks() - 2, session.getNumAudioTracks() - 1 });
+
+    for (int i = 0; i < 1200 && ! done.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    REQUIRE (done.load());
+    handle.reset();
+
+    REQUIRE (files == 2);
+
+    const auto wavs = outDir.findChildFiles (juce::File::findFiles, false, "*.wav");
+    CHECK (wavs.size() == 2);
+
+    for (auto& file : wavs)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples / 2);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&buffer, 0, num, reader->lengthInSamples / 2, true, true));
+        const auto peak = buffer.getMagnitude (0, num);
+        INFO ("stem " << file.getFileName() << " peak " << peak);
+        CHECK (peak > 0.5f);      // the hot tone survived (no monitor limiter)
+        CHECK (peak <= 1.0f);
+    }
+
+    session.close();
+}
