@@ -63,6 +63,10 @@ namespace rrs
         /** Peak gain reduction since the last read (dB, >= 0), max-hold. */
         float getAndClearGainReductionDb() noexcept         { return grMax.exchange (0.0f); }
 
+        /** Non-destructive GR read (the meter panels use this so a hidden panel
+            cannot "eat" the value the visible one needs). Decays in `process()`. */
+        float peekGainReductionDb() const noexcept          { return grMax.load (std::memory_order_relaxed); }
+
     private:
         bool prepared = false;
         std::atomic<bool> enabled { true };

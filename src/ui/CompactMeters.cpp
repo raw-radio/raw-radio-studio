@@ -108,7 +108,7 @@ namespace rrs
             decay (outBars[ch]);
         }
 
-        grDb = session.readMonitorLimiterGainReductionDb();
+        grDb = session.peekMonitorLimiterGainReductionDb();
         repaint();
     }
 

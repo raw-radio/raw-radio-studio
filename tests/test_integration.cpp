@@ -2851,45 +2851,248 @@ TEST_CASE ("stems cancel fires the completion exactly once")
     Session session (audio);
     REQUIRE (session.createNew (dir.getChildFile ("Stems.tracktionedit")));
 
-    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 0.5, 0.3f);
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 3.0, 0.3f);
     REQUIRE (wav.existsAsFile());
 
     auto* track = session.getTrack (0);
     REQUIRE (track != nullptr);
     track->insertWaveClip ("take", wav,
-                           { { te::TimePosition(), te::TimeDuration::fromSeconds (0.5) }, {} },
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (3.0) }, {} },
                            false);
     session.getEdit()->restartPlayback();
     REQUIRE (! session.getClips (0).empty());
 
-    int completions = 0;
-    bool lastSuccess = true;
+    struct State { int completions = 0; bool lastSuccess = true; };
+    auto state = std::make_shared<State>();
 
-    auto handle = rrs::StemsExport::start (
-        *session.getEdit(), dir.getChildFile ("out"),
-        [&completions, &lastSuccess] (bool success, juce::File, int, juce::String)
-        {
-            ++completions;
-            lastSuccess = success;
-        },
-        /*includeMaster*/ true, {});
+    auto callback = [state] (bool success, juce::File, int, juce::String)
+    {
+        ++state->completions;
+        state->lastSuccess = success;
+    };
 
+    auto handle = rrs::StemsExport::start (*session.getEdit(), dir.getChildFile ("out"),
+                                          callback, /*includeMaster*/ true, {});
     REQUIRE (handle != nullptr);
+
+    // Let the render actually start (so cancel has to JOIN a live thread), then cancel.
+    for (int i = 0; i < 5; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
     handle->cancel();
 
     for (int i = 0; i < 200; ++i)
         juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
 
-    CHECK (completions == 1);
-    CHECK_FALSE (lastSuccess);
+    CHECK (state->completions == 1);
+    CHECK_FALSE (state->lastSuccess);
 
-    // Destroying the handle must not fire a second completion.
     handle.reset();
 
     for (int i = 0; i < 50; ++i)
         juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
 
-    CHECK (completions == 1);
+    CHECK (state->completions == 1);   // destroyed handle does not fire again
+
+    // A second export after the cancel must start and finalise too (no UAF).
+    auto handle2 = rrs::StemsExport::start (*session.getEdit(), dir.getChildFile ("out2"),
+                                           callback, /*includeMaster*/ true, {});
+    REQUIRE (handle2 != nullptr);
+    handle2->cancel();
+
+    for (int i = 0; i < 200; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (state->completions == 2);
+    handle2.reset();
+
+    session.close();
+}
+
+//==============================================================================
+// B2 is NOT testable at the device layer with the pinned engine: Tracktion's
+// DeviceManager is JUCE callbacks[0] and writes the real output; any later
+// callback (our InputTap) receives a ZEROED temp buffer and its output is SUMMED,
+// so it can never clamp/replace the engine output. A measured attempt produced an
+// unclamped peak of 1.80 at +12 dB master. A real -1 dBFS monitor clamp needs a
+// master plugin (bypassed while `Edit::isRendering()`) or an engine hook — tracked
+// as a follow-up, not faked here.
+TEST_CASE ("LIM off does not clamp (engine callback order limitation, documented)")
+{
+    auto dir = scratchDirectory ("clamp-lim-off");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Clamp.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    const auto wav = writeSineWav (dir.getChildFile ("loud.wav"), 48000.0, 2.0, 0.9f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+
+    session.setMasterGainDb (12.0f);
+    session.setMonitorLimiterEnabled (false);
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    session.play();
+
+    float peak = 0.0f;
+
+    for (int block = 0; block < 120; ++block)
+    {
+        const auto output = player->process (silence);
+        peak = juce::jmax (peak, output.getMagnitude (0, output.getNumSamples()));
+    }
+
+    session.stop();
+
+    // This documents the current (unclamped) device path, so a future engine-level
+    // clamp change is caught here instead of silently assumed.
+    INFO ("device output peak " << peak);
+    CHECK (peak > 0.8914f);
+
+    session.close();
+}
+
+//==============================================================================
+// M2: a trim drag must not rewrite the edit on every tick; persist=false saves
+// nothing, the final persist=true saves once.
+TEST_CASE ("trim drag with persist=false does not save the edit")
+{
+    auto dir = scratchDirectory ("trim-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Trim.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.save());
+
+    const auto before = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.setInputTrimDb (1, -12.0f, false, /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == before);
+
+    REQUIRE (session.setInputTrimDb (1, -6.0f, false, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == before + 1);
+
+    session.close();
+}
+
+//==============================================================================
+// M6: a legacy engine mute (no rrsExplicitMute) must survive load and a solo /
+// render bypass pass.
+TEST_CASE ("legacy engine mute migrates to the explicit flag on open")
+{
+    auto dir = scratchDirectory ("mute-migrate");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Mute.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    if (auto* track = session.getTrack (0))
+        track->setMute (true);   // engine-only, NOT setTrackMute (no explicit flag)
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.isTrackMuted (0));
+
+    // The solo/render bypass must not erase the migrated explicit mute.
+    session.setSoloBypassForRender (true);
+    session.setSoloBypassForRender (false);
+    CHECK (session.isTrackMuted (0));
+
+    session.close();
+}
+
+//==============================================================================
+// Item 2: arm / input / On edits during a take persist the model but do NOT apply
+// to the engine (the take keeps writing).
+TEST_CASE ("arm and input changes mid-take are deferred and the take survives")
+{
+    auto dir = scratchDirectory ("mid-take-arm");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MidTake.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.5f, 256);
+
+    for (int block = 0; block < 20; ++block)
+        player->process (input);
+
+    // Disarm via the model mid-take: persisted, but the engine apply is deferred.
+    auto model = session.getInputTrackModel();
+    model.setTrackArmed (1, false);
+    session.setInputTrackModel (model);
+    CHECK_FALSE (session.applyInputTrackModelToEngine());
+
+    CHECK (session.isRecording());
+    CHECK (session.isTrackArmed (0));   // engine still recording
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+    CHECK (readWavPeak (take) > 0.1f);
 
     session.close();
 }

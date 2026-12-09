@@ -160,13 +160,14 @@ namespace rrs::fader
     /** S-curve strength for the record trim (owner request): see `Taper`. */
     inline constexpr float inputTrimBend = 1.5f;
 
-    /** Per-input record trim (FR-REC-4): a symmetric, bidirectional gain control
-        (-24 dB .. +24 dB) with unity 0 dB centred at 0.5, so the engineer can
-        both cut and boost the input before it is monitored and recorded. It is a
-        gain control, not a level fader, so it has no mute detent.
+    /** Per-input record trim (FR-REC-4): a bidirectional gain control
+        (-24 dB .. +6 dB, the SAME ceiling as `maxInputGainDb`/the model) with
+        unity 0 dB on the positive side of centre, so the engineer can both cut
+        and boost the input before it is monitored and recorded. It is a gain
+        control, not a level fader, so it has no mute detent.
 
         Shaped by a tanh S-curve (`bend = inputTrimBend`) so the gain holds
-        closer to the maximum when lowering from the top, rather than dropping
-        linearly away from +24 dB. `dbToPos()` is the exact inverse. */
-    inline constexpr Taper inputTrim { -24.0f, 24.0f, false, inputTrimBend };
+        closer to the maximum when lowering from the top. `dbToPos()` is the
+        exact inverse. */
+    inline constexpr Taper inputTrim { -24.0f, 6.0f, false, inputTrimBend };
 }

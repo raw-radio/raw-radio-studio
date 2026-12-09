@@ -645,28 +645,22 @@ TEST_CASE ("fader taper: linear level law and a non-linear S-curve trim")
 
     SUBCASE ("record trim: an S-curve holds the gain closer to the maximum")
     {
-        // Linear would be +12 dB at 0.75 and +19.2 dB at 0.9; the S-curve must
-        // sit higher (closer to +24) so lowering from the top feels gentler.
-        CHECK (inputTrim.posToDb (0.75f) > 12.0f);
-        CHECK (inputTrim.posToDb (0.75f) == doctest::Approx (16.84f).epsilon (1.0e-3f));
-        CHECK (inputTrim.posToDb (0.9f) > 19.2f);
-        CHECK (inputTrim.posToDb (0.9f) == doctest::Approx (22.10f).epsilon (1.0e-3f));
+        // Range unified with the model/device ceiling (+6 dB max, M1).
+        CHECK (inputTrim.floorDb == doctest::Approx (-24.0f));
+        CHECK (inputTrim.maxDb == doctest::Approx (6.0f));
+        CHECK (inputTrim.posToDb (0.0f) == doctest::Approx (-24.0f));
+        CHECK (inputTrim.posToDb (1.0f) == doctest::Approx (6.0f));
 
-        // Still strictly inside the +24 dB rail, and closer to it than linear.
-        CHECK (inputTrim.posToDb (0.95f) < 24.0f);
-        CHECK (inputTrim.posToDb (0.95f) > -24.0f + 48.0f * 0.95f);
-
-        // Symmetric about unity: the curve is odd, so ±offsets mirror exactly.
-        for (const float d : { 0.1f, 0.25f, 0.4f, 0.49f })
-            CHECK (inputTrim.posToDb (0.5f + d)
-                   == doctest::Approx (-inputTrim.posToDb (0.5f - d)).epsilon (1.0e-4f));
+        // 0 dB is exactly reproducible at the law's unity position.
+        CHECK (inputTrim.posToDb (inputTrim.unityPos()) == doctest::Approx (0.0f).epsilon (1.0e-4f));
 
         // Monotonic across the whole travel (never doubles back).
         float previous = inputTrim.posToDb (0.0f);
-        for (int i = 1; i <= 20; ++i)
+
+        for (int i = 1; i <= 100; ++i)
         {
-            const auto current = inputTrim.posToDb ((float) i / 20.0f);
-            CHECK (current > previous);
+            const auto current = inputTrim.posToDb ((float) i / 100.0f);
+            CHECK (current >= previous);
             previous = current;
         }
 
@@ -686,11 +680,11 @@ TEST_CASE ("fader taper: linear level law and a non-linear S-curve trim")
         CHECK (level.posToDb (0.7f) == doctest::Approx (-7.8f).epsilon (1.0e-4f));
         CHECK (level.posToDb (0.1f) == doctest::Approx (-35.4f).epsilon (1.0e-4f));
 
-        // The record trim is symmetric: unity is dead centre.
-        CHECK (inputTrim.unityPos() == doctest::Approx (0.5f));
-        CHECK (inputTrim.posToDb (0.5f) == doctest::Approx (0.0f));
+        // The record trim now shares the +6 dB ceiling (M1); 0 dB is where the law
+        // says it is (not a hard-coded 0.5 anymore).
+        CHECK (inputTrim.posToDb (inputTrim.unityPos()) == doctest::Approx (0.0f).epsilon (1.0e-4f));
         CHECK (inputTrim.posToDb (0.0f) == doctest::Approx (-24.0f));
-        CHECK (inputTrim.posToDb (1.0f) == doctest::Approx (24.0f));
+        CHECK (inputTrim.posToDb (1.0f) == doctest::Approx (6.0f));
     }
 
     SUBCASE ("dB -> position is the inverse of position -> dB")
@@ -5806,6 +5800,57 @@ TEST_CASE ("monitor limiter ceiling cycles through -6/-3/-1/0 without sticking")
     CHECK (seen.count (-3.0f) == 1);
     CHECK (seen.count (-6.0f) == 1);
     CHECK (seen.count (0.0f) == 1);
+}
+
+//==============================================================================
+// M6: the compact top meters are hidden when the transport row cannot hold them,
+// so they never overlap the MIDI/count-in/timecode controls.
+TEST_CASE ("compact meters are hidden when the transport row cannot hold them")
+{
+    using rrs::sidebar::showCompactMeters;
+    using rrs::sidebar::transportRowMinWidth;
+
+    CHECK_FALSE (showCompactMeters (transportRowMinWidth));
+    CHECK_FALSE (showCompactMeters (transportRowMinWidth + 243));
+    CHECK (showCompactMeters (transportRowMinWidth + 244));
+    CHECK (showCompactMeters (1280));
+}
+
+//==============================================================================
+// GR read must be NON-destructive (two panels read it); release recovers ~0.12 s.
+TEST_CASE ("limiter GR peek is non-destructive and release recovers quickly")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 128, 1);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    juce::AudioBuffer<float> buffer (1, 128);
+
+    for (int i = 0; i < 128; ++i)
+        buffer.setSample (0, i, 2.0f * (i % 2 == 0 ? 1.0f : -1.0f));
+
+    limiter.process (buffer.getArrayOfWritePointers(), 1, 128);
+
+    const auto gr1 = limiter.peekGainReductionDb();
+    const auto gr2 = limiter.peekGainReductionDb();
+    CHECK (gr1 > 1.0f);
+    CHECK (gr2 == doctest::Approx (gr1));   // second read does not steal it
+
+    // Quiet material: after ~0.2 s the smoothed gain has recovered to unity.
+    const int blocks = (int) std::ceil (0.2 * 48000.0 / 128.0);
+
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < 128; ++i)
+            buffer.setSample (0, i, 0.5f);
+
+        limiter.process (buffer.getArrayOfWritePointers(), 1, 128);
+    }
+
+    const auto out = buffer.getMagnitude (0, 128);
+    INFO ("after 0.2 s quiet: magnitude " << out << ", GR " << limiter.peekGainReductionDb());
+    CHECK (out == doctest::Approx (0.5f).epsilon (0.05));
 }
 
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")

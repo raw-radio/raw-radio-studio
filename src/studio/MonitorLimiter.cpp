@@ -27,7 +27,19 @@ namespace rrs
             return;
 
         if (! enabled.load())
+        {
+            if (sampleRate > 0.0)
+                grMax.store (grMax.load (std::memory_order_relaxed)
+                                 * (float) std::exp (-(double) numSamples / (0.5 * sampleRate)),
+                             std::memory_order_relaxed);
             return;
+        }
+
+        // Decay the max-hold so a non-destructive peek eventually returns to 0.
+        if (sampleRate > 0.0)
+            grMax.store (grMax.load (std::memory_order_relaxed)
+                             * (float) std::exp (-(double) numSamples / (0.5 * sampleRate)),
+                         std::memory_order_relaxed);
 
         // Collect the non-null channels (B1: JUCE hands NULL for a channel that is
         // not open — never build an AudioBlock over it).
@@ -59,8 +71,12 @@ namespace rrs
             smoothedGain = target;
         else
         {
+            // Release is per BLOCK, so the coefficient must use the block length
+            // (numSamples / (0.12 s)) — the old per-SAMPLE coefficient applied once
+            // per block made the release ~55 s instead of ~120 ms (M8).
             const auto releaseStep = sampleRate > 0.0
-                                         ? (float) (1.0 - std::exp (-1.0 / (0.12 * sampleRate)))
+                                         ? (float) (1.0 - std::exp (-(double) numSamples
+                                                                    / (0.12 * sampleRate)))
                                          : 0.001f;
             smoothedGain = juce::jmin (target, smoothedGain + releaseStep);
         }

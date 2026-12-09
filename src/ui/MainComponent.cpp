@@ -3077,13 +3077,20 @@ namespace rrs
 
         // Clamp so a very narrow row can never hand a label a negative width
         // (the fixed controls above already fit at the 1100 px minimum window).
-        // Compact IN/OUT meters at the RIGHT end of the top bar (Audacity-style),
-        // sized independently of the transport/source (fixed width/height).
-        auto meterArea = transportRow.removeFromRight (compactMeters.getPreferredWidth());
-        transportRow.removeFromRight (8);
-        compactMeters.setBounds (meterArea.withSizeKeepingCentre (compactMeters.getPreferredWidth(),
-                                                                  juce::jmin (compactMeters.getPreferredHeight(),
-                                                                              meterArea.getHeight())));
+        // Compact IN/OUT meters at the RIGHT end of the top bar (Audacity-style).
+        // Only when the row can hold them; otherwise hide them so they never overlap
+        // the MIDI/count-in/timecode controls (small windows 1200/1280 px).
+        const bool showCompact = sidebar::showCompactMeters (transportRow.getWidth());
+        compactMeters.setVisible (showCompact);
+
+        if (showCompact)
+        {
+            auto meterArea = transportRow.removeFromRight (compactMeters.getPreferredWidth());
+            transportRow.removeFromRight (8);
+            compactMeters.setBounds (meterArea.withSizeKeepingCentre (
+                compactMeters.getPreferredWidth(),
+                juce::jmin (compactMeters.getPreferredHeight(), meterArea.getHeight())));
+        }
 
         transportLabel.setBounds (transportRow.withWidth (juce::jmax (0, transportRow.getWidth())));
 

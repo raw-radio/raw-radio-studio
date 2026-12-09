@@ -115,7 +115,7 @@ namespace rrs
             inputPeak = juce::jmax (inputPeak, reading.peak);
         }
 
-        limiterGrDb = session.readMonitorLimiterGainReductionDb();
+        limiterGrDb = session.peekMonitorLimiterGainReductionDb();
         const auto master = session.peekMasterMeter();
         const auto masterPeak = juce::Decibels::decibelsToGain (master.peakDb[0], silentDb);
         const auto masterPeakR = juce::Decibels::decibelsToGain (master.peakDb[1], silentDb);

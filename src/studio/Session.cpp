@@ -532,10 +532,7 @@ namespace rrs
         // M6: migrate a legacy engine mute into the EXPLICIT-mute flag. Older
         // sessions have Tracktion's mute with no `rrsExplicitMute`; without this,
         // `isTrackMuted` reads false and the next solo-bypass pass erases it.
-        for (auto* audioTrack : te::getAudioTracks (*edit))
-            if (audioTrack != nullptr && ! audioTrack->state.hasProperty (idExplicitMute)
-                && audioTrack->isMuted (false))
-                audioTrack->state.setProperty (idExplicitMute, true, nullptr);
+        migrateLegacyMutes();
 
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
@@ -1803,19 +1800,30 @@ namespace rrs
 
         // M3: the model is the source of truth on open, so a deleted engine track
         // must lose its model binding too — otherwise `applyInputTrackModelToEngine`
-        // resurrects it (and it reappears after save/open).
+        // resurrects it (and it reappears after save/open). Legacy bindings have an
+        // EMPTY engineItemID, so also match the pre-delete input-track ordinal.
         const auto deletedItemID = track->itemID.toString();
+        const auto deletedOrdinal = inputTrackIndices().indexOf (index) + 1;
 
         edit->deleteTrack (track);
 
         int modelIndexToRemove = -1;
 
         for (auto& binding : inputTrackModel.getTracks())
+        {
             if (binding.engineItemID == deletedItemID)
             {
                 modelIndexToRemove = binding.index;
                 break;
             }
+
+            if (binding.engineItemID.isEmpty() && deletedOrdinal > 0
+                && binding.index == deletedOrdinal)
+            {
+                modelIndexToRemove = binding.index;
+                break;
+            }
+        }
 
         if (modelIndexToRemove > 0)
         {
@@ -6661,6 +6669,8 @@ namespace rrs
         if (edit == nullptr || editFile == juce::File())
             return false;
 
+        ++saveInvocationCount;
+
         te::EditFileOperations ops (*edit);
 
         // A transient record-pass clip mute must never reach the file: lift it
@@ -6712,10 +6722,7 @@ namespace rrs
         // M6: migrate a legacy engine mute into the EXPLICIT-mute flag. Older
         // sessions have Tracktion's mute with no `rrsExplicitMute`; without this,
         // `isTrackMuted` reads false and the next solo-bypass pass erases it.
-        for (auto* audioTrack : te::getAudioTracks (*edit))
-            if (audioTrack != nullptr && ! audioTrack->state.hasProperty (idExplicitMute)
-                && audioTrack->isMuted (false))
-                audioTrack->state.setProperty (idExplicitMute, true, nullptr);
+        migrateLegacyMutes();
 
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
@@ -7219,9 +7226,19 @@ namespace rrs
         edit->state.setProperty (idMonitorGate, monitorGateEnabled, nullptr);
     }
 
-    void Session::loadMonitoringStateFromEdit()
+    void Session::migrateLegacyMutes()
     {
-        monitoringMode = MonitoringMode::console;   // owner default: Monitor OFF
+        if (edit == nullptr)
+            return;
+
+        for (auto* audioTrack : te::getAudioTracks (*edit))
+            if (audioTrack != nullptr && ! audioTrack->state.hasProperty (idExplicitMute)
+                && audioTrack->isMuted (false))
+                audioTrack->state.setProperty (idExplicitMute, true, nullptr);
+    }
+
+    void Session::loadMonitoringStateFromEdit()
+    {        monitoringMode = MonitoringMode::console;   // owner default: Monitor OFF
         monitorGateEnabled = true;
 
         if (edit != nullptr && edit->state.hasProperty (idMonitorGate))
@@ -7320,6 +7337,13 @@ namespace rrs
         // rewired here (the concert path must stay bit-identical, R2-A1..A3e).
         if (isConcertRecordingSession())
             return true;
+
+        // M4/B2: never re-target/re-arm the engine while a take is rolling. The
+        // panel's On/arm/input edits persist the MODEL (intent) but the apply is
+        // deferred to the next configureTracks after stop — the old code applied
+        // immediately and disarmed the track being written (the take was cut).
+        if (isRecording())
+            return false;
 
         auto& tracks = inputTrackModel.getTracks();
         std::set<juce::String> claimed;
@@ -7542,6 +7566,11 @@ namespace rrs
         return inputTap != nullptr ? inputTap->limiter.getAndClearGainReductionDb() : 0.0f;
     }
 
+    float Session::peekMonitorLimiterGainReductionDb() const
+    {
+        return inputTap != nullptr ? inputTap->limiter.peekGainReductionDb() : 0.0f;
+    }
+
     bool Session::isMonitorFeedbackRisk() const
     {
         const auto input = audio.getCurrentInputDeviceName();
@@ -7580,7 +7609,7 @@ namespace rrs
                     if (auto* track = getTrack (index))
                         if (track->itemID.toString() == binding.engineItemID)
                         {
-                            setTrackInputGainDb (index, db);
+                            setTrackInputGainDb (index, db, persist);
                             break;
                         }
 
@@ -7811,13 +7840,27 @@ namespace rrs
             if (input.isEmpty())
                 return;
 
+            // M7: a failed open retried at the 10 Hz timer storms the device and
+            // logs. Throttle to one attempt per 2 s for the same device, and log
+            // the failure only when the device name changes.
+            const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+            if (input == failedInputOpenDevice && nowMs - lastInputOpenAttemptMs < 2000.0)
+                return;
+
+            lastInputOpenAttemptMs = nowMs;
+
             if (auto error = audio.applyInputDeviceSetup (input); error.isNotEmpty())
             {
-                std::cerr << "[device] could not open input channels: "
-                          << error.toStdString() << std::endl;
+                if (failedInputOpenDevice != input)
+                    std::cerr << "[device] could not open input channels: "
+                              << error.toStdString() << std::endl;
+
+                failedInputOpenDevice = input;
                 return;
             }
 
+            failedInputOpenDevice.clear();
             before = audio.getNumActiveInputChannels();
         }
 

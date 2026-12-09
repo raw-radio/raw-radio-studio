@@ -377,6 +377,9 @@ namespace rrs
         float getMonitorLimiterCeilingDb() const noexcept;
         /** Peak gain reduction since the last call (dB), max-hold. */
         float readMonitorLimiterGainReductionDb();
+        /** Non-destructive GR read for meter panels (both the compact top meter and
+            the optional big panel can read it without stealing the value). */
+        float peekMonitorLimiterGainReductionDb() const;
         void storeMonitorLimiterState();
         void loadMonitorLimiterState();
 
@@ -747,6 +750,10 @@ namespace rrs
             for the `record()` path decision. */
         bool isModelTakeActive() const noexcept                 { return modelTakeActive; }
 
+        /** Test/diagnostic: number of `save()` invocations (M2 asserts a trim drag
+            with persist=false does not write the edit). */
+        int getSaveInvocationCountForTest() const noexcept      { return saveInvocationCount; }
+
         /** Returns the wave input device currently assigned to track 0. */
         tracktion::WaveInputDevice* getSelectedWaveInputDevice() const;
 
@@ -843,6 +850,10 @@ namespace rrs
         /** Last explicit input-channel count an open attempt failed for, so a
             device that cannot open that many is not retried every tick. */
         int failedInputChannelsTarget = -1;
+        /** Throttles the output-only `applyInputDeviceSetup` retry (M7): one attempt
+            per 2 s, and the failure is logged once per changed device name. */
+        double lastInputOpenAttemptMs = 0.0;
+        juce::String failedInputOpenDevice;
         double lastMetersDebugMs = 0.0;
         /** Solo flags lifted for the duration of a render (restored after). */
         std::vector<int> soloLiftedForRender;
@@ -1600,6 +1611,9 @@ namespace rrs
 
         void storeMonitoringStateInEdit();
         void loadMonitoringStateFromEdit();
+        /** M6: older sessions have Tracktion's mute with no `rrsExplicitMute`.
+            Copy it into the explicit flag so solo-bypass/render cannot erase it. */
+        void migrateLegacyMutes();
         void beginMonitorGate();
         void endMonitorGate();
         /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
@@ -1620,6 +1634,7 @@ namespace rrs
             the timeline's take-freeze can tell a NEW take from the previous one
             even when it starts at the same time (`ui/TimelineWindowTracker.h`). */
         juce::int64 recordSerial = 0;
+        int saveInvocationCount = 0;
 
         /** Raw audio-device tap for the INPUT METERS.
             It reads the hardware input buffers straight from the device callback,

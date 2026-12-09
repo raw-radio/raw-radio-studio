@@ -73,11 +73,17 @@ namespace rrs
             alive->store (false, std::memory_order_release);
 
         if (queue != nullptr)
+        {
             queue->cancelAll();
 
-        // B3: a cancel must still FINALISE the batch (clear `stemsInProgress`,
-        // restore the solo bypass, close the progress window, re-enable export).
-        // Deliver it asynchronously and exactly once.
+            // B1: cancelAll only signals the flag; the render thread keeps touching
+            // the Edit. Destroying the queue here (message thread) joins that thread
+            // and releases the job handles BEFORE we post the completion, so the UI's
+            // `restoreTransportAfterOfflineRender`/solo-bypass cannot race a render.
+            queue.reset();
+        }
+
+        // Deliver the finaliser asynchronously and exactly once.
         if (! cancelled && cancelCompletion != nullptr)
         {
             cancelled = true;
