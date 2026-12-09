@@ -2740,6 +2740,160 @@ TEST_CASE ("opening a session recreates missing input tracks from the model")
 //==============================================================================
 // The Inputs/Tracks panel is reachable in a STUDIO session (tabbed below the
 // arrangement) and its Remove / Remove-unused handlers really mutate the model.
+//==============================================================================
+// M3: deleting a track must also drop its model binding, else opening the session
+// (model -> engine) resurrects it.
+TEST_CASE ("deleting a track does not resurrect it on reopen")
+{
+    auto dir = scratchDirectory ("delete-track-model");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Delete.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 2);
+    REQUIRE (session.setTrackInputMapping (1, InputMapping { 1, 1, InputLayout::Mono }));
+
+    REQUIRE (session.removeAudioTrack (1));
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getNumAudioTracks() == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// M4: removing an input mid-take would disarm the recording track and cut the
+// take. It must be refused, the take left intact.
+TEST_CASE ("removing an input during a take is refused and the take is kept")
+{
+    auto dir = scratchDirectory ("remove-input-during-take");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Take.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.5f, 256);
+
+    for (int block = 0; block < 20; ++block)
+        player->process (input);
+
+    // Refused mid-take; the input is still there and the transport still records.
+    CHECK_FALSE (session.removeInput (14));
+    CHECK (session.getInputTrackModel().findInput (14) != nullptr);
+    CHECK (session.isRecording());
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+    CHECK (readWavPeak (take) > 0.1f);
+
+    session.close();
+}
+
+//==============================================================================
+// B3: cancelling a stems batch must still finalise it (completion fires) so the UI
+// clears `stemsInProgress` / solo bypass and a new export can start.
+TEST_CASE ("stems cancel fires the completion exactly once")
+{
+    auto dir = scratchDirectory ("stems-cancel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Stems.tracktionedit")));
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 0.5, 0.3f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (0.5) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    REQUIRE (! session.getClips (0).empty());
+
+    int completions = 0;
+    bool lastSuccess = true;
+
+    auto handle = rrs::StemsExport::start (
+        *session.getEdit(), dir.getChildFile ("out"),
+        [&completions, &lastSuccess] (bool success, juce::File, int, juce::String)
+        {
+            ++completions;
+            lastSuccess = success;
+        },
+        /*includeMaster*/ true, {});
+
+    REQUIRE (handle != nullptr);
+    handle->cancel();
+
+    for (int i = 0; i < 200; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (completions == 1);
+    CHECK_FALSE (lastSuccess);
+
+    // Destroying the handle must not fire a second completion.
+    handle.reset();
+
+    for (int i = 0; i < 50; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (completions == 1);
+
+    session.close();
+}
+
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;

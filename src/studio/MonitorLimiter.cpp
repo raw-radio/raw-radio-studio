@@ -4,76 +4,77 @@
 
 namespace rrs
 {
-    void MonitorLimiter::prepare (double sampleRate, int blockSize, int numChannels) noexcept
+    void MonitorLimiter::prepare (double newSampleRate, int blockSize, int numChannels) noexcept
     {
-        if (sampleRate <= 0.0 || blockSize <= 0 || numChannels <= 0)
+        if (newSampleRate <= 0.0 || blockSize <= 0 || numChannels <= 0)
             return;
 
-        juce::dsp::ProcessSpec spec;
-        spec.sampleRate = sampleRate;
-        spec.maximumBlockSize = (juce::uint32) blockSize;
-        spec.numChannels = (juce::uint32) numChannels;
-
-        limiter.prepare (spec);
-        limiter.setThreshold (ceilingDb.load());
-        limiter.setRelease (60.0f);
-        limiter.reset();
+        sampleRate = newSampleRate;
         preparedChannels = numChannels;
         prepared = true;
+        reset();
     }
 
     void MonitorLimiter::reset() noexcept
     {
-        limiter.reset();
+        smoothedGain = 1.0f;
         grMax.store (0.0f);
     }
 
     void MonitorLimiter::process (float* const* channels, int numChannels, int numSamples) noexcept
     {
-        if (! prepared || ! enabled.load() || channels == nullptr || numSamples <= 0)
+        if (! prepared || channels == nullptr || numSamples <= 0)
             return;
 
-        const auto channelsToUse = juce::jmin (numChannels, preparedChannels);
-
-        if (channelsToUse <= 0)
+        if (! enabled.load())
             return;
 
+        // Collect the non-null channels (B1: JUCE hands NULL for a channel that is
+        // not open — never build an AudioBlock over it).
         float* pointers[32] {};
+        int count = 0;
 
-        for (int ch = 0; ch < channelsToUse; ++ch)
-            pointers[ch] = channels[ch];
+        for (int ch = 0; ch < juce::jmin (numChannels, juce::jmin (preparedChannels, 32)); ++ch)
+            if (channels[ch] != nullptr)
+                pointers[count++] = channels[ch];
 
-        juce::dsp::AudioBlock<float> block (pointers, (size_t) channelsToUse, (size_t) numSamples);
-        auto magnitude = [&] ()
+        if (count <= 0)
+            return;
+
+        float peak = 0.0f;
+
+        for (int ch = 0; ch < count; ++ch)
+            for (int i = 0; i < numSamples; ++i)
+                peak = juce::jmax (peak, std::abs (pointers[ch][i]));
+
+        const auto ceilingLinear = juce::Decibels::decibelsToGain (
+            juce::jlimit (minCeilingDb, maxCeilingDb, ceilingDb.load()));
+
+        const auto target = peak > ceilingLinear && peak > 0.0f
+                                ? ceilingLinear / peak
+                                : 1.0f;
+
+        // Instant attack (never let a peak through), slow release (~120 ms).
+        if (target < smoothedGain)
+            smoothedGain = target;
+        else
         {
-            float peak = 0.0f;
+            const auto releaseStep = sampleRate > 0.0
+                                         ? (float) (1.0 - std::exp (-1.0 / (0.12 * sampleRate)))
+                                         : 0.001f;
+            smoothedGain = juce::jmin (target, smoothedGain + releaseStep);
+        }
 
-            for (int ch = 0; ch < channelsToUse; ++ch)
-                if (pointers[ch] != nullptr)
-                    for (int i = 0; i < numSamples; ++i)
-                        peak = juce::jmax (peak, std::abs (pointers[ch][i]));
-
-            return peak;
-        };
-
-        const auto before = magnitude();
-
-        juce::dsp::ProcessContextReplacing<float> context (block);
-        limiter.process (context);
-
-        // The library limiter clamps at 0 dBFS internally; scale by the ceiling so
-        // the MONITOR output is held at the requested dBTP (default -1 dBFS).
-        block.multiplyBy (juce::Decibels::decibelsToGain (ceilingDb.load()));
-
-        const auto after = magnitude();
-
-        if (before > 0.000001f && after > 0.000001f && after < before)
+        if (smoothedGain < 0.999999f)
         {
-            const auto reduction = juce::Decibels::gainToDecibels (before / after, 0.0f);
+            for (int ch = 0; ch < count; ++ch)
+                juce::FloatVectorOperations::multiply (pointers[ch], smoothedGain, numSamples);
+
+            const auto gr = -juce::Decibels::gainToDecibels (smoothedGain, -100.0f);
             auto current = grMax.load (std::memory_order_relaxed);
 
-            while (reduction > current
-                   && ! grMax.compare_exchange_weak (current, reduction, std::memory_order_relaxed))
+            while (gr > current
+                   && ! grMax.compare_exchange_weak (current, gr, std::memory_order_relaxed))
             {
             }
         }

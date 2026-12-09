@@ -77,6 +77,8 @@ namespace rrs
 
         addAndMakeVisible (titleLabel);
         addAndMakeVisible (meterPanel);
+        addAndMakeVisible (compactMeters);
+        compactMeters.setSelectedTrackProvider ([this] { return selectedTrackIndex; });
         meterPanel.setCollapsedChangedCallback ([this] (bool collapsed)
         {
             if (settings != nullptr)
@@ -2382,15 +2384,37 @@ namespace rrs
         menu.addItem (1, "Compact  -  56 px", true, trackHeightPreset == 0);
         menu.addItem (2, "Normal  -  72 px", true, trackHeightPreset == 1);
         menu.addItem (3, "Large  -  96 px", true, trackHeightPreset == 2);
+        menu.addSeparator();
+        menu.addSectionHeader ("Layout");
+        menu.addItem (4, "Show meter panel", true, showMeterPanel);
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&heightPresetButton),
                             [safe] (int result)
                             {
-                                if (auto* self = safe.getComponent())
-                                    if (result >= 1 && result <= 3)
-                                        self->setTrackHeightPreset (result - 1);
+                                auto* self = safe.getComponent();
+
+                                if (self == nullptr)
+                                    return;
+
+                                if (result >= 1 && result <= 3)
+                                {
+                                    self->setTrackHeightPreset (result - 1);
+                                }
+                                else if (result == 4)
+                                {
+                                    self->showMeterPanel = ! self->showMeterPanel;
+
+                                    if (self->settings != nullptr)
+                                    {
+                                        self->settings->setValue ("ui.showMeterPanel",
+                                                                  self->showMeterPanel);
+                                        self->settings->saveIfNeeded();
+                                    }
+
+                                    self->resized();
+                                }
                             });
     }
 
@@ -2515,6 +2539,9 @@ namespace rrs
 
         // Studio bottom-panel tab: Mixer (default) or Inputs/Tracks.
         bottomShowsInputs = settings->getBoolValue ("ui.bottomShowsInputs", false);
+
+        // The big right-hand meter panel is opt-in (default off: timeline full width).
+        showMeterPanel = settings->getBoolValue ("ui.showMeterPanel", false);
     }
 
     void MainComponent::setBottomPanel (bool showInputs)
@@ -3050,6 +3077,14 @@ namespace rrs
 
         // Clamp so a very narrow row can never hand a label a negative width
         // (the fixed controls above already fit at the 1100 px minimum window).
+        // Compact IN/OUT meters at the RIGHT end of the top bar (Audacity-style),
+        // sized independently of the transport/source (fixed width/height).
+        auto meterArea = transportRow.removeFromRight (compactMeters.getPreferredWidth());
+        transportRow.removeFromRight (8);
+        compactMeters.setBounds (meterArea.withSizeKeepingCentre (compactMeters.getPreferredWidth(),
+                                                                  juce::jmin (compactMeters.getPreferredHeight(),
+                                                                              meterArea.getHeight())));
+
         transportLabel.setBounds (transportRow.withWidth (juce::jmax (0, transportRow.getWidth())));
 
         right.removeFromTop (8);
@@ -3103,13 +3138,14 @@ namespace rrs
 
         if (showInputs)
         {
-            // Fill the whole bottom area in a studio session (the owner wants the
-            // input roles/arm/meters visible); a concert session keeps the half-pane
-            // so its mixer slot is not overdrawn.
+            // Inputs/Tracks uses a FIXED height (like the mixer), never the whole
+            // bottom area: the arrangement keeps >=120 px so the ruler/lanes stay
+            // usable (the owner saw the arrangement vanish when the tab was chosen).
             const int panelHeight = concertMode
                                         ? juce::jmin (InputsTracksPanel::preferredHeight,
                                                       juce::jmax (80, bottom.getHeight() / 2))
-                                        : juce::jmax (80, bottom.getHeight());
+                                        : juce::jmin (InputsTracksPanel::preferredHeight,
+                                                      juce::jmax (80, bottom.getHeight() - 120));
 
             inputsTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
             bottom.removeFromBottom (8);
@@ -3148,8 +3184,17 @@ namespace rrs
         }
 
         auto middle = bottom;
-        meterPanel.setBounds (middle.removeFromRight (meterPanel.getPreferredWidth()).reduced (2));
-        middle.removeFromRight (6);
+
+        // The big right-hand meter panel is OPT-IN (Layout -> Show meter panel);
+        // by default the arrangement gets the full width. The compact top meters
+        // always show IN/OUT.
+        meterPanel.setVisible (showMeterPanel);
+
+        if (showMeterPanel)
+        {
+            meterPanel.setBounds (middle.removeFromRight (meterPanel.getPreferredWidth()).reduced (2));
+            middle.removeFromRight (6);
+        }
 
         // Lane scrollbar gutter on the right edge of the lanes, left of the meter
         // (Epic 8 phase 1a). It is hidden unless the lane stack overflows. The

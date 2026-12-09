@@ -52,6 +52,7 @@
 
 #include <vector>
 #include <array>
+#include <set>
 
 #include <algorithm>
 #include <cmath>
@@ -5700,6 +5701,53 @@ TEST_CASE ("removeInput drops the input and clears the tracks bound to it")
     CHECK_FALSE (model.removeInput (14));
 }
 
+TEST_CASE ("compact INPUT meter resolves armed then selected then none")
+{
+    using namespace rrs::meterpanel;
+
+    // Three input tracks: 0 mono ch1, 1 mono ch14, 2 stereo ch15/16.
+    std::vector<TrackInputInfo> tracks (3);
+    tracks[0] = { true, false, 0, 1, InputLayout::Mono };
+    tracks[1] = { true, true, 13, 1, InputLayout::Mono };
+    tracks[2] = { true, false, 14, 2, InputLayout::Stereo };
+
+    // Armed wins even over the selected track.
+    auto armed = resolveInputSource (tracks, 2, 32);
+    CHECK (armed.available);
+    CHECK (armed.trackIndex == 1);
+    CHECK (armed.firstChannel == 13);
+    CHECK (armed.barCount == 1);
+    CHECK_FALSE (armed.stereo);
+    CHECK (inputSourceCaption (armed).startsWith ("IN 14"));
+    CHECK (inputSourceCaption (armed).containsIgnoreCase ("mono"));
+
+    // No armed: selected stereo -> two bars.
+    tracks[1].armed = false;
+    auto selected = resolveInputSource (tracks, 2, 32);
+    CHECK (selected.available);
+    CHECK (selected.trackIndex == 2);
+    CHECK (selected.barCount == 2);
+    CHECK (selected.stereo);
+    CHECK (inputSourceCaption (selected) == juce::String::fromUTF8 ("IN 15/16 \xc2\xb7 stereo"));
+
+    // No armed, nothing selected -> unavailable (no fake bars).
+    auto none = resolveInputSource (tracks, -1, 32);
+    CHECK_FALSE (none.available);
+    CHECK (none.barCount == 0);
+
+    // A channel beyond the device -> unavailable.
+    auto offDevice = resolveInputSource (tracks, 2, 8);
+    CHECK_FALSE (offDevice.available);
+
+    // Mono layout always one bar even if numChannels says 2.
+    tracks[2] = { true, false, 14, 2, InputLayout::Mono };
+    CHECK (resolveInputSource (tracks, 2, 32).barCount == 1);
+
+    // Compact meters have a FIXED size (never follows transport/source).
+    CHECK (compactMeterWidth == 236);
+    CHECK (compactMeterHeight == 30);
+}
+
 TEST_CASE ("removeUnusedInputs keeps only bound/armed inputs and inputsInUse filters")
 {
     using namespace rrs;
@@ -5738,6 +5786,26 @@ TEST_CASE ("removeUnusedInputs keeps only bound/armed inputs and inputsInUse fil
 
     // Removal is idempotent.
     CHECK (model.removeUnusedInputs() == 0);
+}
+
+TEST_CASE ("monitor limiter ceiling cycles through -6/-3/-1/0 without sticking")
+{
+    using rrs::MonitorLimiter;
+
+    float c = -1.0f;
+    std::set<float> seen;
+
+    for (int i = 0; i < 8; ++i)
+    {
+        seen.insert (c);
+        c = MonitorLimiter::nextCeilingDb (c);
+    }
+
+    // Every supported ceiling is reachable from the default -1.
+    CHECK (seen.count (-1.0f) == 1);
+    CHECK (seen.count (-3.0f) == 1);
+    CHECK (seen.count (-6.0f) == 1);
+    CHECK (seen.count (0.0f) == 1);
 }
 
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")
@@ -5941,8 +6009,60 @@ TEST_CASE ("Timeline view: the recording frame update keeps the span while the s
 }
 
 //==============================================================================
-// R4-3: the MONITOR limiter (library juce::dsp::Limiter) holds an overload at its
-// ceiling; disabling it lets the signal through untouched.
+// M8: the monitor limiter must NOT raise quiet material (the old juce limiter's
+// makeup added ~+3.75 dB). -30 dBFS in -> -30 dBFS out (+/-0.5 dB).
+TEST_CASE ("monitor limiter leaves below-ceiling material at unity (no makeup)")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 512, 2);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    constexpr int numSamples = 512;
+    juce::AudioBuffer<float> buffer (2, numSamples);
+    const auto quiet = juce::Decibels::decibelsToGain (-30.0f);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            buffer.setSample (ch, i, quiet * (i % 2 == 0 ? 1.0f : -1.0f));
+
+    limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
+
+    const auto outDb = juce::Decibels::gainToDecibels (buffer.getMagnitude (0, numSamples), -100.0f);
+    INFO ("-30 dBFS in -> " << outDb << " dBFS");
+    CHECK (std::abs (outDb + 30.0f) < 0.5f);
+}
+
+//==============================================================================
+// B1: a device channel that is not open hands a NULL pointer; the limiter must
+// skip it (no deref/crash) and still limit the valid channels.
+TEST_CASE ("monitor limiter skips NULL channel pointers (unopened device channels)")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 256, 2);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    constexpr int numSamples = 256;
+    juce::AudioBuffer<float> left (1, numSamples);
+    juce::AudioBuffer<float> right (1, numSamples);
+    const auto overload = juce::Decibels::decibelsToGain (12.0f);
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        left.setSample (0, i, overload * (i % 2 == 0 ? 1.0f : -1.0f));
+        right.setSample (0, i, 0.25f);
+    }
+
+    float* channels[2] = { left.getWritePointer (0), nullptr };
+    limiter.process (channels, 2, numSamples);
+
+    CHECK (juce::Decibels::gainToDecibels (left.getMagnitude (0, numSamples)) <= -0.5f);
+    CHECK (right.getMagnitude (0, numSamples) == doctest::Approx (0.25f));
+}
+
+//==============================================================================
+// R4-3: the MONITOR limiter holds an overload at its ceiling; disabling it lets the
 TEST_CASE ("monitor limiter: +12 dB overload is held at -1 dBFS and reports gain reduction")
 {
     rrs::MonitorLimiter limiter;

@@ -55,8 +55,10 @@ namespace rrs
 
     //==============================================================================
     StemsExport::Handle::Handle (std::shared_ptr<te::RenderQueue> q,
-                                 std::shared_ptr<std::atomic<bool>> token)
-        : queue (std::move (q)), alive (std::move (token))
+                                 std::shared_ptr<std::atomic<bool>> token,
+                                 std::function<void()> onCancelled)
+        : queue (std::move (q)), alive (std::move (token)),
+          cancelCompletion (std::move (onCancelled))
     {
     }
 
@@ -72,6 +74,17 @@ namespace rrs
 
         if (queue != nullptr)
             queue->cancelAll();
+
+        // B3: a cancel must still FINALISE the batch (clear `stemsInProgress`,
+        // restore the solo bypass, close the progress window, re-enable export).
+        // Deliver it asynchronously and exactly once.
+        if (! cancelled && cancelCompletion != nullptr)
+        {
+            cancelled = true;
+            auto completion = cancelCompletion;
+            juce::MessageManager::callAsync ([completion] { if (completion) completion(); });
+            cancelCompletion = nullptr;
+        }
     }
 
     float StemsExport::Handle::getProgress() const
@@ -183,6 +196,21 @@ namespace rrs
         auto state = std::make_shared<BatchState>();
         state->expected = added;
 
+        auto completed = std::make_shared<std::atomic<bool>> (false);
+
+        auto finish = [callback, directory, state, completed] (bool success, int numFiles,
+                                                                juce::String error)
+        {
+            if (completed->exchange (true, std::memory_order_acq_rel))
+                return;
+
+            if (! callback)
+                return;
+
+            juce::MessageManager::callAsync ([callback, directory, success, numFiles, error]
+                                             { callback (success, directory, numFiles, error); });
+        };
+
         queue->onJobFinished = [state] (te::RenderQueue::Job& job)
         {
             ++state->finished;
@@ -193,39 +221,23 @@ namespace rrs
                                    : ("Render failed: " + job.getName());
         };
 
-        queue->onFinished = [alive, callback, directory, state]
+        queue->onFinished = [alive, state, finish]
         {
             if (alive == nullptr || ! alive->load (std::memory_order_acquire))
                 return;
 
-            if (! callback)
-                return;
+            finish (state->error.isEmpty(), state->finished, state->error);
+        };
 
-            // `onFinished` is invoked synchronously from inside RenderQueue's
-            // `startNextJob()` stack, so calling the completion directly would let
-            // the owner destroy the queue (its Handle) while that method is still
-            // running -> use-after-free. Hop to the message queue first, exactly
-            // like WavExport does, so the handle reset happens outside the stack.
-            const bool success = state->error.isEmpty();
-            const int numFiles = state->finished;
-            const auto error = state->error;
-
-            juce::MessageManager::callAsync ([alive, callback, directory, success, numFiles, error]
-                                             {
-                                                 // Re-check liveness at delivery time:
-                                                 // a handle cancelled between the queue
-                                                 // finishing and the message running
-                                                 // must skip completion work.
-                                                 if (alive == nullptr
-                                                     || ! alive->load (std::memory_order_acquire))
-                                                     return;
-
-                                                 callback (success, directory, numFiles, error);
-                                             });
+        // Cancel finaliser: reports a cancelled batch (success=false) so the UI
+        // clears its progress/solo state instead of sticking (B3).
+        auto onCancelled = [state, finish]
+        {
+            finish (false, state->finished, "Cancelled");
         };
 
         queue->start();
 
-        return std::make_shared<Handle> (queue, alive);
+        return std::make_shared<Handle> (queue, alive, onCancelled);
     }
 }

@@ -46,7 +46,7 @@ namespace rrs
         void onInputEnabled (int hardwareInput, bool shouldEnable);
         void onInputRole (int hardwareInput, const juce::String& role);
         void onInputArmed (int hardwareInput, bool shouldArm);
-        void onInputTrim (int hardwareInput, float db);
+        void onInputTrim (int hardwareInput, float db, bool persist = true);
         /** Remove an input from the list entirely (old experiments otherwise keep
             inputs 1/2/13 enabled forever). Bound tracks become None. */
         void onInputRemove (int hardwareInput);

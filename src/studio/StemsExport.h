@@ -39,7 +39,8 @@ namespace rrs
         class Handle
         {
         public:
-            Handle (std::shared_ptr<tracktion::RenderQueue>, std::shared_ptr<std::atomic<bool>> alive);
+            Handle (std::shared_ptr<tracktion::RenderQueue>, std::shared_ptr<std::atomic<bool>> alive,
+                    std::function<void()> onCancelled = {});
             ~Handle();
 
             void cancel() noexcept;
@@ -50,6 +51,8 @@ namespace rrs
         private:
             std::shared_ptr<tracktion::RenderQueue> queue;
             std::shared_ptr<std::atomic<bool>> alive;
+            std::function<void()> cancelCompletion;
+            bool cancelled = false;
 
             JUCE_DECLARE_NON_COPYABLE (Handle)
         };

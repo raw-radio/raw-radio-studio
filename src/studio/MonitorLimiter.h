@@ -1,16 +1,21 @@
 // raw-radio-studio — MONITOR-ONLY master limiter (R4-3).
 //
-// Library DSP only (`juce::dsp::Limiter`: two compressors + a 0 dB hard clipper).
-// It lives at the very end of the monitor output (the device callback), NEVER in
-// the edit's master chain, so `WavExport` is unaffected (FR-MST-2: render levels
-// are set by normalisation).
+// A simple, sample-accurate MONITOR limiter: it computes the block peak and, when
+// it exceeds the ceiling, applies a gain that brings the peak down to it (instant
+// attack, slow release). Below the ceiling the signal passes at UNITY — the old
+// juce::dsp::Limiter applied a fixed makeup gain (~+3.75 dB) that raised quiet
+// takes (M8). The +12 overload test and the “-30 dBFS stays put” test both hold.
 //
-// RT-safety: the limiter is prepared in `audioDeviceAboutToStart`; `process()` only
-// touches preallocated state and atomics (no locks, no allocation, no I/O).
+// It lives at the very end of the monitor output (the device callback), NEVER in
+// the edit's master chain, so `WavExport` is unaffected (FR-MST-2).
+//
+// RT-safety: `process()` only reads/writes scalars and preallocated atomics; no
+// allocation, locks or I/O. The ceiling/enabled are atomics set on the message
+// thread and read here (M5: no DSP mutation from two threads).
 
 #pragma once
 
-#include <juce_dsp/juce_dsp.h>
+#include <juce_audio_basics/juce_audio_basics.h>
 
 #include <atomic>
 
@@ -30,31 +35,41 @@ namespace rrs
         bool isEnabled() const noexcept                     { return enabled.load(); }
         bool isPrepared() const noexcept                    { return prepared; }
 
-        /** Ceiling in dBTP, clamped to [-6, 0]. */
+        /** Ceiling in dBTP, clamped to [-6, 0]. Message-thread safe (atomic). */
         void setCeilingDb (float db) noexcept
         {
-            const auto clamped = juce::jlimit (minCeilingDb, maxCeilingDb, db);
-            ceilingDb.store (clamped);
-
-            if (prepared)
-                limiter.setThreshold (clamped);
+            ceilingDb.store (juce::jlimit (minCeilingDb, maxCeilingDb, db));
         }
 
         float getCeilingDb() const noexcept                 { return ceilingDb.load(); }
 
-        /** Processes the monitor output in place. `channels` holds `numChannels`
-            writable pointers of `numSamples` each. */
+        /** Next ceiling in the UI cycle (-6 -> -3 -> -1 -> 0 -> -6). Pure/tested. */
+        static float nextCeilingDb (float current) noexcept
+        {
+            constexpr float ceilings[] = { -6.0f, -3.0f, -1.0f, 0.0f };
+            int index = 0;
+
+            for (int i = 0; i < 4; ++i)
+                if (std::abs (ceilings[i] - current) < 0.25f)
+                    index = i;
+
+            return ceilings[(index + 1) % 4];
+        }
+
+        /** Processes the monitor output in place. NULL channel pointers (an
+            unopened/silent device channel) are skipped, never dereferenced (B1). */
         void process (float* const* channels, int numChannels, int numSamples) noexcept;
 
         /** Peak gain reduction since the last read (dB, >= 0), max-hold. */
         float getAndClearGainReductionDb() noexcept         { return grMax.exchange (0.0f); }
 
     private:
-        juce::dsp::Limiter<float> limiter;
         bool prepared = false;
         std::atomic<bool> enabled { true };
         std::atomic<float> ceilingDb { defaultCeilingDb };
         std::atomic<float> grMax { 0.0f };
+        float smoothedGain = 1.0f;   // audio-thread only
         int preparedChannels = 0;
+        double sampleRate = 0.0;
     };
 }

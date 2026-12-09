@@ -53,10 +53,12 @@ namespace rrs
             // R2b-3: digital trim BEFORE the record tap (same value feeds the
             // monitor bus), so the meter shows what is actually written.
             trim.setSliderStyle (juce::Slider::LinearHorizontal);
-            trim.setRange (-24.0, 24.0, 0.5);
+            trim.setRange (-24.0, 6.0, 0.5);
             trim.setTextBoxStyle (juce::Slider::TextBoxRight, true, 52, 18);
             trim.setTooltip ("Input trim (dB): applied BEFORE recording and monitoring");
-            trim.onValueChange = [this] { panel.onInputTrim (hw, (float) trim.getValue()); };
+            trim.onValueChange = [this] { panel.onInputTrim (hw, (float) trim.getValue(),
+                                                             ! trim.isMouseButtonDown()); };
+            trim.onDragEnd = [this] { panel.onInputTrim (hw, (float) trim.getValue(), true); };
             addAndMakeVisible (trim);
 
             clip.setFont (brand::monoRegular (10.0f));
@@ -467,7 +469,7 @@ namespace rrs
         applyModel (model);
     }
 
-    void InputsTracksPanel::onInputTrim (int hardwareInput, float db)
+    void InputsTracksPanel::onInputTrim (int hardwareInput, float db, bool persist)
     {
         if (db > 0.01f)
         {
@@ -493,7 +495,7 @@ namespace rrs
             return;
         }
 
-        if (! session.setInputTrimDb (hardwareInput, db))
+        if (! session.setInputTrimDb (hardwareInput, db, false, persist))
         {
             report ("Could not set the input trim.", true);
             return;

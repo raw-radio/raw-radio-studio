@@ -31,6 +31,7 @@
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/MeterPanel.h"
+#include "ui/CompactMeters.h"
 #include "ui/PluginBrowser.h"
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
@@ -321,6 +322,11 @@ namespace rrs
             recording/monitoring, master during playback, collapsed when idle. */
         MeterPanel meterPanel { session };
         MixerPanel mixerPanel { session };
+
+        /** Compact Audacity-style IN/OUT meters in the transport row (always on);
+            the big right-hand MeterPanel is opt-in via the Layout menu. */
+        CompactMeters compactMeters { session };
+        bool showMeterPanel = false;
 
         /** Bottom-panel switch (studio): the Mixer by default, or the Inputs/Tracks
             panel (input roles, arm, meters, Remove). The choice is persisted; a

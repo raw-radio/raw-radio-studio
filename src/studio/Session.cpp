@@ -97,8 +97,11 @@ namespace rrs
         const juce::Identifier idLoopSource { "rrsLoopSource" };
 
         // Record trim range: enough to rescue a quiet mic without absurd boosts.
+        // +6 dB is the SINGLE ceiling shared by the model, the device gain and the
+        // UI (M1: the UI used to allow +24 while the model clamped to +6, so a +12
+        // value silently became +6 on the next model apply).
         constexpr float minInputGainDb = -24.0f;
-        constexpr float maxInputGainDb =  24.0f;
+        constexpr float maxInputGainDb =  6.0f;
 
         // Smallest timeline ruler length (seconds) so an empty edit still has a
         // usable, clickable strip and no division by zero.
@@ -276,6 +279,10 @@ namespace rrs
         audio.behaviour().setRecordingNamer (nullptr);
 
         detachMeters();
+        // Device level-measurer clients live in the engine's WaveInputDevices
+        // (which outlive this Session): drop them BEFORE any member dies, or the
+        // audio callback would call into a destroyed Session.
+        detachDeviceMeters();
         endRecordPassMutes();
 
         if (edit != nullptr)
@@ -521,6 +528,15 @@ namespace rrs
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
         loadMonitorLimiterState();
+
+        // M6: migrate a legacy engine mute into the EXPLICIT-mute flag. Older
+        // sessions have Tracktion's mute with no `rrsExplicitMute`; without this,
+        // `isTrackMuted` reads false and the next solo-bypass pass erases it.
+        for (auto* audioTrack : te::getAudioTracks (*edit))
+            if (audioTrack != nullptr && ! audioTrack->state.hasProperty (idExplicitMute)
+                && audioTrack->isMuted (false))
+                audioTrack->state.setProperty (idExplicitMute, true, nullptr);
+
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
         ensureInputChannelsOpen();
@@ -1785,7 +1801,28 @@ namespace rrs
             return false;
         }
 
+        // M3: the model is the source of truth on open, so a deleted engine track
+        // must lose its model binding too — otherwise `applyInputTrackModelToEngine`
+        // resurrects it (and it reappears after save/open).
+        const auto deletedItemID = track->itemID.toString();
+
         edit->deleteTrack (track);
+
+        int modelIndexToRemove = -1;
+
+        for (auto& binding : inputTrackModel.getTracks())
+            if (binding.engineItemID == deletedItemID)
+            {
+                modelIndexToRemove = binding.index;
+                break;
+            }
+
+        if (modelIndexToRemove > 0)
+        {
+            inputTrackModel.removeTrack (modelIndexToRemove);
+            storeInputTrackModelInEdit();
+        }
+
         inputsConfigured = false;
         configureTracks();
         save();
@@ -6671,6 +6708,15 @@ namespace rrs
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
         loadMonitorLimiterState();
+
+        // M6: migrate a legacy engine mute into the EXPLICIT-mute flag. Older
+        // sessions have Tracktion's mute with no `rrsExplicitMute`; without this,
+        // `isTrackMuted` reads false and the next solo-bypass pass erases it.
+        for (auto* audioTrack : te::getAudioTracks (*edit))
+            if (audioTrack != nullptr && ! audioTrack->state.hasProperty (idExplicitMute)
+                && audioTrack->isMuted (false))
+                audioTrack->state.setProperty (idExplicitMute, true, nullptr);
+
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
         ensureInputChannelsOpen();
@@ -7059,6 +7105,14 @@ namespace rrs
 
     bool Session::removeInput (int hardwareInput)
     {
+        // M4: removing an input mid-take would disarm the track being written and
+        // cut the take. Refuse; the UI surfaces lastError.
+        if (isRecording() || modelTakeActive)
+        {
+            lastError = "Cannot remove inputs while a take is recording. Stop it first.";
+            return false;
+        }
+
         if (! inputTrackModel.removeInput (hardwareInput))
             return false;
 
@@ -7078,6 +7132,12 @@ namespace rrs
 
     int Session::removeUnusedInputs()
     {
+        if (isRecording() || modelTakeActive)
+        {
+            lastError = "Cannot remove inputs while a take is recording. Stop it first.";
+            return 0;
+        }
+
         const auto removed = inputTrackModel.removeUnusedInputs();
 
         if (removed <= 0)
@@ -7500,7 +7560,7 @@ namespace rrs
         }
     }
 
-    bool Session::setInputTrimDb (int hardwareInput, float db, bool confirmPositive)
+    bool Session::setInputTrimDb (int hardwareInput, float db, bool confirmPositive, bool persist)
     {
         // SAFETY (P0): a positive input trim raises the monitor level too. Above
         // 0 dB it needs an explicit confirmation from the user.
@@ -7536,7 +7596,7 @@ namespace rrs
         // Persisting rewrites the whole `.tracktionedit`; doing that on every
         // fader tick while a take rolls is needless I/O and can stutter the UI.
         // The value lives in the edit state and is saved on stop / next save.
-        if (! isRecording())
+        if (persist && ! isRecording())
             save();
 
         sendChangeMessage();
@@ -8752,27 +8812,27 @@ namespace rrs
 
         // R4-3: MONITOR-ONLY limiter at the very end of the output. Library DSP
         // (`juce::dsp::Limiter`), never in the edit, so exports are unaffected.
+        // Skip it when the device aliases input==output buffers: shaping would write
+        // into the recorded signal (the unconditional safety clamp below still
+        // protects the listener).
         bool aliasesInput = false;
 
         for (int ch = 0; ch < juce::jmin (numOutputChannels, numInputChannels); ++ch)
             if (inputChannelData[ch] == outputChannelData[ch])
                 aliasesInput = true;
 
-        if (limiter.isEnabled() && limiter.isPrepared() && ! aliasesInput)
-        {
+        if (! aliasesInput && limiter.isPrepared())
             limiter.process (outputChannelData, numOutputChannels, numSamples);
-        }
-        else if (! limiter.isPrepared())
-        {
-            // Until the device has started (no sample rate yet) keep the old hard
-            // safety clamp; once the limiter is live it is the only protection.
-            constexpr float ceiling = 0.8912509f;      // -1 dBFS
 
-            for (int ch = 0; ch < numOutputChannels; ++ch)
-                if (auto* out = outputChannelData[ch])
-                    for (int i = 0; i < numSamples; ++i)
-                        out[i] = juce::jlimit (-ceiling, ceiling, out[i]);
-        }
+        // FR-LIM-5: an UNCONDITIONAL -1 dBFS hard clamp on every output channel,
+        // whatever the limiter state / engine graph / aliasing. This is the last
+        // line of defence against a monitor blow-up.
+        constexpr float ceiling = 0.8912509f;      // -1 dBFS
+
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+            if (auto* out = outputChannelData[ch])
+                for (int i = 0; i < numSamples; ++i)
+                    out[i] = juce::jlimit (-ceiling, ceiling, out[i]);
     }
 
 

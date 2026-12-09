@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <vector>
 
+#include "studio/InputMapping.h"
+
 namespace rrs::meterpanel
 {
     enum class Source
@@ -70,5 +72,90 @@ namespace rrs::meterpanel
                 slots.push_back (hardware - 1);
 
         return slots;
+    }
+
+    //==========================================================================
+    // Compact top-bar INPUT meter: which track's input to show.
+    //
+    // Rule (owner): the ARMED track; if none is armed, the SELECTED track; if
+    // neither yields a live input, "no input". Mono -> 1 bar, Stereo/Multi -> 2.
+
+    inline constexpr int compactMeterWidth = 236;
+    inline constexpr int compactMeterHeight = 30;
+
+    struct TrackInputInfo
+    {
+        bool isInput = false;
+        bool armed = false;
+        int firstChannel = -1;   ///< 0-based, -1 = no channel
+        int numChannels = 0;
+        InputLayout layout = InputLayout::None;
+    };
+
+    struct InputSourceInfo
+    {
+        bool available = false;
+        int trackIndex = -1;
+        int firstChannel = -1;   ///< 0-based
+        int barCount = 0;        ///< 1 (mono) or 2 (stereo/multi)
+        bool stereo = false;
+    };
+
+    inline InputSourceInfo resolveInputSource (const std::vector<TrackInputInfo>& tracks,
+                                               int selectedTrack, int maxChannels)
+    {
+        InputSourceInfo info;
+        const int count = (int) tracks.size();
+
+        auto usable = [&] (int index)
+        {
+            return index >= 0 && index < count && tracks[(size_t) index].isInput
+                && tracks[(size_t) index].firstChannel >= 0
+                && tracks[(size_t) index].firstChannel < juce::jmax (1, maxChannels);
+        };
+
+        int chosen = -1;
+
+        // 1) the SELECTED track if it is armed and usable;
+        if (usable (selectedTrack) && tracks[(size_t) selectedTrack].armed)
+            chosen = selectedTrack;
+
+        // 2) otherwise the first armed usable input track;
+        if (chosen < 0)
+            for (int i = 0; i < count; ++i)
+                if (usable (i) && tracks[(size_t) i].armed)
+                {
+                    chosen = i;
+                    break;
+                }
+
+        // 3) otherwise the selected track if it is a usable input track.
+        if (chosen < 0 && usable (selectedTrack))
+            chosen = selectedTrack;
+
+        if (chosen < 0)
+            return info;
+
+        const auto& t = tracks[(size_t) chosen];
+        info.available = true;
+        info.trackIndex = chosen;
+        info.firstChannel = t.firstChannel;
+        info.stereo = t.layout != InputLayout::Mono && t.numChannels > 1;
+        info.barCount = info.stereo ? 2 : 1;
+        return info;
+    }
+
+    /** Compact caption: "IN 14 · mono", "IN 15/16 · stereo", or "IN —". */
+    inline juce::String inputSourceCaption (const InputSourceInfo& info)
+    {
+        if (! info.available || info.firstChannel < 0)
+            return "IN \u2014";
+
+        const auto first = info.firstChannel + 1;
+
+        if (info.barCount > 1)
+            return "IN " + juce::String (first) + "/" + juce::String (first + 1) + " \u00b7 stereo";
+
+        return "IN " + juce::String (first) + " \u00b7 mono";
     }
 }

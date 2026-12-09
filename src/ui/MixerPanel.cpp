@@ -641,9 +641,11 @@ namespace rrs
 
             if (strip.isMaster && strip.limiterCeiling.contains (e.getPosition()))
             {
-                const auto current = session.getMonitorLimiterCeilingDb();
-                const auto next = current <= -5.5f ? 0.0f : (current <= 0.5f ? -3.0f : -6.0f);
-                session.setMonitorLimiterCeilingDb (next);
+                // Explicit cycle over the supported ceilings (the old comparison
+                // loop turned -1 into -3 and then stuck at -3, so 0 and -6 were
+                // unreachable).
+                session.setMonitorLimiterCeilingDb (
+                    rrs::MonitorLimiter::nextCeilingDb (session.getMonitorLimiterCeilingDb()));
                 repaint();
                 return;
             }
