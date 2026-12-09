@@ -250,7 +250,13 @@ namespace rrs
         bool setTrackArmed (bool shouldBeArmed)          { return setTrackArmed (0, shouldBeArmed); }
         bool isTrackArmed() const                        { return isTrackArmed (0); }
 
-        bool setMonitoringEnabled (bool);
+        /** Enables/disables the soft input monitor.
+
+            SAFETY: enabling into the computer's BUILT-IN SPEAKERS is blocked unless
+            `confirmSpeakers` is true (the UI shows a confirmation in that case) —
+            live mics through the internal speakers are the feedback recipe. Enabling
+            with a >0 dB input trim is blocked unconditionally. */
+        bool setMonitoringEnabled (bool, bool confirmSpeakers = false);
         bool isMonitoringEnabled() const;
 
         void play();
@@ -322,6 +328,10 @@ namespace rrs
         InputTrackModel& getInputTrackModel() noexcept                  { return inputTrackModel; }
         const InputTrackModel& getInputTrackModel() const noexcept      { return inputTrackModel; }
         void setInputTrackModel (const InputTrackModel&);
+
+        /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
+            it become None; the engine follows immediately and the edit is saved. */
+        bool removeInput (int hardwareInput);
 
         /** Builds the concert preset (all inputs enabled 1:1, one track each) from
             the recorder plan's channels. Used by `beginConcertRecording` and as

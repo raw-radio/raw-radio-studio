@@ -2571,6 +2571,69 @@ TEST_CASE ("changing one input never disarms the other tracks")
 }
 
 //==============================================================================
+// Owner bug: the saved model showed `inputHardware = null` for every track, so a
+// reloaded session played the legacy path / wrong channel. The assignment must
+// survive save -> open (both the channel and its arm).
+TEST_CASE ("input assignment survives save and open (round trip)")
+{
+    auto dir = scratchDirectory ("input-roundtrip");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("RoundTrip.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    // The GUI mixer-strip path: assign input 14 (0-based 13), then arm.
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    // The model must already hold the channel before saving.
+    {
+        bool found = false;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.inputHardware == 14)
+                found = true;
+
+        REQUIRE (found);
+    }
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    bool found14 = false;
+
+    for (auto& track : session.getInputTrackModel().getTracks())
+        if (track.inputHardware == 14)
+            found14 = true;
+
+    CHECK (found14);
+    CHECK (session.getInputTrackModel().findInput (14) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
 // RT-7: changing the audio device must re-apply the WHOLE input layout. The
 // hosted device's channel count is the stand-in for a different card, switched
 // through the public `HostedAudioDeviceInterface::initialise` (the same call the

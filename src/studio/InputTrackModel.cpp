@@ -145,6 +145,29 @@ namespace rrs
         return true;
     }
 
+    bool InputTrackModel::removeInput (int hardwareInput)
+    {
+        const auto it = std::find_if (inputs.begin(), inputs.end(),
+                                      [hardwareInput] (const InputSource& input)
+                                      { return input.hardwareInput == hardwareInput; });
+
+        if (it == inputs.end())
+            return false;
+
+        inputs.erase (it);
+
+        // Tracks bound to the removed input become None (and unarmed): a dangling
+        // reference would be nulled on the next load anyway, so do it explicitly.
+        for (auto& track : tracks)
+            if (track.inputHardware == hardwareInput)
+            {
+                track.inputHardware = 0;
+                track.armed = false;
+            }
+
+        return true;
+    }
+
     bool InputTrackModel::setInputRole (int hardwareInput, const juce::String& role)
     {
         auto* input = findInput (hardwareInput);
@@ -497,6 +520,9 @@ namespace rrs
             entry->setProperty ("index", track.index);
             entry->setProperty ("name", track.name);
             entry->setProperty ("input", track.inputHardware);
+            // Explicit alias: external inspectors / older tooling look for
+            // `inputHardware`; keep both so the assignment is never read as null.
+            entry->setProperty ("inputHardware", track.inputHardware);
             entry->setProperty ("volumeDb", (double) track.volumeDb);
             entry->setProperty ("pan", (double) track.pan);
             entry->setProperty ("armed", track.armed);
@@ -581,7 +607,14 @@ namespace rrs
 
                 TrackBinding track;
                 track.name = object->getProperty (juce::Identifier ("name")).toString();
+                // `input` is canonical; `inputHardware` is the explicit alias written
+                // by toVar() for external tooling. Prefer the canonical key, fall back
+                // to the alias only when `input` is absent/None.
                 track.inputHardware = (int) object->getProperty (juce::Identifier ("input"));
+
+                if (track.inputHardware == 0
+                    && object->hasProperty (juce::Identifier ("inputHardware")))
+                    track.inputHardware = (int) object->getProperty (juce::Identifier ("inputHardware"));
                 track.volumeDb = (float) (double) object->getProperty (juce::Identifier ("volumeDb"));
                 track.pan = (float) (double) object->getProperty (juce::Identifier ("pan"));
                 track.armed = (bool) object->getProperty (juce::Identifier ("armed"));
@@ -622,21 +655,35 @@ namespace rrs
         }
 
         setInputs (std::move (newInputs));
-        setTracks (std::move (newTracks));
 
-        // Tracks that point at a missing/disabled input fall back to None so a
-        // hand-edited notes/edit never leaves a dangling reference.
-        for (auto& track : tracks)
+        // A track's channel assignment must NEVER be lost on load. If it points at
+        // an input that is missing from the list (or was disabled), auto-create /
+        // re-enable that input instead of nulling `inputHardware` — the old
+        // fallback below silently turned every assignment into "None", which is
+        // exactly the owner's "all tracks inputHardware = null" loss.
+        for (auto& track : newTracks)
             if (track.inputHardware != 0)
             {
-                const auto* input = findInput (track.inputHardware);
-
-                if (input == nullptr || ! input->enabled)
+                if (auto* input = findInput (track.inputHardware))
+                    input->enabled = true;
+                else
                 {
-                    track.inputHardware = 0;
-                    track.armed = false;
+                    InputSource source;
+                    source.hardwareInput = juce::jlimit (1, 32, track.inputHardware);
+                    source.enabled = true;
+                    source.role = "mic_" + juce::String (source.hardwareInput);
+                    inputs.push_back (source);
+                    track.inputHardware = source.hardwareInput;
                 }
             }
+
+        setTracks (std::move (newTracks));
+
+        // Keep the inputs sorted after any auto-created ones (setInputs sorted the
+        // loaded list; the appended sources above are handled here).
+        std::sort (inputs.begin(), inputs.end(),
+                   [] (const InputSource& a, const InputSource& b)
+                   { return a.hardwareInput < b.hardwareInput; });
 
         return true;
     }

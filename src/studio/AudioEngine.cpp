@@ -529,6 +529,11 @@ namespace rrs
         return false;
     }
 
+    bool AudioEngine::isBuiltInSpeakersOutput() const
+    {
+        return rrs::device_setup::looksLikeBuiltInSpeakers (getCurrentOutputDeviceName());
+    }
+
     double AudioEngine::getEstimatedRoundTripLatencyMs() const
     {
         auto& dm = enginePtr->getDeviceManager().deviceManager;

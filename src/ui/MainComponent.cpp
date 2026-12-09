@@ -560,8 +560,49 @@ namespace rrs
             if (exportInProgress)
                 return;
 
-            if (! session.setMonitoringEnabled (monitorButton.getToggleState()))
+            const bool wantOn = monitorButton.getToggleState();
+
+            // SAFETY (P0): monitoring live mics into the computer's built-in
+            // speakers is the feedback recipe (owner: "generated signal in the left
+            // speaker"). Require an explicit confirmation first.
+            if (wantOn && audio.isBuiltInSpeakersOutput())
             {
+                juce::Component::SafePointer<MainComponent> safeThis (this);
+
+                juce::AlertWindow::showOkCancelBox (
+                    juce::MessageBoxIconType::WarningIcon,
+                    "Monitor into built-in speakers?",
+                    "Live inputs through the computer's built-in speakers can feed "
+                    "back (a howl/tone). Use headphones or an external interface.\n\n"
+                    "Continue anyway?",
+                    "Continue", "Cancel", nullptr,
+                    juce::ModalCallbackFunction::create ([safeThis] (int result)
+                    {
+                        if (safeThis == nullptr)
+                            return;
+
+                        const bool ok = result == 1
+                            && safeThis->session.setMonitoringEnabled (true,
+                                                                       /*confirmSpeakers=*/true);
+                        safeThis->monitorButton.setToggleState (
+                            safeThis->session.isMonitoringEnabled(), juce::dontSendNotification);
+
+                        if (result == 1 && ! ok)
+                            safeThis->showStatus (safeThis->session.getLastError(), true);
+
+                        safeThis->refreshTransportUi();
+                    }));
+
+                monitorButton.setToggleState (session.isMonitoringEnabled(),
+                                              juce::dontSendNotification);
+                return;
+            }
+
+            if (! session.setMonitoringEnabled (wantOn))
+            {
+                monitorButton.setToggleState (session.isMonitoringEnabled(),
+                                              juce::dontSendNotification);
+
                 // Never a silent no-op: say why (playback-only session / no input).
                 showStatus (session.getLastError().isNotEmpty()
                                 ? session.getLastError()
@@ -572,7 +613,7 @@ namespace rrs
             }
 
             // SAFETY (P0): monitor ON + one device for in and out = feedback loop.
-            if (monitorButton.getToggleState() && session.isMonitorFeedbackRisk())
+            if (session.isMonitoringEnabled() && session.isMonitorFeedbackRisk())
                 showStatus ("Monitoring ON: input and output are the SAME device - "
                             "use HEADPHONES only, speakers will feed back.",
                             true);

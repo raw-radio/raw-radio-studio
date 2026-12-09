@@ -5518,7 +5518,9 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         REQUIRE (restored.fromVar (model.toVar(), error));
         CHECK (restored == model);
 
-        // Tolerant parsing: a track pointing at a missing input falls back to None.
+        // A track pointing at an input that was missing from the list KEEPS its
+        // channel: the input is auto-created/enabled (the owner's saved sessions
+        // lost every `inputHardware` because the old loader nulled it here).
         auto broken = model.toVar();
 
         if (auto* object = broken.getDynamicObject())
@@ -5528,7 +5530,9 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
 
         rrs::InputTrackModel fixed;
         REQUIRE (fixed.fromVar (broken, error));
-        CHECK (fixed.getTracks()[0].inputHardware == 0);
+        CHECK (fixed.getTracks()[0].inputHardware == 31);
+        REQUIRE (fixed.findInput (31) != nullptr);
+        CHECK (fixed.findInput (31)->enabled);
 
         CHECK_FALSE (rrs::InputTrackModel {}.fromVar (juce::var(), error));
     }
@@ -5593,6 +5597,119 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
 
     // The minimum width includes the full meter column.
     CHECK (required >= rowMeterWidth + 60);
+}
+
+TEST_CASE ("model round-trip preserves a track's inputHardware and armed")
+{
+    using namespace rrs;
+
+    InputTrackModel model;
+
+    std::vector<rrs::InputSource> inputs;
+
+    for (int hw : { 1, 2, 14, 15 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        source.role = "mic_" + juce::String (hw);
+        inputs.push_back (source);
+    }
+
+    model.setInputs (inputs);
+    REQUIRE (model.addTrack (14) > 0);
+    REQUIRE (model.addTrack (15) > 0);
+    REQUIRE (model.setTrackArmed (1, true));
+    REQUIRE (model.setTrackArmed (2, true));
+
+    const auto stored = model.toVar();
+    REQUIRE (stored.getDynamicObject() != nullptr);
+    CHECK (stored["tracks"][0]["inputHardware"].isInt());
+
+    InputTrackModel loaded;
+    juce::String error;
+    REQUIRE (loaded.fromVar (stored, error));
+    REQUIRE (loaded.getTracks().size() == 2);
+    CHECK (loaded.getTracks()[0].inputHardware == 14);
+    CHECK (loaded.getTracks()[1].inputHardware == 15);
+    CHECK (loaded.getTracks()[0].armed);
+    CHECK (loaded.getTracks()[1].armed);
+    CHECK (loaded.findInput (14) != nullptr);
+    CHECK (loaded.findInput (15) != nullptr);
+}
+
+TEST_CASE ("model load keeps a track's input even when that input was missing")
+{
+    using namespace rrs;
+
+    // The owner's lost-assignment shape: a track points at input 14, but the
+    // inputs list does not contain 14. The OLD loader nulled the assignment;
+    // the fix auto-creates/enables the input so the channel survives.
+    auto* root = new juce::DynamicObject();
+
+    juce::Array<juce::var> inputList;
+    {
+        auto* e = new juce::DynamicObject();
+        e->setProperty ("hardwareInput", 1);
+        e->setProperty ("enabled", true);
+        e->setProperty ("role", "mic_1");
+        inputList.add (juce::var (e));
+    }
+
+    juce::Array<juce::var> trackList;
+    {
+        auto* e = new juce::DynamicObject();
+        e->setProperty ("name", "Guitar");
+        e->setProperty ("input", 14);
+        e->setProperty ("armed", true);
+        trackList.add (juce::var (e));
+    }
+
+    root->setProperty ("inputs", juce::var (inputList));
+    root->setProperty ("tracks", juce::var (trackList));
+
+    InputTrackModel loaded;
+    juce::String error;
+    REQUIRE (loaded.fromVar (juce::var (root), error));
+    REQUIRE (loaded.getTracks().size() == 1);
+    CHECK (loaded.getTracks()[0].inputHardware == 14);
+    CHECK (loaded.getTracks()[0].armed);
+
+    const auto* input = loaded.findInput (14);
+    REQUIRE (input != nullptr);
+    CHECK (input->enabled);
+}
+
+TEST_CASE ("removeInput drops the input and clears the tracks bound to it")
+{
+    using namespace rrs;
+
+    InputTrackModel model;
+    rrs::InputSource source;
+    source.hardwareInput = 14;
+    source.enabled = true;
+    model.setInputs ({ source });
+    REQUIRE (model.addTrack (14) > 0);
+    REQUIRE (model.setTrackArmed (1, true));
+
+    CHECK (model.removeInput (14));
+    CHECK (model.findInput (14) == nullptr);
+    REQUIRE (model.getTracks().size() == 1);
+    CHECK (model.getTracks()[0].inputHardware == 0);
+    CHECK_FALSE (model.getTracks()[0].armed);
+    CHECK_FALSE (model.removeInput (14));
+}
+
+TEST_CASE ("built-in speaker output names are recognised for the monitor guard")
+{
+    using rrs::device_setup::looksLikeBuiltInSpeakers;
+
+    CHECK (looksLikeBuiltInSpeakers ("MacBook Pro Speakers"));
+    CHECK (looksLikeBuiltInSpeakers ("Built-in Output"));
+    CHECK (looksLikeBuiltInSpeakers ("Built-in Audio"));
+    CHECK_FALSE (looksLikeBuiltInSpeakers ("External Headphones"));
+    CHECK_FALSE (looksLikeBuiltInSpeakers ("XR18"));
+    CHECK_FALSE (looksLikeBuiltInSpeakers (""));
 }
 
 //==============================================================================

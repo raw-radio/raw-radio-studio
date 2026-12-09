@@ -171,6 +171,13 @@ namespace rrs
 
         bool hasActiveDevice() const;
 
+        /** True when the CURRENT output device looks like the computer's built-in
+            speakers (macOS "MacBook ... Speakers"/"Built-in Output", Windows
+            "Speakers", Linux "Built-in"). Monitoring live microphones into these is
+            the feedback recipe, so the caller warns/blocks. Heuristic by name: an
+            external interface or headphones returns false. */
+        bool isBuiltInSpeakersOutput() const;
+
         /** False for the headless/test engine (`AudioEngine(false)`), which never
             opens a real device (hosted test devices are driven directly). */
         bool isUsingAudioDevices() const noexcept               { return useAudioDevices; }

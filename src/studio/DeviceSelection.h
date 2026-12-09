@@ -121,4 +121,23 @@ namespace rrs::device_setup
 
         return text;
     }
+
+    /** Heuristic: does this OUTPUT device name look like the computer's built-in
+        speakers? Monitoring live mics into them is the feedback recipe, so the
+        caller warns/blocks. Headphones and external interfaces return false. Pure
+        and unit-tested (case-insensitive). */
+    inline bool looksLikeBuiltInSpeakers (const juce::String& outputDeviceName)
+    {
+        const auto name = outputDeviceName.toLowerCase();
+
+        if (name.isEmpty())
+            return false;
+
+        return name.contains ("speaker")
+            || name.contains ("built-in output")
+            || name.contains ("built-in audio")
+            || name.contains ("builtin")
+            || name.contains ("internal")
+            || name.contains ("macbook");
+    }
 }

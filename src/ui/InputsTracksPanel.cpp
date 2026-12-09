@@ -65,6 +65,12 @@ namespace rrs
             clip.setTooltip ("The trimmed input is hitting 0 dBFS: lower the trim");
             clip.setVisible (false);
             addAndMakeVisible (clip);
+
+            remove.setButtonText ("x");
+            remove.setTooltip ("Remove this input from the session list "
+                               "(its tracks become None)");
+            remove.onClick = [this] { panel.onInputRemove (hw); };
+            addAndMakeVisible (remove);
         }
 
         void update (const InputSource& source)
@@ -143,6 +149,7 @@ namespace rrs
             clip.setBounds (fit (columns.clip));
             armed.setBounds (fit (columns.arm));
             meterBounds = columns.meter.reduced (0, 6);
+            remove.setBounds (fit (columns.remove));
         }
 
         void setColumnWidths (int rolePx)
@@ -162,6 +169,7 @@ namespace rrs
         juce::Slider trim;
         juce::Label clip;
         juce::ToggleButton armed;
+        juce::TextButton remove { "x" };
     };
 
     //==============================================================================
@@ -496,6 +504,19 @@ namespace rrs
         auto model = session.getInputTrackModel();
         model.setInputArmed (hardwareInput, shouldArm);
         applyModel (model);
+    }
+
+    void InputsTracksPanel::onInputRemove (int hardwareInput)
+    {
+        if (! session.removeInput (hardwareInput))
+        {
+            report ("Could not remove input " + juce::String (hardwareInput) + ".", true);
+            return;
+        }
+
+        refreshStructure();
+        report ("Input " + juce::String (hardwareInput) + " removed (its tracks are now None).",
+                false);
     }
 
     void InputsTracksPanel::onTrackInput (int trackIndex, int hardwareInput)

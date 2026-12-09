@@ -118,6 +118,10 @@ namespace rrs
         /** Enables/disables an input. Disabling also disarms the tracks bound to it
             (an armed track without a live input is meaningless). */
         bool setInputEnabled (int hardwareInput, bool shouldEnable);
+        /** Removes an input from the list entirely (the owner's "×"/Remove — old
+            experiments left inputs 1/2/13 enabled forever). Any track bound to it
+            becomes None and is disarmed. Returns true when something was removed. */
+        bool removeInput (int hardwareInput);
         bool setInputRole (int hardwareInput, const juce::String& role);
         bool setInputArmed (int hardwareInput, bool shouldArm);
         /** Digital input trim in dB (clamped to -24..+24). */

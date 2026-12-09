@@ -2596,8 +2596,22 @@ namespace rrs
         return ! devices.empty();
     }
 
-    bool Session::setMonitoringEnabled (bool shouldMonitor)
+    bool Session::setMonitoringEnabled (bool shouldMonitor, bool confirmSpeakers)
     {
+        // SAFETY (P0): monitoring live mics into the computer's built-in speakers
+        // is the feedback recipe (owner: "generated signal in the left speaker").
+        // Block it unless the caller confirmed (the UI shows a dialog first).
+        if (shouldMonitor && ! confirmSpeakers && audio.isBuiltInSpeakersOutput())
+        {
+            lastError = "Monitoring into the built-in speakers can feed back. "
+                        "Connect headphones or an external interface, or confirm to "
+                        "continue anyway.";
+            monitoringEnabled = false;
+            monitoringMode = MonitoringMode::console;
+            sendChangeMessage();
+            return false;
+        }
+
         // Remember the preference so a later reconfigure/add-track respects it.
         monitoringEnabled = shouldMonitor;
 
@@ -7029,6 +7043,25 @@ namespace rrs
     {
         inputTrackModel = InputTrackModel::concertPreset (channels, roles);
         storeInputTrackModelInEdit();
+    }
+
+    bool Session::removeInput (int hardwareInput)
+    {
+        if (! inputTrackModel.removeInput (hardwareInput))
+            return false;
+
+        // Bring the engine in line (tracks that pointed at it become None) and
+        // persist. Never during a take: the mapping stays pending until stop.
+        applyInputTrackModelToEngine();
+        storeInputTrackModelInEdit();
+        syncModelArmsToEngine();
+        refreshInputTrimGains();
+
+        if (! isRecording())
+            save();
+
+        sendChangeMessage();
+        return true;
     }
 
     void Session::storeInputTrackModelInEdit()

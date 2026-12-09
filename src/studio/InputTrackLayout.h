@@ -65,12 +65,13 @@ namespace rrs::inputpanel
     inline constexpr int rowClipWidth = 34;
     inline constexpr int rowArmWidth = 52;
     inline constexpr int rowMeterWidth = 90;
+    inline constexpr int rowRemoveWidth = 22;
     inline constexpr int rowGap = 4;
     inline constexpr int rowHorizontalPadding = 12;
 
     struct InputRowColumns
     {
-        juce::Rectangle<int> number, enabled, role, trim, clip, arm, meter;
+        juce::Rectangle<int> number, enabled, role, trim, clip, arm, meter, remove;
         int requiredWidth = 0;
         /** True when the supplied row is narrower than `requiredWidth`: the caller
             must give the row at least `requiredWidth` (horizontal scroll), else the
@@ -78,14 +79,15 @@ namespace rrs::inputpanel
         bool needsScroll = false;
     };
 
-    /** Minimum width of one input row including the meter column. */
+    /** Minimum width of one input row including the meter and remove columns. */
     inline int inputRowMinWidth (int roleWidth) noexcept
     {
         return rowHorizontalPadding + rowNumberWidth + rowEnabledWidth + roleWidth
-             + rowTrimWidth + rowClipWidth + rowArmWidth + rowMeterWidth + rowGap * 6;
+             + rowTrimWidth + rowClipWidth + rowArmWidth + rowMeterWidth + rowRemoveWidth
+             + rowGap * 7;
     }
 
-    /** Lays out one input row: number | On | role | trim | clip | Arm | METER.
+    /** Lays out one input row: number | On | role | trim | clip | Arm | METER | ×.
         The meter never overlaps Arm (sequential, explicit 90 px column). */
     inline InputRowColumns layoutInputRow (juce::Rectangle<int> row, int roleWidth) noexcept
     {
@@ -101,7 +103,8 @@ namespace rrs::inputpanel
         columns.trim    = area.removeFromLeft (rowTrimWidth);    area.removeFromLeft (rowGap);
         columns.clip    = area.removeFromLeft (rowClipWidth);    area.removeFromLeft (rowGap);
         columns.arm     = area.removeFromLeft (rowArmWidth);     area.removeFromLeft (rowGap);
-        columns.meter   = area.removeFromLeft (rowMeterWidth);
+        columns.meter   = area.removeFromLeft (rowMeterWidth);   area.removeFromLeft (rowGap);
+        columns.remove  = area.removeFromLeft (rowRemoveWidth);
 
         return columns;
     }
