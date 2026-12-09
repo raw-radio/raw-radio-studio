@@ -404,7 +404,8 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/PluginBrowser.cpp
     src/ui/BrandButton.cpp
     src/ui/IconCache.cpp
-    src/ui/BrandFonts.cpp)
+    src/ui/BrandFonts.cpp
+    src/ui/InputsTracksPanel.cpp)
 
 target_include_directories(raw_radio_studio_integration_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")

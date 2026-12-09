@@ -93,6 +93,19 @@ namespace rrs
         {
             showStatus (message, isError);
         });
+
+        // Bottom-panel tabs (studio): Mixer | Inputs. The Inputs/Tracks panel used
+        // to exist ONLY in a concert session, so the owner could never reach the
+        // input roles / arm / meters / Remove buttons in an ordinary project.
+        for (auto* tab : { &mixerTabButton, &inputsTabButton })
+        {
+            tab->setClickingTogglesState (false);
+            tab->setColour (juce::TextButton::buttonOnColourId, brand::accent);
+            addAndMakeVisible (*tab);
+        }
+
+        mixerTabButton.onClick = [this] { setBottomPanel (false); };
+        inputsTabButton.onClick = [this] { setBottomPanel (true); };
         addAndMakeVisible (timeline);
         addAndMakeVisible (transportLabel);
         addAndMakeVisible (statusLabel);
@@ -2499,6 +2512,25 @@ namespace rrs
         // R2-A3: the meter panel's collapse is a USER choice (the width never
         // follows the transport, so the layout must not jump).
         meterPanel.setCollapsed (settings->getBoolValue ("meterPanelCollapsed", false));
+
+        // Studio bottom-panel tab: Mixer (default) or Inputs/Tracks.
+        bottomShowsInputs = settings->getBoolValue ("ui.bottomShowsInputs", false);
+    }
+
+    void MainComponent::setBottomPanel (bool showInputs)
+    {
+        if (bottomShowsInputs == showInputs)
+            return;
+
+        bottomShowsInputs = showInputs;
+
+        if (settings != nullptr)
+        {
+            settings->setValue ("ui.bottomShowsInputs", bottomShowsInputs);
+            settings->saveIfNeeded();
+        }
+
+        resized();
     }
 
     //==============================================================================
@@ -3046,21 +3078,38 @@ namespace rrs
 
         auto bottom = right;
 
-        // Mixer strip below the arrangement lanes. The auto-hide-by-window-height
-        // behaviour is kept as a fallback (priority); otherwise the manual
-        // collapse shows only the 22 px header strip (Epic 8 phase 1a).
         const bool concertMode = session.isConcertRecordingSession();
 
-        // Epic 9 (R2-A3): a concert session shows its per-channel strips in the
-        // mixer slot (role/input/meter/arm/mute). The ordinary layout is untouched:
-        // the mixer returns as soon as the concert session is closed.
-        inputsTracksPanel.setVisible (concertMode);
+        // Studio: a two-tab switch (Mixer | Inputs) at the top of the bottom area.
+        // A concert session always shows the Inputs/Tracks strips (its channel rails).
+        const bool showInputs = concertMode || bottomShowsInputs;
+
+        if (! concertMode)
+        {
+            auto tabRow = bottom.removeFromTop (26);
+            mixerTabButton.setBounds (tabRow.removeFromLeft (72).reduced (0, 2));
+            tabRow.removeFromLeft (4);
+            inputsTabButton.setBounds (tabRow.removeFromLeft (80).reduced (0, 2));
+            bottom.removeFromTop (2);
+        }
+
+        mixerTabButton.setVisible (! concertMode);
+        inputsTabButton.setVisible (! concertMode);
+        mixerTabButton.setToggleState (! showInputs, juce::dontSendNotification);
+        inputsTabButton.setToggleState (showInputs, juce::dontSendNotification);
+
+        inputsTracksPanel.setVisible (showInputs);
         mixerPanel.setVisible (false);
 
-        if (concertMode)
+        if (showInputs)
         {
-            const int panelHeight = juce::jmin (InputsTracksPanel::preferredHeight,
-                                                juce::jmax (80, bottom.getHeight() / 2));
+            // Fill the whole bottom area in a studio session (the owner wants the
+            // input roles/arm/meters visible); a concert session keeps the half-pane
+            // so its mixer slot is not overdrawn.
+            const int panelHeight = concertMode
+                                        ? juce::jmin (InputsTracksPanel::preferredHeight,
+                                                      juce::jmax (80, bottom.getHeight() / 2))
+                                        : juce::jmax (80, bottom.getHeight());
 
             inputsTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
             bottom.removeFromBottom (8);

@@ -322,6 +322,14 @@ namespace rrs
         MeterPanel meterPanel { session };
         MixerPanel mixerPanel { session };
 
+        /** Bottom-panel switch (studio): the Mixer by default, or the Inputs/Tracks
+            panel (input roles, arm, meters, Remove). The choice is persisted; a
+            concert session always shows Inputs. */
+        juce::TextButton mixerTabButton { "Mixer" };
+        juce::TextButton inputsTabButton { "Inputs" };
+        bool bottomShowsInputs = false;
+        void setBottomPanel (bool showInputs);
+
         /** Epic 8 phase 1a: the device panel moves from a full-width top region
             into a left collapsible sidebar with Device / Channels / Status
             accordion sections. Owns (and lays out) the DevicePanel. */

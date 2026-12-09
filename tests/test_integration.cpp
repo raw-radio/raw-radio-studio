@@ -64,6 +64,7 @@ int main (int argc, char** argv)
 #include "ui/TimelineWindowTracker.h"
 #include "ui/InputMenuModel.h"
 #include "ui/PluginBrowser.h"
+#include "ui/InputsTracksPanel.h"
 #include "ui/TrackLaneLayout.h"
 
 #include <algorithm>
@@ -2732,6 +2733,58 @@ TEST_CASE ("opening a session recreates missing input tracks from the model")
     // The 3 model tracks now exist as engine input tracks (append-only).
     CHECK (session.getInputTrackIndices().size() >= 3);
     CHECK (session.getNumAudioTracks() >= 3);
+
+    session.close();
+}
+
+//==============================================================================
+// The Inputs/Tracks panel is reachable in a STUDIO session (tabbed below the
+// arrangement) and its Remove / Remove-unused handlers really mutate the model.
+TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inputs-panel-studio");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Panel.tracktionedit")));
+
+    // 5 inputs; tracks on 4 and 5. Inputs 1/2/3 are unbound leftovers.
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 3, 4, 5 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (4) > 0);
+    REQUIRE (model.addTrack (5) > 0);
+    session.setInputTrackModel (model);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+    panel.resized();
+
+    CHECK (panel.getWidth() == 900);
+    CHECK (panel.getHeight() == 400);
+
+    // The × handler removes the input (and unbinds its track).
+    panel.onInputRemove (4);
+    CHECK (session.getInputTrackModel().findInput (4) == nullptr);
+
+    // Bulk removes the unbound leftovers; the still-bound input 5 stays.
+    panel.onRemoveUnusedInputs();
+    CHECK (session.getInputTrackModel().findInput (1) == nullptr);
+    CHECK (session.getInputTrackModel().findInput (2) == nullptr);
+    CHECK (session.getInputTrackModel().findInput (3) == nullptr);
+    CHECK (session.getInputTrackModel().findInput (5) != nullptr);
 
     session.close();
 }
