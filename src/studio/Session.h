@@ -380,6 +380,8 @@ namespace rrs
         /** Non-destructive GR read for meter panels (both the compact top meter and
             the optional big panel can read it without stealing the value). */
         float peekMonitorLimiterGainReductionDb() const;
+        /** Test hook. */
+        bool hasMasterLimiterPluginForTest() const noexcept     { return masterLimiterPlugin != nullptr; }
         void storeMonitorLimiterState();
         void loadMonitorLimiterState();
 
@@ -1645,7 +1647,6 @@ namespace rrs
             no locks, no I/O. */
         struct InputTap final : public juce::AudioIODeviceCallback
         {
-            MonitorLimiter limiter;
             InputTap (InputLevels& l, std::atomic<float>* trim) : levels (l), trimGain (trim) {}
 
             /** Number of input buffers the device handed to the callback on the
@@ -1659,12 +1660,7 @@ namespace rrs
                                                    float* const*, int, int numSamples,
                                                    const juce::AudioIODeviceCallbackContext&) override;
 
-            void audioDeviceAboutToStart (juce::AudioIODevice* device) override
-            {
-                if (device != nullptr)
-                    limiter.prepare (device->getCurrentSampleRate(),
-                                     device->getCurrentBufferSizeSamples(), 2);
-            }
+            void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
             void audioDeviceStopped() override {}
 
             InputLevels& levels;
@@ -1674,6 +1670,12 @@ namespace rrs
         };
 
         std::unique_ptr<InputTap> inputTap;
+
+        /** Monitor limiter as a REAL Edit master plugin (limits the actual output;
+            the old device-callback limiter could not). Last in the master chain,
+            bypassed while `Edit::isRendering()`. */
+        tracktion::Plugin::Ptr masterLimiterPlugin;
+        void ensureMasterLimiterPlugin();
         std::atomic<float> inputTrimGain[InputLevels::maxChannels] {};
         void refreshInputTrimGains();
         /** Model binding that owns the ENGINE track at `trackIndex` (by itemID,

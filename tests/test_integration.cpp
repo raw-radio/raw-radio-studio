@@ -2910,20 +2910,17 @@ TEST_CASE ("stems cancel fires the completion exactly once")
 }
 
 //==============================================================================
-// B2 is NOT testable at the device layer with the pinned engine: Tracktion's
-// DeviceManager is JUCE callbacks[0] and writes the real output; any later
-// callback (our InputTap) receives a ZEROED temp buffer and its output is SUMMED,
-// so it can never clamp/replace the engine output. A measured attempt produced an
-// unclamped peak of 1.80 at +12 dB master. A real -1 dBFS monitor clamp needs a
-// master plugin (bypassed while `Edit::isRendering()`) or an engine hook — tracked
-// as a follow-up, not faked here.
-TEST_CASE ("LIM off does not clamp (engine callback order limitation, documented)")
+// R4-3 (real): the limiter is now a master-chain plugin IN the graph, so it really
+// clamps the device output. ON -> <= -1 dBFS (+0.2); OFF -> the hot master passes.
+TEST_CASE ("master limiter plugin clamps the real output; LIM off passes it")
 {
-    auto dir = scratchDirectory ("clamp-lim-off");
+    auto dir = scratchDirectory ("master-limiter-plugin");
 
     AudioEngine audio (false);
     Session session (audio);
-    REQUIRE (session.createNew (dir.getChildFile ("Clamp.tracktionedit")));
+    REQUIRE (session.createNew (dir.getChildFile ("Limiter.tracktionedit")));
+    INFO ("limiter plugin present: " << session.hasMasterLimiterPluginForTest());
+    REQUIRE (session.hasMasterLimiterPluginForTest());
 
     te::HostedAudioDeviceInterface::Parameters params;
     params.sampleRate = 48000.0;
@@ -2941,29 +2938,121 @@ TEST_CASE ("LIM off does not clamp (engine callback order limitation, documented
                            { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
                            false);
     session.getEdit()->restartPlayback();
-
     session.setMasterGainDb (12.0f);
-    session.setMonitorLimiterEnabled (false);
 
     juce::AudioBuffer<float> silence (2, 256);
     silence.clear();
-    session.getEdit()->getTransport().setPosition (te::TimePosition {});
-    session.play();
 
-    float peak = 0.0f;
-
-    for (int block = 0; block < 120; ++block)
+    auto measurePeak = [&] (bool limiterOn)
     {
-        const auto output = player->process (silence);
-        peak = juce::jmax (peak, output.getMagnitude (0, output.getNumSamples()));
-    }
+        session.setMonitorLimiterEnabled (limiterOn);
+        session.getEdit()->getTransport().setPosition (te::TimePosition {});
+        session.play();
 
-    session.stop();
+        float peak = 0.0f;
 
-    // This documents the current (unclamped) device path, so a future engine-level
-    // clamp change is caught here instead of silently assumed.
-    INFO ("device output peak " << peak);
-    CHECK (peak > 0.8914f);
+        for (int block = 0; block < 160; ++block)
+        {
+            const auto output = player->process (silence);
+            peak = juce::jmax (peak, output.getMagnitude (0, output.getNumSamples()));
+        }
+
+        session.stop();
+        session.getEdit()->getTransport().setPosition (te::TimePosition {});
+        return peak;
+    };
+
+    const auto onPeak = measurePeak (true);
+    INFO ("limiter ON peak " << onPeak);
+    CHECK (onPeak > 0.2f);
+    CHECK (onPeak <= 0.92f);      // -1 dBFS + 0.2 dB tolerance
+
+    const auto offPeak = measurePeak (false);
+    INFO ("limiter OFF peak " << offPeak);
+    CHECK (offPeak > 0.8914f);    // hot master is NOT limited when off
+
+    session.close();
+}
+
+//==============================================================================
+// The limiter must be bypassed in OFFLINE RENDER: a stems master render with the
+// limiter ON must equal the one with it OFF (byte-for-byte).
+TEST_CASE ("limiter is bypassed during offline render (identical stem masters)")
+{
+    auto dir = scratchDirectory ("limiter-render-bypass");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Render.tracktionedit")));
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 1.0, 0.9f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (1.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    session.setMasterGainDb (12.0f);
+
+    auto renderOne = [&] (bool limiterOn, const juce::String& sub)
+    {
+        session.setMonitorLimiterEnabled (limiterOn);
+        const auto outDir = dir.getChildFile (sub);
+        std::shared_ptr<rrs::StemsExport::Handle> handle;
+        bool done = false;
+        juce::File masterFile;
+
+        handle = rrs::StemsExport::start (
+            *session.getEdit(), outDir,
+            [&done, &masterFile] (bool, juce::File d, int, juce::String)
+            {
+                for (auto& f : d.findChildFiles (juce::File::findFiles, false, "*master*.wav"))
+                    masterFile = f;
+                done = true;
+            },
+            /*includeMaster*/ true, {});
+
+        for (int i = 0; i < 1200 && ! done; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        return masterFile;
+    };
+
+    const auto withLimiter = renderOne (true, "on");
+    const auto withoutLimiter = renderOne (false, "off");
+
+    REQUIRE (withLimiter.existsAsFile());
+    REQUIRE (withoutLimiter.existsAsFile());
+
+    juce::MemoryBlock a, b;
+    REQUIRE (withLimiter.loadFileAsData (a));
+    REQUIRE (withoutLimiter.loadFileAsData (b));
+
+    // Compare the DECODED samples (file containers may carry a timestamp chunk;
+    // what matters is that the limiter did not change the audio).
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::AudioFormatReader> ra (wavFormat.createReaderFor (new juce::FileInputStream (withLimiter), true));
+    std::unique_ptr<juce::AudioFormatReader> rb (wavFormat.createReaderFor (new juce::FileInputStream (withoutLimiter), true));
+    REQUIRE (ra != nullptr);
+    REQUIRE (rb != nullptr);
+    REQUIRE (ra->lengthInSamples == rb->lengthInSamples);
+    REQUIRE (ra->numChannels == rb->numChannels);
+
+    juce::AudioBuffer<float> bufA ((int) ra->numChannels, (int) ra->lengthInSamples);
+    juce::AudioBuffer<float> bufB ((int) rb->numChannels, (int) rb->lengthInSamples);
+    REQUIRE (ra->read (&bufA, 0, (int) ra->lengthInSamples, 0, true, true));
+    REQUIRE (rb->read (&bufB, 0, (int) rb->lengthInSamples, 0, true, true));
+
+    float maxDiff = 0.0f;
+
+    for (int ch = 0; ch < bufA.getNumChannels(); ++ch)
+        for (int i = 0; i < bufA.getNumSamples(); ++i)
+            maxDiff = juce::jmax (maxDiff, std::abs (bufA.getSample (ch, i) - bufB.getSample (ch, i)));
+
+    INFO ("max sample diff " << maxDiff << ", file sizes " << (int) a.getSize() << " / " << (int) b.getSize());
+    CHECK (maxDiff == 0.0f);
 
     session.close();
 }

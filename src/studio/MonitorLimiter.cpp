@@ -59,8 +59,7 @@ namespace rrs
             for (int i = 0; i < numSamples; ++i)
                 peak = juce::jmax (peak, std::abs (pointers[ch][i]));
 
-        const auto ceilingLinear = juce::Decibels::decibelsToGain (
-            juce::jlimit (minCeilingDb, maxCeilingDb, ceilingDb.load()));
+        const auto ceilingLinear = juce::Decibels::decibelsToGain (ceilingDb.load());
 
         const auto target = peak > ceilingLinear && peak > 0.0f
                                 ? ceilingLinear / peak

@@ -6,6 +6,7 @@
 #include "AudioImport.h"
 #include "InputChannelPlan.h"
 #include "InputGrouping.h"
+#include "MonitorLimiterPlugin.h"
 #include "InputRouting.h"
 #include "PluginSelection.h"
 #include "TimeStretch.h"
@@ -303,6 +304,7 @@ namespace rrs
                 te::EditFileOperations ops (*edit);
                 ops.deleteTempVersion();
             }
+            masterLimiterPlugin = nullptr;
             edit.reset();
         }
 
@@ -6790,6 +6792,7 @@ namespace rrs
             ops.deleteTempVersion();
         }
 
+        masterLimiterPlugin = nullptr;
         edit.reset();
         editFile = juce::File();
         inputsConfigured = false;
@@ -7494,48 +7497,69 @@ namespace rrs
         return true;
     }
 
+    void Session::ensureMasterLimiterPlugin()
+    {
+        if (edit == nullptr || masterLimiterPlugin != nullptr)
+            return;
+
+        auto& list = edit->getMasterPluginList();
+
+        for (auto p : list.getPlugins())
+            if (p != nullptr && p->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
+            {
+                masterLimiterPlugin = p;
+                return;
+            }
+
+        // Migrate the old edit-state limiter settings (idMonitorLimiter) / defaults.
+        bool enabled = true;
+        float ceiling = MonitorLimiter::defaultCeilingDb;
+
+        if (auto* object = juce::JSON::parse (
+                edit->state.getProperty (idMonitorLimiter).toString()).getDynamicObject())
+        {
+            enabled = (bool) object->getProperty (juce::Identifier ("enabled"));
+            ceiling = (float) (double) object->getProperty (juce::Identifier ("ceilingDb"));
+        }
+
+        if (auto plugin = edit->getPluginCache().createNewPlugin (
+                MonitorLimiterPlugin::create (enabled, ceiling)))
+        {
+            // LAST in the master chain: [our master plugins] -> limiter.
+            list.insertPlugin (plugin, -1, nullptr);
+            masterLimiterPlugin = plugin;
+
+            if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (plugin.get()))
+            {
+                ml->setLimiterEnabled (enabled);
+                ml->setCeilingDb (ceiling);
+            }
+        }
+    }
+
     void Session::storeMonitorLimiterState()
     {
-        if (edit == nullptr || inputTap == nullptr)
+        if (edit == nullptr || masterLimiterPlugin == nullptr)
             return;
 
         auto* object = new juce::DynamicObject();
-        object->setProperty ("enabled", inputTap->limiter.isEnabled());
-        object->setProperty ("ceilingDb", (double) inputTap->limiter.getCeilingDb());
+        object->setProperty ("enabled", isMonitorLimiterEnabled());
+        object->setProperty ("ceilingDb", (double) getMonitorLimiterCeilingDb());
         edit->state.setProperty (idMonitorLimiter, juce::JSON::toString (juce::var (object), true),
                                  nullptr);
     }
 
     void Session::loadMonitorLimiterState()
     {
-        if (inputTap == nullptr)
-            return;
-
-        if (edit == nullptr)
-        {
-            inputTap->limiter.setEnabled (true);
-            inputTap->limiter.setCeilingDb (MonitorLimiter::defaultCeilingDb);
-            return;
-        }
-
-        const auto stored = edit->state.getProperty (idMonitorLimiter).toString();
-
-        if (stored.isEmpty())
-            return;
-
-        const auto value = juce::JSON::parse (stored);
-
-        if (auto* object = value.getDynamicObject())
-        {
-            inputTap->limiter.setEnabled ((bool) object->getProperty (juce::Identifier ("enabled")));
-            inputTap->limiter.setCeilingDb ((float) (double) object->getProperty (juce::Identifier ("ceilingDb")));
-        }
+        ensureMasterLimiterPlugin();
     }
 
     void Session::setMonitorLimiterEnabled (bool shouldEnable)
     {
-        if (inputTap != nullptr)
-            inputTap->limiter.setEnabled (shouldEnable);
+        ensureMasterLimiterPlugin();
+
+        if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
+            ml->setLimiterEnabled (shouldEnable);
 
         storeMonitorLimiterState();
         sendChangeMessage();
@@ -7543,13 +7567,18 @@ namespace rrs
 
     bool Session::isMonitorLimiterEnabled() const noexcept
     {
-        return inputTap != nullptr && inputTap->limiter.isEnabled();
+        if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
+            return ml->isLimiterEnabled();
+
+        return false;
     }
 
     void Session::setMonitorLimiterCeilingDb (float db)
     {
-        if (inputTap != nullptr)
-            inputTap->limiter.setCeilingDb (db);
+        ensureMasterLimiterPlugin();
+
+        if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
+            ml->setCeilingDb (db);
 
         storeMonitorLimiterState();
         sendChangeMessage();
@@ -7557,18 +7586,23 @@ namespace rrs
 
     float Session::getMonitorLimiterCeilingDb() const noexcept
     {
-        return inputTap != nullptr ? inputTap->limiter.getCeilingDb()
-                                   : MonitorLimiter::defaultCeilingDb;
+        if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
+            return ml->getCeilingDb();
+
+        return MonitorLimiter::defaultCeilingDb;
     }
 
     float Session::readMonitorLimiterGainReductionDb()
     {
-        return inputTap != nullptr ? inputTap->limiter.getAndClearGainReductionDb() : 0.0f;
+        return peekMonitorLimiterGainReductionDb();
     }
 
     float Session::peekMonitorLimiterGainReductionDb() const
     {
-        return inputTap != nullptr ? inputTap->limiter.peekGainReductionDb() : 0.0f;
+        if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
+            return ml->peekGainReductionDb();
+
+        return 0.0f;
     }
 
     bool Session::isMonitorFeedbackRisk() const
@@ -8853,29 +8887,11 @@ namespace rrs
             levels.pushScaled (ch, pointer, 1, numSamples, gain);
         }
 
-        // R4-3: MONITOR-ONLY limiter at the very end of the output. Library DSP
-        // (`juce::dsp::Limiter`), never in the edit, so exports are unaffected.
-        // Skip it when the device aliases input==output buffers: shaping would write
-        // into the recorded signal (the unconditional safety clamp below still
-        // protects the listener).
-        bool aliasesInput = false;
-
-        for (int ch = 0; ch < juce::jmin (numOutputChannels, numInputChannels); ++ch)
-            if (inputChannelData[ch] == outputChannelData[ch])
-                aliasesInput = true;
-
-        if (! aliasesInput && limiter.isPrepared())
-            limiter.process (outputChannelData, numOutputChannels, numSamples);
-
-        // FR-LIM-5: an UNCONDITIONAL -1 dBFS hard clamp on every output channel,
-        // whatever the limiter state / engine graph / aliasing. This is the last
-        // line of defence against a monitor blow-up.
-        constexpr float ceiling = 0.8912509f;      // -1 dBFS
-
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-            if (auto* out = outputChannelData[ch])
-                for (int i = 0; i < numSamples; ++i)
-                    out[i] = juce::jlimit (-ceiling, ceiling, out[i]);
+        // NOTE: the monitor limiter/clamp is NOT here. JUCE gives the real output
+        // only to callbacks[0] (Tracktion's DeviceManager); later callbacks get a
+        // zeroed temp buffer and their output is summed, so a limiter here cannot
+        // affect the engine output. The limiter is a real Edit master plugin
+        // (`MonitorLimiterPlugin`) instead.
     }
 
 

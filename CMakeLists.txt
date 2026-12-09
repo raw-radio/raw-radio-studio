@@ -206,6 +206,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
     src/studio/MonitorLimiter.cpp
+    src/studio/MonitorLimiterPlugin.cpp
     src/studio/InputTrackModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
@@ -391,6 +392,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/ConcertRecording.cpp
     src/studio/InputLevels.cpp
     src/studio/MonitorLimiter.cpp
+    src/studio/MonitorLimiterPlugin.cpp
     src/studio/InputTrackModel.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp

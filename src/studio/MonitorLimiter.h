@@ -35,10 +35,13 @@ namespace rrs
         bool isEnabled() const noexcept                     { return enabled.load(); }
         bool isPrepared() const noexcept                    { return prepared; }
 
-        /** Ceiling in dBTP, clamped to [-6, 0]. Message-thread safe (atomic). */
+        /** Ceiling in dBTP. The public UI ceiling is clamped to [-6, 0], but the
+            internal processor ceiling may be wider: the limiter sits BEFORE the
+            master volume in the graph, so it compensates that gain (a +12 dB master
+            => an internal threshold of ceiling-12). */
         void setCeilingDb (float db) noexcept
         {
-            ceilingDb.store (juce::jlimit (minCeilingDb, maxCeilingDb, db));
+            ceilingDb.store (juce::jlimit (-60.0f, 60.0f, db));
         }
 
         float getCeilingDb() const noexcept                 { return ceilingDb.load(); }

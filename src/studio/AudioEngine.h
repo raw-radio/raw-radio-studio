@@ -50,6 +50,11 @@ namespace rrs
             crashing plugin cannot take the host down. */
         bool canScanPluginsOutOfProcess() override        { return true; }
 
+        /** Engine hook: instantiate OUR internal plugins (the monitor limiter) from
+            their saved ValueTree, so the master-chain plugin round-trips with the
+            session without patching the engine. */
+        tracktion::Plugin::Ptr createCustomPlugin (tracktion::PluginCreationInfo) override;
+
     private:
         bool audioDevicesEnabled = true;
         juce::File recordingsDirectory;

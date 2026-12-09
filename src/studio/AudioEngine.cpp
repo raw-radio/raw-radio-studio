@@ -5,6 +5,7 @@
 #include "DeviceError.h"
 #include "DeviceSelection.h"
 #include "InputChannelPlan.h"
+#include "MonitorLimiterPlugin.h"
 #include "ui/BrandColours.h"
 
 #include <iostream>
@@ -221,6 +222,14 @@ namespace rrs
     StudioEngineBehaviour& AudioEngine::behaviour() noexcept
     {
         return static_cast<StudioEngineBehaviour&> (enginePtr->getEngineBehaviour());
+    }
+
+    te::Plugin::Ptr StudioEngineBehaviour::createCustomPlugin (te::PluginCreationInfo info)
+    {
+        if (info.state[te::IDs::type].toString() == MonitorLimiterPlugin::xmlTypeName)
+            return new MonitorLimiterPlugin (info);
+
+        return {};
     }
 
     //==============================================================================
