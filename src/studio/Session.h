@@ -806,6 +806,7 @@ namespace rrs
         bool hasSoloedTrack() const;
         bool soloBypassForRender = false;
         double lastGuiDebugMs = 0.0;
+        int lastLoggedInputChannels = -1;
         /** Solo flags lifted for the duration of a render (restored after). */
         std::vector<int> soloLiftedForRender;
         /** App-level solo: when any track is soloed, every NON-solo track is

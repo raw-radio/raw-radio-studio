@@ -7336,11 +7336,20 @@ namespace rrs
             return;
 
         const auto before = audio.getNumActiveInputChannels();
-        dbg ("ensureInputChannelsOpen: inputs=" + juce::String (before)
-             + " modelNeedsInputs=" + juce::String (modelNeedsInputs ? 1 : 0));
 
+        // Do not spam the log every idle tick: one line per state change only.
         if (! modelNeedsInputs || before > 0)
+        {
+            if (lastLoggedInputChannels != before)
+            {
+                lastLoggedInputChannels = before;
+                dbg ("ensureInputChannelsOpen: inputs=" + juce::String (before)
+                     + " modelNeedsInputs=" + juce::String (modelNeedsInputs ? 1 : 0)
+                     + " (no action)");
+            }
+
             return;
+        }
 
         // The GUI can come up with the physical input side closed (output-only
         // setup); the meters then have no buffers at all until Monitor opens the
