@@ -5,13 +5,15 @@
 > merged or tagged); the soak gate (D31) has **not** been run, so live concerts stay on `cm-record`;
 > R3 (responsiveness + time zoom) is **in progress** — the user zoom/follow view and the benchmark
 > harness landed (`d91b3b2`, 2026-12-08), the SLA has **not** been measured on the 18-channel
-> 56-minute fixture; R4–R7 not started — R4/R5/R6 now have a written contract (spec **1.11.0**,
-> `STUDIO_SPEC.md` §3.11/§3.12/§3.13 + §4.10) but **no code**.*
+> 56-minute fixture; R4–R7 not started — R4/R5/R6 now have a written contract and **R4b (routing
+> matrix)** was added between R4 and R5 (spec **1.12.0**, `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 +
+> §4.10) but **no code**.*
 > Live status of the whole epic lives here; the
 > decomposition into tasks, acceptance criteria and gates is
 > [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md); canonical requirements are
 > [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9 (`FR-CM-*`, `FR-MM-*`), §3.10 (`FR-CAP-*`),
 > **§3.11 (`FR-MX-*`, `FR-MET-*`, `FR-LIM-*)`, §3.12 (`FR-AUT-*`), §3.13 (`FR-MST-*`, `FR-AB-*`)**,
+> **§3.15 (`FR-RTM-*`, stage R4b)**,
 > §4.8 (`NFR-MM-*`), §4.9 (`NFR-CAP-*`, switch gate), **§4.10 (`NFR-MX-*`, `NFR-MST-*`)** and
 > §9 «Epic 9» (stages R1…R7); decisions **D26–D31** are expanded by ADRs
 > [`0001`](adr/0001-mixing-mastering-in-studio.md) …
@@ -543,6 +545,43 @@ a real scroll are unmeasured.
 | **R4-9 — strip semantics audit + monitor mute** | **FR-MX-1…3, FR-MX-6** | **partial** — the fader law (`FaderTaper.h`: −40…+6 dB linear-in-dB, mute detent), the pan range (−1…+1, engine default `PanLawLinear`) and explicit-vs-solo mute are delivered; the **monitor-mute separation** and the frozen-contract notes in the UI are not |
 | R4-10 — export selected tracks + progress/cancel | **FR-MX-8**, FR-MM-12 | open — `WavExport::Handle` already exposes `getProgress()`/`cancel()`, the UI does not surface them |
 
+### 5.4b R4b — routing matrix (planned)
+
+> **Contract (spec 1.12.0):** [`STUDIO_SPEC.md` §3.15](STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)
+> — **FR-RTM-1…17**, owner decisions **D32** (routing) and **D33** (storage). Three layers:
+> **sources** `IN 1..N` (scaled to the device — 18 on the XR18, not a ceiling; name/role + trim) and
+> `TRK 1..N` (clip + fader/pan), `BUS` later; **receivers** `REC` (one file per channel), `MON`
+> (monitor bus), `MAIN` (master sum), `EXPORT` later; **rules** `IN→REC` (any input → any record
+> channel, **one source per channel**, `post-trim`), `IN/TRK→MON` (any combination, per-source level
+> −60…+6 dB step 0.5 + separate mute, input `post-trim`/`post-fader`, track `post-fader`),
+> `TRK→MAIN` (all tracks post-fader/pan + master limiter). **One application of gain** (FR-RTM-17):
+> with `post-trim` the input fader is not applied, with `post-fader` it is, and the cell level is
+> added exactly once. `TRK→MON` **and** `TRK→MAIN` at once is intended (headphones vs mix).
+> **Duplicate sends are refused by the model** (`rejected: duplicate-send`) while one input may feed
+> two tracks (duplicate take, R2b; two armed tracks = two files, a **warning/badge**, not an error).
+> **Lists are the primary UI**: `→ Rec` / `→ Track ▾` / `→ Mon` (+ level) in the Inputs rows,
+> `Input ▾` / `New track from this input` / `Monitor on/off + level` in the track strip, a compact
+> Audacity-like **Monitor panel** (sources + level/mute + overall level), and a **«Routing» tab** as
+> the overview matrix (three tables, tap dots `post-trim` green / `pre-fader` yellow / `post-fader`
+> blue + legend at the panel bottom, default tap, presets `Concert 18ch` / `Overdub 1 mic` /
+> `Board L/R` — the last one is two mono tracks + a link pair, not a stereo track). State is
+> **`routing.sends[]` as an Edit-state custom ValueTree property — the single source of truth**;
+> `studio/notes.json` is only an audit copy (D33). Recording is verified pre-fader (mute/solo/faders/
+> monitor level never change the file); Monitor is never auto-enabled and the studio **never** writes
+> to the console (no OSC/MIDI/network). **Status: planned — no code**; the delivered per-input
+> machinery (trim FR-CAP-25, live meters FR-CAP-23, monitor safety FR-CAP-19/26, −1 dBFS clamp
+> FR-CAP-27) and the Epic 3 `RoutingPanel` are reused, not replaced.
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | open — nothing in the tree; the Inputs/Tracks model (`InputTrackModel`) covers `IN→TRK` only, and `RoutingPanel` is track-output/submix/cue, not receiver sends |
+| R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | open — the monitor path exists (`monitorGateEnabled`, Monitor `Console`/`Studio`) but has no per-source send list, tap choice or per-source level |
+| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | open |
+| R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
+| R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | open |
+| R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
+| R4b-7 — docs + review | — | open — `USAGE*` routing section, this table, review `approve` (DEVELOPMENT.md gate) |
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -693,9 +732,10 @@ deferrals, and none of these four belongs there.
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — epic 9 decomposition (R1…R7 + R2b), acceptance
   checklists, gates G0–G14, risks and out-of-scope list.
 - [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9 (mix/master host, FR-CM/FR-MM), §3.10 (native recorder,
-  FR-CAP), **§3.11–§3.13 (R4/R5/R6 contract: FR-MX/FR-MET/FR-LIM, FR-AUT, FR-MST/FR-AB)**, §4.8
+  FR-CAP), **§3.11–§3.13 (R4/R5/R6 contract: FR-MX/FR-MET/FR-LIM, FR-AUT, FR-MST/FR-AB)**, **§3.15
+  (R4b routing matrix: FR-RTM, lists-first UI, presets)**, §4.8
   (SLA, NFR-MM), §4.9 (soak gate, NFR-CAP), **§4.10 (NFR-MX/NFR-MST)**, §9 (Epic 9 stages), §12
-  (D26–D31).
+  (D26–D32).
 - [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — soak protocol and sign-off table for the R2 gate.
 - [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package and the
   definition-of-done checklist (code review `approve` is a precondition for installing a build).

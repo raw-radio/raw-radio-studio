@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.11.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.12.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -54,14 +54,15 @@ licensing/corresponding-source section).
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
   delivered (2026-12-06 … 2026-12-08)**, **R3 in progress** (user zoom/follow +
-  `--bench-project` in, the SLA unmeasured), R4–R7 open — **R4/R5/R6 now have a
-  written contract** (§3.11–§3.13 + §4.10 of the spec) but no code — the
+  `--bench-project` in, the SLA unmeasured), R4–R7 open — **R4/R5/R6 and R4b (routing
+  matrix) now have a written contract** (§3.11–§3.13, §3.15 + §4.10 of the spec) but no
+  code — the
   **soak gate not passed**; with the known limitations of every delivered stage
   (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
   the monitoring incident (§3.6) and the resolved acceptance-fixture (G0)
   discrepancy (§6).
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
-  (stages R1…R7, acceptance checklists, gates G0–G14, risks).
+  (stages R1…R7 + R2b/R4b, acceptance checklists, gates G0–G14 (+ G11a/G11b), risks).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`
   stays the deterministic reference); **0002** concert-master session import
@@ -69,10 +70,10 @@ licensing/corresponding-source section).
   **0003** native recorder instead of a supervisor over `cm-record`; **0004**
   cm-compatible recording format (RF64 from JUCE, `verify`/`repair` delegated);
   **0005** the recorder switch gate (soak parity before live concerts). They
-  expand decisions D26–D31 in `STUDIO_SPEC.md` §12; requirements are FR-CM-*,
-  FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*, FR-MST-*, FR-AB-*,
-  NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in §3.9 / §3.10 / §3.11–§3.13 /
-  §4.8–§4.10.
+  expand decisions D26–D31 in `STUDIO_SPEC.md` §12 (D32 fixes the routing matrix);
+  requirements are FR-CM-*, FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*,
+  FR-MST-*, FR-AB-*, FR-RTM-*, NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in
+  §3.9 / §3.10 / §3.11–§3.13 / §3.15 / §4.8–§4.10.
 - [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — concert-recorder soak protocol and
   gate: 2 h × 18 ch and 3 h × 32 ch runs, metrics (xruns, lost frames, channel
   lengths, size, `cm-record verify`), the `kill -9` recovery drill, the separate

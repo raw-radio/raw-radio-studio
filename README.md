@@ -13,10 +13,11 @@ service (finished recordings are uploaded by hand, outside the app).
 > **Direction: the concert pipeline — record, mix, master** (in progress: stage R1 — read-only
 > import — is delivered and accepted; stage R2-A — the native recorder — and the owner's R2b
 > overdub stage are delivered; the soak gate is not passed; R3 is in progress (time zoom and the
-> benchmark harness are in, the SLA is not measured); R4–R7 are planned, and **R4/R5/R6 now have a
-> written contract** — mixer, metering and master limiter ([§3.11](docs/STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)),
+> benchmark harness are in, the SLA is not measured); R4–R7 are planned, and **R4/R5/R6 and R4b now
+> have a written contract** — mixer, metering and master limiter ([§3.11](docs/STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)),
 > fader/pan automation ([§3.12](docs/STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)),
 > mastering + reference A/B ([§3.13](docs/STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned)),
+> the studio-side routing matrix — lists first ([§3.15](docs/STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)),
 > bounds in [§4.10](docs/STUDIO_SPEC.md#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned) —
 > with no code behind them yet).
 > The studio is being extended into the studio's single application for concert
@@ -45,7 +46,8 @@ service (finished recordings are uploaded by hand, outside the app).
 > overdub stage (Inputs/Tracks, takes from the cursor, monitor modes, input trim)
 > **delivered** on `feat/mix-mastering` (2026-12-06 … 2026-12-08, not yet merged or
 > tagged), **R3 in progress** (user zoom + follow scroll + `--bench-project` landed 2026-12-08;
-> the 18-channel 56-minute SLA is not measured), R4–R7 open, and the recorder's **soak gate not passed**
+> the 18-channel 56-minute SLA is not measured), R4–R7 open (R4b routing matrix added between R4 and
+> R5), and the recorder's **soak gate not passed**
 > (see [`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)). The living per-epic status is in
 > the `docs/EPIC*_GAPS.md` files (see the
 > [docs index](docs/README.md)); the canonical roadmap is
@@ -64,7 +66,7 @@ service (finished recordings are uploaded by hand, outside the app).
 | **6 — Auto-update + packaging polish** | Sparkle (macOS) / AppImageUpdate (Linux); release automation. | ⏳ open |
 | **7 — Hardening** | Crash-recovery UX, performance validation (16 tracks, ~32 plugins, < 10 ms), scanner-crash isolation, soak testing; on-hardware acceptance. | ⏳ open |
 | **8 — Arrangement UX** | Device sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording (see [`EPIC8_GAPS.md`](docs/EPIC8_GAPS.md)). | ⏳ defined, not started |
-| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify\|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, **FR-MX-\*, FR-MET-\*, FR-LIM-\*, FR-AUT-\*, FR-MST-\*, FR-AB-\***, NFR-CAP-*, NFR-MM-*, **NFR-MX-\*, NFR-MST-\*** in [`STUDIO_SPEC.md §3.9/§3.10/§3.11–3.13/§4.8–4.10`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4–R7 open; soak gate not passed |
+| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify\|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV; (R4b) studio routing matrix — inputs/tracks → `REC`/`MON`/`MAIN`, lists as the primary UI, console never written to. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, **FR-MX-\*, FR-MET-\*, FR-LIM-\*, FR-AUT-\*, FR-MST-\*, FR-AB-\*, FR-RTM-\***, NFR-CAP-*, NFR-MM-*, **NFR-MX-\*, NFR-MST-\*** in [`STUDIO_SPEC.md §3.9/§3.10/§3.11–3.13/§3.15/§4.8–4.10`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4–R7 open; soak gate not passed |
 
 ## Known limitations
 
