@@ -2222,6 +2222,210 @@ TEST_CASE ("GUI record path captures 3 model tracks from channels 14/15/16")
 }
 
 //==============================================================================
+// Owner bug follow-up: a session LOADED from disk (the GUI case) that assigns
+// channels through the mixer strip (`setTrackInputMapping`) and arms lanes does
+// NOT extend the model. The record path then used to fall back to LEGACY
+// (`path=legacy modelArmed=1`) and captured the wrong channel. The engine->model
+// reconciliation must bring those tracks into the model so `record()` uses the
+// model path and captures three distinct channels.
+TEST_CASE ("record after load/assign/arm takes the model path and captures 3 channels")
+{
+    auto dir = scratchDirectory ("gui-model-after-load");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("GuiModel.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // Save + reopen: the owner's session comes from disk, with model tracks whose
+    // engineItemID may not match the engine tracks yet.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    // Third track + mixer-strip assignments (the GUI path), then let the device
+    // settle, THEN arm the lanes (a re-target resets engine arms; the user arms
+    // after assigning, never before the device is configured).
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackInputMapping (i, InputMapping { 13 + i, 1, InputLayout::Mono }));
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackArmed (i, true));
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.12f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (14), 0.45f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.86f, 256);
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+
+    // THE FIX: this must be the model path, not legacy.
+    CHECK (session.isModelTakeActive());
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    std::vector<float> peaks;
+
+    for (int index : session.getInputTrackIndices())
+        if (auto* track = session.getTrack (index))
+            if (! track->getClips().isEmpty())
+                if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                    if (clip->getOriginalFile().existsAsFile())
+                        peaks.push_back (readWavPeak (clip->getOriginalFile()));
+
+    REQUIRE (peaks.size() == 3);
+    std::sort (peaks.begin(), peaks.end());
+
+    CHECK (peaks[0] == doctest::Approx (0.12f).epsilon (0.2));
+    CHECK (peaks[1] == doctest::Approx (0.45f).epsilon (0.2));
+    CHECK (peaks[2] == doctest::Approx (0.86f).epsilon (0.2));
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug: moving the trim fader during a take had NO effect. Tracktion reads
+// `WaveInputDevice::inputGainDb` every callback and multiplies the input buffer
+// BEFORE the record tap, so a mid-take change must attenuate the NEXT blocks
+// without a context rebuild (the take must not stop).
+TEST_CASE ("input trim changed mid-take attenuates the rest without interrupting")
+{
+    auto dir = scratchDirectory ("trim-live");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TrimLive.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    REQUIRE (session.setInputTrimDb (1, 0.0f));
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (1, 256);
+
+    auto feed = [&] (int blocks)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::FloatVectorOperations::fill (input.getWritePointer (0), 0.5f, 256);
+            player->process (input);
+        }
+    };
+
+    feed (40);
+
+    REQUIRE (session.setInputTrimDb (1, -12.0f));
+    CHECK (session.isRecording());   // the live change must not stop the take
+
+    feed (40);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (
+        wav.createReaderFor (new juce::FileInputStream (take), true));
+    REQUIRE (reader != nullptr);
+
+    const auto numSamples = (int) reader->lengthInSamples;
+    REQUIRE (numSamples > 1000);
+
+    juce::AudioBuffer<float> recorded (1, numSamples);
+    REQUIRE (reader->read (&recorded, 0, numSamples, 0, true, true));
+
+    const auto rmsAt = [&recorded] (double from, double to)
+    {
+        const int a = juce::jlimit (0, recorded.getNumSamples() - 1, (int) (from * recorded.getNumSamples()));
+        const int b = juce::jlimit (a + 1, recorded.getNumSamples(), (int) (to * recorded.getNumSamples()));
+        return (double) recorded.getRMSLevel (0, a, b - a);
+    };
+
+    const auto firstRms = rmsAt (0.1, 0.4);
+    const auto lastRms = rmsAt (0.6, 0.9);
+
+    REQUIRE (firstRms > 0.0);
+    REQUIRE (lastRms > 0.0);
+
+    const auto deltaDb = 20.0 * std::log10 (lastRms / firstRms);
+
+    INFO ("first rms " << firstRms << ", last rms " << lastRms << ", delta " << deltaDb << " dB");
+    CHECK (std::abs (deltaDb + 12.0) < 2.0);
+
+    session.close();
+}
+
+//==============================================================================
 // RT-7: changing the audio device must re-apply the WHOLE input layout. The
 // hosted device's channel count is the stand-in for a different card, switched
 // through the public `HostedAudioDeviceInterface::initialise` (the same call the

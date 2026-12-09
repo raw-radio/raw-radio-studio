@@ -4722,6 +4722,45 @@ namespace rrs
             params.normalise = waveformNormalise;
             params.lineColour = brand::textTertiary.withAlpha (clipwave::centreLineAlpha);
 
+            if (live)
+            {
+                // Owner: "the wave trembles / the content squeezes while recording".
+                // The span is frozen, so the only instability left in the paint path
+                // is (a) the envelope being re-split over the growing clip width and
+                // (b) view-normalisation re-deriving its gain as louder samples
+                // arrive. Anchor the bins to fixed pixels and freeze the gain for the
+                // take, so only NEW columns are added and nothing already drawn moves.
+                params.pixelAnchored = true;
+                params.secondsPerPixel = trackTimelineArea.getWidth() > 0
+                                             ? window.spanSeconds / (double) trackTimelineArea.getWidth()
+                                             : 0.0;
+                params.binAnchorSeconds = Timeline::timeForX (r.getX(), window, trackTimelineArea);
+
+                if (waveformNormalise)
+                {
+                    auto frozen = liveThumbnails.getFrozenViewGain (clip.sourceFile);
+
+                    // Re-derive only during the first half-second (the take has too
+                    // little audio to judge); freeze it thereafter.
+                    if (fileLength < 0.5 || frozen <= 0.0f)
+                    {
+                        float peak = 0.0f;
+
+                        for (int ch = 0; ch < numChannels; ++ch)
+                        {
+                            float mn = 0.0f, mx = 0.0f;
+                            thumb->getApproximateMinMax (0.0, fileLength, ch, mn, mx);
+                            peak = juce::jmax (peak, clipwave::peakFromMinMax (mn, mx));
+                        }
+
+                        frozen = clipwave::viewGain (peak, true);
+                        liveThumbnails.setFrozenViewGain (clip.sourceFile, frozen);
+                    }
+
+                    params.fixedViewGain = frozen;
+                }
+            }
+
             clipwave::drawClipWaveform (g, params);
         }
 

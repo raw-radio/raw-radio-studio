@@ -727,6 +727,11 @@ namespace rrs
         };
         ActiveTakeView getActiveTakeView() const;
 
+        /** True while a take started through the Inputs/Tracks MODEL path is
+            rolling (false for a legacy engine-path take). Diagnostic / test hook
+            for the `record()` path decision. */
+        bool isModelTakeActive() const noexcept                 { return modelTakeActive; }
+
         /** Returns the wave input device currently assigned to track 0. */
         tracktion::WaveInputDevice* getSelectedWaveInputDevice() const;
 
@@ -1609,6 +1614,12 @@ namespace rrs
             MonitorLimiter limiter;
             InputTap (InputLevels& l, std::atomic<float>* trim) : levels (l), trimGain (trim) {}
 
+            /** Number of input buffers the device handed to the callback on the
+                last block (0 before the device started). Diagnostic: proves the
+                data reaches the tap at all — a channel beyond the OPENED count is
+                simply not in this list. */
+            std::atomic<int> deviceInputBuffers { 0 };
+
             void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                                    int numInputChannels,
                                                    float* const*, int, int numSamples,
@@ -1644,6 +1655,28 @@ namespace rrs
         /** SAFETY/USABILITY: keeps the physical INPUT channels open while the
             session has enabled model inputs (meters must work without Monitor). */
         void ensureInputChannelsOpen();
+
+        /** R2b-3: brings an armed engine input track the model does not know (e.g.
+            a legacy session loaded from disk, or a track added through the engine
+            API) into the model, so `record()` takes the MODEL path instead of
+            falling back to legacy (owner: `modelArmed=1` but `path=legacy`). Binds
+            by identity first, then by an unbound model track on the same hardware
+            channel, then appends. Returns the still-unmatched engine tracks. */
+        juce::Array<int> syncModelWithEngineInputTracks();
+
+        /** Applies `db` to EVERY WaveInputDevice that carries the channel(s). A
+            stereo-pair device and a split mono device can both carry a channel and
+            only one of them is the recorder, so resolving a single device (the old
+            behaviour) could miss the take. Logs `[dbg] trim: applied …` under
+            RRS_DEBUG_GUI. RT-safe: `WaveInputDevice::setInputGainDb` is a gain the
+            audio thread multiplies per block; no context rebuild. */
+        void applyInputTrimToChannel (int firstChannel, int numChannels, float db);
+
+        /** Applies the record trim from BOTH sources before a take: each input
+            track's own gain (legacy path) and the model's per-input trim (wins for
+            the channels it lists). Called from `record()` so legacy takes are
+            trimmed too. */
+        void applyRecordTrimToDevices();
 
         /** Re-asserts the model's trim on the LIVE WaveInputDevices. Tracktion's
             track devices share one property key, so any device reload can reset

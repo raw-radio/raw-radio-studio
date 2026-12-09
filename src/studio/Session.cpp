@@ -1171,11 +1171,27 @@ namespace rrs
         const auto clamped = juce::jlimit (minInputGainDb, maxInputGainDb, db);
         track->state.setProperty (idInputGainDb, (double) clamped, nullptr);
 
-        // Apply to the live device now so monitoring and the next take both pick
-        // it up without a reconfigure. The engine applies it on the audio thread
-        // (plain gain multiply), so this is RT-safe.
-        if (auto* waveIn = resolveInputDeviceFor (readTrackMapping (trackIndex)))
-            waveIn->setInputGainDb (clamped);
+        // Mirror the engine track gain into the MODEL trim for its input, so the
+        // two authorities cannot disagree: a model-path take re-applies
+        // `applyInputTrackModelToEngine` and would otherwise reset a gain set on the
+        // mixer strip to the model's stale 0 dB (owner: trim had no effect).
+        const auto mapping = readTrackMapping (trackIndex);
+
+        if (mapping.layout != InputLayout::None)
+        {
+            const auto hardware = juce::jlimit (1, 32, mapping.firstChannel + 1);
+
+            if (inputTrackModel.findInput (hardware) != nullptr)
+                if (inputTrackModel.setInputTrimDb (hardware, clamped))
+                    storeInputTrackModelInEdit();
+
+            // Apply to the live device now so monitoring and the next take both pick
+            // it up without a reconfigure. The engine applies it on the audio thread
+            // (plain gain multiply), so this is RT-safe. Apply to EVERY device
+            // carrying the channel (stereo pair + split mono), not just the first.
+            applyInputTrimToChannel (mapping.firstChannel,
+                                     juce::jmax (1, mapping.numChannels), clamped);
+        }
 
         // Persisting rewrites the whole `.tracktionedit`. During a UI drag the
         // caller passes `persist=false` on every mouse-move and saves once on
@@ -4492,10 +4508,20 @@ namespace rrs
         // from the CURRENT transport position, into NEW takes - as soon as a MODEL
         // track is armed (the panel path). A session with no armed model track
         // keeps the legacy engine-level path untouched.
-        // Use the MODEL path when the model has armed tracks AND every armed
-        // ENGINE track is represented in the model. A partially-mirrored session
-        // (legacy tracks the model does not know) keeps the legacy path - the
-        // model must not rewrite their mappings/gains.
+        //
+        // OWNER BUG (`path=legacy modelArmed=1`): a legacy session can have an
+        // armed ENGINE input track whose engine->model bridge lost the itemID, so
+        // `modelBindingForEngineTrack` returns null and the guard below rejected the
+        // model path — the take then ran legacy (wrong channel / trim not applied).
+        // Bring every engine input track into the model FIRST, then decide.
+        syncModelWithEngineInputTracks();
+        dbg ("record: after-sync " + modelSummary (inputTrackModel));
+
+        // Apply the record trim on BOTH paths before the take: legacy tracks carry
+        // their own gain, the model its per-input trim (owner: trim had no effect
+        // during a legacy take because it was only applied in the model path).
+        applyRecordTrimToDevices();
+
         bool modelArmed = false;
         int armedModelTracks = 0;
 
@@ -4507,9 +4533,23 @@ namespace rrs
                 ++armedModelTracks;
             }
 
+        juce::Array<int> unmatchedEngineTracks;
+
         for (int index = 0; index < getNumAudioTracks(); ++index)
+        {
+            auto* track = getTrack (index);
+
+            // MIDI/instrument tracks are not model input tracks: they never force
+            // the legacy path (their MIDI arm stays on the engine side).
+            if (track == nullptr || isMidiTrack (*track))
+                continue;
+
             if (isTrackArmed (index) && modelBindingForEngineTrack (index) == nullptr)
+            {
                 modelArmed = false;
+                unmatchedEngineTracks.add (index + 1);
+            }
+        }
 
         // GUI entry-point diagnostic (RRS_DEBUG_GUI=1): with zero `[dbg] record:`
         // lines before this, there was no way to tell whether the transport button
@@ -4520,6 +4560,25 @@ namespace rrs
              + " engineArmed=" + juce::String (isAnyTrackArmed() ? 1 : 0)
              + " engineTracks=" + juce::String (getNumAudioTracks())
              + " inputs=" + juce::String (audio.getNumActiveInputChannels()));
+
+        if (concertRecorder == nullptr && ! modelArmed)
+        {
+            juce::String list;
+
+            for (auto index : unmatchedEngineTracks)
+                list << (list.isEmpty() ? "" : ",") << index;
+
+            juce::String reason;
+
+            if (armedModelTracks == 0 && unmatchedEngineTracks.isEmpty())
+                reason = "no armed model track";
+            else if (! unmatchedEngineTracks.isEmpty())
+                reason = "armed engine track not in model";
+            else
+                reason = "model/path mismatch";
+
+            dbg ("record: model path rejected: " + reason + " (unmatched=[" + list + "])");
+        }
 
         if (concertRecorder == nullptr && modelArmed)
             return startModelTake();
@@ -7383,21 +7442,21 @@ namespace rrs
                             break;
                         }
 
-        // Apply to the LIVE device too (Tracktion only re-reads it from the track
-        // gain during `configureTracks`, which does not run for a trim change).
+        // Apply to the LIVE device(s) too. Tracktion re-reads `inputGainDb` every
+        // callback and multiplies the input buffer BEFORE the record tap, so this
+        // changes the NEXT blocks even mid-take — no `setMonitorMode` / context
+        // rebuild, so the take is not lost (owner: trim during a take did nothing).
         if (hardwareInput > 0)
-        {
-            InputMapping mapping;
-            mapping.layout = InputLayout::Mono;
-            mapping.firstChannel = juce::jlimit (0, 31, hardwareInput - 1);
-            mapping.numChannels = 1;
-
-            if (auto* device = resolveInputDeviceFor (mapping))
-                device->setInputGainDb (db);
-        }
+            applyInputTrimToChannel (juce::jlimit (0, 31, hardwareInput - 1), 1, db);
 
         storeInputTrackModelInEdit();
-        save();
+
+        // Persisting rewrites the whole `.tracktionedit`; doing that on every
+        // fader tick while a take rolls is needless I/O and can stutter the UI.
+        // The value lives in the edit state and is saved on stop / next save.
+        if (! isRecording())
+            save();
+
         sendChangeMessage();
         return true;
     }
@@ -7441,6 +7500,124 @@ namespace rrs
             if (isTrackArmed (engineIndex) != shouldArm)
                 setTrackArmed (engineIndex, shouldArm);
         }
+    }
+
+    juce::Array<int> Session::syncModelWithEngineInputTracks()
+    {
+        juce::Array<int> unmatched;
+
+        if (edit == nullptr || isConcertRecordingSession())
+            return unmatched;
+
+        // Identity binding: the ONLY binding we trust for "represented" here. The
+        // ordinal fallback in `modelBindingForEngineTrack` can falsely pair an
+        // armed engine track with an unrelated model track (the wrong-channel bug),
+        // so reconciliation matches by itemID or hardware channel instead.
+        auto hasIdentityBinding = [this] (const tracktion::AudioTrack& track)
+        {
+            for (auto& binding : inputTrackModel.getTracks())
+                if (binding.engineItemID.isNotEmpty()
+                    && binding.engineItemID == track.itemID.toString())
+                    return true;
+
+            return false;
+        };
+
+        bool changed = false;
+
+        for (auto engineIndex : inputTrackIndices())
+        {
+            auto* track = getTrack (engineIndex);
+
+            if (track == nullptr || hasIdentityBinding (*track))
+                continue;
+
+            const auto mapping = readTrackMapping (engineIndex);
+            const int hardware = mapping.layout == InputLayout::None
+                                     ? 0 : juce::jlimit (1, 32, mapping.firstChannel + 1);
+
+            // 1) Adopt an UNBOUND model track on the same hardware channel (the
+            //    engine->model bridge lost the itemID but the channel still
+            //    matches); this never duplicates the owner's armed track.
+            TrackBinding* target = nullptr;
+
+            if (hardware > 0)
+                for (auto& binding : inputTrackModel.getTracks())
+                    if (binding.engineItemID.isEmpty() && binding.inputHardware == hardware)
+                    {
+                        target = &binding;
+                        break;
+                    }
+
+            // 2) Adopt an unbound model track with no input at all.
+            if (target == nullptr)
+                for (auto& binding : inputTrackModel.getTracks())
+                    if (binding.engineItemID.isEmpty() && binding.inputHardware == 0)
+                    {
+                        target = &binding;
+                        break;
+                    }
+
+            // 3) Append a model track for this engine track.
+            if (target == nullptr)
+            {
+                if (hardware > 0)
+                {
+                    if (auto* input = inputTrackModel.findInput (hardware))
+                    {
+                        if (! input->enabled)
+                        {
+                            input->enabled = true;
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        InputSource source;
+                        source.hardwareInput = hardware;
+                        source.enabled = true;
+                        source.role = "mic_" + juce::String (hardware);
+                        auto inputs = inputTrackModel.getInputs();
+                        inputs.push_back (source);
+                        inputTrackModel.setInputs (inputs);
+                        changed = true;
+                    }
+                }
+
+                const auto modelIndex = inputTrackModel.addTrack (hardware, track->getName());
+                target = inputTrackModel.findTrack (modelIndex);
+            }
+
+            if (target == nullptr)
+            {
+                unmatched.add (engineIndex + 1);
+                continue;
+            }
+
+            target->engineItemID = track->itemID.toString();
+
+            // Never turn OFF an arm the model already holds: a model track that is
+            // armed but not yet applied to the engine (fresh session) would
+            // otherwise be disarmed here, dropping the whole model path. Mirror an
+            // engine arm in, but keep the model's intent.
+            target->armed = target->armed || isTrackArmed (engineIndex);
+
+            if (hardware > 0)
+                target->inputHardware = hardware;
+
+            if (target->name.isEmpty() && track->getName().isNotEmpty())
+                target->name = track->getName();
+
+            changed = true;
+        }
+
+        if (changed)
+        {
+            storeInputTrackModelInEdit();
+            sendChangeMessage();
+        }
+
+        return unmatched;
     }
 
     void Session::ensureInputChannelsOpen()
@@ -7543,6 +7720,81 @@ namespace rrs
         }
     }
 
+    void Session::applyInputTrimToChannel (int firstChannel, int numChannels, float db)
+    {
+        auto& dm = audio.deviceManager();
+        const auto numDevices = dm.getNumWaveInDevices();
+        const auto channels = juce::jmax (1, numChannels);
+
+        for (int i = 0; i < numDevices; ++i)
+        {
+            auto* device = dm.getWaveInDevice (i);
+
+            if (device == nullptr)
+                continue;
+
+            bool carries = false;
+
+            for (int c = 0; c < channels && ! carries; ++c)
+                carries = device->getChannels().containsDeviceChannel (firstChannel + c);
+
+            if (! carries)
+                continue;
+
+            const auto previous = device->getInputGainDb();
+            device->setInputGainDb (db);
+
+            if (guiDebugEnabled())
+            {
+                juce::String suffix;
+
+                if (std::abs (previous - db) > 0.01f)
+                    suffix = ", was " + juce::String (previous, 1);
+
+                std::cerr << "[dbg] trim: applied " << juce::String (db, 1).toStdString()
+                          << " dB to " << device->getName().toStdString()
+                          << " (ch " << (firstChannel + 1) << suffix.toStdString() << ")"
+                          << std::endl;
+            }
+        }
+    }
+
+    void Session::applyRecordTrimToDevices()
+    {
+        if (edit == nullptr)
+            return;
+
+        // The model's per-input trim first. It is the source of truth for the
+        // channels it lists (model path, and any legacy track mirrored into it).
+        for (auto& source : inputTrackModel.getInputs())
+            if (source.enabled && source.hardwareInput > 0)
+                applyInputTrimToChannel (juce::jlimit (0, 31, source.hardwareInput - 1),
+                                         1, source.trimDb);
+
+        // Legacy/engine track gains LAST: for an ordinary session the per-track
+        // record gain is authoritative (the model may still hold the default 0 dB
+        // on a channel whose track was trimmed on the mixer strip). In the model
+        // path this is the same value `applyInputTrackModelToEngine` just set.
+        for (int index = 0; index < getNumAudioTracks(); ++index)
+        {
+            auto* track = getTrack (index);
+
+            if (track == nullptr || ! isInputTrack (*track))
+                continue;
+
+            const auto mapping = readTrackMapping (index);
+
+            if (mapping.layout == InputLayout::None)
+                continue;
+
+            applyInputTrimToChannel (mapping.firstChannel,
+                                     juce::jmax (1, mapping.numChannels),
+                                     getTrackInputGainDb (index));
+        }
+
+        refreshInputTrimGains();
+    }
+
     void Session::applyInputTrimToDevices()
     {
         for (auto& source : inputTrackModel.getInputs())
@@ -7550,13 +7802,8 @@ namespace rrs
             if (source.hardwareInput <= 0)
                 continue;
 
-            InputMapping mapping;
-            mapping.layout = InputLayout::Mono;
-            mapping.firstChannel = juce::jlimit (0, 31, source.hardwareInput - 1);
-            mapping.numChannels = 1;
-
-            if (auto* device = resolveInputDeviceFor (mapping))
-                device->setInputGainDb (source.trimDb);
+            applyInputTrimToChannel (juce::jlimit (0, 31, source.hardwareInput - 1),
+                                     1, source.trimDb);
         }
 
         refreshInputTrimGains();
@@ -7849,9 +8096,28 @@ namespace rrs
         // LAST before the roll: device reloads (monitor mode / device-list rebuild)
         // reset the shared track-device properties, so the trim must be re-asserted
         // here for the recorded file to carry it.
-        applyInputTrimToDevices();
+        applyRecordTrimToDevices();
 
         edit->setCountInMode (countInMode);
+
+        if (guiDebugEnabled())
+        {
+            juce::String info;
+
+            for (int i = 0; i < getNumAudioTracks(); ++i)
+            {
+                auto* t = getTrack (i);
+
+                if (t == nullptr || ! isInputTrack (*t))
+                    continue;
+
+                const auto m = readTrackMapping (i);
+                info << " [" << i << " arm=" << (isTrackArmed (i) ? 1 : 0)
+                     << " ch=" << m.firstChannel << " dev=" << getAppliedInputDeviceIndex (i) << "]";
+            }
+
+            dbg ("record: pre-roll" + info);
+        }
 
         // Tracktion records from the CURRENT transport position: this is the
         // "record from the cursor" behaviour (nothing rewinds to 0 here).
@@ -8385,6 +8651,10 @@ namespace rrs
 
         const auto channels = juce::jmin (numInputChannels, InputLevels::maxChannels);
 
+        // Diagnostic: how many buffers the device actually delivered this block.
+        // If input 14 is live but this is 2, the device was not opened wide enough.
+        deviceInputBuffers.store (numInputChannels, std::memory_order_relaxed);
+
         for (int ch = 0; ch < channels; ++ch)
         {
             const float* pointer = inputChannelData[ch];
@@ -8670,14 +8940,21 @@ namespace rrs
                 lastMetersDebugMs = nowMs;
                 juce::String tap, peek;
 
-                for (int ch = 0; ch < 8; ++ch)
+                // ALL 32 slots: a signal on 14/15/16 must be visible at indices
+                // 13/14/15 (the old 8-slot log could never show it).
+                for (int ch = 0; ch < InputLevels::maxChannels; ++ch)
                 {
                     tap << (ch ? "," : "") << juce::String (inputLevels.peekPeak (ch), 2);
                     peek << (ch ? "," : "") << juce::String (peekInputMeter (ch).peak, 2);
                 }
 
-                dbg ("meters: tap=[" + tap + "] peek=[" + peek + "] inputs="
-                     + juce::String (audio.getNumActiveInputChannels()));
+                const auto inputBuffers = inputTap != nullptr
+                                              ? inputTap->deviceInputBuffers.load (std::memory_order_relaxed)
+                                              : 0;
+
+                dbg ("meters: tap=[" + tap + "] peek=[" + peek + "]"
+                     + " inputBuffers=" + juce::String (inputBuffers)
+                     + " channelsActive=" + juce::String (audio.getNumActiveInputChannels()));
             }
         }
 

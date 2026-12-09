@@ -45,6 +45,17 @@ namespace rrs::clipwave
         WaveformScale scale = WaveformScale::linear;
         /** Peak-normalise the DRAWING (never the audio). */
         bool normalise = false;
+        /** Live-take freeze: a fixed view gain supplied by the caller (0 = compute
+            from `normalise`). A growing take must not re-scale the bins already on
+            screen when a louder sample arrives ("content squeezes"). */
+        float fixedViewGain = 0.0f;
+        /** Live-take freeze: anchor the bin grid to a fixed pixel→time mapping
+            (`binAnchorSeconds` at the rect's left edge, `secondsPerPixel`) instead
+            of re-splitting the envelope over the growing clip width. This keeps a
+            time on a FIXED pixel while the take grows on the right. */
+        bool pixelAnchored = false;
+        double binAnchorSeconds = 0.0;
+        double secondsPerPixel = 0.0;
         /** Colour of the centre line(s) and the L/R separator. */
         juce::Colour lineColour = juce::Colours::white.withAlpha (centreLineAlpha);
     };
@@ -68,10 +79,11 @@ namespace rrs::clipwave
 
         // View-only gain: peak-normalise the DRAWING to the clip's loudest sample so
         // a quiet take fills the band. Read once from the (cached) thumbnail summary
-        // and skipped entirely when normalisation is off.
+        // and skipped entirely when normalisation is off. A LIVE take passes a frozen
+        // `fixedViewGain` so a later louder sample cannot shrink earlier bins.
         float clipPeak = 0.0f;
 
-        if (params.normalise)
+        if (params.fixedViewGain <= 0.0f && params.normalise)
         {
             const auto peakEnd = juce::jmax (params.offsetSeconds, params.fileLength);
 
@@ -83,7 +95,8 @@ namespace rrs::clipwave
             }
         }
 
-        const auto gain = viewGain (clipPeak, params.normalise);
+        const auto gain = params.fixedViewGain > 0.0f ? params.fixedViewGain
+                                                      : viewGain (clipPeak, params.normalise);
 
         // One band. `channel >= 0` selects that channel; `channel < 0` takes the
         // per-bin max over ALL channels (the overlaid case).
@@ -125,8 +138,21 @@ namespace rrs::clipwave
 
             for (int i = 0; i < bins; ++i)
             {
-                const auto t0 = binStartSeconds (params.startSeconds, params.endSeconds, i, bins);
-                const auto t1 = binEndSeconds (params.startSeconds, params.endSeconds, i, bins);
+                double t0, t1;
+
+                if (params.pixelAnchored && params.secondsPerPixel > 0.0)
+                {
+                    // Fixed pixel→time grid: a grown clip never re-bins the part
+                    // already drawn (no trembling / squeezing during a take).
+                    t0 = params.binAnchorSeconds + (double) (i * binWidthPx) * params.secondsPerPixel;
+                    t1 = t0 + (double) binWidthPx * params.secondsPerPixel;
+                }
+                else
+                {
+                    t0 = binStartSeconds (params.startSeconds, params.endSeconds, i, bins);
+                    t1 = binEndSeconds (params.startSeconds, params.endSeconds, i, bins);
+                }
+
                 const auto s0 = sourceTimeForBin (params.startSeconds, t0, params.offsetSeconds,
                                                   params.fileLength, params.looping);
                 const auto s1 = sourceTimeForBin (params.startSeconds, t1, params.offsetSeconds,
