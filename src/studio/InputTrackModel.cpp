@@ -3,6 +3,7 @@
 #include "InputTrackModel.h"
 
 #include <algorithm>
+#include <set>
 
 namespace rrs
 {
@@ -166,6 +167,49 @@ namespace rrs
             }
 
         return true;
+    }
+
+    int InputTrackModel::removeUnusedInputs()
+    {
+        std::set<int> used;
+
+        for (auto& track : tracks)
+            if (track.inputHardware != 0)
+                used.insert (track.inputHardware);
+
+        for (auto& input : inputs)
+            if (input.armed)
+                used.insert (input.hardwareInput);
+
+        const auto before = inputs.size();
+
+        inputs.erase (std::remove_if (inputs.begin(), inputs.end(),
+                                      [&used] (const InputSource& input)
+                                      { return used.count (input.hardwareInput) == 0; }),
+                      inputs.end());
+
+        return (int) (before - inputs.size());
+    }
+
+    std::vector<int> InputTrackModel::inputsInUse() const
+    {
+        std::set<int> bound;
+
+        for (auto& track : tracks)
+            if (track.inputHardware != 0)
+                bound.insert (track.inputHardware);
+
+        for (auto& input : inputs)
+            if (input.armed)
+                bound.insert (input.hardwareInput);
+
+        std::vector<int> inUse;
+
+        for (auto& input : inputs)
+            if (input.enabled && bound.count (input.hardwareInput) != 0)
+                inUse.push_back (input.hardwareInput);
+
+        return inUse;
     }
 
     bool InputTrackModel::setInputRole (int hardwareInput, const juce::String& role)

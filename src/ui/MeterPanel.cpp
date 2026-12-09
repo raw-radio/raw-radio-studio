@@ -73,13 +73,17 @@ namespace rrs
         std::vector<int> inputChannels;   // 0-based device slots
 
         {
-            std::vector<int> hardwareInputs;
+            // Show only inputs that are actually in use (bound to a track or armed),
+            // so strips for removed/unbound channels do not linger. When nothing is
+            // assigned yet, fall back to every enabled input (setup metering).
+            auto inUse = session.getInputTrackModel().inputsInUse();
 
-            for (auto* input : session.getInputTrackModel().enabledInputs())
-                if (input != nullptr)
-                    hardwareInputs.push_back (input->hardwareInput);
+            if (inUse.empty())
+                for (auto* input : session.getInputTrackModel().enabledInputs())
+                    if (input != nullptr)
+                        inUse.push_back (input->hardwareInput);
 
-            inputChannels = meterpanel::inputSlotsForHardware (hardwareInputs,
+            inputChannels = meterpanel::inputSlotsForHardware (inUse,
                                                                InputLevels::maxChannels);
         }
 

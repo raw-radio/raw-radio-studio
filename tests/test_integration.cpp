@@ -2634,6 +2634,109 @@ TEST_CASE ("input assignment survives save and open (round trip)")
 }
 
 //==============================================================================
+// Removing an input must reach the model AND the engine, then persist: after
+// remove -> save -> open the input is gone and the bound track is None.
+TEST_CASE ("removing an input persists across save and open")
+{
+    auto dir = scratchDirectory ("input-remove-roundtrip");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("Remove.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.getInputTrackModel().findInput (14) != nullptr);
+
+    REQUIRE (session.removeInput (14));
+    CHECK (session.getInputTrackModel().findInput (14) == nullptr);
+
+    // The track that pointed at it is now unassigned.
+    for (auto& track : session.getInputTrackModel().getTracks())
+        CHECK (track.inputHardware != 14);
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getInputTrackModel().findInput (14) == nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// The saved model can have more tracks than the engine (owner: 5 vs 1). Opening
+// must recreate the missing input tracks from the model (append-only, never
+// deletes) so the panel and the project agree.
+TEST_CASE ("opening a session recreates missing input tracks from the model")
+{
+    auto dir = scratchDirectory ("model-engine-reconcile-on-open");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("Reconcile.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    // Store a 3-track model WITHOUT applying it to the engine.
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 3 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (1) > 0);
+    REQUIRE (model.addTrack (2) > 0);
+    REQUIRE (model.addTrack (3) > 0);
+    session.setInputTrackModel (model);
+    REQUIRE (session.getNumAudioTracks() == 1);   // engine not applied yet
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    // The 3 model tracks now exist as engine input tracks (append-only).
+    CHECK (session.getInputTrackIndices().size() >= 3);
+    CHECK (session.getNumAudioTracks() >= 3);
+
+    session.close();
+}
+
+//==============================================================================
 // RT-7: changing the audio device must re-apply the WHOLE input layout. The
 // hosted device's channel count is the stand-in for a different card, switched
 // through the public `HostedAudioDeviceInterface::initialise` (the same call the

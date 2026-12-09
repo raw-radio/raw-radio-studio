@@ -122,6 +122,16 @@ namespace rrs
             experiments left inputs 1/2/13 enabled forever). Any track bound to it
             becomes None and is disarmed. Returns true when something was removed. */
         bool removeInput (int hardwareInput);
+
+        /** Removes every input that is neither bound to a track nor armed (the
+            owner's leftover 1/2/10/11/12/13 after experiments). Returns the number
+            removed. */
+        int removeUnusedInputs();
+
+        /** ENABLED inputs that are actually in use: bound to a track or armed.
+            Empty when nothing is assigned (the meter panel then falls back to the
+            full enabled list for setup). */
+        std::vector<int> inputsInUse() const;
         bool setInputRole (int hardwareInput, const juce::String& role);
         bool setInputArmed (int hardwareInput, bool shouldArm);
         /** Digital input trim in dB (clamped to -24..+24). */

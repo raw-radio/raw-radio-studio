@@ -50,6 +50,8 @@ namespace rrs
         /** Remove an input from the list entirely (old experiments otherwise keep
             inputs 1/2/13 enabled forever). Bound tracks become None. */
         void onInputRemove (int hardwareInput);
+        /** Removes every input that is not bound to a track and not armed. */
+        void onRemoveUnusedInputs();
         void onTrackInput (int trackIndex, int hardwareInput);
         void onTrackVolume (int trackIndex, float db);
         void onTrackPan (int trackIndex, float pan);
@@ -85,6 +87,7 @@ namespace rrs
         juce::Label inputsTitle, tracksTitle;
         juce::TextButton addInputButton { "+ Input" };
         juce::TextButton addTrackButton { "+ Track" };
+        juce::TextButton removeUnusedButton { "Remove unused" };
         juce::Label monitorLabel;
         juce::ComboBox monitorMode;
         juce::ToggleButton monitorGate { "Gate" };

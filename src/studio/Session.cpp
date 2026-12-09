@@ -525,6 +525,18 @@ namespace rrs
                   << std::endl;
         ensureInputChannelsOpen();
 
+        // The saved model can hold more input tracks than the project (owner: 5 vs
+        // 1) — the panel and the project then disagree. Recreate the missing input
+        // tracks on open, but ONLY in that narrow case: an ordinary session
+        // (equal counts) is untouched, a session with no input track keeps the
+        // existing `configureTracks` recovery, and concert/playback projects (which
+        // have their own rails) are never rewired.
+        if (loadIfExists
+            && ! hasPlaybackOnlyTracks()
+            && inputTrackIndices().size() > 0
+            && inputTrackModel.getTracks().size() > (size_t) inputTrackIndices().size())
+            applyInputTrackModelToEngine();
+
         startTimerHz (10);
         lastAutosaveMs = juce::Time::getMillisecondCounterHiRes();
         refreshMetersIfNeeded();
@@ -7062,6 +7074,25 @@ namespace rrs
 
         sendChangeMessage();
         return true;
+    }
+
+    int Session::removeUnusedInputs()
+    {
+        const auto removed = inputTrackModel.removeUnusedInputs();
+
+        if (removed <= 0)
+            return 0;
+
+        applyInputTrackModelToEngine();
+        storeInputTrackModelInEdit();
+        syncModelArmsToEngine();
+        refreshInputTrimGains();
+
+        if (! isRecording())
+            save();
+
+        sendChangeMessage();
+        return removed;
     }
 
     void Session::storeInputTrackModelInEdit()

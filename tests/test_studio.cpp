@@ -5700,6 +5700,46 @@ TEST_CASE ("removeInput drops the input and clears the tracks bound to it")
     CHECK_FALSE (model.removeInput (14));
 }
 
+TEST_CASE ("removeUnusedInputs keeps only bound/armed inputs and inputsInUse filters")
+{
+    using namespace rrs;
+
+    InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+
+    for (int hw : { 14, 15, 16, 17, 18 })
+        REQUIRE (model.addTrack (hw) > 0);
+
+    // Input 13 is armed but not bound -> still "in use".
+    REQUIRE (model.setInputArmed (13, true));
+
+    const auto inUse = model.inputsInUse();
+    CHECK (inUse.size() == 6);   // 13..18
+
+    // Leftovers 1/2/10/11/12 are neither bound nor armed: removed.
+    CHECK (model.removeUnusedInputs() == 5);
+    CHECK (model.findInput (1) == nullptr);
+    CHECK (model.findInput (2) == nullptr);
+    CHECK (model.findInput (10) == nullptr);
+    CHECK (model.findInput (11) == nullptr);
+    CHECK (model.findInput (12) == nullptr);
+    CHECK (model.findInput (13) != nullptr);
+    CHECK (model.findInput (14) != nullptr);
+
+    // Removal is idempotent.
+    CHECK (model.removeUnusedInputs() == 0);
+}
+
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")
 {
     using rrs::device_setup::looksLikeBuiltInSpeakers;

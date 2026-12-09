@@ -337,6 +337,11 @@ namespace rrs
         addTrackButton.onClick = [this] { addTrackFromFirstEnabledInput(); };
         tracksContent.addAndMakeVisible (addTrackButton);
 
+        removeUnusedButton.setTooltip ("Remove every input that is not bound to a track "
+                                       "and not armed (leftovers from experiments)");
+        removeUnusedButton.onClick = [this] { onRemoveUnusedInputs(); };
+        addAndMakeVisible (removeUnusedButton);
+
         inputsViewport.setViewedComponent (&inputsContent, false);
         inputsViewport.setScrollBarsShown (true, false);
         addAndMakeVisible (inputsViewport);
@@ -517,6 +522,20 @@ namespace rrs
         refreshStructure();
         report ("Input " + juce::String (hardwareInput) + " removed (its tracks are now None).",
                 false);
+    }
+
+    void InputsTracksPanel::onRemoveUnusedInputs()
+    {
+        const auto removed = session.removeUnusedInputs();
+
+        if (removed <= 0)
+        {
+            report ("No unused inputs to remove.", false);
+            return;
+        }
+
+        refreshStructure();
+        report (juce::String (removed) + " unused input(s) removed.", false);
     }
 
     void InputsTracksPanel::onTrackInput (int trackIndex, int hardwareInput)
@@ -821,6 +840,8 @@ namespace rrs
         headerRow.removeFromRight (4);
         rebuildButton.setVisible (session.getConcertSessionRoot() != juce::File());
         rebuildButton.setBounds (headerRow.removeFromRight (72));
+        headerRow.removeFromRight (4);
+        removeUnusedButton.setBounds (headerRow.removeFromRight (120));
         headerRow.removeFromRight (4);
         monitorMode.setBounds (headerRow.removeFromRight (88));
         headerRow.removeFromRight (4);

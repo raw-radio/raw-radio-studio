@@ -333,6 +333,10 @@ namespace rrs
             it become None; the engine follows immediately and the edit is saved. */
         bool removeInput (int hardwareInput);
 
+        /** Removes every input not bound to a track and not armed (header "Remove
+            unused"). Returns the number removed; applies to the engine and saves. */
+        int removeUnusedInputs();
+
         /** Builds the concert preset (all inputs enabled 1:1, one track each) from
             the recorder plan's channels. Used by `beginConcertRecording` and as
             the migration for an existing concert session with no model yet. */

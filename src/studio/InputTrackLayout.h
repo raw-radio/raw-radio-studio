@@ -87,8 +87,10 @@ namespace rrs::inputpanel
              + rowGap * 7;
     }
 
-    /** Lays out one input row: number | On | role | trim | clip | Arm | METER | ×.
-        The meter never overlaps Arm (sequential, explicit 90 px column). */
+    /** Lays out one input row: number | × | On | role | trim | clip | Arm | METER.
+        The Remove (×) sits near the LEFT so it is always visible (the old trailing
+        × scrolled off-screen and the owner could not remove old inputs); the meter
+        never overlaps Arm (explicit 90 px column). */
     inline InputRowColumns layoutInputRow (juce::Rectangle<int> row, int roleWidth) noexcept
     {
         InputRowColumns columns;
@@ -98,13 +100,13 @@ namespace rrs::inputpanel
         auto area = row.reduced (rowHorizontalPadding / 2, 0);
 
         columns.number  = area.removeFromLeft (rowNumberWidth);  area.removeFromLeft (rowGap);
+        columns.remove  = area.removeFromLeft (rowRemoveWidth);   area.removeFromLeft (rowGap);
         columns.enabled = area.removeFromLeft (rowEnabledWidth); area.removeFromLeft (rowGap);
         columns.role    = area.removeFromLeft (roleWidth);       area.removeFromLeft (rowGap);
         columns.trim    = area.removeFromLeft (rowTrimWidth);    area.removeFromLeft (rowGap);
         columns.clip    = area.removeFromLeft (rowClipWidth);    area.removeFromLeft (rowGap);
         columns.arm     = area.removeFromLeft (rowArmWidth);     area.removeFromLeft (rowGap);
-        columns.meter   = area.removeFromLeft (rowMeterWidth);   area.removeFromLeft (rowGap);
-        columns.remove  = area.removeFromLeft (rowRemoveWidth);
+        columns.meter   = area.removeFromLeft (rowMeterWidth);
 
         return columns;
     }
