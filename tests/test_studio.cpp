@@ -5327,6 +5327,24 @@ TEST_CASE ("the meter panel source never changes the panel width (R2-A3b)")
     CHECK (widthFor (true) == 22);
 }
 
+TEST_CASE ("IN meter bars map hardware inputs 14/15/16 to slots 13/14/15")
+{
+    using rrs::meterpanel::inputSlotsForHardware;
+
+    // The old panel read slots 0/1 only; a signal on 14/15/16 was invisible.
+    const auto slots = inputSlotsForHardware ({ 14, 15, 16 }, 32);
+    REQUIRE (slots.size() == 3);
+    CHECK (slots[0] == 13);
+    CHECK (slots[1] == 14);
+    CHECK (slots[2] == 15);
+
+    // Out-of-range hardware inputs are dropped; 1-based -> 0-based.
+    const auto mixed = inputSlotsForHardware ({ 1, 0, 33, 2 }, 32);
+    REQUIRE (mixed.size() == 2);
+    CHECK (mixed[0] == 0);
+    CHECK (mixed[1] == 1);
+}
+
 
 //==============================================================================
 // R2-A3e: the persisted audio device must win over whatever the engine opened.

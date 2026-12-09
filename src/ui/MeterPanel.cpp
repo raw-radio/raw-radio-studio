@@ -66,24 +66,48 @@ namespace rrs
 
     void MeterPanel::timerCallback()
     {
-        const int numTracks = juce::jmin (session.getNumAudioTracks(), InputLevels::maxChannels);
-        const bool concert = session.isConcertRecordingSession();
-        // R4: mono inputs get ONE bar (the panel used to force two bars, so a mono
-        // input meter looked like a stereo pair).
-        auto inputBarCount = 2;
+        // IN mode shows the ENABLED model inputs (XR18: all of them), each read by
+        // its own hardware slot (`hardwareInput - 1`). The old code derived 1-2 bars
+        // from track 0's layout and read slots 0/1 only, so a signal on 14/15/16
+        // never appeared — the owner's "input meters dead without Monitor".
+        std::vector<int> inputChannels;   // 0-based device slots
 
-        if (! concert && session.getNumAudioTracks() > 0)
-            inputBarCount = session.getTrackInputMapping (0).layout == InputLayout::Mono ? 1 : 2;
+        {
+            std::vector<int> hardwareInputs;
 
-        const int inputBars = concert ? juce::jmax (1, numTracks) : inputBarCount;
+            for (auto* input : session.getInputTrackModel().enabledInputs())
+                if (input != nullptr)
+                    hardwareInputs.push_back (input->hardwareInput);
+
+            inputChannels = meterpanel::inputSlotsForHardware (hardwareInputs,
+                                                               InputLevels::maxChannels);
+        }
+
+        // No model input list (playback-only session): keep the previous 1-2 bar
+        // fallback so the panel is never empty.
+        if (inputChannels.empty())
+        {
+            const bool concert = session.isConcertRecordingSession();
+            auto count = 2;
+
+            if (! concert && session.getNumAudioTracks() > 0)
+                count = session.getTrackInputMapping (0).layout == InputLayout::Mono ? 1 : 2;
+            else if (concert)
+                count = juce::jmax (1, juce::jmin (session.getNumAudioTracks(),
+                                                   InputLevels::maxChannels));
+
+            for (int i = 0; i < count; ++i)
+                inputChannels.push_back (i);
+        }
 
         float inputPeak = 0.0f;
-        std::vector<float> inputPeaks ((size_t) inputBars, 0.0f);
+        std::vector<float> inputPeaks;
+        inputPeaks.reserve (inputChannels.size());
 
-        for (int i = 0; i < inputBars; ++i)
+        for (int slot : inputChannels)
         {
-            const auto reading = session.peekInputMeter (i);
-            inputPeaks[(size_t) i] = reading.peak;
+            const auto reading = session.peekInputMeter (slot);
+            inputPeaks.push_back (reading.peak);
             inputPeak = juce::jmax (inputPeak, reading.peak);
         }
 
@@ -106,12 +130,11 @@ namespace rrs
 
         if (source == meterpanel::Source::input)
         {
-            for (int i = 0; i < inputBars; ++i)
+            for (size_t i = 0; i < inputChannels.size(); ++i)
             {
                 Bar bar;
-                bar.caption = concert && numTracks <= 2 ? juce::String (i + 1)
-                                                        : juce::String (i + 1);
-                const auto db = juce::Decibels::gainToDecibels (inputPeaks[(size_t) i], silentDb);
+                bar.caption = juce::String (inputChannels[i] + 1);   // hardware number
+                const auto db = juce::Decibels::gainToDecibels (inputPeaks[i], silentDb);
                 bar.peak = clampDb (db);
                 bar.hold = clampDb (juce::jmax (db, bar.peak - 1.0f));
                 bars.push_back (bar);

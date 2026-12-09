@@ -2426,6 +2426,151 @@ TEST_CASE ("input trim changed mid-take attenuates the rest without interrupting
 }
 
 //==============================================================================
+// Owner bug: the raw tap carried channels 14/15/16 but the IN meters looked dead
+// without Monitor. The data path the meters read must carry those slots directly
+// (MeterPanel now maps enabled model inputs -> `hardwareInput - 1`).
+TEST_CASE ("input meters carry channels 14/15/16 without Monitor")
+{
+    auto dir = scratchDirectory ("input-meters-14-16");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Meters.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // Model: inputs 14/15/16 enabled (the owner's patch), no Monitor.
+    InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int i = 1; i <= 18; ++i)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = i;
+        source.enabled = (i == 14 || i == 15 || i == 16);
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    session.setInputTrackModel (model);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    CHECK_FALSE (session.isMonitoringEnabled());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.12f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (14), 0.45f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.86f, 256);
+
+    for (int block = 0; block < 8; ++block)
+        player->process (input);
+
+    // The exact slots the IN meters read.
+    CHECK (session.peekInputMeter (13).peak > 0.05f);
+    CHECK (session.peekInputMeter (14).peak > 0.2f);
+    CHECK (session.peekInputMeter (15).peak > 0.4f);
+
+    // Silent slots stay silent (the old 0/1-only read would look "dead").
+    CHECK (session.peekInputMeter (0).peak < 1.0e-4f);
+    CHECK (session.peekInputMeter (1).peak < 1.0e-4f);
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug: arming all tracks and then changing ONE input disarmed all but the
+// first (the re-target created unarmed destinations and the model didn't know the
+// other armed tracks). Changing an input must never touch any arm, same or new.
+TEST_CASE ("changing one input never disarms the other tracks")
+{
+    auto dir = scratchDirectory ("arm-survives-input-change");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ArmChange.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackInputMapping (i, InputMapping { i, 1, InputLayout::Mono }));
+
+    auto settle = [&]
+    {
+        for (int i = 0; i < 200; ++i)
+        {
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+    };
+
+    settle();
+    REQUIRE (session.isInputConfigured());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackArmed (i, true));
+
+    const auto allArmed = [&]
+    {
+        bool ok = true;
+
+        for (int i = 0; i < 3; ++i)
+            ok = ok && session.isTrackArmed (i);
+
+        int modelArmed = 0;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.armed)
+                ++modelArmed;
+
+        return ok && modelArmed == 3;
+    };
+
+    REQUIRE (allArmed());
+
+    // Change the MIDDLE track to a NEW free channel (4, 0-based -> input 5).
+    REQUIRE (session.setTrackInputMapping (1, InputMapping { 4, 1, InputLayout::Mono }));
+    settle();
+    CHECK (allArmed());
+
+    // Change it back to the SAME channel it had (0-based 1 -> input 2).
+    REQUIRE (session.setTrackInputMapping (1, InputMapping { 1, 1, InputLayout::Mono }));
+    settle();
+    CHECK (allArmed());
+
+    session.close();
+}
+
+//==============================================================================
 // RT-7: changing the audio device must re-apply the WHOLE input layout. The
 // hosted device's channel count is the stand-in for a different card, switched
 // through the public `HostedAudioDeviceInterface::initialise` (the same call the

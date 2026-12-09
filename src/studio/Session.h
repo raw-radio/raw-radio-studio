@@ -1553,6 +1553,10 @@ namespace rrs
         void storeMasterState();
         /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
         InputTrackModel inputTrackModel;
+        /** True while `applyInputTrackModelToEngine()` drives the engine: guards the
+            engine->model reconciliation inside `setTrackInputMapping` (which would
+            mutate the model while that function iterates it). */
+        bool applyingInputModelToEngine = false;
         void loadInputTrackModelFromEdit();
         /** True when the edit carried a stored `rrsInputTrackModel` (even if it
             failed to parse): the studio-default seed must never overwrite it. */

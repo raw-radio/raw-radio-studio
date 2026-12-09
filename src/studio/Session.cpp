@@ -1086,6 +1086,14 @@ namespace rrs
             }
         }
 
+        // Owner bug: changing ONE input re-targeted the playback context and the
+        // engine created UNARMED destinations, while the model did not yet know the
+        // other armed engine tracks — so all but the first lost their arm. Capture
+        // the current engine arms into the model FIRST; `configureTracks()` below
+        // re-applies them from the (now complete) model via `syncModelArmsToEngine`.
+        if (! applyingInputModelToEngine)
+            syncModelWithEngineInputTracks();
+
         writeTrackMapping (*track, mapping);
 
         // GUI: the mixer strip / lane input menu edits the ENGINE track directly.
@@ -7168,6 +7176,16 @@ namespace rrs
 
     bool Session::applyInputTrackModelToEngine()
     {
+        // RAII: `setTrackInputMapping` below must not run the engine->model
+        // reconciliation while this function iterates the model vector (it would
+        // invalidate the iteration).
+        struct ApplyingGuard
+        {
+            explicit ApplyingGuard (bool& f) : flag (f) { flag = true; }
+            ~ApplyingGuard() { flag = false; }
+            bool& flag;
+        } applyingGuard (applyingInputModelToEngine);
+
         if (edit == nullptr)
         {
             lastError = "Open a session first.";

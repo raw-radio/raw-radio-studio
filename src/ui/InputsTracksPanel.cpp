@@ -90,12 +90,19 @@ namespace rrs
 
         void setMeter (float db)
         {
-            meterDb = db;
             const bool clipping = db > -0.1f;
-            clip.setVisible (clipping);
 
-            if (clipping)
+            if (clipping != clip.isVisible())
+                clip.setVisible (clipping);
+
+            // The panel timer already runs at 20 Hz; repaint the row on a meaningful
+            // level change so the bar is LIVE. The old code repainted only on
+            // clipping, so a non-clipping input looked dead even with a live signal.
+            if (clipping || std::abs (db - meterDb) > 0.25f)
+            {
+                meterDb = db;
                 repaint();
+            }
         }
 
         void paint (juce::Graphics& g) override

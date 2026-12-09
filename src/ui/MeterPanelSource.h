@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <vector>
 
 namespace rrs::meterpanel
 {
@@ -53,5 +54,21 @@ namespace rrs::meterpanel
     inline const char* labelFor (Source source) noexcept
     {
         return source == Source::master ? "MASTER" : "IN";
+    }
+
+    /** 0-based device slots for a list of 1-based hardware inputs, dropping any
+        out of range. This is what makes the IN meters read slot `hardwareInput-1`
+        (inputs 14/15/16 -> 13/14/15) instead of hard-coded 0/1. Pure/unit-tested. */
+    inline std::vector<int> inputSlotsForHardware (const std::vector<int>& hardwareInputs,
+                                                   int maxChannels)
+    {
+        std::vector<int> slots;
+        slots.reserve (hardwareInputs.size());
+
+        for (int hardware : hardwareInputs)
+            if (hardware > 0 && hardware <= maxChannels)
+                slots.push_back (hardware - 1);
+
+        return slots;
     }
 }
