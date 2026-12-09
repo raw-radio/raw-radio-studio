@@ -658,6 +658,36 @@ the `kill -9` drill (R2) are untouched by G0.
 - **Not run at all:** the generated 18-channel 56-min SLA fixture, Soak A/B, the RF64 drill, the
   `kill -9` drill (R2, gate D31), a relocation test for `<cm-project>/`.
 
+### 7.1 Process gate — code review before acceptance (2026-12-09, mandatory)
+
+The owner made the code review a **hard gate**: every change package (one commit or a series) is
+reviewed by an independent `code-reviewer` — never its author — and needs an **`approve`** before
+the build is installed and before the next stage starts. Findings go back to the author, who fixes
+them in new commits; the next review covers the **delta** only. Blockers (crash, data loss,
+security, regression of a contracted guarantee) must be fixed before the merge; majors too, or they
+are carried as an explicit follow-up with the reason and the impacted requirement recorded. Review
+scope: `src/`, `tests/` and build/CI configuration **always**; documentation selectively. The gate
+order (local Release + ASan `ctest` → CI → review → owner acceptance → commit/merge) and the
+definition-of-done checklist are in [`DEVELOPMENT.md`](DEVELOPMENT.md), mirrored for the epic in
+[`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §10.
+
+**Why it is now mandatory.** Skipping this gate across **R2–R4** produced a package of blockers that
+both the local gates (Release 10/10 + ASan 10/10) and CI let through, because they are logic and
+contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026-12-09) found:
+
+- **B1** — null-pointer dereferences in the master-limiter path (R4-3, `MonitorLimiter`,
+  `Session::InputTap`);
+- **B2** — the −1 dBFS output ceiling of FR-CAP-27 became **conditional**: `Session.cpp` applies the
+  limiter only when it is enabled *and* prepared *and* the output buffer does not alias the input,
+  and falls back to the hard clamp only while the limiter is **not prepared** — so a
+  prepared-but-disabled limiter, or a device whose input and output share a buffer, leaves the
+  output with **no** ceiling at all (the guarantee §3.6 item 4 and FR-CAP-27 rely on);
+- **B3** — a stuck export `Cancel` in the stem-export progress path (R4);
+- **B4** — the Inputs tab consumed the arrangement area of a studio session (`fcb6dd2`).
+
+They are blockers to be fixed before the merge, not deferred limitations: §4 lists deliberate scope
+deferrals, and none of these four belongs there.
+
 ## 8. Related
 
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — epic 9 decomposition (R1…R7 + R2b), acceptance
@@ -667,6 +697,8 @@ the `kill -9` drill (R2) are untouched by G0.
   (SLA, NFR-MM), §4.9 (soak gate, NFR-CAP), **§4.10 (NFR-MX/NFR-MST)**, §9 (Epic 9 stages), §12
   (D26–D31).
 - [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — soak protocol and sign-off table for the R2 gate.
+- [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package and the
+  definition-of-done checklist (code review `approve` is a precondition for installing a build).
 - [`adr/0002-cm-session-import.md`](adr/0002-cm-session-import.md) — the decisions R1 implements.
 - [`adr/0003`](adr/0003-native-recorder.md), [`adr/0004`](adr/0004-cm-compatible-recording-format.md),
   [`adr/0005`](adr/0005-recorder-switch-gate.md) — R2 and the switch gate.

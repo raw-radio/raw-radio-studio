@@ -5,17 +5,24 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.10.0
-> **Last updated:** 2026-12-08 (Epic 9: **stage R1 delivered & accepted** on the real session
+> **Document version:** 1.11.0
+> **Last updated:** 2026-12-08 (Epic 9: the **R4/R5/R6 contract is now specified** — mixer strips,
+> per-track stereo metering, master limiter ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)),
+> fader/pan automation ([§3.12](#312-automation--fader-and-pan-stage-r5-planned)) and mastering +
+> reference A/B ([§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned)), with
+> **NFR-MX / NFR-MST** in [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned).
+> Delivery status is unchanged: **stage R1 delivered & accepted** on the real session
 > (macOS, 2026-12-06) and **stage R2-A — the native concert recorder — delivered** on
 > `feat/mix-mastering` (2026-12-06 … 2026-12-08), together with the owner's **R2b** overdub stage
 > (Inputs/Tracks model, takes from the cursor, Monitor modes) and its monitoring/meter/trim safety
 > rules; the soak gate (D31) is **not run**, so live concerts stay on `cm-record`; **R3 is in
 > progress** (user zoom/follow + `--bench-project` landed 2026-12-08, the SLA is not measured),
-> R4–R7 not started; mixing & mastering requirements remain planned — see
+> R4–R7 not started (R4–R6 now specified, no code); mixing & mastering requirements remain planned — see
 > [§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open),
 > [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host),
-> [§4.9](#49-recording-soak-parity--gate), [§9](#9-roadmap-epics-09),
+> [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)–[§3.14](#314-boundaries-shared-by-stages-r4r6),
+> [§4.9](#49-recording-soak-parity--gate), [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned),
+> [§9](#9-roadmap-epics-09),
 > [`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) and [`docs/adr/`](adr/README.md).
 > Epic 8 (Arrangement UX) remains defined, not started — [`docs/EPIC8_GAPS.md`](EPIC8_GAPS.md))
 > **Owner:** raw-radio project owner
@@ -115,9 +122,10 @@ The engineer needs a dependable capture tool, not a beat-making environment.
 - **NG8 — No mobile (Android/iOS) target.** Desktop only (macOS + Linux).
 - **NG9 — No bespoke DSP for mixing/mastering.** The studio does **not** implement its own EQ,
   compressor, gate, reverb, saturation or limiter algorithms. Processing comes from third-party
-  **VST3/LV2/AU** plugins in the existing host (FR-MM-2). One deliberate exception: the *render-time*
-  LUFS normalisation / true-peak ceiling is the engine's own `Renderer` feature, not project DSP
-  (FR-MM-10).
+  **VST3/LV2/AU** plugins in the existing host (FR-MM-2). Two deliberate exceptions, both *library*
+  features rather than project DSP: the *render-time* LUFS normalisation / true-peak ceiling is the
+  engine's own `Renderer` feature (FR-MM-10), and the master limiter is a library/engine component —
+  `juce::dsp::Limiter` or the engine's limiter — never an algorithm written here (FR-LIM-2).
 - **NG10 — No bit-exact mix reproducibility contract.** Mixes are "data, best effort"
   (`.tracktionedit` + plugin states + sidecar JSON); sample-identical null-test reproduction across
   plugin versions or CPUs is **not** promised (FR-MM-3). This is a deliberate departure from
@@ -517,7 +525,7 @@ greenfield) — the third column says what R2-A changed:
 |----|-------------|----------|-------|
 | FR-CAP-12 | `journal.jsonl` is **byte-compatible with cm**: one JSON object per line, `\n`, UTF-8, EN messages — `{v:1, seq, kind, at (RFC3339 UTC), …}` with `kind ∈ header \| frames \| xrun \| warning \| rf64.begin \| rf64.commit \| stop` and `ch[].{i, frames, writtenBytes, crc32}` (cumulative counters, not deltas). Written append-only and flushed **with** the audio. | [hard] | **partial** — the minimal (gate) journal is written; the full cm parity is R2-B and open |
 | FR-CAP-13 | **Dropout accounting**: every detected underrun/overload writes an `xrun` event with `lostFrames` (+ `estimated`, `source ∈ coreaudio-overload \| timestamp-gap \| alsa-epipe \| unknown`) and feeds a session counter shown in the UI. Zero silently-lost frames is the gate criterion ([§4.9](#49-recording-soak-parity--gate)). | [hard] | **partial** — `xrun` events with `lostFrames`/`source: timestamp-gap` are journalled and counted in the headless report; **no UI counter** |
-| FR-CAP-14 | **Runtime recovery, external repair.** Opening a crashed session finalises every channel from the journal (last valid `frames` per channel), discards only a torn tail line, and reports recovered/estimated-lost frames — **without** external tools. Deep `verify`/`repair` is **not** implemented here: the studio invokes the existing `cm-record verify <session>` / `cm-record repair <session>` and shows the result; a missing CLI is an explicit error, never a silent substitute. | [hard] | **partial** — the journal is written but never replayed; **no runtime recovery on open**, and no `cm-record verify|repair` wrapper |
+| FR-CAP-14 | **Runtime recovery, external repair.** Opening a crashed session finalises every channel from the journal (last valid `frames` per channel), discards only a torn tail line, and reports recovered/estimated-lost frames — **without** external tools. Deep `verify`/`repair` is **not** implemented here: the studio invokes the existing `cm-record verify <session>` / `cm-record repair <session>` and shows the result; a missing CLI is an explicit error, never a silent substitute. | [hard] | **partial** — the journal is written but never replayed; **no runtime recovery on open**, and no `cm-record verify\|repair` wrapper |
 | FR-CAP-15 | Journal write failure is critical (retry, then a clean stop) — it is the only record of `writtenBytes`/lengths; losing it makes repair guesswork (cm parity). | [hard] | **partial** — an unopenable journal aborts the start; a mid-session write failure is not retried or reported |
 
 #### 3.10.5 Channels, presets, meters, arming, monitoring
@@ -567,6 +575,153 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > called out, self-tests are safe by default and the output is limited — are the durable mitigation.
 > Details: [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3.6.
 
+### 3.11 Mixer — strips, metering and the master limiter (stage R4, planned)
+
+> **Status: planned — nothing in this section is implemented.** This is the implementation contract
+> of stage **R4** ([§9](#9-roadmap-epics-09), [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3
+> «Стадия R4»). It does **not** replace the coarse requirements — FR-MM-4 / 5 / 7 / 8 / 12 are the
+> *what*, §3.11.1–§3.11.3 are the *how*, numbered **FR-MX-1…8**, **FR-MET-1…5** and **FR-LIM-1…6**;
+> performance is **NFR-MX-1…3** in [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned).
+> No existing requirement is renumbered, and the delivered Epic 2/3 mixer (fader/pan/mute/solo,
+> per-track plugin chain, peak/clip meters) stays as built — R4 changes the metering surface, adds the
+> link-pair strip, the master chain, the limiter and the region scope, and freezes the strip semantics
+> below.
+>
+> Requirement → contract map: FR-MM-5 ↔ FR-MX-4, FR-MM-7 ↔ FR-MET-1/2, FR-MM-8 ↔ FR-MX-5,
+> FR-MM-4 ↔ FR-MX-7, FR-MM-12 ↔ FR-MX-8, FR-MM-2/NG9 ↔ FR-LIM-2.
+
+#### 3.11.1 Channel strips (FR-MX-1…8)
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-MX-1 | **Level fader law (frozen).** Track, master and linked-pair level faders are **linear-in-dB over −40 dB … +6 dB**, unity (0 dB) at ≈ 0.87 of the travel, and the bottom of the travel is a **mute detent** (−∞ dB, not −40 dB). The dB read-out above the travel shows dB (or «−inf») and the same law drives drawing *and* dragging (`src/ui/FaderTaper.h`, `rrs::fader::level`) so a value round-trips through a repaint. The model clamp is deliberately wider (**−100 … +12 dB** in `Session::setTrackGainDb` / `setMasterGainDb`) and must never narrow the UI travel; R4 introduces **no second level-fader taper** (the record trim keeps its own S-curve, FR-CAP-25). | [hard] | planned (R4; law already delivered) |
+| FR-MX-2 | **Pan law (frozen).** Pan is `−1.0` (hard L) … `0` (centre) … `+1.0` (hard R) on every track and on the master, applied by the engine's `VolumeAndPanPlugin::setPan`. The law is the engine default (`PanLawLinear`, `te::getDefaultPanLaw()`); R4 exposes **no law selector**. If a law is ever exposed, it becomes a session property recorded in the Edit *and* in the render report (FR-MST-6) — a silent global default is not acceptable. | [hard] | planned (R4; pan already delivered) |
+| FR-MX-3 | **Mute / solo semantics.** Explicit mute is the track's own mute (`Track::setMute`); «muted by solo» (`isMuted(true)`) is **derived and never stored as a mute**, and the UI reads the explicit state (`isMuted(false)`). Solo is **additive** — several soloed tracks are all audible; **solo-isolate is not exposed** in v1; master solo stays **N/A** (the FR-MIX-1 note in [§3.3](#33-mixing-routing--plugins)). The strip control and the lane control are **one state**, not two. A mute never stops the transport and never silences a running take's recorded file. | [hard] | planned (R4; semantics already delivered) |
+| FR-MX-4 | **Linked-pair strip** (contract for FR-MM-5 / FR-CM-6). A linked pair is **one strip**: one fader, one pan, one mute, one solo and **two meters** (one per member), with the members expandable for inspection. Pairs can be created and broken; membership persists in `<cm-project>/studio/notes.json`. A pair fader move applies **gain once** (not once per member), a pair gesture is **one undo transaction**, and a pair has **one automation curve set** (FR-AUT-1), not two independent curves. | [hard] | planned (R4) |
+| FR-MX-5 | **Master plugin chain in the UI** (contract for FR-MM-8). Insert / reorder / open / remove / bypass plugins on the **master bus**, with the target «Master» distinct from a track target (today `Session::insertPlugin` accepts a `trackIndex` only and `PluginBrowser` targets tracks). Plugin state round-trips with the project and the chain is included in the offline render (`useMasterPlugins = true` already). The engine's `LevelMeterPlugin` on the master chain is a **system insert**: inserted once, kept at the end, not listed as a user insert, and never removed or reordered by the chain UI (FR-MET-4). | [hard] | planned (R4) |
+| FR-MX-6 | **«Mute in monitor» ≠ «mute in the mix».** A control that silences a track **for monitoring only** (the record-monitor path — `monitorGateEnabled`, FR-CAP-24) is separate, labelled as monitoring, and **never** persisted into the mix state; conversely a **mix mute never gates the record monitor** and never changes a recorded take. R4 must not implement a monitor-only mute by reusing the mix mute (the existing `monitorGateEnabled` is the precedent: a monitoring-path parameter, not a mix parameter). | [hard] | planned (R4) |
+| FR-MX-7 | **Region as scope** (contract for FR-MM-4, closes the UI half of FR-CM-2). The active region can be **focused** (the rest dimmed), **soloed by region**, navigated to (next/prev marker) and **zoomed to** (`TimelineViewState::zoomToRange` already exists; R4 wires the action). Focus and region-solo are **transient view state**: they are never persisted as mutes, never mute clips, and leaving the region restores the mix exactly. Metering and the A/B reference (FR-AB-2) evaluate over the region. | [hard] | planned (R4) |
+| FR-MX-8 | **Export scope + progress + cancel** (contract for FR-MM-12). Export covers the full session, the active region, or **only the selected tracks** (`Renderer::Parameters::tracksToDo`), through the one render path (`WavExport`). The UI shows progress from `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`); a cancelled or failed render leaves **no partial file** and no `.part` in `<cm-project>/studio/Renders/` (render to a temp name, then rename). | [hard] | planned (R4) |
+
+> **Scheduling note (documentation drift).** FR-MM-15 (curated free-plugin set + install/scan guide) is
+> scheduled in **stage R5** by the stage table in [§9](#9-roadmap-epics-09), while
+> [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) still carries it as task **R4-6**. The requirement
+> is unchanged; the plan task has to be re-pointed to R5 ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4).
+
+#### 3.11.2 Metering (FR-MET-1…5)
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-MET-1 | **Per-track and master stereo meters (L/R).** A **stereo** track draws **two bars** (L and R) with independent peak hold and **per-channel** clip indication; a **mono** track draws one bar; the master draws L/R. Today every surface collapses the reading to a single `max(L,R)` bar even though the engine already returns both channels (`Session::MeterReading::peakDb[2]`, `setNumChannelsUsed(2)`). R4 is a **reading/drawing contract**, not a metering rewrite: FR-MM-7. | [hard] | planned (R4) |
+| FR-MET-2 | **One source of truth.** Exactly **one** consumer reads the engine's read-and-clear meter per frame: the 30 Hz pump (`MainComponent::pumpMeters`) stores the **full stereo reading** in `rrs::MeterCache`; the mixer strips, the lane mini-meters and the right-hand **`IN`/`MASTER`** panel (`MeterPanel`) **peek** it without clearing. Consequences that are part of the requirement: a collapsed/hidden mixer never freezes a meter; metering works while nothing is visible; two surfaces can never show different values for the same bus in the same frame. | [hard] | planned (R4; pump/cache delivered, stereo drawing is not) |
+| FR-MET-3 | **Refresh and ballistics.** Meter refresh is **20–30 Hz** (today 30 Hz), falling at a fixed dB/s independent of the frame rate (`MeterBallistics`), with peak hold and a clip hold of ~2 s. The tick performs **no allocation** per frame and never touches the audio thread (NFR-MX-2, NFR-P-5). | [hard] | planned (R4) |
+| FR-MET-4 | **The master meter is a pinned insert.** The master reading comes from the engine `LevelMeterPlugin` on the master chain — reused if the project already has one, otherwise inserted **once** — and the chain UI keeps it **last** (FR-MX-5). Removing it (or reordering a user plugin past it) would silently change what «master level» means, so it is not a user-removable insert. | [hard] | planned (R4; insert logic delivered) |
+| FR-MET-5 | **Input metering is not regressed.** The `IN` side of the panel stays the **raw per-channel** subsystem (up to 32 slots, FR-CAP-17/23) and is **not** reduced to an L/R pair or to a single bar — the Epic 8 phase 3 wording «active channels, in L/R pairs» is **superseded for the input/record view** by the per-channel record meters that R2 delivered; the L/R pairing applies to track/master buses, not inputs. The panel's `IN`↔`MASTER` switch keeps its documented rule (`MeterPanelSource::decide` — recording/monitoring ⇒ IN, playback ⇒ MASTER, idle ⇒ the quiet bus, never hidden), and it must never show a stale bus after the transport stops. | [hard] | planned (R4) |
+
+#### 3.11.3 Master limiter (FR-LIM-1…6)
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-LIM-1 | **Master limiter with a true-peak ceiling.** The mix path has a master limiter whose target ceiling is **−1.0 dBTP** by default, adjustable per session over **0.0 … −6.0 dBTP** and persisted (FR-LIM-6). Its job is to stop inter-sample overs on the monitored mix — not to raise loudness. It is **on by default** and can be bypassed for comparison, with the state visible on the master strip. | [hard] | planned (R4) |
+| FR-LIM-2 | **No bespoke DSP — library components only** (qualifies NG9, does not weaken it). Permitted implementations are the **engine's** limiter (a `te` plugin / its gain-reduction parameter) or **`juce::dsp::Limiter`** from the pinned JUCE — both are existing dependencies, so `NOTICE` / `DEPENDENCIES.md` do not change. A limiter algorithm written in this repository (own look-ahead buffer, own envelope/oversampling maths) is **forbidden**; the same rule as FR-MM-2 for EQ/compressor/reverb. | [hard] | planned (R4) |
+| FR-LIM-3 | **Gain-reduction indication.** The master strip shows the **current GR in dB**, a **max-hold** value and an «active» lamp; the number is readable at a glance and never claims 0 dB while the signal is being attenuated. The GR meter is a message-thread read of an atomic, never a UI-thread lock on the audio path. | [hard] | planned (R4) |
+| FR-LIM-4 | **Overload behaviour.** The ceiling is honoured: the limited output stays at or below the ceiling within the measurement tolerance of NFR-MST-1 — **no digital clipping past it and no silent ceiling drift**. Sustained heavy limiting (**GR > 6 dB for more than 2 s**) raises a visible «heavily limited — turn the mix down» warning instead of quietly squashing the master; the engineer sees the condition before the render. Turning the limiter off is an explicit action, never automatic. | [hard] | planned (R4) |
+| FR-LIM-5 | **It does not replace the safety clamp and does not set the delivered level.** The unconditional **−1 dBFS** output clamp of FR-CAP-27 stays **last** in the chain and stays independent of the limiter, plugins and edits; the limiter sits before it. The limiter is a **monitor/mix-path** component: the delivered file's loudness is set by the mastering render stage (FR-MST-2), never by the monitoring limiter, so a limiter left on cannot quietly redefine a master. | [hard] | planned (R4) |
+| FR-LIM-6 | **State and persistence.** Enabled/disabled and the ceiling live in `<cm-project>/studio/notes.json` (studio state that is not audio-graph state), default **on / −1.0 dBTP**, and are restored on open. They are **not** written into `record.json`, the recording root or the concert-master project (FR-CM-3). | [hard] | planned (R4) |
+
+#### 3.11.4 Performance
+
+The mixer's own envelope — 18 strips of a concert session at 48 kHz with L/R meters, the master
+chain and the limiter, with no xrun and no UI stall — is **NFR-MX-1…3** in
+[§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned). It is measured on the
+synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mixing--mastering-responsiveness-sla)).
+
+### 3.12 Automation — fader and pan (stage R5, planned)
+
+> **Status: planned — nothing in this section is implemented.** Contract of stage **R5**
+> ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R5»), implementing the fader/pan slice
+> of **FR-MM-6**. The engine API is present upstream in the pinned Tracktion Engine
+> (`AutomatableParameter`, `AutomationCurveList`, `AutomationCurve`,
+> `AutomationRecordManager`, `AutomationMode`); it is **not wired** in the studio UI. Numbered
+> **FR-AUT-1…8**; no existing requirement is renumbered.
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-AUT-1 | **Scope.** Automation exists for exactly two parameters: **volume** and **pan**, on every track and on the **master**. A **linked pair** (FR-MX-4) has **one** curve set applied once to both members — never two curves that can drift apart. No other parameter is automatable in this release (FR-AUT-8). | [hard] | planned (R5) |
+| FR-AUT-2 | **Model = the engine's.** Curves are the engine's `AutomationCurve`s on the parameter's `AutomatableParameter` (points of `{time, normalised value, curve}`), created through `AutomationCurveList::addCurve` / `AutomationCurve::addPoint`; the studio does not keep a parallel automation model. One **single converter** maps parameter units (pan `−1…+1`, gain dB) to the normalised 0…1 the curve stores, with unit tests at the extremes (FR-MX-2). | [hard] | planned (R5) |
+| FR-AUT-3 | **Modes.** Per parameter (volume, pan — track and master): **read**, **touch**, **latch**, **write**, i.e. the engine's `AutomationMode`; default **read**. Mode changes are session state and are persisted with the Edit. `read` never writes while playing back; `touch` punches out at gesture end; `latch` punches out at transport stop; `write` starts at play start and punches out at gesture end. Changing a mode never destroys recorded points. | [hard] | planned (R5) |
+| FR-AUT-4 | **Write-on-move.** Moving a fader/pan while the transport rolls in a writing mode records points through `AutomationRecordManager`; the audio callback only publishes the parameter value (no allocation, no lock, no I/O — NFR-P-5), and points are committed on the message thread in batches. A **pass** (press → release / stop) is **one undo transaction**, never one per point. | [hard] | planned (R5) |
+| FR-AUT-5 | **Undo/redo.** Writing a pass, adding a point, moving a point and deleting a point are each **one** `UndoManager` transaction; undo restores the previous curve state for the affected parameter only. A written pass is removable as a whole. | [hard] | planned (R5) |
+| FR-AUT-6 | **Lane UI.** The active parameter's curve is drawn in a lane under its track (per-lane, not a modal editor): add / move / delete points with the mouse, snapping from R3 (off by default; 0.1 / 0.25 / 1 s), correct at every zoom level (`TimelineViewState`), and it must not break vertical scrolling or the lane-height presets. Editing a point = one transaction (FR-AUT-5). | [hard] | planned (R5) |
+| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | planned (R5) |
+| FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | planned (R5) |
+
+> **Acceptance hook.** «Render with automation differs from render without» (RMS ≥ 1 dB on the
+> automated parameter), one pass = one undo step, and save/open preserves track *and* master curves —
+> the checklist lives in [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §6 «R5» and
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.5.
+>
+> **Also in R5, but not automation:** FR-MM-15 — the curated free-plugin set (Calf, LSP, x42,
+> TDR Nova) with an install/scan guide, documented but **never bundled** (NFR-L-5). It is scheduled
+> in R5 by [§9](#9-roadmap-epics-09) even though the plan still numbers its task R4-6.
+
+### 3.13 Mastering, delivery and reference A/B (stage R6, planned)
+
+> **Status: planned — nothing in this section is implemented.** Contract of stage **R6**
+> ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R6»), implementing **FR-MM-9**,
+> **FR-MM-10**, **FR-MM-11** and the mastering half of **FR-MM-13**; accuracy limits are
+> **NFR-MST-1…2** in [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned).
+> Numbered **FR-MST-1…7** and **FR-AB-1…5**. No existing requirement is renumbered; the cut rule
+> still puts R6 first in line if the schedule slips ([§9](#9-roadmap-epics-09)).
+>
+> Requirement → contract map: FR-MM-9 ↔ FR-MST-1, FR-MM-10 ↔ FR-MST-2/3, FR-MM-12 ↔ FR-MX-8/FR-MST-4,
+> FR-MM-11 ↔ FR-AB-1…4, FR-MM-13 ↔ FR-MST-5.
+
+#### 3.13.1 Loudness metering and the mastering render (FR-MST-1…7)
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-MST-1 | **EBU R128 meter on the master.** Integrated (gated) loudness, short-term and momentary loudness and **true peak**, measured with the engine's `te::LoudnessMeter` (EBU R128 / ITU-R BS.1770-4: 400 ms momentary, 3 s short-term, gated integrated, 4× oversampled TP) — no analyser of our own (FR-MM-2). Readings are pulled on the message thread from `getReadings()` (a lock-free, internally consistent seqlock snapshot), and the reset is the meter's own `requestReset()` — applied at the start of the next block, so a reset never blocks or clicks, and the meter never mixes two passes. The read-out is shown on the master strip next to the limiter GR (FR-LIM-3). Accuracy is bounded by NFR-MST-1. | [target] | planned (R6) |
+| FR-MST-2 | **Mastering render settings** (contract for FR-MM-10). The mastering render is the engine's `Renderer::Parameters` with **`shouldNormaliseByLUFS = true`**, **`normaliseToLevelDb = −13.5`** (LUFS), **`limitTruePeak = true`**, **`truePeakCeilingDb = −1.0`** (dBTP), and `usePlugins` / `useMasterPlugins = true`. All three targets are overridable **per session and per render**, and the values actually used are what the report states (FR-MST-6) — a default that silently differs from the report is a bug. | [hard] | planned (R6) |
+| FR-MST-3 | **Render scope.** The same render path serves: **full session**, **the active named region**, **selected tracks only** (`tracksToDo` / `allowedClips`), and **stems** (existing `StemsExport`, pre-master). A region render's duration matches the region to **±1 ms** against `record.json` frames; file names come from the region `label` in **NFC** and survive Cyrillic on both macOS and Linux. | [hard] | planned (R6) |
+| FR-MST-4 | **Progress and cancel.** The render surfaces `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`, FR-MX-8); cancel takes effect in ≤ 1 s, removes the temporary output and leaves `studio/Renders/` without partial files. The metronome is suppressed for the duration of the render and restored on every exit path (already the delivered `WavExport` behaviour). | [hard] | planned (R6) |
+| FR-MST-5 | **Dither — engine only, explicit, recorded.** The delivery target is **24-bit** (`WavExport::bitDepth`), where the quantisation floor is far below the analogue floor, so dithering is **off by default** (`Renderer::Parameters::ditheringEnabled = false`). If it is exposed as an option it is the **engine's** dither (no own noise-shaping code, FR-MM-2), it is **recorded in the report** (the `dither` flag, `on` / `off`) and it never changes silently between two renders of the same settings. *(Owner confirmation of the 24-bit default is an open item — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6.)* | [hard] | planned (R6) |
+| FR-MST-6 | **Render report.** Every mastering render writes a sidecar JSON next to the WAV: measured **integrated LUFS and true peak**, sample peak, duration, the render scope and targets (`shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`, `truePeakCeilingDb`, `ditheringEnabled`), the master chain (plugin names + versions), the studio version and the UTC date, plus — when an A/B was made — the reference's measured values and the deltas (FR-AB-3). The numbers are measured by the same meter the UI shows (FR-MST-1), and must agree with an independent measurement within NFR-MST-1. | [hard] | planned (R6) |
+| FR-MST-7 | **Delivery is WAV only** (contract for FR-MM-13 / NG11). The studio writes **24-bit WAV at the session rate (48 kHz)** into `<cm-project>/studio/Renders/` and nothing else. **MP3 320 + ID3, checksums and any packaging stay outside** the application, in the existing `cm`/ffmpeg CLI; no encoder, no ID3 writer, no upload path ships here. | [hard] | planned (R6) |
+
+#### 3.13.2 Reference A/B against the `cm` master (FR-AB-1…5)
+
+| ID | Requirement | Priority | Phase |
+|----|-------------|----------|-------|
+| FR-AB-1 | **Load the frozen reference.** The reference is the finished **`cm` master** of the session — `<cm-project>/master/*.wav`, falling back to `mix/*.wav` — or any user-picked WAV. It is opened **read-only** and never copied into the recording root or the concert-master project (FR-CM-3). The reference's provenance (file name, date, measured LUFS/TP) is shown in the UI, so "the reference" cannot be mistaken for the mix. | [target] | planned (R6) |
+| FR-AB-2 | **Playback and switching.** The reference plays **in sync with the playhead** (same transport, sample-aligned start at the current position) and switching between **mix** and **reference** is a gesture, not a re-render: **no click** at the switch (a short equal-gain crossfade or a matched-loudness gain stage — measurable by meter and by ear) and the switch point is the same musical position. A/B is meaningful **over a region** (FR-MX-7): the comparison evaluates the active region by default. | [target] | planned (R6) |
+| FR-AB-3 | **Matched loudness and deltas.** Switching applies **loudness matching** so the comparison is not won by the louder file, and the UI shows the metrics: **ΔLUFS** (mix − reference, integrated, over the evaluated span) and **ΔTP** (true peak vs the reference ceiling), next to the reference's own measured values. The target is within **±0.3 LU** integrated and TP **≤ the reference ceiling** (NFR-MM-5: reference measured at **−13.6 LUFS / −1.9 dBTP** on `lissa-day-041226`). | [target] | planned (R6) |
+| FR-AB-4 | **The reference never leaks into a deliverable.** The reference is a monitoring source: it is excluded from the mix render, from stems, from exports and from `tracksToDo`; it is not a track in the Edit (or, if implemented as one, it is explicitly excluded from every render path and cannot be soloed into a bounce). A/B state is **not** persisted as mix state. | [hard] | planned (R6) |
+| FR-AB-5 | **A/B is a comparison, not a target-chaser.** The tool reports the delta; it does not auto-EQ, auto-limit or «match» the mix to the reference beyond the matched-loudness gain of FR-AB-3 (FR-MM-2 / NG9). Any automatic loudness *normalisation* is the mastering render's LUFS stage (FR-MST-2), and it is applied to the delivered file, never to the monitored A/B. | [hard] | planned (R6) |
+
+> **Acceptance evidence for R6** is the A/B of the region «Нико - трек 1» of the real
+> `lissa-day-041226` session against its `cm` render (−13.6 LUFS / −1.9 dBTP) — see
+> [§9](#9-roadmap-epics-09) «Acceptance evidence» and [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.6. Scale
+> runs (18-channel synthetic project) are reported separately and never as evidence for the real
+> session. `Renders/` created in R6 also completes the FR-CM-4 sub-path.
+
+### 3.14 Boundaries shared by stages R4–R6
+
+These are the standing limits the three stages above must respect. They are **not** new decisions —
+each line points at the rule that already owns it — and a stage that violates one is a bug, not a
+design choice.
+
+| Boundary | Owner | Consequence for R4–R6 |
+|----------|-------|-----------------------|
+| **No bespoke DSP** — EQ/compressor/gate/reverb/saturation/limiter algorithms are not written here; only VST3/LV2/AU plugins, the engine's render-time LUFS/TP stage, and **library components** (`juce::dsp::Limiter`, `te::LoudnessMeter`) are used. | NG9 / FR-MM-2, qualified by FR-LIM-2 (engineering clarification, §12.1) | The limiter is a library/engine component; the loudness meter is the engine's; nothing in R4–R6 adds a DSP module, a dependency or a `NOTICE` entry. |
+| **Soft monitoring is manual, headphones-only, never auto-enabled**; the studio output is hard-limited at **−1 dBFS**. | FR-CAP-19 / 26 / 27 (P0 incident, 2026-12-08) | No mixer/automation/mastering default may enable soft monitoring, raise the ceiling or bypass the clamp; the R4 limiter sits *before* that clamp (FR-LIM-5) and is never a substitute for it. |
+| **Per-track output routing to arbitrary output pairs is `later`.** | §3.10.7, `R9 записи` (narrowed), plan §9 п.7 | R4 changes the **mix bus**, not the output map: the mix still plays through the studio master (Out 1/2); no per-track device routing is introduced. |
+| **No punch-in/out and no loop-recording.** | NG14, FR-REC-7 `[target]`, Epic 8 phase 5 | R4–R6 add no recording feature; takes stay straight-line (concert) or cursor-based (R2b). |
+| **A restarted (assembled) take is a plain WAV — no RF64 for merged files > 4 GiB.** | FR-CAP-7 «partial», README «Known limitations» | Mastering reads whatever the session holds; a merged take above ≈ 8.28 h per channel is out of contract and must be reported, not silently resampled or truncated. |
+| **Mix reproducibility is best effort, never bit-exact.** | NG10 / FR-MM-3 | R6 promises target **values** (LUFS/TP within NFR-MST-1/2) and a recorded chain, not a sample-identical re-render. |
+| **No MP3/ID3/checksums/upload in-app; no bundled plugins; no embedded model.** | NG11 / NFR-L-5 / NG12 | Delivery is WAV + report (FR-MST-7); the curated set is documented, never bundled (FR-MM-15, R5); the mentor stays out of the app (R7). |
+| **Plugin parameters are not automatable** in this release. | FR-AUT-8, FR-MM-6 note, plan §9 п.13 | R5's lanes cover fader/pan only; a plugin whose own automation matters is used with its internal presets. |
+
 ---
 
 ## 4. Non-Functional Requirements
@@ -591,8 +746,10 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > 18-channel, 56-minute** concert session generated as a load fixture (above NFR-P-1's 16-track
 > *tracking* figure); the **real** acceptance session is `lissa-day-041226` — **4 mono channels ×
 > 55:45** at 48 kHz, used for correctness and usability. Responsiveness targets are in
-> [§4.8](#48-mixing--mastering-responsiveness-sla) (NFR-MM-1…4). NFR-P-1 is unchanged as the
-> recording-era target.
+> [§4.8](#48-mixing--mastering-responsiveness-sla) (NFR-MM-1…4); the mixer/metering and mastering
+> bounds are **NFR-MX-1…3** / **NFR-MST-1…2** in
+> [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned). NFR-P-1 is unchanged as
+> the recording-era target.
 
 ### 4.2 Audio format
 
@@ -702,6 +859,27 @@ path": the studio writes in parallel, `cm-record` remains the production capture
 > (FR-CAP-8) must be closed before *any* long session is trusted.
 >
 > Protocol, metrics and the sign-off table: [`docs/RECORDING_SOAK.md`](RECORDING_SOAK.md).
+
+### 4.10 Mixer, metering and mastering accuracy (NFR-MX, NFR-MST) — planned
+
+> **Status: planned — no number in this section has been measured.** These are the non-functional
+> bounds of stages **R4** ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned))
+> and **R6** ([§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned)). They are measured
+> on the **synthetic 18-channel, 56-minute** load fixture at 48 kHz — the same fixture as
+> [§4.8](#48-mixing--mastering-responsiveness-sla) — never on the 4-channel `lissa-day-041226`
+> session, which is the correctness/usability fixture. A number from the 4-channel copy may not be
+> presented as 18-channel evidence.
+
+| ID | Requirement | Type |
+|----|-------------|------|
+| NFR-MX-1 | With **18 stereo-capable strips + master** at 48 kHz (512-sample block), the mix graph runs for **10 minutes without an xrun**, and UI frame time stays **p95 ≤ 16.7 ms** while all meters are live, the master chain has up to **4** inserts and the limiter is engaged. | [hard] |
+| NFR-MX-2 | Metering never allocates on the audio thread and never blocks it: the pump runs at **20–30 Hz** on the message thread, reads a fixed number of atomic readings per tick, and a repaint of 18 strips + 18 lane mini-meters + the `IN`/`MASTER` panel stays inside the NFR-MX-1 frame budget (NFR-P-5, NFR-P-6). | [hard] |
+| NFR-MX-3 | Mixer/limiter state (fader, pan, mute, solo, chain order, limiter on/ceiling) survives save → open → relocation with **no audible level change** (±0.1 dB on a fader round-trip) and no re-ordering of the master chain. | [hard] |
+| NFR-MST-1 | **Loudness accuracy.** The master meter's integrated LUFS agrees with `ffmpeg -af ebur128` within **±0.2 LU**, and true peak within **±0.3 dB**, at **44.1 and 48 kHz**. The delivered master hits the render target within **±0.3 LU** of `normaliseToLevelDb` and its true peak stays **≤ `truePeakCeilingDb`**. | [hard] |
+| NFR-MST-2 | **Settings reproducibility.** Two renders of the same session with the same settings and the same plugin versions land within **±0.3 LU** / **±0.3 dB TP** of each other (bit-exactness is explicitly *not* required — NG10); a render with different targets differs measurably, proving the targets are actually applied. | [target] |
+
+> NFR-MST-1/MST-2 subsume nothing: NFR-MM-5 remains the **A/B acceptance** against the frozen `cm`
+> reference, and the A/B deltas of FR-AB-3 are reported against it.
 
 ---
 
@@ -932,18 +1110,19 @@ components; Tracktion Engine supplies no UI.
 | **Arrangement view** | Tracks as lanes; clips on a timeline; playhead; arm/solo/mute per track. | Epic 1 (minimal) → Epic 4 |
 | **Input / device panel** | Select audio device, buffer size, sample rate, channel mapping per track. | Epic 1 |
 | **Monitor / cue panel** | Configure monitoring and per-performer cue mixes (software). | Epic 1 basic → Epic 3 (basic UI; send matrix pending) |
-| **Mixer view** | Faders, pans, mutes, solos, sends, meters, plugin slots. | Epic 2/3 |
+| **Mixer view** | Faders, pans, mutes, solos, sends, meters, plugin slots. | Epic 2/3 → Epic 9 **R4** (stereo L/R meters, link-pair strips — §3.11) |
 | **Plugin browser** | Scan/browse/insert VST3/LV2/AU; presets. | Epic 3 |
 | **Editor (clip/comp)** | Trim/split/fade/comp/time-stretch. | Epic 4 |
 | **MIDI editor (piano roll)** | MIDI note editing. | Epic 5 |
-| **Export dialog** | WAV / stems, range, format options. | Epic 1 (WAV) → Epic 3 (stems) |
+| **Export dialog** | WAV / stems, range, format options. | Epic 1 (WAV) → Epic 3 (stems) → Epic 9 **R4/R6** (selected tracks, region, LUFS targets, progress + Cancel — §3.11.1 FR-MX-8, §3.13) |
+| **Automation lane** | Per-track curve for volume or pan: points, read/touch/latch/write, snapping. | Epic 9 **R5** (§3.12) |
 | **Settings** | Autosave interval, paths, plugin folders, recovery behavior. | Epic 1 |
 | **Recovery dialog** | Offered on unclean-shutdown detection. | Epic 7 |
-| **Marker / region bar** | Named regions from the imported concert-master session; next/prev marker; zoom to region. | Epic 9 (planned — R1 imports them into the Edit, drawing is R4-5) |
+| **Marker / region bar** | Named regions from the imported concert-master session; next/prev marker; zoom to region; region = focus/solo/meter/A/B scope. | Epic 9 (R1 imports them into the Edit; drawing + scope UI in **R4**, §3.11.1 FR-MX-7) |
 | **Record panel (concert)** | 18–32 channel strips: arm, per-channel meter, input mapping, preset selector, free-space/ETA, journal/dropped-frame counters. | Epic 9 R2 — **delivered** (dialog + strips + meters; no dropped-frame counter in the UI) |
 | **Channel presets** | Named role/input layouts (`band-18`), import/export, shared with the cm preset names. | Epic 9 R2 — **partial** (three built-in presets; no JSON import/export) |
 | **Inputs / Tracks panel** | Enabled inputs (On/role/meter/Arm/trim/CLIP) and unbounded tracks (input, fader/pan, Arm, dupe, New). | Epic 9 R2b — **delivered** |
-| **Master bus panel** | Master plugin chain, stereo master meter, EBU R128 loudness / true-peak read-out. | Epic 9 (planned) |
+| **Master bus panel** | Master plugin chain, stereo master meter, master limiter (ceiling + GR), EBU R128 loudness / true-peak read-out. | Epic 9 **R4** (chain + limiter, §3.11) → **R6** (LUFS/TP, §3.13) |
 | **About / licenses** | Version, AGPLv3 notice, third-party NOTICE. | Epic 1 |
 
 ### 6.3 Core workflow (arm / record / overdub / monitor / export)
@@ -1380,7 +1559,7 @@ runtime health read-outs, a zoomable/snapping timeline, and loop/punch recording
 | **1a** | **Device panel → left collapsible sidebar column.** The device panel moves from its own top region into a left sidebar that holds **accordion sections: Device / Channels / Status** (resizable width; the collapse state is remembered across runs). Add a **manual mixer-collapse** button; the existing **auto-hide-the-mixer-by-window-height** behaviour is **retained as a fallback**. Track lanes: **minimum lane height 56 px** + **vertical scrolling** instead of the current compress-to-1–3 px behaviour, plus a global **lane-height preset (compact 56 / normal 72 / large 96)**. |
 | **1b** | **In-lane track controls**, at the left of each lane: **arm / mute / solo + input selector + mini level indicator**. Keyboard shortcuts for arm/record; **clicking the lane arms/disarms** (retained). |
 | **2** | **Waveform.** Live take drawn from `Engine::getRecordingThumbnailManager()->getThumbnailFor(file)` (the engine writes peaks on the audio thread — RT-safe); ordinary clips drawn via `te::SmartThumbnail`. The waveform is drawn **instead of** the current solid `brand::accent` fill (background dimmed, waveform in the brand colour). |
-| **3** | **Status-bar diagnostics**: latency (round-trip) + **xrun** + **CPU%**. Input meters show **only active channels, in L/R pairs** (today they are hard-wired to 2 channels). |
+| **3** | **Status-bar diagnostics**: latency (round-trip) + **xrun** + **CPU%**. Input meters show **only active channels, in L/R pairs** (today they are hard-wired to 2 channels). *(The «L/R pairs» shorthand predates the concert recorder; for the record/input view it is superseded by the per-channel meters of R2 — FR-CAP-17/23, FR-MET-5. L/R applies to track/master buses, Epic 9 R4.)* |
 | **4** | **Timeline**: **pixels-per-second zoom (4–400 px/s)** via Ctrl+wheel and buttons; **page auto-scroll only while playing**; **snap by seconds, off by default**, steps **0.1 / 0.25 / 1 s**. |
 | **5** | **Recording**: **loop-record first** (transport loop in/out + `record()`), **then punch-in/out** (same loop range + `edit->recordingPunchInOut = true`). **Pre-roll = the existing count-in** (FR-REC-10). |
 
@@ -1423,7 +1602,11 @@ uses the Epic 7 CI/ASan infrastructure.
 
 **Status: stage R1 delivered and accepted on the real session (macOS, 2026-12-06); stage R2-A (the
 native concert recorder) and the owner's R2b overdub stage delivered on `feat/mix-mastering`
-(2026-12-06 … 2026-12-08); R3 in progress; R4–R7 not started; the R2 soak gate is not passed.**
+(2026-12-06 … 2026-12-08); R3 in progress; R4–R7 not started — R4/R5/R6 now carry a written
+implementation contract ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
+[§3.12](#312-automation--fader-and-pan-stage-r5-planned),
+[§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned), spec **1.11.0**), but **no code**;
+the R2 soak gate is not passed.**
 Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
 into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)) and mixing/mastering
@@ -1444,12 +1627,12 @@ recording second.
 | Stage | Scope | Requirements |
 |-------|-------|--------------|
 | **R1 — Import** | read-only `record.json` v3 → mono tracks + markers/named regions; `<cm-project>/studio/` persistence; linked `*_l`/`*_r` pairs. **Delivered & accepted** on `lissa-day-041226` ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6). | FR-CM-1…7 |
-| **R2 — Record** | native 18–32 channel capture into a cm-compatible session: `record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation/disk-guard/fsync, channel-length equality, device-loss auto-stop, RF64 repair, per-channel meters/arming, role presets, record UI. **R2-A delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2); open: runtime recovery from the journal, `cm-record verify|repair` wrapper, `xrun` UI counter, schema check in CI and the soak gate ([§4.9](#49-recording-soak-parity--gate)). | FR-CAP-1…27, NFR-CAP-1…5 |
+| **R2 — Record** | native 18–32 channel capture into a cm-compatible session: `record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation/disk-guard/fsync, channel-length equality, device-loss auto-stop, RF64 repair, per-channel meters/arming, role presets, record UI. **R2-A delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2); open: runtime recovery from the journal, `cm-record verify\|repair` wrapper, `xrun` UI counter, schema check in CI and the soak gate ([§4.9](#49-recording-soak-parity--gate)). | FR-CAP-1…27, NFR-CAP-1…5 |
 | **R2b — Overdub (owner stage)** | Inputs/Tracks model (enabled inputs, unbounded tracks, track→input, duplicate takes), two panels, takes recorded from the cursor with unique names, Monitor `Console`/`Studio` + input gate, digital input trim, always-live meters, monitoring safety. **Delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3). | FR-CAP-19, FR-CAP-23…27, FR-MM-5 (model) |
 | **R3 — Performance & zoom (SLA)** | session sizes of stage-R2/R1 material open and stay responsive: open ≤ 10 s, first audio ≤ 2 s, 60 fps zoom/scroll, non-blocking peak scan with progress. **In progress** — user zoom/follow view (`TimelineViewState`, persisted, never re-fitted on growth) and `--bench-project` delivered 2026-12-08; peak cache, scan progress and the 56-minute SLA numbers open. | NFR-MM-1…4, FR-MM-14, FR-EXP reuse |
-| **R4 — Mixer** | stereo meters per track/master, master plugin chain UI, region scope (focus/solo/meters), export of selected tracks with progress + cancel. | FR-MM-5, 7, 8, 12, 13 |
-| **R5 — Automation** | fader/pan automation with write-on-move and undo; curated free-plugin set + install/scan check. | FR-MM-6, 15 |
-| **R6 — Mastering + A/B** | LUFS / true-peak render, EBU R128 meter, reference A/B. | FR-MM-9, 10, 11 |
+| **R4 — Mixer** | strips and their frozen semantics (fader dB law, pan law, mute/solo, monitor mute ≠ mix mute); **per-track/master L/R meters** from one peek source; **master limiter** (−1.0 dBTP, GR, library-only DSP); link-pair strip; master plugin chain UI; region scope (focus/solo/navigation); export of selected tracks with progress + cancel. Contract: [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned). | FR-MM-5, 7, 8, 12; **FR-MX-1…8, FR-MET-1…5, FR-LIM-1…6, NFR-MX-1…3** |
+| **R5 — Automation** | fader/pan automation (track, master, linked pair) with points, read/touch/latch/write, write-on-move and one-pass-one-undo, in `.tracktionedit`; curated free-plugin set + install/scan check. Contract: [§3.12](#312-automation--fader-and-pan-stage-r5-planned). | FR-MM-6, 15; **FR-AUT-1…8** |
+| **R6 — Mastering + A/B** | EBU R128 / true-peak master meter, LUFS + true-peak render (−13.5 LUFS / −1.0 dBTP, overridable), region/selected-track render with progress + cancel, dither policy, sidecar report, reference A/B with matched loudness and ΔLUFS/ΔTP. Contract: [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned). | FR-MM-9, 10, 11, 12, 13; **FR-MST-1…7, FR-AB-1…5, NFR-MST-1…2** |
 | **R7 — Mentor** | out-of-app opencode agent + skill over `session.json`, notes and metrics. | FR-MM-16 |
 
 **Cut rule (agreed):** if the schedule slips, **mastering and A/B (R6) are cut first** — then R7;
@@ -1474,8 +1657,8 @@ only (D31).
   2 h × 18 channels and 3 h × 32 channels, i.e. recorder physics, unrelated to the mix session.
 
 > **Epic 9 — R1 delivered and accepted; R2-A and R2b delivered; R3 partially delivered (zoom view +
-> benchmark; SLA unmeasured); R4–R7 open; the soak
-> gate is not passed.** Delivered: read-only `record.json` v3 import (one playback-only track per
+> benchmark; SLA unmeasured); R4–R7 open (R4/R5/R6 specified in §3.11–§3.13, not implemented); the
+> soak gate is not passed.** Delivered: read-only `record.json` v3 import (one playback-only track per
 > channel, markers → named regions, `*_l`/`*_r` link pairs, `<cm-project>/studio/` persistence);
 > the cm-compatible recorder (`record.json` v3, `journal.jsonl`, `audiofiles/NN_<role>.wav`,
 > preallocation/disk guard, ≤ 2 s flush, device-loss auto-stop, equal channel lengths, RF64 repair,
@@ -1484,10 +1667,14 @@ only (D31).
 > rules (FR-CAP-23…27). Their limitations are listed in
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §4 — notably **no runtime recovery from the journal**, **no
 > `cm-record verify|repair` wrapper**, **no `xrun` counter in the UI**, no schema check in CI, and
-> **no soak evidence**. Still absent: region scope, automation, loudness metering and master-chain
-> UI; markers and regions exist in the Edit but are not drawn or clickable, per-track metering is
-> still a single `max(L,R)` bar, `PluginBrowser` targets tracks only, and export progress/cancel are
-> not surfaced.
+> **no soak evidence**. Still absent: region scope, automation, loudness metering, master-chain UI
+> and the master limiter; markers and regions exist in the Edit but are not drawn or clickable,
+> per-track metering is still a single `max(L,R)` bar, `PluginBrowser` targets tracks only, and
+> export progress/cancel are not surfaced. What *does* exist for those four is the written contract —
+> [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned) (R4),
+> [§3.12](#312-automation--fader-and-pan-stage-r5-planned) (R5),
+> [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned) (R6) — with **no code behind it
+> yet**.
 
 **Depends on:** Epic 3 (plugin host, cue mixes), Epic 4 (editing, undo), Epic 5 (delivered
 baseline) and Epic 8 phase 2 (waveforms) + phase 4 (timeline zoom) for stage R3; verification reuses
@@ -1682,6 +1869,19 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
   (FR-CAP-12); `cm-record verify` run as part of the studio's soak acceptance, i.e. the *other*
   implementation is the judge. Session-format changes ship in both repositories together.
 
+### 10.15 Risk — the limiter and the A/B reference create false confidence
+
+- **Risk:** A master limiter with a fixed ceiling makes any mix «fit» the meter, and an A/B against a
+  single `cm` render can be read as «the reference is the truth». Both invite shipping a mix that is
+  quiet-and-squashed or that merely copies one engineer's earlier taste.
+- **Impact:** the engineer stops hearing the problem; the delivered master is technically inside
+  −13.5 LUFS / −1.0 dBTP yet musically worse than the reference it was compared to.
+- **Mitigation:** the limiter is a **monitoring/mix-path** component that never sets the delivered
+  level (FR-LIM-5), sustained GR raises a visible warning (FR-LIM-4), and the A/B reports **deltas**
+  with the reference's provenance shown and never chases the target automatically (FR-AB-3/AB-5); the
+  render report records the chain so a «loud master» can be traced back to a limiter left on.
+- **Residual:** accepted — the tool measures and shows; it does not judge.
+
 ---
 
 ## 11. Glossary
@@ -1692,6 +1892,7 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
 | **ALSA** | Advanced Linux Sound Architecture; here used via `hw` devices directly. |
 | **AppImage / AppImageUpdate** | Portable Linux app format / its zsync-based updater. |
 | **AU** | Audio Units — Apple's plugin format, macOS only. |
+| **Automation mode** | How fader/pan curves are written: **read** (no writing), **touch** (punches out at gesture end), **latch** (punches out at transport stop), **write** (starts at play start) — the engine's `AutomationMode` (FR-AUT-3). |
 | **bext (BWF)** | Broadcast Wave metadata chunk (EBU Tech 3285 v2); concert session files carry it, as `cm-record`'s do. |
 | **Cue mix** | A separate monitor mix sent to a performer (software-implemented here). |
 | **CLAP** | CLever Audio Plugin — an open plugin standard. **Not supported** by this project. |
@@ -1705,7 +1906,9 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
 | **EBU R128** | Broadcast loudness standard; the basis of the master loudness meter and the LUFS render target. |
 | **EdDSA** | Edwards-curve signature scheme used by Sparkle for update signing. |
 | **`EBUSY`** | POSIX "device or resource busy" error; expected when ALSA `hw` is held by PipeWire. |
+| **Fader taper** | The position↔dB law of a fader: level faders are linear-in-dB over −40…+6 dB with a mute detent at the bottom; the record trim is a symmetric tanh S-curve (FR-MX-1, FR-CAP-25). One header owns both directions (`src/ui/FaderTaper.h`). |
 | **float32** | 32-bit floating-point internal audio sample format. |
+| **Gain reduction (GR)** | How much the master limiter is pulling the signal down, in dB; shown with a max-hold on the master strip (FR-LIM-3). |
 | **Hardened Runtime** | macOS security mode required for notarization. |
 | **HLS / HLS** | (Context: streaming; not a core DAW feature.) |
 | **JUCE** | C++ framework for audio apps/plugins (GUI, device I/O, plugin hosting). |
@@ -1719,6 +1922,7 @@ See [§10.9](#109-decisions--open-questions): resolved decisions in §10.9.1, op
 | **MVP** | Minimum Viable Product — here, Epic 1 walking skeleton. |
 | **Pinned commit** | An exact git SHA recorded for deterministic builds. |
 | **PipeWire** | Linux multimedia server; may hold the device, causing ALSA `EBUSY`. |
+| **Reference A/B** | Comparing the mix against a finished reference — here the frozen `cm` master — at matched loudness, with ΔLUFS / ΔTP reported; the reference never enters a render (FR-AB-1…5). |
 | **Region** | A **named time range** of the session. Imported from `record.json` `edits.markers[kind=region]`; here it is also the **scope** unit for focus/solo, metering, A/B and render (FR-MM-4). |
 | **RF64** | 64-bit-size WAV variant used above 4 GiB; written automatically by JUCE's WAV writer (with a `JUNK`/`ds64` placeholder) and accepted by its reader. At 24-bit/48 kHz mono the threshold is ≈ 8.28 h per channel. |
 | **Plugin scan** | Discovering/validating plugins; done out-of-process here. |
@@ -1789,7 +1993,11 @@ decision and the rationale.
   [0003](adr/0003-native-recorder.md)/[0004](adr/0004-cm-compatible-recording-format.md)/[0005](adr/0005-recorder-switch-gate.md).
 - **Derived (engineering):** module layout ([§5.7](#57-module-layout-proposed)), proposed UI screens
   ([§6.2](#62-screen-inventory)), and suggested CI jobs ([§8.2](#82-ci--github-actions)) — these are
-  implementation proposals, not owner decisions, and may be revised by PR.
+  implementation proposals, not owner decisions, and may be revised by PR. The R4/R5/R6 contract
+  ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)–[§3.14](#314-boundaries-shared-by-stages-r4r6))
+  is engineering detail under the already-settled D26–D28: it names *how* FR-MM-4/5/6/7/8/9/10/11/12/13
+  are met. **FR-LIM-2** is an engineering **clarification** of NG9 (a `juce::dsp`/engine limiter is a
+  library component, not project DSP), not a new owner decision — if the owner disagrees, NG9 wins.
 - **Open:** technical items in [§10.9.2](#1092-open-questions-technical--to-be-resolved-by-agents) and
   deferred follow-ups in [§10.9.3](#1093-deferred-follow-ups-not-blocking-v1).
 
@@ -1803,6 +2011,72 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.11.0] — 2026-12-08 — Epic 9: R4/R5/R6 contract specified (mixer, automation, mastering + A/B); no code
+
+- **Added [§3.11 Mixer — strips, metering and the master limiter](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)**
+  (stage R4, **planned**), the implementation contract of FR-MM-4/5/7/8/12:
+  **FR-MX-1…8** — frozen level-fader law (linear-in-dB **−40…+6 dB**, unity ≈ 0.87, mute detent;
+  model clamp −100…+12 dB stays wider, no second taper), frozen pan range/law (`−1…+1`,
+  engine `PanLawLinear`, no selector), mute/solo semantics (explicit mute vs derived mute-by-solo,
+  additive solo, no solo-isolate, master solo N/A), linked-pair strip (one control set, **two**
+  meters, gain once, one undo step, one curve set), master plugin-chain UI with the `LevelMeterPlugin`
+  pinned last, **monitor mute ≠ mix mute**, region-as-scope (focus/solo/next-prev/zoom-to-region,
+  transient), export of selected tracks with progress + cancel and no partial files;
+  **FR-MET-1…5** — **per-track and master L/R meters** replacing the single `max(L,R)` bar (engine
+  already returns both channels), **one peek source** for mixer strips, lane mini-meters and the
+  `IN`/`MASTER` panel (30 Hz pump → `MeterCache`, read-and-clear consumed once), 20–30 Hz refresh,
+  pinned master meter insert, input metering not regressed;
+  **FR-LIM-1…6** — **master limiter** with a **−1.0 dBTP** default ceiling (0.0…−6.0 dBTP,
+  overridable), **library-only DSP** (`juce::dsp::Limiter` or the engine's limiter — no algorithm
+  written here), GR + max-hold indication, overload behaviour («heavily limited» above 6 dB GR for
+  2 s), it sits **before** the unconditional −1 dBFS clamp (FR-CAP-27) and never sets the delivered
+  level, state in `studio/notes.json`.
+- **Added [§3.12 Automation — fader and pan](#312-automation--fader-and-pan-stage-r5-planned)**
+  (stage R5, **planned**) — **FR-AUT-1…8**: fader + pan only (track, master, linked pair as one curve
+  set), the engine's `AutomatableParameter`/`AutomationCurve` as the model with one unit converter,
+  `read/touch/latch/write` modes persisted with the Edit, write-on-move via
+  `AutomationRecordManager`, **one pass = one undo transaction**, a per-lane curve UI that respects
+  the R3 zoom/snap, curves stored only in `.tracktionedit` (orphan curves open, don't fail), and the
+  explicit boundaries (no plugin-parameter automation, no trim mode, no MIDI-learn).
+- **Added [§3.13 Mastering, delivery and reference A/B](#313-mastering-delivery-and-reference-ab-stage-r6-planned)**
+  (stage R6, **planned**) — **FR-MST-1…7**: EBU R128 + true-peak meter via `te::LoudnessMeter`;
+  mastering render via `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb = −13.5`,
+  `limitTruePeak`, `truePeakCeilingDb = −1.0`, all overridable and all stated in the report); render
+  scope full/region/selected tracks/stems with ±1 ms region length and NFC/Cyrillic names;
+  `getProgress()`/`cancel()` surfaced (≤ 1 s, no partial files); **dither engine-only, off by default
+  at 24-bit, recorded in the report** (owner confirmation open); a sidecar render report (LUFS, TP,
+  targets, chain + versions, version, date); delivery is WAV 24/48 only — MP3/ID3/checksums stay in
+  `cm`/ffmpeg. **FR-AB-1…5**: reference from `<cm-project>/master/*.wav` (fallback `mix/`) read-only
+  with provenance shown, in-sync click-free switching at **matched loudness**, **ΔLUFS/ΔTP** metrics
+  against the −13.6 LUFS / −1.9 dBTP reference, the reference excluded from every render path, and
+  A/B as a comparison (no auto-matching, FR-MM-2).
+- **Added [§3.14 Boundaries shared by stages R4–R6](#314-boundaries-shared-by-stages-r4r6)** — one
+  table tying the new stages to the standing limits: no bespoke DSP (NG9, qualified by FR-LIM-2),
+  soft monitoring manual/headphones-only with the −1 dBFS clamp (FR-CAP-19/26/27), per-track output
+  routing `later`, no punch-in/out or loop-record (NG14), a merged > 4 GiB take has no RF64 writer
+  (FR-CAP-7 «partial»), best-effort mix reproducibility (NG10), WAV-only delivery / no bundling / no
+  embedded model (NG11, NFR-L-5, NG12), no plugin-parameter automation (FR-AUT-8).
+- **Added [§4.10 Mixer, metering and mastering accuracy](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned)**
+  (**planned**, nothing measured): **NFR-MX-1…3** — 18 strips + master at 48 kHz for 10 min without
+  an xrun and frame p95 ≤ 16.7 ms, allocation-free 20–30 Hz metering, state round-trip within
+  ±0.1 dB; **NFR-MST-1…2** — integrated LUFS within ±0.2 LU of `ffmpeg ebur128` and TP within
+  ±0.3 dB at 44.1/48 kHz, target within ±0.3 LU with TP ≤ ceiling, and two renders of the same
+  settings within ±0.3 LU (±0.3 dB TP) — no bit-exactness.
+- **Amended NG9**: the master limiter is a **library** component (`juce::dsp::Limiter` / engine), not
+  project DSP — the exception is spelled out so «no bespoke DSP» stays true (FR-LIM-2). Recorded in
+  §12.1 as an engineering clarification, not a new owner decision.
+- **Updated for consistency:** §1.4 (NG9), §4.1 (pointer to §4.10), §6.2 screen inventory (mixer,
+  export dialog, master bus panel, marker/region bar, new automation lane), §9 Epic 9 stage table
+  (R4/R5/R6 scope + requirement IDs) and status notes, §11 glossary (automation mode, fader taper,
+  gain reduction, reference A/B), §12.1 (derived vs settled), new **§10.15** risk (limiter/A-B false
+  confidence).
+- **Requirement count:** the existing IDs are untouched (FR-CAP-1…27 / FR-CM-1…7 / FR-MM-1…16,
+  NFR-CAP/NFR-MM unchanged); **new families: FR-MX-1…8, FR-MET-1…5, FR-LIM-1…6, FR-AUT-1…8,
+  FR-MST-1…7, FR-AB-1…5** and **NFR-MX-1…3, NFR-MST-1…2** — the new stages implement existing
+  FR-MM targets, they start no requirement of their own. **No existing requirement was renumbered.**
+- **No code, dependency or licensing change** (`juce::dsp` and `te::LoudnessMeter` are already pinned;
+  `NOTICE` / `DEPENDENCIES.md` untouched). Bumped document version to **1.11.0**.
 
 ### [1.10.0] — 2026-12-08 — Epic 9: R2-A (native recorder) and R2b (overdub) delivered
 

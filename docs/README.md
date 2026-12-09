@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.10.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.11.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -25,6 +25,11 @@ licensing/corresponding-source section).
 - [`../DEPENDENCIES.md`](../DEPENDENCIES.md) — pinned submodules, exact SHAs, and
   the JUCE 9 ↔ Tracktion Engine compatibility verdict.
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — DCO sign-off and PR flow.
+- [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package (local
+  Release + ASan `ctest` → CI → **mandatory code review `approve`** → owner
+  acceptance on the Mac/hardware → commit/merge) and the definition-of-done
+  checklist. Review is mandatory for code, tests and build/CI configuration;
+  documentation is reviewed selectively.
 - [`../NOTICE`](../NOTICE) — third-party inventory and licensing composition.
 - [`EPIC2_GAPS.md`](EPIC2_GAPS.md) — Epic 2 deferrals and rationale, kept as
   history. The hard gap (**software cue mixes**, FR-MON-3/4) is marked
@@ -49,7 +54,8 @@ licensing/corresponding-source section).
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
   delivered (2026-12-06 … 2026-12-08)**, **R3 in progress** (user zoom/follow +
-  `--bench-project` in, the SLA unmeasured), R4–R7 open, the
+  `--bench-project` in, the SLA unmeasured), R4–R7 open — **R4/R5/R6 now have a
+  written contract** (§3.11–§3.13 + §4.10 of the spec) but no code — the
   **soak gate not passed**; with the known limitations of every delivered stage
   (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
   the monitoring incident (§3.6) and the resolved acceptance-fixture (G0)
@@ -64,7 +70,9 @@ licensing/corresponding-source section).
   cm-compatible recording format (RF64 from JUCE, `verify`/`repair` delegated);
   **0005** the recorder switch gate (soak parity before live concerts). They
   expand decisions D26–D31 in `STUDIO_SPEC.md` §12; requirements are FR-CM-*,
-  FR-MM-*, FR-CAP-*, NFR-MM-* and NFR-CAP-* in §3.9 / §3.10 / §4.8 / §4.9.
+  FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*, FR-MST-*, FR-AB-*,
+  NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in §3.9 / §3.10 / §3.11–§3.13 /
+  §4.8–§4.10.
 - [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — concert-recorder soak protocol and
   gate: 2 h × 18 ch and 3 h × 32 ch runs, metrics (xruns, lost frames, channel
   lengths, size, `cm-record verify`), the `kill -9` recovery drill, the separate
