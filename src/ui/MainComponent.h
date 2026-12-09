@@ -112,6 +112,10 @@ namespace rrs
         void exportSession();
         void exportRegion();
         void exportStems();
+        void exportStemsTo (const std::vector<int>& selectedTracks);
+        /** R4-4: progress dialog for the running stems batch (Cancel -> handle). */
+        std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
+        double stemsProgressValue = 0.0;
         void showAbout();
         void showSettings();
 

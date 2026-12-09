@@ -17,6 +17,7 @@
 #include "studio/AppPaths.h"
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
+#include "ui/StemSelection.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
@@ -34,6 +35,7 @@
 #include "ui/ClipSnap.h"
 #include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
+#include "ui/StemSelection.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/DevicePanelLayout.h"
@@ -5670,4 +5672,23 @@ TEST_CASE ("monitor limiter: +12 dB overload is held at -1 dBFS and reports gain
 
     limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
     CHECK (buffer.getMagnitude (0, numSamples) == doctest::Approx (0.5f));
+}
+
+//==============================================================================
+// R4-4 smoke: the indices that reach StemsExport::start() are exactly the checked
+// tracks (logic separated from the dialog component).
+TEST_CASE ("stem selection: checked tracks map to export indices")
+{
+    using namespace rrs::stem_select;
+
+    std::vector<bool> toggles { true, false, true };
+    CHECK (selectedIndices (toggles) == std::vector<int> { 0, 2 });
+
+    setAll (toggles, false);
+    CHECK (selectedIndices (toggles).empty());
+
+    setAll (toggles, true);
+    CHECK (selectedIndices (toggles).size() == 3u);
+
+    CHECK (selectedIndices ({}).empty());
 }

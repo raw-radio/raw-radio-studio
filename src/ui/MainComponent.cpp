@@ -12,6 +12,7 @@
 #include "ui/ClipWaveformDraw.h"
 #include "ui/DevicePanelLayout.h"
 #include "ui/InputMenu.h"
+#include "ui/StemSelection.h"
 #include "ui/TrackLaneLayout.h"
 
 #include <algorithm>
@@ -1723,17 +1724,125 @@ namespace rrs
             true, range);
     }
 
+    namespace
+    {
+        /** R4-4: checkbox list for the stem-export dialog. JUCE 9's AlertWindow
+            has no toggle buttons, so the list is a custom component. */
+        class StemTrackSelector final : public juce::Component
+        {
+        public:
+            explicit StemTrackSelector (const juce::StringArray& names)
+            {
+                for (auto& name : names)
+                {
+                    auto* toggle = new juce::ToggleButton (name);
+                    toggle->setToggleState (true, juce::dontSendNotification);
+                    addAndMakeVisible (toggle);
+                    toggles.add (toggle);
+                }
+
+                addAll.onClick = [this] { setAll (true); };
+                addNone.onClick = [this] { setAll (false); };
+                addAndMakeVisible (addAll);
+                addAndMakeVisible (addNone);
+
+                setSize (420, 30 + juce::jmax (1, names.size()) * 22);
+            }
+
+            int getPreferredHeight() const { return 34 + toggles.size() * 22; }
+
+            std::vector<bool> getToggles() const
+            {
+                std::vector<bool> values;
+
+                for (auto* toggle : toggles)
+                    values.push_back (toggle != nullptr && toggle->getToggleState());
+
+                return values;
+            }
+
+            void resized() override
+            {
+                auto area = getLocalBounds().reduced (4);
+                auto top = area.removeFromTop (24);
+                addAll.setBounds (top.removeFromLeft (64));
+                top.removeFromLeft (4);
+                addNone.setBounds (top.removeFromLeft (64));
+
+                for (auto* toggle : toggles)
+                    toggle->setBounds (area.removeFromTop (22));
+            }
+
+        private:
+            void setAll (bool on)
+            {
+                for (auto* toggle : toggles)
+                    toggle->setToggleState (on, juce::dontSendNotification);
+            }
+
+            juce::OwnedArray<juce::ToggleButton> toggles;
+            juce::TextButton addAll { "All" }, addNone { "None" };
+        };
+    }
+
     void MainComponent::exportStems()
     {
-        if (exportInProgress || stemsInProgress)
-            return;
-
-        if (session.getEdit() == nullptr)
+        if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
         {
-            showStatus ("Open a session before exporting.", true);
+            if (session.getEdit() == nullptr)
+                showStatus ("Open a session before exporting.", true);
+
             return;
         }
 
+        juce::StringArray names;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            const auto name = session.getTrackName (i);
+            names.add (name.isNotEmpty() ? name : "Track " + juce::String (i + 1));
+        }
+
+        if (names.isEmpty())
+        {
+            showStatus ("There is nothing to export.", true);
+            return;
+        }
+
+        auto* window = new juce::AlertWindow ("Export selected tracks",
+                                             "Choose which tracks to export:",
+                                             juce::MessageBoxIconType::NoIcon);
+        window->addCustomComponent (new StemTrackSelector (names));
+        window->addButton ("Export", 1);
+        window->addButton ("Cancel", 0);
+
+        juce::Component::SafePointer<MainComponent> safeSelf (this);
+
+        window->enterModalState (true, juce::ModalCallbackFunction::create (
+            [safeSelf, window, names] (int result)
+            {
+                if (safeSelf == nullptr || result != 1)
+                    return;
+
+                auto* selector = dynamic_cast<StemTrackSelector*> (window->getCustomComponent (0));
+
+                if (selector == nullptr)
+                    return;
+
+                const auto selected = rrs::stem_select::selectedIndices (selector->getToggles());
+
+                if (selected.empty())
+                {
+                    safeSelf->showStatus ("No tracks selected for export.", true);
+                    return;
+                }
+
+                safeSelf->exportStemsTo (selected);
+            }), true);
+    }
+
+    void MainComponent::exportStemsTo (const std::vector<int>& selectedTracks)
+    {
         const auto defaultDir = StemsExport::defaultDirectoryFor (session.getEditFile());
 
         auto startDir = lastDirectories != nullptr
@@ -1746,7 +1855,7 @@ namespace rrs
 
         chooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectDirectories,
-                              [this, chooser] (const juce::FileChooser& fc)
+                              [this, chooser, selectedTracks] (const juce::FileChooser& fc)
                               {
                                   auto directory = fc.getResult();
 
@@ -1769,6 +1878,8 @@ namespace rrs
 
                                   juce::Component::SafePointer<MainComponent> safe (this);
 
+                                  session.setSoloBypassForRender (true);
+
                                   stemsHandle = StemsExport::start (
                                       *session.getEdit(), directory,
                                       [safe] (bool success, juce::File resultDirectory,
@@ -1781,6 +1892,13 @@ namespace rrs
 
                                           self->stemsHandle.reset();
                                           self->stemsInProgress = false;
+                                          self->session.setSoloBypassForRender (false);
+
+                                          if (self->stemsProgressWindow != nullptr)
+                                          {
+                                              self->stemsProgressWindow->exitModalState (0);
+                                              self->stemsProgressWindow.reset();
+                                          }
 
                                           // Restore the playback context/transport
                                           // the stems batch tore down (see WAV path).
@@ -1793,7 +1911,31 @@ namespace rrs
                                                                 + " stems to " + resultDirectory.getFullPathName());
                                           else
                                               self->showStatus ("Stems export failed: " + error, true);
-                                      });
+                                      },
+                                      /*includeMaster*/ true,
+                                      selectedTracks);
+
+                                  if (stemsHandle != nullptr)
+                                  {
+                                      auto* progress = new juce::AlertWindow ("Exporting stems",
+                                                                             "Writing per-track stems...",
+                                                                             juce::MessageBoxIconType::NoIcon);
+                                      progress->addCustomComponent (new juce::ProgressBar (stemsProgressValue));
+                                      progress->addButton ("Cancel", 0);
+
+                                      juce::Component::SafePointer<MainComponent> safeProgress (this);
+                                      progress->enterModalState (true,
+                                          juce::ModalCallbackFunction::create (
+                                              [safeProgress] (int)
+                                              {
+                                                  if (safeProgress != nullptr
+                                                      && safeProgress->stemsHandle != nullptr)
+                                                      safeProgress->stemsHandle->cancel();
+                                              }),
+                                          false);
+
+                                      stemsProgressWindow.reset (progress);
+                                  }
                               });
     }
 
@@ -2321,6 +2463,9 @@ namespace rrs
     //==============================================================================
     void MainComponent::timerCallback()
     {
+        if (stemsHandle != nullptr)
+            stemsProgressValue = (double) stemsHandle->getProgress();
+
         // LW-2/M1: once nothing is recording the cached live-take thumbnails are
         // dead - drop them here (guaranteed to run, so a take's Ptr can never linger
         // and the cache can never grow across takes).
