@@ -67,6 +67,7 @@ int main (int argc, char** argv)
 #include "ui/TrackLaneLayout.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -2105,6 +2106,117 @@ TEST_CASE ("remove track: deleting a sharing partner mid-take keeps the recordin
         REQUIRE (audioFile.isValid());
         CHECK (audioFile.getLength() > 0.05);
     }
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug (Mac + XR18): pressing Record (the GUI transport button calls exactly
+// `Session::record()`) must capture each model track from ITS hardware channel —
+// including 14/15/16, beyond JUCE's default 2 open inputs. Three armed model
+// tracks on channels 14/15/16 with distinct levels must produce three take files
+// whose level matches their own channel (the old device-open recorded channels
+// 1/2 instead, i.e. "the wrong channel").
+TEST_CASE ("GUI record path captures 3 model tracks from channels 14/15/16")
+{
+    auto dir = scratchDirectory ("gui-record-3ch");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ThreeCh.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;      // XR18: 18 physical inputs
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // The Inputs/Tracks model: inputs 14/15/16 enabled + one ARMED track each.
+    InputTrackModel model;
+
+    std::vector<rrs::InputSource> sources;
+
+    for (int i = 1; i <= 18; ++i)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = i;
+        source.enabled = (i == 14 || i == 15 || i == 16);
+        source.role = "mic_" + juce::String (i);
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+
+    for (int hardware : { 14, 15, 16 })
+    {
+        const auto trackIndex = model.addTrack (hardware);
+        REQUIRE (trackIndex > 0);
+        REQUIRE (model.setTrackArmed (trackIndex, true));
+    }
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (audio.deviceManager().getNumWaveInDevices() > 0);
+    REQUIRE (session.isInputConfigured());
+
+    // Distinct DC levels on the three hardware channels; the rest stay silent.
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.12f, 256); // input 14
+    juce::FloatVectorOperations::fill (input.getWritePointer (14), 0.45f, 256); // input 15
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.86f, 256); // input 16
+
+    // Exactly what the transport Record button does.
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    // Three take files, each carrying the level of ITS channel.
+    std::vector<juce::File> takes;
+
+    for (int index : session.getInputTrackIndices())
+        if (auto* track = session.getTrack (index))
+            if (! track->getClips().isEmpty())
+                if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                    if (clip->getOriginalFile().existsAsFile())
+                        takes.push_back (clip->getOriginalFile());
+
+    REQUIRE (takes.size() == 3);
+
+    std::vector<float> peaks;
+
+    for (auto& file : takes)
+        peaks.push_back (readWavPeak (file));
+
+    std::sort (peaks.begin(), peaks.end());
+
+    CHECK (peaks[0] == doctest::Approx (0.12f).epsilon (0.2));
+    CHECK (peaks[1] == doctest::Approx (0.45f).epsilon (0.2));
+    CHECK (peaks[2] == doctest::Approx (0.86f).epsilon (0.2));
 
     session.close();
 }

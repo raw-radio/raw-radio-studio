@@ -714,6 +714,19 @@ namespace rrs
         bool isPlaying() const;
         bool isRecording() const;
 
+        /** The take currently rolling (for the timeline's frozen window), across
+            every recording track: earliest start, latest head. `active` is false
+            outside a take; `id` is the pass serial (0 when none) so a new take at
+            the same position still rebuilds the frozen window. */
+        struct ActiveTakeView
+        {
+            bool active = false;
+            juce::int64 id = 0;
+            double startSeconds = 0.0;
+            double endSeconds = 0.0;
+        };
+        ActiveTakeView getActiveTakeView() const;
+
         /** Returns the wave input device currently assigned to track 0. */
         tracktion::WaveInputDevice* getSelectedWaveInputDevice() const;
 
@@ -807,6 +820,9 @@ namespace rrs
         bool soloBypassForRender = false;
         double lastGuiDebugMs = 0.0;
         int lastLoggedInputChannels = -1;
+        /** Last explicit input-channel count an open attempt failed for, so a
+            device that cannot open that many is not retried every tick. */
+        int failedInputChannelsTarget = -1;
         double lastMetersDebugMs = 0.0;
         /** Solo flags lifted for the duration of a render (restored after). */
         std::vector<int> soloLiftedForRender;
@@ -1575,6 +1591,11 @@ namespace rrs
         /** Writes the audit sidecar `<session>/studio/notes.json` for an ordinary
             session (concert projects have their own full notes writer). */
         bool writeStudioTakeNotes();
+
+        /** Serial of the current/last record pass. Incremented on every roll so
+            the timeline's take-freeze can tell a NEW take from the previous one
+            even when it starts at the same time (`ui/TimelineWindowTracker.h`). */
+        juce::int64 recordSerial = 0;
 
         /** Raw audio-device tap for the INPUT METERS.
             It reads the hardware input buffers straight from the device callback,

@@ -152,6 +152,23 @@ namespace rrs
             so forcing outputDeviceName to it would fail. */
         juce::String applyInputDeviceSetup (const juce::String& deviceName);
 
+        /** Number of physical input channels the current device exposes, or 0
+            when no device is open. This is the count JUCE can open, NOT the
+            currently-active count (see getNumActiveInputChannels). */
+        int getAvailableInputChannels() const;
+
+        /** Opens exactly `requestedChannels` input channels of the CURRENT input
+            device (clamped to what the device exposes), so channels beyond JUCE's
+            default (2 on CoreAudio) actually reach the audio callback. This is
+            what makes inputs 14/15/16 meter and record (owner bug).
+
+            A no-op returning "" when the requested set is already open, when the
+            input side is closed, or in the headless engine. Returns a classified
+            user message (also stored in getLastError()) on failure; the previous
+            setup is left as-is by JUCE on failure. Logs
+            `[device] active input channels: N of M` on every change. */
+        juce::String openInputChannels (int requestedChannels);
+
         bool hasActiveDevice() const;
 
         /** False for the headless/test engine (`AudioEngine(false)`), which never

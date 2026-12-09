@@ -4,6 +4,7 @@
 
 #include "AppPaths.h"
 #include "AudioImport.h"
+#include "InputChannelPlan.h"
 #include "InputGrouping.h"
 #include "InputRouting.h"
 #include "PluginSelection.h"
@@ -4460,6 +4461,11 @@ namespace rrs
 
         concertUserStopped = false;
 
+        // Owner bug: pressing Record right after assigning inputs 14/15/16 must
+        // not capture the stereo default. Open the needed hardware channels now
+        // (the timer also does this, but a take can start before its next tick).
+        ensureInputChannelsOpen();
+
         // A concert take records every preset channel in one pass: make sure the
         // tracks are armed (the first attempt may have run before the engine built
         // its wave-device list) and that the engine's device list has settled —
@@ -4491,15 +4497,29 @@ namespace rrs
         // (legacy tracks the model does not know) keeps the legacy path - the
         // model must not rewrite their mappings/gains.
         bool modelArmed = false;
+        int armedModelTracks = 0;
 
         for (auto& binding : inputTrackModel.getTracks())
             if (binding.armed && (binding.engineItemID.isNotEmpty()
                                   || binding.index <= (int) inputTrackIndices().size()))
+            {
                 modelArmed = true;
+                ++armedModelTracks;
+            }
 
         for (int index = 0; index < getNumAudioTracks(); ++index)
             if (isTrackArmed (index) && modelBindingForEngineTrack (index) == nullptr)
                 modelArmed = false;
+
+        // GUI entry-point diagnostic (RRS_DEBUG_GUI=1): with zero `[dbg] record:`
+        // lines before this, there was no way to tell whether the transport button
+        // reached `record()` at all. This line proves it and shows which path ran.
+        dbg ("record: path=" + juce::String (concertRecorder != nullptr ? "concert"
+                                                : (modelArmed ? "model" : "legacy"))
+             + " modelArmed=" + juce::String (armedModelTracks)
+             + " engineArmed=" + juce::String (isAnyTrackArmed() ? 1 : 0)
+             + " engineTracks=" + juce::String (getNumAudioTracks())
+             + " inputs=" + juce::String (audio.getNumActiveInputChannels()));
 
         if (concertRecorder == nullptr && modelArmed)
             return startModelTake();
@@ -4523,6 +4543,7 @@ namespace rrs
         edit->setCountInMode (countInMode);
 
         edit->getTransport().record (false, /*allowRecordingIfNoInputsArmed=*/concertRecorder != nullptr);
+        ++recordSerial;
         return true;
     }
 
@@ -4578,6 +4599,35 @@ namespace rrs
     bool Session::isRecording() const
     {
         return edit != nullptr && edit->getTransport().isRecording();
+    }
+
+    Session::ActiveTakeView Session::getActiveTakeView() const
+    {
+        ActiveTakeView view;
+
+        if (edit == nullptr || ! isRecording() || recordSerial <= 0)
+            return view;
+
+        double earliest = std::numeric_limits<double>::max();
+        double latest = 0.0;
+        bool found = false;
+
+        for (auto index : inputTrackIndices())
+            if (auto live = getLiveRecordingClip (index))
+            {
+                earliest = juce::jmin (earliest, live->startSeconds);
+                latest = juce::jmax (latest, live->endSeconds);
+                found = true;
+            }
+
+        if (! found)
+            return view;
+
+        view.active = true;
+        view.id = recordSerial;
+        view.startSeconds = juce::jmax (0.0, earliest);
+        view.endSeconds = juce::jmax (view.startSeconds, latest);
+        return view;
     }
 
     //==============================================================================
@@ -7398,60 +7448,99 @@ namespace rrs
         if (edit == nullptr || isConcertRecordingSession())
             return;
 
-        bool modelNeedsInputs = false;
-
-        for (auto& source : inputTrackModel.getInputs())
-            if (source.enabled)
-            {
-                modelNeedsInputs = true;
-                break;
-            }
+        // Owner bug (Mac + XR18): JUCE opens only its DEFAULT input channel count
+        // (2 on CoreAudio) unless an explicit mask is requested, so device inputs
+        // 14/15/16 never reach the callback — dead meters and the wrong channel
+        // recorded. Open enough channels for every input the model references.
+        const auto needed = input_device::highestReferencedChannel (inputTrackModel);
 
         // Headless/test engines drive hosted devices directly: never re-open.
         if (! audio.isUsingAudioDevices())
             return;
 
-        const auto before = audio.getNumActiveInputChannels();
-
-        // Do not spam the log every idle tick: one line per state change only.
-        if (! modelNeedsInputs || before > 0)
+        if (needed <= 0)
         {
-            if (lastLoggedInputChannels != before)
+            if (lastLoggedInputChannels != -2)
             {
-                lastLoggedInputChannels = before;
-                dbg ("ensureInputChannelsOpen: inputs=" + juce::String (before)
-                     + " modelNeedsInputs=" + juce::String (modelNeedsInputs ? 1 : 0)
-                     + " (no action)");
+                lastLoggedInputChannels = -2;
+                dbg ("ensureInputChannelsOpen: inputs="
+                     + juce::String (audio.getNumActiveInputChannels())
+                     + " modelNeedsInputs=0 (no action)");
             }
 
             return;
         }
 
+        auto before = audio.getNumActiveInputChannels();
+
         // The GUI can come up with the physical input side closed (output-only
         // setup); the meters then have no buffers at all until Monitor opens the
         // inputs. Re-open with the current/persisted input device so metering and
         // recording work without monitoring.
-        auto input = audio.getCurrentInputDeviceName();
-
-        if (input.isEmpty())
+        if (before <= 0)
         {
-            const auto names = audio.getInputDeviceNames();
+            auto input = audio.getCurrentInputDeviceName();
 
-            if (! names.isEmpty())
-                input = names[0];
+            if (input.isEmpty())
+            {
+                const auto names = audio.getInputDeviceNames();
+
+                if (! names.isEmpty())
+                    input = names[0];
+            }
+
+            if (input.isEmpty())
+                return;
+
+            if (auto error = audio.applyInputDeviceSetup (input); error.isNotEmpty())
+            {
+                std::cerr << "[device] could not open input channels: "
+                          << error.toStdString() << std::endl;
+                return;
+            }
+
+            before = audio.getNumActiveInputChannels();
         }
 
-        if (input.isEmpty())
-            return;
+        const auto available = audio.getAvailableInputChannels();
+        const auto target = input_device::inputChannelsToOpen (available, needed);
 
-        if (auto error = audio.applyInputDeviceSetup (input); error.isNotEmpty())
-            std::cerr << "[device] could not open input channels: " << error.toStdString() << std::endl;
-        else
-            std::cerr << "[device] input channels opened: " << input.toStdString()
-                      << " (" << audio.getNumActiveInputChannels() << " ch)" << std::endl;
+        bool reopened = false;
 
-        dbg ("ensureInputChannelsOpen: after=" + juce::String (audio.getNumActiveInputChannels())
-             + " device=" + input);
+        // Widen to the explicit mask (channels beyond the stereo default). A no-op
+        // when the exact set is already open, so this never storms every tick.
+        if (target > 0 && before < target && target != failedInputChannelsTarget)
+        {
+            if (audio.openInputChannels (target).isNotEmpty())
+                failedInputChannelsTarget = target;   // do not retry the same width
+            else
+            {
+                reopened = true;
+                failedInputChannelsTarget = -1;
+            }
+        }
+        else if (before >= target)
+        {
+            failedInputChannelsTarget = -1;
+        }
+
+        const auto after = audio.getNumActiveInputChannels();
+
+        if (lastLoggedInputChannels != after)
+        {
+            lastLoggedInputChannels = after;
+
+            // One line per state change (start + every reopen). `reopened` already
+            // logged N of M inside openInputChannels; avoid the duplicate here.
+            if (! reopened)
+                std::cerr << "[device] active input channels: " << after << " of "
+                          << available << " (requested " << target << ")" << std::endl;
+
+            dbg ("ensureInputChannelsOpen: inputs=" + juce::String (after)
+                 + " needed=" + juce::String (needed)
+                 + " available=" + juce::String (available)
+                 + " modelNeedsInputs=1");
+        }
     }
 
     void Session::applyInputTrimToDevices()
@@ -7745,6 +7834,7 @@ namespace rrs
         if (! canStartModelRecording (reason))
         {
             lastError = reason;
+            dbg ("record: model take refused: " + reason);
             return false;
         }
 
@@ -7766,7 +7856,11 @@ namespace rrs
         // Tracktion records from the CURRENT transport position: this is the
         // "record from the cursor" behaviour (nothing rewinds to 0 here).
         edit->getTransport().record (false, false);
+        ++recordSerial;
         modelTakeActive = true;
+
+        dbg ("record: model take started serial=" + juce::String ((int) recordSerial)
+             + " recording=" + juce::String (isRecording() ? 1 : 0));
 
         storeInputTrackModelInEdit();
         return true;

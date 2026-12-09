@@ -4,6 +4,7 @@
 
 #include "DeviceError.h"
 #include "DeviceSelection.h"
+#include "InputChannelPlan.h"
 #include "ui/BrandColours.h"
 
 #include <iostream>
@@ -444,6 +445,78 @@ namespace rrs
         // Keep the current output device: pure input hardware (a USB mic) has no
         // output channels, so forcing outputDeviceName to it would fail to open.
         return applyDeviceSetup (deviceName, {}, 0.0, 0);
+    }
+
+    int AudioEngine::getAvailableInputChannels() const
+    {
+        auto& dm = enginePtr->getDeviceManager().deviceManager;
+
+        if (auto* device = dm.getCurrentAudioDevice())
+            return device->getInputChannelNames().size();
+
+        return 0;
+    }
+
+    juce::String AudioEngine::openInputChannels (int requestedChannels)
+    {
+        if (! useAudioDevices)
+            return {};
+
+        auto& dm = enginePtr->getDeviceManager().deviceManager;
+        auto* device = dm.getCurrentAudioDevice();
+
+        if (device == nullptr)
+            return {};
+
+        const auto available = device->getInputChannelNames().size();
+
+        if (available <= 0)
+            return {};
+
+        auto setup = dm.getAudioDeviceSetup();
+
+        // No input side selected: nothing to widen (the device is output-only).
+        if (setup.inputDeviceName.isEmpty())
+            return {};
+
+        const auto target = juce::jlimit (0, available, requestedChannels);
+
+        if (target <= 0)
+            return {};
+
+        const auto mask = input_device::inputChannelMask (target);
+
+        // Already exactly this explicit set: do not re-open (avoids a device
+        // stop/start storm every timer tick).
+        if (! setup.useDefaultInputChannels && setup.inputChannels == mask)
+            return {};
+
+        const auto previous = setup;
+        setup.useDefaultInputChannels = false;
+        setup.inputChannels = mask;
+
+        const auto error = dm.setAudioDeviceSetup (setup, true);
+
+        if (error.isNotEmpty())
+        {
+            lastError = classifyDeviceError (error).userMessage;
+
+            // An explicit wider set can fail on hardware that cannot open that many
+            // channels. JUCE deleted the current device before validating, so put
+            // the working setup back instead of leaving the app silent.
+            if (dm.getCurrentAudioDevice() == nullptr)
+                dm.setAudioDeviceSetup (previous, false);
+
+            std::cerr << "[device] could not open " << target << " input channels: "
+                      << lastError.toStdString() << std::endl;
+            return lastError;
+        }
+
+        std::cerr << "[device] active input channels: " << getNumActiveInputChannels()
+                  << " of " << available << " (requested " << target << ")" << std::endl;
+
+        lastError.clear();
+        return {};
     }
 
     bool AudioEngine::hasActiveDevice() const

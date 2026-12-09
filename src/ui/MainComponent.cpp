@@ -3128,7 +3128,38 @@ namespace rrs
         timelineView = timeline_view::clamp (timelineView, length);
         timelineView = timeline_view::followPlayhead (timelineView,
                                                       session.getPositionSeconds(), length);
-        timelineWindow = { timelineView.originSeconds, timelineView.spanSeconds };
+
+        // JIT (owner: "waves tremble / the content squeezes while recording"): the
+        // span is a USER setting (R3), and growing the session while a take rolls
+        // must not re-fit it. Freeze the user's current window for the whole take —
+        // the tracker only advances in WHOLE PAGES and releases on stop. This is the
+        // path that actually draws the recorded take (paint() calls this every
+        // frame), so the freeze is applied to what is on screen.
+        const auto take = session.getActiveTakeView();
+        timelineWindow = timelineWindowTracker.updateWithWindow (
+            session.isRecording(), take.active, take.id,
+            take.startSeconds, take.endSeconds,
+            { timelineView.originSeconds, timelineView.spanSeconds });
+
+        static const bool guiDebug =
+            juce::SystemStats::getEnvironmentVariable ("RRS_DEBUG_GUI", "0") == "1";
+        static double lastTimelineLogMs = 0.0;
+
+        if (guiDebug && (session.isRecording() || timelineWindowTracker.isFrozen()))
+        {
+            const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+            if (nowMs - lastTimelineLogMs >= 1000.0)
+            {
+                lastTimelineLogMs = nowMs;
+                std::cerr << "[dbg] timeline: span=" << timelineWindow.spanSeconds
+                          << " origin=" << timelineWindow.originSeconds
+                          << " displayLength=" << length
+                          << " frozen=" << (timelineWindowTracker.isFrozen() ? 1 : 0)
+                          << " take=[" << take.startSeconds << "," << take.endSeconds << "]"
+                          << std::endl;
+            }
+        }
 
         if (dragWindowFrozen && dragWindowSpan > 0.0)
         {

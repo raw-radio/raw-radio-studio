@@ -47,9 +47,11 @@
 #include "ui/SidebarLayout.h"
 #include "studio/MeterCache.h"
 #include "studio/InputGrouping.h"
+#include "studio/InputChannelPlan.h"
 #include "ui/InputMenuModel.h"
 
 #include <vector>
+#include <array>
 
 #include <algorithm>
 #include <cmath>
@@ -1831,6 +1833,117 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
         CHECK (t.isFrozen());                                   // held, not rescaled
         CHECK (unknown.spanSeconds == doctest::Approx (span30));
     }
+}
+
+//==============================================================================
+// Owner bug (Mac + XR18): the device was opened with JUCE's DEFAULT input count
+// (2), so inputs 14/15/16 never reached the callback — dead meters and the wrong
+// channel recorded. The plan must open enough channels for the model, and the raw
+// tap must meter exactly those slots.
+TEST_CASE ("input channel plan opens and meters the model's high channels (14/15/16)")
+{
+    using namespace rrs::input_device;
+
+    InputTrackModel model;
+
+    std::vector<rrs::InputSource> sources;
+
+    for (int i = 1; i <= 18; ++i)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = i;
+        source.enabled = (i == 14 || i == 15 || i == 16);
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+
+    CHECK (highestReferencedChannel (model) == 16);
+
+    // 18 physical channels, input 16 needed -> open 16 (channels 1..16), never the
+    // stereo default of 2.
+    const auto open = inputChannelsToOpen (18, highestReferencedChannel (model));
+    CHECK (open == 16);
+    CHECK (open > 2);
+
+    const auto mask = inputChannelMask (open);
+    CHECK (mask[0]);
+    CHECK (mask[13]);        // input 14
+    CHECK (mask[14]);        // input 15
+    CHECK (mask[15]);        // input 16
+    CHECK_FALSE (mask[16]);  // input 17 not needed
+
+    // Clamp to what the card exposes; never open the input side when no input is
+    // referenced.
+    CHECK (inputChannelsToOpen (2, 16) == 2);
+    CHECK (inputChannelsToOpen (18, 0) == 0);
+
+    // The raw tap meters exactly the slots the device delivers: a signal on
+    // hardware channels 14/15/16 lands on slots 13/14/15 (what the dead meters
+    // used to miss when only 2 channels were open).
+    InputLevels levels;
+    constexpr int channels = 16;
+    constexpr int frames = 8;
+    std::vector<std::array<float, frames>> storage ((size_t) channels);
+    std::vector<const float*> pointers ((size_t) channels);
+
+    for (int ch = 0; ch < channels; ++ch)
+    {
+        storage[(size_t) ch].fill (0.0f);
+        pointers[(size_t) ch] = storage[(size_t) ch].data();
+    }
+
+    for (int ch = 13; ch <= 15; ++ch)
+        storage[(size_t) ch].fill (0.25f + 0.25f * (float) (ch - 13));
+
+    for (int ch = 0; ch < channels; ++ch)
+        levels.push (ch, &pointers[(size_t) ch], 1, frames);
+
+    CHECK (levels.peekPeak (12) == doctest::Approx (0.0f));
+    CHECK (levels.peekPeak (13) == doctest::Approx (0.25f));
+    CHECK (levels.peekPeak (14) == doctest::Approx (0.50f));
+    CHECK (levels.peekPeak (15) == doctest::Approx (0.75f));
+}
+
+//==============================================================================
+// R3/the timeline freeze: a take freezes the USER's current span (not a whole-
+// session re-fit) and keeps it while the session length grows, so the recorded
+// wave stays on fixed pixels ("content used to squeeze while recording").
+TEST_CASE ("take freeze keeps the user's span unchanged while the take grows")
+{
+    using namespace rrs::timeline_view;
+
+    // The user is zoomed in: origin 5 s, span 8 s (NOT the whole-session fit).
+    const Window user { 5.0, 8.0 };
+    constexpr juce::int64 takeId = 0x4321;
+    constexpr double takeStart = 5.5;
+
+    TakeFrozenWindow tracker;
+
+    // Take starts (the window begins at the user's origin; the start is inside).
+    const auto first = tracker.updateWithWindow (true, true, takeId, takeStart, 5.6, user);
+    CHECK (tracker.isFrozen());
+    CHECK (first.spanSeconds == doctest::Approx (user.spanSeconds));
+    CHECK (first.originSeconds == doctest::Approx (user.originSeconds));
+
+    // The session length grows from 9 to 40 s while recording: the span MUST NOT
+    // change (that re-fit squeezed the already-recorded wave).
+    for (double end = 6.0; end <= 11.0; end += 1.0)
+    {
+        const auto w = tracker.updateWithWindow (true, true, takeId, takeStart, end, user);
+        CHECK (w.spanSeconds == doctest::Approx (user.spanSeconds));
+    }
+
+    // Head leaves the right edge: one WHOLE page, same span, never a re-scale.
+    const auto paged = tracker.updateWithWindow (true, true, takeId, takeStart, 20.0, user);
+    CHECK (paged.spanSeconds == doctest::Approx (user.spanSeconds));
+    CHECK (paged.originSeconds > user.originSeconds);
+
+    // Stop releases it back to the user's window.
+    const auto released = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, user);
+    CHECK_FALSE (tracker.isFrozen());
+    CHECK (released.spanSeconds == doctest::Approx (user.spanSeconds));
+    CHECK (released.originSeconds == doctest::Approx (user.originSeconds));
 }
 
 //==============================================================================

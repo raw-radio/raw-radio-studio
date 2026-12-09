@@ -41,6 +41,19 @@ namespace rrs::timeline_view
         const Window& update (bool recording, bool takeActive, juce::int64 takeId,
                               double takeStart, double takeEnd, double displayLength)
         {
+            return updateWithWindow (recording, takeActive, takeId, takeStart, takeEnd,
+                                     fromLength (displayLength));
+        }
+
+        /** Same state machine, but the span to freeze comes from `baseWindow`
+            (the user's current zoom/pan) instead of the whole-timeline fit. R3 made
+            the span a USER setting, so a take must freeze THAT span — deriving it
+            from the growing session length would squeeze every clip on screen,
+            exactly the re-fit R3 removed. When the take's start lies outside
+            `baseWindow`, the window is shifted minimally so the take is visible. */
+        const Window& updateWithWindow (bool recording, bool takeActive, juce::int64 takeId,
+                                        double takeStart, double takeEnd, Window baseWindow)
+        {
             if (! takeActive || takeId == 0)
             {
                 // No take range: if the transport is still RECORDING the range is
@@ -52,7 +65,7 @@ namespace rrs::timeline_view
 
                 frozen = false;
                 frozenTakeStart = -1.0;
-                current = fromLength (displayLength);
+                current = baseWindow;
                 return current;
             }
 
@@ -67,12 +80,22 @@ namespace rrs::timeline_view
 
             if (! sameTake)
             {
-                // `displayLength` at that moment already contains the session's own
-                // floor and the take's start, so the whole take fits.
+                // Freeze the user's current span. `displayLength`/`baseWindow` already
+                // contain the session floor, and the take's start is brought inside the
+                // window below so the whole start is visible.
                 frozen = true;
                 frozenTakeId = takeId;
                 frozenTakeStart = takeStart;
-                current = fromLength (juce::jmax (displayLength, takeStart));
+                current = baseWindow;
+
+                if (current.spanSeconds <= 0.0)
+                    current = fromLength (juce::jmax (baseWindow.spanSeconds, takeStart));
+
+                const auto margin = current.spanSeconds * 0.05;
+
+                if (takeStart < current.originSeconds + margin
+                    || takeStart > current.originSeconds + current.spanSeconds - margin)
+                    current.originSeconds = juce::jmax (0.0, takeStart - margin);
             }
 
             // Whole-page advance so the head stays visible without ever re-scaling what
