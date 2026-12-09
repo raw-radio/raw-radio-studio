@@ -723,6 +723,29 @@ namespace rrs
 
     void InputsTracksPanel::timerCallback()
     {
+        static const bool guiDebug =
+            juce::SystemStats::getEnvironmentVariable ("RRS_DEBUG_GUI", "0") == "1";
+        static double lastPanelLogMs = 0.0;
+
+        if (guiDebug)
+        {
+            const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+            if (nowMs - lastPanelLogMs >= 1000.0)
+            {
+                lastPanelLogMs = nowMs;
+                juce::String reads;
+
+                for (auto& source : session.getInputTrackModel().getInputs())
+                    reads << (reads.isEmpty() ? "" : ",")
+                          << source.hardwareInput << ":"
+                          << juce::String (session.peekInputMeter (source.hardwareInput - 1).peak, 2);
+
+                std::cerr << "[dbg] meters: panelReads=[" << reads.toStdString() << "]"
+                          << std::endl;
+            }
+        }
+
         const auto& model = session.getInputTrackModel();
         int row = 0;
 

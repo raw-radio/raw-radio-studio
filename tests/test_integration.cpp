@@ -10403,3 +10403,138 @@ TEST_CASE ("stems export: selected tracks only, monitor limiter not in the rende
 
     session.close();
 }
+
+//==============================================================================
+// GUI path: mixer-strip input/arm edits must reach the model, and the model path
+// must record each track from ITS hardware channel (ch14/15/16).
+TEST_CASE ("GUI path: strip edits mirror into the model and record each channel")
+{
+    auto dir = scratchDirectory ("gui-mirror");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("GuiMirror.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 18));
+
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (auto hw : { 1, 15, 16 })
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "in_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "a");
+        model.addTrack (15, "b");
+        model.addTrack (16, "c");
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+    }
+
+    for (int i = 0; i < 400; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+    REQUIRE (session.getNumAudioTracks() >= 3);
+
+    // Mixer strip edits: track 0 -> ch14 (index 13), then arm all three.
+    InputMapping mapping;
+    mapping.layout = InputLayout::Mono;
+    mapping.firstChannel = 13;
+    mapping.numChannels = 1;
+    REQUIRE (session.setTrackInputMapping (0, mapping));
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackArmed (i, true));
+
+    // The model must carry the GUI edits (this is what `record()` reads).
+    bool saw14 = false;
+
+    for (auto& binding : session.getInputTrackModel().getTracks())
+    {
+        CHECK (binding.armed);
+
+        if (binding.inputHardware == 14)
+            saw14 = true;
+    }
+
+    CHECK (saw14);
+    CHECK (session.getTrackInputMapping (0).layout == InputLayout::Mono);
+
+    // Record with distinct levels on ch14/15/16 and verify each take.
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+
+    const float levelFor[18] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2f, 0.3f, 0.4f };
+
+    for (int ch = 0; ch < 18; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, levelFor[ch]);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 400; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (tracks.size() == 3 && ! tracks[0].takes.empty() && ! tracks[1].takes.empty()
+            && ! tracks[2].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() == 3);
+
+    const float expected[3] = { 0.2f, 0.3f, 0.4f };
+
+    for (int index = 0; index < 3; ++index)
+    {
+        REQUIRE (! tracks[(size_t) index].takes.empty());
+        const auto file = session.getTakeDirectory()
+                              .getChildFile (tracks[(size_t) index].takes.back().fileName);
+        REQUIRE (file.existsAsFile());
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        const auto start = reader->lengthInSamples / 2;
+        const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+
+        INFO ("track " << index + 1 << " peak " << recorded.getMagnitude (0, num)
+                       << " expected " << expected[index]);
+        CHECK (recorded.getMagnitude (0, num) == doctest::Approx (expected[index]).epsilon (0.1f));
+    }
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}

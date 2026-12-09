@@ -1035,6 +1035,22 @@ namespace rrs
         return audio.getNumActiveInputChannels();
     }
 
+    TrackBinding* Session::modelBindingForEngineTrack (int trackIndex)
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return nullptr;
+
+        for (auto& binding : inputTrackModel.getTracks())
+            if (binding.engineItemID.isNotEmpty()
+                && binding.engineItemID == track->itemID.toString())
+                return &binding;
+
+        const auto ordinal = inputTrackIndices().indexOf (trackIndex) + 1;
+        return ordinal > 0 ? inputTrackModel.findTrack (ordinal) : nullptr;
+    }
+
     bool Session::setTrackInputMapping (int trackIndex, const InputMapping& mapping)
     {
         auto* track = getTrack (trackIndex);
@@ -1070,6 +1086,43 @@ namespace rrs
         }
 
         writeTrackMapping (*track, mapping);
+
+        // GUI: the mixer strip / lane input menu edits the ENGINE track directly.
+        // Mirror it into the Inputs/Tracks model - the model stays the source of
+        // truth for the panel AND for `record()`.
+        if (auto* binding = modelBindingForEngineTrack (trackIndex))
+        {
+            const auto hardware = mapping.layout == InputLayout::None
+                                      ? 0 : mapping.firstChannel + 1;
+
+            if (binding->inputHardware != hardware)
+            {
+                binding->inputHardware = hardware;
+
+                // Selecting a channel on a strip must also make it a usable model
+                // input (the owner picked 14 while the model only had 1/15/16).
+                if (hardware > 0)
+                {
+                    if (auto* input = inputTrackModel.findInput (hardware))
+                        input->enabled = true;
+                    else
+                    {
+                        InputSource source;
+                        source.hardwareInput = hardware;
+                        source.enabled = true;
+                        source.role = "mic_" + juce::String (hardware);
+                        auto inputs = inputTrackModel.getInputs();
+                        inputs.push_back (source);
+                        inputTrackModel.setInputs (inputs);
+                        binding = inputTrackModel.findTrack (binding->index);
+                    }
+                }
+
+                storeInputTrackModelInEdit();
+                dbg ("model<-engine: track " + juce::String (binding->index)
+                     + " input " + juce::String (hardware));
+            }
+        }
 
         // Keep an auto-generated name honest when the assignment state flips
         // (RT-4: assigned -> "Input N", unassigned -> "Track N"). Custom names are
@@ -2430,6 +2483,18 @@ namespace rrs
                 instance->setRecordingEnabled (track->itemID, shouldBeArmed);
                 found = true;
             }
+        }
+
+        if (found)
+        {
+            if (auto* binding = modelBindingForEngineTrack (trackIndex))
+                if (binding->armed != shouldBeArmed)
+                {
+                    binding->armed = shouldBeArmed;
+                    storeInputTrackModelInEdit();
+                    dbg ("model<-engine: track " + juce::String (binding->index)
+                         + " armed " + juce::String (shouldBeArmed ? 1 : 0));
+                }
         }
 
         if (! found)
@@ -4421,9 +4486,20 @@ namespace rrs
         // from the CURRENT transport position, into NEW takes - as soon as a MODEL
         // track is armed (the panel path). A session with no armed model track
         // keeps the legacy engine-level path untouched.
-        const bool modelArmed = std::any_of (inputTrackModel.getTracks().begin(),
-                                             inputTrackModel.getTracks().end(),
-                                             [] (const TrackBinding& track) { return track.armed; });
+        // Use the MODEL path when the model has armed tracks AND every armed
+        // ENGINE track is represented in the model. A partially-mirrored session
+        // (legacy tracks the model does not know) keeps the legacy path - the
+        // model must not rewrite their mappings/gains.
+        bool modelArmed = false;
+
+        for (auto& binding : inputTrackModel.getTracks())
+            if (binding.armed && (binding.engineItemID.isNotEmpty()
+                                  || binding.index <= (int) inputTrackIndices().size()))
+                modelArmed = true;
+
+        for (int index = 0; index < getNumAudioTracks(); ++index)
+            if (isTrackArmed (index) && modelBindingForEngineTrack (index) == nullptr)
+                modelArmed = false;
 
         if (concertRecorder == nullptr && modelArmed)
             return startModelTake();
@@ -7657,7 +7733,12 @@ namespace rrs
         // rebuilding its device list the take is refused with a clear message
         // instead of being silently discarded.
         if (! inputsConfigured)
+        {
+            // A mono split requested by the last mapping is an ASYNC device-list
+            // rebuild: pump it once, then re-apply the layout.
+            audio.deviceManager().dispatchPendingUpdates();
             configureTracks();
+        }
 
         juce::String reason;
 
@@ -8485,6 +8566,26 @@ namespace rrs
         // and finalize the manifest once the transport stopped and the engine
         // closed the files.
         pollConcertRecording();
+
+        if (guiDebugEnabled())
+        {
+            const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+            if (nowMs - lastMetersDebugMs >= 1000.0)
+            {
+                lastMetersDebugMs = nowMs;
+                juce::String tap, peek;
+
+                for (int ch = 0; ch < 8; ++ch)
+                {
+                    tap << (ch ? "," : "") << juce::String (inputLevels.peekPeak (ch), 2);
+                    peek << (ch ? "," : "") << juce::String (peekInputMeter (ch).peak, 2);
+                }
+
+                dbg ("meters: tap=[" + tap + "] peek=[" + peek + "] inputs="
+                     + juce::String (audio.getNumActiveInputChannels()));
+            }
+        }
 
         // R2b-2: capture the finished model-driven take (unique file, takes list,
         // duplicate tracks, non-destructive mute of earlier overlapping takes).

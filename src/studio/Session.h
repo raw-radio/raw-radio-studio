@@ -807,6 +807,7 @@ namespace rrs
         bool soloBypassForRender = false;
         double lastGuiDebugMs = 0.0;
         int lastLoggedInputChannels = -1;
+        double lastMetersDebugMs = 0.0;
         /** Solo flags lifted for the duration of a render (restored after). */
         std::vector<int> soloLiftedForRender;
         /** App-level solo: when any track is soloed, every NON-solo track is
@@ -1609,6 +1610,11 @@ namespace rrs
         std::unique_ptr<InputTap> inputTap;
         std::atomic<float> inputTrimGain[InputLevels::maxChannels] {};
         void refreshInputTrimGains();
+        /** Model binding that owns the ENGINE track at `trackIndex` (by itemID,
+            then by ordinal among input tracks). Nullptr when the track is not in
+            the model (e.g. an imported backing track). */
+        TrackBinding* modelBindingForEngineTrack (int trackIndex);
+
         /** Re-applies the MODEL's arm state to the engine after a re-target /
             device rebuild (Tracktion creates destinations unarmed, which is what
             silently disarmed the other tracks when one input changed). */
