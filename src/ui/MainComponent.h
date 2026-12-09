@@ -116,6 +116,8 @@ namespace rrs
         /** R4-4: progress dialog for the running stems batch (Cancel -> handle). */
         std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
         double stemsProgressValue = 0.0;
+        double lastTimelineDebugMs = 0.0;
+        double lastTimelineDebugLength = -1.0;
         void showAbout();
         void showSettings();
 

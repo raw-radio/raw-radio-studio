@@ -68,7 +68,14 @@ namespace rrs
     {
         const int numTracks = juce::jmin (session.getNumAudioTracks(), InputLevels::maxChannels);
         const bool concert = session.isConcertRecordingSession();
-        const int inputBars = concert ? juce::jmax (1, numTracks) : 2;
+        // R4: mono inputs get ONE bar (the panel used to force two bars, so a mono
+        // input meter looked like a stereo pair).
+        auto inputBarCount = 2;
+
+        if (! concert && session.getNumAudioTracks() > 0)
+            inputBarCount = session.getTrackInputMapping (0).layout == InputLayout::Mono ? 1 : 2;
+
+        const int inputBars = concert ? juce::jmax (1, numTracks) : inputBarCount;
 
         float inputPeak = 0.0f;
         std::vector<float> inputPeaks ((size_t) inputBars, 0.0f);

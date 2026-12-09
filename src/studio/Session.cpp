@@ -199,6 +199,49 @@ namespace rrs
     }
 
     //==============================================================================
+    namespace
+    {
+        /** RRS_DEBUG_GUI=1 enables the GUI-path diagnostic log ([dbg] ...). It is
+            deliberately off by default so a normal run stays quiet. */
+        bool guiDebugEnabled()
+        {
+            static const bool enabled =
+                juce::SystemStats::getEnvironmentVariable ("RRS_DEBUG_GUI", "0") == "1";
+            return enabled;
+        }
+
+        void dbg (const juce::String& text)
+        {
+            if (guiDebugEnabled())
+                std::cerr << "[dbg] " << text.toStdString() << std::endl;
+        }
+
+        juce::String modelSummary (const InputTrackModel& model)
+        {
+            juce::String text ("model: inputs=[");
+            bool first = true;
+
+            for (auto& input : model.getInputs())
+            {
+                text << (first ? "" : " ") << "(" << input.hardwareInput << ","
+                     << (input.enabled ? 1 : 0) << "," << juce::String (input.trimDb, 1) << ")";
+                first = false;
+            }
+
+            text << "] tracks=[";
+            first = true;
+
+            for (auto& track : model.getTracks())
+            {
+                text << (first ? "" : " ") << "(" << track.index << ","
+                     << (track.armed ? 1 : 0) << "," << track.inputHardware << ")";
+                first = false;
+            }
+
+            return text << "]";
+        }
+    }
+
     Session::Session (AudioEngine& engineRef)
         : audio (engineRef)
     {
@@ -477,6 +520,8 @@ namespace rrs
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
         loadMonitorLimiterState();
+        std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
+                  << std::endl;
         ensureInputChannelsOpen();
 
         startTimerHz (10);
@@ -6407,6 +6452,8 @@ namespace rrs
         installStudioTakeNamer();
         loadMonitoringStateFromEdit();
         loadMonitorLimiterState();
+        std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
+                  << std::endl;
         ensureInputChannelsOpen();
         splitRequestAttempts = 0; // fresh session: reset the split-retry budget
         sendChangeMessage();
@@ -6440,6 +6487,18 @@ namespace rrs
         endRecordPassMutes();
         endMonitorGate();
         modelTakeActive = false;
+        if (guiDebugEnabled())
+        {
+            juce::String armed;
+
+            for (auto& binding : inputTrackModel.getTracks())
+                if (binding.armed)
+                    armed << (armed.isEmpty() ? "" : ",") << binding.index << "@" << binding.inputHardware;
+
+            dbg ("record: armedModel=[" + armed + "] concert="
+                 + juce::String (concertRecorder != nullptr ? 1 : 0));
+        }
+
         pendingTakeFiles.clear();
 
         // Halt playback/recording before the Edit is torn down.
@@ -6766,6 +6825,7 @@ namespace rrs
 
     void Session::setInputTrackModel (const InputTrackModel& model)
     {
+        dbg (modelSummary (model));
         inputTrackModel = model;
         storeInputTrackModelInEdit();
         save();
@@ -7275,7 +7335,11 @@ namespace rrs
         if (! audio.isUsingAudioDevices())
             return;
 
-        if (! modelNeedsInputs || audio.getNumActiveInputChannels() > 0)
+        const auto before = audio.getNumActiveInputChannels();
+        dbg ("ensureInputChannelsOpen: inputs=" + juce::String (before)
+             + " modelNeedsInputs=" + juce::String (modelNeedsInputs ? 1 : 0));
+
+        if (! modelNeedsInputs || before > 0)
             return;
 
         // The GUI can come up with the physical input side closed (output-only
@@ -7300,6 +7364,9 @@ namespace rrs
         else
             std::cerr << "[device] input channels opened: " << input.toStdString()
                       << " (" << audio.getNumActiveInputChannels() << " ch)" << std::endl;
+
+        dbg ("ensureInputChannelsOpen: after=" + juce::String (audio.getNumActiveInputChannels())
+             + " device=" + input);
     }
 
     void Session::applyInputTrimToDevices()

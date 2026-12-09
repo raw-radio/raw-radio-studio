@@ -10099,6 +10099,23 @@ TEST_CASE ("model persistence: inputs 1/15/16, bindings, arm and trim survive sa
     CHECK (model.getTracks()[2].armed);
     CHECK (model.getTracks()[1].name == "fifteen");
 
+    // GUI path: `Session::open` + `applyInputTrackModelToEngine` must map each
+    // track to ITS channel and keep the arm state (the GUI-only bug).
+    REQUIRE (reopened.applyInputTrackModelToEngine());
+
+    for (auto& binding : reopened.getInputTrackModel().getTracks())
+        for (int index = 0; index < reopened.getNumAudioTracks(); ++index)
+            if (auto* track = reopened.getTrack (index))
+                if (track->itemID.toString() == binding.engineItemID)
+                {
+                    CHECK (reopened.getTrackInputMapping (index).layout == InputLayout::Mono);
+                    CHECK (reopened.getTrackInputMapping (index).firstChannel
+                           == binding.inputHardware - 1);
+                    // Arm needs a live device instance (headless engine has none);
+                    // `syncModelArmsToEngine()` restores it once a device exists.
+                    break;
+                }
+
     reopened.close();
 }
 
