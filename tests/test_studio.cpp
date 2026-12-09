@@ -5564,6 +5564,37 @@ TEST_CASE ("Inputs/Tracks panel layout keeps a readable minimum and scrolls inst
     CHECK (contentWidth (0, minColumnWidth) == minColumnWidth);
 }
 
+TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
+{
+    using namespace rrs::inputpanel;
+
+    const int roleWidth = 110;
+    const int required = inputRowMinWidth (roleWidth);
+
+    // The row is given exactly its required width: the meter keeps its full 90 px
+    // and sits AFTER Arm (no overlap). The old code made it the leftover, ~0 px.
+    const juce::Rectangle<int> row { 0, 0, required, 30 };
+    const auto columns = layoutInputRow (row, roleWidth);
+
+    CHECK_FALSE (columns.needsScroll);
+    CHECK (columns.meter.getWidth() == rowMeterWidth);
+    CHECK (columns.meter.getWidth() >= 60);
+    CHECK (columns.meter.getX() >= columns.arm.getRight());
+    CHECK (columns.arm.getRight() <= columns.meter.getX());
+    CHECK (columns.number.getWidth() == rowNumberWidth);
+    CHECK (columns.role.getWidth() == roleWidth);
+
+    // A narrower row is flagged: the panel gives the row at least `requiredWidth`
+    // and enables the horizontal scrollbar instead of drawing a 0-width meter.
+    const juce::Rectangle<int> narrow { 0, 0, required - 100, 30 };
+    const auto squeezed = layoutInputRow (narrow, roleWidth);
+    CHECK (squeezed.needsScroll);
+    CHECK (squeezed.requiredWidth == required);
+
+    // The minimum width includes the full meter column.
+    CHECK (required >= rowMeterWidth + 60);
+}
+
 //==============================================================================
 // Epic 9 (R2b-2): take bookkeeping + "New track from this input".
 TEST_CASE ("Inputs/Tracks model: takes are numbered, predictable and never reused")

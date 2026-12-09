@@ -3113,7 +3113,6 @@ namespace rrs
     void MainComponent::refreshTimelineWindow()
     {
         const auto length = session.getTimelineLengthSeconds();
-        const auto durationMs = juce::Time::getMillisecondCounterHiRes();
 
         // R3 (owner): the span is a USER setting. Growing the session (recording,
         // a clip dragged past the end, a new clip on the right) must NEVER re-fit

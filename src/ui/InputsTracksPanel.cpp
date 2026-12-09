@@ -15,7 +15,6 @@ namespace rrs
     namespace
     {
         constexpr int rowHeight = 30;
-        constexpr int inputMeterWidth = 90;
 
         juce::Colour meterColourFor (float db)
         {
@@ -95,13 +94,14 @@ namespace rrs
             if (clipping != clip.isVisible())
                 clip.setVisible (clipping);
 
-            // The panel timer already runs at 20 Hz; repaint the row on a meaningful
-            // level change so the bar is LIVE. The old code repainted only on
-            // clipping, so a non-clipping input looked dead even with a live signal.
+            // The panel timer already runs at 20 Hz; repaint only the meter column
+            // on a meaningful level change so the bar is LIVE. The old code
+            // repainted only on clipping, so a non-clipping input looked dead even
+            // with a live signal.
             if (clipping || std::abs (db - meterDb) > 0.25f)
             {
                 meterDb = db;
-                repaint();
+                repaint (meterBounds.isEmpty() ? getLocalBounds() : meterBounds);
             }
         }
 
@@ -109,10 +109,10 @@ namespace rrs
         {
             g.fillAll (brand::bgElevated.withAlpha (0.12f));
 
-            auto area = getLocalBounds().reduced (6, 5);
-            area.removeFromLeft (numberWidth + 4 + 48 + 4 + roleWidth + 4 + 96 + 4 + 34 + 4 + 52 + 6);
+            if (meterBounds.isEmpty())
+                return;
 
-            auto meter = area.removeFromLeft (inputMeterWidth).reduced (0, 6);
+            auto meter = meterBounds;
 
             g.setColour (brand::bgWindow);
             g.fillRoundedRectangle (meter.toFloat(), 2.0f);
@@ -129,33 +129,33 @@ namespace rrs
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (6, 5);
+            // Explicit columns incl. a RIGHTMOST 90 px meter (after Arm). The row is
+            // always given at least `requiredWidth` by the panel (horizontal scroll),
+            // so the meter can never collapse to 0 px.
+            const auto columns = rrs::inputpanel::layoutInputRow (getLocalBounds(), roleWidth);
 
-            number.setBounds (area.removeFromLeft (numberWidth));
-            area.removeFromLeft (4);
-            enabled.setBounds (area.removeFromLeft (48));
-            area.removeFromLeft (4);
-            role.setBounds (area.removeFromLeft (roleWidth));
-            area.removeFromLeft (4);
-            trim.setBounds (area.removeFromLeft (96));
-            area.removeFromLeft (4);
-            clip.setBounds (area.removeFromLeft (34));
-            area.removeFromLeft (4);
-            armed.setBounds (area.removeFromLeft (52));
+            const auto fit = [] (juce::Rectangle<int> r) { return r.reduced (0, 5); };
+
+            number.setBounds (fit (columns.number));
+            enabled.setBounds (fit (columns.enabled));
+            role.setBounds (fit (columns.role));
+            trim.setBounds (fit (columns.trim));
+            clip.setBounds (fit (columns.clip));
+            armed.setBounds (fit (columns.arm));
+            meterBounds = columns.meter.reduced (0, 6);
         }
 
-        void setColumnWidths (int numberPx, int rolePx)
+        void setColumnWidths (int rolePx)
         {
-            numberWidth = numberPx;
             roleWidth = rolePx;
         }
 
     private:
         InputsTracksPanel& panel;
         const int hw;
-        int numberWidth = 26;
         int roleWidth = 110;
         float meterDb = -100.0f;
+        juce::Rectangle<int> meterBounds;
         juce::Label number;
         juce::ToggleButton enabled;
         juce::TextEditor role;
@@ -818,22 +818,26 @@ namespace rrs
         inputsTitle.setBounds (inputsArea.removeFromTop (16));
         tracksTitle.setBounds (tracksArea.removeFromTop (16));
 
-        inputsViewport.setScrollBarsShown (true, columns.horizontalScroll);
-        tracksViewport.setScrollBarsShown (true, columns.horizontalScroll);
-
         inputsViewport.setBounds (inputsArea);
         tracksViewport.setBounds (tracksArea);
 
-        const int inputsWidth = rrs::inputpanel::contentWidth (inputsViewport.getWidth() - 14,
-                                                               rrs::inputpanel::minColumnWidth);
+        // The input row has an EXPLICIT 90 px meter column (rightmost, after Arm).
+        // A list narrower than the sum of controls + meter must scroll horizontally
+        // instead of squeezing the meter to ~0 px (the owner's "dead meters").
+        const int roleWidth = juce::jmax (90, juce::jmin (180, inputsViewport.getWidth() / 4));
+        const int rowMinWidth = rrs::inputpanel::inputRowMinWidth (roleWidth);
+        const int inputsWidth = juce::jmax (rowMinWidth, inputsViewport.getWidth() - 14);
         const int tracksWidth = rrs::inputpanel::contentWidth (tracksViewport.getWidth() - 14,
                                                                rrs::inputpanel::minColumnWidth);
+
+        inputsViewport.setScrollBarsShown (true, true);
+        tracksViewport.setScrollBarsShown (true, columns.horizontalScroll);
 
         int y = 0;
 
         for (auto& row : inputRows)
         {
-            row->setColumnWidths (26, juce::jmax (70, inputsWidth / 4));
+            row->setColumnWidths (roleWidth);
             row->setBounds (0, y, inputsWidth, rowHeight);
             y += rowHeight;
         }
