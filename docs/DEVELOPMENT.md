@@ -101,7 +101,7 @@ with the code package they belong to; a typo/link/formatting fix in prose does n
 
 | Severity | Examples | Rule |
 |----------|----------|------|
-| **Blocker** | crash / null dereference, data loss, security hole, regression of a contracted guarantee (e.g. the −1 dBFS output ceiling, a `cm`-format invariant), silent change of a frozen interface | **must** be fixed before the merge — no follow-up allowed |
+| **Blocker** | crash / null dereference, data loss, security hole, regression of a contracted guarantee (e.g. the master-plugin output protection of FR-CAP-27 — off = 0 dBFS, on = ceiling, bypassed in render — or a `cm`-format invariant), silent change of a frozen interface | **must** be fixed before the merge — no follow-up allowed |
 | **Major** | wrong behaviour in a real workflow without data loss, missing guard on an advertised requirement, test that cannot fail | fixed before the merge, **or** carried as a follow-up with the reason, the impacted requirement ID and the planned stage written into `docs/EPIC*_GAPS.md` |
 | **Minor / nit** | style, naming, dead code, message wording | author's discretion; if skipped, the reason is one line in the review reply |
 

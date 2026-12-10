@@ -6,8 +6,9 @@
 > R3 (responsiveness + time zoom) is **in progress** — the user zoom/follow view and the benchmark
 > harness landed (`d91b3b2`, 2026-12-08), the SLA has **not** been measured on the 18-channel
 > 56-minute fixture; R4–R7 not started — R4/R5/R6 now have a written contract and **R4b (routing
-> matrix)** was added between R4 and R5 (spec **1.12.0**, `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 +
-> §4.10) but **no code**.*
+> matrix)** was added between R4 and R5; spec **1.13.0** additionally **corrects the output-protection
+> contract** (FR-CAP-27/FR-LIM: master plugin, off = 0 dBFS, on = ceiling, bypass in render) —
+> `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10 — but **no code**.*
 > Live status of the whole epic lives here; the
 > decomposition into tasks, acceptance criteria and gates is
 > [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md); canonical requirements are
@@ -284,7 +285,7 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
 | **R2b-2** — takes and monitor gate | `c4bed64` | 2026-12-08 | model-driven recording from the cursor, unique take names, duplicate takes, engine sync, Monitor mode (Console/Studio) + input gate, «New track from this input» |
 | **R2b-2 fixes** — meters / Monitor | `c4ee89f`, `6c76b6e` | 2026-12-08 | Monitor only changes what is heard; meters survive it; meters come from a raw device tap |
 | **R2b-3** — trim + always-live meters | `eba9762` | 2026-12-08 | digital input trim (pre-record, post-trim meters, `CLIP`), Monitor never stops a take |
-| **P0 safety** | `64d8375` | 2026-12-08 | monitoring can never be auto-enabled; loop guards; −1 dBFS output ceiling; `--selftest-inputs` monitoring off unless `--allow-monitor` |
+| **P0 safety** | `64d8375` | 2026-12-08 | monitoring can never be auto-enabled; loop guards; output ceiling *(claim of −1 dBFS in the device callback — **superseded 2026-12-10**, see FR-CAP-27)*; `--selftest-inputs` monitoring off unless `--allow-monitor` |
 
 ### 3.1 Model — `rrs::InputTrackModel` (`src/studio/InputTrackModel.{h,cpp}`)
 
@@ -352,13 +353,19 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
   action. The
   **gate** (`monitorGateEnabled`, default ON) turns soft monitoring off for the armed inputs while a
   take rolls and restores it on stop — the recorded file is not affected.
-- **Output ceiling**: the studio output is hard-clamped to **−1 dBFS** in the last
-  `AudioIODeviceCallback` (independent of plugins and edits), so a feedback loop cannot reach full
-  scale.
+- **Output ceiling — corrected 2026-12-10.** The earlier statement that the studio output is
+  «hard-clamped to −1 dBFS in the last `AudioIODeviceCallback`» was **wrong**: Tracktion renders
+  into its own **real** output buffer while our callbacks receive a **temporary** one, so a
+  callback-level clamp never sat on the real output path (the code could not have delivered that
+  guarantee; see §7.1 B2). The protection is now specified as a **master plugin inside the Edit
+  graph**: **limiter on** → user ceiling (default **−1.0 dBFS**, range **0…−6 dBFS**); **limiter
+  off** → an **always-active hard limit at 0 dBFS**; the protection is **bypassed in every offline
+  render** (§5.4). This is planned (R4-8), not delivered.
 - These behaviours are requirements now, not implementation details: **FR-CAP-23** (meters always
   live), **FR-CAP-24** (Monitor never interrupts a take), **FR-CAP-25** (digital trim before the
-  record tap), **FR-CAP-26** (monitoring never auto-enabled, loop guards), **FR-CAP-27** (−1 dBFS
-  ceiling) — `docs/STUDIO_SPEC.md` §3.10.8.
+  record tap), **FR-CAP-26** (monitoring never auto-enabled, loop guards), **FR-CAP-27** (output
+  protection in the master plugin: off = 0 dBFS, on = ceiling; bypassed in render) —
+  `docs/STUDIO_SPEC.md` §3.10.8.
 
 ### 3.5 Tests
 
@@ -387,8 +394,10 @@ studio output back into the microphones; the PA howled. Lessons, now encoded in 
    trim is above 0 dB, and a positive trim needs a confirmation that names headphones.
 3. **In = out device** (built-in mic + speakers) must show an explicit loop warning before
    monitoring is switched on.
-4. The output is hard-limited at **−1 dBFS**, so a loop degrades into an audible but bounded
-   problem instead of full scale.
+4. The output must be **bounded on the real output path** — which is the master-plugin limiter of
+   FR-CAP-27 (**revised 2026-12-10**: limiter on = user ceiling, off = hard 0 dBFS limit; the
+   original «−1 dBFS in the last device callback» was architecturally impossible and is withdrawn).
+   A loop degrades into an audible but bounded problem instead of full scale.
 5. Self-tests are **read-only and safe by default**: monitoring off unless explicitly allowed,
    monitored phases absent from the report otherwise.
 
@@ -525,9 +534,11 @@ a real scroll are unmeasured.
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.11](STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)
 > — **FR-MX-1…8** (strip semantics frozen, link pairs, master chain, monitor mute ≠ mix mute, region
 > scope, export scope + progress/cancel), **FR-MET-1…5** (L/R per track and master from one peek
-> source, 20–30 Hz, pinned master meter insert, input metering untouched) and **FR-LIM-1…6** (master
-> limiter, −1.0 dBTP default ceiling, library-only DSP, GR, overload warning, before the −1 dBFS
-> clamp, state in `notes.json`); performance/accuracy in **NFR-MX-1…3** / **NFR-MST-1** (§4.10).
+> source, 20–30 Hz, pinned master meter insert, input metering untouched) and **FR-LIM-1…6**
+> (master-**plugin** limiter, **−1.0 dBFS** default ceiling, library-only DSP, GR, overload warning,
+> **off = always-on 0 dBFS hard limit**, state in `notes.json`; **bypassed in offline renders** —
+> corrected contract, spec **1.13.0**); performance/accuracy in **NFR-MX-1…3** / **NFR-MST-1**
+> (§4.10).
 > **Status of the contract as a whole: planned — no code.** The tasks below are the plan's; the
 > requirement IDs are the target, and the plan task **R4-6** (curated plugin set) is really **R5**
 > (FR-MM-15 is scheduled in R5 by §9).
@@ -541,13 +552,13 @@ a real scroll are unmeasured.
 | R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — closes §4.1 п. 1; `TimelineViewState::zoomToRange` exists, no action |
 | R4-6 — curated plugin set + mixing guide | FR-MM-15, NFR-L-5 | open — **scheduled in R5** by §9 (plan task numbering only) |
 | R4-7 — R4 tests + review | — | open |
-| **R4-8 — master limiter** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (ordering) | open — nothing in the tree; the only output safety today is the unconditional −1 dBFS clamp (`Session.cpp`, FR-CAP-27) |
+| **R4-8 — master limiter (master plugin)** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (off = 0 dBFS, on = ceiling, bypass in render) | open — nothing in the tree; the device-callback clamp previously described here was **architecturally impossible** (§3.4) and is withdrawn with FR-CAP-27 (2026-12-10); the protection must be a master plugin and must be bypassed in offline renders |
 | **R4-9 — strip semantics audit + monitor mute** | **FR-MX-1…3, FR-MX-6** | **partial** — the fader law (`FaderTaper.h`: −40…+6 dB linear-in-dB, mute detent), the pan range (−1…+1, engine default `PanLawLinear`) and explicit-vs-solo mute are delivered; the **monitor-mute separation** and the frozen-contract notes in the UI are not |
 | R4-10 — export selected tracks + progress/cancel | **FR-MX-8**, FR-MM-12 | open — `WavExport::Handle` already exposes `getProgress()`/`cancel()`, the UI does not surface them |
 
 ### 5.4b R4b — routing matrix (planned)
 
-> **Contract (spec 1.12.0):** [`STUDIO_SPEC.md` §3.15](STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)
+> **Contract (spec 1.12.0; unchanged by 1.13.0):** [`STUDIO_SPEC.md` §3.15](STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)
 > — **FR-RTM-1…17**, owner decisions **D32** (routing) and **D33** (storage). Three layers:
 > **sources** `IN 1..N` (scaled to the device — 18 on the XR18, not a ceiling; name/role + trim) and
 > `TRK 1..N` (clip + fader/pan), `BUS` later; **receivers** `REC` (one file per channel), `MON`
@@ -569,8 +580,9 @@ a real scroll are unmeasured.
 > `studio/notes.json` is only an audit copy (D33). Recording is verified pre-fader (mute/solo/faders/
 > monitor level never change the file); Monitor is never auto-enabled and the studio **never** writes
 > to the console (no OSC/MIDI/network). **Status: planned — no code**; the delivered per-input
-> machinery (trim FR-CAP-25, live meters FR-CAP-23, monitor safety FR-CAP-19/26, −1 dBFS clamp
-> FR-CAP-27) and the Epic 3 `RoutingPanel` are reused, not replaced.
+> machinery (trim FR-CAP-25, live meters FR-CAP-23, monitor safety FR-CAP-19/26, output protection
+> FR-CAP-27 — master plugin, off = 0 dBFS / on = ceiling) and the Epic 3 `RoutingPanel` are reused,
+> not replaced.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
@@ -673,7 +685,8 @@ the `kill -9` drill (R2) are untouched by G0.
   `src/studio/ConcertRecording.{h,cpp}`, `ConcertRecordSetup.{h,cpp}`, `InputTrackModel.{h,cpp}`,
   `InputLevels.{h,cpp}`, `InputTrackLayout.h`, `WavRepair.cpp`, `Session.{h,cpp}` (concert session,
   `loadMonitoringStateFromEdit`, `setMonitoringEnabled`, `setInputTrimDb`, `pollModelRecording`,
-  `captureModelTakes`, device-loss path, the −1 dBFS output clamp), `AudioEngine.cpp`
+  `captureModelTakes`, device-loss path, the output-protection path — see FR-CAP-27, revised
+  2026-12-10), `AudioEngine.cpp`
   (`applyPersistedDeviceSetup`), `src/ui/{ConcertRecordDialog,InputsTracksPanel,MeterPanel,
   MainComponent}.{h,cpp}`, `src/main.cpp` (`--open-project`, `--record-session`,
   `--selftest-concert-session`, `--selftest-playback`, `--selftest-inputs`, `--allow-monitor`),
@@ -720,7 +733,12 @@ contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026
   limiter only when it is enabled *and* prepared *and* the output buffer does not alias the input,
   and falls back to the hard clamp only while the limiter is **not prepared** — so a
   prepared-but-disabled limiter, or a device whose input and output share a buffer, leaves the
-  output with **no** ceiling at all (the guarantee §3.6 item 4 and FR-CAP-27 rely on);
+  output with **no** ceiling at all (the guarantee §3.6 item 4 and FR-CAP-27 rely on).
+  **Resolved by contract 2026-12-10:** the premise itself was wrong — the device callback cannot
+  clamp the real output (Tracktion writes its own buffer), so the guarantee is re-specified as a
+  **master plugin** (FR-CAP-27/FR-LIM-4…6): off = hard 0 dBFS limit, on = user ceiling, bypassed in
+  offline renders. The code still has to implement it (R4-8); the misleading clause is not to be
+  "fixed" back into a callback;
 - **B3** — a stuck export `Cancel` in the stem-export progress path (R4);
 - **B4** — the Inputs tab consumed the arrangement area of a studio session (`fcb6dd2`).
 

@@ -5,8 +5,14 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.12.0
-> **Last updated:** 2026-12-09 (Epic 9: the **R4b routing-matrix contract is now specified** —
+> **Document version:** 1.13.0
+> **Last updated:** 2026-12-10 (Epic 9: the **output-protection contract is corrected** — the old
+> «unconditional −1 dBFS clamp in the last device callback» could not exist (Tracktion writes the real
+> output buffer; our callbacks get a temporary one), so protection moves to a **master plugin in the
+> Edit graph**: limiter **on** = user ceiling (default **−1.0 dBFS**, 0…−6 dBFS), **off** = an
+> always-active **0 dBFS hard limit**, and it is **bypassed in every offline render**. FR-CAP-27,
+> FR-LIM-1/4/5/6 rewritten; changelog 1.13.0.) Previously, 2026-12-09, the **R4b routing-matrix
+> contract** was specified —
 > sources × receivers × tap points, **lists first** with the matrix as the overview tab
 > ([§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)),
 > **FR-RTM-1…17**, owner decision D32; the studio routes only what the console already delivered to
@@ -540,7 +546,7 @@ greenfield) — the third column says what R2-A changed:
 | FR-CAP-16 | **18–32 mono channels** in one session: one track per channel, one device channel each, with the existing per-track input mapping used to place them (and `None` as a valid "unassigned" state). | [hard] | **delivered** (R2-A1/A3) — one mono channel per input via the record dialog; 32 channels are supported but **not measured** |
 | FR-CAP-17 | **Per-channel meters and arming**: peak + clip per channel (not the current 2-channel accumulator), arm/disarm per channel, a "record all" action, and no dropped frames while the UI repaints at 32 channels. | [hard] | **partial** — per-channel peak/clip meters, `Arm` per input and `All/None/Invert` are delivered; a single «record all» action is not |
 | FR-CAP-18 | **Channel presets**: a named layout = ordered `{role, name, hardwareInput}` list, importable/exportable as JSON and compatible with the `cm` preset names (e.g. `band-18`), so a preset built in one product is usable in the other. Role names drive `NN_<role>.wav` (FR-CAP-3). | [hard] | **partial** — three built-in role presets (`band-18`, `band-8`, `board-2`, input *N* → channel *N*); JSON import/export is open |
-| FR-CAP-19 | **Monitoring is a manual, explicit choice — never automatic.** The engineer *can* hear the inputs while recording (monitor level control, software cue mixes of Epic 3 still apply), but soft monitoring is **off** by default, is never enabled by the app on open, on record or on a device change, and is **headphones-only**: enabling it is blocked while any input trim is above 0 dB, and an in = out device (built-in mic + speakers) shows an explicit acoustic-loop warning first. The studio output is hard-limited at **−1 dBFS**. Concert capture is **straight-line** (no punch-in/out, no loop-recording; concert overdub is out of scope — NG14), while the R2b studio workflows (§3.10.8) may record additional takes under playback. **Revised 2026-12-08** after an acoustic-feedback incident (owner, XR18 + speakers). | [hard] | **delivered** (R2-A3/R2b/P0) |
+| FR-CAP-19 | **Monitoring is a manual, explicit choice — never automatic.** The engineer *can* hear the inputs while recording (monitor level control, software cue mixes of Epic 3 still apply), but soft monitoring is **off** by default, is never enabled by the app on open, on record or on a device change, and is **headphones-only**: enabling it is blocked while any input trim is above 0 dB, and an in = out device (built-in mic + speakers) shows an explicit acoustic-loop warning first. The studio output is protected by the **master-plugin limiter** of FR-CAP-27 (on = user ceiling, off = a hard 0 dBFS limit), never by a device-callback clamp. Concert capture is **straight-line** (no punch-in/out, no loop-recording; concert overdub is out of scope — NG14), while the R2b studio workflows (§3.10.8) may record additional takes under playback. **Revised 2026-12-08** after an acoustic-feedback incident (owner, XR18 + speakers). | [hard] | **delivered** (R2-A3/R2b/P0) |
 
 #### 3.10.6 Device loss and the one-clock constraint
 
@@ -572,13 +578,15 @@ after FR-CAP-22 so no existing requirement is renumbered.
 | FR-CAP-24 | **Monitor never interrupts a take.** Enabling/disabling soft monitoring while recording must not restart the transport, must not stop the take and must not truncate the file: the intent is applied after the pass (the pinned engine's `InputDevice::setMonitorMode` → `restartAllTransports` → `stopIfRecording` must not be reachable mid-take). | [hard] | **delivered** (R2b-3) |
 | FR-CAP-25 | **Digital input trim before the record tap.** A per-input trim (**−24 … +6 dB**, default 0) is applied as the device input gain *before* the record tap and the monitor bus, so it changes the recorded file, the monitor and the (post-trim) meters identically; the console shows a `CLIP` indicator when the trimmed signal reaches 0 dBFS. A trim above 0 dB requires an explicit confirmation naming headphones, and the model clamps at +6 dB. | [hard] | **delivered** (R2b-3/P0) |
 | FR-CAP-26 | **Monitoring is never auto-enabled; loop guards are mandatory.** A persisted «studio monitoring» state is ignored on open; no code path enables soft monitoring on record, on device change or in a self-test without an explicit flag. Enabling monitoring is refused while any trim is above 0 dB, and an in = out device shows an explicit «use headphones, speakers will feed back» warning. Self-tests default to monitoring off (`--allow-monitor` opts in). | [hard] | **delivered** (P0, 2026-12-08 incident) |
-| FR-CAP-27 | **Studio output ceiling −1 dBFS.** The last `AudioIODeviceCallback` hard-clamps the studio output at −1 dBFS, independent of plugins and edits, so an acoustic feedback loop cannot reach full scale. | [hard] | **delivered** (P0) |
+| FR-CAP-27 | **Studio output protection lives in the master plugin — the device callback does not clamp.** **Revised 2026-12-10** after the old contract was found physically unworkable: Tracktion renders into its own real output buffer while our `AudioIODeviceCallback`s receive a **temporary** one, so a callback-level clamp could never sit on the real output path (the previous «unconditional −1 dBFS clamp» is **withdrawn**). The protection is a **master plugin inside the Edit graph**, where the real output exists. With the limiter **on**, the ceiling is the user value (default **−1.0 dBFS**, range **0.0 … −6.0 dBFS**, FR-LIM-1); with the limiter **off**, a **hard limit at 0 dBFS is always active** — an overload stays audible but the output never exceeds full scale. The limiter is a monitoring/mix-path component: it is **bypassed in every offline render** (session / region / stems), where the delivered level is set by the R6 normalisation (FR-LIM-5, FR-MST-2). | [hard] | **revised 2026-12-10 — planned (R4-8)**; the old callback clamp is superseded |
 
 > **Incident that produced FR-CAP-25…27 (2026-12-08).** `--selftest-inputs` on a Mac with a live XR18
 > enabled soft monitoring, the studio output fed the microphones and the PA howled. The rules above —
 > monitoring is manual and headphones-only, a positive trim plus monitoring is refused, in = out is
-> called out, self-tests are safe by default and the output is limited — are the durable mitigation.
-> Details: [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3.6.
+> called out, self-tests are safe by default and the output is bounded — are the durable mitigation.
+> The bound itself is the master-plugin limiter of FR-CAP-27 (**revised 2026-12-10**: the original
+> device-callback clamp could not sit on the real output path and is withdrawn). Details:
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3.6.
 
 ### 3.11 Mixer — strips, metering and the master limiter (stage R4, planned)
 
@@ -627,12 +635,12 @@ after FR-CAP-22 so no existing requirement is renumbered.
 
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
-| FR-LIM-1 | **Master limiter with a true-peak ceiling.** The mix path has a master limiter whose target ceiling is **−1.0 dBTP** by default, adjustable per session over **0.0 … −6.0 dBTP** and persisted (FR-LIM-6). Its job is to stop inter-sample overs on the monitored mix — not to raise loudness. It is **on by default** and can be bypassed for comparison, with the state visible on the master strip. | [hard] | planned (R4) |
+| FR-LIM-1 | **Master limiter with a user ceiling, in the master plugin.** The monitored mix path has a master **plugin** limiter whose ceiling is **−1.0 dBFS** by default (sample peak, library limiter — FR-LIM-2), adjustable per session over **0.0 … −6.0 dBFS** and persisted (FR-LIM-6). Its job is to keep the monitored mix under the ceiling — not to raise loudness. It is **on by default** and can be bypassed for comparison, with the state visible on the master strip. *True-peak measurement and the −1.0 dBTP mastering ceiling are the render stage's job (R6, FR-MST-2), not this monitor limiter.* | [hard] | planned (R4) |
 | FR-LIM-2 | **No bespoke DSP — library components only** (qualifies NG9, does not weaken it). Permitted implementations are the **engine's** limiter (a `te` plugin / its gain-reduction parameter) or **`juce::dsp::Limiter`** from the pinned JUCE — both are existing dependencies, so `NOTICE` / `DEPENDENCIES.md` do not change. A limiter algorithm written in this repository (own look-ahead buffer, own envelope/oversampling maths) is **forbidden**; the same rule as FR-MM-2 for EQ/compressor/reverb. | [hard] | planned (R4) |
 | FR-LIM-3 | **Gain-reduction indication.** The master strip shows the **current GR in dB**, a **max-hold** value and an «active» lamp; the number is readable at a glance and never claims 0 dB while the signal is being attenuated. The GR meter is a message-thread read of an atomic, never a UI-thread lock on the audio path. | [hard] | planned (R4) |
-| FR-LIM-4 | **Overload behaviour.** The ceiling is honoured: the limited output stays at or below the ceiling within the measurement tolerance of NFR-MST-1 — **no digital clipping past it and no silent ceiling drift**. Sustained heavy limiting (**GR > 6 dB for more than 2 s**) raises a visible «heavily limited — turn the mix down» warning instead of quietly squashing the master; the engineer sees the condition before the render. Turning the limiter off is an explicit action, never automatic. | [hard] | planned (R4) |
-| FR-LIM-5 | **It does not replace the safety clamp and does not set the delivered level.** The unconditional **−1 dBFS** output clamp of FR-CAP-27 stays **last** in the chain and stays independent of the limiter, plugins and edits; the limiter sits before it. The limiter is a **monitor/mix-path** component: the delivered file's loudness is set by the mastering render stage (FR-MST-2), never by the monitoring limiter, so a limiter left on cannot quietly redefine a master. | [hard] | planned (R4) |
-| FR-LIM-6 | **State and persistence.** Enabled/disabled and the ceiling live in `<cm-project>/studio/notes.json` (studio state that is not audio-graph state), default **on / −1.0 dBTP**, and are restored on open. They are **not** written into `record.json`, the recording root or the concert-master project (FR-CM-3). | [hard] | planned (R4) |
+| FR-LIM-4 | **Overload behaviour — on = ceiling, off = 0 dBFS hard limit.** With the limiter **on**, the limited output stays at or below the user ceiling within the measurement tolerance of NFR-MST-1 — **no clipping past it and no silent ceiling drift**. With the limiter **off**, the output is **not unprotected**: an always-active hard limit at **0 dBFS** keeps the signal inside full scale, so overload is audible (and visible on the meters) but cannot exceed 0 dBFS. Sustained heavy limiting (**GR > 6 dB for more than 2 s**) raises a visible «heavily limited — turn the mix down» warning instead of quietly squashing the master; the engineer sees the condition before the render. Turning the limiter off is an explicit action, never automatic, and it changes the ceiling (ceiling → 0 dBFS), not the presence of protection. | [hard] | planned (R4) |
+| FR-LIM-5 | **The protection never enters an offline render and never sets the delivered level.** The limiter / 0 dBFS hard limit is a **master-plugin component of the monitoring mix path**: every offline render — full session, region and stems (`WavExport`/`StemsExport`) — runs with the **master limiter bypassed**, so neither an aggressive ceiling nor an «off» state can change a delivered file, and the delivered loudness is set by the mastering render stage alone (FR-MST-2). The former «unconditional −1 dBFS device-callback clamp» (FR-CAP-27, pre-2026-12-10) is **withdrawn** and must not be reintroduced as a third, hidden gain stage: exactly one protection exists, in the master plugin. | [hard] | planned (R4) |
+| FR-LIM-6 | **State and persistence.** Enabled/disabled and the ceiling (0.0 … −6.0 dBFS) live in `<cm-project>/studio/notes.json` (studio state that is not audio-graph state), default **on / −1.0 dBFS**, and are restored on open; the **off-state 0 dBFS hard limit is a fixed invariant, not configurable state**. They are **not** written into `record.json`, the recording root or the concert-master project (FR-CM-3). | [hard] | planned (R4) |
 
 #### 3.11.4 Performance
 
@@ -721,7 +729,7 @@ routing.
 | Boundary | Owner | Consequence for R4–R6 |
 |----------|-------|-----------------------|
 | **No bespoke DSP** — EQ/compressor/gate/reverb/saturation/limiter algorithms are not written here; only VST3/LV2/AU plugins, the engine's render-time LUFS/TP stage, and **library components** (`juce::dsp::Limiter`, `te::LoudnessMeter`) are used. | NG9 / FR-MM-2, qualified by FR-LIM-2 (engineering clarification, §12.1) | The limiter is a library/engine component; the loudness meter is the engine's; nothing in R4–R6 adds a DSP module, a dependency or a `NOTICE` entry. |
-| **Soft monitoring is manual, headphones-only, never auto-enabled**; the studio output is hard-limited at **−1 dBFS**. | FR-CAP-19 / 26 / 27 (P0 incident, 2026-12-08) | No mixer/automation/mastering default may enable soft monitoring, raise the ceiling or bypass the clamp; the R4 limiter sits *before* that clamp (FR-LIM-5) and is never a substitute for it. |
+| **Soft monitoring is manual, headphones-only, never auto-enabled**; the studio output is protected by the **master-plugin limiter** (on = user ceiling, off = hard 0 dBFS; FR-CAP-27, revised 2026-12-10). | FR-CAP-19 / 26 / 27 (P0 incident, 2026-12-08) | No mixer/automation/mastering default may enable soft monitoring, raise the ceiling, disable the off-state 0 dBFS hard limit or leak the limiter into an offline render (FR-LIM-5); there is **one** protection, in the master plugin. |
 | **Per-track output routing to arbitrary output pairs is `later`.** | §3.10.7, `R9 записи` (narrowed), plan §9 п.7 | R4 changes the **mix bus**, not the output map: the mix still plays through the studio master (Out 1/2); no per-track device routing is introduced. |
 | **No punch-in/out and no loop-recording.** | NG14, FR-REC-7 `[target]`, Epic 8 phase 5 | R4–R6 add no recording feature; takes stay straight-line (concert) or cursor-based (R2b). |
 | **A restarted (assembled) take is a plain WAV — no RF64 for merged files > 4 GiB.** | FR-CAP-7 «partial», README «Known limitations» | Mastering reads whatever the session holds; a merged take above ≈ 8.28 h per channel is out of contract and must be reported, not silently resampled or truncated. |
@@ -737,7 +745,8 @@ routing.
 > existing requirement is renumbered. Owner decisions **D32** (routing) and **D33** (storage)
 > ([§12](#12-decisions-baseline-adr-style-table)).
 > The stage builds on the delivered per-input machinery (digital trim FR-CAP-25, always-live input
-> meters FR-CAP-23, monitor safety FR-CAP-19/26, the −1 dBFS output clamp FR-CAP-27), on the
+> meters FR-CAP-23, monitor safety FR-CAP-19/26, the output protection FR-CAP-27 — master plugin,
+> off = 0 dBFS / on = ceiling), on the
 > Inputs/Tracks model of R2b (one input per track, duplicate takes allowed) and on the Epic 3
 > routing surface (per-track output assignment, submix folders, cue sends —
 > `src/ui/RoutingPanel.{h,cpp}`), which it **does not replace**.
@@ -1727,7 +1736,8 @@ native concert recorder) and the owner's R2b overdub stage delivered on `feat/mi
 written implementation contract ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
 [§3.12](#312-automation--fader-and-pan-stage-r5-planned),
 [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned),
-[§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned), spec **1.12.0**), but **no code**;
+[§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned); spec **1.13.0** also
+corrects the output protection of FR-CAP-27/FR-LIM), but **no code**;
 the R2 soak gate is not passed.**
 Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
@@ -2146,6 +2156,32 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.13.0] — 2026-12-10 — Output protection: master plugin (off = 0 dBFS, on = ceiling); bypass in render
+
+- **Corrected [FR-CAP-27](#3108-meters-monitoring-and-input-trim-delivered-behaviour-r2r2b)** (studio
+  output protection). The previous contract — a hard **−1 dBFS** clamp in the last
+  `AudioIODeviceCallback`, marked *delivered (P0)* — was **architecturally impossible**:
+  Tracktion renders into its own **real** output buffer, while our device callbacks receive a
+  **temporary** one, so a callback-level clamp never sat on the real output path. The claim is
+  **withdrawn**; the requirement now places the protection in a **master plugin inside the Edit
+  graph**, where the real output exists. New behaviour: **limiter on** → user ceiling (default
+  **−1.0 dBFS**, range **0.0 … −6.0 dBFS**); **limiter off** → an **always-active hard limit at
+  0 dBFS** (overload is audible and metered, but the output never exceeds full scale); the limiter is
+  a **monitoring/mix-path** component and is **bypassed in every offline render** (session / region /
+  stems), where the delivered level is set by the R6 normalisation. Phase: **revised — planned
+  (R4-8)**; the old «delivered» state is retired, not silently kept.
+- **Rewritten [FR-LIM-1, FR-LIM-4, FR-LIM-5, FR-LIM-6](#3113-master-limiter-fr-lim-16)**: the
+  ceiling is a **dBFS** sample-peak value (true peak stays the R6 render target, FR-MST-2), the
+  off-state 0 dBFS limit is a **fixed invariant** (not configurable state), and FR-LIM-5 now says
+  explicitly that the protection **never enters an offline render** and that the withdrawn callback
+  clamp must **not** be reintroduced as a third gain stage — there is exactly one protection, in the
+  master plugin.
+- **Updated for consistency:** FR-CAP-19 (monitoring row now points at the master-plugin
+  protection), the P0 incident note (§3.10.8), the shared boundaries of [§3.14](#314-boundaries-shared-by-stages-r4r6)
+  and the R4b intro (§3.15) that quoted the old clamp.
+- **No code, dependency or licensing change.** Bumped document version to **1.13.0** (a requirement
+  correction, not a narrative fix: a hard safety guarantee changes mechanism and phase).
 
 ### [1.12.0] — 2026-12-09 — Epic 9: R4b routing-matrix contract specified (lists first); no code
 

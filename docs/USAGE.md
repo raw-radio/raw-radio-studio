@@ -346,7 +346,8 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 - **CLIP** lights when the trimmed signal reaches 0 dBFS — lower the trim.
 - **Safety interlocks:** monitoring cannot be enabled while any input trim is above 0 dB; if input
   and output are the same device (built-in mic + speakers), enabling monitoring shows an explicit
-  feedback warning. The studio output is hard-limited at **−1 dBFS** regardless.
+  feedback warning. The studio output is protected in the **master plugin**: limiter **on** = the
+  user ceiling (default −1.0 dBFS), limiter **off** = a hard 0 dBFS limit; offline renders bypass it.
 - **Input meters are always live** — independent of Monitor/Gate/Console/Studio. A meter that dies
   after toggling Monitor is a defect, not a mode.
 
