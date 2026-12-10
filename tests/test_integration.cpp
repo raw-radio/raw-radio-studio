@@ -53,6 +53,7 @@ int main (int argc, char** argv)
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
+#include "studio/TrackGainStagePlugin.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
 #include "ui/BrandButton.h"
@@ -3205,6 +3206,77 @@ TEST_CASE ("post-fader gain-stage meter follows the track fader")
 }
 
 //==============================================================================
+// R4: the gain-stage taps keep their invariant positions:
+// pre-FX tap < makeup < volume/fader < post-fader tap.
+TEST_CASE ("gain-stage taps keep their invariant chain positions")
+{
+    auto dir = scratchDirectory ("gainstage-order");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Order.tracktionedit")));
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    auto plugins = track->pluginList.getPlugins();
+    int pre = -1, post = -1, fader = -1;
+
+    for (int i = 0; i < plugins.size(); ++i)
+        if (auto* gs = dynamic_cast<rrs::TrackGainStagePlugin*> (plugins[i].get()))
+        {
+            if (gs->getStage() == 0)
+                pre = i;
+            else if (gs->getStage() == 1)
+                post = i;
+            else if (gs->getStage() == 2)
+                fader = i;
+        }
+
+    const int vol = track->getVolumePlugin() != nullptr
+                        ? plugins.indexOf (track->getVolumePlugin())
+                        : -1;
+
+    INFO ("pre=" << pre << " post=" << post << " vol=" << vol << " fader=" << fader);
+    REQUIRE (pre >= 0);
+    REQUIRE (post >= 0);
+    REQUIRE (fader >= 0);
+    CHECK (pre < post);
+
+    if (vol >= 0)
+    {
+        CHECK (post < vol);
+        CHECK (vol < fader);
+    }
+
+    plugins.clear();   // release our Ptr refs before the Edit is destroyed
+    session.close();
+}
+
+//==============================================================================
+// Makeup persists in the edit (plugin ValueTree) across save/open.
+TEST_CASE ("track makeup persists across save and open")
+{
+    auto dir = scratchDirectory ("gainstage-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Persist.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    session.setTrackMakeupDb (0, 6.0f);
+    REQUIRE (session.getTrackMakeupDb (0) == doctest::Approx (6.0f));
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getTrackMakeupDb (0) == doctest::Approx (6.0f));
+
+    session.close();
+}
+
+//==============================================================================
 // The limiter must be bypassed in OFFLINE RENDER: a stems master render with the
 // limiter ON must equal the one with it OFF (byte-for-byte).
 TEST_CASE ("limiter is bypassed during offline render (identical stem masters)")
@@ -3467,6 +3539,11 @@ TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
 
     CHECK (panel.getWidth() == 900);
     CHECK (panel.getHeight() == 400);
+
+    // Review #1: the panel passes MODEL indices; the first model track maps to the
+    // engine track `inputTrackIndices()[0]`.
+    panel.onTrackMakeup (1, 6.0f);
+    CHECK (session.getTrackMakeupDb (0) == doctest::Approx (6.0f));
 
     // The × handler removes the input (and unbinds its track).
     panel.onInputRemove (4);

@@ -5122,6 +5122,24 @@ namespace rrs
             }
         }
 
+        // R4: user FX must live in the FX zone — after the pre-FX tap and BEFORE
+        // the post-FX makeup/fader, otherwise the FX/F meters lie and the FX would
+        // not follow the fader.
+        ensureTrackGainStagePlugins();
+
+        {
+            auto* pre = findGainStagePlugin (trackIndex, 0);
+            auto* post = findGainStagePlugin (trackIndex, 1);
+            const int lower = pre != nullptr ? track->pluginList.indexOf (pre) + 1 : 0;
+            const int upper = post != nullptr ? track->pluginList.indexOf (post)
+                                              : track->pluginList.size();
+
+            if (pluginIndex < 0 || pluginIndex > upper)
+                pluginIndex = upper;
+
+            pluginIndex = juce::jlimit (lower, upper, pluginIndex);
+        }
+
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
         edit->restartPlayback();
@@ -7686,52 +7704,57 @@ namespace rrs
 
     void Session::ensureTrackGainStagePlugins()
     {
-        if (edit == nullptr || isRecording() || isConcertRecordingSession() || ensuringGainStage)
+        if (edit == nullptr || isRecording() || isConcertRecordingSession()
+            || edit->isRendering() || ensuringGainStage)
             return;
 
         struct Guard { bool& b; explicit Guard (bool& v) : b (v) { b = true; } ~Guard() { b = false; } }
             guard (ensuringGainStage);
 
-        for (auto* track : te::getAudioTracks (*edit))
+        const auto tracks = te::getAudioTracks (*edit);
+
+        for (int index = 0; index < tracks.size(); ++index)
         {
-            if (track == nullptr)
+            auto* track = tracks[index];
+
+            if (track == nullptr || isMidiTrack (*track))
                 continue;
 
             auto& list = track->pluginList;
-            const auto index = getAudioTracks (*edit).indexOf (track);
 
             // pre-FX tap FIRST
-            auto* pre = findGainStagePlugin (index, 0);
-
-            if (pre == nullptr)
+            if (findGainStagePlugin (index, 0) == nullptr)
                 if (auto plugin = edit->getPluginCache().createNewPlugin (
                         TrackGainStagePlugin::create (0)))
                     list.insertPlugin (plugin, 0, nullptr);
 
             // post-fader tap LAST
-            auto* fader = findGainStagePlugin (index, 2);
-
-            if (fader == nullptr)
+            if (findGainStagePlugin (index, 2) == nullptr)
                 if (auto plugin = edit->getPluginCache().createNewPlugin (
                         TrackGainStagePlugin::create (2)))
-                    list.insertPlugin (plugin, list.getPlugins().size(), nullptr);
+                    list.insertPlugin (plugin, list.size(), nullptr);
 
-            // post-FX makeup just BEFORE the track's volume/fader plugin
-            auto* post = findGainStagePlugin (index, 1);
-
-            if (post == nullptr)
+            // post-FX makeup just BEFORE the volume/fader (VCA fallback: before the
+            // fader tap if there is no volume plugin).
+            if (findGainStagePlugin (index, 1) == nullptr)
                 if (auto plugin = edit->getPluginCache().createNewPlugin (
                         TrackGainStagePlugin::create (1)))
                 {
-                    int insertAt = list.getPlugins().size();
-                    auto plugins = list.getPlugins();
+                    int insertAt = list.size();
 
                     if (auto* vol = track->getVolumePlugin())
                     {
-                        const auto volIndex = plugins.indexOf (vol);
+                        const auto volIndex = list.indexOf (vol);
 
                         if (volIndex >= 0)
                             insertAt = volIndex;
+                    }
+                    else if (auto* fader = findGainStagePlugin (index, 2))
+                    {
+                        const auto faderIndex = list.indexOf (fader);
+
+                        if (faderIndex >= 0)
+                            insertAt = faderIndex;
                     }
 
                     list.insertPlugin (plugin, insertAt, nullptr);
@@ -7771,6 +7794,7 @@ namespace rrs
 
         if (auto* post = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 1)))
         {
+            m.postFxAvailable = true;
             m.makeupDb = post->getMakeupDb();
             m.postFxPeakDb = post->peekOutputPeakDb();
             m.postFxRmsDb = post->peekOutputRmsDb();
@@ -7778,6 +7802,7 @@ namespace rrs
 
         if (auto* fader = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 2)))
         {
+            m.postFaderAvailable = true;
             m.postFaderPeakDb = fader->peekOutputPeakDb();
             m.postFaderRmsDb = fader->peekOutputRmsDb();
         }

@@ -36,8 +36,13 @@ namespace rrs
     void TrackGainStagePlugin::publish (std::atomic<float>& peak, std::atomic<float>& rms,
                                         float peakLin, float rmsLin) noexcept
     {
-        peak.store (peakLin, std::memory_order_relaxed);
-        rms.store (rmsLin, std::memory_order_relaxed);
+        // Max-hold with decay so the 20 Hz UI sees a held level between blocks
+        // instead of only the last block's value.
+        constexpr float decay = 0.92f;
+        const auto oldPeak = peak.load (std::memory_order_relaxed);
+        const auto oldRms = rms.load (std::memory_order_relaxed);
+        peak.store (juce::jmax (peakLin, oldPeak * decay), std::memory_order_relaxed);
+        rms.store (juce::jmax (rmsLin, oldRms * decay), std::memory_order_relaxed);
     }
 
     float TrackGainStagePlugin::peekInputPeakDb() const noexcept
@@ -113,6 +118,8 @@ namespace rrs
 
     te::Plugin::BusLayout TrackGainStagePlugin::getBusses() const
     {
-        return te::Plugin::BusLayout::singleStereoInOut();
+        // Channel-agnostic pass-through: the tap/makeup work on whatever the track
+        // bus carries (mono/stereo/multi).
+        return te::Plugin::BusLayout::singlePassThrough();
     }
 }

@@ -1184,6 +1184,8 @@ namespace rrs
         struct GainStageMeters
         {
             bool preFxAvailable = false;
+            bool postFxAvailable = false;
+            bool postFaderAvailable = false;
             float preFxPeakDb = -100.0f, preFxRmsDb = -100.0f;
             float postFxPeakDb = -100.0f, postFxRmsDb = -100.0f;
             float postFaderPeakDb = -100.0f, postFaderRmsDb = -100.0f;

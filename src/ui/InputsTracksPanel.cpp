@@ -100,6 +100,9 @@ namespace rrs
 
         void setMeter (float db)
         {
+            if (! isShowing())
+                return;
+
             const bool clipping = db > -0.1f;
 
             if (clipping != clip.isVisible())
@@ -322,27 +325,34 @@ namespace rrs
             dupe.setVisible (isDupe);
             armedState = track.armed;
 
+            const auto engineIndex = panel.engineIndexForModel (index);
+            const auto gs = engineIndex >= 0 ? panel.session.getGainStageMeters (engineIndex)
+                                             : Session::GainStageMeters {};
+
             // R4 gain staging readout (pure hint, never auto-applied).
             if (! makeup.isMouseButtonDown())
             {
-                const auto current = panel.session.getTrackMakeupDb (index);
+                const auto current = engineIndex >= 0 ? panel.session.getTrackMakeupDb (engineIndex)
+                                                      : 0.0f;
 
                 if (std::abs ((float) makeup.getValue() - current) > 0.01f)
                     makeup.setValue (current, juce::dontSendNotification);
             }
 
-            const auto gs = panel.session.getGainStageMeters (index);
+            makeup.setEnabled (gs.postFxAvailable);
+
             const auto fmt = [] (bool ok, float db)
             {
                 return ok ? juce::String (db, 1) : juce::String ("--");
             };
 
             gains.setText ("P " + fmt (gs.preFxAvailable, gs.preFxPeakDb)
-                               + "  FX " + fmt (true, gs.postFxPeakDb)
-                               + "  F " + fmt (true, gs.postFaderPeakDb),
+                               + "  FX " + fmt (gs.postFxAvailable, gs.postFxPeakDb)
+                               + "  F " + fmt (gs.postFaderAvailable, gs.postFaderPeakDb),
                            juce::dontSendNotification);
 
-            const bool loss = gs.preFxAvailable && gs.postFxPeakDb < gs.preFxPeakDb - 3.0f;
+            const bool loss = gs.preFxAvailable && gs.postFxAvailable
+                           && gs.postFxPeakDb < gs.preFxPeakDb - 3.0f;
 
             if (lossTimer.update (loss, 50.0))
             {
@@ -665,8 +675,23 @@ namespace rrs
 
     void InputsTracksPanel::onTrackMakeup (int trackIndex, float db)
     {
-        session.setTrackMakeupDb (trackIndex, db);
-        refreshStructure();
+        const auto engineIndex = engineIndexForModel (trackIndex);
+
+        if (engineIndex >= 0)
+            session.setTrackMakeupDb (engineIndex, db);
+
+        // No refreshStructure(): the row's 20 Hz update renders the new readout;
+        // rebuilding on every slider step aborted the drag (review #2).
+    }
+
+    int InputsTracksPanel::engineIndexForModel (int modelIndex) const
+    {
+        const auto indices = session.getInputTrackIndices();
+
+        if (modelIndex < 1 || modelIndex > indices.size())
+            return -1;
+
+        return indices[modelIndex - 1];
     }
 
     void InputsTracksPanel::onTrackArmed (int trackIndex, bool shouldArm)
