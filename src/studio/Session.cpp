@@ -712,15 +712,6 @@ namespace rrs
         return indices;
     }
 
-    bool Session::hasAnyAssignedInputTrack() const
-    {
-        for (auto index : inputTrackIndices())
-            if (readTrackMapping (index).layout != InputLayout::None)
-                return true;
-
-        return false;
-    }
-
     //==============================================================================
     // MIDI / instrument tracks (Epic 5)
     bool Session::isMidiTrack (const te::AudioTrack& track) const
@@ -1367,6 +1358,13 @@ namespace rrs
     {
         if (edit == nullptr)
             return false;
+
+#if RRS_STUDIO_TEST_HOOKS
+        // Reset per pass: a test asserting "this pass ran and left the device off" must
+        // see -1 when the pass did not reach the device. Without the reset the hook kept
+        // the value of an EARLIER pass and such an assertion could never fail.
+        monitorModeDuringApply = -1;
+#endif
 
         refreshMetersIfNeeded();
 
@@ -2497,19 +2495,6 @@ namespace rrs
         sendChangeMessage();
     }
 
-    tracktion::WaveInputDevice* Session::getSelectedWaveInputDevice() const
-    {
-        auto& dm = audio.deviceManager();
-
-        if (auto* device = dm.getDefaultWaveInDevice())
-            return device;
-
-        if (dm.getNumWaveInDevices() > 0)
-            return dm.getWaveInDevice (0);
-
-        return nullptr;
-    }
-
     bool Session::isTrackInputChannelAvailable (int trackIndex) const
     {
         // RT-2b #2: ONE authoritative predicate - available == "no problem".
@@ -2683,49 +2668,20 @@ namespace rrs
         return false;
     }
 
-    bool Session::applyMonitoringToDevices (bool shouldMonitor)
+    void Session::forceDeviceMonitorOff()
     {
-        const auto mode = shouldMonitor ? te::InputDevice::MonitorMode::on
-                                        : te::InputDevice::MonitorMode::off;
+        // The Tracktion DEVICE monitor is NEVER our monitoring path (owner decision
+        // 2026-12-10 / spec 1.14.0): the routing MON bus is. There is deliberately no
+        // "on" variant of this function — a caller cannot switch the device monitor on
+        // by accident. Tracktion itself creates input devices monitoring ON, so this
+        // covers EVERY wave input device, not only the ones the matrix references.
+        // `setMonitorMode` early-returns when the mode is already off (cheap, and it
+        // only restarts the transports when it really changes).
+        auto& dm = audio.deviceManager();
 
-        if (! shouldMonitor)
-        {
-            // OFF is unconditional and covers EVERY wave input device: the owner
-            // decision is that Tracktion's device monitor is never our monitoring
-            // path (the routing MON bus is), so a device the matrix does not
-            // reference must not keep monitoring either (Tracktion creates input
-            // devices monitoring ON). `setMonitorMode` early-returns when unchanged.
-            auto& dm = audio.deviceManager();
-            bool anyDevice = false;
-
-            for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
-                if (auto* device = dm.getWaveInDevice (i))
-                {
-                    anyDevice = true;
-                    device->setMonitorMode (mode);
-                }
-
-            return anyDevice;
-        }
-
-        std::set<te::InputDevice*> devices;
-
-        for (auto index : inputTrackIndices())
-            if (auto* device = resolveInputDeviceFor (readTrackMapping (index)))
-                devices.insert (device);
-
-        // The device-0 fallback is for the Epic-1 case (a live input track whose
-        // device is momentarily unresolved). It must NOT fire when every input
-        // track is unassigned (`None`), so an all-`None` session never monitors a
-        // foreign device (RT-4 M1).
-        if (devices.empty() && hasAnyAssignedInputTrack())
-            if (auto* fallback = getSelectedWaveInputDevice())
-                devices.insert (fallback);
-
-        for (auto* device : devices)
-            device->setMonitorMode (mode);
-
-        return ! devices.empty();
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+            if (auto* device = dm.getWaveInDevice (i))
+                device->setMonitorMode (te::InputDevice::MonitorMode::off);
     }
 
     void Session::enforceDeviceMonitorOff()
@@ -2741,7 +2697,7 @@ namespace rrs
         if (edit == nullptr || isRecording() || modelTakeActive)
             return;
 
-        applyMonitoringToDevices (false);
+        forceDeviceMonitorOff();
     }
 
     bool Session::setMonitoringEnabled (bool shouldMonitor, bool confirmSpeakers)
@@ -3316,12 +3272,19 @@ namespace rrs
 
         // D33: `notes.json` is an AUDIT copy — written, never read as state. MERGE with
         // whatever is already there, so a routing edit does not erase blocks another
-        // writer owns (markers/track map from an import, pairs written earlier).
+        // writer owns (markers/track map from an import, pairs written earlier). The
+        // merge is at the SCHEMA level too: the raw JSON is the base and only the keys
+        // this writer owns are overwritten, so an unknown top-level key (e.g. a take
+        // sidecar's `session`) survives instead of being dropped by a typed round-trip.
         StudioProject::Notes notes;
         juce::String readError;
+        auto merged = juce::JSON::parse (studioDir.getChildFile ("notes.json"));
 
         if (! StudioProject::readNotesFile (studioDir, notes, readError))
             notes = StudioProject::Notes {};
+
+        if (merged.getDynamicObject() == nullptr)
+            merged = notes.toVar();   // nothing valid on disk: start from a fresh object
 
         notes.studioVersion = RAW_RADIO_STUDIO_VERSION;
         notes.sourceKind = "recording-session";
@@ -3334,12 +3297,20 @@ namespace rrs
         // sessions) never ran and the routing vanished with the session.
         notes.routing = routingAuditVar();
 
+        // An EMPTY model means "this session has not adopted one yet", so an existing
+        // `inputTrackModel` in the file (written by an earlier import / an earlier state)
+        // is deliberately LEFT ALONE: the audit copy must never lose a block because a
+        // transient live state has no model.
         if (! inputTrackModel.isEmpty())
             notes.inputTrackModel = inputTrackModel.toVar();
 
+        // Robust channel count: one model track per cm channel. The old
+        // `concertPairs.size() * 2` is wrong as soon as pairs and channels disagree
+        // (pairs are a stereo VIEW, the channel list is the session), e.g. after
+        // finalize when the plan is gone but the pairs remain.
         const int channels = concertRecorder != nullptr
                                  ? (int) concertRecorder->getPlan().getChannels().size()
-                                 : (int) concertPairs.size() * 2;
+                                 : (int) inputTrackModel.getTracks().size();
 
         if (channels > 0)
             notes.channelCount = channels;
@@ -3406,11 +3377,19 @@ namespace rrs
             }
         }
 
-        juce::String error;
+        // Write the merged object (typed blocks refreshed, unknown keys preserved).
+        auto fresh = notes.toVar();
 
-        if (! StudioProject::writeNotesFile (studioDir, notes, error))
+        if (auto* target = merged.getDynamicObject())
+            if (auto* source = fresh.getDynamicObject())
+                for (auto& property : source->getProperties())
+                    target->setProperty (property.name, property.value);
+
+        const auto file = studioDir.getChildFile ("notes.json");
+
+        if (! file.replaceWithText (juce::JSON::toString (merged, false)))
         {
-            lastError = error;
+            lastError = "Could not write the studio sidecar:\n" + file.getFullPathName();
             return false;
         }
 
@@ -6972,10 +6951,10 @@ namespace rrs
         // Hardware monitoring is a *device-level* setting (WaveInputDevice), not
         // part of the Edit, so it would survive the teardown below and leave the
         // microphone live-monitored in the "No session" state (feedback risk).
-        // Turn it off explicitly, before the early-out, so the Monitor button
+        // Force it off explicitly, before the early-out, so the Monitor button
         // also ends up OFF in the UI. This is a device teardown, not a user
         // preference change, so the remembered preference is left intact.
-        applyMonitoringToDevices (false);
+        forceDeviceMonitorOff();
 
         // The selection is transient UI state tied to the Edit: clear it before
         // the early-out so a later open/new never sees stale region bounds.
@@ -7368,7 +7347,9 @@ namespace rrs
         // renumbers its tracks. Matching by identity — the engine `itemID`, or
         // name+input for a legacy unbound track — gives the old index -> new index map
         // the routing must follow (a count-based shift would silently re-point sends).
-        const auto& previousTracks = inputTrackModel.getTracks();
+        // A COPY: the assignment below replaces `inputTrackModel`, which would leave a
+        // reference into the old vector dangling.
+        const auto previousTracks = inputTrackModel.getTracks();
         std::vector<int> oldToNew ((size_t) previousTracks.size() + 1, 0);  // 1-based
         std::vector<char> claimed (model.getTracks().size(), 0);
         bool trackStructureChanged = false;
@@ -7456,6 +7437,13 @@ namespace rrs
         }
 
         setInputTrackModel (model);
+
+        // A wholesale adoption REPLACES the model, so cells of the session it replaced
+        // must go: a sparse plan (e.g. hardware inputs 17/18) is preceded by the
+        // `studioDefault(2)` seed, and `REC 1,2` would otherwise linger in the audit and
+        // in the matrix even though inputs 1/2 are not part of this session. Disabling an
+        // input keeps its cell (that is a user decision) — removing it does not.
+        pruneRoutingToModel();
     }
 
     //==============================================================================
@@ -7556,7 +7544,13 @@ namespace rrs
         // FR-RTM-6: the MODEL refuses an illegal map, not the UI. Every cell is
         // re-validated here, so a headless caller that hand-built a model (a duplicate
         // `(receiver, source)`, an illegal tap/source, an off-grid level) cannot
-        // install it. Models built through `addSend`/presets/`fromVar` pass unchanged.
+        // install it.
+        //
+        // A model that came from `addSend`/presets/`fromVar` is already in the model's
+        // NORMALISED form (`fromVar` runs every cell through `addSend`: a REC/MAIN cell
+        // loses level/mute, a MON cell's tap is forced to its only legal value — an input
+        // `post-trim`, a track `post-fader` — and an off-grid level is snapped), so the
+        // copy taken here is byte-identical for those sources.
         routing::RoutingModel validated;
         juce::String refusal;
 
@@ -7918,7 +7912,7 @@ namespace rrs
         // only be switched on by an explicit user action (Monitor / Studio selector).
         monitoringMode = MonitoringMode::console;
         monitoringEnabled = false;
-        applyMonitoringToDevices (false);
+        forceDeviceMonitorOff();
     }
 
     void Session::setMonitoringMode (MonitoringMode mode)

@@ -11124,15 +11124,34 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
         CHECK (tracks->size() == 2);
         CHECK (object->getProperty ("channelCount") == 2);
 
-        // the adopted concert model brought the FR-RTM-16 defaults: REC covers every
-        // enabled input 1:1, MAIN every track (the old `adopt` skipped them entirely).
+        // The count alone proves nothing: `createOrOpenEdit` seeds `studioDefault(2)`
+        // (`REC 1,2` + `MAIN 1`) before `adopt` runs. What `adopt` must add are the cells
+        // for the ADOPTED model — here `MAIN 2` (the seed has one track) — and the cells
+        // must follow that model per source, not the seed.
         const auto& model = session.getInputTrackModel();
-        CHECK (routing->getProperty ("sends").getArray()->size()
-               == model.enabledInputs().size() + model.getTracks().size());
+        const auto& live = session.getRoutingModel();
+
+        REQUIRE (model.getTracks().size() == 2);
+        CHECK (live.sendsFor (Receiver::REC).size() == model.enabledInputs().size());
+        CHECK (live.sendsFor (Receiver::MAIN).size() == model.getTracks().size());
+
+        for (auto* input : model.enabledInputs())
+        {
+            REQUIRE (input != nullptr);
+            CHECK (live.findSend (Receiver::REC, { SourceKind::Input, input->hardwareInput })
+                   != nullptr);
+        }
+
+        for (int track = 1; track <= (int) model.getTracks().size(); ++track)
+            CHECK (live.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
+
+        CHECK (live.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
     }
 
     // A block this writer does not own (a marker list, as an import would write it) must
-    // survive a routing change: the copy is merged, never clobbered.
+    // survive a routing change: the copy is merged, never clobbered. The same holds for an
+    // UNKNOWN top-level key (e.g. a take sidecar's `session`), which a typed round-trip
+    // used to drop — the merge now starts from the raw JSON.
     {
         auto notes = readNotes();
         auto* object = notes.getDynamicObject();
@@ -11145,6 +11164,7 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
         marker->setProperty ("label", "Start");
         markers.add (juce::var (marker));
         object->setProperty ("markers", juce::var (markers));
+        object->setProperty ("session", "foreign-take-sidecar-token");
         REQUIRE (notesFile.replaceWithText (juce::JSON::toString (notes, false)));
     }
 
@@ -11177,9 +11197,81 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
         CHECK (object->getProperty ("markers").getArray()->size() == 1);
         CHECK (object->getProperty ("tracks").getArray() != nullptr);        // kept
         CHECK (object->getProperty ("tracks").getArray()->size() == 2);
+        // an unknown top-level key survives the schema merge
+        CHECK (object->getProperty ("session").toString() == "foreign-take-sidecar-token");
     }
 
     CHECK (snapshot.unchanged (root));
+
+    session.close();
+}
+
+//==============================================================================
+// Desirable (review delta): a wholesale `adopt` must PRUNE the cells of the session it
+// replaced. `createOrOpenEdit` seeds `studioDefault(2)` (`REC 1,2`), so a 1-channel
+// concert session would otherwise carry a `REC` cell for input 2 — visible in the matrix
+// and in the audit copy — although input 2 is not part of the session at all.
+TEST_CASE ("concert recording: adopting a smaller model prunes the seeded REC cells")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-live-prune");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "One Mic";
+    request.roles = { "kick" };
+
+    REQUIRE (session.beginConcertRecording (request));
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.enabledInputs().size() == 1);
+    REQUIRE (model.getTracks().size() == 1);
+
+    const auto& live = session.getRoutingModel();
+    CHECK (live.sendsFor (Receiver::REC).size() == 1);
+    CHECK (live.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (live.findSend (Receiver::REC, { SourceKind::Input, 2 }) == nullptr);
+    CHECK (live.sendsFor (Receiver::MAIN).size() == 1);
+
+    // The audit copy agrees (a stale `REC 2` there would be a wrong record of the matrix).
+    const auto notesFile = session.getConcertSessionRoot().getChildFile ("studio")
+                                                                  .getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    auto* object = notes.getDynamicObject();
+    REQUIRE (object != nullptr);
+    auto* rows = object->getProperty ("routing")
+                     .getDynamicObject()
+                     ->getProperty ("sends")
+                     .getArray();
+    REQUIRE (rows != nullptr);
+    CHECK (rows->size() == 2);   // REC 1 + MAIN 1
+
+    for (auto& entry : *rows)
+    {
+        auto* cell = entry.getDynamicObject();
+        REQUIRE (cell != nullptr);
+
+        if (cell->getProperty ("receiver").toString() != "rec")
+            continue;
+
+        CHECK ((int) cell->getProperty ("source") == 1);
+    }
 
     session.close();
 }
@@ -11189,8 +11281,8 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
 // concert session gets the FR-RTM-16 defaults instead of keeping the studio-default
 // matrix of whatever session ran before. This covers the import/reopen migration path;
 // the live-recording path is covered by «the routing audit copy is written for a LIVE
-// session» above (a fresh session there starts with an EMPTY routing, so its 4 cells can
-// only come from `adopt`).
+// session» above, which checks the cells per source against the ADOPTED model (a fresh
+// session is NOT unrouted — the `studioDefault(2)` seed is there before `adopt`).
 TEST_CASE ("concert session: adopting the concert model brings the default routing cells")
 {
     using namespace rrs::routing;

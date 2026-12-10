@@ -787,9 +787,6 @@ namespace rrs
             with persist=false does not write the edit). */
         int getSaveInvocationCountForTest() const noexcept      { return saveInvocationCount; }
 
-        /** Returns the wave input device currently assigned to track 0. */
-        tracktion::WaveInputDevice* getSelectedWaveInputDevice() const;
-
         /** True when the current audio device actually carries the track's mapped
             input channel. RT-2: false means "channel not on the device" — no
             device is silently substituted for it. NOTE (RT-4): an unassigned
@@ -1422,10 +1419,6 @@ namespace rrs
             a session with no markers treats track 0 as the input track). */
         juce::Array<int> inputTrackIndices() const;
 
-        /** True when at least one input track has an assigned (non-`None`) input
-            (RT-4): the monitoring device-0 fallback must not fire otherwise. */
-        bool hasAnyAssignedInputTrack() const;
-
         /** The spans (start + length + track) of the ASSIGNED input tracks, skipping
             `excludeTrack`. The single occupancy source for the RT-6 conflict check
             and the RT-8 Channel menu. Derived from the tracks' SAVED mappings (see
@@ -1478,9 +1471,13 @@ namespace rrs
             piano-roll edits to the clip bounds). 0 when the clip is invalid. */
         double midiClipLengthInBeats (const tracktion::MidiClip&) const;
 
-        /** Applies the user's monitoring preference to every input device.
-            Returns false when no input device is available to act on. */
-        bool applyMonitoringToDevices (bool shouldMonitor);
+        /** Forces the Tracktion DEVICE monitor OFF on every wave input device. It is
+            never our monitoring path (the routing MON bus is) and there is deliberately
+            no "on" counterpart, so B2 cannot come back by accident. Idempotent
+            (`setMonitorMode` early-returns when unchanged), but a real change restarts
+            the transports — use `enforceDeviceMonitorOff()` on paths that may run
+            during a take. */
+        void forceDeviceMonitorOff();
 
         void writeInterruptionMarker();
         void clearInterruptionMarker();
