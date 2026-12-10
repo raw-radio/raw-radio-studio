@@ -76,9 +76,13 @@ service (finished recordings are uploaded by hand, outside the app).
 - **Track/master metering is 2 channels** (L/R), drawn as **one bar** showing `max(L,R)` — no
   separate L/R bars yet (specified as FR-MET-1/2, stage R4). The **recording input meters** (up to 32
   physical channels, Epic 9 R2/R2b) are a separate subsystem and are already per-channel.
-- **No master limiter yet.** The mix path has only the unconditional **−1 dBFS** output clamp
-  (FR-CAP-27); the library-component master limiter with a −1.0 dBTP ceiling and GR indication is
-  specified ([§3.11.3](docs/STUDIO_SPEC.md#3113-master-limiter-fr-lim-16)) but not implemented (R4).
+- **Output protection is the master plugin, not a device-callback clamp.** The former
+  «unconditional −1 dBFS clamp in the last device callback» could not work (Tracktion writes the real
+  output buffer; our callbacks receive a temporary one) and is **withdrawn** (FR-CAP-27, revised
+  2026-12-10). Protection is a **master-plugin** component ([§3.11.3](docs/STUDIO_SPEC.md#3113-master-limiter-fr-lim-16)):
+  `LIM off` = always-on hard ceiling **0 dBFS**, `LIM on` = user ceiling (default **−1.0 dBFS**,
+  range **0…−6**), **bypassed in offline render** (level is set by the R6 normalisation). Specified
+  but **not implemented yet** (R4-8).
 - **Zoom is user-controlled now, but the SLA is unproven.** The arrangement window is a persisted
   user view (Cmd/Ctrl+wheel zoom at the pointer, Shift+wheel pan, `F` Fit, `Shift+F` follow) and is no
   longer re-fitted when the session grows (Epic 9 R3, `d91b3b2`); peak caching and the 18-channel
@@ -114,8 +118,9 @@ service (finished recordings are uploaded by hand, outside the app).
   [`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md).
 - **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
   never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
-  shows an acoustic-loop warning, and the studio output is hard-limited at −1 dBFS. Speakers with an
-  open microphone are how you get feedback.
+  shows an acoustic-loop warning, and the studio output is protected by the master-plugin limiter
+  (`LIM off` = hard 0 dBFS ceiling, `LIM on` = the user ceiling; bypassed in offline renders).
+  Speakers with an open microphone are how you get feedback.
 - **Per-track output routing to arbitrary output pairs is out of scope** — the mix plays through the
   studio master (Out 1/2); master and submix-folder (bus) outputs still cannot be routed to a
   specific physical output pair.
