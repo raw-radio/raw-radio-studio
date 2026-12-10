@@ -120,11 +120,12 @@
   адрес и логин хранятся в приватной заметке и в публичные доки не переносятся): Release + ASan
   `ctest` — это гейт 2 `docs/DEVELOPMENT.md` §1 и единственный источник канонических чисел.
   Локальная сборка на Mac **разрешена и проверена** с throttling (`scripts/local-macos-build.sh`:
-  Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache) — быстрый смоук
-  «компиляция/линковка/`ctest`». Замер одной машины (Apple Silicon, 10 ядер/16 ГБ): холодная
+  Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, `--test` | `--test-all`, ccache) —
+  быстрый смоук «компиляция/линковка/`ctest`». Замер одной машины (Apple Silicon, 10 ядер/16 ГБ): холодная
   сборка 264 целей **49 мин 13 с** при `-j 2`, инкремент 15 целей **336 с**, без изменений **2 с**,
-  для инкремента лучше `--jobs 4`; на Mac осмыслен только unit-бинарь (integration виснет без
-  CoreAudio). Это не замена Linux-прогону и не основание для чисел NFR.
+  для инкремента лучше `--jobs 4`. На Mac — `--test`: unit-бинарь + два device-free чека
+  (`concert_check_helpers`, `ui_ascii`, `CTEST_FAST_TIMEOUT` 300 с); полный прогон — `--test-all`
+  (`CTEST_TIMEOUT` 900 с) и только на Linux-машине (integration виснет без CoreAudio-контекста). Это не замена Linux-прогону и не основание для чисел NFR.
 - **RT-safety**: никаких аллокаций/локов/логов/`fsync` на аудио-колбэке — только передача буфера в
   writer-поток (NFR-CAP-3 / NFR-P-5).
 - **DCO** (`git commit -s`), AGPLv3, пины движка не двигаются, плагины **не бандлятся**.
