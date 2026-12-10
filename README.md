@@ -235,7 +235,8 @@ raw-radio-studio --bench-project <session|edit> [--seconds N]
 
 Unit tests (`raw_radio_studio_tests`, 143 cases) and headless integration tests
 (`raw_radio_studio_integration_tests`, 160 cases; linked against the real engine with no
-audio device) run via CTest, together with the headless helpers
+audio device) run via CTest — case counts as of `915bb86`, taken from the author's run, not
+re-measured for this file — together with the headless helpers
 (`raw_radio_studio_open_project_verify`, `…_concert_churn`, `…_concert_churn_skip`,
 `…_concert_device_loss`, `…_concert_device_loss_skip`, `…_playback_selftest`,
 `…_inputs_selftest`, `…_rebuild_from_record`, `…_ui_ascii` — **11 CTests in total**: 2 test
