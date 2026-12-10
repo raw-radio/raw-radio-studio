@@ -773,8 +773,8 @@ routing.
 > off = 0 dBFS / on = ceiling), on the
 > Inputs/Tracks model of R2b (one input per track, duplicate takes allowed) and on the Epic 3
 > routing surface (per-track output assignment, submix folders, cue sends —
-> `src/ui/RoutingPanel.{h,cpp}`, labelled **`Outputs`** since 1.14.0; files and classes keep their
-> names), which it **does not replace**.
+> `src/ui/RoutingPanel.{h,cpp}`, labelled **`Outputs`** from the R4b UI package on (earlier
+> builds: `Routing`); files and classes keep their names), which it **does not replace**.
 
 #### 3.15.1 Why a matrix — and why it is not the console
 
@@ -850,7 +850,8 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 
 **Naming (owner decision 2026-12-10).** The name **`Routing`** belongs to the matrix tab above. The
 existing Epic 3 overlay — `src/ui/RoutingPanel.{h,cpp}`, heading «Routing & Cue Mixes», action-row
-button `Routing` — is renamed **`Outputs`** (heading **«Outputs, Submixes & Cues»**): it keeps its
+button `Routing` — is renamed **`Outputs`** (heading **«Outputs, Submixes & Cues»**), a change that
+ships with the **R4b UI package**; until it lands, every build still shows `Routing`. It keeps its
 content (per-track hardware output, submix folders, cue mixes) and only the visible label changes;
 **files and classes are not renamed**. UI strings stay ASCII (`tools/check_ui_ascii.py`).
 
@@ -876,8 +877,8 @@ window.
   FR-RTM-7).
 - **Not in R4b:** loudness metering and LUFS/true-peak targets (R6, FR-MST-1/2); per-track routing
   to arbitrary **XR18 output pairs** (§3.10.7, `later`); MIDI/OSC control of the routing (FR-RTM-15).
-- **Unchanged:** the Epic 3 `RoutingPanel` (track output, submix, cue sends — now labelled
-  **`Outputs`**, §3.15.4) and the mixer of
+- **Unchanged:** the Epic 3 `RoutingPanel` (track output, submix, cue sends — labelled
+  **`Outputs`** from the R4b UI package, `Routing` before that, §3.15.4) and the mixer of
   [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned); the routing layer
   composes with them and does not duplicate their controls.
 
@@ -1268,7 +1269,7 @@ components; Tracktion Engine supplies no UI.
 | **Transport bar** | Play/stop/record, position, tempo, metronome, latency/buffer indicator. | Epic 1 |
 | **Arrangement view** | Tracks as lanes; clips on a timeline; playhead; arm/solo/mute per track. | Epic 1 (minimal) → Epic 4 |
 | **Input / device panel** | Select audio device, buffer size, sample rate, channel mapping per track. | Epic 1 |
-| **Monitor / cue panel** | Configure monitoring and per-performer cue mixes (software). | Epic 1 basic → Epic 3 (basic UI — the panel is labelled `Outputs` since 1.14.0; send matrix pending) |
+| **Monitor / cue panel** | Configure monitoring and per-performer cue mixes (software). | Epic 1 basic → Epic 3 (basic UI — the panel is labelled `Outputs` from the R4b UI package, `Routing` in earlier builds; send matrix pending) |
 | **Mixer view** | Faders, pans, mutes, solos, sends, meters, plugin slots. | Epic 2/3 → Epic 9 **R4** (stereo L/R meters, link-pair strips — §3.11) |
 | **Plugin browser** | Scan/browse/insert VST3/LV2/AU; presets. | Epic 3 |
 | **Editor (clip/comp)** | Trim/split/fade/comp/time-stretch. | Epic 4 |
@@ -2214,7 +2215,8 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   overlay opened by the `Monitor` button** (not a column, not a tab; the working view stays on screen).
   The name **`Routing`** belongs to the matrix tab; the existing Epic 3 overlay
   (`src/ui/RoutingPanel.{h,cpp}`, «Routing & Cue Mixes») is renamed **`Outputs`** («Outputs, Submixes &
-  Cues») — labels only, **files and classes are not renamed**. The shared boundaries (§3.15.5) and the
+  Cues») — labels only, **files and classes are not renamed**. The label change ships with the **R4b
+  UI package**; until then the build still shows `Routing`. The shared boundaries (§3.15.5) and the
   §6.2 screen inventory say so.
 - **Status of §3.15 restated:** the model half — `RoutingModel`, its Edit-state persistence, the
   presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`) — is **in the tree** and was

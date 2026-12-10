@@ -115,7 +115,8 @@
 
 ### 0.5 Инженерные правила
 
-- **Сборки, тесты, GUI — только на Linux-боксе** `il@192.168.2.105`. На macOS **не собирать**.
+- **Сборки, тесты, GUI — только на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>`;
+  адрес и логин хранятся в приватной заметке и в публичные доки не переносятся). На macOS **не собирать**.
 - **RT-safety**: никаких аллокаций/локов/логов/`fsync` на аудио-колбэке — только передача буфера в
   writer-поток (NFR-CAP-3 / NFR-P-5).
 - **DCO** (`git commit -s`), AGPLv3, пины движка не двигаются, плагины **не бандлятся**.
@@ -1381,11 +1382,12 @@ per-input метры — из R2-7; панель записи R2-8 (полосы
 > неверно. `lissa` — **4 канала × 55:45**; 18 каналов — входы XR18 и синтетическая фикстура для
 > нагрузочного теста. См. `EPIC9_GAPS.md` §4.
 
-**Ручная проверка на боксе:**
+**Ручная проверка на боксе** (`<build-user>@<build-host>` — SSH-таргет сборочной машины, в публичных
+доках не указывается):
 
 ```bash
-ssh il@192.168.2.105 'cd ~/projects/raw-radio/src && cmake --build ../build --parallel 12'
-ssh il@192.168.2.105 'DISPLAY=:0 ~/projects/raw-radio/build/raw_radio_studio_artefacts/Release/raw-radio-studio --open-project <cm-project>'
+ssh <build-user>@<build-host> 'cd ~/projects/raw-radio/src && cmake --build ../build --parallel 12'
+ssh <build-user>@<build-host> 'DISPLAY=:0 ~/projects/raw-radio/build/raw_radio_studio_artefacts/Release/raw-radio-studio --open-project <cm-project>'
 ```
 
 ### 4.3 Срез R2b «записать вокал под минус» (R2b)

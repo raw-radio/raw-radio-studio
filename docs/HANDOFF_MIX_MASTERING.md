@@ -17,7 +17,7 @@
 | Ревью `7691d63..660b3fa` | **`changes requested`** на `660b3fa` (2026-12-10) — сборка **не утверждена**, фиксы отдельным пакетом (§4) |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
-| Локальные гейты | Только удалённая Linux-машина `il@192.168.2.105`, каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`; **на macOS не собирать** |
+| Локальные гейты | Только удалённая Linux-машина (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`; **на macOS не собирать** |
 | CTest | **10 тестов** (`test_studio`, `test_integration` + 8 headless-хелперов), Release и ASan — **по отчётам агентов, здесь не перепроверялось** |
 
 Тесты по отчётам агентов (в этом хендоффе **не перепрогонялись**): unit **112** кейсов,

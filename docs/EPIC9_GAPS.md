@@ -723,8 +723,8 @@ the `kill -9` drill (R2) are untouched by G0.
   cases (111 before `d91b3b2`) / integration 121 cases; Release 10/10 and ASan 10/10 after `64d8375`; earlier commits
   `fcb2af7`, `f8b018c`, `810b091` were gated by CI because the Linux box was unreachable.
 - **Not run here:** builds and `ctest` (project rule: no builds on macOS — a full JUCE/Tracktion
-  build paralyses the working Mac; the suites run on the remote Linux box,
-  `il@192.168.2.105`, `~/projects/raw-radio/`). No number in this document is inferred: «not
+  build paralyses the working Mac; the suites run on the remote Linux build machine,
+  `~/projects/raw-radio/`). No number in this document is inferred: «not
   measured» means exactly that.
 - **Acceptance evidence:** R1 — owner, macOS 2026-12-06 (§1.6), CI run `47644052759` at `e3e501f`.
   R2/R2b — R2-A sub-stages accepted by the implementing agent's local gates (Release + ASan 10/10)
