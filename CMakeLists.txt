@@ -484,6 +484,15 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
                 $<TARGET_FILE:raw_radio_studio>)
 
+    # The shared `classify_failure()` of the concert helpers is what decides
+    # SKIP (this machine cannot run the check) vs FAIL (a real regression). Pin it:
+    # a classifier that excuses too much would turn every red run green. Pure
+    # stdlib `unittest` on string fixtures — no binary, no audio device, so it runs
+    # everywhere Python is found (including the macOS/ubuntu CI runners).
+    add_test(NAME raw_radio_studio_concert_check_helpers
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_concert_check_helpers.py")
+
     # The churn check must SKIP (not fail) on a machine without a usable input:
     # assert that classifier against a stub binary that reports "no device".
     set(_rrs_fake_no_device "${CMAKE_CURRENT_BINARY_DIR}/fake-no-input-device.sh")

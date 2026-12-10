@@ -12,12 +12,9 @@ Standard library only (the helpers themselves are stdlib-only and run from
 `tests/`, so there is no extra framework to install). Exit code 0 = all cases
 passed, 1 = at least one failed.
 
-NOTE: not registered in CMakeLists.txt yet — that file is outside this change's
-scope. Add, next to the other `check_concert_*` entries:
-
-    add_test(NAME raw_radio_studio_concert_check_helpers
-        COMMAND ${Python3_EXECUTABLE}
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_concert_check_helpers.py")
+Registered as CTest `raw_radio_studio_concert_check_helpers` in `CMakeLists.txt`
+(next to the other `check_concert_*` entries), so `ctest` runs it everywhere
+Python is found — it needs no binary and no audio device.
 """
 
 import os
