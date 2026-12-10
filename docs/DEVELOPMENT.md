@@ -30,8 +30,28 @@ Notes:
   default with `--jobs N`, `--test`, `--clean`, `--help`, ccache). Its purpose is a fast
   compile/link/`ctest` smoke loop **while writing code**. It does **not** replace gate 2: the macOS
   build is one platform in one configuration, its run is not evidence for an NFR, and the canonical
-  Release + ASan `ctest` numbers come only from the Linux build machine. The script's own timings
-  are recorded only after a real measurement.
+  Release + ASan `ctest` numbers come only from the Linux build machine.
+- **Measured timings of one machine — not a norm.** Apple Silicon, 10 cores, 16 GB, at `-j 2`:
+  cold run — configure **105 s**, build of 264 targets **49 min 13 s**, `build-macos/` 225–227 MB,
+  ccache 276 calls / 65 hits (23.55 %, all preprocessed); warm run — configure 8–9 s, **336 s** for
+  an incremental change touching 15 targets, **2 s** with nothing to do. The machine stayed usable:
+  load 6.0–6.7 at peak, swap 566–574 MB of 2048 and flat, `ps -A` latency 36–41 ms, no thermal
+  warnings. Treat these as a data point for this Mac, never as an acceptance number or a budget.
+- **Parallelism.** `--jobs 4` is recommended for **incremental** runs (≈2× faster, 4 of 10 cores on
+  that machine); keep the cold build at the default `-j 2`. Above 4 the gain was < 10 % — the build
+  becomes link/memory bound. Re-check `--jobs 4` on a second incremental run before treating it as
+  settled.
+- **CMake 4.5.1 is fine for this tree.** The repo minimums are 3.10 / 3.15–3.20 / 3.22, and a real
+  configure on 4.5.1 succeeded: the `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` fallback baked into the
+  script was not needed, and a `cmake@3` install is not required. Keep the fallback as a safety net.
+- **On a Mac run the unit binary; the integration suite belongs to the Linux machine.** The headless
+  integration binary cannot bring up a CoreAudio context (no `Info.plist` / permission), so
+  `tracktion::engine::DeviceManager::addContext` blocks — the run hangs instead of failing. The
+  script therefore passes a per-test timeout (`CTEST_TIMEOUT`, default **900 s**); even with it the
+  integration suite is not a Mac smoke test, and two recorder cases (`concert_churn`,
+  `concert_device_loss`) go red instead of skipping on a 1-input built-in microphone — the
+  skip classifier in `tests/check_concert_*.py` only understands "no device", not "too few
+  channels" (follow-up for the owner of `tests/`).
 - **A green CI is not a review.** Gates 2 and 4 prove that the code compiles and the suite passes;
   they do not see contract regressions, missing guards or wrong-by-design behaviour.
 - **Why the review no longer waits for CI.** A full CI run is long, and it added a fixed delay in
@@ -54,7 +74,9 @@ A task is done only when **every** box below is ticked. A stage is done when all
 - [ ] Full `ctest` green on the Linux build machine in **Release** *and* **ASan** — the canonical
       numbers; no test silently turned off or weakened to make it pass (skips that require a device
       keep exit 0, see `README.md` §Tests). A local macOS build (`scripts/local-macos-build.sh`) is
-      an optional smoke check, not evidence for this box.
+      an optional smoke check, not evidence for this box — and on a Mac only the **unit** binary is
+      meaningful (`--test` uses `CTEST_TIMEOUT`; the integration suite blocks without a CoreAudio
+      context, `DEVELOPMENT.md` §1).
 - [ ] **RT-safety**: nothing allocates, locks, logs or `fsync`s on the audio callback — work is
       handed to the message thread (`AGENTS.md` iron rule 3).
 - [ ] New pure computation (frames↔seconds, zoom/snap, fader/pan law, link pairs, loudness

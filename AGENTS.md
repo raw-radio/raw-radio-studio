@@ -34,8 +34,17 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
 - **Local macOS builds are allowed — throttled, and as a smoke check only.** `scripts/local-macos-build.sh`
   wraps the build with Ninja into `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2` by default
   (`--jobs N`, `--test`, `--clean`, `--help`) and ccache: a fast compile/link/`ctest` loop while
-  writing code. It never launches the built app and never packages. If the script is missing in a
-  given checkout, run the CMake commands above with `-j 2` and `nice` — same intent.
+  writing code. It never launches the built app and never packages.
+- **Measured once on an Apple Silicon Mac (10 cores, 16 GB), not a norm:** cold `-j 2` — configure
+  105 s, build 264 targets 49 min 13 s, `build-macos/` ≈225 MB, ccache 23.55 % hits; warm — configure
+  8–9 s, 336 s for 15 changed targets, 2 s with nothing to do; load 6.0–6.7, swap flat at ≈570 MB of
+  2048, `ps -A` latency 36–41 ms, no thermals. `--jobs 4` is recommended for **incremental** runs
+  (≈2× faster, 4 of 10 cores); the cold build stays at `-j 2` (above 4 the gain is < 10 %).
+- **On a Mac, `--test` is the unit binary only.** The headless integration binary cannot create a
+  CoreAudio context (no `Info.plist` / permission) and blocks in
+  `DeviceManager::addContext`, so the script passes `CTEST_TIMEOUT` (default 900 s); the integration
+  suite belongs to the Linux machine. Two recorder cases go red instead of skipping on a 1-input
+  built-in microphone (the skip classifier understands "no device", not "too few channels").
 - **Canonical numbers come only from the remote Linux build machine** — Release + ASan `ctest` is
   gate 2 of [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1. A macOS build is one platform in one
   configuration: it is **not** evidence for an NFR and does **not** replace that gate, nor CI.
@@ -45,6 +54,8 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
 ## Gotchas
 
 - Linux ALSA `hw` is **exclusive**: PipeWire/PulseAudio holding it → `EBUSY`; **no fallback**.
+- **CMake 4.5.1 configures this tree** (minimums 3.10/3.15–3.20/3.22); the script's
+  `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` fallback was not needed — `cmake@3` is not required.
 - **One audio device at a time** (single input + single output; one clock).
 - Plugins host **in-process** (only scan is out-of-process); a crash can take down the host.
 - **VST2 / CLAP unsupported**; LV2 opt-in (`-DRAW_RADIO_STUDIO_ENABLE_LV2=ON`).
