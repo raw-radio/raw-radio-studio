@@ -18,8 +18,10 @@ a driver drop looks like). The session must:
   * flush the journal at least every 2 s while recording (FR-CAP-9/12) — checked
     from the event timestamps.
 
-Skips (exit 0) with no usable input device, with zero captured frames, or when
-the loss could not be injected.
+Skips (exit 0) with no usable input device, with a device that exposes fewer
+input channels than the two-channel take needs (a built-in laptop microphone
+exposes 1 — see `concert_check_helpers.classify_failure`), with zero captured
+frames, or when the loss could not be injected.
 """
 
 import json
@@ -28,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 import wave
+
+from concert_check_helpers import FAIL, classify_failure
 
 MAX_JOURNAL_GAP_SECONDS = 2.5
 
@@ -80,11 +84,10 @@ def main() -> int:
         combined = (run.stdout or "") + (run.stderr or "")
 
         if run.returncode != 0:
-            lowered = combined.lower()
+            verdict, reason = classify_failure(combined)
 
-            if ("no audio input device" in lowered or "did not settle" in lowered
-                    or "no input device" in lowered):
-                return skipped("no usable audio input device on this machine")
+            if verdict != FAIL:
+                return skipped(reason)
 
             print(f"record-session failed ({run.returncode}):", file=sys.stderr)
             print(combined, file=sys.stderr)
@@ -214,4 +217,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+
+    # `--expect-skip` is used by the CMake `*_skip` cases with a stub binary; it
+    # must ASSERT the skip, otherwise a regression in the classifier stays green.
+    if code != 0 and "--expect-skip" in sys.argv[1:]:
+        print("expected SKIP but check_concert_device_loss.py failed", file=sys.stderr)
+        sys.exit(3)
+
+    sys.exit(code)

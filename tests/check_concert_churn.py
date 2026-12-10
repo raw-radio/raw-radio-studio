@@ -18,8 +18,12 @@ Asserts:
   * the recorded duration is >= requested - the reported gaps (no silent loss),
   * the journal carries `take.gap`, and the staging `.take/` directory is gone.
 
-Skips (exit 0) when the machine has no usable input device — the test is about
-the recorder's restart logic, not about the sound card.
+Skips (exit 0) when the machine cannot run the check — no usable input device,
+or a device that exposes fewer input channels than the take needs (this check
+records one channel, so a laptop microphone is fine; the shared classifier in
+`concert_check_helpers.classify_failure` handles the multi-channel case for
+`check_concert_device_loss.py`). The test is about the recorder's restart logic,
+not about the sound card.
 
 Exit code 0 = passed or skipped; 1 = a check failed.
 """
@@ -30,6 +34,8 @@ import subprocess
 import sys
 import tempfile
 import wave
+
+from concert_check_helpers import FAIL, classify_failure
 
 # Fraction of (requested - gaps) that must be on disk. The gap itself is a
 # wall-clock ESTIMATE (loss -> first frame of the new segment) and does not
@@ -136,11 +142,10 @@ def main() -> int:
         combined = (run.stdout or "") + (run.stderr or "")
 
         if run.returncode != 0:
-            lowered = combined.lower()
+            verdict, reason = classify_failure(combined)
 
-            if ("no audio input device" in lowered or "did not settle" in lowered
-                    or "no input device" in lowered):
-                return skipped("no usable audio input device on this machine")
+            if verdict != FAIL:
+                return skipped(reason)
 
             print(f"record-session failed ({run.returncode}):", file=sys.stderr)
             print(combined, file=sys.stderr)
@@ -286,4 +291,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+
+    # `--expect-skip` is used by the CMake `*_skip` cases with a stub binary; it
+    # must ASSERT the skip, otherwise a regression in the classifier stays green.
+    if code != 0 and "--expect-skip" in sys.argv[1:]:
+        print("expected SKIP but check_concert_churn.py failed", file=sys.stderr)
+        sys.exit(3)
+
+    sys.exit(code)
