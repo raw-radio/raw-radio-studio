@@ -66,6 +66,9 @@ namespace rrs
 
     void MeterPanel::timerCallback()
     {
+        if (! isShowing())
+            return;
+
         // IN mode shows the ENABLED model inputs (XR18: all of them), each read by
         // its own hardware slot (`hardwareInput - 1`). The old code derived 1-2 bars
         // from track 0's layout and read slots 0/1 only, so a signal on 14/15/16

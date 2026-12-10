@@ -40,17 +40,9 @@ namespace rrs
             || rc.bufferNumSamples <= 0)
             return;
 
-        limiter.setEnabled (limiterEnabled.get());
-
-        // The plugin runs BEFORE `Edit::getMasterVolumePlugin()` in the graph, so
-        // compensate that gain: a +12 dB master needs an internal threshold of
-        // (user ceiling - 12) to land the FINAL output at the ceiling.
-        float masterDb = 0.0f;
-
-        if (auto mv = edit.getMasterVolumePlugin())
-            masterDb = mv->getVolumeDb();
-
-        limiter.setCeilingDb ((float) (double) limiterCeilingDb.get() - masterDb);
+        // Respect the engine's own plugin bypass (user disabled the insert).
+        if (! isEnabled())
+            return;
 
         const auto start = juce::jmax (0, rc.bufferStartSample);
         const auto n = juce::jmin (rc.bufferNumSamples,
@@ -59,12 +51,34 @@ namespace rrs
         if (n <= 0)
             return;
 
+        // The plugin runs BEFORE `Edit::getMasterVolumePlugin()` in the graph, so
+        // compensate that gain: the FINAL output is what must hit the ceiling.
+        float masterDb = 0.0f;
+
+        if (auto mv = edit.getMasterVolumePlugin())
+            masterDb = mv->getVolumeDb();
+
         const auto channels = juce::jmin (rc.destBuffer->getNumChannels(), 32);
         float* pointers[32] {};
 
         for (int ch = 0; ch < channels; ++ch)
             pointers[ch] = rc.destBuffer->getWritePointer (ch) + start;
 
+        if (! limiterEnabled.get())
+        {
+            // Owner contract: with LIM OFF the output is still protected by a HARD
+            // clamp at 0 dBFS (final), i.e. internal 0 dB - master gain.
+            const auto hardCeiling = juce::Decibels::decibelsToGain (-masterDb);
+
+            for (int ch = 0; ch < channels; ++ch)
+                for (int i = 0; i < n; ++i)
+                    pointers[ch][i] = juce::jlimit (-hardCeiling, hardCeiling, pointers[ch][i]);
+
+            return;
+        }
+
+        limiter.setEnabled (true);
+        limiter.setCeilingDb ((float) (double) limiterCeilingDb.get() - masterDb);
         limiter.process (pointers, channels, n);
     }
 

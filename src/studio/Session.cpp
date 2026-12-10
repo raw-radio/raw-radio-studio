@@ -431,7 +431,12 @@ namespace rrs
         endRecordPassMutes();
         inputLevels.reset();
         deviceInputLevels.reset();
+        // Detach meter clients BEFORE the Edit (and its LevelMeasurer plugins) is
+        // destroyed, or the next detach reads freed measurers (ASan UAF on
+        // Open A -> New B).
+        detachMeters();
         detachDeviceMeters();
+        masterLimiterPlugin = nullptr;
         edit.reset();
 
         // A concert import belongs to the Edit being replaced; `openConcertSession`
@@ -1925,6 +1930,7 @@ namespace rrs
 
                 if (! buildConcertEdit (project))
                 {
+                    masterLimiterPlugin = nullptr;
                     edit.reset();
                     editFile = juce::File();
                     return false;
@@ -2766,6 +2772,10 @@ namespace rrs
         applyPendingMonitorChange();
         edit->getTransport().stop (false, false);
 
+        // Item 4: re-apply a model change deferred during the take now that the
+        // transport stopped (disarm/input edits must reach the engine).
+        applyPendingModelChanges();
+
         // Stop holds the playhead where it stopped (owner request): it does NOT
         // rewind. Returning to 0 is the job of the dedicated Go-to-start button
         // (`goToStart()`), so a take can be reviewed from its stop position and
@@ -2977,6 +2987,7 @@ namespace rrs
             if (track == nullptr)
             {
                 lastError = "Could not create the track for channel \"" + channel.role + "\".";
+                masterLimiterPlugin = nullptr;
                 edit.reset();
                 return false;
             }
@@ -7318,6 +7329,18 @@ namespace rrs
         gatedDevices.clear();
     }
 
+    void Session::applyPendingModelChanges()
+    {
+        if (! pendingModelApply || edit == nullptr || isRecording())
+            return;
+
+        pendingModelApply = false;
+        inputsConfigured = false;
+        applyInputTrackModelToEngine();
+        storeInputTrackModelInEdit();
+        sendChangeMessage();
+    }
+
     bool Session::applyInputTrackModelToEngine()
     {
         // RAII: `setTrackInputMapping` below must not run the engine->model
@@ -7346,7 +7369,12 @@ namespace rrs
         // deferred to the next configureTracks after stop — the old code applied
         // immediately and disarmed the track being written (the take was cut).
         if (isRecording())
+        {
+            // Item 4/5: defer and report (the panel surfaces lastError).
+            pendingModelApply = true;
+            lastError = "Cannot change inputs/arm while a take is recording. Stop it first.";
             return false;
+        }
 
         auto& tracks = inputTrackModel.getTracks();
         std::set<juce::String> claimed;
@@ -7499,10 +7527,31 @@ namespace rrs
 
     void Session::ensureMasterLimiterPlugin()
     {
-        if (edit == nullptr || masterLimiterPlugin != nullptr)
+        if (edit == nullptr)
             return;
 
         auto& list = edit->getMasterPluginList();
+
+        // The Ptr must belong to the CURRENT Edit: after Open/New it can be stale
+        // (edit.reset() in createOrOpenEdit). Validate against the live master list
+        // every call, so a second Open/New never reuses a dead plugin (B1: UAF).
+        if (masterLimiterPlugin != nullptr)
+        {
+            bool present = false;
+
+            for (auto p : list.getPlugins())
+                if (p == masterLimiterPlugin.get())
+                {
+                    present = true;
+                    break;
+                }
+
+            if (! present)
+                masterLimiterPlugin = nullptr;
+        }
+
+        if (masterLimiterPlugin != nullptr)
+            return;
 
         for (auto p : list.getPlugins())
             if (p != nullptr && p->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
@@ -7527,13 +7576,25 @@ namespace rrs
         {
             // LAST in the master chain: [our master plugins] -> limiter.
             list.insertPlugin (plugin, -1, nullptr);
-            masterLimiterPlugin = plugin;
 
-            if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (plugin.get()))
-            {
-                ml->setLimiterEnabled (enabled);
-                ml->setCeilingDb (ceiling);
-            }
+            // insertPlugin can silently reject (master-plugin limit / canBeAdded):
+            // only accept it if it is actually in the list (B7).
+            for (auto p : list.getPlugins())
+                if (p != nullptr && p->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
+                {
+                    masterLimiterPlugin = p;
+
+                    if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (p))
+                    {
+                        ml->setLimiterEnabled (enabled);
+                        ml->setCeilingDb (ceiling);
+                    }
+
+                    return;
+                }
+
+            lastError = "Could not add the monitor limiter to the master chain.";
+            std::cerr << "[device] " << lastError.toStdString() << std::endl;
         }
     }
 
@@ -7592,11 +7653,6 @@ namespace rrs
         return MonitorLimiter::defaultCeilingDb;
     }
 
-    float Session::readMonitorLimiterGainReductionDb()
-    {
-        return peekMonitorLimiterGainReductionDb();
-    }
-
     float Session::peekMonitorLimiterGainReductionDb() const
     {
         if (auto* ml = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
@@ -7643,7 +7699,7 @@ namespace rrs
                     if (auto* track = getTrack (index))
                         if (track->itemID.toString() == binding.engineItemID)
                         {
-                            setTrackInputGainDb (index, db, persist);
+                            setTrackInputGainDb (index, db, false);
                             break;
                         }
 
@@ -9162,6 +9218,10 @@ namespace rrs
         // R2b-2: capture the finished model-driven take (unique file, takes list,
         // duplicate tracks, non-destructive mute of earlier overlapping takes).
         pollModelRecording();
+
+        // Item 4: a model change deferred during a take is applied as soon as the
+        // transport is no longer recording (covers engine-side stops too).
+        applyPendingModelChanges();
 
         // Arming can only complete once the engine built its wave-device list.
         if (concertArmPending && concertRecorder != nullptr && ! isRecording())

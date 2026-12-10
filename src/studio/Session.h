@@ -376,9 +376,6 @@ namespace rrs
         void setMonitorLimiterCeilingDb (float db);
         float getMonitorLimiterCeilingDb() const noexcept;
         /** Peak gain reduction since the last call (dB), max-hold. */
-        float readMonitorLimiterGainReductionDb();
-        /** Non-destructive GR read for meter panels (both the compact top meter and
-            the optional big panel can read it without stealing the value). */
         float peekMonitorLimiterGainReductionDb() const;
         /** Test hook. */
         bool hasMasterLimiterPluginForTest() const noexcept     { return masterLimiterPlugin != nullptr; }
@@ -1624,6 +1621,9 @@ namespace rrs
         void installStudioTakeNamer();
         /** Called from `record()` for a model-driven session (not concert). */
         bool startModelTake();
+        /** Re-applies a model change that was deferred while a take was recording. */
+        void applyPendingModelChanges();
+        bool pendingModelApply = false;
         /** Timer hook: captures the finished pass into the model + `notes.json`. */
         void pollModelRecording();
         void captureModelTakes();

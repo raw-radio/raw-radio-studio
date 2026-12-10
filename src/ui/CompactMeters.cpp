@@ -63,6 +63,9 @@ namespace rrs
 
     void CompactMeters::timerCallback()
     {
+        if (! isShowing())
+            return;
+
         const auto now = juce::Time::getMillisecondCounterHiRes();
         const auto dt = lastUpdateMs > 0.0 ? juce::jlimit (0.0, 0.2, (now - lastUpdateMs) / 1000.0)
                                           : 1.0 / 30.0;

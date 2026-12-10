@@ -10,14 +10,11 @@
 //     travel steps stay equal dB steps. This range was chosen after the owner
 //     reported the old -60..+6 span squeezed everything usable into the top.
 //
-//   * The **record trim** (FR-REC-4) is a symmetric -24 .. +24 dB gain control
-//     with unity at 0.5. The owner reported that, lowering it from the top, the
-//     level dropped too fast: the old law was linear-in-dB, so leaving +24 dB
-//     immediately gave away dB at a constant rate. The trim is now shaped by a
-//     tunable **tanh S-curve around unity** (`bend > 0`), which holds the gain
-//     close to the maximum for the first part of the downward travel and only
-//     steepens through the middle. See `shapeForward()` below for the exact
-//     formula and how to re-tune it.
+//   * The **record trim** (FR-REC-4) is a bidirectional -24 .. +6 dB gain control
+//     (the +6 ceiling is shared with the model/device; M1) with unity inside the
+//     travel, shaped by a tunable **tanh S-curve around unity** (`bend > 0`), which
+//     holds the gain close to the maximum for the first part of the downward travel
+//     and only steepens through the middle. See `shapeForward()` below.
 //
 // This header is the single source of truth for both directions (position ->
 // dB and dB -> position) so the UI's drawing and its drag handling can never

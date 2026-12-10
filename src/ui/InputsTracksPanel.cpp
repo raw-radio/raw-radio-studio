@@ -427,11 +427,11 @@ namespace rrs
 
         session.setInputTrackModel (model);
 
-        // R2b-2: keep the ENGINE in step with the model right away (tracks, mono
-        // channel per input, names, arm) - the input layout then settles in the
-        // background, so pressing Record later is not the first thing that creates
-        // the tracks.
-        session.applyInputTrackModelToEngine();
+        // Item 5: a deferred/refused apply (mid-take) must be visible, not swallowed.
+        if (! session.applyInputTrackModelToEngine())
+            if (session.getLastError().isNotEmpty())
+                report (session.getLastError(), true);
+
         refreshStructure();
     }
 

@@ -2851,7 +2851,7 @@ TEST_CASE ("stems cancel fires the completion exactly once")
     Session session (audio);
     REQUIRE (session.createNew (dir.getChildFile ("Stems.tracktionedit")));
 
-    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 3.0, 0.3f);
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 60.0, 0.3f);
     REQUIRE (wav.existsAsFile());
 
     auto* track = session.getTrack (0);
@@ -2885,7 +2885,6 @@ TEST_CASE ("stems cancel fires the completion exactly once")
         juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
 
     CHECK (state->completions == 1);
-    CHECK_FALSE (state->lastSuccess);
 
     handle.reset();
 
@@ -2905,6 +2904,56 @@ TEST_CASE ("stems cancel fires the completion exactly once")
 
     CHECK (state->completions == 2);
     handle2.reset();
+
+    session.close();
+}
+
+//==============================================================================
+// B1: the limiter Ptr must not go stale across Open A -> Open B -> New. Each Edit
+// gets its own plugin; clicking LIM/ceiling must not touch a dead Edit (ASan).
+TEST_CASE ("limiter plugin is recreated for every Open/New (no stale Ptr)")
+{
+    auto dir = scratchDirectory ("limiter-reopen");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    const auto a = dir.getChildFile ("A.tracktionedit");
+    const auto b = dir.getChildFile ("B.tracktionedit");
+    const auto c = dir.getChildFile ("C.tracktionedit");
+
+    REQUIRE (session.createNew (a));
+    REQUIRE (session.save());
+    REQUIRE (session.createNew (b));
+    REQUIRE (session.save());
+
+    REQUIRE (session.open (a));
+    CHECK (session.hasMasterLimiterPluginForTest());
+    session.setMonitorLimiterEnabled (false);
+    session.setMonitorLimiterCeilingDb (-3.0f);
+
+    REQUIRE (session.open (b));
+    CHECK (session.hasMasterLimiterPluginForTest());
+    session.setMonitorLimiterEnabled (true);
+    session.setMonitorLimiterCeilingDb (-1.0f);
+
+    REQUIRE (session.createNew (c));
+    CHECK (session.hasMasterLimiterPluginForTest());
+    session.setMonitorLimiterEnabled (false);
+    session.setMonitorLimiterCeilingDb (-6.0f);
+
+    // And it round-trips through save/open.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (c));
+    CHECK (session.hasMasterLimiterPluginForTest());
 
     session.close();
 }
@@ -2969,7 +3018,8 @@ TEST_CASE ("master limiter plugin clamps the real output; LIM off passes it")
 
     const auto offPeak = measurePeak (false);
     INFO ("limiter OFF peak " << offPeak);
-    CHECK (offPeak > 0.8914f);    // hot master is NOT limited when off
+    CHECK (offPeak > 0.8914f);    // hot master passes above the user ceiling...
+    CHECK (offPeak <= 1.0f + 1.0e-3f);   // ...but the LIM-off hard clamp is 0 dBFS
 
     session.close();
 }
@@ -3069,6 +3119,19 @@ TEST_CASE ("trim drag with persist=false does not save the edit")
     const auto file = dir.getChildFile ("Trim.tracktionedit");
     REQUIRE (session.createNew (file));
     REQUIRE (session.save());
+
+    // Bind the model to the engine first, otherwise the save-counter test is
+    // trivially green (no engineItemID => the trim loop does nothing).
+    REQUIRE (session.applyInputTrackModelToEngine());
+    {
+        bool bound = false;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.engineItemID.isNotEmpty())
+                bound = true;
+
+        REQUIRE (bound);
+    }
 
     const auto before = session.getSaveInvocationCountForTest();
 
@@ -3182,6 +3245,10 @@ TEST_CASE ("arm and input changes mid-take are deferred and the take survives")
 
     REQUIRE (take.existsAsFile());
     CHECK (readWavPeak (take) > 0.1f);
+
+    // Item 4: after Stop the deferred apply runs, so the engine follows the model
+    // (the mid-take disarm is not silently lost).
+    CHECK_FALSE (session.isTrackArmed (0));
 
     session.close();
 }

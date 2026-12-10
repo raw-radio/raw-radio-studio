@@ -6,8 +6,10 @@
 // juce::dsp::Limiter applied a fixed makeup gain (~+3.75 dB) that raised quiet
 // takes (M8). The +12 overload test and the “-30 dBFS stays put” test both hold.
 //
-// It lives at the very end of the monitor output (the device callback), NEVER in
-// the edit's master chain, so `WavExport` is unaffected (FR-MST-2).
+// It is the DSP used by `MonitorLimiterPlugin`, which lives IN the Edit's master
+// plugin chain (never in a device callback: a later AudioIODeviceCallback only gets
+// a zeroed temp buffer and cannot limit the engine output). The plugin bypasses in
+// offline render, so `WavExport`/stems are unaffected (FR-MST-2).
 //
 // RT-safety: `process()` only reads/writes scalars and preallocated atomics; no
 // allocation, locks or I/O. The ceiling/enabled are atomics set on the message
@@ -63,7 +65,8 @@ namespace rrs
             unopened/silent device channel) are skipped, never dereferenced (B1). */
         void process (float* const* channels, int numChannels, int numSamples) noexcept;
 
-        /** Peak gain reduction since the last read (dB, >= 0), max-hold. */
+        /** Peak gain reduction since the last read (dB, >= 0), max-hold. Kept for
+            tests/back-compat; the UI uses the non-destructive `peekGainReductionDb`. */
         float getAndClearGainReductionDb() noexcept         { return grMax.exchange (0.0f); }
 
         /** Non-destructive GR read (the meter panels use this so a hidden panel

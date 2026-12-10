@@ -3043,6 +3043,7 @@ namespace rrs
         // followed by a "Count-in" caption + compact combo, so the row never
         // overflows at the minimum window size.
         auto transportRow = right.removeFromTop (40);
+        const auto transportRowWidth = transportRow.getWidth();
 
         auto placeTransport = [&transportRow] (BrandButton& b, int size)
         {
@@ -3080,7 +3081,7 @@ namespace rrs
         // Compact IN/OUT meters at the RIGHT end of the top bar (Audacity-style).
         // Only when the row can hold them; otherwise hide them so they never overlap
         // the MIDI/count-in/timecode controls (small windows 1200/1280 px).
-        const bool showCompact = sidebar::showCompactMeters (transportRow.getWidth());
+        const bool showCompact = sidebar::showCompactMeters (transportRowWidth);
         compactMeters.setVisible (showCompact);
 
         if (showCompact)
