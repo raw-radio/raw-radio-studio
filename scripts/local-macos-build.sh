@@ -14,18 +14,27 @@
 #   * never edits src/ or tests/.
 #
 # Usage
-#   scripts/local-macos-build.sh [--jobs N] [--test] [--clean] [--help]
+#   scripts/local-macos-build.sh [--jobs N] [--test | --test-all] [--clean] [--help]
 #
-#   --jobs N   parallelism (default 2). Also exported as
-#              CMAKE_BUILD_PARALLEL_LEVEL so `cmake --build` cannot spin up
-#              more jobs than asked.
-#   --test     after a successful build run
-#              ctest --test-dir build-macos -C Release --output-on-failure
-#              with a per-test timeout (CTEST_TIMEOUT, default 900 s). Without
-#              it the headless integration suite can block forever waiting for
-#              Tracktion's device context on this machine.
-#   --clean    remove build-macos/ before configuring (ccache is kept)
-#   --help     this text
+#   --jobs N    parallelism (default 2). Also exported as
+#               CMAKE_BUILD_PARALLEL_LEVEL so `cmake --build` cannot spin up
+#               more jobs than asked.
+#   --test      the FAST smoke set (default for this flag):
+#                 ctest -R '^(raw_radio_studio_tests
+#                          |raw_radio_studio_concert_check_helpers
+#                          |raw_radio_studio_ui_ascii)$'
+#               i.e. the doctest unit binary plus the two device-free checks
+#               (the concert failure classifier and the ASCII-only UI strings
+#               scan). No Tracktion device context is created, so it finishes
+#               in seconds. Per-test timeout CTEST_FAST_TIMEOUT (default 300 s).
+#   --test-all  the FULL suite: ctest with no filter and a per-test timeout
+#               CTEST_TIMEOUT (default 900 s). On a Mac the headless
+#               integration binary cannot create a CoreAudio context and blocks
+#               in DeviceManager::addContext until the timeout, so this run is
+#               slow and may end red for environmental reasons. Use it on the
+#               Linux build machine, not here.
+#   --clean     remove build-macos/ before configuring (ccache is kept)
+#   --help      this text
 #
 # Requirements: cmake, ninja, ccache (brew install ninja ccache).
 # Build tree: build-macos/ (NOT build/ — that is the canonical Linux box tree).
@@ -37,14 +46,25 @@ ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build-macos"
 
 JOBS=2
-RUN_TESTS=0
+TESTS_MODE=none
 DO_CLEAN=0
 CTEST_TIMEOUT="${CTEST_TIMEOUT:-900}"
+CTEST_FAST_TIMEOUT="${CTEST_FAST_TIMEOUT:-300}"
+
+# Device-free smoke set: the doctest unit binary plus the checks that provably
+# need neither a binary-with-audio-device nor a Tracktion context
+# (`concert_check_helpers` is pure stdlib unittest on string fixtures,
+# `ui_ascii` greps the sources). The integration binary is deliberately absent:
+# on a Mac it blocks in DeviceManager::addContext without an Info.plist/permission.
+FAST_CTEST_REGEX='^(raw_radio_studio_tests|raw_radio_studio_concert_check_helpers|raw_radio_studio_ui_ascii)$'
 
 CONFIG_SECONDS=0
 BUILD_SECONDS=0
 BUILD_STARTED=0
 BUILD_FINISHED=0
+TESTS_SECONDS=0
+TESTS_STARTED=0
+TESTS_FINISHED=0
 SUMMARY_PRINTED=0
 
 # ccache: ~/.cache/ccache, 5 GiB cap (see task/owner decision).
@@ -92,7 +112,12 @@ while [ "$#" -gt 0 ]; do
             exit 0
             ;;
         --test)
-            RUN_TESTS=1
+            [ "$TESTS_MODE" != "all" ] || die "--test and --test-all are mutually exclusive"
+            TESTS_MODE=fast
+            ;;
+        --test-all)
+            [ "$TESTS_MODE" != "fast" ] || die "--test and --test-all are mutually exclusive"
+            TESTS_MODE=all
             ;;
         --clean)
             DO_CLEAN=1
@@ -138,6 +163,23 @@ print_summary() {
         printf '%-22s %s\n' "build:" "FAILED after $(( $(date +%s) - BUILD_STARTED ))s"
     else
         printf '%-22s %s\n' "build:" "not run"
+    fi
+    case "$TESTS_MODE" in
+        none) printf '%-22s %s\n' "tests:" "skipped (pass --test or --test-all)" ;;
+        fast) _tests_label="fast: unit + concert_check_helpers + ui_ascii" ;;
+        all) _tests_label="all: unfiltered ctest (Mac: integration may block)" ;;
+    esac
+    if [ "$TESTS_MODE" != "none" ]; then
+        if [ "$TESTS_FINISHED" -eq 1 ]; then
+            printf '%-22s %ss\n' "tests:" "$TESTS_SECONDS"
+            printf '%-22s %s\n' "tests set:" "$_tests_label"
+        elif [ "$TESTS_STARTED" -eq 1 ]; then
+            printf '%-22s %s\n' "tests:" "FAILED after $(( $(date +%s) - TESTS_STARTED ))s"
+            printf '%-22s %s\n' "tests set:" "$_tests_label"
+        else
+            printf '%-22s %s\n' "tests:" "not run"
+            printf '%-22s %s\n' "tests set:" "$_tests_label"
+        fi
     fi
     if [ -d "$BUILD_DIR" ]; then
         printf '%-22s %s\n' "size:" "$(du -sh "$BUILD_DIR" 2>/dev/null | awk '{print $1}')"
@@ -237,12 +279,31 @@ BUILD_SECONDS=$(( $(date +%s) - BUILD_STARTED ))
 log "build ok in ${BUILD_SECONDS}s"
 
 # --- optional tests ----------------------------------------------------------
-if [ "$RUN_TESTS" -eq 1 ]; then
-    log "running ctest (Release, per-test timeout ${CTEST_TIMEOUT}s)"
+if [ "$TESTS_MODE" = "fast" ]; then
+    log "running the fast ctest set (unit binary + device-free helpers, per-test timeout ${CTEST_FAST_TIMEOUT}s)"
+    log "filter: -R '${FAST_CTEST_REGEX}'"
+    TESTS_STARTED="$(date +%s)"
+    ctest --test-dir "$BUILD_DIR" -C Release --output-on-failure \
+        --timeout "$CTEST_FAST_TIMEOUT" -R "$FAST_CTEST_REGEX"
+    TESTS_FINISHED=1
+    TESTS_SECONDS=$(( $(date +%s) - TESTS_STARTED ))
+    log "fast ctest set finished in ${TESTS_SECONDS}s (integration suite NOT run; use --test-all on Linux for that)"
+elif [ "$TESTS_MODE" = "all" ]; then
+    printf '\n' >&2
+    printf 'WARNING: --test-all runs the UNFILTERED ctest suite.\n' >&2
+    printf 'WARNING: on macOS the headless integration binary cannot create a CoreAudio context\n' >&2
+    printf 'WARNING: (no Info.plist / permission) and blocks in DeviceManager::addContext for up to\n' >&2
+    printf 'WARNING: %ss, so this run is slow and can end red for environmental reasons.\n' "$CTEST_TIMEOUT" >&2
+    printf 'WARNING: run the full suite on the Linux build machine; use --test for a Mac smoke check.\n' >&2
+    printf '\n' >&2
+    log "running the FULL ctest suite (no filter, per-test timeout ${CTEST_TIMEOUT}s)"
+    TESTS_STARTED="$(date +%s)"
     ctest --test-dir "$BUILD_DIR" -C Release --output-on-failure --timeout "$CTEST_TIMEOUT"
-    log "ctest finished"
+    TESTS_FINISHED=1
+    TESTS_SECONDS=$(( $(date +%s) - TESTS_STARTED ))
+    log "full ctest suite finished in ${TESTS_SECONDS}s"
 else
-    log "skipping ctest (pass --test to run it)"
+    log "skipping ctest (pass --test for the fast set, --test-all for the full suite)"
 fi
 
 log "done"
