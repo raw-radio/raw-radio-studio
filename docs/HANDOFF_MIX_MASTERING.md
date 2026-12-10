@@ -11,18 +11,18 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| HEAD | **`94d5906`** — `fix(routing): device monitor off inside the pass, live-session notes, model guards` (2026-12-10) |
-| Предыдущие пункты | `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
-| CI на HEAD | **зелёный**: run `48635441927`, `success`, `headSha` = `94d5906` (macos 11/11, ubuntu 11/11, asan 11/11; publish skipped). Зелёный CI — **не** `approve` |
-| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров); они закрыты в `94d5906` — **`approve` на `94d5906`**. Оговорка: любой следующий коммит аннулирует `approve`; cleanup-ниты и S1 пойдут своим ревью (§4) |
+| HEAD | **`3c2e925`** — `test(concert): register the skip-classifier unit test as CTest #12` (2026-12-11); перед ним `55de332` — cleanup-ниты (2026-12-11) |
+| Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
+| CI на HEAD | **зелёный**: run `48649607253`, `success`, `headSha` = `3c2e925` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
+| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров); закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — идёт **дельта-ревью `94d5906..3c2e925`**, `approve` на `3c2e925` **нет** (§4). Оговорка: любой следующий коммит аннулирует `approve` |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac гонять только unit-бинарь: integration-сьют виснет без CoreAudio-контекста (`--test` даёт `CTEST_TIMEOUT=900`). Это **смоук**, не гейт и не замена Linux-прогону |
-| CTest | **11 тестов** (2 бинаря `test_studio`/`test_integration` + 9 headless-хелперов; `grep -c add_test CMakeLists.txt` = 11) |
+| CTest | **12 тестов** (2 бинаря `test_studio`/`test_integration` + 10 headless-хелперов, включая device-independent `raw_radio_studio_concert_check_helpers`; `grep -c add_test CMakeLists.txt` = 12) |
 
-Прогон на `94d5906` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **11/11** и
-ASan **11/11**; unit **144** кейса / 5129 assertions, integration **164** кейса / 3067 assertions.
-Предыдущий прогон (`915bb86`) был unit 143 / integration 160.
+Прогон на `3c2e925` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **12/12** и
+ASan **12/12**; unit **144** кейса, integration **165** кейсов (3092 assertions). Предыдущие прогоны:
+`94d5906` — 11/11, unit 144 / integration 164; `915bb86` — unit 143 / integration 160.
 Прежние «10 тестов / unit 112 / integration 121» относились к состоянию до `d5caf07` (тогда в
 `CMakeLists.txt` было 10 `add_test`) и в текущем дереве недействительны. Любая цифра перед
 публикацией — только из свежего прогона на боксе.
@@ -36,7 +36,7 @@ ASan **11/11**; unit **144** кейса / 5129 assertions, integration **164** �
 | # | Гейт | Кто | Доказательство |
 |---|------|-----|----------------|
 | 1 | Изменение сделано и самопроверено (один логический пакет, RT-safety) | автор | diff |
-| 2 | **Release + ASan `ctest`** на удалённой Linux-машине (11/11 в обоих) — канонические числа. Локальная macOS-сборка (`scripts/local-macos-build.sh`; проверена, тайминги в §1) — необязательный **смоук**, на Mac осмыслен только unit-бинарь, гейт не заменяет | автор | вывод CTest |
+| 2 | **Release + ASan `ctest`** на удалённой Linux-машине (12/12 в обоих) — канонические числа. Локальная macOS-сборка (`scripts/local-macos-build.sh`; проверена, тайминги в §1) — необязательный **смоук**, на Mac осмыслен только unit-бинарь, гейт не заменяет | автор | вывод CTest |
 | 3 | **Code review `approve`** независимым `code-reviewer` (не автором) | ревьюер | вердикт с именем коммита |
 | 4 | **CI зелёный** (`build`: macOS + Ubuntu 24.04, `asan`) — **может идти параллельно ревью** (гейт 3), но обязателен **до мержа и до приёмки владельцем** | пайплайн | run |
 | 5 | **Приёмка владельцем** на Mac/реальном железе с упакованной сборкой | владелец | запись в `EPIC9_GAPS.md` |
@@ -49,9 +49,10 @@ ASan **11/11**; unit **144** кейса / 5129 assertions, integration **164** �
 - **Ревью больше не ждёт зелёного CI:** гейт 4 идёт параллельно гейту 3 (не тратить полный прогон
   перед каждым ревью). Это ослабление **порядка**, а не требований: **мерж и приёмка без зелёного CI
   запрещены**, и `approve` по-прежнему нужен до установки сборки и до следующей стадии.
-- **Текущий пакет (`94d5906`):** гейты 2, 3 и 4 пройдены — 11/11 Release + ASan (по отчёту агента),
-  **`approve`** дельты `915bb86..94d5906` и CI `48635441927` зелёный. Установка сборки и S1 UI R4b
-  могут начинаться; следующий коммит (cleanup-ниты, S1) потребует нового ревью (§4).
+- **`94d5906` — принят:** гейты 2, 3 и 4 пройдены (11/11 Release + ASan, `approve`, CI `48635441927`).
+- **Текущий пакет (`55de332` + `3c2e925`) — cleanup-ниты и CTest #12:** гейты 2 и 4 зелёные (**12/12**
+  Release + ASan по отчёту агента; CI `48649607253`), идёт **дельта-ревью `94d5906..3c2e925`** —
+  `approve` на `3c2e925` **нет**. Установка сборки и S1 UI R4b ждут этого `approve` (§4).
 - `approve` выдаётся на **конкретный коммит**; любой следующий коммит его аннулирует → ревью
   **дельты** (`reviewed..HEAD`).
 - Без `approve` сборка **не устанавливается** и следующая стадия **не начинается**.
@@ -74,12 +75,14 @@ ASan **11/11**; unit **144** кейса / 5129 assertions, integration **164** �
 | **R4b-1…3a** | Модель `routing.sends[]` (`RoutingModel.{h,cpp}`: `Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), персист в Edit-state, пресеты, input monitor bus; затем два фикса: MON пишется только как микс, prune со сдвигом индексов, `close()` сбрасывает `monitorOn`. Ревью пакета — **`changes requested`** (§4) | `7691d63`, `c25ebf8`, `660b3fa` |
 | **R4b фикс-пакет** | Закрыты B1 (детерминированная запись `MON`: каждый блок перезаписывает все выходные каналы, `off`/`close()`/гейт дают нули, тест — по буферу через реальный tap), MAJOR-1 (`shiftAfterTrackInsertion` + дефолтные ячейки новому треку/входу), MAJOR-2 (запись во все каналы, а не в 2), MAJOR-3 (аудит-копия `notes.json.routing` для concert-**проекта**, `studioProject != nullptr`; живая recording-сессия получает блок один раз на старте, правки после — нет, FR-RTM-14), MAJOR-4 (строгий `fromVar`: нет `enabled` → ENABLED, мусор → ошибка с фолбэком, дедуп входов). B2 закрыт **частично** — device-monitor принудительно off вне прохода `configureTracks`, внутри прохода он ещё учитывал `monitoringEnabled` (докрыто в `94d5906`); живая recording-сессия тогда была без routing-блока в `notes.json` (FR-RTM-14, докрыто в `94d5906`). Гейты: Release+ASan **11/11**, CI `48620052364` зелёный. Дельта-ревью `660b3fa..915bb86` — **`changes requested`** (2 мажора + 5 миноров, закрыты в `94d5906`, §4) | `915bb86` |
 | **R4b дельта-фиксы** | Закрыты оба мажора и все пять миноров дельта-ревью: device-monitor ставится **off внутри** прохода `configureTracks` безусловно (`monitoringEnabled` в этой строке не участвует) + тест-хук читает режим устройства **во время** прохода; аудит-копия **живой recording-сессии** — `writeConcertRecordingNotes()` мержит `routing` + карту каналов + `pair_*` + `inputTrackModel`, вызывается из `beginConcertRecording`, из `writeRoutingAuditCopy` и после финализации (FR-RTM-14); миноры: snap вместо reject при загрузке (`−3.7`→`−3.5`, `−80`→`−60`, ячейка не исчезает), `adoptConcertInputModel` через общий сеттер (дефолтные ячейки `REC`/`MAIN`), `setRoutingModel` валидирует и возвращает `bool` (FR-RTM-6 и на headless-пути), `remapTrackSources` для вставки/удаления в середине, в `writeMonitorBlock` задокументировано ограничение «каналы 2..N своего буфера». Гейты: Release+ASan **11/11**, CI `48635441927` зелёный. Дельта-ревью `915bb86..94d5906` — **`approve` на `94d5906`** (§4) | `94d5906` |
+| **R4b cleanup-ниты** | Восемь нитов `approve`-раунда, без изменения аудио-поведения: тест-хук прохода **сбрасывается** в начале каждого `configureTracks` (проверено откатом старой строки — тест падает с `CHECK(2 == 0)`); `applyMonitoringToDevices(bool)` заменён на `forceDeviceMonitorOff()` **без `on`-ветки** (мёртвые хелперы удалены); routing **prune** после `adoptConcertInputModel` (нет `REC`-ячеек вне сессии); `channelCount` аудита — из плана/модели, а не `concertPairs.size()*2`; схемный merge аудита сохраняет чужие ключи (`session` тейк-сайдкара переживает правку); `setInputTrackModel` копирует `previousTracks`; комментарий про нормализацию честный вместо «pass unchanged». Гейты **12/12**, CI `48649607253`; дельта-ревью идёт | `55de332` |
+| **R4b CTest #12** | `raw_radio_studio_concert_check_helpers` (#5 в списке CTest) — device-independent unittest-обвязка skip-классификатора, **13 кейсов**. Классификатор (`1930de3`) теперь понимает «мало каналов»: skip с причиной `needs 2 input channels, device exposes 1`, реальные падения остаются fail; `--expect-skip` больше не no-op — CMake-кейсы `*_skip` падают с **exit 3**, если skip не случился. Итого CTest **11 → 12** | `3c2e925`, `1930de3` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
 `MonitorPanel`, `RoutingTab` — это остаток UI-части R4b (§5).
 
-## 4. Ревью: `changes requested` на `660b3fa`, затем на `915bb86` → **`approve` на `94d5906`**
+## 4. Ревью: `changes requested` на `660b3fa`, затем на `915bb86` → **`approve` на `94d5906`**; cleanup-пакет `3c2e925` — дельта-ревью идёт
 
 Вердикт `code-reviewer` на `660b3fa` (2026-12-10): **`changes requested`**; `approve` на `660b3fa`
 **не выдано**, установка сборки с этого коммита была **преждевременной**. Фиксы легли пакетами
@@ -87,8 +90,15 @@ ASan **11/11**; unit **144** кейса / 5129 assertions, integration **164** �
 что именно закрыто — §3). Дельта-ревью `915bb86..94d5906` — **`approve` на `94d5906`**: блокеров и
 мажоров нет, замечания — доковые расхождения (исправлены этим пакетом) и ниты (отдельный код-пакет,
 ниже они не описаны как сделанные). `approve` выдан на конкретный коммит: **любой следующий коммит
-его аннулирует**, cleanup-ниты и S1 UI R4b пройдут собственным ревью. Гейты 2 и 4 — 11/11
-Release+ASan и CI `48635441927`.
+его аннулирует**, cleanup-ниты и S1 UI R4b пройдут собственным ревью. Гейты 2 и 4 на `94d5906` —
+11/11 Release+ASan и CI `48635441927`.
+
+**Cleanup/nits package `55de332` + `3c2e925`.** Закрыты все восемь нитов `approve`-раунда (хук
+прохода сбрасывается и проверен откатом; `forceDeviceMonitorOff()` без `on`-ветки; prune после
+`adopt`; `channelCount` из плана; схемный merge аудита; копия `previousTracks`; честный комментарий
+про нормализацию) и добавлен CTest #12 `raw_radio_studio_concert_check_helpers` (device-independent,
+13 кейсов). Гейты **12/12**, CI **`48649607253`**; идёт **дельта-ревью `94d5906..3c2e925`**,
+**`approve` на `3c2e925` нет**.
 
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
@@ -110,6 +120,8 @@ inside the pass; аудит-копия для живой recording-сессии)
 доках, исправлены пакетом `1a2a122`). **Все семь закрыты в `94d5906`** (гейты 11/11, CI
 `48635441927`). **Дельта-ревью `915bb86..94d5906` — `approve` на `94d5906`** (без блокеров и мажоров);
 оговорка: следующий коммит аннулирует `approve`, cleanup-ниты и S1 пойдут своим ревью (§4).
+**Cleanup/nits `55de332` + `3c2e925`:** CTest **12/12**, CI `48649607253`; дельта-ревью
+`94d5906..3c2e925` **pending**, `approve` на `3c2e925` нет.
 Решения владельца (2026-12-10, окончательные), реализованные пакетом: **`MON`-шина — единственный
 путь мониторинга входов в v1** (device-monitor для входов ставится `off` **внутри** прохода `configureTracks`
 безусловно с `94d5906`, проверяется тест-хуком; `monitoringEnabled` включает только `MON`, гейт
@@ -122,7 +134,7 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Фикс-пакеты — доставлены и приняты ревью** (`915bb86`, `94d5906`; **`approve` на `94d5906`**), гейты 11/11 + CI `48635441927` зелёный (§3/§4). Дальше: cleanup-ниты (отдельный код-пакет со своим ревью) → установка сборки → **S1 UI R4b** (очередь 1) | FR-RTM-4/6/14/17, FR-CAP-19/26 | — |
+| 0 | **Фикс-пакеты доставлены** (`915bb86`, `94d5906` — **`approve` на `94d5906`**; `55de332`+`3c2e925` — cleanup-ниты и CTest #12), гейты **12/12**, CI `48649607253` (§3/§4). Осталось: **`approve` дельты `94d5906..3c2e925`** → установка сборки → **S1 UI R4b** (очередь 1) | FR-RTM-4/6/14/17, FR-CAP-19/26 | — |
 | 1 | **UI R4b**: списки `→ Rec` / `→ Track ▾` / `→ Mon` (+уровень) в строках Inputs, `Input ▾` / `New track from this input` / `Monitor on/off + level` в стрипе трека, компактная **панель Monitor** — **немодальный оверлей по кнопке `Monitor`** (источники + уровень −60…+6 дБ шаг 0.5 + mute + общий уровень), вкладка **«Routing»** — три таблицы (Record/Monitor/Master), точки tap (зелёный/жёлтый/голубой) + легенда, «точка по умолчанию», пресеты `Concert 18ch` / `Overdub 1 mic` / `Board L/R`; в этом же пакете старый оверлей Epic 3 переименовать в **`Outputs`** («Outputs, Submixes & Cues») — файлы/классы не переименовываются, имя `Routing` отдаётся матрице | FR-RTM-10…14 | `src/ui/InputsTracksPanel.cpp`, `MixerPanel.cpp`, новый `MonitorPanel.*`, новый `RoutingTab.*`, `MainComponent.*`, `RoutingPanel.cpp` (только заголовок/кнопка) |
 | 2 | **Track→MON**: send-плагин + ring buffer, задержка на блок — сейчас модель принимает `TRK→MON`, но **звука нет**; отдельная стадия после фикс-пакета и UI | FR-RTM-7/11/17 | `Session.cpp`, плагин сенда |
 | 3 | **R5 — автоматизация** (фейдер/панорама, read/touch/latch/write, один проезд = одна undo, lane-UI на зуме R3) | FR-AUT-1…8 | `Session.*`, lane-UI |
@@ -232,17 +244,21 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - `b8505af` — sanitize сборочного хоста (публичный репо) + честная формулировка `Outputs`/`Routing`
   для текущей сборки в обоих `USAGE*`.
 - `f691764`/`512cac4`/`484943c` — новый порядок гейтов (`DEVELOPMENT.md` §1/§2, `AGENTS.md`,
-  `PLAN` §0.5/§10, `HANDOFF` §2), разрешённая throttled-сборка на Mac, число CTest **11** (README,
-  `DEVELOPMENT.md`, `HANDOFF`), статусы R4-3 `open` / R4-8 `partial` по фактам кода.
+  `PLAN` §0.5/§10, `HANDOFF` §2), разрешённая throttled-сборка на Mac, тогдашнее число CTest **11**
+  (README, `DEVELOPMENT.md`, `HANDOFF`; **12** с `3c2e925`), статусы R4-3 `open` / R4-8 `partial` по
+  фактам кода.
 - `1a2a122` — сняты два оверклейма после ревью дельты (device-monitor, живая recording-сессия).
 - `94d5906` — фикс-пакет дельты (2 мажора + 5 миноров); статусы в §3/§4, `EPIC9_GAPS.md` §5.4b
   (R4b-8) и §7.2.
+- `965a05a` — замер throttled-сборки на Mac (тайминги, `--jobs 4`, `CTEST_TIMEOUT`).
+- этот пакет — CTest **12** (`55de332`/`3c2e925`), skip-классификатор `1930de3` (skip при нехватке
+  каналов, `--expect-skip` → exit 3), правило про mtime при `rsync` на сборочную машину.
 
 Осталось:
 
 - раздел про маршрутизацию (`Rec`/`Track`/`Mon`, панель Monitor, вкладка `Routing`) в `USAGE*`
   **не описан** — писать, когда UI появится в дереве (сейчас его нет);
-- цифры прогона (`94d5906`: unit 144 / integration 164, 11/11) в этом файле — **по отчёту агента**;
+- цифры прогона (`3c2e925`: unit 144 / integration 165, 12/12) в этом файле — **по отчёту агента**;
   после собственного прогона заменить пометку на подтверждённые значения;
 - `EPIC9_GAPS.md` §5.4b: `TRK→MON` аудио, общий monitor level, UI-часть и приёмка на XR18 — статусы
   трогать только в пакете, который меняет соответствующий код;
@@ -251,16 +267,22 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 
 ## 11. Факты и проверки, на которых построен файл
 
-- `git rev-parse --short HEAD` → `94d5906`; `git show --stat` по `94d5906` и `915bb86` — состав
-  двух фикс-пакетов (`src/studio/*`, `tests/*`, `CMakeLists.txt`, `docs/EPIC9_GAPS.md`).
+- `git rev-parse --short HEAD` → `3c2e925`; `git show --stat` по `3c2e925`, `55de332`, `1930de3`,
+  `94d5906` и `915bb86` — состав пакетов (`src/studio/*`, `tests/*`, `CMakeLists.txt`,
+  `docs/EPIC9_GAPS.md`).
+- `git show 55de332` — восемь нитов (хук прохода, `forceDeviceMonitorOff()`, prune после `adopt`,
+  `channelCount`, схемный merge, копия `previousTracks`, комментарий про нормализацию);
+  `git show 1930de3` — `tests/concert_check_helpers.py` + `test_concert_check_helpers.py`
+  (13 кейсов) и skip при нехватке каналов; `git show 3c2e925` — регистрация CTest #12.
 - `git log --oneline` / `git show --stat` по `7691d63`, `c25ebf8`, `660b3fa` — состав пакета R4b;
   `git show --stat` по `a0e89e8` (стерео-метры), `b18653b`/`2e05e6c`/`07d6bcf`/`cab5889` (лимитер),
   `8fab97a`/`b59c00c` (стемы + прогресс/cancel), `87fbea5`/`d00d027`/`8fce810` (gain staging) —
   статусы §3 `EPIC9_GAPS.md`.
-- CI: `48635441927` → `success`, `headSha = 94d5906` (macos 11/11, ubuntu 11/11, asan 11/11);
-  ранее `48620052364` на `915bb86` и `48591139689` на `660b3fa`. **Зелёный CI не заменяет ревью** —
+- CI: `48649607253` → `success`, `headSha = 3c2e925` (macos 12/12, ubuntu 12/12, asan 12/12);
+  ранее `48635441927` на `94d5906` (11/11), `48620052364` на `915bb86` и `48591139689` на `660b3fa`. **Зелёный CI не заменяет ревью** —
   вердикты `changes requested` по `660b3fa` и по дельте (2 мажора + 5 миноров, закрыты в `94d5906`).
-- `grep -c add_test CMakeLists.txt` → **11** (2 тестовых бинаря + 9 headless-хелперов); на
+- `grep -c add_test CMakeLists.txt` → **12** (2 тестовых бинаря + 10 headless-хелперов, #12 —
+  `raw_radio_studio_concert_check_helpers`); было 11 до `3c2e925`; на
   `6c76b6e`/`d91b3b2`/`64d8375` было 10 — отсюда «10/10» в исторических записях `EPIC9_GAPS.md`
   §3.5/§7, это не текущее число.
 - `src/studio/RoutingModel.h` — `Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`,
@@ -276,8 +298,8 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - `Session::configureTracks` — с `94d5906` ставит device monitor `off` **безусловно** внутри прохода
   (`monitoringEnabled` в этой строке не участвует); тест-хук под `RRS_STUDIO_TEST_HOOKS` читает режим
   устройства **во время** прохода.
-- `Session::applyMonitoringToDevices` / `beginMonitorGate` — вне `configureTracks` device-monitor для
-  входов принудительно off, гейт глушит `MON`-шину.
+- `Session::forceDeviceMonitorOff()` (после `55de332` — без `on`-ветки) / `beginMonitorGate` — вне
+  `configureTracks` device-monitor для входов принудительно off, гейт глушит `MON`-шину.
 - `RoutingModel::fromVar` — после `915bb86` нет `enabled` → ENABLED, мусор → ошибка с фолбэком на
   дефолты (MAJOR-4 закрыт).
 - `RoutingModel` после `94d5906` — `snapMonitorDb` при загрузке (`−3.7`→`−3.5`, `−80`→`−60`, ячейка не
@@ -293,5 +315,5 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - Версия из `CMakeLists.txt` → `VERSION 0.1.3`; имя артефакта из `.github/workflows/ci.yml` →
   `raw-radio-studio-${{ env.STUDIO_VERSION }}-macos`.
 - **Не выполнялось здесь:** сборки, `ctest`, ASan, установка dmg, приёмка на железе — это гейты 2 и 5,
-  они закрываются автором и владельцем, а не этим документом. Числа прогона (11/11, unit 144,
-  integration 164 на `94d5906`) — **по отчёту агента**, в этом хендоффе не перепроверялись.
+  они закрываются автором и владельцем, а не этим документом. Числа прогона (12/12, unit 144,
+  integration 165 на `3c2e925`) — **по отчёту агента**, в этом хендоффе не перепроверялись.

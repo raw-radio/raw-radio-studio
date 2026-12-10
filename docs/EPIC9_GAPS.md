@@ -643,7 +643,7 @@ a real scroll are unmeasured.
 | R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
 | R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary sessions, concert **projects** and **live recording** sessions (`94d5906`), off-grid MON levels **snapped** on load instead of dropping the cell, `setRoutingModel` validating its input (headless path keeps FR-RTM-6), `remapTrackSources` for a middle insert/remove, and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test (FR-RTM-9) and the hardware acceptance |
 | R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
-| R4b-7 — docs + review | — | **closed** — review chain `7691d63..660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve` on `94d5906`**, two delta rounds, no blockers/majors left). Remaining doc work (`USAGE*` routing section) belongs to the UI package (R4b-3) |
+| R4b-7 — docs + review | — | **closed** — review chain `7691d63..660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve` on `94d5906`**, two delta rounds, no blockers/majors left; the follow-up cleanup package `55de332`+`3c2e925` — CTest 12/12, CI `48649607253` — is in its own **delta review `94d5906..3c2e925`**). Remaining doc work (`USAGE*` routing section) belongs to the UI package (R4b-3) |
 | **R4b-8 — audit copy for a live recording session (FR-RTM-14)** | **FR-RTM-14** | **delivered** (`94d5906`, review passed) — `writeConcertRecordingNotes()` (the full recording writer) merges `routing` + the channel map + `pair_*` link groups + `inputTrackModel`, and is called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation. Concert **projects** were covered by `915bb86` |
 
 ### 5.5 R5 — automation (fader + pan)
@@ -746,8 +746,8 @@ the `kill -9` drill (R2) are untouched by G0.
   `git log`/`git diff` for the commit inventory and dates.
 - **Test counts and gates are the implementing agent's reports**, not a run performed here: unit 112
   cases (111 before `d91b3b2`) / integration 121 cases; Release 10/10 and ASan 10/10 after `64d8375`
-  (10 registered CTests at that commit; **11 since `d5caf07`** — the current tree reports **11/11**,
-  unit 144 / integration 164 on `94d5906`, also as reported); earlier commits
+  (10 registered CTests at that commit; **11 since `d5caf07`**, **12 since `3c2e925`** — the current
+  tree reports **12/12**, unit 144 / integration 165 on `3c2e925`, also as reported); earlier commits
   `fcb2af7`, `f8b018c`, `810b091` were gated by CI because the Linux box was unreachable.
 - **Not run here:** builds and `ctest` — the canonical Release + ASan run happens on the remote
   Linux build machine (`~/projects/raw-radio/`); a local macOS build is allowed as a throttled smoke
@@ -834,6 +834,14 @@ separate code package. **Caveat:** any later commit invalidates this `approve` �
 package and the S1 UI work go through their own review. The code is accepted; **stage acceptance
 (R4b-6, owner + XR18) is still open**, so R4b is not *accepted* as a stage.
 
+**Cleanup/nits package `55de332` and `3c2e925`.** Closes the eight `approve` nits on `94d5906`
+(pass-hook reset verified by temporarily restoring the old line; `forceDeviceMonitorOff()` with no
+`on` branch; prune after `adopt`; `channelCount` from the plan; schema-level audit merge that keeps
+foreign keys; a copied `previousTracks`; an honest normalisation comment) and adds the device-free
+CTest #12 `raw_radio_studio_concert_check_helpers` (13 unittest cases). Gates **12/12**, CI
+**`48649607253`**; its **delta review `94d5906..3c2e925` is pending** — `approve` on `3c2e925` has
+**not** been given.
+
 **Blockers**
 
 - **B1 — the MON bus keeps summing the previous block.** When monitoring is turned off
@@ -890,8 +898,7 @@ package and the S1 UI work go through their own review. The code is accepted; **
 | **Major 4 (`fromVar`)** | `fromVar`: a missing `enabled` loads **ENABLED**; `sends` that is not a list, or an array whose every entry is illegal, is an **error** (the model stays as-is and `loadRoutingFromEdit` falls back to defaults with a warning) instead of a silent empty map; a deliberate `[]` stays legal. `defaults()`/`pruneInputs()` de-duplicate input numbers. `setMonitorLevel`/`upsertMonitorSend` snap to the 0.5 dB grid, `addSend` rejects off-grid/out-of-range levels. Tests for every case. |
 | Extra | The monitor test hooks are compiled only with `RRS_STUDIO_TEST_HOOKS` (test targets), `close()` clears the session-scoped routing presets, and the stale comment claiming an audible macOS check of the MON path is gone (an audible check while monitoring is ON cannot exercise B1). |
 
-**Fix package `94d5906` (the delta fixes; all seven findings; gates 11/11 + CI `48635441927`; delta
-review pending)**
+**Fix package `94d5906` (the delta fixes; all seven findings; gates 11/11 + CI `48635441927`; `approve`d)**
 
 | Item | Fix |
 |------|-----|

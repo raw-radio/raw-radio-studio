@@ -240,13 +240,13 @@ raw-radio-studio --bench-project <session|edit> [--seconds N]
 
 Unit tests (`raw_radio_studio_tests`, 144 cases) and headless integration tests
 (`raw_radio_studio_integration_tests`, 164 cases; linked against the real engine with no
-audio device) run via CTest — case counts as of `94d5906`, taken from the author's run, not
+audio device) run via CTest — case counts as of `3c2e925`, taken from the agent's run, not
 re-measured for this file — together with the headless helpers
-(`raw_radio_studio_open_project_verify`, `…_concert_churn`, `…_concert_churn_skip`,
-`…_concert_device_loss`, `…_concert_device_loss_skip`, `…_playback_selftest`,
-`…_inputs_selftest`, `…_rebuild_from_record`, `…_ui_ascii` — **11 CTests in total**: 2 test
-binaries + 9 headless helpers; the device-dependent ones skip with exit 0 when no input device
-is present):
+(`raw_radio_studio_open_project_verify`, `…_concert_churn`, `…_concert_check_helpers`,
+`…_concert_churn_skip`, `…_concert_device_loss`, `…_concert_device_loss_skip`,
+`…_playback_selftest`, `…_inputs_selftest`, `…_rebuild_from_record`, `…_ui_ascii` — **12 CTests in
+total**: 2 test binaries + 10 headless helpers; the device-dependent ones skip with exit 0 when
+the machine cannot run them — no input device, or fewer input channels than the take needs):
 
 ```bash
 ctest --test-dir build -C Release --output-on-failure

@@ -40,11 +40,18 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   8–9 s, 336 s for 15 changed targets, 2 s with nothing to do; load 6.0–6.7, swap flat at ≈570 MB of
   2048, `ps -A` latency 36–41 ms, no thermals. `--jobs 4` is recommended for **incremental** runs
   (≈2× faster, 4 of 10 cores); the cold build stays at `-j 2` (above 4 the gain is < 10 %).
+- **12 CTests** (2 test binaries + 10 headless helpers; the device-free
+  `raw_radio_studio_concert_check_helpers` unit test is #12 since `3c2e925`);
+  `grep -c add_test CMakeLists.txt` = 12.
+- **A machine that cannot run a check SKIPs it with a reason, a real failure stays FAIL** (`1930de3`):
+  no input device, or fewer input channels than the take needs
+  (`needs 2 input channels, device exposes 1`). The CMake `*_skip` cases assert the skip —
+  `--expect-skip` exits **3** when the check does *not* skip, so a classifier regression cannot stay
+  green.
 - **On a Mac, `--test` is the unit binary only.** The headless integration binary cannot create a
   CoreAudio context (no `Info.plist` / permission) and blocks in
   `DeviceManager::addContext`, so the script passes `CTEST_TIMEOUT` (default 900 s); the integration
-  suite belongs to the Linux machine. Two recorder cases go red instead of skipping on a 1-input
-  built-in microphone (the skip classifier understands "no device", not "too few channels").
+  suite belongs to the Linux machine.
 - **Canonical numbers come only from the remote Linux build machine** — Release + ASan `ctest` is
   gate 2 of [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1. A macOS build is one platform in one
   configuration: it is **not** evidence for an NFR and does **not** replace that gate, nor CI.

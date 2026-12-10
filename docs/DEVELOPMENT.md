@@ -16,7 +16,7 @@ acceptance, and no build is installed and no stage is accepted until **gate 3 (`
 | # | Gate | Who | Evidence |
 |---|------|-----|----------|
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |
-| 2 | **Local gates**: full `ctest` on the dedicated Linux build machine in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) — the canonical numbers | author | CTest output (11 CTests green in both builds; see `README.md` §Tests) |
+| 2 | **Local gates**: full `ctest` on the dedicated Linux build machine in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) — the canonical numbers | author | CTest output (12 CTests green in both builds; see `README.md` §Tests) |
 | 3 | **Code review — `approve`** by an independent reviewer (`code-reviewer`), never the author of the change | reviewer | review verdict naming the reviewed commit |
 | 4 | **CI green** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). **May run in parallel with gate 3**, but must be green **before the merge and before the owner's acceptance** | pipeline | CI run |
 | 5 | **Owner acceptance** on the Mac / real hardware with the packaged build | owner | recorded in `docs/EPIC*_GAPS.md` |
@@ -48,10 +48,19 @@ Notes:
   integration binary cannot bring up a CoreAudio context (no `Info.plist` / permission), so
   `tracktion::engine::DeviceManager::addContext` blocks — the run hangs instead of failing. The
   script therefore passes a per-test timeout (`CTEST_TIMEOUT`, default **900 s**); even with it the
-  integration suite is not a Mac smoke test, and two recorder cases (`concert_churn`,
-  `concert_device_loss`) go red instead of skipping on a 1-input built-in microphone — the
-  skip classifier in `tests/check_concert_*.py` only understands "no device", not "too few
-  channels" (follow-up for the owner of `tests/`).
+  integration suite is not a Mac smoke test.
+- **A machine with too few input channels skips, it does not fail** (`1930de3`): the shared
+  classifier in `tests/concert_check_helpers.py` recognises a genuine channel shortage and skips
+  with the reason (`needs 2 input channels, device exposes 1`), while a real failure stays `FAIL`.
+  The CMake `*_skip` cases now actually assert that a skip happens — `--expect-skip` exits **3**
+  when the check does *not* skip, so a regression in the classifier cannot stay green.
+- **Syncing to the build machine: `rsync -a` preserves the local mtimes.** After a rollback or a
+  branch switch a file can therefore be *older* than its object file, and `cmake --build` silently
+  skips it — the gate would "verify" a stale binary (seen once in practice). Procedure before
+  gate 2: sync with `rsync --no-times` (the receiver stamps the transfer time), or `touch` the
+  affected sources, or drop the matching objects/`build` tree — then confirm in the log that the
+  build really recompiled and relinked. This is how mtime-based incremental builds behave; it is
+  not a defect in the build machine or the script.
 - **A green CI is not a review.** Gates 2 and 4 prove that the code compiles and the suite passes;
   they do not see contract regressions, missing guards or wrong-by-design behaviour.
 - **Why the review no longer waits for CI.** A full CI run is long, and it added a fixed delay in
