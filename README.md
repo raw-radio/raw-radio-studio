@@ -97,6 +97,11 @@ service (finished recordings are uploaded by hand, outside the app).
 - **The master bus has no plugin-chain UI for user plugins** — `PluginBrowser` inserts effects on
   tracks only; the master chain currently holds the studio's own limiter plugin
   (FR-MM-8/FR-MX-5, [§3.11.1](docs/STUDIO_SPEC.md#3111-channel-strips-fr-mx-18), R4-3 open).
+- **The monitor is silent in builds before the R4b routing lists, except with `Overdub 1 mic`.** With
+  the input device monitor off, the `MON` bus is the only monitor path, and this build's UI cannot
+  create `MON` cells yet: the `Monitor` button is audible only with the `Overdub 1 mic` preset (which
+  creates `IN 1 → MON`). Build limitation, not a defect; the cells come with the `Rec`/`Track`/`Mon`
+  lists.
 - **Input monitoring is the `MON` bus only (v1, owner decision 2026-12-10).** An input is monitored
   post-trim through the routing `MON` bus — not through the FX chain or fader of the track being
   recorded. The Tracktion device monitor is set `off` **inside the `configureTracks` pass** since

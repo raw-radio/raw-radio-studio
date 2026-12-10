@@ -9,8 +9,9 @@
 > **Last updated:** 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
 > the **`MON` bus is the intended only input-monitoring path**; the Tracktion device monitor is not to be
 > used for inputs (implementation: `off` **inside the `configureTracks` pass** since `94d5906`, checked
-> by a test hook during the pass — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), and an input has a **single `post-trim` tap** in v1 — `post-fader` arrives together with an
-> input fader / FX stage (FR-RTM-4, FR-RTM-7 unchanged); §3.15.4 fixes the **surfaces** (the compact
+> by a test hook during the pass — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), `enforceDeviceMonitorOff()`
+> staying a backstop outside `configureTracks`; and an input has a **single `post-trim` tap** in v1 — `post-fader`
+> arrives together with an input fader / FX stage (FR-RTM-4, FR-RTM-7 unchanged); §3.15.4 fixes the **surfaces** (the compact
 > «Monitor» panel is a **non-modal overlay** opened by the `Monitor` button) and the **naming** (the
 > Epic 3 output/submix/cue panel is renamed **`Outputs`**; the name **`Routing`** belongs to the matrix
 > tab); changelog 1.14.0.) Previously, 2026-12-10, the **output-protection contract was corrected** — the old
@@ -39,8 +40,9 @@
 > its Edit-state persistence, the presets and the input `MON` bus), while the rest of R4/R4b — the
 > master-chain UI for user plugins, region scope, the routing lists / Monitor panel / Routing tab and
 > `TRK→MON` audio — and **R5–R7 are not started**; the R4b package `7691d63..660b3fa` was
-> **`changes requested`**, its fix packages `915bb86`/`94d5906` are in **delta review**
-> ([`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), so it is not accepted — see
+> **`changes requested`**, its fix packages `915bb86`/`94d5906` are **`approve`d** on `94d5906`
+> ([`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2): the code is accepted, the **stage** acceptance
+> (R4b-6, owner on the XR18) is still open — see
 > [§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open),
 > [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host),
 > [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)–[§3.14](#314-boundaries-shared-by-stages-r4r6),
@@ -1771,7 +1773,7 @@ native concert recorder) and the owner's R2b overdub stage delivered on `feat/mi
 (2026-12-06 … 2026-12-08); R3 in progress; **R4 and R4b have their first slices in the tree** (stereo
 meters, the master-plugin output protection, stems selection + export progress/cancel, gain staging;
 the routing model, its Edit-state persistence, the presets and the input `MON` bus — the R4b package
-was **`changes requested`**, fix packages `915bb86`/`94d5906` in delta review), while the rest of R4/R4b and **R5–R7 are not started** —
+was **`changes requested`**, fix packages `915bb86`/`94d5906` — **`approve` on `94d5906`**), while the rest of R4/R4b and **R5–R7 are not started** —
 R4/R5/R6 and **R4b** carry a written implementation contract
 ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
 [§3.12](#312-automation--fader-and-pan-stage-r5-planned),
@@ -1832,7 +1834,7 @@ only (D31).
 > benchmark; SLA unmeasured); R4 partly delivered (stereo meters, master-plugin output protection,
 > stems selection + export progress/cancel, gain staging), R4b's model half delivered (routing model,
 > persistence, presets, input `MON` bus — review `changes requested`, fix packages `915bb86`/`94d5906`
-> in delta review), the rest of R4/R4b and R5–R7
+> are **`approve`d** on `94d5906`), the rest of R4/R4b and R5–R7
 > open (contracts in §3.11–§3.13/§3.15); the
 > soak gate is not passed.** Delivered: read-only `record.json` v3 import (one playback-only track per
 > channel, markers → named regions, `*_l`/`*_r` link pairs, `<cm-project>/studio/` persistence);
@@ -1848,7 +1850,7 @@ only (D31).
 > offline render; the «heavily limited» warning is still missing), stems selection with **export
 > progress/cancel**, and per-track gain staging; plus the R4b **model** (routing sends, Edit-state
 > persistence, presets, input `MON` bus — reviewed `changes requested`, fix packages
-> `915bb86`/`94d5906` in delta review). Still absent: region scope,
+> `915bb86`/`94d5906` — **`approve` on `94d5906`**). Still absent: region scope,
 > automation, loudness metering, a **master-chain UI for user plugins** (`PluginBrowser` targets
 > tracks only), the routing **lists / Monitor panel / Routing tab**, `TRK→MON` audio; markers and
 > regions exist in the Edit but are not drawn or clickable. What *does* not exist yet has its written
@@ -2213,9 +2215,11 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   no FX stage yet; `post-fader` for an input appears only with them, so **FR-RTM-7 is not rewritten**),
   and the **`MON` bus is the only path that monitors an input** — the Tracktion device monitor is not to
   be used for inputs (`monitoringEnabled` switches the `MON` bus only and the take gate mutes it too;
-  the forced off currently skips the `configureTracks` pass, so the double-monitoring window is open —
-  `EPIC9_GAPS.md` §7.2). The accepted consequence is stated: an input heard in the headphones does not
-  pass the FX chain or the fader of the track being recorded. The `IN → MON` row of the §3.15.2 rule table carries the same v1
+  since `94d5906` the `configureTracks` pass sets it **off unconditionally** — `monitoringEnabled` does
+  not participate in that line — a test hook reads the device mode during the pass, and
+  `enforceDeviceMonitorOff()` stays a backstop outside it; `EPIC9_GAPS.md` §7.2). The accepted
+  consequence is stated: an input heard in the headphones does not pass the FX chain or the fader of
+  the track being recorded. The `IN → MON` row of the §3.15.2 rule table carries the same v1
   note.
 - **§3.15.4 — surfaces and naming.** The compact **«Monitor» panel** (FR-RTM-11) is a **non-modal
   overlay opened by the `Monitor` button** (not a column, not a tab; the working view stays on screen).
@@ -2227,13 +2231,12 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 - **Status of §3.15 restated:** the model half — `RoutingModel`, its Edit-state persistence, the
   presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`) — is **in the tree** and was
   reviewed **`changes requested`** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2); the fix packages
-  `915bb86` (B1 + four majors) and `94d5906` (both delta majors + five minors) are in **delta
-  review**, so nothing is accepted yet; the
-  routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance are open.
+  `915bb86` (B1 + four majors) and `94d5906` (both delta majors + five minors) are **approved** on
+  `94d5906` — the code is accepted, stage acceptance (R4b-6, owner) is still open; any later commit
+  invalidates that `approve`; the routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance are open.
   Every FR-RTM row keeps phase `planned (R4b)`.
-- **Corrected wording after the delta review of `660b3fa..915bb86` (2026-12-10, `changes requested`):**
-  the device monitor is off **inside the `configureTracks` pass** since `94d5906` (checked by a test
-  hook during the pass); and the routing audit copy covers a concert **project** and, since `94d5906`,
+- **Corrected wording after the delta review (`660b3fa..915bb86`, then `915bb86..94d5906` — `approve`
+  on `94d5906`):** the routing audit copy covers a concert **project** and, since `94d5906`,
   a **live recording** session too — `writeConcertRecordingNotes()` merges routing + channel map +
   `pair_*` + `inputTrackModel` and is also called from `writeRoutingAuditCopy()` (FR-RTM-14). No
   requirement or phase changed; see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4b (R4b-8) and §7.2.

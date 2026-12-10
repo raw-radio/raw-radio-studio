@@ -353,6 +353,10 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
   user ceiling (default −1.0 dBFS), limiter **off** = a hard 0 dBFS limit; offline renders bypass it.
 - **Input meters are always live** — independent of Monitor/Gate/Console/Studio. A meter that dies
   after toggling Monitor is a defect, not a mode.
+- **Build limitation (before the R4b routing lists).** The input monitor is the routing `MON` bus only —
+  the Tracktion device monitor is off for inputs. This build's UI cannot create `MON` cells yet, so the
+  **Monitor** button is audible **only through the `Overdub 1 mic` preset** (it creates `IN 1 → MON`);
+  otherwise it is silent. The cells arrive with the `Rec` / `Track` / `Mon` lists.
 
 > **Self-check:** `raw-radio-studio --selftest-inputs <session|tracktionedit> [--seconds N]
 > [--device "<substr>"] [--allow-monitor]` prints JSON with OFF/ON phase levels and the monitoring
