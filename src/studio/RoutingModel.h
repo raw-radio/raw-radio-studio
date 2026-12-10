@@ -60,18 +60,53 @@ namespace rrs::routing
         source fader — the cell level is applied exactly once in both cases. */
     inline float monitorCellGainDb (const Send& send) noexcept
     {
-        return send.mute ? minMonitorDb : juce::jlimit (minMonitorDb, maxMonitorDb, send.gainDb);
+        return juce::jlimit (minMonitorDb, maxMonitorDb, send.gainDb);
     }
 
     /** Total linear gain a single MON cell applies (post-trim input / post-fader
-        track). Used by the audio tap and by the level-invariant test. */
+        track). Used by the audio tap and by the level-invariant test. Mute = 0. */
     inline float monitorCellGain (const Send& send) noexcept
     {
         if (send.mute)
-            return 0.0f;   // mute = silence, not the -60 dB detent
+            return 0.0f;
 
-        const auto db = monitorCellGainDb (send);
+        const auto db = juce::jlimit (minMonitorDb, maxMonitorDb, send.gainDb);
         return (float) std::pow (10.0, db / 20.0);
+    }
+
+    /** Writes the monitor mix for one block: `dst[s] = clamp(Σ in·trim·gain)`.
+        IMPORTANT: `dst` is NEVER read — the callback's output buffer is an
+        uncleared temp that JUCE sums into the real output, so reading it would
+        accumulate the monitor every block. Pure + unit-tested. */
+    inline void mixMonitorBlock (float* const* dst, int numDst,
+                                 const float* const* in, int numIn,
+                                 const float* trims, const float* gains,
+                                 int numSamples, float ceiling = 0.8912509f) noexcept
+    {
+        const auto outs = juce::jmin (numDst, 2);
+
+        for (int out = 0; out < outs; ++out)
+        {
+            if (dst[out] == nullptr)
+                continue;
+
+            for (int s = 0; s < numSamples; ++s)
+            {
+                float sum = 0.0f;
+
+                for (int ch = 0; ch < numIn; ++ch)
+                {
+                    const auto g = gains[ch];
+
+                    if (g <= 0.0f || in[ch] == nullptr)
+                        continue;
+
+                    sum += in[ch][s] * trims[ch] * g;
+                }
+
+                dst[out][s] = juce::jlimit (-ceiling, ceiling, sum);
+            }
+        }
     }
 
     class RoutingModel
@@ -104,6 +139,12 @@ namespace rrs::routing
 
         /** Drops sends whose input is no longer enabled / track index is gone. */
         void prune (const std::vector<int>& inputNumbers, int trackCount);
+        /** Drops sends for inputs no longer present (all model numbers, incl.
+            disabled). */
+        void pruneInputs (const std::vector<int>& allInputNumbers);
+        /** A track was removed from the model: drop its sends and shift the
+            remaining track indices down. */
+        void shiftAfterTrackRemoval (int removedTrackModelIndex);
 
         bool operator== (const RoutingModel& o) const noexcept { return sends == o.sends; }
 

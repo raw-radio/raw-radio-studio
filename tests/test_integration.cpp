@@ -3693,6 +3693,36 @@ TEST_CASE ("refused monitor (trim > 0) leaves the monitor mix off")
     session.close();
 }
 
+//==============================================================================
+// BLOCKER: closing a session must silence the MON bus (the Session object lives
+// on as "No session"; its InputTap must not keep summing the mic into the output).
+TEST_CASE ("closing a session silences the monitor bus")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("monitor-close");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Close.tracktionedit")));
+
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = 0.0f;
+
+    auto routing = session.getRoutingModel();
+    REQUIRE (routing.addSend (mon));
+    session.setRoutingModel (routing);
+    session.setMonitorMixEnabledForTest (true);
+    CHECK (session.isMonitorMixActiveForTest());
+
+    session.close();
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+    CHECK (session.monitorSendGainForTest (1) == 0.0f);
+}
+
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
 
 {

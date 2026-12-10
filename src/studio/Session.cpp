@@ -1845,6 +1845,10 @@ namespace rrs
         if (modelIndexToRemove > 0)
         {
             inputTrackModel.removeTrack (modelIndexToRemove);
+            // Track sources are model indices: drop the removed one and shift the
+            // rest down (a plain count prune would leave a send pointing at the
+            // WRONG track after a middle removal).
+            routingModel.shiftAfterTrackRemoval (modelIndexToRemove);
             storeInputTrackModelInEdit();
             pruneRoutingToModel();
         }
@@ -2723,6 +2727,9 @@ namespace rrs
         // recording ended the take). Keep the intent and apply it after the pass.
         if (isRecording() || modelTakeActive)
         {
+            // DELIBERATE: the routing MON bus (input tap) is already updated by
+            // `refreshMonitorMix()` below and applies immediately; only the
+            // TRACKTION DEVICE monitor is deferred to after the pass.
             monitorApplyPending = true;
             refreshMonitorMix();
             sendChangeMessage();
@@ -6868,6 +6875,13 @@ namespace rrs
         monitoringMode = MonitoringMode::studio;
         monitorGateEnabled = true;
         monitorApplyPending = false;
+
+        // P0: a closed session must SILENCE the monitor bus. The Session object
+        // lives on ("No session"), and its InputTap keeps summing input into the
+        // output unless we clear the sends + the on flag here.
+        routingModel = {};
+        refreshMonitorMix();
+
         inputLevels.reset();
         deviceInputLevels.reset();
         detachDeviceMeters();
@@ -7357,9 +7371,9 @@ namespace rrs
 
         std::vector<int> inputNumbers;
 
-        for (auto* input : inputTrackModel.enabledInputs())
-            if (input != nullptr)
-                inputNumbers.push_back (input->hardwareInput);
+        // ALL model inputs (enabled or not): disabling an input is not removing it.
+        for (auto& input : inputTrackModel.getInputs())
+            inputNumbers.push_back (input.hardwareInput);
 
         routingModel.prune (inputNumbers, (int) inputTrackModel.getTracks().size());
         storeRoutingInEdit();
@@ -9412,44 +9426,19 @@ namespace rrs
 
             if (! aliasesInput)
             {
-                // Snapshot the send gains once per block (no per-sample atomics).
+                // Snapshot gains+trims once per block (no per-sample atomics).
                 float gains[InputLevels::maxChannels] {};
+                float trims[InputLevels::maxChannels] {};
 
                 for (int ch = 0; ch < channels; ++ch)
-                    gains[ch] = monitorSendGain[ch].load (std::memory_order_relaxed);
-
-                const auto outChans = juce::jmin (numOutputChannels, 2);
-                constexpr float ceiling = 0.8912509f;   // -1 dBFS monitor safety
-
-                for (int out = 0; out < outChans; ++out)
                 {
-                    if (auto* dst = outputChannelData[out])
-                    {
-                        for (int s = 0; s < numSamples; ++s)
-                        {
-                            float sum = 0.0f;
-
-                            for (int in = 0; in < channels; ++in)
-                            {
-                                const auto sendGain = gains[in];
-
-                                if (sendGain <= 0.0f)
-                                    continue;
-
-                                if (const float* p = inputChannelData[in])
-                                {
-                                    const auto trim = trimGain != nullptr
-                                                          ? trimGain[in].load (std::memory_order_relaxed)
-                                                          : 1.0f;
-                                    sum += p[s] * trim * sendGain;
-                                }
-                            }
-
-                            // Our write IS the monitor mix (never `dst + sum`).
-                            dst[s] = juce::jlimit (-ceiling, ceiling, sum);
-                        }
-                    }
+                    gains[ch] = monitorSendGain[ch].load (std::memory_order_relaxed);
+                    trims[ch] = trimGain != nullptr ? trimGain[ch].load (std::memory_order_relaxed)
+                                                    : 1.0f;
                 }
+
+                routing::mixMonitorBlock (outputChannelData, numOutputChannels,
+                                          inputChannelData, channels, trims, gains, numSamples);
             }
         }
 

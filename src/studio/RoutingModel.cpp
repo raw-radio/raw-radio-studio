@@ -131,8 +131,32 @@ namespace rrs::routing
 
     bool RoutingModel::upsertMonitorSend (const Send& send, Validation* result)
     {
+        if (result != nullptr)
+            *result = {};
+
         auto copy = send;
         copy.receiver = Receiver::MON;
+        copy.tap = copy.source.kind == SourceKind::Input ? Tap::PostTrim : Tap::PostFader;
+
+        if (copy.source.index <= 0)
+        {
+            if (result != nullptr)
+            {
+                result->ok = false;
+                result->error = "bad-source";
+            }
+            return false;
+        }
+
+        if (copy.gainDb < minMonitorDb || copy.gainDb > maxMonitorDb)
+        {
+            if (result != nullptr)
+            {
+                result->ok = false;
+                result->error = "bad-level";
+            }
+            return false;
+        }
 
         if (auto* existing = const_cast<Send*> (findSend (Receiver::MON, send.source)))
         {
@@ -277,23 +301,46 @@ namespace rrs::routing
 
     void RoutingModel::prune (const std::vector<int>& inputNumbers, int trackCount)
     {
-        auto inputAllowed = [&] (int hw)
+        pruneInputs (inputNumbers);
+
+        sends.erase (std::remove_if (sends.begin(), sends.end(),
+                                     [trackCount] (const Send& s)
+                                     {
+                                         return s.source.kind == SourceKind::Track
+                                             && (s.source.index <= 0 || s.source.index > trackCount);
+                                     }),
+                     sends.end());
+    }
+
+    void RoutingModel::pruneInputs (const std::vector<int>& allInputNumbers)
+    {
+        auto allowed = [&] (int hw)
         {
-            return std::find (inputNumbers.begin(), inputNumbers.end(), hw) != inputNumbers.end();
+            return std::find (allInputNumbers.begin(), allInputNumbers.end(), hw)
+                != allInputNumbers.end();
         };
 
         sends.erase (std::remove_if (sends.begin(), sends.end(),
                                      [&] (const Send& s)
+                                     { return s.source.kind == SourceKind::Input
+                                           && ! allowed (s.source.index); }),
+                     sends.end());
+    }
+
+    void RoutingModel::shiftAfterTrackRemoval (int removedTrackModelIndex)
+    {
+        sends.erase (std::remove_if (sends.begin(), sends.end(),
+                                     [&] (const Send& s)
                                      {
-                                         if (s.source.index <= 0)
-                                             return true;
-
-                                         if (s.source.kind == SourceKind::Input)
-                                             return ! inputAllowed (s.source.index);
-
-                                         return s.source.index > trackCount;
+                                         return s.source.kind == SourceKind::Track
+                                             && s.source.index == removedTrackModelIndex;
                                      }),
                      sends.end());
+
+        for (auto& s : sends)
+            if (s.source.kind == SourceKind::Track
+                && s.source.index > removedTrackModelIndex)
+                --s.source.index;
     }
 
     RoutingModel RoutingModel::concert18ch (int inputs, int tracks)

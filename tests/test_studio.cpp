@@ -6035,6 +6035,91 @@ TEST_CASE ("routing model: monitor cell gain is applied exactly once")
     CHECK (monitorCellGain (s) == doctest::Approx (0.0f));
 }
 
+TEST_CASE ("routing: middle-track removal shifts sends; input prune keeps disabled")
+{
+    using namespace rrs::routing;
+
+    RoutingModel m;
+
+    Send t3;
+    t3.receiver = Receiver::MAIN;
+    t3.source = { SourceKind::Track, 3 };
+    t3.tap = Tap::PostFader;
+    REQUIRE (m.addSend (t3));
+
+    Send t4;
+    t4.receiver = Receiver::MAIN;
+    t4.source = { SourceKind::Track, 4 };
+    t4.tap = Tap::PostFader;
+    REQUIRE (m.addSend (t4));
+
+    Send rec5;
+    rec5.receiver = Receiver::REC;
+    rec5.source = { SourceKind::Input, 5 };
+    rec5.tap = Tap::PostTrim;
+    REQUIRE (m.addSend (rec5));
+
+    // Remove model track 2: old 3 -> 2, old 4 -> 3, a send ON 2 would vanish.
+    m.shiftAfterTrackRemoval (2);
+    CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+    CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+    CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) == nullptr);
+
+    // A send on the removed track itself is dropped.
+    RoutingModel r;
+    Send t2;
+    t2.receiver = Receiver::MAIN;
+    t2.source = { SourceKind::Track, 2 };
+    t2.tap = Tap::PostFader;
+    REQUIRE (r.addSend (t2));
+    r.shiftAfterTrackRemoval (2);
+    CHECK (r.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) == nullptr);
+
+    // pruneInputs drops only inputs NOT in the model list (disabled inputs stay
+    // because they are still in the list).
+    m.pruneInputs ({ 5 });
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 5 }) != nullptr);
+    m.pruneInputs ({ 1, 2 });
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 5 }) == nullptr);
+}
+
+TEST_CASE ("routing: monitor block writes only the sum (never reads dst)")
+{
+    using namespace rrs::routing;
+
+    constexpr int n = 8;
+    float input[n];
+    float trims[1] { 1.0f };
+    float gains[1] { 1.0f };
+
+    for (auto& v : input)
+        v = 0.5f;
+
+    const float* in[1] { input };
+
+    float left[n], right[n];
+
+    for (auto& v : left)
+        v = 0.7f;   // garbage: must be ignored, not added
+
+    for (auto& v : right)
+        v = 0.7f;
+
+    float* out[2] { left, right };
+
+    mixMonitorBlock (out, 2, in, 1, trims, gains, n);
+    CHECK (left[0] == doctest::Approx (0.5f));
+    CHECK (right[0] == doctest::Approx (0.5f));
+
+    gains[0] = 0.501187f;   // -6 dB, applied once
+    mixMonitorBlock (out, 2, in, 1, trims, gains, n);
+    CHECK (left[0] == doctest::Approx (0.2505f).epsilon (1.0e-3f));
+
+    gains[0] = 0.0f;        // mute
+    mixMonitorBlock (out, 2, in, 1, trims, gains, n);
+    CHECK (left[0] == 0.0f);
+}
+
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")
 {
     using rrs::device_setup::looksLikeBuiltInSpeakers;
