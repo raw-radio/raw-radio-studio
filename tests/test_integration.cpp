@@ -3801,6 +3801,116 @@ TEST_CASE ("routing: a prune rewrites the notes.json audit copy")
 }
 
 //==============================================================================
+// Minor (review delta): `setRoutingModel` re-validates every cell, so a headless caller
+// that hand-built a model (bypassing `addSend`) cannot install a map the matrix would
+// refuse (FR-RTM-6: "refused by the model, not by the UI").
+TEST_CASE ("routing: setRoutingModel refuses an illegal map and keeps the old one")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-refuse");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Refuse.tracktionedit")));
+
+    juce::String error;
+    REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
+    const auto baseline = session.getRoutingModel();
+
+    // A duplicate (receiver, source) — impossible through `addSend`.
+    RoutingModel duplicated;
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+    duplicated.setSends ({ rec, rec });
+
+    CHECK_FALSE (session.setRoutingModel (duplicated, "Bogus"));
+    CHECK (session.getRoutingModel() == baseline);
+    CHECK (session.getLastError().containsIgnoreCase ("refused"));
+
+    // An off-grid MON level is refused as well (the UI snaps, a caller must not bypass).
+    RoutingModel offGrid;
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = -3.7f;
+    offGrid.setSends ({ mon });
+
+    CHECK_FALSE (session.setRoutingModel (offGrid));
+    CHECK (session.getRoutingModel() == baseline);
+
+    // A legal model still applies (the presets/`fromVar` path is untouched).
+    CHECK (session.setRoutingModel (RoutingModel::defaults (std::vector<int> { 1 }, 1)));
+
+    session.close();
+}
+
+//==============================================================================
+// Minor (review delta): a track inserted in the MIDDLE of the model through the generic
+// setter (`setInputTrackModel`, not `createTrackFromInput`) renumbers the model — the
+// sends must follow the track IDENTITY, and the new track gets its own `MAIN` cell.
+TEST_CASE ("routing: a middle insert through the model setter keeps the sends aligned")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-setter-insert");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Setter.tracktionedit")));
+
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 2; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (1, "one") > 0);
+    REQUIRE (model.addTrack (2, "two") > 0);
+    REQUIRE (model.addTrack (1, "three") > 0);
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());   // binds engine itemIDs
+
+    REQUIRE (session.getRoutingModel().sendsFor (Receiver::MAIN).size() == 3);
+
+    // Watch a MON cell on model track 2 (identity marker).
+    RoutingModel watched = session.getRoutingModel();
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Track, 2 };
+    mon.gainDb = -6.0f;
+    REQUIRE (watched.addSend (mon));
+    REQUIRE (session.setRoutingModel (watched, "Watch"));
+
+    // Insert a track right AFTER model track 1, through the SETTER.
+    auto inserted = session.getInputTrackModel();
+    REQUIRE (inserted.addTrackAfter (1, 2, "double") == 2);
+    session.setInputTrackModel (inserted);
+
+    const auto& now = session.getRoutingModel();
+    CHECK (now.sendsFor (Receiver::MAIN).size() == 4);
+
+    for (int track = 1; track <= 4; ++track)
+        CHECK (now.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
+
+    // old track 2 -> new track 3 (identity kept), the new track 2 has no MON cell.
+    CHECK (now.findSend (Receiver::MON, { SourceKind::Track, 3 }) != nullptr);
+    CHECK (now.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+
+    session.close();
+}
+
+//==============================================================================
 // M3: an explicitly EMPTY routing must survive save/open (only a MISSING property
 // triggers the defaults).
 TEST_CASE ("empty routing is preserved across save and open")
@@ -4028,6 +4138,19 @@ TEST_CASE ("monitor is a single path: MON bus only, device monitor stays off")
     REQUIRE (session.setMonitoringEnabled (true));
     CHECK (session.isMonitoringEnabled());
     CHECK (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // P0 (review delta): a re-apply WHILE Monitor is ON must not live-play the input
+    // through the DEVICE monitor for the duration of the pass. The hook reads the mode
+    // the device really has inside `configureTracks()`, so the old
+    // `monitoringEnabled ? on : off` line would show up here (the trailing forced-off
+    // hid it from the steady-state check below).
+    session.reconfigureInputs();
+    CHECK (session.monitorModeDuringApplyForTest() != -1);      // the pass ran
+    CHECK (session.monitorModeDuringApplyForTest() == 0);       // 0 = off, mid-pass
+    CHECK (session.isMonitoringEnabled());
+    CHECK (session.isMonitorMixActiveForTest());                // the MON bus is the path
     pumpDeviceChanges();
     CHECK (deviceMonitorsOff());
 
@@ -10938,6 +11061,184 @@ TEST_CASE ("concert session: the routing audit copy lands in studio/notes.json")
 
     // FR-CM-3: the source session is byte-for-byte untouched (studio/ excluded).
     CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+//==============================================================================
+// P0 (review delta): a LIVE concert-recording session (`studioProject` is null on that
+// path) must get the routing audit copy too. `writeStudioTakeNotes` refuses concert
+// sessions, so before this fix `studio/notes.json` carried NO routing at all — exactly
+// the hole FR-RTM-14/D33 forbids. The full writer now merges routing + channels + pairs
+// into the file and leaves `record.json`/`audiofiles`/journal alone.
+TEST_CASE ("concert recording: the routing audit copy is written for a LIVE session")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-live-notes");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Live Notes";
+    request.roles = { "kick", "snare" };
+
+    REQUIRE (session.beginConcertRecording (request));
+    REQUIRE (session.isConcertRecordingSession());
+    CHECK (session.getStudioProject() == nullptr);   // the live path, not an import
+
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+    REQUIRE (root.getChildFile ("record.json").existsAsFile());
+
+    const auto notesFile = root.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    auto readNotes = [&notesFile] { return juce::JSON::parse (notesFile.loadFileAsString()); };
+
+    // The writer filled the channel map and the routing for the live session.
+    {
+        const auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        const auto routing = object->getProperty ("routing").getDynamicObject();
+        REQUIRE (routing != nullptr);
+        CHECK (routing->getProperty ("sends").getArray() != nullptr);
+        CHECK (routing->getProperty ("source").toString() == "edit");
+
+        const auto* tracks = object->getProperty ("tracks").getArray();
+        REQUIRE (tracks != nullptr);
+        CHECK (tracks->size() == 2);
+        CHECK (object->getProperty ("channelCount") == 2);
+
+        // the adopted concert model brought the FR-RTM-16 defaults: REC covers every
+        // enabled input 1:1, MAIN every track (the old `adopt` skipped them entirely).
+        const auto& model = session.getInputTrackModel();
+        CHECK (routing->getProperty ("sends").getArray()->size()
+               == model.enabledInputs().size() + model.getTracks().size());
+    }
+
+    // A block this writer does not own (a marker list, as an import would write it) must
+    // survive a routing change: the copy is merged, never clobbered.
+    {
+        auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        juce::Array<juce::var> markers;
+        auto* marker = new juce::DynamicObject();
+        marker->setProperty ("id", "m-1");
+        marker->setProperty ("kind", "point");
+        marker->setProperty ("label", "Start");
+        markers.add (juce::var (marker));
+        object->setProperty ("markers", juce::var (markers));
+        REQUIRE (notesFile.replaceWithText (juce::JSON::toString (notes, false)));
+    }
+
+    // Content snapshot of the cm side (studio/ excluded): the audit copy must not touch
+    // record.json / audiofiles / journal (content, not mtime).
+    SourceSnapshot snapshot (root);
+
+    RoutingModel routing;
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+    REQUIRE (routing.addSend (rec));
+    REQUIRE (session.setRoutingModel (routing, "Concert 18ch"));
+
+    {
+        const auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        const auto audit = object->getProperty ("routing").getDynamicObject();
+        REQUIRE (audit != nullptr);
+        CHECK (audit->getProperty ("preset").toString() == "Concert 18ch");
+        CHECK (audit->getProperty ("changedAt").toString().isNotEmpty());
+        CHECK (audit->getProperty ("source").toString() == "edit");
+        REQUIRE (audit->getProperty ("sends").getArray() != nullptr);
+        CHECK (audit->getProperty ("sends").getArray()->size() == 1);
+
+        CHECK (object->getProperty ("markers").getArray() != nullptr);        // merged
+        CHECK (object->getProperty ("markers").getArray()->size() == 1);
+        CHECK (object->getProperty ("tracks").getArray() != nullptr);        // kept
+        CHECK (object->getProperty ("tracks").getArray()->size() == 2);
+    }
+
+    CHECK (snapshot.unchanged (root));
+
+    session.close();
+}
+
+//==============================================================================
+// Minor (review delta): `adoptConcertInputModel` must go through the MODEL path, so a
+// concert session gets the FR-RTM-16 defaults instead of keeping the studio-default
+// matrix of whatever session ran before. This covers the import/reopen migration path;
+// the live-recording path is covered by «the routing audit copy is written for a LIVE
+// session» above (a fresh session there starts with an EMPTY routing, so its 4 cells can
+// only come from `adopt`).
+TEST_CASE ("concert session: adopting the concert model brings the default routing cells")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-adopt-routing");
+    ConcertFixtureDir fixture (dir,
+                               juce::StringArray { "mic_1", "mic_2", "room_l", "room_r" },
+                               "", true);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+
+    {
+        Session first (audio);
+        REQUIRE (first.openConcertSession (*loaded.project));
+
+        // Simulate a session recorded before the Inputs/Tracks model existed: no stored
+        // model in the Edit, so the migration adopts the concert preset on the next open.
+        auto* edit = first.getEdit();
+        REQUIRE (edit != nullptr);
+        edit->state.removeProperty (juce::Identifier ("rrsInputTrackModel"), nullptr);
+        REQUIRE (first.save());
+        first.close();
+    }
+
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 4);
+    REQUIRE (model.enabledInputs().size() == 4);
+
+    const auto& routing = session.getRoutingModel();
+    CHECK (routing.sendsFor (Receiver::REC).size() == model.enabledInputs().size());
+    CHECK (routing.sendsFor (Receiver::MAIN).size() == 4);
+
+    for (auto* input : model.enabledInputs())
+    {
+        REQUIRE (input != nullptr);
+        CHECK (routing.findSend (Receiver::REC, { SourceKind::Input, input->hardwareInput })
+               != nullptr);
+    }
+
+    for (int track = 1; track <= 4; ++track)
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
 
     session.close();
 }

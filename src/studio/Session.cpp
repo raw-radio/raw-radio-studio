@@ -1624,9 +1624,23 @@ namespace rrs
                 // this span's mapping. Shared tracks have an identical config, so
                 // configuring it once per span is safe and sufficient.
                 device->setChannelConfiguration (inputChannelConfigurationForMapping (mapping, deviceChannels));
-                device->setMonitorMode (monitoringEnabled ? te::InputDevice::MonitorMode::on
-                                                          : te::InputDevice::MonitorMode::off);
+
+                // INVARIANT (owner decision, spec 1.14.0): Tracktion's device monitor
+                // for inputs is ALWAYS off — `monitoringEnabled` drives the routing
+                // MON bus only. This line used to read `monitoringEnabled ? on : off`,
+                // which live-played the microphone through the device monitor for the
+                // WHOLE pass on every re-apply (an input/track edit with Monitor ON =
+                // the input heard twice, comb-filtered) because the forced-off only ran
+                // at the very end of `configureTracks`.
+                device->setMonitorMode (te::InputDevice::MonitorMode::off);
                 device->setInputGainDb (getTrackInputGainDb (index));
+
+#if RRS_STUDIO_TEST_HOOKS
+                // Test-only: the mode the device REALLY has at this point of the pass
+                // (a regression to `monitoringEnabled ? on : off` shows up here, even
+                // though the trailing `enforceDeviceMonitorOff()` would hide it later).
+                monitorModeDuringApply = (int) device->getMonitorMode();
+#endif
 
                 if (! device->isEnabled())
                     device->setEnabled (true); // may schedule an async device-list rebuild
@@ -3155,10 +3169,12 @@ namespace rrs
         }
 
         if (! concertPairs.empty())
-        {
             applyConcertPairFolders();
-            writeConcertPairsToNotes();
-        }
+
+        // The audit copy (channels + pairs + routing) is written for a LIVE session too:
+        // `studio/notes.json` must not be the one place with no routing record
+        // (FR-RTM-14). Runs after `adoptConcertInputModel`, so the model is in it.
+        writeConcertRecordingNotes();
 
         save();
         sendChangeMessage();
@@ -3271,48 +3287,134 @@ namespace rrs
         return created;
     }
 
-    bool Session::writeConcertPairsToNotes()
+    bool Session::writeConcertRecordingNotes()
     {
-        if (concertSessionRoot == juce::File() || concertPairs.empty())
+        // Target directory: `<root>/studio` while the take is running, else the edit's
+        // own `studio/` folder (a finished recording keeps its notes next to the take).
+        juce::File studioDir;
+
+        if (concertSessionRoot != juce::File())
+            studioDir = concertSessionRoot.getChildFile ("studio");
+        else if (editFile != juce::File()
+                 && editFile.getParentDirectory().getFileName() == "studio")
+            studioDir = editFile.getParentDirectory();
+
+        if (studioDir == juce::File())
             return false;
 
-        auto studioDir = concertSessionRoot.getChildFile ("studio");
+        // Only a recording-session layout is ours: an ordinary studio session has its
+        // own take sidecar writer (`writeStudioTakeNotes`).
+        const bool looksLikeRecordingSession =
+            concertRecorder != nullptr || ! concertPairs.empty()
+            || studioDir.getParentDirectory().getChildFile ("record.json").existsAsFile();
+
+        if (! looksLikeRecordingSession)
+            return false;
 
         if (! studioDir.createDirectory())
             return false;
 
+        // D33: `notes.json` is an AUDIT copy — written, never read as state. MERGE with
+        // whatever is already there, so a routing edit does not erase blocks another
+        // writer owns (markers/track map from an import, pairs written earlier).
         StudioProject::Notes notes;
-        notes.studioVersion = "raw-radio-studio";
+        juce::String readError;
+
+        if (! StudioProject::readNotesFile (studioDir, notes, readError))
+            notes = StudioProject::Notes {};
+
+        notes.studioVersion = RAW_RADIO_STUDIO_VERSION;
         notes.sourceKind = "recording-session";
-        notes.sourceRoot = concertSessionRoot.getFullPathName();
+        notes.sourceRoot = studioDir.getParentDirectory().getFullPathName();
         notes.recordingFile = "record.json";
-        notes.channelCount = (int) concertPairs.size() * 2;
 
-        for (auto& pair : concertPairs)
+        // R4b / FR-RTM-14: the routing audit block (sends + preset + timestamp). This
+        // is the case that had NO record at all: `studioProject` is null for a live
+        // concert recording, so the take-sidecar writer (which refuses concert
+        // sessions) never ran and the routing vanished with the session.
+        notes.routing = routingAuditVar();
+
+        if (! inputTrackModel.isEmpty())
+            notes.inputTrackModel = inputTrackModel.toVar();
+
+        const int channels = concertRecorder != nullptr
+                                 ? (int) concertRecorder->getPlan().getChannels().size()
+                                 : (int) concertPairs.size() * 2;
+
+        if (channels > 0)
+            notes.channelCount = channels;
+
+        // The channel map, when the plan is known (a live session). FILLS `tracks` only
+        // when the file has none: an import's map stays authoritative.
+        if (concertRecorder != nullptr && notes.tracks.isEmpty())
         {
-            const auto leftRole = getTrackName (pair.first);
-            const auto rightRole = getTrackName (pair.second);
+            for (auto& channel : concertRecorder->getPlan().getChannels())
+            {
+                auto* object = new juce::DynamicObject();
+                object->setProperty ("trackIndex", channel.index - 1);
+                object->setProperty ("channelIndex", channel.index);
+                object->setProperty ("role", channel.role);
+                object->setProperty ("name", channel.name.isNotEmpty() ? channel.name
+                                                                      : channel.role);
+                object->setProperty ("file",
+                                     "audiofiles/"
+                                         + ConcertSessionPlan::fileNameForChannel (channel.index,
+                                                                                  channel.role));
+                notes.tracks.add (juce::var (object));
+            }
+        }
 
-            auto* group = new juce::DynamicObject();
-            group->setProperty ("id", "pair_" + leftRole);
-            group->setProperty ("kind", "stereo_pair");
-            group->setProperty ("leadRole", leftRole);
+        if (! concertPairs.empty())
+        {
+            // This writer owns the `pair_*` groups of a live session; any other group
+            // (e.g. one restored by an import) is preserved.
+            juce::Array<juce::var> kept;
 
-            juce::Array<juce::var> roles;
-            roles.add (leftRole);
-            roles.add (rightRole);
-            group->setProperty ("roles", juce::var (roles));
+            for (auto& entry : notes.linkGroups)
+            {
+                auto* object = entry.getDynamicObject();
+                const auto id = object != nullptr ? object->getProperty ("id").toString()
+                                                  : juce::String();
 
-            juce::Array<juce::var> indices;
-            indices.add (pair.first);
-            indices.add (pair.second);
-            group->setProperty ("trackIndices", juce::var (indices));
+                if (! id.startsWith ("pair_"))
+                    kept.add (entry);
+            }
 
-            notes.linkGroups.add (juce::var (group));
+            notes.linkGroups = kept;
+
+            for (auto& pair : concertPairs)
+            {
+                const auto leftRole = getTrackName (pair.first);
+                const auto rightRole = getTrackName (pair.second);
+
+                auto* group = new juce::DynamicObject();
+                group->setProperty ("id", "pair_" + leftRole);
+                group->setProperty ("kind", "stereo_pair");
+                group->setProperty ("leadRole", leftRole);
+
+                juce::Array<juce::var> roles;
+                roles.add (leftRole);
+                roles.add (rightRole);
+                group->setProperty ("roles", juce::var (roles));
+
+                juce::Array<juce::var> indices;
+                indices.add (pair.first);
+                indices.add (pair.second);
+                group->setProperty ("trackIndices", juce::var (indices));
+
+                notes.linkGroups.add (juce::var (group));
+            }
         }
 
         juce::String error;
-        return StudioProject::writeNotesFile (studioDir, notes, error);
+
+        if (! StudioProject::writeNotesFile (studioDir, notes, error))
+        {
+            lastError = error;
+            return false;
+        }
+
+        return true;
     }
 
     bool Session::armConcertTracks()
@@ -7244,10 +7346,10 @@ namespace rrs
     {
         dbg (modelSummary (model));
 
-        // FR-RTM-16: a NEWLY enabled input brings its default `IN -> REC` cell, and
-        // an APPENDED track its `TRK -> MAIN` cell. Diffed deliberately (never "any
-        // input without a REC cell"): a routing the engineer emptied on purpose must
-        // stay empty, and a pruned cell is a decision, not a gap.
+        // FR-RTM-16: a NEWLY enabled input brings its default `IN -> REC` cell, and a
+        // NEW track its `TRK -> MAIN` cell. Diffed deliberately (never "any input
+        // without a REC cell"): a routing the engineer emptied on purpose must stay
+        // empty, and a pruned cell is a decision, not a gap.
         std::vector<int> newInputs;
 
         for (auto* input : model.enabledInputs())
@@ -7261,20 +7363,68 @@ namespace rrs
                 newInputs.push_back (input->hardwareInput);
         }
 
-        const auto oldTrackCount = (int) inputTrackModel.getTracks().size();
-        const auto newTrackCount = (int) model.getTracks().size();
+        // TRACK identity diff (M1 class): this setter can insert/remove tracks in the
+        // MIDDLE of the model too (a headless caller, a preset import), and the model
+        // renumbers its tracks. Matching by identity — the engine `itemID`, or
+        // name+input for a legacy unbound track — gives the old index -> new index map
+        // the routing must follow (a count-based shift would silently re-point sends).
+        const auto& previousTracks = inputTrackModel.getTracks();
+        std::vector<int> oldToNew ((size_t) previousTracks.size() + 1, 0);  // 1-based
+        std::vector<char> claimed (model.getTracks().size(), 0);
+        bool trackStructureChanged = false;
+
+        for (size_t oi = 0; oi < previousTracks.size(); ++oi)
+        {
+            for (size_t ni = 0; ni < model.getTracks().size(); ++ni)
+            {
+                if (claimed[ni] != 0)
+                    continue;
+
+                const auto& oldBinding = previousTracks[oi];
+                const auto& newBinding = model.getTracks()[ni];
+
+                const bool sameEngineTrack = oldBinding.engineItemID.isNotEmpty()
+                                          && oldBinding.engineItemID == newBinding.engineItemID;
+                const bool sameLegacyTrack = oldBinding.engineItemID.isEmpty()
+                                          && newBinding.engineItemID.isEmpty()
+                                          && oldBinding.name == newBinding.name
+                                          && oldBinding.inputHardware == newBinding.inputHardware;
+
+                if (! sameEngineTrack && ! sameLegacyTrack)
+                    continue;
+
+                oldToNew[oi + 1] = (int) ni + 1;
+                claimed[ni] = 1;
+
+                if ((int) ni + 1 != (int) oi + 1)
+                    trackStructureChanged = true;
+
+                break;
+            }
+
+            if (oldToNew[oi + 1] == 0)
+                trackStructureChanged = true;   // the track disappeared
+        }
 
         inputTrackModel = model;
 
         bool routingChanged = false;
 
+        if (trackStructureChanged)
+        {
+            routingModel.remapTrackSources (oldToNew);
+            routingChanged = true;
+        }
+
         for (int hw : newInputs)
             routingChanged = routingModel.ensureDefaultRecSend (hw) || routingChanged;
 
-        // Appended tracks only: a track inserted in the MIDDLE comes through
-        // `createTrackFromInput`, which shifts the existing sends first.
-        for (int index = oldTrackCount + 1; index <= newTrackCount; ++index)
-            routingChanged = routingModel.ensureDefaultMainSend (index) || routingChanged;
+        // A track that appeared anywhere in the model (inserted in the middle as well —
+        // the old code only handled appends) gets its default MAIN post-fader cell.
+        for (size_t ni = 0; ni < model.getTracks().size(); ++ni)
+            if (claimed[ni] == 0)
+                routingChanged = routingModel.ensureDefaultMainSend ((int) ni + 1)
+                                 || routingChanged;
 
         if (routingChanged)
         {
@@ -7293,8 +7443,19 @@ namespace rrs
 
     void Session::adoptConcertInputModel (int channels, const juce::StringArray& roles)
     {
-        inputTrackModel = InputTrackModel::concertPreset (channels, roles);
-        storeInputTrackModelInEdit();
+        // Route through the SAME path as the panel: adopting the concert model brings
+        // the default routing cells (FR-RTM-16), so a concert session does not keep the
+        // studio-default matrix (`REC 1..2` / `MAIN 1`) of the previous session. This
+        // used to assign the model directly and skip every default.
+        const auto model = InputTrackModel::concertPreset (channels, roles);
+
+        if (edit == nullptr)
+        {
+            inputTrackModel = model;
+            return;
+        }
+
+        setInputTrackModel (model);
     }
 
     //==============================================================================
@@ -7389,9 +7550,35 @@ namespace rrs
         refreshMonitorMix();
     }
 
-    void Session::setRoutingModel (const routing::RoutingModel& model, const juce::String& presetName)
+    bool Session::setRoutingModel (const routing::RoutingModel& model,
+                                   const juce::String& presetName)
     {
-        routingModel = model;
+        // FR-RTM-6: the MODEL refuses an illegal map, not the UI. Every cell is
+        // re-validated here, so a headless caller that hand-built a model (a duplicate
+        // `(receiver, source)`, an illegal tap/source, an off-grid level) cannot
+        // install it. Models built through `addSend`/presets/`fromVar` pass unchanged.
+        routing::RoutingModel validated;
+        juce::String refusal;
+
+        for (auto& send : model.getSends())
+        {
+            routing::Validation validation;
+
+            if (! validated.addSend (send, &validation))
+            {
+                refusal = validation.error;
+                break;
+            }
+        }
+
+        if (refusal.isNotEmpty())
+        {
+            lastError = "The routing was refused by the model: " + refusal;
+            dbg ("routing: refused (" + refusal + "), model unchanged");
+            return false;
+        }
+
+        routingModel = validated;
         lastRoutingPresetName = presetName;
         lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
         storeRoutingInEdit();
@@ -7401,6 +7588,8 @@ namespace rrs
 
         if (presetName.isNotEmpty())
             dbg ("routing: applied preset " + presetName);
+
+        return true;
     }
 
     bool Session::applyRoutingPreset (const juce::String& name, juce::String& error)
@@ -7413,16 +7602,13 @@ namespace rrs
                 if (input != nullptr)
                     inputNumbers.push_back (input->hardwareInput);
 
-            setRoutingModel (routing::RoutingModel::concert18ch (inputNumbers,
-                                                                 (int) inputTrackModel.getTracks().size()), name);
-            return true;
+            return setRoutingModel (routing::RoutingModel::concert18ch (inputNumbers,
+                                                                      (int) inputTrackModel.getTracks().size()),
+                                    name);
         }
 
         if (name == "Overdub 1 mic")
-        {
-            setRoutingModel (routing::RoutingModel::overdub1Mic (1, 1), name);
-            return true;
-        }
+            return setRoutingModel (routing::RoutingModel::overdub1Mic (1, 1), name);
 
         if (name == "Board L/R")
         {
@@ -7432,16 +7618,12 @@ namespace rrs
                 return false;
             }
 
-            setRoutingModel (routing::RoutingModel::boardLR (1, 2), name);
-            return true;
+            return setRoutingModel (routing::RoutingModel::boardLR (1, 2), name);
         }
 
         for (auto& p : routingPresets)
             if (p.name == name)
-            {
-                setRoutingModel (p.model, name);
-                return true;
-            }
+                return setRoutingModel (p.model, name);
 
         error = "Unknown routing preset: " + name;
         return false;
@@ -7546,13 +7728,19 @@ namespace rrs
     {
         if (studioProject != nullptr)
         {
-            // A concert/recording session: the FULL notes writer owns notes.json (it
-            // carries the tracks/markers/link groups), so the routing is added to it
-            // instead of replacing the file with a take sidecar (MAJOR: a concert
-            // session used to be the one place with no routing record at all).
+            // An IMPORTED concert/recording session: the FULL notes writer owns
+            // notes.json (it carries the tracks/markers/link groups), so the routing is
+            // added to it instead of replacing the file with a take sidecar.
             writeStudioNotes();
             return;
         }
+
+        // A LIVE concert recording (`studioProject` is null on this path): the full
+        // recording-notes writer merges the routing in. Returns false when this edit is
+        // not a recording-session layout (an ordinary session), which then falls
+        // through to its take sidecar.
+        if (writeConcertRecordingNotes())
+            return;
 
         writeStudioTakeNotes();
     }

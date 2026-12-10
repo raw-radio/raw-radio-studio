@@ -314,6 +314,13 @@ namespace rrs::routing
                 s.gainDb = (float) (double) o->getProperty ("gainDb");
                 s.mute = (bool) o->getProperty ("mute");
 
+                // A level written by an older build (or a hand-edited file) may sit off
+                // the frozen 0.5 dB grid: SNAP it instead of dropping the whole cell —
+                // a session must never lose a MON send on open. `addSend` itself still
+                // refuses off-grid values, so the UI/headless path cannot introduce one.
+                if (s.receiver == Receiver::MON)
+                    s.gainDb = snapMonitorDb (s.gainDb);
+
                 // Re-validate so a hand-edited file cannot carry illegal cells.
                 if (! parsed.addSend (s))
                     ++rejected;
@@ -461,6 +468,31 @@ namespace rrs::routing
             if (s.source.kind == SourceKind::Track
                 && s.source.index >= insertedTrackModelIndex)
                 ++s.source.index;
+    }
+
+    void RoutingModel::remapTrackSources (const std::vector<int>& oldToNewModelIndex)
+    {
+        auto lookup = [&oldToNewModelIndex] (int oldIndex) -> int
+        {
+            if (oldIndex <= 0 || (size_t) oldIndex >= oldToNewModelIndex.size())
+                return 0;
+
+            return oldToNewModelIndex[(size_t) oldIndex];
+        };
+
+        // Drop the cells of tracks that no longer exist ...
+        sends.erase (std::remove_if (sends.begin(), sends.end(),
+                                     [&] (const Send& s)
+                                     {
+                                         return s.source.kind == SourceKind::Track
+                                             && lookup (s.source.index) <= 0;
+                                     }),
+                     sends.end());
+
+        // ... and re-point the rest at the same track in the new numbering.
+        for (auto& s : sends)
+            if (s.source.kind == SourceKind::Track)
+                s.source.index = lookup (s.source.index);
     }
 
     bool RoutingModel::ensureDefaultRecSend (int hardwareInput)

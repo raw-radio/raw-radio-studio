@@ -334,7 +334,10 @@ namespace rrs
         //==============================================================================
         // R4b routing matrix (spec §3.15). The Edit is the source of truth.
         const routing::RoutingModel& getRoutingModel() const noexcept   { return routingModel; }
-        void setRoutingModel (const routing::RoutingModel&, const juce::String& presetName = {});
+        /** Installs a routing. The MODEL validates it (FR-RTM-6): a duplicate
+            `(receiver, source)`, an illegal tap/source or an off-grid MON level is
+            refused as a whole (`false` + `getLastError()`), nothing is changed. */
+        bool setRoutingModel (const routing::RoutingModel&, const juce::String& presetName = {});
         /** Applies a built-in preset by name; returns false + error otherwise. */
         bool applyRoutingPreset (const juce::String& name, juce::String& error);
         juce::StringArray getUserRoutingPresets() const;
@@ -354,6 +357,10 @@ namespace rrs
             can assert what actually lands in the output buffer. */
         void renderMonitorBlockForTest (float* const* dst, int numDst,
                                        const float* const* src, int numSrc, int numSamples);
+        /** Monitor mode of the input device read INSIDE the last `configureTracks()`
+            pass (0 = off, 1 = on; -1 = never). Proves a re-apply with Monitor ON
+            never live-plays the input through the device monitor. */
+        int monitorModeDuringApplyForTest() const noexcept { return monitorModeDuringApply; }
 #endif
 
         /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
@@ -1677,6 +1684,10 @@ namespace rrs
 
         /** True between `record()` and the pass being captured (auto-stop too). */
         bool modelTakeActive = false;
+#if RRS_STUDIO_TEST_HOOKS
+        /** Test hook: see `monitorModeDuringApplyForTest()`. */
+        int monitorModeDuringApply = -1;
+#endif
         /** File names the take namer handed out during this pass (used to tell the
             NEW clips from the previous takes when the pass is captured). */
         juce::StringArray pendingTakeFiles;
@@ -1908,9 +1919,14 @@ namespace rrs
             carry their insert chain. */
         std::vector<std::pair<int, int>> concertPairs;
         /** Applies `concertPairs`: moves each pair into one submix folder (so an
-            insert on the pair is not duplicated) and writes `studio/notes.json`. */
+            insert on the pair is not duplicated). */
         bool applyConcertPairFolders();
-        bool writeConcertPairsToNotes();
+        /** The FULL `studio/notes.json` writer for a live concert-recording session:
+            provenance + channel map + pairs + `inputTrackModel` + the `routing` audit
+            block (FR-RTM-14). MERGES into an existing file (blocks another writer owns
+            are preserved — markers, an imported track map). Returns false when the edit
+            is not a recording-session layout. */
+        bool writeConcertRecordingNotes();
         /** Arming is retried until the engine has bound the input devices. */
         bool concertArmPending = false;
         /** Device/MIDI-list signature of the last timer tick and when it last

@@ -116,6 +116,13 @@ namespace rrs::routing
         safe for ANY callback order: when this tap happens to be `callbacks[0]` the
         real output is zeroed *before* the engine's own callback is summed into it.
 
+        CAVEAT (channels 2..N): this function zeroes "our" whole buffer, so if a
+        SECOND `AudioIODeviceCallback` ever writes into channels >= 2 of the same
+        buffer, its contribution would be erased. Today that is safe: the tap is the
+        last callback JUCE runs (registered after the engine's own) and MON is a stereo
+        bus, so no other writer touches those channels. A future multi-channel MON bus
+        must widen `mixed` here instead of leaving channels to another writer.
+
         Pure, allocation- and lock-free — RT-safe, unit-tested. */
     inline void writeMonitorBlock (float* const* dst, int numDst,
                                    const float* const* in, int numIn,
@@ -209,6 +216,13 @@ namespace rrs::routing
             index UP by one, so `MAIN`/`MON` sends keep pointing at the same track.
             The inserted track has no cells yet — see `ensureDefaultMainSend`. */
         void shiftAfterTrackInsertion (int insertedTrackModelIndex);
+
+        /** Rewrites TRACK sources through `oldToNewModelIndex` (1-based, element 0
+            unused): entry `[i]` is the new model index of old track `i`, or 0 when that
+            track is gone (its cells are dropped then). Used when a WHOLE model set
+            inserts/removes tracks in the middle, where a plain index shift is not
+            enough. The mapping must be injective (the model is). */
+        void remapTrackSources (const std::vector<int>& oldToNewModelIndex);
 
         /** FR-RTM-16: gives a NEWLY enabled input its default `IN -> REC` cell
             (post-trim, 1:1). Returns false (no change) when the cell already

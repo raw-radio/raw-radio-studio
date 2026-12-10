@@ -6365,6 +6365,99 @@ TEST_CASE ("routing model: corrupt or partial JSON degrades honestly")
         REQUIRE (restored.fromVar (audit, error));
         CHECK (restored == original);
     }
+
+    SUBCASE ("an off-grid MON level is SNAPPED on load, never dropped")
+    {
+        // A build that allowed free levels could have written -3.7; opening such a
+        // session must not lose the cell (it used to be rejected as `bad-level`).
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"mon","kind":"input","source":1,)"
+                     R"("tap":"post-trim","gainDb":-3.7}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::MON, { SourceKind::Input, 1 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->gainDb == doctest::Approx (-3.5f));   // nearest 0.5 dB step
+        CHECK (cell->enabled);
+    }
+
+    SUBCASE ("an out-of-range MON level is clamped on load, still kept")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"mon","kind":"input","source":2,)"
+                     R"("tap":"post-trim","gainDb":-80.0}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::MON, { SourceKind::Input, 2 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->gainDb == doctest::Approx (minMonitorDb));
+    }
+}
+
+TEST_CASE ("routing: remapping track sources follows an identity diff")
+{
+    using namespace rrs::routing;
+
+    // MAIN 1..3 + a MON cell on track 2.
+    auto base = RoutingModel::defaults (std::vector<int> { 1 }, 3);
+
+    Send monTrack;
+    monTrack.receiver = Receiver::MON;
+    monTrack.source = { SourceKind::Track, 2 };
+    monTrack.gainDb = -6.0f;
+    REQUIRE (base.addSend (monTrack));
+
+    SUBCASE ("insert in the middle: 1 -> 1, 2 -> 3, 3 -> 4")
+    {
+        auto m = base;
+
+        // oldToNew (1-based): track 1 stays, track 2 becomes 3, track 3 becomes 4;
+        // the new track 2 has no old counterpart.
+        m.remapTrackSources ({ 0, 1, 3, 4 });
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+
+        const auto* shifted = m.findSend (Receiver::MON, { SourceKind::Track, 3 });
+        REQUIRE (shifted != nullptr);
+        CHECK (shifted->gainDb == doctest::Approx (-6.0f));
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.sendsFor (Receiver::REC).size() == 1);   // inputs untouched
+    }
+
+    SUBCASE ("remove in the middle: the removed track's cells are dropped")
+    {
+        auto m = base;
+
+        // old 2 is gone, old 3 becomes 2.
+        m.remapTrackSources ({ 0, 1, 0, 2 });
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) == nullptr);
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.sendsFor (Receiver::REC).size() == 1);
+    }
+
+    SUBCASE ("an unchanged map keeps the model as it is")
+    {
+        auto m = base;
+        m.remapTrackSources ({ 0, 1, 2, 3 });
+        CHECK (m == base);
+    }
+
+    SUBCASE ("an index outside the map is dropped, not kept stale")
+    {
+        auto m = base;
+        m.remapTrackSources ({ 0, 1 });   // only track 1 is known
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 1);
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+    }
 }
 
 TEST_CASE ("routing defaults: duplicate input numbers never create duplicate REC cells")
