@@ -27,7 +27,7 @@ Notes:
 - **Local macOS builds are allowed — throttled, and only as a smoke check.** A full JUCE + Tracktion
   build used to paralyse the working Mac; it is now run with CPU/IO throttling by
   `scripts/local-macos-build.sh` (Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2` by
-  default with `--jobs N`, `--test`, `--clean`, `--help`, ccache). Its purpose is a fast
+  default with `--jobs N`, `--test` | `--test-all`, `--clean`, `--help`, ccache). Its purpose is a fast
   compile/link/`ctest` smoke loop **while writing code**. It does **not** replace gate 2: the macOS
   build is one platform in one configuration, its run is not evidence for an NFR, and the canonical
   Release + ASan `ctest` numbers come only from the Linux build machine.
@@ -44,11 +44,14 @@ Notes:
 - **CMake 4.5.1 is fine for this tree.** The repo minimums are 3.10 / 3.15–3.20 / 3.22, and a real
   configure on 4.5.1 succeeded: the `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` fallback baked into the
   script was not needed, and a `cmake@3` install is not required. Keep the fallback as a safety net.
-- **On a Mac run the unit binary; the integration suite belongs to the Linux machine.** The headless
-  integration binary cannot bring up a CoreAudio context (no `Info.plist` / permission), so
-  `tracktion::engine::DeviceManager::addContext` blocks — the run hangs instead of failing. The
-  script therefore passes a per-test timeout (`CTEST_TIMEOUT`, default **900 s**); even with it the
-  integration suite is not a Mac smoke test.
+- **On a Mac use `--test`; the integration suite belongs to the Linux machine.** `--test` runs the
+  fast, device-free set — the doctest unit binary plus the two non-audio checks
+  (`raw_radio_studio_concert_check_helpers`, `raw_radio_studio_ui_ascii`), per-test timeout
+  `CTEST_FAST_TIMEOUT` (default **300 s**); no Tracktion device context is created, so it finishes in
+  seconds. `--test-all` runs the **full** `ctest` with `CTEST_TIMEOUT` (default **900 s**) — on a Mac
+  the headless integration binary cannot bring up a CoreAudio context (no `Info.plist` / permission)
+  and blocks in `tracktion::engine::DeviceManager::addContext` until the timeout, so that run is slow
+  and may end red for environmental reasons. The full suite is a Linux-machine job.
 - **A machine with too few input channels skips, it does not fail** (`1930de3`): the shared
   classifier in `tests/concert_check_helpers.py` recognises a genuine channel shortage and skips
   with the reason (`needs 2 input channels, device exposes 1`), while a real failure stays `FAIL`.
@@ -83,9 +86,9 @@ A task is done only when **every** box below is ticked. A stage is done when all
 - [ ] Full `ctest` green on the Linux build machine in **Release** *and* **ASan** — the canonical
       numbers; no test silently turned off or weakened to make it pass (skips that require a device
       keep exit 0, see `README.md` §Tests). A local macOS build (`scripts/local-macos-build.sh`) is
-      an optional smoke check, not evidence for this box — and on a Mac only the **unit** binary is
-      meaningful (`--test` uses `CTEST_TIMEOUT`; the integration suite blocks without a CoreAudio
-      context, `DEVELOPMENT.md` §1).
+      an optional smoke check, not evidence for this box — on a Mac use `--test` (the fast, device-free
+      set: unit binary + the two non-audio checks); `--test-all` runs the full suite, whose integration
+      binary blocks without a CoreAudio context (`DEVELOPMENT.md` §1).
 - [ ] **RT-safety**: nothing allocates, locks, logs or `fsync`s on the audio callback — work is
       handed to the message thread (`AGENTS.md` iron rule 3).
 - [ ] New pure computation (frames↔seconds, zoom/snap, fader/pan law, link pairs, loudness

@@ -33,8 +33,8 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
 
 - **Local macOS builds are allowed — throttled, and as a smoke check only.** `scripts/local-macos-build.sh`
   wraps the build with Ninja into `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2` by default
-  (`--jobs N`, `--test`, `--clean`, `--help`) and ccache: a fast compile/link/`ctest` loop while
-  writing code. It never launches the built app and never packages.
+  (`--jobs N`, `--test` | `--test-all`, `--clean`, `--help`) and ccache: a fast compile/link/`ctest`
+  loop while writing code. It never launches the built app and never packages.
 - **Measured once on an Apple Silicon Mac (10 cores, 16 GB), not a norm:** cold `-j 2` — configure
   105 s, build 264 targets 49 min 13 s, `build-macos/` ≈225 MB, ccache 23.55 % hits; warm — configure
   8–9 s, 336 s for 15 changed targets, 2 s with nothing to do; load 6.0–6.7, swap flat at ≈570 MB of
@@ -48,10 +48,12 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   (`needs 2 input channels, device exposes 1`). The CMake `*_skip` cases assert the skip —
   `--expect-skip` exits **3** when the check does *not* skip, so a classifier regression cannot stay
   green.
-- **On a Mac, `--test` is the unit binary only.** The headless integration binary cannot create a
-  CoreAudio context (no `Info.plist` / permission) and blocks in
-  `DeviceManager::addContext`, so the script passes `CTEST_TIMEOUT` (default 900 s); the integration
-  suite belongs to the Linux machine.
+- **On a Mac use `--test`; the integration suite belongs to the Linux machine.** `--test` runs the
+  fast, device-free set — the unit binary plus `raw_radio_studio_concert_check_helpers` and
+  `raw_radio_studio_ui_ascii` (`CTEST_FAST_TIMEOUT`, default 300 s), no Tracktion device context, done
+  in seconds. `--test-all` is the full `ctest` (`CTEST_TIMEOUT`, default 900 s): on a Mac the headless
+  integration binary cannot create a CoreAudio context and blocks in `DeviceManager::addContext`
+  until the timeout.
 - **Canonical numbers come only from the remote Linux build machine** — Release + ASan `ctest` is
   gate 2 of [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1. A macOS build is one platform in one
   configuration: it is **not** evidence for an NFR and does **not** replace that gate, nor CI.
