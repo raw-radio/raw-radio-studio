@@ -70,7 +70,7 @@ ASan **11/11**; unit **143** кейса / 5101 assertion, integration **160** к
 | **Коррекция контракта** | Выходная защита = мастер-плагин в графе Edit: `LIM off` = жёсткий **0 dBFS**, `LIM on` = потолок (дефолт −1.0 dBFS, 0…−6), в оффлайн-рендер не попадает (bypass). Старый «клэмп в последнем device-callback» признан архитектурно невозможным и снят (FR-CAP-27) | `3735859`, `86e3a4e`, `07d6bcf` |
 | **Gain staging** | Per-track метры pre-FX / post-FX / post-fader, пост-FX makeup (−12…+24 dB, шаг 0.5), подсказки (loss ≥3 dB за 2 с, low input −40 dB за 3 с), identity-маппинг model→engine (insert/MIDI сдвиги), persist | `87fbea5`, `d00d027`, `8fce810` |
 | **R4b-1…3a** | Модель `routing.sends[]` (`RoutingModel.{h,cpp}`: `Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), персист в Edit-state, пресеты, input monitor bus; затем два фикса: MON пишется только как микс, prune со сдвигом индексов, `close()` сбрасывает `monitorOn`. Ревью пакета — **`changes requested`** (§4) | `7691d63`, `c25ebf8`, `660b3fa` |
-| **R4b фикс-пакет** | Закрыты B1 (детерминированная запись `MON`: каждый блок перезаписывает все выходные каналы, `off`/`close()`/гейт дают нули, тест — по буферу через реальный tap), B2 (единственный путь мониторинга: device-monitor для входов всегда off, `monitoringEnabled` включает только `MON`, гейт глушит `MON`), MAJOR-1 (`shiftAfterTrackInsertion` + дефолтные ячейки новому треку/входу), MAJOR-2 (запись во все каналы, а не в 2), MAJOR-3 (аудит-копия `notes.json.routing` и для concert-сессий), MAJOR-4 (строгий `fromVar`: нет `enabled` → ENABLED, мусор → ошибка с фолбэком, дедуп входов). Гейты: Release+ASan **11/11**, CI `48620052364` зелёный. Ревью **дельты** `660b3fa..915bb86` — ожидается (§4) | `915bb86` |
+| **R4b фикс-пакет** | Закрыты B1 (детерминированная запись `MON`: каждый блок перезаписывает все выходные каналы, `off`/`close()`/гейт дают нули, тест — по буферу через реальный tap), MAJOR-1 (`shiftAfterTrackInsertion` + дефолтные ячейки новому треку/входу), MAJOR-2 (запись во все каналы, а не в 2), MAJOR-3 (аудит-копия `notes.json.routing` для concert-**проекта**, `studioProject != nullptr`; живая recording-сессия получает блок один раз на старте, правки после — нет, FR-RTM-14), MAJOR-4 (строгий `fromVar`: нет `enabled` → ENABLED, мусор → ошибка с фолбэком, дедуп входов). B2 закрыт **частично**: device-monitor принудительно off вне прохода `configureTracks`, но `Session.cpp:1627` (на `915bb86`) внутри него всё ещё учитывает `monitoringEnabled` — окно двойного мониторинга остаётся; живая recording-сессия (`beginConcertRecording()`) пока без routing-блока в `notes.json` (FR-RTM-14). Гейты: Release+ASan **11/11**, CI `48620052364` зелёный. Дельта-ревью `660b3fa..915bb86` — **`changes requested`** (2 мажора + 5 миноров, фиксы в работе, §4) | `915bb86` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -88,16 +88,21 @@ ASan **11/11**; unit **143** кейса / 5101 assertion, integration **160** к
 | ID | Класс | Находка (на `660b3fa`) | Статус |
 |----|-------|------------------------|--------|
 | B1 | блокер | при `monitorOn=false`/`close()` последний мониторимый блок оставался в неочищаемом `tempBuffer` JUCE и суммировался в каждый следующий блок; тест проверял только флаги | **закрыт** (`915bb86`) |
-| B2 | блокер | `setMonitoringEnabled(true)` включал и Tracktion device-monitor, и `MON`-шину → на `Overdub 1 mic` микрофон слышен дважды; гейт глушил только device-monitor | **закрыт** (`915bb86`) |
+| B2 | блокер | `setMonitoringEnabled(true)` включал и Tracktion device-monitor, и `MON`-шину → на `Overdub 1 mic` микрофон слышен дважды; гейт глушил только device-monitor | **частично** (`915bb86`): device-monitor принудительно off вне прохода `configureTracks`; `Session.cpp:1627` (на `915bb86`) внутри него всё ещё учитывает `monitoringEnabled` — окно двойного мониторинга открыто, фикс в работе (мажор дельты) |
 | MAJOR-1 | мажор | вставка трека не сдвигала sends и не давала новому треку sends | **закрыт** (`915bb86`) |
 | MAJOR-2 | мажор | `mixMonitorBlock` писал максимум 2 канала | **закрыт** (`915bb86`) |
-| MAJOR-3 | мажор | у concert-сессий не было аудит-копии routing в `studio/notes.json` | **закрыт** (`915bb86`) |
+| MAJOR-3 | мажор | у concert-проекта не было аудит-копии routing в `studio/notes.json` | **закрыт** (`915bb86`) для concert-**проекта**; живая recording-сессия получает блок **один раз** на старте, дальнейшие правки не аудируются — **открыто** (FR-RTM-14, мажор дельты) |
 | MAJOR-4 | мажор | `fromVar`/`defaults` молча деградировали (нет `enabled` → `false`, мусор → пустая модель «успешно», дубли входов) | **закрыт** (`915bb86`) |
 
 Полные формулировки находок и таблица «находка → фикс» — `docs/EPIC9_GAPS.md` §7.2.
+**Дельта-ревью `660b3fa..915bb86`: `changes requested`** — блокеров нет, **2 мажора** (call site
+`Session.cpp:1627`; аудит-копия для живой recording-сессии) и 5 миноров (два из них — оверклеймы в
+доках, исправлены этим пакетом), фиксы в работе.
 Решения владельца (2026-12-10, окончательные), реализованные пакетом: **`MON`-шина — единственный
-путь мониторинга входов в v1** (device-monitor для входов всегда off, `monitoringEnabled` включает
-только `MON`, гейт тейка глушит и её); **у входа один tap — `post-trim`**; оверлей Epic 3
+путь мониторинга входов в v1** (device-monitor для входов принудительно off вне прохода
+`configureTracks`; внутри него остаётся один call site, `Session.cpp:1627`, — окно двойного
+мониторинга до фикса; `monitoringEnabled` включает только `MON`, гейт тейка глушит и её); **у входа
+один tap — `post-trim`**; оверлей Epic 3
 переименовывается в **`Outputs`**, имя `Routing` отдаётся матрице; панель Monitor — **немодальный
 оверлей по кнопке**.
 
@@ -180,10 +185,12 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
    32-канальная запись не замерена.
 8. **Общий monitor level — в плане, не реализован** (FR-RTM-11). Per-source уровень и mute есть в
    модели (`RoutingModel::Send.gainDb`/`mute`, −60…+6 дБ, шаг 0.5), но **не в UI**, и **общего**
-   уровня монитора пока нет. Монитор входов идёт **только** через `MON`-шину (v1, решение владельца
-   2026-12-10): device-monitor Tracktion для входов не используется, поэтому вход **не** проходит
-   через FX/фейдер записываемого трека — в v1 это осознанно. Trim `WaveInputDevice::inputGainDb`
-   общий для записи и мониторинга by design (R2b-3). Двойного мониторинга (B2) после `915bb86` нет.
+   уровня монитора пока нет. Монитор входов идёт через `MON`-шину (v1, решение владельца
+   2026-12-10), поэтому вход **не** проходит через FX/фейдер записываемого трека — в v1 это
+   осознанно. Trim `WaveInputDevice::inputGainDb` общий для записи и мониторинга by design (R2b-3).
+   **B2 закрыт частично:** device-monitor принудительно off **вне** прохода `configureTracks`, но
+   `Session.cpp:1627` (на `915bb86`) внутри него всё ещё ставит `on` при `monitoringEnabled` — окно двойного
+   мониторинга остаётся до фикса (мажор дельты, §4).
 9. Точность `--bench-project` частичная: `scrollFps`/`zoomOpsPerSec` — тайминги view-функций, не
    рендера; SLA на 18-канальной 56-минутной фикстуре **не замерен** (NFR-MM-1…4 не приняты).
 
@@ -243,10 +250,16 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
   `insertPlugin(int trackIndex, …)` (**только дорожка**); `WavExport.h` — `getProgress()/cancel()`;
   `ui/MixerPanel.h` — `limiterToggle`/`limiterCeiling`; `studio/GainStageHints.h` — порог 3 dB/2 с,
   low input −40 dB/3 с, makeup −12…+24 шаг 0.5; `ui/MixerPanel.cpp` — два бара L/R на стрип.
-- `Session::writeStudioNotes` — после `915bb86` пишет `notes.routing` (`routingAuditVar()`) и для
-  concert-сессий (MAJOR-3 закрыт).
-- `Session::applyMonitoringToDevices` / `beginMonitorGate` — после `915bb86` device-monitor для
-  входов принудительно off, гейт глушит `MON`-шину (B2 закрыт).
+- `Session::writeStudioNotes` — после `915bb86` пишет `notes.routing` (`routingAuditVar()`) для
+  concert-**проекта** (`studioProject != nullptr`). Живая recording-сессия
+  (`beginConcertRecording()`, `studioProject == nullptr`) получает блок **один раз**, на старте
+  (`writeConcertRecordingNotes()`); дальнейшие правки routing не аудируются — `writeRoutingAuditCopy()`
+  → `writeStudioTakeNotes()` отказывает при `isConcertRecordingSession()` (FR-RTM-14, открыто).
+- `Session::configureTracks` — `Session.cpp:1626-1628` ставит device monitor `on` при
+  `monitoringEnabled`; принудительный off — позже (`enforceDeviceMonitorOff()`, ~`:1694`), т.е. окно
+  двойного мониторинга есть (мажор дельты).
+- `Session::applyMonitoringToDevices` / `beginMonitorGate` — вне `configureTracks` device-monitor для
+  входов принудительно off, гейт глушит `MON`-шину.
 - `RoutingModel::fromVar` — после `915bb86` нет `enabled` → ENABLED, мусор → ошибка с фолбэком на
   дефолты (MAJOR-4 закрыт).
 - `src/studio/MonitorLimiter.{h,cpp}` — `grMax` с затуханием 0.5 с (max-hold); отдельной «active»

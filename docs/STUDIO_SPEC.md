@@ -7,8 +7,10 @@
 >
 > **Document version:** 1.14.0
 > **Last updated:** 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
-> the **`MON` bus is the only input-monitoring path**, the Tracktion device monitor is **not** used for
-> inputs, and an input has a **single `post-trim` tap** in v1 — `post-fader` arrives together with an
+> the **`MON` bus is the intended only input-monitoring path**; the Tracktion device monitor is not to be
+> used for inputs (implementation state: forced off **outside** the `configureTracks` pass, one call
+> site inside it still honours `monitoringEnabled` — open, see
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), and an input has a **single `post-trim` tap** in v1 — `post-fader` arrives together with an
 > input fader / FX stage (FR-RTM-4, FR-RTM-7 unchanged); §3.15.4 fixes the **surfaces** (the compact
 > «Monitor» panel is a **non-modal overlay** opened by the `Monitor` button) and the **naming** (the
 > Epic 3 output/submix/cue panel is renamed **`Outputs`**; the name **`Routing`** belongs to the matrix
@@ -827,7 +829,7 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 | FR-RTM-1 | **Sources: `IN 1..N` (scaled to the device) and `TRK 1..N`.** `IN n` is a hardware input — its name/role and its digital trim (FR-CAP-25); **N is the device's channel count**: 18 on the XR18, the capture path supports up to 32 (FR-CAP-16), so **18 is the XR18, not a limit** — the list grows with the device and shrinks with it. `TRK n` is a track — a clip plus its fader and pan (FR-MM-5, linked pair as one source). `BUS` (groups) is **not** a source in v1. | [hard] | planned (R4b) |
 | FR-RTM-2 | **Receivers: `REC`, `MON`, `MAIN`.** `REC` writes **one file per record channel** (the take writer of §3.10); `MON` is the performer's monitor bus (the software monitor path of FR-CAP-19/26; the Epic 3 cue mixes still apply on top); `MAIN` is the master sum with the master limiter (FR-LIM-1…6). `EXPORT` is a **later** receiver (R6, FR-MST-3), never a hidden v1 cell. | [hard] | planned (R4b) |
 | FR-RTM-3 | **Rule `IN → REC`: any input → any record channel, one source per channel, tap `post-trim`.** Every record channel takes exactly one input, and no input feeds two record channels (FR-RTM-6); the tap is `post-trim` — the point after the digital trim and before every fader, pan and mute (FR-CAP-25). The file therefore depends on the trim and on nothing else. | [hard] | planned (R4b) |
-| FR-RTM-4 | **Rule `IN / TRK → MON`: any combination, a level per source, one application of gain.** Both inputs and tracks may be monitored together; each monitored source carries its **own level** (−60…+6 dB, step 0.5, FR-RTM-11) and there is one **overall monitor level**. For an input the offered taps are `post-trim` (the input fader is **not** applied; the signal is the trimmed input) and `post-fader` (the input fader **is** applied); for a track it is `post-fader` (FR-RTM-7). In **both** cases the cell's `MON` level is applied **exactly once** on top (FR-RTM-17). **A track may feed `MON` and `MAIN` at the same time — this is intended**: `MON` is the headphones, `MAIN` is the mix, and hearing a backing track while it also plays in the master is a normal monitoring decision, not a bug. **v1 delivery facts (owner decision 2026-12-10):** the input path has **no fader and no FX stage yet**, so an input offers the **single tap `post-trim`** — `post-fader` for an input appears only together with the input fader / FX stage (FR-RTM-7 is unchanged: no two identical choices, no placeholders); and the **`MON` bus is the only path that monitors an input** — the Tracktion **device monitor is not used for inputs** (`monitoringEnabled` switches the `MON` bus only, and the take gate mutes it too). The accepted consequence: an input heard in the headphones does **not** pass the FX chain or the fader of the track being recorded. | [hard] | planned (R4b) |
+| FR-RTM-4 | **Rule `IN / TRK → MON`: any combination, a level per source, one application of gain.** Both inputs and tracks may be monitored together; each monitored source carries its **own level** (−60…+6 dB, step 0.5, FR-RTM-11) and there is one **overall monitor level**. For an input the offered taps are `post-trim` (the input fader is **not** applied; the signal is the trimmed input) and `post-fader` (the input fader **is** applied); for a track it is `post-fader` (FR-RTM-7). In **both** cases the cell's `MON` level is applied **exactly once** on top (FR-RTM-17). **A track may feed `MON` and `MAIN` at the same time — this is intended**: `MON` is the headphones, `MAIN` is the mix, and hearing a backing track while it also plays in the master is a normal monitoring decision, not a bug. **v1 delivery facts (owner decision 2026-12-10):** the input path has **no fader and no FX stage yet**, so an input offers the **single tap `post-trim`** — `post-fader` for an input appears only together with the input fader / FX stage (FR-RTM-7 is unchanged: no two identical choices, no placeholders); and the **`MON` bus is the only path that monitors an input** — the Tracktion **device monitor is not to be used for inputs** (`monitoringEnabled` switches the `MON` bus only, and the take gate mutes it too; the forced off currently skips the `configureTracks` pass — one call site inside it still honours `monitoringEnabled`, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2). The accepted consequence: an input heard in the headphones does **not** pass the FX chain or the fader of the track being recorded. | [hard] | planned (R4b) |
 | FR-RTM-5 | **Rule `TRK → MAIN`: all tracks post-fader/pan + master limiter.** MAIN is the sum of every track after its fader and pan (`post-fader`, FR-MX-1/2 laws) through the master chain and the master limiter (FR-LIM-1…6); it is implicit and unique, not a list of sends. The matrix shows it as a read-out; the faders stay in the mixer (§3.11). | [hard] | planned (R4b) |
 | FR-RTM-6 | **Duplicates are rejected by the model, not by the UI.** A (receiver, source) pair exists **at most once**: adding an input to a second `REC` channel, or the same source twice into `MON`, is refused by the routing model and reported (`rejected: duplicate-send`), so a script or a headless path cannot bypass it. Track **input assignment** is a different relation: one input on two tracks is allowed (duplicate take, R2b; the UI already carries the `dupe` badge) and is **not** a duplicate send. Two **armed** tracks sharing one input therefore record **two files** and that is **not** a `REC` violation — `REC` is counted per record channel, not per input — so the situation is surfaced as a **warning/badge**, never as an error that blocks the take. | [hard] | planned (R4b) |
 | FR-RTM-7 | **Tap points: `post-trim`, `pre-fader`, `post-fader`; `pre-FX`/`post-FX` only with input FX.** `post-trim` — after the trim, before any fader/pan/mute (the `REC` tap). `pre-fader` — immediately before the source path's fader; `post-fader` — immediately after it (for an input that fader *is* the monitor send level). **While the input path has no FX chain, `pre-fader` is the same point as `post-trim`, so the UI offers a single item `post-trim`** — never two identical choices; `pre-fader` appears as its own item only when an input FX stage exists (then it means post-FX / pre-fader). `pre-FX` / `post-FX` are **not offered in v1** — there is no input FX stage; they appear with it, and then as **real** taps, never as placeholders. | [hard] | planned (R4b) |
@@ -2205,15 +2207,16 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 
 - (nothing yet)
 
-### [1.14.0] — 2026-12-10 — R4b v1 facts: `MON` bus is the only input monitoring path; one input tap; surfaces and naming
+### [1.14.0] — 2026-12-10 — R4b v1 facts: `MON` bus is the intended only input monitoring path; one input tap; surfaces and naming
 
 - **Amended [FR-RTM-4](#3153-requirements-fr-rtm-117)** with the two v1 delivery facts of the owner's
   decision (2026-12-10): an input offers the **single tap `post-trim`** (the input path has no fader and
   no FX stage yet; `post-fader` for an input appears only with them, so **FR-RTM-7 is not rewritten**),
-  and the **`MON` bus is the only path that monitors an input** — the Tracktion device monitor is not
-  used for inputs, `monitoringEnabled` switches the `MON` bus only and the take gate mutes it too. The
-  accepted consequence is stated: an input heard in the headphones does not pass the FX chain or the
-  fader of the track being recorded. The `IN → MON` row of the §3.15.2 rule table carries the same v1
+  and the **`MON` bus is the only path that monitors an input** — the Tracktion device monitor is not to
+  be used for inputs (`monitoringEnabled` switches the `MON` bus only and the take gate mutes it too;
+  the forced off currently skips the `configureTracks` pass, so the double-monitoring window is open —
+  `EPIC9_GAPS.md` §7.2). The accepted consequence is stated: an input heard in the headphones does not
+  pass the FX chain or the fader of the track being recorded. The `IN → MON` row of the §3.15.2 rule table carries the same v1
   note.
 - **§3.15.4 — surfaces and naming.** The compact **«Monitor» panel** (FR-RTM-11) is a **non-modal
   overlay opened by the `Monitor` button** (not a column, not a tab; the working view stays on screen).
@@ -2228,6 +2231,13 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   (B1/B2 + four majors) is in **delta review**, so nothing is accepted yet; the
   routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance are open.
   Every FR-RTM row keeps phase `planned (R4b)`.
+- **Corrected wording after the delta review of `660b3fa..915bb86` (2026-12-10, `changes requested`):**
+  the device monitor is **not yet** off everywhere — it is forced off outside the `configureTracks`
+  pass, while one call site inside it still honours `monitoringEnabled` (double-monitoring window
+  open); and the routing audit copy covers a concert **project** (`studioProject != nullptr`) — a
+  **live recording** session gets the block **once**, at session start
+  (`writeConcertRecordingNotes()`), and later routing edits are not audited (FR-RTM-14, open). No
+  requirement or phase changed; see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4b (R4b-8) and §7.2.
 - **No new requirement, no code, dependency or licensing change.** Bumped document version to
   **1.14.0** (a delivery/vocabulary correction: the v1 behaviour of a v1 requirement is now stated as
   fact instead of as an option).

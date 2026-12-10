@@ -97,12 +97,13 @@ service (finished recordings are uploaded by hand, outside the app).
 - **The master bus has no plugin-chain UI for user plugins** — `PluginBrowser` inserts effects on
   tracks only; the master chain currently holds the studio's own limiter plugin
   (FR-MM-8/FR-MX-5, [§3.11.1](docs/STUDIO_SPEC.md#3111-channel-strips-fr-mx-18), R4-3 open).
-- **Input monitoring is the `MON` bus only (v1, owner decision 2026-12-10).** An input is monitored
-  post-trim through the routing `MON` bus — never through the FX chain or fader of the track being
-  recorded, and never through the Tracktion device monitor. Per-source level/mute exist in the model
-  but have **no UI yet**, and there is **no overall monitor level** (FR-RTM-4/11). Blocker **B2** of
-  the current review means the build still enables the device monitor too, so on `Overdub 1 mic` the
-  microphone is heard twice ([`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2).
+- **Input monitoring is meant to be the `MON` bus only (v1, owner decision 2026-12-10).** An input is
+  monitored post-trim through the routing `MON` bus — not through the FX chain or fader of the track
+  being recorded. The Tracktion device monitor is forced off **outside** the `configureTracks` pass;
+  one call site inside it (`Session.cpp:1627`) still honours `monitoringEnabled`, so a
+  double-monitoring window remains until the delta fix lands. Per-source level/mute exist in the model
+  but have **no UI yet**, and there is **no overall monitor level** (FR-RTM-4/11)
+  ([`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2).
 - **Zoom is user-controlled now, but the SLA is unproven.** The arrangement window is a persisted
   user view (Cmd/Ctrl+wheel zoom at the pointer, Shift+wheel pan, `F` Fit, `Shift+F` follow) and is no
   longer re-fitted when the session grows (Epic 9 R3, `d91b3b2`); peak caching and the 18-channel
