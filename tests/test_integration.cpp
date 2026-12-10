@@ -4177,7 +4177,15 @@ TEST_CASE ("monitor is a single path: MON bus only, device monitor stays off")
     pumpDeviceChanges();
     CHECK (deviceMonitorsOff());
 
+    // Review (hygiene): the reset is the FIRST line of the pass, ABOVE the early-outs.
+    // A pass that cannot even run (no Edit) must leave -1 — never the previous value —
+    // so `CHECK (… != -1)` can only be satisfied by a pass that reached a device.
+    session.reconfigureInputs();                 // Edit open: the pass reaches the device
+    CHECK (session.monitorModeDuringApplyForTest() == 0);
+
     session.close();
+    session.reconfigureInputs();                 // no Edit: `configureTracks` early-outs
+    CHECK (session.monitorModeDuringApplyForTest() == -1);
 }
 
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
@@ -11199,6 +11207,43 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
         CHECK (object->getProperty ("tracks").getArray()->size() == 2);
         // an unknown top-level key survives the schema merge
         CHECK (object->getProperty ("session").toString() == "foreign-take-sidecar-token");
+    }
+
+    // Review (hygiene): an INCOMPATIBLE sidecar (a foreign/older `version`) is not
+    // silently replaced. The file is backed up (`notes.json.bak.<UTC>`), the session
+    // warns, and the data blocks it could not read are NOT overwritten with empty ones.
+    {
+        const juce::String foreign =
+            "{ \"version\": 99, \"session\": \"keep-me\", "
+            "\"tracks\": [ { \"role\": \"foreign-track\" } ] }";
+        REQUIRE (notesFile.replaceWithText (foreign));
+
+        REQUIRE (session.setRoutingModel (RoutingModel::defaults (std::vector<int> { 1 }, 1),
+                                         "After broken"));
+
+        juce::Array<juce::File> backups;
+        notesFile.getParentDirectory().findChildFiles (backups, juce::File::findFiles, false,
+                                                       "notes.json.bak.*");
+        REQUIRE (backups.size() == 1);
+        CHECK (backups[0].loadFileAsString() == foreign);   // the original is preserved
+
+        CHECK (session.getStudioWarnings().joinIntoString ("\n")
+                   .containsIgnoreCase ("notes.json could not be read"));
+
+        const auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        // rewritten from the current session ...
+        CHECK ((int) object->getProperty ("version") == 1);
+        CHECK (object->getProperty ("routing").getDynamicObject() != nullptr);
+        // ... but the unreadable blocks and unknown keys survived
+        CHECK (object->getProperty ("session").toString() == "keep-me");
+        REQUIRE (object->getProperty ("tracks").getArray() != nullptr);
+        REQUIRE (object->getProperty ("tracks").getArray()->size() == 1);
+        CHECK (object->getProperty ("tracks").getArray()
+                   ->getReference (0).getProperty ("role", {}).toString()
+               == "foreign-track");
     }
 
     CHECK (snapshot.unchanged (root));

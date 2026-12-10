@@ -14,7 +14,9 @@ passed, 1 = at least one failed.
 
 Registered as CTest `raw_radio_studio_concert_check_helpers` in `CMakeLists.txt`
 (next to the other `check_concert_*` entries), so `ctest` runs it everywhere
-Python is found — it needs no binary and no audio device.
+Python is found — it needs no binary and no audio device. The cases also pin the
+`--expect-skip` contract (`finish()` in `concert_check_helpers.py`): only a real
+skip passes, a green run or a failure exits 3.
 """
 
 import os
@@ -23,7 +25,9 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from concert_check_helpers import FAIL, SKIP, classify_failure  # noqa: E402
+from concert_check_helpers import (EXIT_EXPECTED_SKIP_MISSED, EXIT_FAIL, EXIT_OK,
+                                   EXIT_SKIPPED, EXIT_USAGE, FAIL, SKIP,
+                                   classify_failure, finish)  # noqa: E402
 
 # Verbatim shape of the refusal from `Session::beginConcertRecording`
 # (`src/studio/Session.cpp`), printed by `main.cpp` as `error: <lastError>`.
@@ -127,6 +131,38 @@ class RealFailureTest(unittest.TestCase):
         output = "error: the open device exposes only 1 input(s)\n"
 
         self.assertEqual(classify_failure(output)[0], FAIL)
+
+    def test_unassigned_input_is_a_config_error_not_a_missing_device(self):
+        # `Session::armConcertTracks` -> `Could not arm "kick": no input device
+        # assigned yet.` — a session CONFIGURATION mistake (a role without a device
+        # input). It contains the words "no input device", so a substring rule used to
+        # excuse it as "no hardware": that would hide the regression.
+        output = 'error: Could not arm "kick": no input device assigned yet.\n'
+
+        self.assertEqual(classify_failure(output), (FAIL, ""))
+
+    def test_track_without_input_is_not_skipped(self):
+        # `Session` also prints "The track has no input device assigned." — same
+        # family, also a configuration error.
+        output = "error: The track has no input device assigned.\n"
+
+        self.assertEqual(classify_failure(output)[0], FAIL)
+
+
+class ExitCodeTest(unittest.TestCase):
+    def test_a_normal_run_treats_skip_and_pass_as_success(self):
+        self.assertEqual(finish(EXIT_SKIPPED, expect_skip=False), EXIT_OK)
+        self.assertEqual(finish(EXIT_OK, expect_skip=False), EXIT_OK)
+        self.assertEqual(finish(EXIT_FAIL, expect_skip=False), EXIT_FAIL)
+        self.assertEqual(finish(EXIT_USAGE, expect_skip=False), EXIT_USAGE)
+
+    def test_expect_skip_passes_only_on_a_real_skip(self):
+        self.assertEqual(finish(EXIT_SKIPPED, expect_skip=True), EXIT_OK)
+        # A PASS (code 0) must NOT satisfy `--expect-skip`: the stub was supposed to
+        # skip, so a green run means the classifier stopped skipping.
+        self.assertEqual(finish(EXIT_OK, expect_skip=True), EXIT_EXPECTED_SKIP_MISSED)
+        self.assertEqual(finish(EXIT_FAIL, expect_skip=True), EXIT_EXPECTED_SKIP_MISSED)
+        self.assertEqual(finish(EXIT_USAGE, expect_skip=True), EXIT_EXPECTED_SKIP_MISSED)
 
 
 if __name__ == "__main__":

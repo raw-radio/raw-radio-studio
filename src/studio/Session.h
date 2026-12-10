@@ -1924,6 +1924,9 @@ namespace rrs
             are preserved — markers, an imported track map). Returns false when the edit
             is not a recording-session layout. */
         bool writeConcertRecordingNotes();
+        /** Keeps a timestamped copy (`notes.json.bak.<UTC>`, newest 5) before an
+            incompatible audit sidecar is rewritten. No-op when the file does not exist. */
+        void backupAuditSidecar (const juce::File&);
         /** Arming is retried until the engine has bound the input devices. */
         bool concertArmPending = false;
         /** Device/MIDI-list signature of the last timer tick and when it last

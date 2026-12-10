@@ -1356,15 +1356,17 @@ namespace rrs
 
     bool Session::configureTracks()
     {
-        if (edit == nullptr)
-            return false;
-
 #if RRS_STUDIO_TEST_HOOKS
-        // Reset per pass: a test asserting "this pass ran and left the device off" must
-        // see -1 when the pass did not reach the device. Without the reset the hook kept
-        // the value of an EARLIER pass and such an assertion could never fail.
+        // FIRST line of the pass (before every early-out): a test asserting "this pass
+        // ran and left the device off" must see -1 when the pass did not reach a device
+        // — including the `edit == nullptr` / recording / no-device exits. Without the
+        // reset the hook kept the value of an EARLIER pass and such an assertion could
+        // never fail.
         monitorModeDuringApply = -1;
 #endif
+
+        if (edit == nullptr)
+            return false;
 
         refreshMetersIfNeeded();
 
@@ -3278,10 +3280,28 @@ namespace rrs
         // sidecar's `session`) survives instead of being dropped by a typed round-trip.
         StudioProject::Notes notes;
         juce::String readError;
-        auto merged = juce::JSON::parse (studioDir.getChildFile ("notes.json"));
+        const auto notesFile = studioDir.getChildFile ("notes.json");
+        const bool sidecarExisted = notesFile.existsAsFile();
+        auto merged = juce::JSON::parse (notesFile);
 
-        if (! StudioProject::readNotesFile (studioDir, notes, readError))
-            notes = StudioProject::Notes {};
+        const bool typedRead = StudioProject::readNotesFile (studioDir, notes, readError);
+
+        // A file that EXISTS but could not be read (broken JSON, a foreign/older
+        // `version`, not a Notes object at all) may still hold data this writer cannot
+        // reproduce — markers, an imported track map. It is preserved as
+        // `notes.json.bak.<UTC>` and the caller is told; its unreadable data blocks are
+        // carried over instead of being replaced by the empty typed values. A MISSING
+        // file is simply created: that is the normal first write of a session.
+        const bool keepUnreadDataBlocks = sidecarExisted && ! typedRead;
+
+        if (keepUnreadDataBlocks)
+        {
+            backupAuditSidecar (notesFile);
+
+            studioWarnings.addIfNotAlreadyThere (
+                "studio/notes.json could not be read (" + readError
+                + "); it was backed up and rewritten from the current session.");
+        }
 
         if (merged.getDynamicObject() == nullptr)
             merged = notes.toVar();   // nothing valid on disk: start from a fresh object
@@ -3316,8 +3336,10 @@ namespace rrs
             notes.channelCount = channels;
 
         // The channel map, when the plan is known (a live session). FILLS `tracks` only
-        // when the file has none: an import's map stays authoritative.
-        if (concertRecorder != nullptr && notes.tracks.isEmpty())
+        // when the file has none: an import's map stays authoritative. Skipped entirely
+        // when an existing sidecar could not be read — we do not know what its map was,
+        // so it is carried over rather than replaced (see `keepUnreadDataBlocks`).
+        if (! keepUnreadDataBlocks && concertRecorder != nullptr && notes.tracks.isEmpty())
         {
             for (auto& channel : concertRecorder->getPlan().getChannels())
             {
@@ -3378,22 +3400,79 @@ namespace rrs
         }
 
         // Write the merged object (typed blocks refreshed, unknown keys preserved).
+        //
+        // A FAILED typed read means we have no data for `tracks`/`markers`/`linkGroups`:
+        // writing the (empty) typed values would erase what the file still holds, so an
+        // empty array never overwrites those data blocks in that case.
+        for (auto& warning : studioWarnings)
+            notes.warnings.addIfNotAlreadyThere (warning);
+
         auto fresh = notes.toVar();
 
-        if (auto* target = merged.getDynamicObject())
-            if (auto* source = fresh.getDynamicObject())
-                for (auto& property : source->getProperties())
-                    target->setProperty (property.name, property.value);
-
-        const auto file = studioDir.getChildFile ("notes.json");
-
-        if (! file.replaceWithText (juce::JSON::toString (merged, false)))
+        auto isEmptyArray = [] (const juce::var& value)
         {
-            lastError = "Could not write the studio sidecar:\n" + file.getFullPathName();
+            if (auto* array = value.getArray())
+                return array->isEmpty();
+
+            return false;
+        };
+
+        if (auto* target = merged.getDynamicObject())
+        {
+            if (auto* source = fresh.getDynamicObject())
+            {
+                for (auto& property : source->getProperties())
+                {
+                    const auto name = property.name.toString();
+                    const bool isDataBlock = name == "tracks" || name == "markers"
+                                          || name == "linkGroups";
+
+                    if (keepUnreadDataBlocks && isDataBlock && isEmptyArray (property.value))
+                        continue;
+
+                    target->setProperty (property.name, property.value);
+                }
+            }
+        }
+
+        if (! notesFile.replaceWithText (juce::JSON::toString (merged, false)))
+        {
+            lastError = "Could not write the studio sidecar:\n" + notesFile.getFullPathName();
             return false;
         }
 
         return true;
+    }
+
+    void Session::backupAuditSidecar (const juce::File& file)
+    {
+        if (! file.existsAsFile())
+            return;
+
+        // `notes.json.bak.<UTC>` — the same shape/policy as the project's `.m3u` backups:
+        // an incompatible sidecar is preserved (never silently replaced) and the newest 5
+        // copies are kept.
+        const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S");
+        const auto backup = file.getSiblingFile (file.getFileName() + ".bak." + stamp);
+
+        if (! file.copyFileTo (backup))
+        {
+            dbg ("notes: could not back " + file.getFileName() + " up to "
+                 + backup.getFileName());
+            return;
+        }
+
+        juce::Array<juce::File> backups;
+        file.getParentDirectory().findChildFiles (backups, juce::File::findFiles, false,
+                                                  file.getFileName() + ".bak.*");
+
+        // UTC timestamps sort lexicographically; oldest first.
+        std::sort (backups.begin(), backups.end(),
+                   [] (const juce::File& a, const juce::File& b)
+                   { return a.getFileName() < b.getFileName(); });
+
+        for (int i = 0; i < backups.size() - 5; ++i)
+            backups.getReference (i).deleteFile();
     }
 
     bool Session::armConcertTracks()
@@ -7439,10 +7518,13 @@ namespace rrs
         setInputTrackModel (model);
 
         // A wholesale adoption REPLACES the model, so cells of the session it replaced
-        // must go: a sparse plan (e.g. hardware inputs 17/18) is preceded by the
-        // `studioDefault(2)` seed, and `REC 1,2` would otherwise linger in the audit and
-        // in the matrix even though inputs 1/2 are not part of this session. Disabling an
-        // input keeps its cell (that is a user decision) — removing it does not.
+        // must go: a fresh session is seeded with `studioDefault(2)` (`REC 1,2` +
+        // `MAIN 1`), so a take with FEWER channels (e.g. one) would otherwise keep
+        // `REC 2` in the matrix and in the audit although input 2 is not part of this
+        // session. (Adopted inputs are numbered 1..N — `InputTrackModel` has no sparse
+        // hardware numbering, so a plan built on inputs 17/18 is not represented in the
+        // model at all; that is a separate, pre-existing limitation.) Disabling an input
+        // keeps its cell (that is a user decision) — removing it does not.
         pruneRoutingToModel();
     }
 

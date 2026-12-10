@@ -13,9 +13,13 @@ without an input device cannot run the check at all.
 
 Two SKIP conditions are recognised, both narrow:
 
-1. **No usable input device.** The binary reports `no audio input device` /
-   `no input device`, or the engine could not settle the device
-   (`did not settle`). Pre-existing behaviour, unchanged.
+1. **No usable input device.** Only the phrases the binary itself prints when no
+   device is open are accepted: `no audio input device` (`main.cpp`),
+   `open an input device with at least one channel` (`Session::beginConcertRecording`
+   refusing without a device) and `did not settle` (the engine could not settle the
+   device list). A generic `no input device` substring is NOT enough: it also occurs
+   in the *configuration* refusal `Could not arm "X": no input device assigned yet.`,
+   which is a session mistake and must FAIL.
 
 2. **The device has an input, but fewer channels than the take needs.** The
    session refuses before writing a byte:
@@ -42,14 +46,25 @@ limitation, and fails.
 """
 
 import re
+import sys
 
 SKIP = "skip"
 FAIL = "fail"
 
-# Markers the binary and the session use when no input device is usable at all.
+# A real skip is reported INTERNALLY as this code, so `--expect-skip` can tell a
+# genuine skip from a pass (both exit 0 for a normal ctest run).
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_USAGE = 2
+EXIT_EXPECTED_SKIP_MISSED = 3
+EXIT_SKIPPED = 10
+
+# Phrases the binary/session use when NO input device is usable at all. Keep them
+# precise: a generic "no input device" also matches the configuration refusal
+# `Could not arm "X": no input device assigned yet.`, which must fail.
 _NO_DEVICE_MARKERS = (
     "no audio input device",
-    "no input device",
+    "open an input device with at least one channel",
     "did not settle",
 )
 
@@ -98,3 +113,25 @@ def classify_failure(output: str):
             return SKIP, describe_channel_shortfall(match)
 
     return FAIL, ""
+
+
+def finish(code: int, expect_skip: bool, script: str = "") -> int:
+    """Map a helper's internal exit code to its process exit code.
+
+    Normal run: a skip and a pass both exit 0 (ctest stays green on a machine that
+    cannot run the check), a failure 1, a usage error 2.
+
+    `--expect-skip` (the CMake `*_skip` cases, driven by a stub binary) ASSERTS that
+    the check really skipped: only `EXIT_SKIPPED` passes. A PASS or a FAILURE exits 3
+    — a stub that no longer skips means the classifier stopped working, and that must
+    be red, not quietly green.
+    """
+    if expect_skip:
+        if code == EXIT_SKIPPED:
+            return EXIT_OK
+
+        print(f"expected SKIP, but {script or 'the check'} did not skip "
+              f"(internal exit {code})", file=sys.stderr)
+        return EXIT_EXPECTED_SKIP_MISSED
+
+    return EXIT_OK if code == EXIT_SKIPPED else code

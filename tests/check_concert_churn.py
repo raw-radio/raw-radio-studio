@@ -25,7 +25,9 @@ records one channel, so a laptop microphone is fine; the shared classifier in
 `check_concert_device_loss.py`). The test is about the recorder's restart logic,
 not about the sound card.
 
-Exit code 0 = passed or skipped; 1 = a check failed.
+Exit code 0 = passed or skipped; 1 = a check failed; 2 = usage error. With
+`--expect-skip` (the CMake `*_skip` cases with a stub binary) only a REAL skip
+exits 0 — a pass or a failure exits 3.
 """
 
 import json
@@ -35,7 +37,8 @@ import sys
 import tempfile
 import wave
 
-from concert_check_helpers import FAIL, classify_failure
+from concert_check_helpers import (EXIT_SKIPPED, EXIT_USAGE, FAIL,
+                                   classify_failure, finish)
 
 # Fraction of (requested - gaps) that must be on disk. The gap itself is a
 # wall-clock ESTIMATE (loss -> first frame of the new segment) and does not
@@ -107,22 +110,17 @@ def parse_json_report(stdout: str):
 
 def main() -> int:
     args = [arg for arg in sys.argv[1:] if arg != "--expect-skip"]
-    expect_skip = "--expect-skip" in sys.argv[1:]
 
     if len(args) != 1:
         print("usage: check_concert_churn.py <raw-radio-studio binary> [--expect-skip]",
               file=sys.stderr)
-        return 2
+        return EXIT_USAGE
 
     binary = args[0]
 
     def skipped(reason: str) -> int:
         print(f"SKIP: {reason}")
-
-        if expect_skip:
-            return 0
-
-        return 0
+        return EXIT_SKIPPED
 
     if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
         return skipped(f"application binary not built ({binary})")
@@ -291,12 +289,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    code = main()
-
-    # `--expect-skip` is used by the CMake `*_skip` cases with a stub binary; it
-    # must ASSERT the skip, otherwise a regression in the classifier stays green.
-    if code != 0 and "--expect-skip" in sys.argv[1:]:
-        print("expected SKIP but check_concert_churn.py failed", file=sys.stderr)
-        sys.exit(3)
-
-    sys.exit(code)
+    # `--expect-skip` (the CMake `*_skip` cases, driven by a stub binary) asserts a
+    # REAL skip: a pass or a failure exits 3 instead of staying green.
+    sys.exit(finish(main(), "--expect-skip" in sys.argv[1:], "check_concert_churn.py"))
