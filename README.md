@@ -239,7 +239,7 @@ raw-radio-studio --bench-project <session|edit> [--seconds N]
 ## Tests
 
 Unit tests (`raw_radio_studio_tests`, 144 cases) and headless integration tests
-(`raw_radio_studio_integration_tests`, 164 cases; linked against the real engine with no
+(`raw_radio_studio_integration_tests`, 165 cases; linked against the real engine with no
 audio device) run via CTest — case counts as of `3c2e925`, taken from the agent's run, not
 re-measured for this file — together with the headless helpers
 (`raw_radio_studio_open_project_verify`, `…_concert_churn`, `…_concert_check_helpers`,
