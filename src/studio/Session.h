@@ -23,6 +23,7 @@
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
+#include "RoutingModel.h"
 #include "MonitorLimiter.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
@@ -328,6 +329,16 @@ namespace rrs
         InputTrackModel& getInputTrackModel() noexcept                  { return inputTrackModel; }
         const InputTrackModel& getInputTrackModel() const noexcept      { return inputTrackModel; }
         void setInputTrackModel (const InputTrackModel&);
+
+        //==============================================================================
+        // R4b routing matrix (spec §3.15). The Edit is the source of truth.
+        const routing::RoutingModel& getRoutingModel() const noexcept   { return routingModel; }
+        void setRoutingModel (const routing::RoutingModel&, const juce::String& presetName = {});
+        /** Applies a built-in preset by name; returns false + error otherwise. */
+        bool applyRoutingPreset (const juce::String& name, juce::String& error);
+        juce::StringArray getUserRoutingPresets() const;
+        void saveRoutingPreset (const juce::String& name);
+        void deleteRoutingPreset (const juce::String& name);
 
         /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
             it become None; the engine follows immediately and the edit is saved. */
@@ -1603,6 +1614,12 @@ namespace rrs
         void storeMasterState();
         /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
         InputTrackModel inputTrackModel;
+        /** R4b: routing sends (Edit is source of truth; notes.json is audit copy). */
+        routing::RoutingModel routingModel;
+        std::vector<routing::Preset> routingPresets;
+        void loadRoutingFromEdit();
+        void storeRoutingInEdit();
+        void refreshMonitorMix();
         /** True while `applyInputTrackModelToEngine()` drives the engine: guards the
             engine->model reconciliation inside `setTrackInputMapping` (which would
             mutate the model while that function iterates it). */
@@ -1679,6 +1696,10 @@ namespace rrs
                 data reaches the tap at all — a channel beyond the OPENED count is
                 simply not in this list. */
             std::atomic<int> deviceInputBuffers { 0 };
+            /** R4b monitor: per-input send gain (linear; 0 = off) + the master on/off.
+                Written on the message thread, read in the callback. */
+            std::atomic<float> monitorSendGain[InputLevels::maxChannels] {};
+            std::atomic<bool> monitorOn { false };
 
             void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                                    int numInputChannels,

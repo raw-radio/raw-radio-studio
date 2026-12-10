@@ -209,6 +209,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/MonitorLimiterPlugin.cpp
     src/studio/TrackGainStagePlugin.cpp
     src/studio/InputTrackModel.cpp
+    src/studio/RoutingModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
@@ -338,6 +339,7 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/InputLevels.cpp
     src/studio/MonitorLimiter.cpp
     src/studio/InputTrackModel.cpp
+    src/studio/RoutingModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
@@ -396,6 +398,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/MonitorLimiterPlugin.cpp
     src/studio/TrackGainStagePlugin.cpp
     src/studio/InputTrackModel.cpp
+    src/studio/RoutingModel.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp

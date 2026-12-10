@@ -49,6 +49,7 @@
 #include "studio/InputGrouping.h"
 #include "studio/InputChannelPlan.h"
 #include "studio/GainStageHints.h"
+#include "studio/RoutingModel.h"
 #include "ui/InputMenuModel.h"
 
 #include <vector>
@@ -5914,6 +5915,105 @@ TEST_CASE ("gain staging: FX insert index is clamped to the FX zone")
     CHECK (fxInsertIndex (2, 5, 0) == 5);
     // inverted bounds (taps missing) -> lower, caller decides
     CHECK (fxInsertIndex (4, 1, 3) == 4);
+}
+
+TEST_CASE ("routing model: defaults, rules, duplicates and presets")
+{
+    using namespace rrs::routing;
+
+    auto def = RoutingModel::defaults (3, 2);
+    CHECK (def.sendsFor (Receiver::REC).size() == 3);
+    CHECK (def.sendsFor (Receiver::MAIN).size() == 2);
+    CHECK (def.sendsFor (Receiver::MON).empty());
+    CHECK (def.findSend (Receiver::REC, { SourceKind::Input, 2 })->tap == Tap::PostTrim);
+
+    // Duplicate (receiver, source) is rejected by the model.
+    Validation v;
+    Send dup;
+    dup.receiver = Receiver::REC;
+    dup.source = { SourceKind::Input, 2 };
+    dup.tap = Tap::PostTrim;
+    CHECK_FALSE (def.addSend (dup, &v));
+    CHECK (v.error == "duplicate-send");
+
+    // REC: input only, post-trim only.
+    Send recTrack;
+    recTrack.receiver = Receiver::REC;
+    recTrack.source = { SourceKind::Track, 1 };
+    CHECK_FALSE (def.addSend (recTrack, &v));
+    CHECK (v.error == "bad-source");
+
+    Send recPost;
+    recPost.receiver = Receiver::REC;
+    recPost.source = { SourceKind::Input, 3 };
+    recPost.tap = Tap::PostFader;
+    CHECK_FALSE (def.addSend (recPost, &v));
+    CHECK (v.error == "bad-tap");
+
+    // MON: level range; muting is not a send-level value.
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = 40.0f;
+    CHECK_FALSE (def.addSend (mon, &v));
+    CHECK (v.error == "bad-level");
+
+    mon.gainDb = 0.0f;
+    CHECK (def.addSend (mon, &v));
+    CHECK (def.sendsFor (Receiver::MON).size() == 1);
+
+    // Same source twice into MON is a duplicate.
+    CHECK_FALSE (def.addSend (mon, &v));
+    CHECK (v.error == "duplicate-send");
+
+    // MAIN: tracks only, post-fader.
+    Send mainInput;
+    mainInput.receiver = Receiver::MAIN;
+    mainInput.source = { SourceKind::Input, 1 };
+    mainInput.tap = Tap::PostFader;
+    CHECK_FALSE (def.addSend (mainInput, &v));
+    CHECK (v.error == "bad-source");
+
+    // Presets.
+    CHECK (RoutingModel::concert18ch (18, 3).sendsFor (Receiver::REC).size() == 18);
+
+    auto overdub = RoutingModel::overdub1Mic (1, 1);
+    CHECK (overdub.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (overdub.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb == doctest::Approx (0.0f));
+    CHECK (overdub.findSend (Receiver::MON, { SourceKind::Track, 1 })->gainDb == doctest::Approx (-6.0f));
+
+    auto board = RoutingModel::boardLR (1, 2);
+    CHECK (board.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (board.findSend (Receiver::REC, { SourceKind::Input, 2 }) != nullptr);
+    CHECK (board.sendsFor (Receiver::MAIN).size() == 2);
+
+    // Round-trip.
+    RoutingModel restored;
+    juce::String error;
+    REQUIRE (restored.fromVar (overdub.toVar(), error));
+    CHECK (restored == overdub);
+}
+
+TEST_CASE ("routing model: monitor cell gain is applied exactly once")
+{
+    using namespace rrs::routing;
+
+    Send s;
+    s.receiver = Receiver::MON;
+    s.source = { SourceKind::Input, 1 };
+
+    // Unity at 0 dB.
+    s.gainDb = 0.0f;
+    CHECK (monitorCellGain (s) == doctest::Approx (1.0f).epsilon (1.0e-4));
+
+    // -6 dB once (not twice): 0.501.
+    s.gainDb = -6.0f;
+    CHECK (monitorCellGain (s) == doctest::Approx (0.501187f).epsilon (1.0e-3));
+
+    // Mute detent -> the bottom of the range, not double attenuation.
+    s.mute = true;
+    CHECK (monitorCellGain (s) == doctest::Approx (0.001f).epsilon (1.0e-3));
 }
 
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")

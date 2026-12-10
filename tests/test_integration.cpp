@@ -54,6 +54,7 @@ int main (int argc, char** argv)
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
+#include "studio/RoutingModel.h"
 #include "studio/MonitorLimiterPlugin.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
@@ -3575,6 +3576,59 @@ TEST_CASE ("panel makeup maps model row to the right engine track after an inser
     CHECK (session.engineIndexForModelTrack (2) == engineNew);
 
     session.close();
+}
+
+//==============================================================================
+// R4b: routing defaults on a fresh session, Edit-state persistence, audit copy.
+TEST_CASE ("routing defaults, persistence and notes.json audit")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Routing.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    // Fresh session: REC = every enabled input 1:1, MAIN = all tracks, MON empty.
+    const auto defaults = session.getRoutingModel();
+    CHECK (defaults.sendsFor (Receiver::REC).size()
+           == (size_t) session.getInputTrackModel().enabledInputs().size());
+    CHECK (defaults.sendsFor (Receiver::MAIN).size()
+           == session.getInputTrackModel().getTracks().size());
+    CHECK (defaults.sendsFor (Receiver::MON).empty());
+
+    // Apply Overdub and persist.
+    juce::String error;
+    REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
+    REQUIRE (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Track, 1 })
+             != nullptr);
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    const auto reopened = session.getRoutingModel();
+    CHECK (reopened.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (reopened.findSend (Receiver::MON, { SourceKind::Track, 1 }) != nullptr);
+
+    // notes.json is the audit copy and carries the routing.
+    const auto notes = file.getParentDirectory().getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notes.existsAsFile());
+    const auto audit = juce::JSON::parse (notes.loadFileAsString());
+    REQUIRE (audit.getDynamicObject() != nullptr);
+    CHECK (audit.getDynamicObject()->hasProperty ("routing"));
+
+    // Board L/R warns when the two tracks do not exist.
+    Session fresh (audio);
+    REQUIRE (fresh.createNew (dir.getChildFile ("Board.tracktionedit")));
+    juce::String boardError;
+    CHECK (fresh.applyRoutingPreset ("Board L/R", boardError) == false);
+    CHECK (boardError.containsIgnoreCase ("track"));
+
+    session.close();
+    fresh.close();
 }
 
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")

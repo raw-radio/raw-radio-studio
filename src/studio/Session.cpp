@@ -52,6 +52,8 @@ namespace rrs
         // (which the user may rename).
         const juce::Identifier idStudioChannel { "rrsStudioChannel" };
         const juce::Identifier idInputTrackModel { "rrsInputTrackModel" };
+        const juce::Identifier idRouting { "rrsRouting" };
+        const juce::Identifier idRoutingPresets { "rrsRoutingPresets" };
         // R2b-2: where the performer is monitored (console / studio) and the
         // owner's monitor gate (do not soft-monitor the input being recorded).
         const juce::Identifier idMonitoringMode { "rrsMonitoringMode" };
@@ -543,6 +545,7 @@ namespace rrs
         // `isTrackMuted` reads false and the next solo-bypass pass erases it.
         migrateLegacyMutes();
         ensureTrackGainStagePlugins();
+        loadRoutingFromEdit();
 
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
@@ -2692,6 +2695,7 @@ namespace rrs
         // the soft monitor changes - capture, meters and recording are unaffected.
         monitoringMode = shouldMonitor ? MonitoringMode::studio : MonitoringMode::console;
         storeMonitoringStateInEdit();
+        refreshMonitorMix();
 
         // SAFETY (P0): monitoring + a boosted input is the feedback recipe. Refuse
         // to raise the monitor level above 0 dB unless the trim was confirmed
@@ -6779,6 +6783,7 @@ namespace rrs
         // `isTrackMuted` reads false and the next solo-bypass pass erases it.
         migrateLegacyMutes();
         ensureTrackGainStagePlugins();
+        loadRoutingFromEdit();
 
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
@@ -7165,6 +7170,193 @@ namespace rrs
     {
         inputTrackModel = InputTrackModel::concertPreset (channels, roles);
         storeInputTrackModelInEdit();
+    }
+
+    //==============================================================================
+    void Session::storeRoutingInEdit()
+    {
+        if (edit == nullptr)
+            return;
+
+        edit->state.setProperty (idRouting, juce::JSON::toString (routingModel.toVar(), true),
+                                 nullptr);
+
+        juce::Array<juce::var> presetList;
+
+        for (auto& p : routingPresets)
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("name", p.name);
+            o->setProperty ("routing", p.model.toVar());
+            presetList.add (juce::var (o));
+        }
+
+        edit->state.setProperty (idRoutingPresets, juce::JSON::toString (juce::var (presetList), true),
+                                 nullptr);
+    }
+
+    void Session::loadRoutingFromEdit()
+    {
+        routingPresets.clear();
+
+        if (edit == nullptr)
+            return;
+
+        const auto stored = edit->state.getProperty (idRouting).toString();
+        bool loaded = false;
+
+        if (stored.isNotEmpty())
+        {
+            juce::String error;
+
+            if (routingModel.fromVar (juce::JSON::parse (stored), error) && ! routingModel.getSends().empty())
+                loaded = true;
+        }
+
+        if (! loaded)
+        {
+            routingModel = routing::RoutingModel::defaults (
+                (int) inputTrackModel.enabledInputs().size(),
+                (int) inputTrackModel.getTracks().size());
+            storeRoutingInEdit();
+        }
+
+        const auto presetsJson = juce::JSON::parse (
+            edit->state.getProperty (idRoutingPresets).toString());
+
+        if (auto* list = presetsJson.getArray())
+        {
+            for (auto& entry : *list)
+            {
+                auto* o = entry.getDynamicObject();
+
+                if (o == nullptr)
+                    continue;
+
+                routing::Preset preset;
+                preset.name = o->getProperty ("name").toString();
+                juce::String error;
+
+                if (preset.name.isNotEmpty()
+                    && preset.model.fromVar (o->getProperty ("routing"), error))
+                    routingPresets.push_back (preset);
+            }
+        }
+
+        refreshMonitorMix();
+    }
+
+    void Session::setRoutingModel (const routing::RoutingModel& model, const juce::String& presetName)
+    {
+        routingModel = model;
+        storeRoutingInEdit();
+        refreshMonitorMix();
+        writeStudioTakeNotes();
+        sendChangeMessage();
+
+        if (presetName.isNotEmpty())
+            dbg ("routing: applied preset " + presetName);
+    }
+
+    bool Session::applyRoutingPreset (const juce::String& name, juce::String& error)
+    {
+        if (name == "Concert 18ch")
+        {
+            setRoutingModel (routing::RoutingModel::concert18ch (
+                (int) inputTrackModel.enabledInputs().size(),
+                (int) inputTrackModel.getTracks().size()), name);
+            return true;
+        }
+
+        if (name == "Overdub 1 mic")
+        {
+            setRoutingModel (routing::RoutingModel::overdub1Mic (1, 1), name);
+            return true;
+        }
+
+        if (name == "Board L/R")
+        {
+            if (inputTrackModel.getTracks().size() < 2)
+            {
+                error = "Board L/R needs two tracks (board_l / board_r) - create them in Tracks first.";
+                return false;
+            }
+
+            setRoutingModel (routing::RoutingModel::boardLR (1, 2), name);
+            return true;
+        }
+
+        for (auto& p : routingPresets)
+            if (p.name == name)
+            {
+                setRoutingModel (p.model, name);
+                return true;
+            }
+
+        error = "Unknown routing preset: " + name;
+        return false;
+    }
+
+    juce::StringArray Session::getUserRoutingPresets() const
+    {
+        juce::StringArray names;
+
+        for (auto& p : routingPresets)
+            names.add (p.name);
+
+        return names;
+    }
+
+    void Session::saveRoutingPreset (const juce::String& name)
+    {
+        if (name.trim().isEmpty())
+            return;
+
+        for (auto& p : routingPresets)
+            if (p.name == name)
+            {
+                p.model = routingModel;
+                storeRoutingInEdit();
+                return;
+            }
+
+        routingPresets.push_back ({ name, routingModel });
+        storeRoutingInEdit();
+    }
+
+    void Session::deleteRoutingPreset (const juce::String& name)
+    {
+        routingPresets.erase (std::remove_if (routingPresets.begin(), routingPresets.end(),
+                                              [&] (const routing::Preset& p)
+                                              { return p.name == name; }),
+                              routingPresets.end());
+        storeRoutingInEdit();
+    }
+
+    void Session::refreshMonitorMix()
+    {
+        if (inputTap == nullptr)
+            return;
+
+        for (auto& gain : inputTap->monitorSendGain)
+            gain.store (0.0f, std::memory_order_relaxed);
+
+        for (auto& send : routingModel.getSends())
+        {
+            if (send.receiver != routing::Receiver::MON || ! send.enabled
+                || send.source.kind != routing::SourceKind::Input)
+                continue;
+
+            const auto hw = send.source.index;
+
+            if (hw < 1 || hw > InputLevels::maxChannels)
+                continue;
+
+            inputTap->monitorSendGain[hw - 1].store (routing::monitorCellGain (send),
+                                                     std::memory_order_relaxed);
+        }
+
+        inputTap->monitorOn.store (monitoringEnabled, std::memory_order_relaxed);
     }
 
     bool Session::removeInput (int hardwareInput)
@@ -7607,8 +7799,10 @@ namespace rrs
         bool enabled = true;
         float ceiling = MonitorLimiter::defaultCeilingDb;
 
-        if (auto* object = juce::JSON::parse (
-                edit->state.getProperty (idMonitorLimiter).toString()).getDynamicObject())
+        const auto limiterJson = juce::JSON::parse (
+            edit->state.getProperty (idMonitorLimiter).toString());
+
+        if (auto* object = limiterJson.getDynamicObject())
         {
             enabled = (bool) object->getProperty (juce::Identifier ("enabled"));
             ceiling = (float) (double) object->getProperty (juce::Identifier ("ceilingDb"));
@@ -8852,6 +9046,7 @@ namespace rrs
         root->setProperty ("version", 1);
         root->setProperty ("session", takeSessionToken());
         root->setProperty ("inputTrackModel", inputTrackModel.toVar());
+        root->setProperty ("routing", routingModel.toVar());
 
         return directory.getChildFile ("notes.json")
                         .replaceWithText (juce::JSON::toString (juce::var (root), true));
@@ -9142,11 +9337,48 @@ namespace rrs
             levels.pushScaled (ch, pointer, 1, numSamples, gain);
         }
 
-        // NOTE: the monitor limiter/clamp is NOT here. JUCE gives the real output
-        // only to callbacks[0] (Tracktion's DeviceManager); later callbacks get a
-        // zeroed temp buffer and their output is summed, so a limiter here cannot
-        // affect the engine output. The limiter is a real Edit master plugin
-        // (`MonitorLimiterPlugin`) instead.
+        // R4b MONITOR: sum the enabled input sends into our (temp) output buffer,
+        // which JUCE adds to the engine output. post-trim = trimmed input, then the
+        // cell level applied ONCE (FR-RTM-17). Never touches the recording path.
+        if (monitorOn.load (std::memory_order_relaxed) && outputChannelData != nullptr
+            && numOutputChannels > 0)
+        {
+            const auto outChans = juce::jmin (numOutputChannels, 2);
+            constexpr float ceiling = 0.8912509f;   // -1 dBFS monitor safety
+
+            for (int out = 0; out < outChans; ++out)
+            {
+                if (auto* dst = outputChannelData[out])
+                {
+                    for (int s = 0; s < numSamples; ++s)
+                    {
+                        float sum = 0.0f;
+
+                        for (int in = 0; in < channels; ++in)
+                        {
+                            const auto sendGain = monitorSendGain[in].load (std::memory_order_relaxed);
+
+                            if (sendGain <= 0.0f)
+                                continue;
+
+                            if (const float* p = inputChannelData[in])
+                            {
+                                const auto trim = trimGain != nullptr
+                                                      ? trimGain[in].load (std::memory_order_relaxed)
+                                                      : 1.0f;
+                                sum += p[s] * trim * sendGain;
+                            }
+                        }
+
+                        dst[s] = juce::jlimit (-ceiling, ceiling, dst[s] + sum);
+                    }
+                }
+            }
+        }
+
+        // NOTE: the monitor limiter/clamp for the ENGINE output is a master plugin
+        // (`MonitorLimiterPlugin`), not here: a later callback only sees a temp
+        // buffer and cannot limit the engine's own output.
     }
 
 
