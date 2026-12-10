@@ -7,6 +7,7 @@
 #include "MeterBallistics.h"
 
 #include "studio/Session.h"
+#include "studio/GainStageHints.h"
 
 #include <algorithm>
 
@@ -15,6 +16,7 @@ namespace rrs
     namespace
     {
         constexpr int rowHeight = 30;
+        constexpr int trackRowHeight = 50;
 
         juce::Colour meterColourFor (float db)
         {
@@ -77,6 +79,7 @@ namespace rrs
 
         void update (const InputSource& source)
         {
+            armedState = source.enabled && source.armed;
             number.setText (juce::String (source.hardwareInput).paddedLeft ('0', 2),
                             juce::dontSendNotification);
             enabled.setToggleState (source.enabled, juce::dontSendNotification);
@@ -102,10 +105,24 @@ namespace rrs
             if (clipping != clip.isVisible())
                 clip.setVisible (clipping);
 
+            // R4: low-input hint (armed input below -40 dBFS for >3 s). Never
+            // changes gain — the analog gain is on the console.
+            const bool low = lowTimer.update (armedState && db < rrs::gainstage::lowInputDb,
+                                              50.0);
+
+            if (low && ! lowReported)
+            {
+                lowReported = true;
+                panel.report ("Low input ch " + juce::String (hw)
+                                  + ": raise gain on the console.", false);
+            }
+            else if (! low)
+            {
+                lowReported = false;
+            }
+
             // The panel timer already runs at 20 Hz; repaint only the meter column
-            // on a meaningful level change so the bar is LIVE. The old code
-            // repainted only on clipping, so a non-clipping input looked dead even
-            // with a live signal.
+            // on a meaningful level change so the bar is LIVE.
             if (clipping || std::abs (db - meterDb) > 0.25f)
             {
                 meterDb = db;
@@ -165,6 +182,9 @@ namespace rrs
         int roleWidth = 110;
         float meterDb = -100.0f;
         juce::Rectangle<int> meterBounds;
+        bool armedState = false;
+        bool lowReported = false;
+        rrs::gainstage::SustainedCondition lowTimer { rrs::gainstage::lowInputWindowMs };
         juce::Label number;
         juce::ToggleButton enabled;
         juce::TextEditor role;
@@ -219,6 +239,28 @@ namespace rrs
             newFromInput.setTooltip ("New track from this input (inserted after this track)");
             newFromInput.onClick = [this] { panel.onNewTrackFromInput (index); };
             addAndMakeVisible (newFromInput);
+
+            // R4 gain staging: post-FX makeup + pre/post/fader readout.
+            makeup.setSliderStyle (juce::Slider::LinearHorizontal);
+            makeup.setRange (-12.0, 24.0, 0.5);
+            makeup.setTextBoxStyle (juce::Slider::TextBoxRight, true, 46, 16);
+            makeup.setTooltip ("Post-FX makeup (before the fader; it renders)");
+            makeup.onValueChange = [this] { panel.onTrackMakeup (index, (float) makeup.getValue()); };
+            addAndMakeVisible (makeup);
+
+            gains.setFont (brand::monoRegular (9.0f));
+            gains.setColour (juce::Label::textColourId, brand::textSecondary);
+            gains.setTooltip ("pre-FX / post-FX / post-fader (peak dBFS)");
+            addAndMakeVisible (gains);
+
+            applySuggest.setVisible (false);
+            applySuggest.setTooltip ("Apply the suggested makeup");
+            applySuggest.onClick = [this]
+            {
+                if (lastSuggest > 0.0f)
+                    panel.onTrackMakeup (index, lastSuggest);
+            };
+            addAndMakeVisible (applySuggest);
         }
 
         int getIndex() const noexcept { return index; }
@@ -278,6 +320,49 @@ namespace rrs
             const bool isDupe = track.armed && model.isDuplicateArmedInput (track.inputHardware);
             dupe.setText (isDupe ? "dupe" : juce::String(), juce::dontSendNotification);
             dupe.setVisible (isDupe);
+            armedState = track.armed;
+
+            // R4 gain staging readout (pure hint, never auto-applied).
+            if (! makeup.isMouseButtonDown())
+            {
+                const auto current = panel.session.getTrackMakeupDb (index);
+
+                if (std::abs ((float) makeup.getValue() - current) > 0.01f)
+                    makeup.setValue (current, juce::dontSendNotification);
+            }
+
+            const auto gs = panel.session.getGainStageMeters (index);
+            const auto fmt = [] (bool ok, float db)
+            {
+                return ok ? juce::String (db, 1) : juce::String ("--");
+            };
+
+            gains.setText ("P " + fmt (gs.preFxAvailable, gs.preFxPeakDb)
+                               + "  FX " + fmt (true, gs.postFxPeakDb)
+                               + "  F " + fmt (true, gs.postFaderPeakDb),
+                           juce::dontSendNotification);
+
+            const bool loss = gs.preFxAvailable && gs.postFxPeakDb < gs.preFxPeakDb - 3.0f;
+
+            if (lossTimer.update (loss, 50.0))
+            {
+                lastSuggest = rrs::gainstage::suggestMakeupDb (gs.preFxPeakDb, gs.postFxPeakDb);
+
+                if (lastSuggest > 0.0f)
+                {
+                    applySuggest.setButtonText ("Apply +" + juce::String (lastSuggest, 1));
+                    applySuggest.setVisible (true);
+                }
+                else
+                {
+                    applySuggest.setVisible (false);
+                }
+            }
+            else
+            {
+                applySuggest.setVisible (false);
+            }
+
             repaint();
         }
 
@@ -285,19 +370,30 @@ namespace rrs
         {
             auto area = getLocalBounds().reduced (6, 4);
 
-            name.setBounds (area.removeFromLeft (110));
-            area.removeFromLeft (4);
-            input.setBounds (area.removeFromLeft (150));
-            area.removeFromLeft (4);
-            newFromInput.setBounds (area.removeFromLeft (46));
-            area.removeFromLeft (4);
-            armed.setBounds (area.removeFromRight (52));
-            area.removeFromRight (4);
-            dupe.setBounds (area.removeFromRight (38));
-            area.removeFromRight (2);
-            pan.setBounds (area.removeFromRight (34));
-            area.removeFromRight (4);
-            volume.setBounds (area);
+            // Top line: name / input / new / arm / dupe / pan / volume.
+            auto top = area.removeFromTop (20);
+
+            name.setBounds (top.removeFromLeft (110));
+            top.removeFromLeft (4);
+            input.setBounds (top.removeFromLeft (150));
+            top.removeFromLeft (4);
+            newFromInput.setBounds (top.removeFromLeft (46));
+            top.removeFromLeft (4);
+            armed.setBounds (top.removeFromRight (52));
+            top.removeFromRight (4);
+            dupe.setBounds (top.removeFromRight (38));
+            top.removeFromRight (2);
+            pan.setBounds (top.removeFromRight (34));
+            top.removeFromRight (4);
+            volume.setBounds (top);
+
+            // Bottom line: makeup slider + three-point readout + Apply suggestion.
+            auto bottom = area.reduced (0, 2);
+            makeup.setBounds (bottom.removeFromLeft (150));
+            bottom.removeFromLeft (6);
+            applySuggest.setBounds (bottom.removeFromRight (78));
+            bottom.removeFromRight (4);
+            gains.setBounds (bottom);
         }
 
     private:
@@ -309,6 +405,12 @@ namespace rrs
         juce::ToggleButton armed;
         juce::TextButton newFromInput;
         juce::Label dupe;
+        juce::Slider makeup;
+        juce::Label gains;
+        juce::TextButton applySuggest { "Apply" };
+        rrs::gainstage::SustainedCondition lossTimer { rrs::gainstage::lossWindowMs };
+        float lastSuggest = 0.0f;
+        bool armedState = false;
         std::vector<int> offeredInputs;
     };
 
@@ -559,6 +661,12 @@ namespace rrs
         auto model = session.getInputTrackModel();
         model.setTrackPan (trackIndex, pan);
         session.setInputTrackModel (model);
+    }
+
+    void InputsTracksPanel::onTrackMakeup (int trackIndex, float db)
+    {
+        session.setTrackMakeupDb (trackIndex, db);
+        refreshStructure();
     }
 
     void InputsTracksPanel::onTrackArmed (int trackIndex, bool shouldArm)
@@ -894,12 +1002,12 @@ namespace rrs
 
         for (auto& row : trackRows)
         {
-            row->setBounds (0, y, tracksWidth, rowHeight);
-            y += rowHeight;
+            row->setBounds (0, y, tracksWidth, trackRowHeight);
+            y += trackRowHeight;
         }
 
-        addTrackButton.setBounds (0, y, tracksWidth, rowHeight);
-        y += rowHeight;
+        addTrackButton.setBounds (0, y, tracksWidth, trackRowHeight);
+        y += trackRowHeight;
         tracksContent.setSize (tracksWidth, juce::jmax (y, 1));
     }
 }

@@ -48,6 +48,7 @@
 #include "studio/MeterCache.h"
 #include "studio/InputGrouping.h"
 #include "studio/InputChannelPlan.h"
+#include "studio/GainStageHints.h"
 #include "ui/InputMenuModel.h"
 
 #include <vector>
@@ -5851,6 +5852,52 @@ TEST_CASE ("limiter GR peek is non-destructive and release recovers quickly")
     const auto out = buffer.getMagnitude (0, 128);
     INFO ("after 0.2 s quiet: magnitude " << out << ", GR " << limiter.peekGainReductionDb());
     CHECK (out == doctest::Approx (0.5f).epsilon (0.05));
+}
+
+TEST_CASE ("gain staging: makeup suggestion is sustained, clamped and never auto-applied")
+{
+    using namespace rrs::gainstage;
+
+    // -7 dB loss -> suggest +7.
+    CHECK (suggestMakeupDb (-12.0f, -19.0f) == doctest::Approx (7.0f));
+    // post-FX above pre-FX -> no suggestion.
+    CHECK (suggestMakeupDb (-12.0f, -10.0f) == doctest::Approx (0.0f));
+    // Below the 3 dB threshold -> no suggestion.
+    CHECK (suggestMakeupDb (-12.0f, -14.5f) == doctest::Approx (0.0f));
+    // Clamped to +24.
+    CHECK (suggestMakeupDb (0.0f, -50.0f) == doctest::Approx (maxMakeupDb));
+
+    // A 0.2 s transient does not trigger the 2 s window.
+    SustainedCondition loss (lossWindowMs);
+
+    for (int i = 0; i < 4; ++i)
+        CHECK_FALSE (loss.update (true, 50.0));   // 200 ms
+
+    CHECK_FALSE (loss.update (false, 50.0));      // transient resets
+
+    // Sustained 2 s triggers.
+    bool fired = false;
+
+    for (int i = 0; i < 40; ++i)
+        fired = loss.update (true, 50.0);
+
+    CHECK (fired);
+}
+
+TEST_CASE ("gain staging: low-input hint needs a sustained -40 dBFS")
+{
+    using namespace rrs::gainstage;
+
+    SustainedCondition low (lowInputWindowMs);
+    bool fired = false;
+
+    for (int i = 0; i < 40; ++i)
+        fired = low.update (true, 100.0);
+
+    CHECK (fired);
+    CHECK (isLowInput (-45.0f, low.held()));
+    CHECK_FALSE (isLowInput (-30.0f, low.held()));
+    CHECK_FALSE (isLowInput (-45.0f, 1000.0));
 }
 
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")

@@ -3025,6 +3025,186 @@ TEST_CASE ("master limiter plugin clamps the real output; LIM off passes it")
 }
 
 //==============================================================================
+// R4 gain staging: the track makeup is part of the MIX (post-FX, pre-fader), so a
+// +6 dB makeup raises the rendered master by 6 dB.
+TEST_CASE ("post-FX makeup +6 dB raises the rendered mix by 6 dB")
+{
+    auto dir = scratchDirectory ("makeup-render");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Makeup.tracktionedit")));
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 1.0, 0.1f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (1.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    session.setMasterGainDb (0.0f);
+    session.setMonitorLimiterEnabled (false);
+
+    auto renderMaster = [&] (float makeupDb, const juce::String& sub)
+    {
+        session.setTrackMakeupDb (0, makeupDb);
+        const auto outDir = dir.getChildFile (sub);
+        juce::File master;
+        bool done = false;
+        auto handle = rrs::StemsExport::start (
+            *session.getEdit(), outDir,
+            [&done, &master] (bool, juce::File d, int, juce::String)
+            {
+                for (auto& f : d.findChildFiles (juce::File::findFiles, false, "*master*.wav"))
+                    master = f;
+                done = true;
+            },
+            /*includeMaster*/ true, {});
+
+        for (int i = 0; i < 1200 && ! done; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        return master;
+    };
+
+    const auto plain = renderMaster (0.0f, "plain");
+    const auto boosted = renderMaster (6.0f, "boosted");
+    REQUIRE (plain.existsAsFile());
+    REQUIRE (boosted.existsAsFile());
+
+    const auto rmsPlain = readWavRms (plain);
+    const auto rmsBoosted = readWavRms (boosted);
+    const auto delta = 20.0 * std::log10 (rmsBoosted / rmsPlain);
+    INFO ("rms " << rmsPlain << " -> " << rmsBoosted << ", delta " << delta << " dB");
+    CHECK (std::abs (delta - 6.0) < 0.5);
+
+    session.close();
+}
+
+//==============================================================================
+// Makeup is post-FX/pre-fader, i.e. AFTER the record tap: a +12 dB makeup must not
+// change the recorded file.
+TEST_CASE ("post-FX makeup does not change the recorded take (record is pre-FX)")
+{
+    auto dir = scratchDirectory ("makeup-record");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MakeupRec.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setTrackMakeupDb (0, 12.0f);
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.5f, 256);
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+    const auto peak = readWavPeak (take);
+    INFO ("recorded peak with +12 makeup: " << peak);
+    CHECK (peak == doctest::Approx (0.5f).epsilon (0.2));   // NOT 0.5*4
+
+    session.close();
+}
+
+//==============================================================================
+// The post-fader gain-stage meter must follow the track fader (it is the signal
+// that goes to MASTER).
+TEST_CASE ("post-fader gain-stage meter follows the track fader")
+{
+    auto dir = scratchDirectory ("gainstage-fader");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Fader.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 2.0, 0.5f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    session.play();
+
+    for (int i = 0; i < 40; ++i)
+        player->process (silence);
+
+    const auto unity = session.getGainStageMeters (0).postFaderPeakDb;
+
+    REQUIRE (session.setTrackGainDb (0, -20.0f));
+    session.getEdit()->restartPlayback();
+
+    for (int i = 0; i < 40; ++i)
+        player->process (silence);
+
+    const auto lowered = session.getGainStageMeters (0).postFaderPeakDb;
+    session.stop();
+
+    INFO ("post-fader " << unity << " -> " << lowered);
+    CHECK (unity > -20.0f);
+    CHECK (lowered <= unity - 10.0f);
+
+    session.close();
+}
+
+//==============================================================================
 // The limiter must be bypassed in OFFLINE RENDER: a stems master render with the
 // limiter ON must equal the one with it OFF (byte-for-byte).
 TEST_CASE ("limiter is bypassed during offline render (identical stem masters)")

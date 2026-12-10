@@ -55,6 +55,8 @@ namespace rrs
         void onTrackInput (int trackIndex, int hardwareInput);
         void onTrackVolume (int trackIndex, float db);
         void onTrackPan (int trackIndex, float pan);
+        /** R4 gain staging: post-FX makeup (pre-fader) and "Apply suggested". */
+        void onTrackMakeup (int trackIndex, float db);
         void onTrackArmed (int trackIndex, bool shouldArm);
         /** R2b-2 "New track from this input": same input, inserted right after. */
         void onNewTrackFromInput (int trackIndex);

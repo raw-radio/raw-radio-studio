@@ -7,6 +7,7 @@
 #include "InputChannelPlan.h"
 #include "InputGrouping.h"
 #include "MonitorLimiterPlugin.h"
+#include "TrackGainStagePlugin.h"
 #include "InputRouting.h"
 #include "PluginSelection.h"
 #include "TimeStretch.h"
@@ -540,6 +541,7 @@ namespace rrs
         // sessions have Tracktion's mute with no `rrsExplicitMute`; without this,
         // `isTrackMuted` reads false and the next solo-bypass pass erases it.
         migrateLegacyMutes();
+        ensureTrackGainStagePlugins();
 
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
@@ -1671,6 +1673,9 @@ namespace rrs
         // source of truth, so re-assert it (owner: changing one input disarmed all).
         syncModelArmsToEngine();
 
+        // R4 gain staging: ensure the pre/post/fader taps exist on every track.
+        ensureTrackGainStagePlugins();
+
         // A channel missing/occupied is a real, user-facing error (RT-2b);
         // report it instead of clearing it with the success path.
         if (firstProblem.isNotEmpty())
@@ -1780,6 +1785,7 @@ namespace rrs
         save();
         sendChangeMessage();
 
+        ensureTrackGainStagePlugins();
         return getNumAudioTracks() - 1;
     }
 
@@ -6736,6 +6742,7 @@ namespace rrs
         // sessions have Tracktion's mute with no `rrsExplicitMute`; without this,
         // `isTrackMuted` reads false and the next solo-bypass pass erases it.
         migrateLegacyMutes();
+        ensureTrackGainStagePlugins();
 
         std::cerr << "[device] startup input channels: " << audio.getNumActiveInputChannels()
                   << std::endl;
@@ -7659,6 +7666,123 @@ namespace rrs
             return ml->peekGainReductionDb();
 
         return 0.0f;
+    }
+
+    //==============================================================================
+    tracktion::Plugin* Session::findGainStagePlugin (int trackIndex, int stage) const
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return nullptr;
+
+        for (auto p : track->pluginList.getPlugins())
+            if (auto* gs = dynamic_cast<TrackGainStagePlugin*> (p))
+                if (gs->getStage() == stage)
+                    return gs;
+
+        return nullptr;
+    }
+
+    void Session::ensureTrackGainStagePlugins()
+    {
+        if (edit == nullptr || isRecording() || isConcertRecordingSession() || ensuringGainStage)
+            return;
+
+        struct Guard { bool& b; explicit Guard (bool& v) : b (v) { b = true; } ~Guard() { b = false; } }
+            guard (ensuringGainStage);
+
+        for (auto* track : te::getAudioTracks (*edit))
+        {
+            if (track == nullptr)
+                continue;
+
+            auto& list = track->pluginList;
+            const auto index = getAudioTracks (*edit).indexOf (track);
+
+            // pre-FX tap FIRST
+            auto* pre = findGainStagePlugin (index, 0);
+
+            if (pre == nullptr)
+                if (auto plugin = edit->getPluginCache().createNewPlugin (
+                        TrackGainStagePlugin::create (0)))
+                    list.insertPlugin (plugin, 0, nullptr);
+
+            // post-fader tap LAST
+            auto* fader = findGainStagePlugin (index, 2);
+
+            if (fader == nullptr)
+                if (auto plugin = edit->getPluginCache().createNewPlugin (
+                        TrackGainStagePlugin::create (2)))
+                    list.insertPlugin (plugin, list.getPlugins().size(), nullptr);
+
+            // post-FX makeup just BEFORE the track's volume/fader plugin
+            auto* post = findGainStagePlugin (index, 1);
+
+            if (post == nullptr)
+                if (auto plugin = edit->getPluginCache().createNewPlugin (
+                        TrackGainStagePlugin::create (1)))
+                {
+                    int insertAt = list.getPlugins().size();
+                    auto plugins = list.getPlugins();
+
+                    if (auto* vol = track->getVolumePlugin())
+                    {
+                        const auto volIndex = plugins.indexOf (vol);
+
+                        if (volIndex >= 0)
+                            insertAt = volIndex;
+                    }
+
+                    list.insertPlugin (plugin, insertAt, nullptr);
+                }
+        }
+    }
+
+    float Session::getTrackMakeupDb (int trackIndex) const
+    {
+        if (auto* p = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 1)))
+            return p->getMakeupDb();
+
+        return 0.0f;
+    }
+
+    void Session::setTrackMakeupDb (int trackIndex, float db)
+    {
+        ensureTrackGainStagePlugins();
+
+        if (auto* p = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 1)))
+        {
+            p->setMakeupDb (db);
+            sendChangeMessage();
+        }
+    }
+
+    Session::GainStageMeters Session::getGainStageMeters (int trackIndex) const
+    {
+        GainStageMeters m;
+
+        if (auto* pre = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 0)))
+        {
+            m.preFxAvailable = true;
+            m.preFxPeakDb = pre->peekOutputPeakDb();
+            m.preFxRmsDb = pre->peekOutputRmsDb();
+        }
+
+        if (auto* post = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 1)))
+        {
+            m.makeupDb = post->getMakeupDb();
+            m.postFxPeakDb = post->peekOutputPeakDb();
+            m.postFxRmsDb = post->peekOutputRmsDb();
+        }
+
+        if (auto* fader = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 2)))
+        {
+            m.postFaderPeakDb = fader->peekOutputPeakDb();
+            m.postFaderRmsDb = fader->peekOutputRmsDb();
+        }
+
+        return m;
     }
 
     bool Session::isMonitorFeedbackRisk() const

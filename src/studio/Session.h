@@ -1180,6 +1180,21 @@ namespace rrs
         MeterReading peekMasterMeter() const;
 
         //==============================================================================
+        // Gain staging (R4): pre-FX / post-FX / post-fader + track makeup.
+        struct GainStageMeters
+        {
+            bool preFxAvailable = false;
+            float preFxPeakDb = -100.0f, preFxRmsDb = -100.0f;
+            float postFxPeakDb = -100.0f, postFxRmsDb = -100.0f;
+            float postFaderPeakDb = -100.0f, postFaderRmsDb = -100.0f;
+            float makeupDb = 0.0f;
+        };
+
+        GainStageMeters getGainStageMeters (int trackIndex) const;
+        float getTrackMakeupDb (int trackIndex) const;
+        void setTrackMakeupDb (int trackIndex, float db);
+
+        //==============================================================================
         // Count-in / metronome (FR-REC-10, target)
         void setMetronomeEnabled (bool);
         bool isMetronomeEnabled() const;
@@ -1676,6 +1691,11 @@ namespace rrs
             bypassed while `Edit::isRendering()`. */
         tracktion::Plugin::Ptr masterLimiterPlugin;
         void ensureMasterLimiterPlugin();
+        /** Inserts the pre-FX tap, the post-FX makeup and the post-fader tap into
+            every audio track (idempotent; keeps them at their stage positions). */
+        void ensureTrackGainStagePlugins();
+        bool ensuringGainStage = false;
+        tracktion::Plugin* findGainStagePlugin (int trackIndex, int stage) const;
         std::atomic<float> inputTrimGain[InputLevels::maxChannels] {};
         void refreshInputTrimGains();
         /** Model binding that owns the ENGINE track at `trackIndex` (by itemID,

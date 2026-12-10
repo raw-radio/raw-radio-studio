@@ -6,6 +6,7 @@
 #include "DeviceSelection.h"
 #include "InputChannelPlan.h"
 #include "MonitorLimiterPlugin.h"
+#include "TrackGainStagePlugin.h"
 #include "ui/BrandColours.h"
 
 #include <iostream>
@@ -226,8 +227,13 @@ namespace rrs
 
     te::Plugin::Ptr StudioEngineBehaviour::createCustomPlugin (te::PluginCreationInfo info)
     {
-        if (info.state[te::IDs::type].toString() == MonitorLimiterPlugin::xmlTypeName)
+        const auto type = info.state[te::IDs::type].toString();
+
+        if (type == MonitorLimiterPlugin::xmlTypeName)
             return new MonitorLimiterPlugin (info);
+
+        if (type == TrackGainStagePlugin::xmlTypeName)
+            return new TrackGainStagePlugin (info);
 
         return {};
     }
