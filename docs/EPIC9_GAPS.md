@@ -5,10 +5,16 @@
 > merged or tagged); the soak gate (D31) has **not** been run, so live concerts stay on `cm-record`;
 > R3 (responsiveness + time zoom) is **in progress** — the user zoom/follow view and the benchmark
 > harness landed (`d91b3b2`, 2026-12-08), the SLA has **not** been measured on the 18-channel
-> 56-minute fixture; R4–R7 not started — R4/R5/R6 now have a written contract and **R4b (routing
-> matrix)** was added between R4 and R5; spec **1.13.0** additionally **corrects the output-protection
-> contract** (FR-CAP-27/FR-LIM: master plugin, off = 0 dBFS, on = ceiling, bypass in render) —
-> `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10 — but **no code**.*
+> 56-minute fixture; R4 and **R4b (routing matrix)** have their **first slices in the tree** —
+> per-track stereo meters, the master-plugin output protection, stems selection with export
+> progress/cancel, gain staging, and the R4b model/persistence/presets plus the input `MON` bus
+> (`a0e89e8`, `b18653b`, `2e05e6c`, `b59c00c`, `7691d63`, `c25ebf8`, `660b3fa`; §5.4, §5.4b) — the
+> rest of R4/R4b (master chain UI for user plugins, region scope, routing **lists/Monitor panel/Routing
+> tab**, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` is
+> **`changes requested`** in review (§7.2), so it is **not accepted**; spec **1.14.0** states the v1
+> delivery facts (FR-RTM-4 single input tap, `MON` bus as the only input monitoring path) on top of
+> **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
+> off = 0 dBFS, on = ceiling, bypass in render) — `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10.*
 > Live status of the whole epic lives here; the
 > decomposition into tasks, acceptance criteria and gates is
 > [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md); canonical requirements are
@@ -352,7 +358,9 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
   on open: since the P0 fix every session starts in `Console`/off, and `Studio` needs an explicit
   action. The
   **gate** (`monitorGateEnabled`, default ON) turns soft monitoring off for the armed inputs while a
-  take rolls and restores it on stop — the recorded file is not affected.
+  take rolls and restores it on stop — the recorded file is not affected. *(Since the R4b package the
+  `MON` bus is a second monitoring surface; the gate mutes only the Tracktion device monitor and the
+  two surfaces are both on — review blocker B2, §7.2.)*
 - **Output ceiling — corrected 2026-12-10.** The earlier statement that the studio output is
   «hard-clamped to −1 dBFS in the last `AudioIODeviceCallback`» was **wrong**: Tracktion renders
   into its own **real** output buffer while our callbacks receive a **temporary** one, so a
@@ -460,10 +468,18 @@ These are deliberate/deferred, not defects to be re-discovered.
     armed inputs in the soft monitor.
 14. **The ↑ trim range in the UI slider is −24…+24 dB but the model clamps to +6 dB**, so dragging
     above +6 dB silently lands on +6 dB.
-15. **There is no separate MONITOR LEVEL** (a listening-only gain that does not touch the record tap).
-    Monitor is on/off + a monitor gate only; the single `WaveInputDevice::inputGainDb` trim is shared
-    by monitoring and recording by design (R2b-3). A dedicated monitor level is a follow-up (R4/R2b
-    plan item), not implemented.
+15. **Input monitoring has exactly one path — the `MON` bus (v1, owner decision 2026-12-10) — and one
+    gain: the trim.** An input is monitored **post-trim** through the routing `MON` bus
+    (`routing.sends[]`, `7691d63`); it is **not** monitored through the FX chain or the fader of the
+    track being recorded, and the Tracktion **device monitor is not used for inputs**. The single
+    `WaveInputDevice::inputGainDb` trim remains shared by recording and monitoring by design
+    (R2b-3), so there is no listening-only gain on the input path. Per-source `MON` level and mute
+    exist in the model (`RoutingModel::Send.gainDb`/`mute`, −60…+6 dB, step 0.5) but have **no UI
+    yet**; the **overall** monitor level of FR-RTM-11 is still a planned slice, not implemented.
+    **Known gap until the next package:** the current build still switches the Tracktion device
+    monitor **on** together with the `MON` bus (review blocker B2, §7.2), so on the `Overdub 1 mic`
+    preset the microphone is heard **twice**, and the take gate (`beginMonitorGate`) mutes only the
+    device monitor — the `MON` bus stays audible during a pass.
 
 ## 5. Open items by stage
 
@@ -539,26 +555,33 @@ a real scroll are unmeasured.
 > **off = always-on 0 dBFS hard limit**, state in `notes.json`; **bypassed in offline renders** —
 > corrected contract, spec **1.13.0**); performance/accuracy in **NFR-MX-1…3** / **NFR-MST-1**
 > (§4.10).
-> **Status of the contract as a whole: planned — no code.** The tasks below are the plan's; the
+> **Status of the contract as a whole (2026-12-10): delivered in slices, not accepted.** In the tree:
+> per-track stereo meters (`a0e89e8`), the master limiter as a **real master plugin** (`b18653b`,
+> `2e05e6c`, `07d6bcf`, with `cab5889` adding the `LIM`/ceiling controls), stems track selection +
+> export progress/cancel (`8fab97a`, `b59c00c`) and per-track gain staging (`87fbea5`, `d00d027`,
+> `8fce810`). Still open: the master plugin-chain API/UI for **user** plugins (R4-3), region as scope
+> (R4-5), the «heavily limited» warning (R4-8), link-pair UI (R4-2) and the acceptance runs on real
+> sessions. No review `approve` covers R4/R4b as a whole (§7.2). The tasks below are the plan's; the
 > requirement IDs are the target, and the plan task **R4-6** (curated plugin set) is really **R5**
 > (FR-MM-15 is scheduled in R5 by §9).
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R4-1 — per-track stereo meters | FR-MM-7, **FR-MET-1…3** | open — the per-input meter subsystem of R2-7/R2b exists and is reusable; the engine already returns both channels, the drawing collapses to `max(L,R)` (`MixerPanel.cpp`) |
+| R4-1 — per-track stereo meters | FR-MM-7, **FR-MET-1…3** | **delivered** (`a0e89e8`) — `MixerPanel` draws **two bars per strip** (L and R, per-channel peak hold and clip); the old single `max(L,R)` bar is gone. A mono track simply reads one channel. Not recorded: a measurement on a real stereo session |
 | R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | open — model only (§4.1 п. 3) |
-| R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | open |
+| R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | **partial** — the Edit's master plugin list now hosts a **real** plugin (`MonitorLimiterPlugin`, `b18653b` → `2e05e6c`, `07d6bcf`) and the master strip carries `LIM`/ceiling (`cab5889`); **open:** an API/UI for **user** master plugins — `PluginBrowser` target «Master», master slots in the strip, order/bypass (R4-3 acceptance, FR-MM-8/FR-MX-5) |
 | R4-4 — per-track chain ordering, bypass, failed-plugin indication | FR-MM-2 | open |
 | R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — closes §4.1 п. 1; `TimelineViewState::zoomToRange` exists, no action |
 | R4-6 — curated plugin set + mixing guide | FR-MM-15, NFR-L-5 | open — **scheduled in R5** by §9 (plan task numbering only) |
 | R4-7 — R4 tests + review | — | open |
-| **R4-8 — master limiter (master plugin)** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (off = 0 dBFS, on = ceiling, bypass in render) | open — nothing in the tree; the device-callback clamp previously described here was **architecturally impossible** (§3.4) and is withdrawn with FR-CAP-27 (2026-12-10); the protection must be a master plugin and must be bypassed in offline renders |
+| **R4-8 — master limiter (master plugin)** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (off = 0 dBFS, on = ceiling, bypass in render) | **delivered, one sub-item open** — the protection is a real master-plugin in the Edit graph (last in the chain): `LIM on` = user ceiling (default **−1.0 dBFS**, 0…−6), `LIM off` = hard **0 dBFS** limit, GR readout, state kept in the Edit, **bypassed in every offline render** (`2e05e6c`, `07d6bcf`; tests `master limiter plugin clamps the real output`, `limiter is bypassed during offline render`, `limiter plugin is recreated for every Open/New`). **Open:** the «heavily limited» warning (GR > 6 dB for 2 s) is not implemented, and the state lives in the **Edit state**, not in `studio/notes.json` as FR-LIM-6 words it |
 | **R4-9 — strip semantics audit + monitor mute** | **FR-MX-1…3, FR-MX-6** | **partial** — the fader law (`FaderTaper.h`: −40…+6 dB linear-in-dB, mute detent), the pan range (−1…+1, engine default `PanLawLinear`) and explicit-vs-solo mute are delivered; the **monitor-mute separation** and the frozen-contract notes in the UI are not |
-| R4-10 — export selected tracks + progress/cancel | **FR-MX-8**, FR-MM-12 | open — `WavExport::Handle` already exposes `getProgress()`/`cancel()`, the UI does not surface them |
+| R4-10 — export selected tracks + progress/cancel | **FR-MX-8**, FR-MM-12 | **delivered** (`b59c00c`, with `8fab97a`) — stems selection dialog (per-track toggles, All/None, indices unit-tested), progress bar and `Cancel` wired to `WavExport::Handle::getProgress()/cancel()`. Note: the plain session/region export still starts without a progress window; the 18-channel acceptance run is not recorded |
 
-### 5.4b R4b — routing matrix (planned)
+### 5.4b R4b — routing matrix (model delivered; UI not started)
 
-> **Contract (spec 1.12.0; unchanged by 1.13.0):** [`STUDIO_SPEC.md` §3.15](STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)
+> **Contract (spec 1.12.0; FR-RTM-4 amended by 1.14.0 with the v1 delivery facts — single input tap,
+> `MON` bus as the only input-monitoring path):** [`STUDIO_SPEC.md` §3.15](STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)
 > — **FR-RTM-1…17**, owner decisions **D32** (routing) and **D33** (storage). Three layers:
 > **sources** `IN 1..N` (scaled to the device — 18 on the XR18, not a ceiling; name/role + trim) and
 > `TRK 1..N` (clip + fader/pan), `BUS` later; **receivers** `REC` (one file per channel), `MON`
@@ -579,20 +602,24 @@ a real scroll are unmeasured.
 > **`routing.sends[]` as an Edit-state custom ValueTree property — the single source of truth**;
 > `studio/notes.json` is only an audit copy (D33). Recording is verified pre-fader (mute/solo/faders/
 > monitor level never change the file); Monitor is never auto-enabled and the studio **never** writes
-> to the console (no OSC/MIDI/network). **Status: planned — no code**; the delivered per-input
-> machinery (trim FR-CAP-25, live meters FR-CAP-23, monitor safety FR-CAP-19/26, output protection
-> FR-CAP-27 — master plugin, off = 0 dBFS / on = ceiling) and the Epic 3 `RoutingPanel` are reused,
-> not replaced.
+> to the console (no OSC/MIDI/network). **Delivery status (2026-12-10): model, persistence, presets
+> and the input `MON` bus are in the tree** (`7691d63`, `c25ebf8`, `660b3fa`); the **whole UI half is
+> not started** (lists, Monitor panel, Routing tab), `TRK→MON` audio does not exist yet, and the
+> package `7691d63..660b3fa` is **`changes requested`** in review (§7.2) — fixes go in a separate
+> package. The delivered per-input machinery (trim FR-CAP-25, live meters FR-CAP-23, monitor safety
+> FR-CAP-19/26, output protection FR-CAP-27 — master plugin, off = 0 dBFS / on = ceiling) and the
+> Epic 3 `RoutingPanel` (renamed to **`Outputs`**, FR-RTM-12 keeps the name «Routing» for the matrix;
+> spec 1.14.0) are reused, not replaced.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | open — nothing in the tree; the Inputs/Tracks model (`InputTrackModel`) covers `IN→TRK` only, and `RoutingPanel` is track-output/submix/cue, not receiver sends |
-| R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | open — the monitor path exists (`monitorGateEnabled`, Monitor `Console`/`Studio`) but has no per-source send list, tap choice or per-source level |
-| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | open |
+| R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | **delivered** (`7691d63`, `c25ebf8`, `660b3fa`) — `RoutingModel` (`Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), validation + `rejected: duplicate-send`, defaults (`REC` 1:1, `MAIN` all tracks, `MON` empty), presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, persistence as `rrsRouting`/`rrsRoutingPresets` Edit-state properties, empty routing preserved. **Open:** the audit copy of FR-RTM-14 is written only for **ordinary** sessions (`Session::writeStudioTakeNotes`); a **concert** session's `studio/notes.json` carries no `routing` key (review major, §7.2), and `RoutingModel::fromVar` silently degrades (a missing `enabled` becomes `false`, junk yields an empty model with `ok`) |
+| R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | **partial** — the `MON` bus exists for **inputs**: `InputTap` sums the enabled `IN→MON` cells (trim × cell level) in `mixMonitorBlock`, per-source `gainDb`/`mute` in the model, gated by the monitoring flag; **open:** `TRK→MON` audio (no send plugin/ring buffer), the input tap choice (v1 = `post-trim` only), the overall monitor level, `mixMonitorBlock` writes at most **2** output channels, and blockers **B1/B2** (§7.2) are not fixed |
+| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | open — **next package**; nothing in `src/ui/` |
 | R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
-| R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | open |
+| R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune shifting indices) and integration covers Edit-state round-trip, «empty routing survives save/open», `close()` silencing `MON`; **open:** the byte-identical «record is independent of monitor/faders» test, and an **audio-level** MON assertion — the current MON test checks flags only, which is why B1 (accumulating `tempBuffer`) was not caught |
 | R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
-| R4b-7 — docs + review | — | open — `USAGE*` routing section, this table, review `approve` (DEVELOPMENT.md gate) |
+| R4b-7 — docs + review | — | open — `USAGE*` routing section, this table; **review `changes requested`** (§7.2), `approve` has to be given on the fix package |
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -744,6 +771,53 @@ contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026
 
 They are blockers to be fixed before the merge, not deferred limitations: §4 lists deliberate scope
 deferrals, and none of these four belongs there.
+
+### 7.2 Review of `7691d63..660b3fa` (R4b-1..3a + two fixes) — **`changes requested`**
+
+The package `7691d63`, `c25ebf8`, `660b3fa` (routing model, persistence, presets, input `MON` bus and
+two follow-up fixes) was reviewed on **2026-12-10**. Verdict: **`changes requested`** on `660b3fa`.
+**No `approve` was given**, so the build of `660b3fa` is **not** an approved build (installing it
+ahead of the verdict contradicted the gate of §7.1 / `DEVELOPMENT.md` §3). The fixes go in a
+**separate package**; the next review covers that delta, and `approve` will name the new commit.
+
+**Blockers**
+
+- **B1 — the MON bus keeps summing the previous block.** When monitoring is turned off
+  (`monitorOn = false`) or the session is closed, the last written monitor block stays in JUCE's
+  uncleared `tempBuffer`, which the engine sums into the real output every following block: the
+  monitor is not silenced, it is **frozen and accumulated**. The integration test asserted the
+  `monitorOn` flag only, so it could not see it; an audio-level test is required.
+- **B2 — double monitoring of an input.** `setMonitoringEnabled(true)` switches **both** the Tracktion
+  device monitor (`InputDevice::setMonitorMode`) **and** the `MON` bus on, so on the `Overdub 1 mic`
+  preset the microphone is heard twice (comb filtering). The take gate (`beginMonitorGate`) mutes only
+  the device monitor, so it does not close the gap. See the owner decision below.
+
+**Majors**
+
+1. Inserting a track does not **shift existing sends** and gives the new track no sends at all.
+2. `mixMonitorBlock` writes at most **2** output channels, so the monitor mix cannot follow a wider
+   output layout.
+3. A **concert** session gets **no routing audit copy**: `Session::writeStudioTakeNotes` writes
+   `routing` into `studio/notes.json` only for ordinary sessions, while the concert notes writer
+   omits it (FR-RTM-14 second half).
+4. `RoutingModel::fromVar` and the default builders **degrade silently**: a send without `enabled`
+   becomes disabled, junk in the property yields an **empty** model reported as `ok`, and duplicate
+   input sends are accepted on some paths.
+
+**Owner decisions the fix package must implement (2026-12-10, final)**
+
+- **The `MON` bus is the only input-monitoring path in v1.** The Tracktion device monitor is **off for
+  inputs, always**; `monitoringEnabled` switches only the `MON` bus, and the take gate mutes the `MON`
+  bus as well. Consequence, accepted deliberately: an input heard in the headphones does **not** pass
+  the FX chain or the fader of the track being recorded.
+- **An input has exactly one tap — `post-trim`.** `post-fader` for an input appears together with the
+  input fader / input FX stage; spec 1.14.0 states this as a v1 fact under FR-RTM-4 (FR-RTM-7 is not
+  rewritten).
+- **UI naming:** the existing Epic 3 overlay (`src/ui/RoutingPanel.*`, heading «Routing & Cue Mixes»,
+  button `Routing`) is renamed **`Outputs`** («Outputs, Submixes & Cues»); the name **`Routing`** goes
+  to the new matrix tab. Files and classes are **not** renamed.
+- **The compact Monitor panel (FR-RTM-11) is a non-modal overlay** opened by the `Monitor` button —
+  not a column and not a tab; the working view stays on screen.
 
 ## 8. Related
 

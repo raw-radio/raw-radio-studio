@@ -13,13 +13,17 @@ service (finished recordings are uploaded by hand, outside the app).
 > **Direction: the concert pipeline — record, mix, master** (in progress: stage R1 — read-only
 > import — is delivered and accepted; stage R2-A — the native recorder — and the owner's R2b
 > overdub stage are delivered; the soak gate is not passed; R3 is in progress (time zoom and the
-> benchmark harness are in, the SLA is not measured); R4–R7 are planned, and **R4/R5/R6 and R4b now
-> have a written contract** — mixer, metering and master limiter ([§3.11](docs/STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)),
+> benchmark harness are in, the SLA is not measured); **R4 and R4b have their first slices in the
+> tree** — per-track stereo meters, the **master-plugin** output protection, stems selection with
+> export progress/cancel, gain staging, and the routing model / Edit-state persistence / presets /
+> input `MON` bus — while the rest of R4/R4b and R5–R7 are **open**; the R4b package
+> `7691d63..660b3fa` is **`changes requested`** in review
+> ([`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2). **R4/R5/R6 and R4b have a written contract** —
+> mixer, metering and master limiter ([§3.11](docs/STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)),
 > fader/pan automation ([§3.12](docs/STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)),
 > mastering + reference A/B ([§3.13](docs/STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned)),
 > the studio-side routing matrix — lists first ([§3.15](docs/STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)),
-> bounds in [§4.10](docs/STUDIO_SPEC.md#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned) —
-> with no code behind them yet).
+> bounds in [§4.10](docs/STUDIO_SPEC.md#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned)).
 > The studio is being extended into the studio's single application for concert
 > sessions recorded by the sibling **`concert-master`** pipeline: it **records**
 > 18–32 channels into a `cm`-compatible session directory (`record.json` v3 + `journal.jsonl` +
@@ -46,8 +50,11 @@ service (finished recordings are uploaded by hand, outside the app).
 > overdub stage (Inputs/Tracks, takes from the cursor, monitor modes, input trim)
 > **delivered** on `feat/mix-mastering` (2026-12-06 … 2026-12-08, not yet merged or
 > tagged), **R3 in progress** (user zoom + follow scroll + `--bench-project` landed 2026-12-08;
-> the 18-channel 56-minute SLA is not measured), R4–R7 open (R4b routing matrix added between R4 and
-> R5), and the recorder's **soak gate not passed**
+> the 18-channel 56-minute SLA is not measured), **R4 partly delivered** (per-track stereo meters,
+> master-plugin output protection, stems selection with progress/cancel, gain staging) and **R4b's
+> model half delivered** (routing model, Edit-state persistence, presets, input `MON` bus — reviewed
+> **`changes requested`**, `EPIC9_GAPS.md` §7.2), with the routing UI, `TRK→MON` audio, R5–R7 and
+> the recorder's **soak gate** still open
 > (see [`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)). The living per-epic status is in
 > the `docs/EPIC*_GAPS.md` files (see the
 > [docs index](docs/README.md)); the canonical roadmap is
@@ -66,23 +73,35 @@ service (finished recordings are uploaded by hand, outside the app).
 | **6 — Auto-update + packaging polish** | Sparkle (macOS) / AppImageUpdate (Linux); release automation. | ⏳ open |
 | **7 — Hardening** | Crash-recovery UX, performance validation (16 tracks, ~32 plugins, < 10 ms), scanner-crash isolation, soak testing; on-hardware acceptance. | ⏳ open |
 | **8 — Arrangement UX** | Device sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording (see [`EPIC8_GAPS.md`](docs/EPIC8_GAPS.md)). | ⏳ defined, not started |
-| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify\|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4–R6) mix with third-party plugins, automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV; (R4b) studio routing matrix — inputs/tracks → `REC`/`MON`/`MAIN`, lists as the primary UI, console never written to. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, **FR-MX-\*, FR-MET-\*, FR-LIM-\*, FR-AUT-\*, FR-MST-\*, FR-AB-\*, FR-RTM-\***, NFR-CAP-*, NFR-MM-*, **NFR-MX-\*, NFR-MST-\*** in [`STUDIO_SPEC.md §3.9/§3.10/§3.11–3.13/§3.15/§4.8–4.10`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4–R7 open; soak gate not passed |
+| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify\|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4 — **partly delivered**) stereo meters, master-plugin output protection, stems selection + progress/cancel and gain staging are in; open: master chain UI for user plugins, region scope, link-pair UI; (R4b — **model half delivered**: routing model, Edit-state persistence, presets, input `MON` bus; review `changes requested`) open: the routing lists / Monitor panel / Routing tab, `TRK→MON` audio, console-free acceptance on the XR18; (R5–R6) automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, **FR-MX-\*, FR-MET-\*, FR-LIM-\*, FR-AUT-\*, FR-MST-\*, FR-AB-\*, FR-RTM-\***, NFR-CAP-*, NFR-MM-*, **NFR-MX-\*, NFR-MST-\*** in [`STUDIO_SPEC.md §3.9/§3.10/§3.11–3.13/§3.15/§4.8–4.10`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4/R4b partly delivered; R5–R7 open; soak gate not passed |
 
 ## Known limitations
 
 - **One audio device at a time.** The engine opens a single input device and a
   single output device (no multi-interface aggregation); all I/O therefore shares
   one clock, with no cross-device drift compensation or resampling.
-- **Track/master metering is 2 channels** (L/R), drawn as **one bar** showing `max(L,R)` — no
-  separate L/R bars yet (specified as FR-MET-1/2, stage R4). The **recording input meters** (up to 32
-  physical channels, Epic 9 R2/R2b) are a separate subsystem and are already per-channel.
+- **Track/master metering is stereo L/R** — every strip draws two bars (per-channel peak hold and
+  clip, `MixerPanel.cpp`, `a0e89e8`; FR-MET-1/2); a mono track reads one channel. The **recording
+  input meters** (up to 32 physical channels, Epic 9 R2/R2b) are a separate subsystem and are also
+  per-channel.
 - **Output protection is the master plugin, not a device-callback clamp.** The former
   «unconditional −1 dBFS clamp in the last device callback» could not work (Tracktion writes the real
   output buffer; our callbacks receive a temporary one) and is **withdrawn** (FR-CAP-27, revised
   2026-12-10). Protection is a **master-plugin** component ([§3.11.3](docs/STUDIO_SPEC.md#3113-master-limiter-fr-lim-16)):
   `LIM off` = always-on hard ceiling **0 dBFS**, `LIM on` = user ceiling (default **−1.0 dBFS**,
-  range **0…−6**), **bypassed in offline render** (level is set by the R6 normalisation). Specified
-  but **not implemented yet** (R4-8).
+  range **0…−6**), **bypassed in offline render** (level is set by the R6 normalisation).
+  **Implemented** as a real master plugin (`b18653b`, `2e05e6c`, `07d6bcf`); still open: the
+  «heavily limited» warning (GR > 6 dB for 2 s) and keeping the state in `notes.json` as
+  FR-LIM-6 words it (it lives in the Edit state today).
+- **The master bus has no plugin-chain UI for user plugins** — `PluginBrowser` inserts effects on
+  tracks only; the master chain currently holds the studio's own limiter plugin
+  (FR-MM-8/FR-MX-5, [§3.11.1](docs/STUDIO_SPEC.md#3111-channel-strips-fr-mx-18), R4-3 open).
+- **Input monitoring is the `MON` bus only (v1, owner decision 2026-12-10).** An input is monitored
+  post-trim through the routing `MON` bus — never through the FX chain or fader of the track being
+  recorded, and never through the Tracktion device monitor. Per-source level/mute exist in the model
+  but have **no UI yet**, and there is **no overall monitor level** (FR-RTM-4/11). Blocker **B2** of
+  the current review means the build still enables the device monitor too, so on `Overdub 1 mic` the
+  microphone is heard twice ([`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2).
 - **Zoom is user-controlled now, but the SLA is unproven.** The arrangement window is a persisted
   user view (Cmd/Ctrl+wheel zoom at the pointer, Shift+wheel pan, `F` Fit, `Shift+F` follow) and is no
   longer re-fitted when the session grows (Epic 9 R3, `d91b3b2`); peak caching and the 18-channel
@@ -91,8 +110,6 @@ service (finished recordings are uploaded by hand, outside the app).
   session's markers/regions into the Edit (FR-CM-2), but the timeline has no marker bar, hit
   testing or zoom-to-region yet; there is no fader/pan **automation** either
   (`AutomatableParameter` exists upstream but is not wired, FR-ED-7 / FR-MM-6, Epic 9 R4/R5).
-- **The master bus has no plugin-chain UI** — `PluginBrowser` inserts effects on
-  tracks only (FR-MM-8/FR-MX-5, [§3.11.1](docs/STUDIO_SPEC.md#3111-channel-strips-fr-mx-18), planned R4).
 - **No loudness meter or mastering render yet** — there is no LUFS meter and no LUFS/true-peak
   render: mixes are today's WAV exports, not normalised masters (FR-MM-9/10 → FR-MST-1/2,
   [§3.13](docs/STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned), planned R6; see

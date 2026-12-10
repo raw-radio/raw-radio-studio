@@ -87,10 +87,12 @@ meaningful for the same plugin.
 
 ---
 
-## 4. Routing
+## 4. Outputs
 
-Click **Routing** in the action row (`headphones` icon) to open the
-**Routing & Cue Mixes** panel. Pick the track in the track drop-down at the top;
+Click **Outputs** in the action row (`headphones` icon) to open the
+**Outputs, Submixes & Cues** panel (the panel used to be called **Routing**; the name
+**Routing** now belongs to the routing-matrix tab of Epic 9 R4b, which does not exist
+yet). Pick the track in the track drop-down at the top;
 its controls update to match.
 
 ### Assign a track's output to a device
@@ -114,7 +116,7 @@ The **Submix folder** section:
 
 Aux send/return is implemented as a **software cue mix** (see §5): **Add cue**
 creates an aux-return bus, and each track's **Send** feeds it. The return track
-appears in the routing track list marked **`(cue)`** and has its own output
+appears in the outputs track list marked **`(cue)`** and has its own output
 drop-down so it can be routed to a separate hardware pair.
 
 ---
@@ -124,7 +126,7 @@ drop-down so it can be routed to a separate hardware pair.
 A cue mix is a separate monitor mix for a performer (FR-MON-3/4), built as an
 aux send/return.
 
-1. Click **Routing**.
+1. Click **Outputs**.
 2. In the cue section press **Add cue** to create a cue. This adds an aux-return
    track that is fed by per-track sends and, when a spare output pair exists,
    routes the return to the next free hardware output (otherwise it falls back to

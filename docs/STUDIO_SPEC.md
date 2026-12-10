@@ -5,8 +5,14 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.13.0
-> **Last updated:** 2026-12-10 (Epic 9: the **output-protection contract is corrected** — the old
+> **Document version:** 1.14.0
+> **Last updated:** 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
+> the **`MON` bus is the only input-monitoring path**, the Tracktion device monitor is **not** used for
+> inputs, and an input has a **single `post-trim` tap** in v1 — `post-fader` arrives together with an
+> input fader / FX stage (FR-RTM-4, FR-RTM-7 unchanged); §3.15.4 fixes the **surfaces** (the compact
+> «Monitor» panel is a **non-modal overlay** opened by the `Monitor` button) and the **naming** (the
+> Epic 3 output/submix/cue panel is renamed **`Outputs`**; the name **`Routing`** belongs to the matrix
+> tab); changelog 1.14.0.) Previously, 2026-12-10, the **output-protection contract was corrected** — the old
 > «unconditional −1 dBFS clamp in the last device callback» could not exist (Tracktion writes the real
 > output buffer; our callbacks get a temporary one), so protection moves to a **master plugin in the
 > Edit graph**: limiter **on** = user ceiling (default **−1.0 dBFS**, 0…−6 dBFS), **off** = an
@@ -21,13 +27,19 @@
 > fader/pan automation ([§3.12](#312-automation--fader-and-pan-stage-r5-planned)) and mastering +
 > reference A/B ([§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned)), with
 > **NFR-MX / NFR-MST** in [§4.10](#410-mixer-metering-and-mastering-accuracy-nfr-mx-nfr-mst--planned).
-> Delivery status is unchanged: **stage R1 delivered & accepted** on the real session
+> Delivery status: **stage R1 delivered & accepted** on the real session
 > (macOS, 2026-12-06) and **stage R2-A — the native concert recorder — delivered** on
 > `feat/mix-mastering` (2026-12-06 … 2026-12-08), together with the owner's **R2b** overdub stage
 > (Inputs/Tracks model, takes from the cursor, Monitor modes) and its monitoring/meter/trim safety
 > rules; the soak gate (D31) is **not run**, so live concerts stay on `cm-record`; **R3 is in
-> progress** (user zoom/follow + `--bench-project` landed 2026-12-08, the SLA is not measured),
-> R4–R7 not started (R4–R6 and **R4b** now specified, no code); mixing & mastering requirements remain planned — see
+> progress** (user zoom/follow + `--bench-project` landed 2026-12-08, the SLA is not measured);
+> **R4 and R4b have their first slices in the tree** (per-track stereo meters, the master-plugin
+> output protection, stems selection with export progress/cancel, gain staging; the routing model,
+> its Edit-state persistence, the presets and the input `MON` bus), while the rest of R4/R4b — the
+> master-chain UI for user plugins, region scope, the routing lists / Monitor panel / Routing tab and
+> `TRK→MON` audio — and **R5–R7 are not started**; the R4b package `7691d63..660b3fa` is
+> **`changes requested`** in review ([`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), so it is not
+> accepted — see
 > [§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open),
 > [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host),
 > [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)–[§3.14](#314-boundaries-shared-by-stages-r4r6),
@@ -590,7 +602,14 @@ after FR-CAP-22 so no existing requirement is renumbered.
 
 ### 3.11 Mixer — strips, metering and the master limiter (stage R4, planned)
 
-> **Status: planned — nothing in this section is implemented.** This is the implementation contract
+> **Status (2026-12-10): partly delivered** (the heading keeps its historical anchor). In the tree:
+> per-track **L/R stereo meters** (`a0e89e8`),
+> the **master limiter as a real master plugin** with `LIM`/ceiling controls, GR read-out and render
+> bypass (`b18653b`, `2e05e6c`, `cab5889`, `07d6bcf`), per-track gain staging (`87fbea5`, `d00d027`,
+> `8fce810`) and stems selection with **export progress/cancel** (`8fab97a`, `b59c00c`). Open: the
+> **master chain UI for user plugins** (FR-MX-5), link-pair strips (FR-MX-4), region scope (FR-MX-7),
+> the «heavily limited» warning (FR-LIM-4) and the limiter state in `notes.json` as FR-LIM-6 words it
+> (it lives in the Edit state today). The rest of this section is the implementation contract
 > of stage **R4** ([§9](#9-roadmap-epics-09), [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3
 > «Стадия R4»). It does **not** replace the coarse requirements — FR-MM-4 / 5 / 7 / 8 / 12 are the
 > *what*, §3.11.1–§3.11.3 are the *how*, numbered **FR-MX-1…8**, **FR-MET-1…5** and **FR-LIM-1…6**;
@@ -739,7 +758,12 @@ routing.
 
 ### 3.15 Routing matrix — destinations × sources × tap points (stage R4b, planned)
 
-> **Status: planned — nothing in this section is implemented.** Contract of stage **R4b**
+> **Status (2026-12-10): the model half is delivered, the UI half is not started.** In the tree:
+> `RoutingModel` (the rules of §3.15.2, `rejected: duplicate-send`), Edit-state persistence, the three
+> presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`); that package is **`changes
+> requested`** in review, so none of it is accepted yet ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2). Open:
+> the routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance.
+> Contract of stage **R4b**
 > ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R4b»), inserted **after R4 and before
 > R5** with no renumbering of R5–R7 in [§9](#9-roadmap-epics-09). Numbered **FR-RTM-1…17**; no
 > existing requirement is renumbered. Owner decisions **D32** (routing) and **D33** (storage)
@@ -749,7 +773,8 @@ routing.
 > off = 0 dBFS / on = ceiling), on the
 > Inputs/Tracks model of R2b (one input per track, duplicate takes allowed) and on the Epic 3
 > routing surface (per-track output assignment, submix folders, cue sends —
-> `src/ui/RoutingPanel.{h,cpp}`), which it **does not replace**.
+> `src/ui/RoutingPanel.{h,cpp}`, labelled **`Outputs`** since 1.14.0; files and classes keep their
+> names), which it **does not replace**.
 
 #### 3.15.1 Why a matrix — and why it is not the console
 
@@ -784,7 +809,7 @@ chain stay where they are (§3.11).
 | Rule | Allowed combination | Tap point | Level | Duplicates |
 |------|---------------------|-----------|-------|------------|
 | **`IN → REC`** | any enabled input → any record channel; **one source per record channel** | `post-trim` only | none — gain is the input **trim** (FR-CAP-25) | an input cannot feed two record channels; a record channel cannot take two inputs |
-| **`IN → MON`** | any enabled input → the monitor bus, **any combination** | `post-trim` (input fader **not** applied) / `post-fader` (input fader applied) | per source, applied **once** (−60…+6 dB, step 0.5) | the same input appears once in MON (one cell) |
+| **`IN → MON`** | any enabled input → the monitor bus, **any combination** | `post-trim` (input fader **not** applied) / `post-fader` (input fader applied) — **v1: `post-trim` only**, there is no input fader yet (FR-RTM-4) | per source, applied **once** (−60…+6 dB, step 0.5) | the same input appears once in MON (one cell) |
 | **`TRK → MON`** | any track → the monitor bus, any combination | `post-fader` | per source | one cell per track |
 | **`TRK → MAIN`** | **all** tracks, post-fader/pan, into the master sum + master limiter | `post-fader` | the track fader/pan itself (FR-MX-1/2) | implicit and unique — MAIN is the sum, not a send list |
 
@@ -800,7 +825,7 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 | FR-RTM-1 | **Sources: `IN 1..N` (scaled to the device) and `TRK 1..N`.** `IN n` is a hardware input — its name/role and its digital trim (FR-CAP-25); **N is the device's channel count**: 18 on the XR18, the capture path supports up to 32 (FR-CAP-16), so **18 is the XR18, not a limit** — the list grows with the device and shrinks with it. `TRK n` is a track — a clip plus its fader and pan (FR-MM-5, linked pair as one source). `BUS` (groups) is **not** a source in v1. | [hard] | planned (R4b) |
 | FR-RTM-2 | **Receivers: `REC`, `MON`, `MAIN`.** `REC` writes **one file per record channel** (the take writer of §3.10); `MON` is the performer's monitor bus (the software monitor path of FR-CAP-19/26; the Epic 3 cue mixes still apply on top); `MAIN` is the master sum with the master limiter (FR-LIM-1…6). `EXPORT` is a **later** receiver (R6, FR-MST-3), never a hidden v1 cell. | [hard] | planned (R4b) |
 | FR-RTM-3 | **Rule `IN → REC`: any input → any record channel, one source per channel, tap `post-trim`.** Every record channel takes exactly one input, and no input feeds two record channels (FR-RTM-6); the tap is `post-trim` — the point after the digital trim and before every fader, pan and mute (FR-CAP-25). The file therefore depends on the trim and on nothing else. | [hard] | planned (R4b) |
-| FR-RTM-4 | **Rule `IN / TRK → MON`: any combination, a level per source, one application of gain.** Both inputs and tracks may be monitored together; each monitored source carries its **own level** (−60…+6 dB, step 0.5, FR-RTM-11) and there is one **overall monitor level**. For an input the offered taps are `post-trim` (the input fader is **not** applied; the signal is the trimmed input) and `post-fader` (the input fader **is** applied); for a track it is `post-fader` (FR-RTM-7). In **both** cases the cell's `MON` level is applied **exactly once** on top (FR-RTM-17). **A track may feed `MON` and `MAIN` at the same time — this is intended**: `MON` is the headphones, `MAIN` is the mix, and hearing a backing track while it also plays in the master is a normal monitoring decision, not a bug. | [hard] | planned (R4b) |
+| FR-RTM-4 | **Rule `IN / TRK → MON`: any combination, a level per source, one application of gain.** Both inputs and tracks may be monitored together; each monitored source carries its **own level** (−60…+6 dB, step 0.5, FR-RTM-11) and there is one **overall monitor level**. For an input the offered taps are `post-trim` (the input fader is **not** applied; the signal is the trimmed input) and `post-fader` (the input fader **is** applied); for a track it is `post-fader` (FR-RTM-7). In **both** cases the cell's `MON` level is applied **exactly once** on top (FR-RTM-17). **A track may feed `MON` and `MAIN` at the same time — this is intended**: `MON` is the headphones, `MAIN` is the mix, and hearing a backing track while it also plays in the master is a normal monitoring decision, not a bug. **v1 delivery facts (owner decision 2026-12-10):** the input path has **no fader and no FX stage yet**, so an input offers the **single tap `post-trim`** — `post-fader` for an input appears only together with the input fader / FX stage (FR-RTM-7 is unchanged: no two identical choices, no placeholders); and the **`MON` bus is the only path that monitors an input** — the Tracktion **device monitor is not used for inputs** (`monitoringEnabled` switches the `MON` bus only, and the take gate mutes it too). The accepted consequence: an input heard in the headphones does **not** pass the FX chain or the fader of the track being recorded. | [hard] | planned (R4b) |
 | FR-RTM-5 | **Rule `TRK → MAIN`: all tracks post-fader/pan + master limiter.** MAIN is the sum of every track after its fader and pan (`post-fader`, FR-MX-1/2 laws) through the master chain and the master limiter (FR-LIM-1…6); it is implicit and unique, not a list of sends. The matrix shows it as a read-out; the faders stay in the mixer (§3.11). | [hard] | planned (R4b) |
 | FR-RTM-6 | **Duplicates are rejected by the model, not by the UI.** A (receiver, source) pair exists **at most once**: adding an input to a second `REC` channel, or the same source twice into `MON`, is refused by the routing model and reported (`rejected: duplicate-send`), so a script or a headless path cannot bypass it. Track **input assignment** is a different relation: one input on two tracks is allowed (duplicate take, R2b; the UI already carries the `dupe` badge) and is **not** a duplicate send. Two **armed** tracks sharing one input therefore record **two files** and that is **not** a `REC` violation — `REC` is counted per record channel, not per input — so the situation is surfaced as a **warning/badge**, never as an error that blocks the take. | [hard] | planned (R4b) |
 | FR-RTM-7 | **Tap points: `post-trim`, `pre-fader`, `post-fader`; `pre-FX`/`post-FX` only with input FX.** `post-trim` — after the trim, before any fader/pan/mute (the `REC` tap). `pre-fader` — immediately before the source path's fader; `post-fader` — immediately after it (for an input that fader *is* the monitor send level). **While the input path has no FX chain, `pre-fader` is the same point as `post-trim`, so the UI offers a single item `post-trim`** — never two identical choices; `pre-fader` appears as its own item only when an input FX stage exists (then it means post-FX / pre-fader). `pre-FX` / `post-FX` are **not offered in v1** — there is no input FX stage; they appear with it, and then as **real** taps, never as placeholders. | [hard] | planned (R4b) |
@@ -820,8 +845,14 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 | Surface | Purpose | Must have |
 |---------|---------|-----------|
 | **Inputs rows / track strips (lists)** | the everyday workflow: assign an input to a record channel, to a track, to the monitor | `→ Rec`, `→ Track ▾`, `→ Mon` (+ level); `Input ▾`, `New track from this input`, `Monitor on/off + level` (FR-RTM-10) |
-| **Compact «Monitor» panel** | build the headphone mix while working | every monitored input and track, level + mute per source, overall level (FR-RTM-11) |
+| **Compact «Monitor» panel** | build the headphone mix while working | every monitored input and track, level + mute per source, overall level (FR-RTM-11). **Surface (owner decision 2026-12-10): a non-modal overlay opened by the `Monitor` button** — not a column and not a tab; the working view stays on screen |
 | **«Routing» tab (matrix)** | see the whole map, bulk edits, presets | `Record` / `Monitor` / `Master` tables, coloured tap dots + legend, default tap, presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, save/load (FR-RTM-12, FR-RTM-14) |
+
+**Naming (owner decision 2026-12-10).** The name **`Routing`** belongs to the matrix tab above. The
+existing Epic 3 overlay — `src/ui/RoutingPanel.{h,cpp}`, heading «Routing & Cue Mixes», action-row
+button `Routing` — is renamed **`Outputs`** (heading **«Outputs, Submixes & Cues»**): it keeps its
+content (per-track hardware output, submix folders, cue mixes) and only the visible label changes;
+**files and classes are not renamed**. UI strings stay ASCII (`tools/check_ui_ascii.py`).
 
 A cell in the matrix carries the enable toggle, the tap selector (where more than one tap is
 offered) and the level (`MON` only). Illegal cells are **absent** (an input never appears under
@@ -845,7 +876,8 @@ window.
   FR-RTM-7).
 - **Not in R4b:** loudness metering and LUFS/true-peak targets (R6, FR-MST-1/2); per-track routing
   to arbitrary **XR18 output pairs** (§3.10.7, `later`); MIDI/OSC control of the routing (FR-RTM-15).
-- **Unchanged:** the Epic 3 `RoutingPanel` (track output, submix, cue sends) and the mixer of
+- **Unchanged:** the Epic 3 `RoutingPanel` (track output, submix, cue sends — now labelled
+  **`Outputs`**, §3.15.4) and the mixer of
   [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned); the routing layer
   composes with them and does not duplicate their controls.
 
@@ -1236,7 +1268,7 @@ components; Tracktion Engine supplies no UI.
 | **Transport bar** | Play/stop/record, position, tempo, metronome, latency/buffer indicator. | Epic 1 |
 | **Arrangement view** | Tracks as lanes; clips on a timeline; playhead; arm/solo/mute per track. | Epic 1 (minimal) → Epic 4 |
 | **Input / device panel** | Select audio device, buffer size, sample rate, channel mapping per track. | Epic 1 |
-| **Monitor / cue panel** | Configure monitoring and per-performer cue mixes (software). | Epic 1 basic → Epic 3 (basic UI; send matrix pending) |
+| **Monitor / cue panel** | Configure monitoring and per-performer cue mixes (software). | Epic 1 basic → Epic 3 (basic UI — the panel is labelled `Outputs` since 1.14.0; send matrix pending) |
 | **Mixer view** | Faders, pans, mutes, solos, sends, meters, plugin slots. | Epic 2/3 → Epic 9 **R4** (stereo L/R meters, link-pair strips — §3.11) |
 | **Plugin browser** | Scan/browse/insert VST3/LV2/AU; presets. | Epic 3 |
 | **Editor (clip/comp)** | Trim/split/fade/comp/time-stretch. | Epic 4 |
@@ -1251,8 +1283,8 @@ components; Tracktion Engine supplies no UI.
 | **Inputs / Tracks panel** | Enabled inputs (On/role/meter/Arm/trim/CLIP) and unbounded tracks (input, fader/pan, Arm, dupe, New). | Epic 9 R2b — **delivered** |
 | **Master bus panel** | Master plugin chain, stereo master meter, master limiter (ceiling + GR), EBU R128 loudness / true-peak read-out. | Epic 9 **R4** (chain + limiter, §3.11) → **R6** (LUFS/TP, §3.13) |
 | **Routing — lists (primary)** | `→ Rec` / `→ Track ▾` / `→ Mon` (+ level) in the Inputs rows; `Input ▾` / `New track from this input` / `Monitor on/off + level` in the track strip. Every routing action of v1 is reachable here. | Epic 9 **R4b** (§3.15.4, FR-RTM-10) |
-| **Monitor panel (compact)** | Audacity-like list of everything in the headphones: monitored inputs and tracks, level (−60…+6 dB, step 0.5) + separate mute per source, one overall level. | Epic 9 **R4b** (§3.15.4, FR-RTM-11) |
-| **Routing tab (matrix)** | `Record` / `Monitor` / `Master` tables with coloured tap dots (`post-trim` green, `pre-fader` yellow, `post-fader` blue) + legend at the panel bottom, default tap, presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R` (save/load). Overview and bulk edits only. | Epic 9 **R4b** (§3.15.4, FR-RTM-12/14) |
+| **Monitor panel (compact)** | Audacity-like list of everything in the headphones: monitored inputs and tracks, level (−60…+6 dB, step 0.5) + separate mute per source, one overall level. **Non-modal overlay** opened by the `Monitor` button (FR-RTM-11). | Epic 9 **R4b** (§3.15.4, FR-RTM-11) |
+| **Routing tab (matrix)** | `Record` / `Monitor` / `Master` tables with coloured tap dots (`post-trim` green, `pre-fader` yellow, `post-fader` blue) + legend at the panel bottom, default tap, presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R` (save/load). Overview and bulk edits only. The name `Routing` moves here from the Epic 3 overlay, which is now `Outputs` (§3.15.4). | Epic 9 **R4b** (§3.15.4, FR-RTM-12/14) |
 | **About / licenses** | Version, AGPLv3 notice, third-party NOTICE. | Epic 1 |
 
 ### 6.3 Core workflow (arm / record / overdub / monitor / export)
@@ -1732,12 +1764,15 @@ uses the Epic 7 CI/ASan infrastructure.
 
 **Status: stage R1 delivered and accepted on the real session (macOS, 2026-12-06); stage R2-A (the
 native concert recorder) and the owner's R2b overdub stage delivered on `feat/mix-mastering`
-(2026-12-06 … 2026-12-08); R3 in progress; R4–R7 not started — R4/R5/R6 and **R4b** now carry a
-written implementation contract ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
+(2026-12-06 … 2026-12-08); R3 in progress; **R4 and R4b have their first slices in the tree** (stereo
+meters, the master-plugin output protection, stems selection + export progress/cancel, gain staging;
+the routing model, its Edit-state persistence, the presets and the input `MON` bus — the R4b package
+is **`changes requested`** in review), while the rest of R4/R4b and **R5–R7 are not started** —
+R4/R5/R6 and **R4b** carry a written implementation contract
+([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
 [§3.12](#312-automation--fader-and-pan-stage-r5-planned),
 [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned),
-[§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned); spec **1.13.0** also
-corrects the output protection of FR-CAP-27/FR-LIM), but **no code**;
+[§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned); spec **1.14.0**);
 the R2 soak gate is not passed.**
 Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
@@ -1790,7 +1825,10 @@ only (D31).
   2 h × 18 channels and 3 h × 32 channels, i.e. recorder physics, unrelated to the mix session.
 
 > **Epic 9 — R1 delivered and accepted; R2-A and R2b delivered; R3 partially delivered (zoom view +
-> benchmark; SLA unmeasured); R4–R7 open (R4/R5/R6 and R4b specified in §3.11–§3.13/§3.15, not implemented); the
+> benchmark; SLA unmeasured); R4 partly delivered (stereo meters, master-plugin output protection,
+> stems selection + export progress/cancel, gain staging), R4b's model half delivered (routing model,
+> persistence, presets, input `MON` bus — review `changes requested`), the rest of R4/R4b and R5–R7
+> open (contracts in §3.11–§3.13/§3.15); the
 > soak gate is not passed.** Delivered: read-only `record.json` v3 import (one playback-only track per
 > channel, markers → named regions, `*_l`/`*_r` link pairs, `<cm-project>/studio/` persistence);
 > the cm-compatible recorder (`record.json` v3, `journal.jsonl`, `audiofiles/NN_<role>.wav`,
@@ -1800,14 +1838,19 @@ only (D31).
 > rules (FR-CAP-23…27). Their limitations are listed in
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §4 — notably **no runtime recovery from the journal**, **no
 > `cm-record verify|repair` wrapper**, **no `xrun` counter in the UI**, no schema check in CI, and
-> **no soak evidence**. Still absent: region scope, automation, loudness metering, master-chain UI
-> and the master limiter; markers and regions exist in the Edit but are not drawn or clickable,
-> per-track metering is still a single `max(L,R)` bar, `PluginBrowser` targets tracks only, and
-> export progress/cancel are not surfaced. What *does* exist for those four is the written contract —
+> **no soak evidence**. Of the mixing/mastering contract, **delivered so far:** per-track **L/R stereo
+> meters**, the **master-plugin output protection** (limiter on = ceiling, off = 0 dBFS, bypassed in
+> offline render; the «heavily limited» warning is still missing), stems selection with **export
+> progress/cancel**, and per-track gain staging; plus the R4b **model** (routing sends, Edit-state
+> persistence, presets, input `MON` bus — reviewed `changes requested`). Still absent: region scope,
+> automation, loudness metering, a **master-chain UI for user plugins** (`PluginBrowser` targets
+> tracks only), the routing **lists / Monitor panel / Routing tab**, `TRK→MON` audio; markers and
+> regions exist in the Edit but are not drawn or clickable. What *does* not exist yet has its written
+> contract —
 > [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned) (R4),
 > [§3.12](#312-automation--fader-and-pan-stage-r5-planned) (R5),
-> [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned) (R6) — with **no code behind it
-> yet**.
+> [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned) (R6),
+> [§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned) (R4b).
 
 **Depends on:** Epic 3 (plugin host, cue mixes), Epic 4 (editing, undo), Epic 5 (delivered
 baseline) and Epic 8 phase 2 (waveforms) + phase 4 (timeline zoom) for stage R3; verification reuses
@@ -2156,6 +2199,31 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.0] — 2026-12-10 — R4b v1 facts: `MON` bus is the only input monitoring path; one input tap; surfaces and naming
+
+- **Amended [FR-RTM-4](#3153-requirements-fr-rtm-117)** with the two v1 delivery facts of the owner's
+  decision (2026-12-10): an input offers the **single tap `post-trim`** (the input path has no fader and
+  no FX stage yet; `post-fader` for an input appears only with them, so **FR-RTM-7 is not rewritten**),
+  and the **`MON` bus is the only path that monitors an input** — the Tracktion device monitor is not
+  used for inputs, `monitoringEnabled` switches the `MON` bus only and the take gate mutes it too. The
+  accepted consequence is stated: an input heard in the headphones does not pass the FX chain or the
+  fader of the track being recorded. The `IN → MON` row of the §3.15.2 rule table carries the same v1
+  note.
+- **§3.15.4 — surfaces and naming.** The compact **«Monitor» panel** (FR-RTM-11) is a **non-modal
+  overlay opened by the `Monitor` button** (not a column, not a tab; the working view stays on screen).
+  The name **`Routing`** belongs to the matrix tab; the existing Epic 3 overlay
+  (`src/ui/RoutingPanel.{h,cpp}`, «Routing & Cue Mixes») is renamed **`Outputs`** («Outputs, Submixes &
+  Cues») — labels only, **files and classes are not renamed**. The shared boundaries (§3.15.5) and the
+  §6.2 screen inventory say so.
+- **Status of §3.15 restated:** the model half — `RoutingModel`, its Edit-state persistence, the
+  presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`) — is **in the tree** and was
+  reviewed **`changes requested`** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), so it is not accepted; the
+  routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance are open.
+  Every FR-RTM row keeps phase `planned (R4b)`.
+- **No new requirement, no code, dependency or licensing change.** Bumped document version to
+  **1.14.0** (a delivery/vocabulary correction: the v1 behaviour of a v1 requirement is now stated as
+  fact instead of as an option).
 
 ### [1.13.0] — 2026-12-10 — Output protection: master plugin (off = 0 dBFS, on = ceiling); bypass in render
 

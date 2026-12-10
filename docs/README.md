@@ -54,9 +54,11 @@ licensing/corresponding-source section).
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
   delivered (2026-12-06 … 2026-12-08)**, **R3 in progress** (user zoom/follow +
-  `--bench-project` in, the SLA unmeasured), R4–R7 open — **R4/R5/R6 and R4b (routing
-  matrix) now have a written contract** (§3.11–§3.13, §3.15 + §4.10 of the spec) but no
-  code — the
+  `--bench-project` in, the SLA unmeasured), **R4 partly delivered** and **R4b's
+  model half delivered** (routing model, persistence, presets, input `MON` bus —
+  review `changes requested`, `EPIC9_GAPS.md` §7.2), the rest of R4/R4b and R5–R7
+  open — **R4/R5/R6 and R4b (routing matrix) have a written contract**
+  (§3.11–§3.13, §3.15 + §4.10 of the spec) — the
   **soak gate not passed**; with the known limitations of every delivered stage
   (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
   the monitoring incident (§3.6) and the resolved acceptance-fixture (G0)
