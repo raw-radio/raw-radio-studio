@@ -46,42 +46,56 @@ namespace rrs::routing
         if (result != nullptr)
             *result = {};
 
-        if (send.source.index <= 0)
+        // Normalise meaningless cells (v1 has no input FX): REC/MAIN carry no
+        // level/mute; an input MON cell is post-trim, a track MON cell post-fader.
+        auto s = send;
+
+        if (s.receiver != Receiver::MON)
+        {
+            s.gainDb = 0.0f;
+            s.mute = false;
+        }
+        else
+        {
+            s.tap = s.source.kind == SourceKind::Input ? Tap::PostTrim : Tap::PostFader;
+        }
+
+        if (s.source.index <= 0)
             return fail ("bad-source");
 
         // REC: inputs only, post-trim, one source per record channel.
-        if (send.receiver == Receiver::REC)
+        if (s.receiver == Receiver::REC)
         {
-            if (send.source.kind != SourceKind::Input)
+            if (s.source.kind != SourceKind::Input)
                 return fail ("bad-source");
 
-            if (send.tap != Tap::PostTrim)
+            if (s.tap != Tap::PostTrim)
                 return fail ("bad-tap");
         }
 
         // MON: inputs and tracks; all three taps; level range.
-        if (send.receiver == Receiver::MON)
+        if (s.receiver == Receiver::MON)
         {
-            if (send.gainDb < minMonitorDb || send.gainDb > maxMonitorDb)
+            if (s.gainDb < minMonitorDb || s.gainDb > maxMonitorDb)
                 return fail ("bad-level");
         }
 
         // MAIN: tracks only, post-fader.
-        if (send.receiver == Receiver::MAIN)
+        if (s.receiver == Receiver::MAIN)
         {
-            if (send.source.kind != SourceKind::Track)
+            if (s.source.kind != SourceKind::Track)
                 return fail ("bad-source");
 
-            if (send.tap != Tap::PostFader)
+            if (s.tap != Tap::PostFader)
                 return fail ("bad-tap");
         }
 
         // Duplicate (receiver, source) is forbidden. IN->TRK is a different
         // relation and is not considered here.
-        if (findSend (send.receiver, send.source) != nullptr)
+        if (findSend (s.receiver, s.source) != nullptr)
             return fail ("duplicate-send");
 
-        sends.push_back (send);
+        sends.push_back (s);
         return true;
     }
 
@@ -227,13 +241,24 @@ namespace rrs::routing
 
     RoutingModel RoutingModel::defaults (int enabledInputs, int tracks)
     {
-        RoutingModel m;
+        std::vector<int> numbers;
+        numbers.reserve ((size_t) juce::jmax (0, enabledInputs));
 
         for (int i = 1; i <= enabledInputs; ++i)
+            numbers.push_back (i);
+
+        return defaults (numbers, tracks);
+    }
+
+    RoutingModel RoutingModel::defaults (const std::vector<int>& inputNumbers, int tracks)
+    {
+        RoutingModel m;
+
+        for (int hw : inputNumbers)
         {
             Send rec;
             rec.receiver = Receiver::REC;
-            rec.source = { SourceKind::Input, i };
+            rec.source = { SourceKind::Input, hw };
             rec.tap = Tap::PostTrim;
             m.sends.push_back (rec);
         }
@@ -250,9 +275,35 @@ namespace rrs::routing
         return m;
     }
 
+    void RoutingModel::prune (const std::vector<int>& inputNumbers, int trackCount)
+    {
+        auto inputAllowed = [&] (int hw)
+        {
+            return std::find (inputNumbers.begin(), inputNumbers.end(), hw) != inputNumbers.end();
+        };
+
+        sends.erase (std::remove_if (sends.begin(), sends.end(),
+                                     [&] (const Send& s)
+                                     {
+                                         if (s.source.index <= 0)
+                                             return true;
+
+                                         if (s.source.kind == SourceKind::Input)
+                                             return ! inputAllowed (s.source.index);
+
+                                         return s.source.index > trackCount;
+                                     }),
+                     sends.end());
+    }
+
     RoutingModel RoutingModel::concert18ch (int inputs, int tracks)
     {
         return defaults (inputs, tracks);
+    }
+
+    RoutingModel RoutingModel::concert18ch (const std::vector<int>& inputNumbers, int tracks)
+    {
+        return defaults (inputNumbers, tracks);
     }
 
     RoutingModel RoutingModel::overdub1Mic (int firstInput, int minusTrack)
@@ -272,12 +323,9 @@ namespace rrs::routing
         monIn.gainDb = 0.0f;
         m.sends.push_back (monIn);
 
-        Send monMinus;
-        monMinus.receiver = Receiver::MON;
-        monMinus.source = { SourceKind::Track, minusTrack };
-        monMinus.tap = Tap::PostFader;
-        monMinus.gainDb = -6.0f;
-        m.sends.push_back (monMinus);
+        // NOTE: the "minus" track -> MON cell is NOT included: track sources are
+        // accepted by the model but not wired to the audio monitor yet (the engine
+        // writes its output after our callback; needs a per-track send ring).
 
         Send main;
         main.receiver = Receiver::MAIN;

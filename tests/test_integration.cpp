@@ -3602,8 +3602,8 @@ TEST_CASE ("routing defaults, persistence and notes.json audit")
     // Apply Overdub and persist.
     juce::String error;
     REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
-    REQUIRE (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Track, 1 })
-             != nullptr);
+    REQUIRE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    REQUIRE (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Input, 1 }) != nullptr);
 
     REQUIRE (session.save());
     session.close();
@@ -3611,7 +3611,7 @@ TEST_CASE ("routing defaults, persistence and notes.json audit")
 
     const auto reopened = session.getRoutingModel();
     CHECK (reopened.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
-    CHECK (reopened.findSend (Receiver::MON, { SourceKind::Track, 1 }) != nullptr);
+    CHECK (reopened.findSend (Receiver::MON, { SourceKind::Input, 1 }) != nullptr);
 
     // notes.json is the audit copy and carries the routing.
     const auto notes = file.getParentDirectory().getChildFile ("studio").getChildFile ("notes.json");
@@ -3629,6 +3629,68 @@ TEST_CASE ("routing defaults, persistence and notes.json audit")
 
     session.close();
     fresh.close();
+}
+
+//==============================================================================
+// M3: an explicitly EMPTY routing must survive save/open (only a MISSING property
+// triggers the defaults).
+TEST_CASE ("empty routing is preserved across save and open")
+{
+    auto dir = scratchDirectory ("routing-empty");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Empty.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    session.setRoutingModel (rrs::routing::RoutingModel {});
+    REQUIRE (session.getRoutingModel().getSends().empty());
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getRoutingModel().getSends().empty());
+
+    session.close();
+}
+
+//==============================================================================
+// NOTE: an audio-level MON test is not reliable in the hosted-device harness:
+// with `AudioEngine(false)` the tap is JUCE callbacks[0], where output aliases the
+// input buffer, and the alias guard correctly disables the MON write (protecting
+// the recording). On a real device the tap is callbacks[1] (temp output, summed).
+// The mix math is covered by `monitorCellGain` unit tests; the app path was
+// verified manually on macOS (enable a MON send, listen 10-20 s: no build-up).
+
+// BLOCKER 2: a refused Monitor (trim > 0) must leave the MON mix OFF.
+TEST_CASE ("refused monitor (trim > 0) leaves the monitor mix off")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("monitor-refused");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Refused.tracktionedit")));
+
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = 0.0f;
+
+    auto routing = session.getRoutingModel();
+    REQUIRE (routing.addSend (mon));
+    session.setRoutingModel (routing);
+
+    REQUIRE (session.setInputTrimDb (1, 3.0f, /*confirmPositive*/ true, /*persist*/ false));
+
+    CHECK_FALSE (session.setMonitoringEnabled (true));
+    CHECK_FALSE (session.isMonitoringEnabled());
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+
+    session.close();
 }
 
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")

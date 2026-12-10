@@ -67,6 +67,9 @@ namespace rrs::routing
         track). Used by the audio tap and by the level-invariant test. */
     inline float monitorCellGain (const Send& send) noexcept
     {
+        if (send.mute)
+            return 0.0f;   // mute = silence, not the -60 dB detent
+
         const auto db = monitorCellGainDb (send);
         return (float) std::pow (10.0, db / 20.0);
     }
@@ -99,14 +102,20 @@ namespace rrs::routing
         juce::var toVar() const;
         bool fromVar (const juce::var&, juce::String& error);
 
+        /** Drops sends whose input is no longer enabled / track index is gone. */
+        void prune (const std::vector<int>& inputNumbers, int trackCount);
+
         bool operator== (const RoutingModel& o) const noexcept { return sends == o.sends; }
 
         /** Fresh session defaults: REC = every enabled input 1:1 (post-trim),
             MON empty, MAIN = all tracks (post-fader). */
         static RoutingModel defaults (int enabledInputs, int tracks);
+        /** Same, but with the ACTUAL hardware input numbers (sparse 14/15/16). */
+        static RoutingModel defaults (const std::vector<int>& inputNumbers, int tracks);
 
         // Built-in presets (data only; a preset never creates/shapes tracks).
         static RoutingModel concert18ch (int inputs = 18, int tracks = 0);
+        static RoutingModel concert18ch (const std::vector<int>& inputNumbers, int tracks);
         static RoutingModel overdub1Mic (int firstInput = 1, int minusTrack = 1);
         /** Two mono sources board_l/board_r (hardware inputs 1/2) to two tracks.
             The link pair is a separate entity and is NOT created here. */

@@ -1846,6 +1846,7 @@ namespace rrs
         {
             inputTrackModel.removeTrack (modelIndexToRemove);
             storeInputTrackModelInEdit();
+            pruneRoutingToModel();
         }
 
         inputsConfigured = false;
@@ -2683,6 +2684,7 @@ namespace rrs
                         "continue anyway.";
             monitoringEnabled = false;
             monitoringMode = MonitoringMode::console;
+            refreshMonitorMix();
             sendChangeMessage();
             return false;
         }
@@ -2695,7 +2697,6 @@ namespace rrs
         // the soft monitor changes - capture, meters and recording are unaffected.
         monitoringMode = shouldMonitor ? MonitoringMode::studio : MonitoringMode::console;
         storeMonitoringStateInEdit();
-        refreshMonitorMix();
 
         // SAFETY (P0): monitoring + a boosted input is the feedback recipe. Refuse
         // to raise the monitor level above 0 dB unless the trim was confirmed
@@ -2711,6 +2712,7 @@ namespace rrs
                                 "before monitoring.";
                     monitoringEnabled = false;
                     monitoringMode = MonitoringMode::console;
+                    refreshMonitorMix();
                     sendChangeMessage();
                     return false;
                 }
@@ -2722,11 +2724,13 @@ namespace rrs
         if (isRecording() || modelTakeActive)
         {
             monitorApplyPending = true;
+            refreshMonitorMix();
             sendChangeMessage();
             return true;
         }
 
         const bool applied = applyMonitoringToDevices (shouldMonitor);
+        refreshMonitorMix();
         sendChangeMessage();
         return applied;
     }
@@ -7202,22 +7206,30 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        const auto stored = edit->state.getProperty (idRouting).toString();
+        // Distinguish "no property" (migration -> defaults) from "property exists
+        // with an empty sends[]" (a deliberately empty routing must stay empty).
+        const bool hasRouting = edit->state.hasProperty (idRouting);
         bool loaded = false;
 
-        if (stored.isNotEmpty())
+        if (hasRouting)
         {
             juce::String error;
+            const auto parsed = juce::JSON::parse (edit->state.getProperty (idRouting).toString());
 
-            if (routingModel.fromVar (juce::JSON::parse (stored), error) && ! routingModel.getSends().empty())
+            if (routingModel.fromVar (parsed, error))
                 loaded = true;
         }
 
         if (! loaded)
         {
-            routingModel = routing::RoutingModel::defaults (
-                (int) inputTrackModel.enabledInputs().size(),
-                (int) inputTrackModel.getTracks().size());
+            std::vector<int> inputNumbers;
+
+            for (auto* input : inputTrackModel.enabledInputs())
+                if (input != nullptr)
+                    inputNumbers.push_back (input->hardwareInput);
+
+            routingModel = routing::RoutingModel::defaults (inputNumbers,
+                                                            (int) inputTrackModel.getTracks().size());
             storeRoutingInEdit();
         }
 
@@ -7262,9 +7274,14 @@ namespace rrs
     {
         if (name == "Concert 18ch")
         {
-            setRoutingModel (routing::RoutingModel::concert18ch (
-                (int) inputTrackModel.enabledInputs().size(),
-                (int) inputTrackModel.getTracks().size()), name);
+            std::vector<int> inputNumbers;
+
+            for (auto* input : inputTrackModel.enabledInputs())
+                if (input != nullptr)
+                    inputNumbers.push_back (input->hardwareInput);
+
+            setRoutingModel (routing::RoutingModel::concert18ch (inputNumbers,
+                                                                 (int) inputTrackModel.getTracks().size()), name);
             return true;
         }
 
@@ -7333,6 +7350,22 @@ namespace rrs
         storeRoutingInEdit();
     }
 
+    void Session::pruneRoutingToModel()
+    {
+        if (edit == nullptr)
+            return;
+
+        std::vector<int> inputNumbers;
+
+        for (auto* input : inputTrackModel.enabledInputs())
+            if (input != nullptr)
+                inputNumbers.push_back (input->hardwareInput);
+
+        routingModel.prune (inputNumbers, (int) inputTrackModel.getTracks().size());
+        storeRoutingInEdit();
+        refreshMonitorMix();
+    }
+
     void Session::refreshMonitorMix()
     {
         if (inputTap == nullptr)
@@ -7341,10 +7374,12 @@ namespace rrs
         for (auto& gain : inputTap->monitorSendGain)
             gain.store (0.0f, std::memory_order_relaxed);
 
+        bool anyActive = false;
+
         for (auto& send : routingModel.getSends())
         {
             if (send.receiver != routing::Receiver::MON || ! send.enabled
-                || send.source.kind != routing::SourceKind::Input)
+                || send.source.kind != routing::SourceKind::Input || send.mute)
                 continue;
 
             const auto hw = send.source.index;
@@ -7352,11 +7387,33 @@ namespace rrs
             if (hw < 1 || hw > InputLevels::maxChannels)
                 continue;
 
-            inputTap->monitorSendGain[hw - 1].store (routing::monitorCellGain (send),
-                                                     std::memory_order_relaxed);
+            const auto gainLin = routing::monitorCellGain (send);
+            inputTap->monitorSendGain[hw - 1].store (gainLin, std::memory_order_relaxed);
+
+            if (gainLin > 0.0f)
+                anyActive = true;
         }
 
-        inputTap->monitorOn.store (monitoringEnabled, std::memory_order_relaxed);
+        inputTap->monitorOn.store (monitoringEnabled && anyActive, std::memory_order_relaxed);
+    }
+
+    void Session::setMonitorMixEnabledForTest (bool enabled)
+    {
+        if (inputTap != nullptr)
+            inputTap->monitorOn.store (enabled, std::memory_order_relaxed);
+    }
+
+    bool Session::isMonitorMixActiveForTest() const
+    {
+        return inputTap != nullptr && inputTap->monitorOn.load (std::memory_order_relaxed);
+    }
+
+    float Session::monitorSendGainForTest (int hardwareInput) const
+    {
+        if (inputTap == nullptr || hardwareInput < 1 || hardwareInput > InputLevels::maxChannels)
+            return -1.0f;
+
+        return inputTap->monitorSendGain[hardwareInput - 1].load (std::memory_order_relaxed);
     }
 
     bool Session::removeInput (int hardwareInput)
@@ -7378,6 +7435,7 @@ namespace rrs
         storeInputTrackModelInEdit();
         syncModelArmsToEngine();
         refreshInputTrimGains();
+        pruneRoutingToModel();
 
         if (! isRecording())
             save();
@@ -7403,6 +7461,7 @@ namespace rrs
         storeInputTrackModelInEdit();
         syncModelArmsToEngine();
         refreshInputTrimGains();
+        pruneRoutingToModel();
 
         if (! isRecording())
             save();
@@ -9337,40 +9396,58 @@ namespace rrs
             levels.pushScaled (ch, pointer, 1, numSamples, gain);
         }
 
-        // R4b MONITOR: sum the enabled input sends into our (temp) output buffer,
-        // which JUCE adds to the engine output. post-trim = trimmed input, then the
-        // cell level applied ONCE (FR-RTM-17). Never touches the recording path.
+        // R4b MONITOR: write ONLY our monitor mix into the callback's output buffer
+        // (JUCE sums non-first callbacks into the real output). Never read `dst`:
+        // that temp buffer is not cleared and summed, so reading it accumulates the
+        // monitor into a runaway tone (P0). Skip entirely when the device aliases
+        // input==output (in-place): writing would corrupt the recorded input.
         if (monitorOn.load (std::memory_order_relaxed) && outputChannelData != nullptr
             && numOutputChannels > 0)
         {
-            const auto outChans = juce::jmin (numOutputChannels, 2);
-            constexpr float ceiling = 0.8912509f;   // -1 dBFS monitor safety
+            bool aliasesInput = false;
 
-            for (int out = 0; out < outChans; ++out)
+            for (int ch = 0; ch < juce::jmin (numOutputChannels, numInputChannels); ++ch)
+                if (outputChannelData[ch] == inputChannelData[ch])
+                    aliasesInput = true;
+
+            if (! aliasesInput)
             {
-                if (auto* dst = outputChannelData[out])
+                // Snapshot the send gains once per block (no per-sample atomics).
+                float gains[InputLevels::maxChannels] {};
+
+                for (int ch = 0; ch < channels; ++ch)
+                    gains[ch] = monitorSendGain[ch].load (std::memory_order_relaxed);
+
+                const auto outChans = juce::jmin (numOutputChannels, 2);
+                constexpr float ceiling = 0.8912509f;   // -1 dBFS monitor safety
+
+                for (int out = 0; out < outChans; ++out)
                 {
-                    for (int s = 0; s < numSamples; ++s)
+                    if (auto* dst = outputChannelData[out])
                     {
-                        float sum = 0.0f;
-
-                        for (int in = 0; in < channels; ++in)
+                        for (int s = 0; s < numSamples; ++s)
                         {
-                            const auto sendGain = monitorSendGain[in].load (std::memory_order_relaxed);
+                            float sum = 0.0f;
 
-                            if (sendGain <= 0.0f)
-                                continue;
-
-                            if (const float* p = inputChannelData[in])
+                            for (int in = 0; in < channels; ++in)
                             {
-                                const auto trim = trimGain != nullptr
-                                                      ? trimGain[in].load (std::memory_order_relaxed)
-                                                      : 1.0f;
-                                sum += p[s] * trim * sendGain;
-                            }
-                        }
+                                const auto sendGain = gains[in];
 
-                        dst[s] = juce::jlimit (-ceiling, ceiling, dst[s] + sum);
+                                if (sendGain <= 0.0f)
+                                    continue;
+
+                                if (const float* p = inputChannelData[in])
+                                {
+                                    const auto trim = trimGain != nullptr
+                                                          ? trimGain[in].load (std::memory_order_relaxed)
+                                                          : 1.0f;
+                                    sum += p[s] * trim * sendGain;
+                                }
+                            }
+
+                            // Our write IS the monitor mix (never `dst + sum`).
+                            dst[s] = juce::jlimit (-ceiling, ceiling, sum);
+                        }
                     }
                 }
             }

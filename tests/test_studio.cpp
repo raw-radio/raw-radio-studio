@@ -5981,12 +5981,31 @@ TEST_CASE ("routing model: defaults, rules, duplicates and presets")
     auto overdub = RoutingModel::overdub1Mic (1, 1);
     CHECK (overdub.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
     CHECK (overdub.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb == doctest::Approx (0.0f));
-    CHECK (overdub.findSend (Receiver::MON, { SourceKind::Track, 1 })->gainDb == doctest::Approx (-6.0f));
+    CHECK (overdub.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+    // Track->MON is not included until it is wired to audio.
+    CHECK (overdub.findSend (Receiver::MON, { SourceKind::Track, 1 }) == nullptr);
 
     auto board = RoutingModel::boardLR (1, 2);
     CHECK (board.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
     CHECK (board.findSend (Receiver::REC, { SourceKind::Input, 2 }) != nullptr);
     CHECK (board.sendsFor (Receiver::MAIN).size() == 2);
+
+    // Sparse input numbers: defaults use the ACTUAL hardware numbers.
+    auto sparse = RoutingModel::defaults (std::vector<int> { 14, 15, 16 }, 0);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 14 }) != nullptr);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 15 }) != nullptr);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 16 }) != nullptr);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 1 }) == nullptr);
+
+    // Normalisation: REC/MAIN carry no level/mute; MON input is post-trim.
+    Send monInput;
+    monInput.receiver = Receiver::MON;
+    monInput.source = { SourceKind::Input, 2 };
+    monInput.tap = Tap::PostFader;
+    monInput.gainDb = 0.0f;
+    auto normalised = RoutingModel::defaults (1, 0);
+    CHECK (normalised.addSend (monInput));
+    CHECK (normalised.findSend (Receiver::MON, { SourceKind::Input, 2 })->tap == Tap::PostTrim);
 
     // Round-trip.
     RoutingModel restored;
@@ -6011,9 +6030,9 @@ TEST_CASE ("routing model: monitor cell gain is applied exactly once")
     s.gainDb = -6.0f;
     CHECK (monitorCellGain (s) == doctest::Approx (0.501187f).epsilon (1.0e-3));
 
-    // Mute detent -> the bottom of the range, not double attenuation.
+    // Mute = silence (not the -60 dB level detent).
     s.mute = true;
-    CHECK (monitorCellGain (s) == doctest::Approx (0.001f).epsilon (1.0e-3));
+    CHECK (monitorCellGain (s) == doctest::Approx (0.0f));
 }
 
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")

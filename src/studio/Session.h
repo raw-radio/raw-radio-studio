@@ -340,6 +340,12 @@ namespace rrs
         void saveRoutingPreset (const juce::String& name);
         void deleteRoutingPreset (const juce::String& name);
 
+        /** Test hooks: force/enable the MON audio mix independently of Tracktion's
+            own device monitor path (isolates the tap's mix in hosted-device tests). */
+        void setMonitorMixEnabledForTest (bool);
+        bool isMonitorMixActiveForTest() const;
+        float monitorSendGainForTest (int hardwareInput) const;
+
         /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
             it become None; the engine follows immediately and the edit is saved. */
         bool removeInput (int hardwareInput);
@@ -1620,6 +1626,8 @@ namespace rrs
         void loadRoutingFromEdit();
         void storeRoutingInEdit();
         void refreshMonitorMix();
+        /** Drops routing sends for inputs/tracks that no longer exist. */
+        void pruneRoutingToModel();
         /** True while `applyInputTrackModelToEngine()` drives the engine: guards the
             engine->model reconciliation inside `setTrackInputMapping` (which would
             mutate the model while that function iterates it). */
