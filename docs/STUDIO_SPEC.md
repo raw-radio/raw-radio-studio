@@ -37,9 +37,9 @@
 > output protection, stems selection with export progress/cancel, gain staging; the routing model,
 > its Edit-state persistence, the presets and the input `MON` bus), while the rest of R4/R4b — the
 > master-chain UI for user plugins, region scope, the routing lists / Monitor panel / Routing tab and
-> `TRK→MON` audio — and **R5–R7 are not started**; the R4b package `7691d63..660b3fa` is
-> **`changes requested`** in review ([`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), so it is not
-> accepted — see
+> `TRK→MON` audio — and **R5–R7 are not started**; the R4b package `7691d63..660b3fa` was
+> **`changes requested`**, its fix package `915bb86` is in **delta review**
+> ([`docs/EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), so it is not accepted — see
 > [§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open),
 > [§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host),
 > [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)–[§3.14](#314-boundaries-shared-by-stages-r4r6),
@@ -607,8 +607,10 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > the **master limiter as a real master plugin** with `LIM`/ceiling controls, GR read-out and render
 > bypass (`b18653b`, `2e05e6c`, `cab5889`, `07d6bcf`), per-track gain staging (`87fbea5`, `d00d027`,
 > `8fce810`) and stems selection with **export progress/cancel** (`8fab97a`, `b59c00c`). Open: the
-> **master chain UI for user plugins** (FR-MX-5), link-pair strips (FR-MX-4), region scope (FR-MX-7),
-> the «heavily limited» warning (FR-LIM-4) and the limiter state in `notes.json` as FR-LIM-6 words it
+> **master chain UI for user plugins** (FR-MX-5, R4-3 — `insertPlugin`/`PluginBrowser` are track-only),
+> link-pair strips (FR-MX-4), region scope (FR-MX-7), the FR-LIM-3 indication items (a single text GR
+> with a 0.5 s max-hold decay, no «active» lamp, no separate current/max-hold), the «heavily limited»
+> warning (FR-LIM-4) and the limiter state in `notes.json` as FR-LIM-6 words it
 > (it lives in the Edit state today). The rest of this section is the implementation contract
 > of stage **R4** ([§9](#9-roadmap-epics-09), [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3
 > «Стадия R4»). It does **not** replace the coarse requirements — FR-MM-4 / 5 / 7 / 8 / 12 are the
@@ -1768,7 +1770,7 @@ native concert recorder) and the owner's R2b overdub stage delivered on `feat/mi
 (2026-12-06 … 2026-12-08); R3 in progress; **R4 and R4b have their first slices in the tree** (stereo
 meters, the master-plugin output protection, stems selection + export progress/cancel, gain staging;
 the routing model, its Edit-state persistence, the presets and the input `MON` bus — the R4b package
-is **`changes requested`** in review), while the rest of R4/R4b and **R5–R7 are not started** —
+was **`changes requested`**, fix package `915bb86` in delta review), while the rest of R4/R4b and **R5–R7 are not started** —
 R4/R5/R6 and **R4b** carry a written implementation contract
 ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
 [§3.12](#312-automation--fader-and-pan-stage-r5-planned),
@@ -1828,7 +1830,8 @@ only (D31).
 > **Epic 9 — R1 delivered and accepted; R2-A and R2b delivered; R3 partially delivered (zoom view +
 > benchmark; SLA unmeasured); R4 partly delivered (stereo meters, master-plugin output protection,
 > stems selection + export progress/cancel, gain staging), R4b's model half delivered (routing model,
-> persistence, presets, input `MON` bus — review `changes requested`), the rest of R4/R4b and R5–R7
+> persistence, presets, input `MON` bus — review `changes requested`, fix package `915bb86` in delta
+> review), the rest of R4/R4b and R5–R7
 > open (contracts in §3.11–§3.13/§3.15); the
 > soak gate is not passed.** Delivered: read-only `record.json` v3 import (one playback-only track per
 > channel, markers → named regions, `*_l`/`*_r` link pairs, `<cm-project>/studio/` persistence);
@@ -1843,7 +1846,8 @@ only (D31).
 > meters**, the **master-plugin output protection** (limiter on = ceiling, off = 0 dBFS, bypassed in
 > offline render; the «heavily limited» warning is still missing), stems selection with **export
 > progress/cancel**, and per-track gain staging; plus the R4b **model** (routing sends, Edit-state
-> persistence, presets, input `MON` bus — reviewed `changes requested`). Still absent: region scope,
+> persistence, presets, input `MON` bus — reviewed `changes requested`, fix package `915bb86` in
+> delta review). Still absent: region scope,
 > automation, loudness metering, a **master-chain UI for user plugins** (`PluginBrowser` targets
 > tracks only), the routing **lists / Monitor panel / Routing tab**, `TRK→MON` audio; markers and
 > regions exist in the Edit but are not drawn or clickable. What *does* not exist yet has its written
@@ -2220,7 +2224,8 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   §6.2 screen inventory say so.
 - **Status of §3.15 restated:** the model half — `RoutingModel`, its Edit-state persistence, the
   presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`) — is **in the tree** and was
-  reviewed **`changes requested`** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), so it is not accepted; the
+  reviewed **`changes requested`** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2); the fix package `915bb86`
+  (B1/B2 + four majors) is in **delta review**, so nothing is accepted yet; the
   routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance are open.
   Every FR-RTM row keeps phase `planned (R4b)`.
 - **No new requirement, no code, dependency or licensing change.** Bumped document version to

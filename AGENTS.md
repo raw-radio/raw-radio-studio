@@ -29,6 +29,19 @@ ctest --test-dir build -C Release --output-on-failure
 build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
 ```
 
+## Builds and tests
+
+- **Local macOS builds are allowed — throttled, and as a smoke check only.** `scripts/local-macos-build.sh`
+  wraps the build with Ninja into `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2` by default
+  (`--jobs N`, `--test`, `--clean`, `--help`) and ccache: a fast compile/link/`ctest` loop while
+  writing code. It never launches the built app and never packages. If the script is missing in a
+  given checkout, run the CMake commands above with `-j 2` and `nice` — same intent.
+- **Canonical numbers come only from the remote Linux build machine** — Release + ASan `ctest` is
+  gate 2 of [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1. A macOS build is one platform in one
+  configuration: it is **not** evidence for an NFR and does **not** replace that gate, nor CI.
+- That machine's address and login live in a private note and must not be committed (public repo);
+  its canonical directories are listed there, not here.
+
 ## Gotchas
 
 - Linux ALSA `hw` is **exclusive**: PipeWire/PulseAudio holding it → `EBUSY`; **no fallback**.

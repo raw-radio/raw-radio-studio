@@ -7,26 +7,37 @@
 
 ## 1. The gate order
 
-A change package travels through the gates **in order**. Each one is a hard stop: the next gate is
-not started, and **no build is installed and no stage is accepted**, until the previous one passes.
-An `approve` from the code review (§3) is a precondition for installation — not a formality after it.
+A change package travels through the gates **in order**, with **one deliberate exception: CI (gate 4)
+runs in parallel with the code review (gate 3)** — the review no longer waits for a full CI run. That
+is a scheduling relaxation, not a requirements one: a red CI still blocks the merge and the owner's
+acceptance, and no build is installed and no stage is accepted until **gate 3 (`approve`) and gate 4
+(green CI)** have both passed.
 
 | # | Gate | Who | Evidence |
 |---|------|-----|----------|
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |
-| 2 | **Local gates**: full `ctest` on the dedicated Linux build box in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) | author | CTest output (10 CTests green in both builds; see `README.md` §Tests) |
-| 3 | **CI green** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | pipeline | CI run |
-| 4 | **Code review — `approve`** by an independent reviewer (`code-reviewer`), never the author of the change | reviewer | review verdict naming the reviewed commit |
+| 2 | **Local gates**: full `ctest` on the dedicated Linux build machine in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) — the canonical numbers | author | CTest output (11 CTests green in both builds; see `README.md` §Tests) |
+| 3 | **Code review — `approve`** by an independent reviewer (`code-reviewer`), never the author of the change | reviewer | review verdict naming the reviewed commit |
+| 4 | **CI green** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). **May run in parallel with gate 3**, but must be green **before the merge and before the owner's acceptance** | pipeline | CI run |
 | 5 | **Owner acceptance** on the Mac / real hardware with the packaged build | owner | recorded in `docs/EPIC*_GAPS.md` |
 | 6 | **Commit / merge** (DCO `-s` on every commit); a tag only at the end of the plan's stage sequence | author | git |
 
 Notes:
 
-- **Never build on macOS.** A full JUCE + Tracktion build paralyses the working machine; builds,
-  CTests and packaging run on the dedicated Linux box (its canonical directories and commands are in
-  the repo-level `AGENTS.md`, not here — the address is private and must not be committed).
-- A green CI is **not** a review. Gates 2–3 prove that the code compiles and the suite passes; they
-  do not see contract regressions, missing guards or wrong-by-design behaviour.
+- **Local macOS builds are allowed — throttled, and only as a smoke check.** A full JUCE + Tracktion
+  build used to paralyse the working Mac; it is now run with CPU/IO throttling by
+  `scripts/local-macos-build.sh` (Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2` by
+  default with `--jobs N`, `--test`, `--clean`, `--help`, ccache). Its purpose is a fast
+  compile/link/`ctest` smoke loop **while writing code**. It does **not** replace gate 2: the macOS
+  build is one platform in one configuration, its run is not evidence for an NFR, and the canonical
+  Release + ASan `ctest` numbers come only from the Linux build machine. The script's own timings
+  are recorded only after a real measurement.
+- **A green CI is not a review.** Gates 2 and 4 prove that the code compiles and the suite passes;
+  they do not see contract regressions, missing guards or wrong-by-design behaviour.
+- **Why the review no longer waits for CI.** A full CI run is long, and it added a fixed delay in
+  front of every review while telling the reviewer nothing about the contract. The reviewer now
+  starts as soon as gate 2 is green; CI finishes in parallel. **The merge condition did not change:**
+  a package with a red CI is never merged and never accepted, whatever the review said.
 - The owner's acceptance is on **real material and real hardware** — spec §9 «Acceptance evidence»
   and, for stage R1, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6; a synthetic fixture or a headless
   `--verify` is not an acceptance.
@@ -40,15 +51,18 @@ A task is done only when **every** box below is ticked. A stage is done when all
 **Code and tests**
 
 - [ ] The package is scoped and contains one logical change; commits are DCO-signed (`git commit -s`).
-- [ ] Full `ctest` green on the Linux box in **Release** *and* **ASan**; no test silently turned off
-      or weakened to make it pass (skips that require a device keep exit 0, see `README.md` §Tests).
+- [ ] Full `ctest` green on the Linux build machine in **Release** *and* **ASan** — the canonical
+      numbers; no test silently turned off or weakened to make it pass (skips that require a device
+      keep exit 0, see `README.md` §Tests). A local macOS build (`scripts/local-macos-build.sh`) is
+      an optional smoke check, not evidence for this box.
 - [ ] **RT-safety**: nothing allocates, locks, logs or `fsync`s on the audio callback — work is
       handed to the message thread (`AGENTS.md` iron rule 3).
 - [ ] New pure computation (frames↔seconds, zoom/snap, fader/pan law, link pairs, loudness
       tolerances, channel lengths) is covered by unit tests; a fixed bug has a test that fails
       before it.
-- [ ] **CI green** (`build` + `asan`).
 - [ ] **Code review: `approve`** (§3) — the verdict names the reviewed commit.
+- [ ] **CI green** (`build` + `asan`) — **before the merge**; it may have been running in parallel
+      with the review (§1).
 - [ ] Blockers and majors are closed, or explicitly carried as follow-ups with a written reason
       (§3.4).
 

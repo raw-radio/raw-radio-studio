@@ -55,8 +55,9 @@ licensing/corresponding-source section).
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
   delivered (2026-12-06 … 2026-12-08)**, **R3 in progress** (user zoom/follow +
   `--bench-project` in, the SLA unmeasured), **R4 partly delivered** and **R4b's
-  model half delivered** (routing model, persistence, presets, input `MON` bus —
-  review `changes requested`, `EPIC9_GAPS.md` §7.2), the rest of R4/R4b and R5–R7
+  model half delivered** (routing model, persistence, presets, input `MON` bus;
+  review `changes requested` on `660b3fa`, fix package `915bb86` in delta review,
+  `EPIC9_GAPS.md` §7.2), the rest of R4/R4b and R5–R7
   open — **R4/R5/R6 and R4b (routing matrix) have a written contract**
   (§3.11–§3.13, §3.15 + §4.10 of the spec) — the
   **soak gate not passed**; with the known limitations of every delivered stage
