@@ -21,6 +21,7 @@
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
+#include "ui/RoutingListModel.h"
 #include "studio/MonitorLimiter.h"
 #include "studio/InputTrackModel.h"
 #include "studio/ConcertRecording.h"
@@ -5594,6 +5595,149 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
 
     // The minimum width includes the full meter column.
     CHECK (required >= rowMeterWidth + 60);
+
+    // R4b / S1: the SECOND line (routing lists) fits the same minimum width and does
+    // not overlap the first one.
+    const juce::Rectangle<int> twoLines { 0, 0, required, inputRowLineHeight * 2 };
+    const auto full = layoutInputRow (twoLines, roleWidth);
+
+    CHECK (full.requiredHeight == inputRowLineHeight * 2);
+    CHECK (full.rec.getWidth() == rowRecWidth);
+    CHECK (full.toTrack.getWidth() == rowTrackWidth);
+    CHECK (full.mon.getWidth() == rowMonWidth);
+    CHECK (full.monLevel.getWidth() == rowMonLevelWidth);
+    CHECK (full.badge.getWidth() == rowBadgeWidth);
+
+    CHECK (full.rec.getY() >= full.number.getBottom());     // line 2 sits below line 1
+    CHECK (full.toTrack.getX() >= full.rec.getRight());
+    CHECK (full.mon.getX() >= full.toTrack.getRight());
+    CHECK (full.monLevel.getX() >= full.mon.getRight());
+    CHECK (full.badge.getX() >= full.monLevel.getRight());
+    CHECK (full.badge.getRight() <= full.requiredWidth);    // nothing spills past the row
+
+    // A single-line row still lays out line 1 (old callers) with an empty line 2.
+    const auto oneLine = layoutInputRow ({ 0, 0, required, inputRowLineHeight }, roleWidth);
+    CHECK (oneLine.rec.isEmpty());
+    CHECK (oneLine.number.getWidth() == rowNumberWidth);
+}
+
+TEST_CASE ("routing lists: record state, free channel, monitor toggle, level steps, badges")
+{
+    using namespace rrs::routing;
+    using namespace rrs::routinglist;
+
+    // Sparse REC cells: inputs 3 and 7 -> record channels 1 and 2.
+    RoutingModel routing;
+    Send rec3;
+    rec3.receiver = Receiver::REC;
+    rec3.source = { SourceKind::Input, 3 };
+    rec3.tap = Tap::PostTrim;
+    Send rec7;
+    rec7.receiver = Receiver::REC;
+    rec7.source = { SourceKind::Input, 7 };
+    rec7.tap = Tap::PostTrim;
+    REQUIRE (routing.addSend (rec3));
+    REQUIRE (routing.addSend (rec7));
+
+    const auto state3 = recordStateFor (routing, 3);
+    CHECK (state3.assigned);
+    CHECK (state3.recordChannel == 1);
+    CHECK (state3.cells == 1);
+
+    CHECK (recordStateFor (routing, 7).recordChannel == 2);
+    CHECK_FALSE (recordStateFor (routing, 1).assigned);
+    CHECK (recordStateFor (routing, 1).recordChannel == 0);
+    CHECK_FALSE (recordStateFor (routing, 0).assigned);      // bad number: no crash
+
+    // One past the ENABLED cells; an input that already records reports its channel.
+    CHECK (nextFreeRecordChannel (routing) == 3);
+    CHECK (nextFreeRecordChannel (routing, 7) == 2);
+
+    // A DISABLED cell keeps existing but neither records nor shifts a channel.
+    RoutingModel withDisabled = routing;
+    auto sends = withDisabled.getSends();
+
+    for (auto& send : sends)
+        if (send.receiver == Receiver::REC && send.source.index == 3)
+            send.enabled = false;
+
+    withDisabled.setSends (sends);
+
+    CHECK_FALSE (recordStateFor (withDisabled, 3).assigned);
+    CHECK (recordStateFor (withDisabled, 3).cells == 1);
+    CHECK (recordStateFor (withDisabled, 7).recordChannel == 1);
+    CHECK (nextFreeRecordChannel (withDisabled) == 2);
+
+    // --- MON toggle: post-trim for an input, post-fader for a track ---------------
+    const auto on = monitorToggleSend (routing, { SourceKind::Input, 3 }, true);
+    CHECK (on.receiver == Receiver::MON);
+    CHECK (on.enabled);
+    CHECK (on.tap == Tap::PostTrim);
+    CHECK (on.gainDb == doctest::Approx (0.0f));
+
+    CHECK (monitorToggleSend (routing, { SourceKind::Track, 2 }, true).tap == Tap::PostFader);
+
+    // An existing cell keeps its level and mute across off -> on.
+    RoutingModel monitored = routing;
+    Send monCell;
+    monCell.receiver = Receiver::MON;
+    monCell.source = { SourceKind::Input, 3 };
+    monCell.gainDb = -6.5f;
+    monCell.mute = true;
+    REQUIRE (monitored.upsertMonitorSend (monCell));
+
+    const auto off = monitorToggleSend (monitored, { SourceKind::Input, 3 }, false);
+    CHECK_FALSE (off.enabled);
+    CHECK (off.gainDb == doctest::Approx (-6.5f));
+    CHECK (off.mute);
+
+    const auto backOn = monitorToggleSend (monitored, { SourceKind::Input, 3 }, true);
+    CHECK (backOn.enabled);
+    CHECK (backOn.gainDb == doctest::Approx (-6.5f));
+
+    // --- level steps: 0.5 dB grid, clamped -60…+6 --------------------------------
+    CHECK (stepMonitorLevel (-6.0f, 1.0f) == doctest::Approx (-5.5f));
+    CHECK (stepMonitorLevel (-6.0f, -1.0f) == doctest::Approx (-6.5f));
+    CHECK (stepMonitorLevel (-6.3f, 0.0f) == doctest::Approx (-6.5f));    // snap only
+    CHECK (stepMonitorLevel (-6.3f, 1.0f) == doctest::Approx (-6.0f));
+    CHECK (stepMonitorLevel (6.0f, 1.0f) == doctest::Approx (6.0f));      // high clamp
+    CHECK (stepMonitorLevel (-60.0f, -1.0f) == doctest::Approx (-60.0f)); // low clamp
+
+    // --- badges: only REAL situations --------------------------------------------
+    rrs::InputTrackModel tracks;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 3 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    tracks.setInputs (sources);
+    REQUIRE (tracks.addTrack (1, "one") > 0);
+    REQUIRE (tracks.addTrack (1, "two") > 0);
+
+    CHECK (trackForInput (tracks, 1).trackIndex == 1);
+    CHECK (trackForInput (tracks, 1).boundCount == 2);
+    CHECK (trackForInput (tracks, 2).trackIndex == 0);
+    CHECK (trackForInput (tracks, 0).boundCount == 0);
+
+    // Nothing armed: no duplicate-take badge, even with two bound tracks.
+    CHECK (duplicateRecordBadge (routing, tracks, 1).isEmpty());
+
+    REQUIRE (tracks.setTrackArmed (1, true));
+    REQUIRE (tracks.setTrackArmed (2, true));
+    CHECK (duplicateRecordBadge (routing, tracks, 1) == "dupe take");
+    CHECK (duplicateRecordBadge (routing, tracks, 2).isEmpty());
+
+    // A REC cell on a DISABLED (or missing) input is flagged.
+    auto withDisabledInput = tracks;
+    withDisabledInput.setInputEnabled (3, false);
+    CHECK (duplicateRecordBadge (routing, withDisabledInput, 3) == "no input");
+    CHECK (duplicateRecordBadge (routing, tracks, 3).isEmpty());
+    CHECK (duplicateRecordBadge (routing, tracks, 7) == "no input");   // REC 7, no such input
 }
 
 TEST_CASE ("model round-trip preserves a track's inputHardware and armed")

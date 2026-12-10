@@ -7662,10 +7662,114 @@ namespace rrs
         writeRoutingAuditCopy();
         sendChangeMessage();
 
+        // A preset application is a FINAL action (never a slider tick), so it is
+        // durable straight away — that is exactly what `persistRoutingState()` means.
+        save();
+
         if (presetName.isNotEmpty())
             dbg ("routing: applied preset " + presetName);
 
         return true;
+    }
+
+    bool Session::updateRoutingSend (const routing::Send& send, bool persist)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session first.";
+            return false;
+        }
+
+        routing::Validation validation;
+        const bool ok = send.receiver == routing::Receiver::MON
+                            ? routingModel.upsertMonitorSend (send, &validation)
+                            : routingModel.addSend (send, &validation);
+
+        if (! ok)
+        {
+            // The model's own code, so a caller/test can match it exactly
+            // (`duplicate-send`, `bad-level`, `bad-tap`, `bad-source`).
+            lastError = validation.error.isNotEmpty() ? validation.error
+                                                      : juce::String ("rejected-send");
+            dbg ("routing: cell refused (" + lastError + ")");
+            return false;
+        }
+
+        clearLastError();
+        refreshMonitorMix();
+        sendChangeMessage();
+
+        if (persist)
+            persistRoutingState();
+
+        return true;
+    }
+
+    bool Session::removeRoutingSend (routing::Receiver receiver, const routing::Source& source,
+                                     bool persist)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session first.";
+            return false;
+        }
+
+        if (! routingModel.removeSend (receiver, source))
+        {
+            lastError = "bad-source";
+            return false;
+        }
+
+        clearLastError();
+        refreshMonitorMix();
+        sendChangeMessage();
+
+        if (persist)
+            persistRoutingState();
+
+        return true;
+    }
+
+    bool Session::updateMonitorLevel (routing::Source source, float gainDb, bool persist)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session first.";
+            return false;
+        }
+
+        // A level needs its cell: creating one here would hide a cell behind a fader.
+        if (routingModel.findSend (routing::Receiver::MON, source) == nullptr)
+        {
+            lastError = "bad-source";
+            return false;
+        }
+
+        // `setMonitorLevel` snaps to the frozen 0.5 dB grid and clamps -60…+6.
+        if (! routingModel.setMonitorLevel (source, gainDb))
+        {
+            lastError = "bad-level";
+            return false;
+        }
+
+        clearLastError();
+        refreshMonitorMix();
+        sendChangeMessage();
+
+        if (persist)
+            persistRoutingState();
+
+        return true;
+    }
+
+    void Session::persistRoutingState()
+    {
+        if (edit == nullptr)
+            return;
+
+        storeRoutingInEdit();
+        writeRoutingAuditCopy();
+        save();
     }
 
     bool Session::applyRoutingPreset (const juce::String& name, juce::String& error)

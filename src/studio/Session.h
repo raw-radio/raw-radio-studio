@@ -344,6 +344,34 @@ namespace rrs
         void saveRoutingPreset (const juce::String& name);
         void deleteRoutingPreset (const juce::String& name);
 
+        // --- R4b lists UI (FR-RTM-10): ONE cell at a time -------------------------
+        //
+        // `setRoutingModel` is the whole-map path (presets, headless): it validates,
+        // stores the Edit state, rewrites the audit copy AND `save()`s — far too heavy
+        // to run on every slider tick. The three calls below edit a SINGLE cell in the
+        // live model, refresh the monitor bus and broadcast a change; only `persist`
+        // (mouse-up / a discrete action, never an interpolation step) touches the Edit,
+        // `notes.json` and the disk.
+
+        /** Adds or updates ONE cell. MON goes through `upsertMonitorSend` (one cell per
+            source, level/tap normalised), REC/MAIN through `addSend`. On refusal:
+            `false` and `getLastError()` carries the model code (`duplicate-send`,
+            `bad-level`, `bad-tap`, `bad-source`). */
+        bool updateRoutingSend (const routing::Send& send, bool persist);
+
+        /** Removes one cell (the UI's `Rec` OFF — a REC "off" is the absence of the
+            cell, not a disabled one). */
+        bool removeRoutingSend (routing::Receiver, const routing::Source&, bool persist);
+
+        /** Level-only edit of an existing MON cell: snapped to the 0.5 dB grid and
+            clamped to -60…+6. `false` + `getLastError()` (`bad-source`) when the source
+            has no MON cell — a level without a cell would be a hidden cell. */
+        bool updateMonitorLevel (routing::Source source, float gainDb, bool persist);
+
+        /** The durable tail of a routing change: Edit state + audit copy + `save()`.
+            Message thread; call it on mouse-up / a final action, never per tick. */
+        void persistRoutingState();
+
         /** Test hooks: force/enable the MON audio mix independently of Tracktion's
             own device monitor path (isolates the tap's mix in hosted-device tests).
             Not part of the shipping API — compiled only with `RRS_STUDIO_TEST_HOOKS`

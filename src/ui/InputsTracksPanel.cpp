@@ -9,13 +9,17 @@
 #include "studio/Session.h"
 #include "studio/GainStageHints.h"
 
+#include "RoutingListModel.h"
+
 #include <algorithm>
 
 namespace rrs
 {
     namespace
     {
-        constexpr int rowHeight = 30;
+        // R4b / S1: an input row is TWO lines — identity/capture on top, the routing
+        // lists (`Rec` / `-> Track` / `Mon` + level) below.
+        constexpr int rowHeight = rrs::inputpanel::inputRowLineHeight * 2;
         constexpr int trackRowHeight = 50;
 
         juce::Colour meterColourFor (float db)
@@ -75,9 +79,53 @@ namespace rrs
                                "(its tracks become None)");
             remove.onClick = [this] { panel.onInputRemove (hw); };
             addAndMakeVisible (remove);
+
+            // --- R4b / S1: the routing lists (FR-RTM-10) --------------------------
+            rec.setButtonText ("Rec");
+            rec.setTooltip ("Give this input its own record channel (IN -> REC, "
+                            "post-trim: the file depends on the trim only)");
+            rec.onClick = [this] { panel.onInputRec (hw, rec.getToggleState()); };
+            addAndMakeVisible (rec);
+
+            assignTo.setTooltip ("Track that records this input (None = not assigned). "
+                                 "One input may feed two tracks (duplicate take).");
+            assignTo.onChange = [this]
+            {
+                const auto id = assignTo.getSelectedId();
+                panel.onInputTrack (hw, id > 0 ? id - 1 : 0);   // 0 = None
+            };
+            addAndMakeVisible (assignTo);
+
+            mon.setButtonText ("Mon");
+            mon.setTooltip ("Put this input in the monitor bus (headphones). It does NOT "
+                            "turn monitoring on - the Monitor button does.");
+            mon.onClick = [this] { panel.onInputMon (hw, mon.getToggleState()); };
+            addAndMakeVisible (mon);
+
+            monLevel.setSliderStyle (juce::Slider::LinearHorizontal);
+            monLevel.setRange (-60.0, 6.0, 0.5);
+            monLevel.setTextBoxStyle (juce::Slider::TextBoxRight, true, 44, 16);
+            monLevel.setTooltip ("Monitor level for this input (-60...+6 dB, 0.5 dB steps)");
+            monLevel.onValueChange = [this]
+            {
+                // A drag edits the LIVE model only; the SESSION is written once, on
+                // mouse-up. Keyboard/arrow steps are discrete, so they persist at once.
+                levelDirty = true;
+
+                if (! monLevel.isMouseButtonDown())
+                    persistLevel();
+            };
+            monLevel.onDragEnd = [this] { persistLevel(); };
+            addAndMakeVisible (monLevel);
+
+            routingBadge.setFont (brand::monoRegular (10.0f));
+            routingBadge.setColour (juce::Label::textColourId, juce::Colour (0xffd1a24a));
+            routingBadge.setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (routingBadge);
         }
 
-        void update (const InputSource& source)
+        void update (const InputSource& source, const routing::RoutingModel& routing,
+                     const InputTrackModel& model)
         {
             armedState = source.enabled && source.armed;
             number.setText (juce::String (source.hardwareInput).paddedLeft ('0', 2),
@@ -95,6 +143,37 @@ namespace rrs
                 trim.setValue (source.trimDb, juce::dontSendNotification);
 
             role.setEnabled (source.enabled);
+
+            // --- R4b routing lists -------------------------------------------------
+            const auto record = routinglist::recordStateFor (routing, source.hardwareInput);
+            rec.setToggleState (record.assigned, juce::dontSendNotification);
+            rec.setEnabled (source.enabled);
+
+            const auto assignment = routinglist::trackForInput (model, source.hardwareInput);
+            refreshTrackItems (model);
+            assignTo.setSelectedId (assignment.trackIndex > 0 ? assignment.trackIndex + 1 : 1,
+                                    juce::dontSendNotification);
+            assignTo.setEnabled (! model.getTracks().empty());
+
+            const auto* monitor = routing.findSend (routing::Receiver::MON,
+                                                    { routing::SourceKind::Input,
+                                                      source.hardwareInput });
+            mon.setToggleState (monitor != nullptr && monitor->enabled,
+                                juce::dontSendNotification);
+            mon.setEnabled (source.enabled);
+
+            if (! monLevel.isMouseButtonDown() && monitor != nullptr
+                && std::abs ((float) monLevel.getValue() - monitor->gainDb) > 0.01f)
+                monLevel.setValue (monitor->gainDb, juce::dontSendNotification);
+
+            monLevel.setEnabled (monitor != nullptr && source.enabled);
+
+            const auto badge = routinglist::duplicateRecordBadge (routing, model,
+                                                                  source.hardwareInput);
+
+            if (routingBadge.getText() != badge)
+                routingBadge.setText (badge, juce::dontSendNotification);
+
             repaint();
         }
 
@@ -157,12 +236,13 @@ namespace rrs
 
         void resized() override
         {
-            // Explicit columns incl. a RIGHTMOST 90 px meter (after Arm). The row is
-            // always given at least `requiredWidth` by the panel (horizontal scroll),
-            // so the meter can never collapse to 0 px.
+            // Explicit columns incl. a RIGHTMOST 90 px meter (after Arm) on line 1, and
+            // the routing lists (Rec / -> Track / Mon / level / badge) on line 2. The
+            // row is always given at least `requiredWidth` by the panel (horizontal
+            // scroll), so neither line can collapse.
             const auto columns = rrs::inputpanel::layoutInputRow (getLocalBounds(), roleWidth);
 
-            const auto fit = [] (juce::Rectangle<int> r) { return r.reduced (0, 5); };
+            const auto fit = [] (juce::Rectangle<int> r) { return r.reduced (0, 1); };
 
             number.setBounds (fit (columns.number));
             enabled.setBounds (fit (columns.enabled));
@@ -170,8 +250,16 @@ namespace rrs
             trim.setBounds (fit (columns.trim));
             clip.setBounds (fit (columns.clip));
             armed.setBounds (fit (columns.arm));
-            meterBounds = columns.meter.reduced (0, 6);
+            meterBounds = columns.meter.reduced (0, 4);
             remove.setBounds (fit (columns.remove));
+
+            const auto controls = [] (juce::Rectangle<int> r) { return r.reduced (0, 2); };
+
+            rec.setBounds (controls (columns.rec));
+            assignTo.setBounds (controls (columns.toTrack));
+            mon.setBounds (controls (columns.mon));
+            monLevel.setBounds (controls (columns.monLevel));
+            routingBadge.setBounds (controls (columns.badge));
         }
 
         void setColumnWidths (int rolePx)
@@ -195,6 +283,55 @@ namespace rrs
         juce::Label clip;
         juce::ToggleButton armed;
         juce::TextButton remove { "x" };
+
+        // R4b / S1 routing lists (FR-RTM-10).
+        juce::ToggleButton rec;
+        juce::ComboBox assignTo;      ///< None + one item per MODEL track (`index + 1`)
+        juce::ToggleButton mon;
+        juce::Slider monLevel;        ///< -60…+6 dB, 0.5 dB steps
+        juce::Label routingBadge;
+        std::vector<int> offeredTracks;   ///< model track indices the combo currently holds
+        /** A monitor-level change sits in the live model but is not persisted yet.
+            `onValueChange` fires per drag step AND once more around the release, so the
+            flag keeps exactly ONE session write per drag (measured: a 25-step drag
+            persists once, on mouse-up). */
+        bool levelDirty = false;
+
+        void persistLevel()
+        {
+            if (! levelDirty)
+                return;
+
+            levelDirty = false;
+            panel.onInputMonitorLevel (hw, (float) monLevel.getValue(), /*persist*/ true);
+        }
+
+        /** Rebinds the `-> Track` combo ONLY when the track list changed: clearing it
+            every 20 Hz tick would close an open popup and cancel a selection. */
+        void refreshTrackItems (const InputTrackModel& model)
+        {
+            std::vector<int> indices;
+            indices.reserve (model.getTracks().size());
+
+            for (auto& track : model.getTracks())
+                indices.push_back (track.index);
+
+            if (indices == offeredTracks)
+                return;
+
+            offeredTracks = indices;
+            assignTo.clear (juce::dontSendNotification);
+            assignTo.addItem ("None", 1);
+
+            for (auto& track : model.getTracks())
+            {
+                const auto name = track.name.isNotEmpty() ? track.name
+                                                          : juce::String ("Track ")
+                                                                + juce::String (track.index);
+                assignTo.addItem (juce::String ("-> ") + juce::String (track.index) + " " + name,
+                                  track.index + 1);
+            }
+        }
     };
 
     //==============================================================================
@@ -625,6 +762,121 @@ namespace rrs
         applyModel (model);
     }
 
+    //==============================================================================
+    // R4b / S1: the routing lists of one input row (FR-RTM-10). Every handler edits the
+    // LIVE model through the thin `Session` API and NEVER calls `refreshStructure()`:
+    // the 20 Hz row update re-reads both models, and a rebuild in the middle of an
+    // interaction (a slider drag, an open combo popup) would abort it.
+
+    void InputsTracksPanel::onInputRec (int hardwareInput, bool shouldRecord)
+    {
+        const routing::Source source { routing::SourceKind::Input, hardwareInput };
+
+        if (! shouldRecord)
+        {
+            // "Off" is the ABSENCE of the cell; a cell that was not there is not an error.
+            if (session.getRoutingModel().findSend (routing::Receiver::REC, source) != nullptr
+                && ! session.removeRoutingSend (routing::Receiver::REC, source, /*persist*/ true))
+            {
+                report ("Recording cannot be cleared for input "
+                            + juce::String (hardwareInput) + ": " + session.getLastError(), true);
+                return;
+            }
+
+            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " no longer records.", false);
+            return;
+        }
+
+        routing::Send send;
+        send.receiver = routing::Receiver::REC;
+        send.source = source;
+        send.tap = routing::Tap::PostTrim;   // FR-RTM-3: the record tap is post-trim
+
+        if (! session.updateRoutingSend (send, /*persist*/ true))
+        {
+            report ("Recording cannot be assigned to input "
+                        + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + ": " + session.getLastError(), true);
+            return;
+        }
+
+        const auto state = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
+        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                    + " records on channel " + juce::String (state.recordChannel) + ".", false);
+    }
+
+    void InputsTracksPanel::onInputTrack (int hardwareInput, int trackIndex)
+    {
+        auto model = session.getInputTrackModel();
+
+        if (trackIndex <= 0)
+        {
+            // "None": unbind the FIRST track that points at this input (the one the row
+            // shows). Other tracks, if any, keep their duplicate-take assignment.
+            const auto assignment = routinglist::trackForInput (model, hardwareInput);
+
+            if (assignment.trackIndex <= 0)
+                return;
+
+            model.setTrackInput (assignment.trackIndex, 0);
+        }
+        else if (! model.setTrackInput (trackIndex, hardwareInput))
+        {
+            report ("Track " + juce::String (trackIndex) + " cannot take input "
+                        + juce::String (hardwareInput) + ".", true);
+            return;
+        }
+
+        session.setInputTrackModel (model);
+
+        if (! session.applyInputTrackModelToEngine())
+            if (session.getLastError().isNotEmpty())
+                report (session.getLastError(), true);
+
+        report (trackIndex > 0
+                    ? "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                          + " now records into track " + juce::String (trackIndex) + "."
+                    : "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                          + " is no longer assigned to a track.",
+                false);
+    }
+
+    void InputsTracksPanel::onInputMon (int hardwareInput, bool shouldMonitor)
+    {
+        const routing::Source source { routing::SourceKind::Input, hardwareInput };
+        const auto send = routinglist::monitorToggleSend (session.getRoutingModel(), source,
+                                                          shouldMonitor);
+
+        if (! session.updateRoutingSend (send, /*persist*/ true))
+        {
+            report ("The monitor bus cannot be changed: " + session.getLastError(), true);
+            return;
+        }
+
+        // Deliberate (FR-RTM-13): a MON cell NEVER turns monitoring on. Only the
+        // Monitor button does, so the message says where the sound comes from.
+        report (shouldMonitor
+                    ? "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                          + " is in the monitor bus. Monitoring itself stays the Monitor button."
+                    : "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                          + " left the monitor bus.",
+                false);
+    }
+
+    void InputsTracksPanel::onInputMonitorLevel (int hardwareInput, float db, bool persist)
+    {
+        const routing::Source source { routing::SourceKind::Input, hardwareInput };
+
+        if (session.updateMonitorLevel (source, db, persist))
+            return;
+
+        // A refusal during a drag must not spam the status line; on the final action it
+        // is a real error (the row disables the slider when there is no MON cell).
+        if (persist)
+            report ("Monitor level not applied: " + session.getLastError(), true);
+    }
+
     void InputsTracksPanel::onInputRemove (int hardwareInput)
     {
         if (! session.removeInput (hardwareInput))
@@ -864,7 +1116,7 @@ namespace rrs
         for (auto& source : model.getInputs())
         {
             auto row = std::make_unique<InputRow> (*this, source.hardwareInput);
-            row->update (source);
+            row->update (source, session.getRoutingModel(), model);
             inputsContent.addAndMakeVisible (*row);
             inputRows.push_back (std::move (row));
         }
@@ -947,7 +1199,7 @@ namespace rrs
         {
             if (row < (int) inputRows.size())
             {
-                inputRows[(size_t) row]->update (source);
+                inputRows[(size_t) row]->update (source, session.getRoutingModel(), model);
 
                 const auto reading = session.peekInputMeter (source.hardwareInput - 1);
                 const auto db = juce::Decibels::gainToDecibels (reading.peak, -100.0f);

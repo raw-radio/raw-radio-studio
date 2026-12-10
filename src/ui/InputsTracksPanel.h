@@ -3,7 +3,9 @@
 // Two independent lists, both driven by `Session::getInputTrackModel()`:
 //
 //   INPUTS — every ENABLED device channel: number, role, meter (from the shared
-//            per-channel `InputLevels`), arm, enable toggle.
+//            per-channel `InputLevels`), arm, enable toggle, and (R4b / S1) the
+//            routing lists of FR-RTM-10 on a second line: `Rec` (IN -> REC),
+//            `-> Track` (IN -> TRK) and `Mon` + level (IN -> MON).
 //   TRACKS — every model track: name, input selector (None + enabled inputs),
 //            volume, pan, arm.
 //
@@ -23,6 +25,7 @@
 
 #include "studio/InputTrackLayout.h"
 #include "studio/InputTrackModel.h"
+#include "studio/RoutingModel.h"
 
 namespace rrs
 {
@@ -47,6 +50,19 @@ namespace rrs
         void onInputRole (int hardwareInput, const juce::String& role);
         void onInputArmed (int hardwareInput, bool shouldArm);
         void onInputTrim (int hardwareInput, float db, bool persist = true);
+        /** R4b / S1 lists (FR-RTM-10): `Rec` — give this input its own record channel
+            (IN -> REC, post-trim). Off removes the cell. */
+        void onInputRec (int hardwareInput, bool shouldRecord);
+        /** `-> Track`: assign this input to a MODEL track (0 = None, i.e. unbind the
+            first track pointing at it). One input on two tracks stays legal (duplicate
+            take, FR-RTM-6). */
+        void onInputTrack (int hardwareInput, int trackIndex);
+        /** `Mon`: put/remove this input in the MON bus. Never turns monitoring ON
+            (FR-RTM-13) — that stays the Monitor button. */
+        void onInputMon (int hardwareInput, bool shouldMonitor);
+        /** MON level for this input. `persist` only on mouse-up / a final action: a
+            drag edits the live model and writes the session ONCE at the end. */
+        void onInputMonitorLevel (int hardwareInput, float db, bool persist);
         /** Remove an input from the list entirely (old experiments otherwise keep
             inputs 1/2/13 enabled forever). Bound tracks become None. */
         void onInputRemove (int hardwareInput);

@@ -68,6 +68,7 @@ int main (int argc, char** argv)
 #include "ui/InputMenuModel.h"
 #include "ui/PluginBrowser.h"
 #include "ui/InputsTracksPanel.h"
+#include "ui/RoutingListModel.h"
 #include "ui/TrackLaneLayout.h"
 
 #include <algorithm>
@@ -3911,6 +3912,124 @@ TEST_CASE ("routing: a middle insert through the model setter keeps the sends al
 }
 
 //==============================================================================
+// R4b / S1 (FR-RTM-10/13/16): the Inputs-row lists edit ONE cell at a time through the
+// thin Session API. The session is written ONCE per discrete action — never per drag
+// tick — and adding a MON cell never turns monitoring on.
+TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per action")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-lists");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Lists.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+
+    // A fresh session is SEEDED (`studioDefault(2)`): REC 1,2 + MAIN 1 already exist.
+    // Clear input 1's cell so the row starts from "does not record" (this also pins the
+    // ordinals: the cell of input 2 moves down to channel 1).
+    REQUIRE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
+             != nullptr);
+    REQUIRE (session.removeRoutingSend (Receiver::REC, { SourceKind::Input, 1 },
+                                        /*persist*/ false));
+    CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 2).recordChannel == 1);
+
+    // --- Rec ON: one cell, post-trim, exactly one write -------------------------
+    const auto savesBeforeRec = session.getSaveInvocationCountForTest();
+
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+
+    REQUIRE (session.updateRoutingSend (rec, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeRec + 1);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).recordChannel == 2);
+
+    // --- a duplicate REC is refused by the model, with its code ----------------
+    session.clearLastError();
+    CHECK_FALSE (session.updateRoutingSend (rec, /*persist*/ false));
+    CHECK (session.getLastError() == "duplicate-send");
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeRec + 1);   // nothing written
+
+    // --- Mon ON: the cell goes in, monitoring stays OFF (FR-RTM-13) ------------
+    const auto monOn = rrs::routinglist::monitorToggleSend (session.getRoutingModel(),
+                                                      { SourceKind::Input, 1 }, true);
+    REQUIRE (session.updateRoutingSend (monOn, /*persist*/ true));
+    CHECK_FALSE (session.isMonitoringEnabled());
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+
+    // --- a DRAG (25 ticks, persist=false) writes NOTHING ----------------------
+    const auto savesBeforeDrag = session.getSaveInvocationCountForTest();
+    float level = 0.0f;
+
+    for (int tick = 0; tick < 25; ++tick)
+    {
+        level = rrs::routinglist::stepMonitorLevel (level, -1.0f);   // -0.5 dB per tick
+        REQUIRE (session.updateMonitorLevel ({ SourceKind::Input, 1 }, level,
+                                             /*persist*/ false));
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeDrag);       // 0 writes
+    const auto* dragged = session.getRoutingModel().findSend (Receiver::MON,
+                                                             { SourceKind::Input, 1 });
+    REQUIRE (dragged != nullptr);
+    CHECK (dragged->gainDb == doctest::Approx (-12.5f));                       // live model
+    CHECK (dragged->tap == Tap::PostTrim);
+
+    // --- mouse-up: exactly ONE write ------------------------------------------
+    REQUIRE (session.updateMonitorLevel ({ SourceKind::Input, 1 }, level, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeDrag + 1);
+
+    // --- both cells survive save/open ----------------------------------------
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+
+    const auto* reopened = session.getRoutingModel().findSend (Receiver::MON,
+                                                              { SourceKind::Input, 1 });
+    REQUIRE (reopened != nullptr);
+    CHECK (reopened->enabled);
+    CHECK (reopened->gainDb == doctest::Approx (-12.5f));
+
+    // --- Rec OFF removes the cell; Mon OFF keeps the level --------------------
+    REQUIRE (session.removeRoutingSend (Receiver::REC, { SourceKind::Input, 1 },
+                                        /*persist*/ true));
+    CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+
+    const auto monOff = rrs::routinglist::monitorToggleSend (session.getRoutingModel(),
+                                                       { SourceKind::Input, 1 }, false);
+    REQUIRE (session.updateRoutingSend (monOff, /*persist*/ true));
+
+    const auto* offCell = session.getRoutingModel().findSend (Receiver::MON,
+                                                             { SourceKind::Input, 1 });
+    REQUIRE (offCell != nullptr);
+    CHECK_FALSE (offCell->enabled);
+    CHECK (offCell->gainDb == doctest::Approx (-12.5f));
+
+    // --- TRK -> MON is accepted by the model but makes NO sound yet (S4) ------
+    Send trackMon;
+    trackMon.receiver = Receiver::MON;
+    trackMon.source = { SourceKind::Track, 1 };
+    trackMon.gainDb = 0.0f;
+    REQUIRE (session.updateRoutingSend (trackMon, /*persist*/ true));
+    CHECK (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Track, 1 })
+           != nullptr);
+
+    REQUIRE (session.setMonitoringEnabled (true));
+    CHECK_FALSE (session.isMonitorMixActiveForTest());   // only an input cell feeds the tap
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
 // M3: an explicitly EMPTY routing must survive save/open (only a MISSING property
 // triggers the defaults).
 TEST_CASE ("empty routing is preserved across save and open")
@@ -4239,6 +4358,79 @@ TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
     CHECK (session.getInputTrackModel().findInput (2) == nullptr);
     CHECK (session.getInputTrackModel().findInput (3) == nullptr);
     CHECK (session.getInputTrackModel().findInput (5) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// R4b / S1: the Inputs-row HANDLERS (exactly what the widgets call) write the session
+// once per discrete action. The slider's `onValueChange` passes `persist=false` while
+// the button is down and the row persists on mouse-up (`onDragEnd`), so a drag is ONE
+// write however many steps it has.
+TEST_CASE ("routing lists: the Inputs row handlers write the session once per action")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("routing-list-handlers");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Handlers.tracktionedit")));
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    // `Mon` on: the cell goes in, monitoring stays OFF (FR-RTM-13).
+    panel.onInputMon (1, true);
+    REQUIRE (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
+                                                 { rrs::routing::SourceKind::Input, 1 })
+            != nullptr);
+    CHECK_FALSE (session.isMonitoringEnabled());
+
+    // A 30-step drag = ZERO session writes; the live model moves.
+    const auto beforeDrag = session.getSaveInvocationCountForTest();
+    float db = 0.0f;
+
+    for (int tick = 0; tick < 30; ++tick)
+    {
+        db = rrs::routinglist::stepMonitorLevel (db, -1.0f);
+        panel.onInputMonitorLevel (1, db, /*persist*/ false);
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == beforeDrag);
+    CHECK (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
+                                               { rrs::routing::SourceKind::Input, 1 })->gainDb
+           == doctest::Approx (-15.0f));
+
+    // Mouse-up: exactly ONE write for the whole drag.
+    panel.onInputMonitorLevel (1, db, /*persist*/ true);
+    CHECK (session.getSaveInvocationCountForTest() == beforeDrag + 1);
+
+    // `Rec` off/on through the row handler: one write each, and no duplicates.
+    const auto beforeRec = session.getSaveInvocationCountForTest();
+    panel.onInputRec (1, false);   // the seed has REC 1
+    CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    panel.onInputRec (1, true);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (session.getSaveInvocationCountForTest() == beforeRec + 2);
+
+    const auto afterRec = session.getSaveInvocationCountForTest();
+    panel.onInputRec (1, true);    // already records: the model refuses the duplicate
+    CHECK (session.getLastError() == "duplicate-send");
+    CHECK (session.getSaveInvocationCountForTest() == afterRec);   // nothing written
+
+    // `-> Track` assigns the input to a MODEL track (None unbinds it again).
+    const auto beforeTrack = session.getSaveInvocationCountForTest();
+    panel.onInputTrack (1, 1);
+    CHECK (session.getInputTrackModel().findTrack (1) != nullptr);
+    CHECK (session.getInputTrackModel().findTrack (1)->inputHardware == 1);
+    CHECK (session.getSaveInvocationCountForTest() > beforeTrack);   // setInputTrackModel saves
+
+    panel.onInputTrack (1, 0);     // None
+    const auto* unbound = session.getInputTrackModel().findTrack (1);
+    const bool unboundIsNone = unbound == nullptr || unbound->inputHardware == 0;
+    CHECK (unboundIsNone);
 
     session.close();
 }
