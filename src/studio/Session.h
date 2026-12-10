@@ -1196,6 +1196,14 @@ namespace rrs
         float getTrackMakeupDb (int trackIndex) const;
         void setTrackMakeupDb (int trackIndex, float db);
 
+        /** Maps a 1-based MODEL track index to the 0-based ENGINE track index by
+            IDENTITY (`binding.engineItemID` -> track itemID), not by position: a
+            model insert ("New track from this input") appends in the engine while
+            inserting in the model, and an input track turned MIDI drops out of
+            `inputTrackIndices()`. Positional fallback only for a binding without an
+            engineItemID (before the first apply). -1 when there is no track. */
+        int engineIndexForModelTrack (int modelIndex) const;
+
         //==============================================================================
         // Count-in / metronome (FR-REC-10, target)
         void setMetronomeEnabled (bool);

@@ -24,7 +24,11 @@ namespace rrs
         return v;
     }
 
-    void TrackGainStagePlugin::initialise (const te::PluginInitialisationInfo&) {}
+    void TrackGainStagePlugin::initialise (const te::PluginInitialisationInfo& info)
+    {
+        if (info.sampleRate > 0.0)
+            sampleRate = info.sampleRate;
+    }
 
     void TrackGainStagePlugin::deinitialise() {}
 
@@ -34,11 +38,8 @@ namespace rrs
     }
 
     void TrackGainStagePlugin::publish (std::atomic<float>& peak, std::atomic<float>& rms,
-                                        float peakLin, float rmsLin) noexcept
+                                        float peakLin, float rmsLin, float decay) noexcept
     {
-        // Max-hold with decay so the 20 Hz UI sees a held level between blocks
-        // instead of only the last block's value.
-        constexpr float decay = 0.92f;
         const auto oldPeak = peak.load (std::memory_order_relaxed);
         const auto oldRms = rms.load (std::memory_order_relaxed);
         peak.store (juce::jmax (peakLin, oldPeak * decay), std::memory_order_relaxed);
@@ -76,6 +77,11 @@ namespace rrs
         if (n <= 0)
             return;
 
+        // Max-hold decay is time-based (independent of the buffer size).
+        const auto decay = sampleRate > 0.0
+                               ? (float) std::exp (-(double) n / (0.3 * sampleRate))
+                               : 0.92f;
+
         const auto channels = juce::jmin (rc.destBuffer->getNumChannels(), 32);
 
         double sumSq = 0.0;
@@ -98,11 +104,11 @@ namespace rrs
                              ? (float) std::sqrt (sumSq / ((double) channels * n))
                              : 0.0f;
 
-        publish (inPeak, inRms, peak, rms);
+        publish (inPeak, inRms, peak, rms, decay);
 
         if (isTapOnly())
         {
-            publish (outPeak, outRms, peak, rms);
+            publish (outPeak, outRms, peak, rms, decay);
             return;
         }
 
@@ -113,7 +119,7 @@ namespace rrs
                 if (auto* data = rc.destBuffer->getWritePointer (ch) + start)
                     juce::FloatVectorOperations::multiply (data, gain, n);
 
-        publish (outPeak, outRms, peak * gain, rms * gain);
+            publish (outPeak, outRms, peak * gain, rms * gain, decay);
     }
 
     te::Plugin::BusLayout TrackGainStagePlugin::getBusses() const

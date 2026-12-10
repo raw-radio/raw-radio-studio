@@ -54,6 +54,7 @@ int main (int argc, char** argv)
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
+#include "studio/MonitorLimiterPlugin.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
 #include "ui/BrandButton.h"
@@ -163,6 +164,22 @@ namespace
     public:
         bool autoInitialiseDeviceManager() override   { return false; }
         bool shouldOpenAudioInputByDefault() override { return false; }
+
+        // Re-create OUR internal plugins when a session saved by the app is loaded
+        // by this headless engine (otherwise Tracktion logs "Failed to create
+        // plugin" and drops them).
+        te::Plugin::Ptr createCustomPlugin (te::PluginCreationInfo info) override
+        {
+            const auto type = info.state[te::IDs::type].toString();
+
+            if (type == rrs::MonitorLimiterPlugin::xmlTypeName)
+                return new rrs::MonitorLimiterPlugin (info);
+
+            if (type == rrs::TrackGainStagePlugin::xmlTypeName)
+                return new rrs::TrackGainStagePlugin (info);
+
+            return {};
+        }
     };
 
     struct TestContext
@@ -3192,7 +3209,8 @@ TEST_CASE ("post-fader gain-stage meter follows the track fader")
     REQUIRE (session.setTrackGainDb (0, -20.0f));
     session.getEdit()->restartPlayback();
 
-    for (int i = 0; i < 40; ++i)
+    // Max-hold decays over ~0.3 s (time-based), so pump ~0.6 s.
+    for (int i = 0; i < 120; ++i)
         player->process (silence);
 
     const auto lowered = session.getGainStageMeters (0).postFaderPeakDb;
@@ -3505,7 +3523,62 @@ TEST_CASE ("arm and input changes mid-take are deferred and the take survives")
     session.close();
 }
 
+//==============================================================================
+// Major: model->engine mapping must be by IDENTITY, not position. A model insert
+// ("New track from this input") appends in the engine, so model row 2 is the LAST
+// engine track — the panel must not write makeup to engine 1.
+TEST_CASE ("panel makeup maps model row to the right engine track after an insert")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("gainstage-model-map");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Map.tracktionedit")));
+
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 8; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (1) > 0);
+    REQUIRE (model.addTrack (2) > 0);
+    REQUIRE (model.addTrack (3) > 0);
+    session.setInputTrackModel (model);
+    session.applyInputTrackModelToEngine();
+
+    // Insert a model track after row 1: the engine appends it.
+    REQUIRE (session.createTrackFromInput (1, 5) == 2);
+    const int engineNew = session.getNumAudioTracks() - 1;
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+
+    // Model row 2 is the NEW track (engine last), not engine index 1.
+    panel.onTrackMakeup (2, 6.0f);
+
+    CHECK (session.getTrackMakeupDb (engineNew) == doctest::Approx (6.0f));
+    CHECK (session.getTrackMakeupDb (1) != doctest::Approx (6.0f));
+
+    // Input -> MIDI shift: converting engine track 0 to MIDI drops it from
+    // `inputTrackIndices()`, but identity mapping keeps the later rows correct.
+    REQUIRE (session.convertTrackToMidi (0));
+    CHECK (session.engineIndexForModelTrack (2) == engineNew);
+
+    session.close();
+}
+
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
+
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 

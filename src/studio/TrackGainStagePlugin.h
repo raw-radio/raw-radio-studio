@@ -55,10 +55,11 @@ namespace rrs
 
     private:
         void publish (std::atomic<float>& peak, std::atomic<float>& rms,
-                      float peakLin, float rmsLin) noexcept;
+                      float peakLin, float rmsLin, float decay) noexcept;
 
         juce::CachedValue<double> makeupDb;
         juce::CachedValue<int> stage;
+        double sampleRate = 48000.0;
 
         std::atomic<float> inPeak { 0.0f };
         std::atomic<float> inRms { 0.0f };

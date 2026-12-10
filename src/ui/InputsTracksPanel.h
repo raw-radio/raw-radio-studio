@@ -79,9 +79,12 @@ namespace rrs
         class TrackRow;
 
         void timerCallback() override;      // 20 Hz: meters + row state
-        /** Map a 1-based MODEL track index to the 0-based ENGINE track index
-            (`inputTrackIndices()[modelIndex-1]`); -1 when out of range. */
-        int engineIndexForModel (int modelIndex) const;
+        /** Map a 1-based MODEL track index to the 0-based ENGINE track index via
+            Session identity mapping; cached (rebuilt when the model/engine track
+            counts change, and on refreshStructure). -1 when out of range. */
+        int engineIndexForModel (int modelIndex);
+        std::vector<int> modelToEngineCache;
+        int modelToEngineCount = -1;
         void applyModel (const InputTrackModel&);   // persists through the session
         void rebuildRows();
         void updateHeader();

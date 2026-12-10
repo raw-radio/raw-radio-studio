@@ -67,4 +67,19 @@ namespace rrs::gainstage
     {
         return peakDb < lowInputDb && heldMs >= lowInputWindowMs;
     }
+
+    /** Clamp a requested FX slot to the FX zone [lower, upper]: a negative request
+        means "just before `upper`"; anything outside lands at the zone edge. If the
+        bounds are inverted (taps missing) it returns `lower` and the caller decides
+        whether clamping is meaningful at all. */
+    inline int fxInsertIndex (int lower, int upper, int requested) noexcept
+    {
+        if (upper < lower)
+            return lower;
+
+        if (requested < lower || requested > upper)
+            return upper;
+
+        return requested;
+    }
 }

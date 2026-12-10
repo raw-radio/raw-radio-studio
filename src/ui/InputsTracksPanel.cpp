@@ -684,14 +684,26 @@ namespace rrs
         // rebuilding on every slider step aborted the drag (review #2).
     }
 
-    int InputsTracksPanel::engineIndexForModel (int modelIndex) const
+    int InputsTracksPanel::engineIndexForModel (int modelIndex)
     {
-        const auto indices = session.getInputTrackIndices();
+        const auto& tracks = session.getInputTrackModel().getTracks();
+        const auto engineCount = session.getNumAudioTracks();
 
-        if (modelIndex < 1 || modelIndex > indices.size())
+        if ((int) modelToEngineCache.size() != (int) tracks.size()
+            || modelToEngineCount != engineCount)
+        {
+            modelToEngineCache.assign (tracks.size(), -1);
+
+            for (size_t i = 0; i < tracks.size(); ++i)
+                modelToEngineCache[i] = session.engineIndexForModelTrack (tracks[i].index);
+
+            modelToEngineCount = engineCount;
+        }
+
+        if (modelIndex < 1 || modelIndex > (int) modelToEngineCache.size())
             return -1;
 
-        return indices[modelIndex - 1];
+        return modelToEngineCache[(size_t) modelIndex - 1];
     }
 
     void InputsTracksPanel::onTrackArmed (int trackIndex, bool shouldArm)

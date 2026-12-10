@@ -4,6 +4,7 @@
 
 #include "AppPaths.h"
 #include "AudioImport.h"
+#include "GainStageHints.h"
 #include "InputChannelPlan.h"
 #include "InputGrouping.h"
 #include "MonitorLimiterPlugin.h"
@@ -5130,14 +5131,31 @@ namespace rrs
         {
             auto* pre = findGainStagePlugin (trackIndex, 0);
             auto* post = findGainStagePlugin (trackIndex, 1);
+            auto* faderTap = findGainStagePlugin (trackIndex, 2);
             const int lower = pre != nullptr ? track->pluginList.indexOf (pre) + 1 : 0;
-            const int upper = post != nullptr ? track->pluginList.indexOf (post)
-                                              : track->pluginList.size();
 
-            if (pluginIndex < 0 || pluginIndex > upper)
-                pluginIndex = upper;
-
-            pluginIndex = juce::jlimit (lower, upper, pluginIndex);
+            if (post != nullptr)
+            {
+                const int upper = track->pluginList.indexOf (post);
+                pluginIndex = rrs::gainstage::fxInsertIndex (lower, upper,
+                                                             pluginIndex < 0 ? upper : pluginIndex);
+            }
+            else if (faderTap != nullptr)
+            {
+                const int upper = track->pluginList.indexOf (faderTap);
+                pluginIndex = rrs::gainstage::fxInsertIndex (lower, upper,
+                                                             pluginIndex < 0 ? upper : pluginIndex);
+            }
+            else
+            {
+                // ensureTrackGainStagePlugins skipped (recording/render): never
+                // clamp blindly to the end; keep the request, bounded by the list.
+                pluginIndex = juce::jlimit (0, track->pluginList.size(),
+                                            pluginIndex < 0 ? track->pluginList.size()
+                                                            : pluginIndex);
+                std::cerr << "[gain-stage] taps missing; inserting FX without zone clamp"
+                          << std::endl;
+            }
         }
 
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
@@ -7735,7 +7753,10 @@ namespace rrs
                     list.insertPlugin (plugin, list.size(), nullptr);
 
             // post-FX makeup just BEFORE the volume/fader (VCA fallback: before the
-            // fader tap if there is no volume plugin).
+            // fader tap if there is no volume plugin). NOTE: this only INSERTS the
+            // missing taps; it does not reposition existing ones (Tracktion's
+            // PluginList has no move API). User FX is kept in the zone by
+            // `insertPlugin`'s clamp.
             if (findGainStagePlugin (index, 1) == nullptr)
                 if (auto plugin = edit->getPluginCache().createNewPlugin (
                         TrackGainStagePlugin::create (1)))
@@ -7779,6 +7800,35 @@ namespace rrs
             p->setMakeupDb (db);
             sendChangeMessage();
         }
+    }
+
+    int Session::engineIndexForModelTrack (int modelIndex) const
+    {
+        if (edit == nullptr)
+            return -1;
+
+        const auto* binding = inputTrackModel.findTrack (modelIndex);
+
+        if (binding == nullptr)
+            return -1;
+
+        // Identity first: robust to model/engine order differences (model insert
+        // after -> engine append) and to a track that left `inputTrackIndices()`
+        // (input -> MIDI).
+        if (binding->engineItemID.isNotEmpty())
+            for (int i = 0; i < getNumAudioTracks(); ++i)
+                if (auto* track = getTrack (i))
+                    if (track->itemID.toString() == binding->engineItemID)
+                        return i;
+
+        // Before the first apply a model track has no engineItemID yet: positional
+        // fallback (the previous behaviour).
+        const auto indices = inputTrackIndices();
+
+        if (modelIndex < 1 || modelIndex > indices.size())
+            return -1;
+
+        return indices[modelIndex - 1];
     }
 
     Session::GainStageMeters Session::getGainStageMeters (int trackIndex) const

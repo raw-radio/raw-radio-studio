@@ -5900,6 +5900,22 @@ TEST_CASE ("gain staging: low-input hint needs a sustained -40 dBFS")
     CHECK_FALSE (isLowInput (-45.0f, 1000.0));
 }
 
+TEST_CASE ("gain staging: FX insert index is clamped to the FX zone")
+{
+    using rrs::gainstage::fxInsertIndex;
+
+    // inside the zone
+    CHECK (fxInsertIndex (1, 5, 3) == 3);
+    // append requests land just before the upper bound
+    CHECK (fxInsertIndex (1, 5, -1) == 5);
+    // beyond the upper bound
+    CHECK (fxInsertIndex (1, 5, 9) == 5);
+    // before the lower bound
+    CHECK (fxInsertIndex (2, 5, 0) == 5);
+    // inverted bounds (taps missing) -> lower, caller decides
+    CHECK (fxInsertIndex (4, 1, 3) == 4);
+}
+
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")
 {
     using rrs::device_setup::looksLikeBuiltInSpeakers;
