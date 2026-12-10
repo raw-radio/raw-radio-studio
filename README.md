@@ -17,8 +17,8 @@ service (finished recordings are uploaded by hand, outside the app).
 > tree** — per-track stereo meters, the **master-plugin** output protection, stems selection with
 > export progress/cancel, gain staging, and the routing model / Edit-state persistence / presets /
 > input `MON` bus — while the rest of R4/R4b and R5–R7 are **open**; the R4b package
-> `7691d63..660b3fa` was **`changes requested`** and its fix package `915bb86` is in **delta
-> review** ([`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2). **R4/R5/R6 and R4b have a written contract** —
+> `7691d63..660b3fa` was **`changes requested`**; fix packages `915bb86` and `94d5906` are in
+> **delta review** ([`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2). **R4/R5/R6 and R4b have a written contract** —
 > mixer, metering and master limiter ([§3.11](docs/STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)),
 > fader/pan automation ([§3.12](docs/STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)),
 > mastering + reference A/B ([§3.13](docs/STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned)),
@@ -53,7 +53,7 @@ service (finished recordings are uploaded by hand, outside the app).
 > the 18-channel 56-minute SLA is not measured), **R4 partly delivered** (per-track stereo meters,
 > master-plugin output protection, stems selection with progress/cancel, gain staging) and **R4b's
 > model half delivered** (routing model, Edit-state persistence, presets, input `MON` bus; review
-> `changes requested` on `660b3fa` → fix package `915bb86` in delta review,
+> `changes requested` on `660b3fa` → fix packages `915bb86`/`94d5906` in delta review,
 > `EPIC9_GAPS.md` §7.2), with the routing UI, `TRK→MON` audio, R5–R7 and
 > the recorder's **soak gate** still open
 > (see [`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)). The living per-epic status is in
@@ -74,7 +74,7 @@ service (finished recordings are uploaded by hand, outside the app).
 | **6 — Auto-update + packaging polish** | Sparkle (macOS) / AppImageUpdate (Linux); release automation. | ⏳ open |
 | **7 — Hardening** | Crash-recovery UX, performance validation (16 tracks, ~32 plugins, < 10 ms), scanner-crash isolation, soak testing; on-hardware acceptance. | ⏳ open |
 | **8 — Arrangement UX** | Device sidebar, in-lane track controls, waveforms, runtime diagnostics, timeline zoom/snap, loop/punch recording (see [`EPIC8_GAPS.md`](docs/EPIC8_GAPS.md)). | ⏳ defined, not started |
-| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify\|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4 — **partly delivered**) stereo meters, master-plugin output protection, stems selection + progress/cancel and gain staging are in; open: master chain UI for user plugins, region scope, link-pair UI; (R4b — **model half delivered**: routing model, Edit-state persistence, presets, input `MON` bus; review `changes requested` on `660b3fa`, fix package `915bb86` in delta review) open: the routing lists / Monitor panel / Routing tab, `TRK→MON` audio, console-free acceptance on the XR18; (R5–R6) automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, **FR-MX-\*, FR-MET-\*, FR-LIM-\*, FR-AUT-\*, FR-MST-\*, FR-AB-\*, FR-RTM-\***, NFR-CAP-*, NFR-MM-*, **NFR-MX-\*, NFR-MST-\*** in [`STUDIO_SPEC.md §3.9/§3.10/§3.11–3.13/§3.15/§4.8–4.10`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4/R4b partly delivered; R5–R7 open; soak gate not passed |
+| **9 — Concert pipeline** | *Delivered so far:* (R2-A) **record** 18–32 channels into a `cm`-compatible session (`record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation, disk guard, ≤ 2 s flush, device-loss auto-stop, RF64 repair, per-channel meters, role presets, record dialog) — **training sessions only** until the soak gate passes; (R2b, owner stage) Inputs/Tracks model, takes recorded from the cursor with unique names, duplicate takes, Monitor `Console`/`Studio` + gate, digital input trim, always-live meters; (R1, **delivered & accepted**, macOS 2026-12-06 on the real `lissa-day-041226`) open a session **read-only** (markers → named regions). *Open:* (R2 remainder) journal runtime recovery, `cm-record verify\|repair` wrapper, soak parity; (R3) responsiveness + time zoom — **in progress** (view + `--bench-project` in; SLA pending); (R4 — **partly delivered**) stereo meters, master-plugin output protection, stems selection + progress/cancel and gain staging are in; open: master chain UI for user plugins, region scope, link-pair UI; (R4b — **model half delivered**: routing model, Edit-state persistence, presets, input `MON` bus; review `changes requested` on `660b3fa`, fix packages `915bb86`/`94d5906` in delta review) open: the routing lists / Monitor panel / Routing tab, `TRK→MON` audio, console-free acceptance on the XR18; (R5–R6) automate fader/pan, LUFS + true-peak mastering, reference A/B, deliver 24-bit WAV. Requirements: FR-CAP-*, FR-CM-*, FR-MM-*, **FR-MX-\*, FR-MET-\*, FR-LIM-\*, FR-AUT-\*, FR-MST-\*, FR-AB-\*, FR-RTM-\***, NFR-CAP-*, NFR-MM-*, **NFR-MX-\*, NFR-MST-\*** in [`STUDIO_SPEC.md §3.9/§3.10/§3.11–3.13/§3.15/§4.8–4.10`](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host). | ✅ **R1 accepted, R2-A + R2b delivered**; R3 in progress; R4/R4b partly delivered; R5–R7 open; soak gate not passed |
 
 ## Known limitations
 
@@ -97,13 +97,12 @@ service (finished recordings are uploaded by hand, outside the app).
 - **The master bus has no plugin-chain UI for user plugins** — `PluginBrowser` inserts effects on
   tracks only; the master chain currently holds the studio's own limiter plugin
   (FR-MM-8/FR-MX-5, [§3.11.1](docs/STUDIO_SPEC.md#3111-channel-strips-fr-mx-18), R4-3 open).
-- **Input monitoring is meant to be the `MON` bus only (v1, owner decision 2026-12-10).** An input is
-  monitored post-trim through the routing `MON` bus — not through the FX chain or fader of the track
-  being recorded. The Tracktion device monitor is forced off **outside** the `configureTracks` pass;
-  one call site inside it (`Session.cpp:1627`) still honours `monitoringEnabled`, so a
-  double-monitoring window remains until the delta fix lands. Per-source level/mute exist in the model
-  but have **no UI yet**, and there is **no overall monitor level** (FR-RTM-4/11)
-  ([`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2).
+- **Input monitoring is the `MON` bus only (v1, owner decision 2026-12-10).** An input is monitored
+  post-trim through the routing `MON` bus — not through the FX chain or fader of the track being
+  recorded. The Tracktion device monitor is set `off` **inside the `configureTracks` pass** since
+  `94d5906` (`monitoringEnabled` is not involved there; a test hook reads the device mode during the
+  pass). Per-source level/mute exist in the model but have **no UI yet**, and there is **no overall
+  monitor level** (FR-RTM-4/11) ([`EPIC9_GAPS.md`](docs/EPIC9_GAPS.md) §7.2).
 - **Zoom is user-controlled now, but the SLA is unproven.** The arrangement window is a persisted
   user view (Cmd/Ctrl+wheel zoom at the pointer, Shift+wheel pan, `F` Fit, `Shift+F` follow) and is no
   longer re-fitted when the session grows (Epic 9 R3, `d91b3b2`); peak caching and the 18-channel
@@ -234,9 +233,9 @@ raw-radio-studio --bench-project <session|edit> [--seconds N]
 
 ## Tests
 
-Unit tests (`raw_radio_studio_tests`, 143 cases) and headless integration tests
-(`raw_radio_studio_integration_tests`, 160 cases; linked against the real engine with no
-audio device) run via CTest — case counts as of `915bb86`, taken from the author's run, not
+Unit tests (`raw_radio_studio_tests`, 144 cases) and headless integration tests
+(`raw_radio_studio_integration_tests`, 164 cases; linked against the real engine with no
+audio device) run via CTest — case counts as of `94d5906`, taken from the author's run, not
 re-measured for this file — together with the headless helpers
 (`raw_radio_studio_open_project_verify`, `…_concert_churn`, `…_concert_churn_skip`,
 `…_concert_device_loss`, `…_concert_device_loss_skip`, `…_playback_selftest`,

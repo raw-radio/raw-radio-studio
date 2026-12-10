@@ -11,8 +11,8 @@
 > (`a0e89e8`, `b18653b`, `2e05e6c`, `b59c00c`, `7691d63`, `c25ebf8`, `660b3fa`; §5.4, §5.4b) — the
 > rest of R4/R4b (master chain UI for user plugins, region scope, routing **lists/Monitor panel/Routing
 > tab**, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` was reviewed
-> **`changes requested`**, its fix package `915bb86` is in **delta review** (§7.2), so nothing of R4b
-> is accepted yet; spec **1.14.0** states the v1
+> **`changes requested`**, fix package `915bb86` landed and its delta fixes are in `94d5906`; the
+> **delta review `915bb86..94d5906` is pending** (§7.2), so nothing of R4b is accepted yet; spec **1.14.0** states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) on top of
 > **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
 > off = 0 dBFS, on = ceiling, bypass in render) — `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10.*
@@ -365,12 +365,13 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
 - **One monitoring path — the routing `MON` bus (owner decision, 2026-12-10; fixes review blocker
   B2).** In v1 the intended ONLY way a live input reaches the headphones is the routing matrix `MON`
   bus (`routing.sends[]`, applied in `Session::refreshMonitorMix` through the raw input tap).
-  Tracktion's per-device monitor for inputs (`InputDevice::setMonitorMode`) is **forced off outside
-  the `configureTracks` pass** (`enforceDeviceMonitorOff()`, re-asserted on device-list changes and at
-  the end of `configureTracks`/`ensureInputChannelsOpen`), and `setMonitoringEnabled` / the Monitor
-  button gate the `MON` bus. **One call site still honours `monitoringEnabled`** —
-  `Session.cpp:1627` at `915bb86`, inside `configureTracks`, before the forced off — so a **window of double
-  monitoring exists** until the delta fix lands (§7.2). The gate mutes the `MON` bus for the pass and
+  Tracktion's per-device monitor for inputs (`InputDevice::setMonitorMode`) is set **off
+  unconditionally inside the `configureTracks` pass** since `94d5906` (`monitoringEnabled` does not
+  appear in that line any more), and `setMonitoringEnabled` / the Monitor button gate the `MON` bus.
+  The invariant is checked by a **test hook that reads the device mode during the pass**, so a
+  regression to `monitoringEnabled ? on : off` fails a test; `enforceDeviceMonitorOff()` still backs
+  it up on device-list changes and at the end of `configureTracks`/`ensureInputChannelsOpen`. The
+  gate mutes the `MON` bus for the pass and
   restores it from `monitoringEnabled` on stop — it never turns monitoring on itself. Consequence,
   accepted deliberately: a monitored input does **not** pass the FX chain or the fader of the track
   it is recorded into (one input tap, `post-trim`, FR-RTM-4/7 in spec 1.14.0).
@@ -498,9 +499,9 @@ These are deliberate/deferred, not defects to be re-discovered.
     and monitoring by design (R2b-3), so there is no listening-only gain on the input path. Per-source
     `MON` level and mute exist in the model (`RoutingModel::Send.gainDb`/`mute`, −60…+6 dB, step 0.5)
     but have **no UI yet**; the **overall** monitor level of FR-RTM-11 is still a planned slice, not
-    implemented. **B2 is only partly closed by `915bb86`:** the device monitor is forced off *outside*
-    the `configureTracks` pass, but one call site inside it (`Session.cpp:1627` at `915bb86`) still honours
-    `monitoringEnabled`, so a **window of double monitoring exists** until the delta fix lands (§7.2).
+    implemented. **B2 is closed in `94d5906`:** the `configureTracks` pass itself sets the device
+    monitor **off** unconditionally (no `monitoringEnabled` in that line), a test hook reads the device
+    mode **during** the pass, and the forced off outside the pass stays as a backstop (§7.2).
 
 ## 5. Open items by stage
 
@@ -582,7 +583,7 @@ a real scroll are unmeasured.
 > export progress/cancel (`8fab97a`, `b59c00c`) and per-track gain staging (`87fbea5`, `d00d027`,
 > `8fce810`). Still open: the master plugin-chain API/UI for **user** plugins (R4-3), region as scope
 > (R4-5), the FR-LIM-3/4 indication items (R4-8), link-pair UI (R4-2) and the acceptance runs on real
-> sessions. No review `approve` covers R4/R4b as a whole yet — the R4b delta `660b3fa..915bb86` is in
+> sessions. No review `approve` covers R4/R4b as a whole yet — the R4b delta `915bb86..94d5906` is in
 > review (§7.2). The tasks below are the plan's; the
 > requirement IDs are the target, and the plan task **R4-6** (curated plugin set) is really **R5**
 > (FR-MM-15 is scheduled in R5 by §9).
@@ -626,7 +627,7 @@ a real scroll are unmeasured.
 > monitor level never change the file); Monitor is never auto-enabled and the studio **never** writes
 > to the console (no OSC/MIDI/network). **Delivery status (2026-12-10): model, persistence, presets,
 > the input `MON` bus and the review fixes are in the tree** (`7691d63`, `c25ebf8`, `660b3fa`, and the
-> fix package `915bb86` on top of `71a1244` — §7.2); the **whole UI half is not started** (lists, Monitor panel,
+> fix packages `915bb86` on top of `71a1244` and the delta fixes in `94d5906` — §7.2); the **whole UI half is not started** (lists, Monitor panel,
 > Routing tab) and `TRK→MON` audio does not exist yet. The delivered per-input machinery (trim
 > FR-CAP-25, live meters FR-CAP-23, monitor safety FR-CAP-19/26, output protection FR-CAP-27 — master
 > plugin, off = 0 dBFS / on = ceiling) and the
@@ -635,14 +636,14 @@ a real scroll are unmeasured.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | **delivered** (`7691d63`, `c25ebf8`, `660b3fa` + fix package `915bb86`) — `RoutingModel` (`Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), validation + `rejected: duplicate-send`, defaults (`REC` 1:1, `MAIN` all tracks, `MON` empty), presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, persistence as `rrsRouting`/`rrsRoutingPresets` Edit-state properties, empty routing preserved, **track-insert shifting + default `REC`/`MAIN` cells**, **strict `fromVar`** (a missing `enabled` loads ENABLED; junk is an error that falls back to defaults with a warning; duplicate input numbers are de-duplicated) and the **audit copy for a concert project** (`notes.json.routing = {sends, preset, changedAt, source}`, `studioProject != nullptr`, rewritten on every change incl. `pruneRoutingToModel`; a **live recording** session is not covered yet — FR-RTM-14, row R4b-8) |
-| R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | **partial** — the `MON` bus exists for **inputs**: `InputTap` sums the enabled `IN→MON` cells (trim × cell level) in `routing::writeMonitorBlock`, per-source `gainDb`/`mute` in the model on the frozen −60…+6 dB / 0.5 dB grid, gated by the monitoring flag **and** the take gate; the tap is **deterministic** (every output channel overwritten every block — zeros when off, gated or closed; B1 fixed, §7.2) and the device monitor is **forced off outside the `configureTracks` pass** — one call site inside it (`Session.cpp:1627`) still honours `monitoringEnabled`, so the B2 window is not fully closed yet (§7.2). **Open:** `TRK→MON` audio (no send plugin/ring buffer) and the overall monitor level (FR-RTM-11). The input tap is `post-trim` **by contract** (v1, spec 1.14.0) — `post-fader` for an input arrives with the input fader/FX stage, so it is a planned step, not a gap |
+| R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | **delivered** (`7691d63`, `c25ebf8`, `660b3fa` + fix package `915bb86`) — `RoutingModel` (`Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), validation + `rejected: duplicate-send`, defaults (`REC` 1:1, `MAIN` all tracks, `MON` empty), presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, persistence as `rrsRouting`/`rrsRoutingPresets` Edit-state properties, empty routing preserved, **track-insert shifting + default `REC`/`MAIN` cells**, **strict `fromVar`** (a missing `enabled` loads ENABLED; junk is an error that falls back to defaults with a warning; duplicate input numbers are de-duplicated) and the **audit copy for a concert project and for a live recording session** (`notes.json.routing = {sends, preset, changedAt, source}`, rewritten on every change incl. `pruneRoutingToModel`; a live session goes through `writeConcertRecordingNotes()`, which merges the routing block, the channel map, `pair_*` link groups and `inputTrackModel` — `94d5906`, row R4b-8) |
+| R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | **partial** — the `MON` bus exists for **inputs**: `InputTap` sums the enabled `IN→MON` cells (trim × cell level) in `routing::writeMonitorBlock`, per-source `gainDb`/`mute` in the model on the frozen −60…+6 dB / 0.5 dB grid, gated by the monitoring flag **and** the take gate; the tap is **deterministic** (every output channel overwritten every block — zeros when off, gated or closed; B1 fixed, §7.2) and the device monitor is **off inside the `configureTracks` pass** since `94d5906` (`enforceDeviceMonitorOff()` stays as a backstop; B2 closed, §7.2). **Open:** `TRK→MON` audio (no send plugin/ring buffer) and the overall monitor level (FR-RTM-11). The input tap is `post-trim` **by contract** (v1, spec 1.14.0) — `post-fader` for an input arrives with the input fader/FX stage, so it is a planned step, not a gap |
 | R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | open — **next package**; nothing in `src/ui/` |
 | R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
-| R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary and concert-**project** sessions (a **live recording** session is not covered — row R4b-8), and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test (FR-RTM-9) and the hardware acceptance |
+| R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary sessions, concert **projects** and **live recording** sessions (`94d5906`), off-grid MON levels **snapped** on load instead of dropping the cell, `setRoutingModel` validating its input (headless path keeps FR-RTM-6), `remapTrackSources` for a middle insert/remove, and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test (FR-RTM-9) and the hardware acceptance |
 | R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
-| R4b-7 — docs + review | — | open — `USAGE*` routing section, this table; **delta review `660b3fa..915bb86`** = `changes requested` (2 majors + 5 minors, fixes in progress), `approve` has not been given |
-| **R4b-8 — audit copy for a live recording session (FR-RTM-14)** | **FR-RTM-14** | **open** — a `beginConcertRecording()` session (`studioProject == nullptr`) gets `notes.json.routing` **once**, at session start (`writeConcertRecordingNotes()`); later routing edits are not audited because `writeRoutingAuditCopy()` → `writeStudioTakeNotes()` refuses concert recordings. Concert **projects** are covered (`915bb86`). Delta review major, fix in progress |
+| R4b-7 — docs + review | — | open — `USAGE*` routing section, this table; **delta review `915bb86..94d5906`** pending (the earlier delta round found 2 majors + 5 minors, all fixed in `94d5906`), `approve` has not been given |
+| **R4b-8 — audit copy for a live recording session (FR-RTM-14)** | **FR-RTM-14** | **fixed in `94d5906`, delta review pending** — `writeConcertRecordingNotes()` (the full recording writer) merges `routing` + the channel map + `pair_*` link groups + `inputTrackModel`, and is called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation. Concert **projects** were covered by `915bb86` |
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -745,7 +746,7 @@ the `kill -9` drill (R2) are untouched by G0.
 - **Test counts and gates are the implementing agent's reports**, not a run performed here: unit 112
   cases (111 before `d91b3b2`) / integration 121 cases; Release 10/10 and ASan 10/10 after `64d8375`
   (10 registered CTests at that commit; **11 since `d5caf07`** — the current tree reports **11/11**,
-  unit 143 / integration 160 on `915bb86`, also as reported); earlier commits
+  unit 144 / integration 164 on `94d5906`, also as reported); earlier commits
   `fcb2af7`, `f8b018c`, `810b091` were gated by CI because the Linux box was unreachable.
 - **Not run here:** builds and `ctest` — the canonical Release + ASan run happens on the remote
   Linux build machine (`~/projects/raw-radio/`); a local macOS build is allowed as a throttled smoke
@@ -798,28 +799,36 @@ contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026
 They are blockers to be fixed before the merge, not deferred limitations: §4 lists deliberate scope
 deferrals, and none of these four belongs there.
 
-### 7.2 Review `7691d63..660b3fa` — **`changes requested`**; fix package `915bb86`
+### 7.2 Review chain `7691d63..660b3fa` → `915bb86` → `94d5906`
 
 The package `7691d63`, `c25ebf8`, `660b3fa` (routing model, persistence, presets, input `MON` bus and
 two follow-up fixes) was reviewed on **2026-12-10**. Verdict: **`changes requested`** on `660b3fa`.
 **No `approve` was given**, so the build of `660b3fa` is **not** an approved build (installing it
-ahead of the verdict contradicted the gate of §7.1 / `DEVELOPMENT.md` §3). The fixes go in a
-**separate package**; the next review covers that delta, and `approve` will name the new commit.
+ahead of the verdict contradicted the gate of §7.1 / `DEVELOPMENT.md` §3). The fixes go in
+**separate packages**; every review covers the delta only, and `approve` names a concrete commit.
 
-**Status after the fix package.** `915bb86` addresses B1 and all four majors (table below) and
-partly B2, and passes the gates: Release + ASan `ctest` **11/11** (unit 143 cases / integration 160
-cases — the author's run, not re-run for this document) and CI run **`48620052364`** green (`macos`
-11/11, `ubuntu` 11/11, `asan` 11/11, `publish` skipped).
+**Fix package `915bb86`.** Addresses B1 and all four majors (first table below), partly B2. Gates:
+Release + ASan `ctest` **11/11** (unit 143 cases / integration 160 cases — the author's run, not
+re-run for this document) and CI run **`48620052364`** green (`macos` 11/11, `ubuntu` 11/11, `asan`
+11/11, `publish` skipped).
 
-**Delta review `660b3fa..915bb86`: `changes requested`** — no blockers, but **two majors**:
-`Session.cpp:1627` (the device-monitor call site inside `configureTracks` still honours
-`monitoringEnabled`, so the B2 window is open) and the **live-recording audit copy** (a
-`beginConcertRecording()` session has `studioProject == nullptr`, so the block is written once at
-start by `writeConcertRecordingNotes()` and later routing edits are not audited —
-`writeRoutingAuditCopy()` → `writeStudioTakeNotes()` refuses; FR-RTM-14 open); plus five
-minors (two of them doc over-claims, fixed in this documentation package). **Fixes in progress**;
-`approve` on `915bb86` has **not** been given, so the build is still not installable and stage R4b is
-not accepted.
+**Delta review `660b3fa..915bb86`: `changes requested`** — no blockers, two majors: the
+device-monitor call site inside `configureTracks` (still `monitoringEnabled`-dependent there) and the
+live-recording audit copy (a `beginConcertRecording()` session had no routing record after start);
+plus five minors (two of them documentation over-claims, fixed by the docs package `1a2a122`).
+
+**Fix package `94d5906` — all seven delta findings closed in code + tests; gates 11/11; CI
+`48635441927`; delta review pending.** It puts the device monitor **off inside the `configureTracks`
+pass** unconditionally (`monitoringEnabled` no longer appears in that line) with a test hook that
+reads the device mode during the pass; routes the live-session audit copy through
+`writeConcertRecordingNotes()` (merging routing + channel map + `pair_*` + `inputTrackModel`, called
+from `beginConcertRecording()`, from `writeRoutingAuditCopy()` and after finalisation); and closes the
+five minors — **snap instead of reject** on load (`−3.7` → `−3.5`, `−80` → `−60`, the cell is never
+dropped), `adoptConcertInputModel` through the common setter (default `REC`/`MAIN` cells),
+`setRoutingModel` now returns `bool` and validates (FR-RTM-6 holds on the headless path too),
+`remapTrackSources` for a middle insert/remove, and the `writeMonitorBlock` caveat about channels
+2..N of its own buffer. **`approve` on `94d5906` has not been given**, so the build is still not
+installable and stage R4b is not accepted.
 
 **Blockers**
 
@@ -838,14 +847,13 @@ not accepted.
 1. Inserting a track does not **shift existing sends** and gives the new track no sends at all.
 2. `mixMonitorBlock` writes at most **2** output channels, so the monitor mix cannot follow a wider
    output layout.
-3. A **concert project** session got **no routing audit copy**: `Session::writeStudioTakeNotes` writes
-   `routing` into `studio/notes.json` only for ordinary sessions, while the concert notes writer
-   omitted it (FR-RTM-14 second half). `915bb86` writes it for a concert **project**
-   (`studioProject != nullptr`). A **live recording** session (`beginConcertRecording()`,
-   `studioProject == nullptr`) gets the block **once**, at session start
-   (`writeConcertRecordingNotes()`); routing edits after that are **not** audited —
-   `writeRoutingAuditCopy()` falls through to `writeStudioTakeNotes()`, which refuses concert
-   recordings. **Open** (delta review major, FR-RTM-14).
+3. A concert session got **no routing audit copy** (FR-RTM-14 second half): `writeStudioTakeNotes`
+   writes `routing` into `studio/notes.json` only for ordinary sessions, and the concert notes writer
+   omitted it. `915bb86` covered a concert **project** (`studioProject != nullptr`); `94d5906`
+   covers a **live recording** session too — `writeConcertRecordingNotes()` merges the routing block,
+   the channel map, `pair_*` and `inputTrackModel` and is called from `beginConcertRecording()`, from
+   `writeRoutingAuditCopy()` (so later edits are audited) and after finalisation. **Closed in code,
+   delta review pending.**
 4. `RoutingModel::fromVar` and the default builders **degrade silently**: a send without `enabled`
    becomes disabled, junk in the property yields an **empty** model reported as `ok`, and duplicate
    input sends are accepted on some paths.
@@ -853,10 +861,10 @@ not accepted.
 **Owner decisions the fix package must implement (2026-12-10, final)**
 
 - **The `MON` bus is the intended only input-monitoring path in v1.** The Tracktion device monitor is
-  forced off for inputs **outside the `configureTracks` pass**; one call site inside it
-  (`Session.cpp:1627`) still honours `monitoringEnabled` and is being fixed — a **window of double
-  monitoring exists** until then. `monitoringEnabled` switches the `MON` bus, and the take gate mutes
-  the `MON` bus as well. Consequence, accepted deliberately: an input heard in the headphones does
+  set **off inside the `configureTracks` pass** since `94d5906` (`monitoringEnabled` is not in that
+  line; a test hook reads the device mode during the pass), with `enforceDeviceMonitorOff()` as a
+  backstop outside it. `monitoringEnabled` switches the `MON` bus, and the take gate mutes the `MON`
+  bus as well. Consequence, accepted deliberately: an input heard in the headphones does
   **not** pass the FX chain or the fader of the track being recorded.
 - **An input has exactly one tap — `post-trim`.** `post-fader` for an input appears together with the
   input fader / input FX stage; spec 1.14.0 states this as a v1 fact under FR-RTM-4 (FR-RTM-7 is not
@@ -867,16 +875,29 @@ not accepted.
 - **The compact Monitor panel (FR-RTM-11) is a non-modal overlay** opened by the `Monitor` button —
   not a column and not a tab; the working view stays on screen.
 
-**Fix package `915bb86` (on top of `71a1244`; the next review covers this delta)**
+**Fix package `915bb86` (on top of `71a1244`)**
 
 | Item | Fix |
 |------|-----|
 | **B1 + Major 2** | `routing::writeMonitorBlock` overwrites **every** output channel on **every** block (mix on 0..1 when the `MON` bus is on, zeros otherwise) and never reads `dst`; channels 2..N are zeroed instead of keeping the previous block. The tap skips an in-place device (output aliases input) so the recording is never corrupted. Tests: pure-function cases (off⇒zeros on all channels, two blocks in a row, on→off, mute, NULL channels, no sources) **plus** buffer-level integration through the real `InputTap` (`renderMonitorBlockForTest`), so the assertion is no longer flag-only. |
-| **B2 (partly)** | Owner decision implemented in `915bb86` for the steady state: `setMonitoringEnabled` never calls `InputDevice::setMonitorMode`; the device monitor is forced **off** for every wave input device outside the `configureTracks` pass (idempotent, skipped during a take, re-asserted on device-list changes via a `ChangeListener` on the device manager, at the end of `configureTracks`/`ensureInputChannelsOpen` and on `begin/endMonitorGate`). The gate now mutes the **MON bus** for the pass and restores it from `monitoringEnabled`. **Still open (delta review major):** `Session.cpp:1627`, inside `configureTracks`, sets `setMonitorMode(monitoringEnabled ? on : off)` **before** the forced off at `:1694`, so a window of double monitoring remains; the fix is in progress. Test on `Overdub 1 mic`: `isMonitorMixActiveForTest()` true, every device monitor `off`, during the take the bus is silent, after Stop it returns on its own. |
+| **B2 (closed in `94d5906`)** | Owner decision implemented: `setMonitoringEnabled` never calls `InputDevice::setMonitorMode`; since `94d5906` the `configureTracks` pass itself sets the device monitor **off unconditionally** (`monitoringEnabled` is not in that line), the invariant is checked by a **test hook that reads the device mode during the pass**, and `enforceDeviceMonitorOff()` backs it up outside the pass (idempotent, skipped during a take, re-asserted on device-list changes, at the end of `configureTracks`/`ensureInputChannelsOpen` and on `begin/endMonitorGate`). The gate mutes the **MON bus** for the pass and restores it from `monitoringEnabled`. Test on `Overdub 1 mic`: `isMonitorMixActiveForTest()` true, every device monitor `off` — including the hook read inside the pass — during the take the bus is silent, after Stop it returns on its own. |
 | **Major 1** | `RoutingModel::shiftAfterTrackInsertion` + `createTrackFromInput` shifts and adds the new track's `MAIN` post-fader cell (rolled back on failure); a newly enabled input (model setter and the engine→model reconciliation) gets its `REC` post-trim 1:1 cell; appended tracks get `MAIN`. Tests: insert at start/middle/end, `TRK→MON` cell shift, integration incl. save/open. |
-| **Major 3 (audit copy)** | `StudioProject::Notes` carries a `routing` block (`sends` + `preset` + `changedAt` + `source: "edit"`); `Session::writeRoutingAuditCopy` writes it for a concert **project** (`studioProject != nullptr`, through the full notes writer, which keeps tracks/markers; the take sidecar is no longer allowed to overwrite a concert `notes.json`) and rewrites it after `pruneRoutingToModel`. A **live recording** session (`beginConcertRecording()`, `studioProject == nullptr`) gets the block **once**, at session start (`writeConcertRecordingNotes()`), and later routing edits are **not** audited (`writeRoutingAuditCopy()` → `writeStudioTakeNotes()` refuses): **open, FR-RTM-14, fix in progress**. The copy is written, never read (D33); `record.json`/`audiofiles`/journal untouched (snapshot test). |
+| **Major 3 (audit copy)** | `StudioProject::Notes` carries a `routing` block (`sends` + `preset` + `changedAt` + `source: "edit"`). A concert **project** (`studioProject != nullptr`) goes through `writeRoutingAuditCopy` → `writeStudioNotes`; a **live recording** session (`beginConcertRecording()`, `studioProject == nullptr`) goes through `writeConcertRecordingNotes()`, which **merges** the routing block, the channel map, `pair_*` link groups and `inputTrackModel`, and is called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation — `94d5906`, FR-RTM-14. Both paths rewrite after `pruneRoutingToModel`; the copy is written, never read (D33); `record.json`/`audiofiles`/journal untouched (snapshot test). |
 | **Major 4 (`fromVar`)** | `fromVar`: a missing `enabled` loads **ENABLED**; `sends` that is not a list, or an array whose every entry is illegal, is an **error** (the model stays as-is and `loadRoutingFromEdit` falls back to defaults with a warning) instead of a silent empty map; a deliberate `[]` stays legal. `defaults()`/`pruneInputs()` de-duplicate input numbers. `setMonitorLevel`/`upsertMonitorSend` snap to the 0.5 dB grid, `addSend` rejects off-grid/out-of-range levels. Tests for every case. |
 | Extra | The monitor test hooks are compiled only with `RRS_STUDIO_TEST_HOOKS` (test targets), `close()` clears the session-scoped routing presets, and the stale comment claiming an audible macOS check of the MON path is gone (an audible check while monitoring is ON cannot exercise B1). |
+
+**Fix package `94d5906` (the delta fixes; all seven findings; gates 11/11 + CI `48635441927`; delta
+review pending)**
+
+| Item | Fix |
+|------|-----|
+| **Delta major 1 — device monitor inside the pass** | `configureTracks` sets `MonitorMode::off` **unconditionally** (no `monitoringEnabled` in that line); a `RRS_STUDIO_TEST_HOOKS` hook reads the device mode **during** the pass, so putting the old `monitoringEnabled ? on : off` back fails a test. |
+| **Delta major 2 — live-session audit copy** | `writeConcertRecordingNotes()` merges `routing` + the channel map + `pair_*` + `inputTrackModel`; called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation — FR-RTM-14. |
+| minor — snap instead of reject on load | an off-grid MON level from an older/hand-edited file is **snapped** (`−3.7` → `−3.5`, `−80` → `−60`) and the cell is kept; `addSend` still refuses off-grid values, so the UI/headless path cannot introduce one. |
+| minor — concert defaults | `adoptConcertInputModel` goes through the common `setInputTrackModel` setter, so adopting a concert model brings the default `REC`/`MAIN` cells (FR-RTM-16). |
+| minor — validating setter | `setRoutingModel` returns `bool` and validates the model: an illegal/duplicate cell is refused, so FR-RTM-6 holds on the headless path too. |
+| minor — middle insert/remove | `RoutingModel::remapTrackSources` remaps the sends after a track insert/remove in the middle of the list. |
+| minor — documented caveat | `writeMonitorBlock` documents that it zeroes channels 2..N **of its own buffer** and what a wider multi-channel MON bus must change instead. |
 
 ## 8. Related
 
