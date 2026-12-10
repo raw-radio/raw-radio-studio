@@ -14,7 +14,7 @@
 | HEAD | **`3c2e925`** — `test(concert): register the skip-classifier unit test as CTest #12` (2026-12-11); перед ним `55de332` — cleanup-ниты (2026-12-11) |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
 | CI на HEAD | **зелёный**: run `48649607253`, `success`, `headSha` = `3c2e925` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
-| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`** (миноры — отдельный hygiene-пакет) (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
+| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`** (7 миноров вынесены в follow-up, `EPIC9_GAPS.md` §5.4b) (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
@@ -77,7 +77,8 @@ ASan **12/12**; unit **144** кейса, integration **165** кейсов (3092 
 | **R4b фикс-пакет** | Закрыты B1 (детерминированная запись `MON`: каждый блок перезаписывает все выходные каналы, `off`/`close()`/гейт дают нули, тест — по буферу через реальный tap), MAJOR-1 (`shiftAfterTrackInsertion` + дефолтные ячейки новому треку/входу), MAJOR-2 (запись во все каналы, а не в 2), MAJOR-3 (аудит-копия `notes.json.routing` для concert-**проекта**, `studioProject != nullptr`; живая recording-сессия получает блок один раз на старте, правки после — нет, FR-RTM-14), MAJOR-4 (строгий `fromVar`: нет `enabled` → ENABLED, мусор → ошибка с фолбэком, дедуп входов). B2 закрыт **частично** — device-monitor принудительно off вне прохода `configureTracks`, внутри прохода он ещё учитывал `monitoringEnabled` (докрыто в `94d5906`); живая recording-сессия тогда была без routing-блока в `notes.json` (FR-RTM-14, докрыто в `94d5906`). Гейты: Release+ASan **11/11**, CI `48620052364` зелёный. Дельта-ревью `660b3fa..915bb86` — **`changes requested`** (2 мажора + 5 миноров, закрыты в `94d5906`, §4) | `915bb86` |
 | **R4b дельта-фиксы** | Закрыты оба мажора и все пять миноров дельта-ревью: device-monitor ставится **off внутри** прохода `configureTracks` безусловно (`monitoringEnabled` в этой строке не участвует) + тест-хук читает режим устройства **во время** прохода; аудит-копия **живой recording-сессии** — `writeConcertRecordingNotes()` мержит `routing` + карту каналов + `pair_*` + `inputTrackModel`, вызывается из `beginConcertRecording`, из `writeRoutingAuditCopy` и после финализации (FR-RTM-14); миноры: snap вместо reject при загрузке (`−3.7`→`−3.5`, `−80`→`−60`, ячейка не исчезает), `adoptConcertInputModel` через общий сеттер (дефолтные ячейки `REC`/`MAIN`), `setRoutingModel` валидирует и возвращает `bool` (FR-RTM-6 и на headless-пути), `remapTrackSources` для вставки/удаления в середине, в `writeMonitorBlock` задокументировано ограничение «каналы 2..N своего буфера». Гейты: Release+ASan **11/11**, CI `48635441927` зелёный. Дельта-ревью `915bb86..94d5906` — **`approve` на `94d5906`** (§4) | `94d5906` |
 | **R4b cleanup-ниты** | Восемь нитов `approve`-раунда, без изменения аудио-поведения: тест-хук прохода **сбрасывается** в начале каждого `configureTracks` (проверено откатом старой строки — тест падает с `CHECK(2 == 0)`); `applyMonitoringToDevices(bool)` заменён на `forceDeviceMonitorOff()` **без `on`-ветки** (мёртвые хелперы удалены); routing **prune** после `adoptConcertInputModel` (нет `REC`-ячеек вне сессии); `channelCount` аудита — из плана/модели, а не `concertPairs.size()*2`; схемный merge аудита сохраняет чужие ключи (`session` тейк-сайдкара переживает правку); `setInputTrackModel` копирует `previousTracks`; комментарий про нормализацию честный вместо «pass unchanged». Гейты **12/12**, CI `48649607253`; **`approve` на `3c2e925`** | `55de332` |
-| **R4b CTest #12** | `raw_radio_studio_concert_check_helpers` (#5 в списке CTest) — device-independent unittest-обвязка skip-классификатора, **13 кейсов**. Классификатор (`1930de3`) теперь понимает «мало каналов»: skip с причиной `needs 2 input channels, device exposes 1`, реальные падения остаются fail; `--expect-skip` больше не no-op — CMake-кейсы `*_skip` падают с **exit 3**, если skip не случился. Итого CTest **11 → 12** | `3c2e925`, `1930de3` |
+| **R4b CTest #12** | `raw_radio_studio_concert_check_helpers` (#5 в списке CTest) — device-independent unittest-обвязка skip-классификатора, **13 кейсов** на `3c2e925` (**17** после `0832ac5`). Классификатор (`1930de3`) теперь понимает «мало каналов»: skip с причиной `needs 2 input channels, device exposes 1`, реальные падения остаются fail; `--expect-skip` больше не no-op — CMake-кейсы `*_skip` падают с **exit 3**, если skip не случился. Итого CTest **11 → 12** | `3c2e925`, `1930de3` |
+| **R4b hygiene-пакет** | Закрыты `approve`-миноры ревью `3c2e925`: сброс тест-хука прохода перенесён **в первую строку** `configureTracks` (выше всех early-out; проверено откатом в обе стороны — вниз под `edit == nullptr` и возврат `monitoringEnabled ? on : off` по очереди валят ассерт); классификатор концерта **сужен** до точных фраз бинаря — конфиг-отказ (`no input device assigned yet`) теперь **FAIL**, а не «нет звуковой карты» (два кейса это пинят); `--expect-skip` = honest assert (настоящий skip → 0, pass/fail → **exit 3**); удалён мёртвый код `expect_skip`; битый/чужой `studio/notes.json` сохраняется как `.bak.<UTC>` (новейшие 5) с предупреждением и переносом нечитаемых блоков; комментарий про `sparse plan` исправлен. CTest #12 → **17 кейсов**, гейты **12/12**, CI **`48660681842`**; дельта-ревью `3c2e925..0832ac5` — **`approve` на `0832ac5`** (7 миноров — follow-up, не fixed) | `0832ac5` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -98,10 +99,21 @@ ASan **12/12**; unit **144** кейса, integration **165** кейсов (3092 
 прохода сбрасывается и проверен откатом; `forceDeviceMonitorOff()` без `on`-ветки; prune после
 `adopt`; `channelCount` из плана; схемный merge аудита; копия `previousTracks`; честный комментарий
 про нормализацию) и добавлен CTest #12 `raw_radio_studio_concert_check_helpers` (device-independent,
-13 кейсов). Гейты **12/12**, CI **`48649607253`**; дельта-ревью `94d5906..3c2e925` — **`approve` на
+13 кейсов на этом коммите). Гейты **12/12**, CI **`48649607253`**; дельта-ревью `94d5906..3c2e925` — **`approve` на
 `3c2e925`** (блокеров и мажоров нет; оставшиеся миноры уходят отдельным **hygiene-пакетом** — в
-доках они не описаны как сделанные). Оговорка: любой следующий коммит аннулирует `approve`; hygiene и
-S1 UI R4b пройдут своим ревью; **стадийная приёмка R4b-6 (XR18 + наушники) открыта**.
+доках они не описаны как сделанные). Оговорка: любой следующий коммит аннулирует `approve`; S1 UI R4b пройдёт своим ревью;
+**стадийная приёмка R4b-6 (XR18 + наушники) открыта**.
+
+**Hygiene package `0832ac5`.** Закрыты миноры ревью `3c2e925` (что именно — §3): хук выше
+early-out'ов и проверен откатом в обе стороны; суженный классификатор (конфиг-отказ → FAIL);
+`--expect-skip` как honest assert (pass/fail → exit 3); мёртвый код убран; `.bak` для нечитаемого
+`notes.json` с переносом `warnings`; исправленный комментарий про `sparse plan`. CTest #12 → **17**
+кейсов; гейты **12/12**, CI **`48660681842`**; дельта-ревью `3c2e925..0832ac5` — **`approve` на
+`0832ac5`**. **Семь миноров остаются открытыми follow-up'ами** (не fixed): политика `.bak`
+(локальное время/DST, fail-open, `warnings`, коллизии имён, тестовая дыра), асимметрия
+`writeStudioNotes` без бэкапа/мержа и косметические ниты — список с привязкой к требованиям в
+`EPIC9_GAPS.md` §5.4b «R4b follow-ups». Оговорка: любой следующий коммит аннулирует `approve`;
+стадийная приёмка R4b-6 открыта.
 
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
@@ -137,13 +149,18 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Фикс-пакеты доставлены и приняты ревью** (`915bb86`, `94d5906` — **`approve`**; `55de332`+`3c2e925` — cleanup-ниты и CTest #12, **`approve` на `3c2e925`**), гейты **12/12**, CI `48649607253` (§3/§4). Дальше: **hygiene-миноры** (отдельный пакет со своим ревью) → установка сборки → **S1 UI R4b** (очередь 1) | FR-RTM-4/6/14/17, FR-CAP-19/26 | — |
-| 1 | **UI R4b**: списки `→ Rec` / `→ Track ▾` / `→ Mon` (+уровень) в строках Inputs, `Input ▾` / `New track from this input` / `Monitor on/off + level` в стрипе трека, компактная **панель Monitor** — **немодальный оверлей по кнопке `Monitor`** (источники + уровень −60…+6 дБ шаг 0.5 + mute + общий уровень), вкладка **«Routing»** — три таблицы (Record/Monitor/Master), точки tap (зелёный/жёлтый/голубой) + легенда, «точка по умолчанию», пресеты `Concert 18ch` / `Overdub 1 mic` / `Board L/R`; в этом же пакете старый оверлей Epic 3 переименовать в **`Outputs`** («Outputs, Submixes & Cues») — файлы/классы не переименовываются, имя `Routing` отдаётся матрице | FR-RTM-10…14 | `src/ui/InputsTracksPanel.cpp`, `MixerPanel.cpp`, новый `MonitorPanel.*`, новый `RoutingTab.*`, `MainComponent.*`, `RoutingPanel.cpp` (только заголовок/кнопка) |
-| 2 | **Track→MON**: send-плагин + ring buffer, задержка на блок — сейчас модель принимает `TRK→MON`, но **звука нет**; отдельная стадия после фикс-пакета и UI | FR-RTM-7/11/17 | `Session.cpp`, плагин сенда |
-| 3 | **R5 — автоматизация** (фейдер/панорама, read/touch/latch/write, один проезд = одна undo, lane-UI на зуме R3) | FR-AUT-1…8 | `Session.*`, lane-UI |
-| 4 | **R6 — мастеринг**: LUFS/TP (EBU R128), рендер региона/трека/стемов, доставка `studio/Renders/*.wav` 24/48 + JSON-отчёт, A/B с эталоном `cm` (`<cm-project>/master/*.wav`), решение по dither (R6-9, дефолт off на 24 бит) | FR-MST-1…7, FR-AB-1…5 | `WavExport.*`, новый `Renders/` |
-| 5 | **R7 — наставник** (opencode-агент вне приложения, `studio/mentor/context.json`) | FR-MM-16 | docs/skill |
-| 6 | **Soak 2 ч × 18 кан. через USB-петлю** + `kill -9` drill — гейт D31; без него живые концерты остаются на `cm-record` | NFR-CAP-1…5 | `docs/RECORDING_SOAK.md` |
+| 0 | **Фикс-пакеты доставлены и приняты ревью** (`915bb86`, `94d5906`, `3c2e925`, **`0832ac5`**), гейты **12/12**, CI `48660681842` (§3/§4). Семь миноров hygiene-ревью — **follow-up, не fixed** (`EPIC9_GAPS.md` §5.4b «R4b follow-ups») | FR-RTM-14, D33 | — |
+| **S1 — в работе** | **UI R4b:** списки `→ Rec` / `→ Track ▾` / `→ Mon` (+уровень) в строке Inputs + **тонкий live-API маршрутизации** (создание/правка `MON`-ячеек из UI, чтобы кнопка `Monitor` перестала быть немой без пресета) | FR-RTM-10, 11 | `src/ui/InputsTracksPanel.*`, `RoutingModel.*`, `Session.*` |
+| **S2** | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
+| **S3** | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |
+| **S4** | **`Monitor on/off` в строке трека** (TrackRow стрипа) | FR-RTM-10 | `MixerPanel.*` |
+| **S5** | **Вкладка «Routing»** (три таблицы, tap-dots + легенда, точка по умолчанию) **и переименование оверлея Epic 3 в `Outputs`** | FR-RTM-12/14 | новый `RoutingTab.*`, `RoutingPanel.cpp` (только заголовок/кнопка) |
+| **S6** | **Пресеты + undo** (`Concert 18ch` / `Overdub 1 mic` / `Board L/R`, один undoable шаг) | FR-RTM-14 | `RoutingModel.*`, `MainComponent.*` |
+| 7 | **Track→MON**: send-плагин + ring buffer, задержка на блок — сейчас модель принимает `TRK→MON`, но **звука нет**; отдельная стадия после фикс-пакета и UI | FR-RTM-7/11/17 | `Session.cpp`, плагин сенда |
+| 8 | **R5 — автоматизация** (фейдер/панорама, read/touch/latch/write, один проезд = одна undo, lane-UI на зуме R3) | FR-AUT-1…8 | `Session.*`, lane-UI |
+| 9 | **R6 — мастеринг**: LUFS/TP (EBU R128), рендер региона/трека/стемов, доставка `studio/Renders/*.wav` 24/48 + JSON-отчёт, A/B с эталоном `cm` (`<cm-project>/master/*.wav`), решение по dither (R6-9, дефолт off на 24 бит) | FR-MST-1…7, FR-AB-1…5 | `WavExport.*`, новый `Renders/` |
+| 10 | **R7 — наставник** (opencode-агент вне приложения, `studio/mentor/context.json`) | FR-MM-16 | docs/skill |
+| 11 | **Soak 2 ч × 18 кан. через USB-петлю** + `kill -9` drill — гейт D31; без него живые концерты остаются на `cm-record` | NFR-CAP-1…5 | `docs/RECORDING_SOAK.md` |
 
 ## 6. Как поставить сборку (macOS)
 
@@ -263,12 +280,15 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 
 - раздел про маршрутизацию (`Rec`/`Track`/`Mon`, панель Monitor, вкладка `Routing`) в `USAGE*`
   **не описан** — писать, когда UI появится в дереве (сейчас его нет);
-- цифры прогона (`3c2e925`: unit 144 / integration 165, 12/12) в этом файле — **по отчёту агента**;
-  после собственного прогона заменить пометку на подтверждённые значения;
+- цифры прогона (`0832ac5`: unit 144 / integration 165 / classifier 17, 12/12) в этом файле — **по
+  отчёту агента**; после собственного прогона заменить пометку на подтверждённые значения;
 - `EPIC9_GAPS.md` §5.4b: `TRK→MON` аудио, общий monitor level, UI-часть и приёмка на XR18 — статусы
   трогать только в пакете, который меняет соответствующий код;
 - `STUDIO_SPEC.md` §3.11: FR-LIM-3 (отдельная «active» лампа, разделение current/max-hold) и
   FR-LIM-6 (`notes.json` vs Edit state) по-прежнему расходятся с кодом — фиксировать при пакете R4-8.
+- **Семь миноров hygiene-ревью — открытые follow-up'ы** (не fixed): `.bak`-политика аудит-копии
+  (локальное время/DST, fail-open, `warnings`, коллизии, тестовая дыра), асимметрия
+  `writeStudioNotes` (FR-RTM-14/D33) и косметика — список в `EPIC9_GAPS.md` §5.4b «R4b follow-ups».
 
 ## 11. Факты и проверки, на которых построен файл
 
@@ -278,7 +298,9 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - `git show 55de332` — восемь нитов (хук прохода, `forceDeviceMonitorOff()`, prune после `adopt`,
   `channelCount`, схемный merge, копия `previousTracks`, комментарий про нормализацию);
   `git show 1930de3` — `tests/concert_check_helpers.py` + `test_concert_check_helpers.py`
-  (13 кейсов) и skip при нехватке каналов; `git show 3c2e925` — регистрация CTest #12.
+  (13 кейсов на `1930de3`, **17** после `0832ac5`) и skip при нехватке каналов; `git show 3c2e925` —
+  регистрация CTest #12; `git show 0832ac5` — hygiene-пакет (хук выше early-out'ов, суженный
+  классификатор, honest `--expect-skip`, `.bak` для нечитаемого `notes.json`).
 - `git log --oneline` / `git show --stat` по `7691d63`, `c25ebf8`, `660b3fa` — состав пакета R4b;
   `git show --stat` по `a0e89e8` (стерео-метры), `b18653b`/`2e05e6c`/`07d6bcf`/`cab5889` (лимитер),
   `8fab97a`/`b59c00c` (стемы + прогресс/cancel), `87fbea5`/`d00d027`/`8fce810` (gain staging) —

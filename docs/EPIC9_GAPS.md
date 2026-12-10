@@ -643,8 +643,26 @@ a real scroll are unmeasured.
 | R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
 | R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary sessions, concert **projects** and **live recording** sessions (`94d5906`), off-grid MON levels **snapped** on load instead of dropping the cell, `setRoutingModel` validating its input (headless path keeps FR-RTM-6), `remapTrackSources` for a middle insert/remove, and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test (FR-RTM-9) and the hardware acceptance |
 | R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
-| R4b-7 — docs + review | — | **closed** — review chain `7691d63..660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve` on `94d5906`**, two delta rounds, no blockers/majors left; the follow-up cleanup package `55de332`+`3c2e925` — CTest 12/12, CI `48649607253` — is **`approve`d on `3c2e925`**, its remaining minors go to a hygiene package). Remaining doc work (`USAGE*` routing section) belongs to the UI package (R4b-3) |
+| R4b-7 — docs + review | — | **closed** — review chain `7691d63..660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve` on `94d5906`**, two delta rounds, no blockers/majors left; the follow-up cleanup package `55de332`+`3c2e925` — CTest 12/12, CI `48649607253` — is **`approve`d on `3c2e925`**, and the hygiene package `0832ac5` is **`approve`d on `0832ac5`** with seven minors carried as follow-ups — §5.4b «R4b follow-ups»). Remaining doc work (`USAGE*` routing section) belongs to the UI package (R4b-3) |
 | **R4b-8 — audit copy for a live recording session (FR-RTM-14)** | **FR-RTM-14** | **delivered** (`94d5906`, review passed) — `writeConcertRecordingNotes()` (the full recording writer) merges `routing` + the channel map + `pair_*` link groups + `inputTrackModel`, and is called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation. Concert **projects** were covered by `915bb86` |
+
+#### R4b follow-ups — known minors from the `0832ac5` review, accepted for now
+
+The delta review of `3c2e925..0832ac5` approved the package but listed seven minors in the audit-copy
+backup path and the skip classifier. They do **not** block S1 (the routing lists) and are **not
+fixed** — they are recorded here so nothing is silently dropped. Deferral reason: the `.bak` policy of
+the audit copy needs a separate decision on the time base and rotation, and the classifier/test nits
+do not change behaviour.
+
+| # | Minor | Requirement |
+|---|-------|-------------|
+| 1 | Backup names are built from **local** time (`juce::Time::formatted`), so a DST fall-back can invert the order and the "keep newest 5" rotation may delete the wrong backup | **FR-RTM-14** (audit copy) |
+| 2 | The backup is **fail-open**: a failed `copyFileTo` only logs `dbg()`, while the warning says the file "was backed up" | **FR-RTM-14** |
+| 3 | `warnings` are **not carried over**: a foreign unreadable sidecar loses that block on rewrite (it survives in the `.bak`) | **FR-RTM-14** |
+| 4 | Backup names can **collide within one second** | **FR-RTM-14** |
+| 5 | **Test gap**: "rotation keeps the newest 5" and "no file → no `.bak`" are not covered | FR-RTM-14 (tests) |
+| 6 | **Asymmetry**: `writeStudioNotes()` (an imported project) still overwrites the sidecar with **no backup and no merge** | **FR-RTM-14 / D33** |
+| 7 | Nits: an unreachable classifier marker, `finish()` noise in the unittest, and an imprecise commit message about the mid-pass assertion | — (cosmetic) |
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -800,7 +818,7 @@ contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026
 They are blockers to be fixed before the merge, not deferred limitations: §4 lists deliberate scope
 deferrals, and none of these four belongs there.
 
-### 7.2 Review chain `7691d63..660b3fa` → `915bb86` → `94d5906` — **`approve` on `94d5906`**
+### 7.2 Review chain `7691d63..660b3fa` → `915bb86` → `94d5906` → `3c2e925` → **`approve` on `0832ac5`**
 
 The package `7691d63`, `c25ebf8`, `660b3fa` (routing model, persistence, presets, input `MON` bus and
 two follow-up fixes) was reviewed on **2026-12-10**. Verdict: **`changes requested`** on `660b3fa`.
@@ -838,11 +856,25 @@ package and the S1 UI work go through their own review. The code is accepted; **
 (pass-hook reset verified by temporarily restoring the old line; `forceDeviceMonitorOff()` with no
 `on` branch; prune after `adopt`; `channelCount` from the plan; schema-level audit merge that keeps
 foreign keys; a copied `previousTracks`; an honest normalisation comment) and adds the device-free
-CTest #12 `raw_radio_studio_concert_check_helpers` (13 unittest cases). Gates **12/12**, CI
-**`48649607253`**; delta review `94d5906..3c2e925` — **`approve` on `3c2e925`** (no blockers, no
+CTest #12 `raw_radio_studio_concert_check_helpers` (13 unittest cases at `3c2e925`; **17** after
+`0832ac5`). Gates **12/12**, CI **`48649607253`**; delta review `94d5906..3c2e925` — **`approve` on `3c2e925`** (no blockers, no
 majors; the remaining minors go in a separate hygiene package). **Caveat:** any later commit
-invalidates this `approve` — the hygiene package and S1 UI R4b go through their own review, and the
-**stage acceptance R4b-6 (XR18 + headphones) is still open**.
+invalidates this `approve` — the hygiene package `0832ac5` and S1 UI R4b go through their own review,
+and the **stage acceptance R4b-6 (XR18 + headphones) is still open**.
+
+**Hygiene package `0832ac5` (the `3c2e925` review minors).** Moves the pass-hook reset to the **first
+line** of `configureTracks` (above every early-out; verified in both directions — moving it back
+below the `edit == nullptr` exit, or restoring `monitoringEnabled ? on : off`, each fails the new
+assertion); narrows the concert skip classifier to the exact phrasings the binary prints, so a
+configuration refusal (`no input device assigned yet`) is a **FAIL**, not a missing sound card (two
+cases pin it); makes `--expect-skip` a real assert (a genuine skip exits 0, a pass or a failure exits
+**3**); removes the dead `expect_skip` branches; backs up a broken/foreign `studio/notes.json` as
+`notes.json.bak.<UTC>` (newest 5 kept), warns and carries the unreadable blocks over instead of
+overwriting them; and corrects the `sparse plan` comment (a take with fewer channels than the
+`studioDefault(2)` seed is the real case; sparse numbering stays a pre-existing limitation). CTest #12
+→ **17 cases**; gates **12/12**; CI **`48660681842`**; delta review `3c2e925..0832ac5` — **`approve`
+on `0832ac5`** (no blockers, no majors). **Caveat:** any later commit invalidates it; the seven
+minors below stay **open follow-ups**, and the stage acceptance R4b-6 is still open.
 
 **Blockers**
 
