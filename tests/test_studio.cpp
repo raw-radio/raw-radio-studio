@@ -6083,7 +6083,7 @@ TEST_CASE ("routing: middle-track removal shifts sends; input prune keeps disabl
     CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 5 }) == nullptr);
 }
 
-TEST_CASE ("routing: monitor block writes only the sum (never reads dst)")
+TEST_CASE ("routing: monitor block write is deterministic (off = zeros, no accumulation)")
 {
     using namespace rrs::routing;
 
@@ -6097,27 +6097,345 @@ TEST_CASE ("routing: monitor block writes only the sum (never reads dst)")
 
     const float* in[1] { input };
 
-    float left[n], right[n];
+    // FOUR output channels: MON is a stereo bus, so 2..N must be ZEROED (they used
+    // to keep whatever the previous block left there).
+    float left[n], right[n], third[n], fourth[n];
+    auto dirty = [] (float* dst) { for (int i = 0; i < n; ++i) dst[i] = 0.7f; };
 
-    for (auto& v : left)
-        v = 0.7f;   // garbage: must be ignored, not added
+    dirty (left); dirty (right); dirty (third); dirty (fourth);
+    float* out[4] { left, right, third, fourth };
 
-    for (auto& v : right)
-        v = 0.7f;
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    CHECK (left[0] == doctest::Approx (0.5f));       // pure sum, dst never read
+    CHECK (right[0] == doctest::Approx (0.5f));
+    CHECK (third[0] == 0.0f);
+    CHECK (fourth[0] == 0.0f);
 
-    float* out[2] { left, right };
+    gains[0] = 0.501187f;   // -6 dB, applied exactly once
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    CHECK (left[0] == doctest::Approx (0.2505f).epsilon (1.0e-3f));
 
-    mixMonitorBlock (out, 2, in, 1, trims, gains, n);
+    gains[0] = 0.0f;        // muted cell = silence, still written (not "left as is")
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    CHECK (left[0] == 0.0f);
+
+    // MONITOR OFF: TWO blocks in a row must both be all-zero. A stale monitored
+    // block left in the shared temp buffer would be summed into the real output
+    // again on every following block (P0: a runaway tone after Monitor off/close).
+    for (int block = 0; block < 2; ++block)
+    {
+        dirty (left); dirty (right); dirty (third); dirty (fourth);
+        writeMonitorBlock (out, 4, in, 1, trims, gains, n, false);
+
+        for (int s = 0; s < n; ++s)
+        {
+            CHECK (left[s] == 0.0f);
+            CHECK (right[s] == 0.0f);
+            CHECK (third[s] == 0.0f);
+            CHECK (fourth[s] == 0.0f);
+        }
+    }
+
+    // ON -> OFF: nothing of the previous mix survives, and OFF -> OFF stays silent.
+    gains[0] = 1.0f;
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, false);
+    CHECK (left[0] == 0.0f);
+    CHECK (right[0] == 0.0f);
+
+    // A NULL channel pointer is skipped, never dereferenced.
+    float* withNull[3] { left, right, nullptr };
+    dirty (left); dirty (right);
+    writeMonitorBlock (withNull, 3, in, 1, trims, gains, n, true);
     CHECK (left[0] == doctest::Approx (0.5f));
     CHECK (right[0] == doctest::Approx (0.5f));
 
-    gains[0] = 0.501187f;   // -6 dB, applied once
-    mixMonitorBlock (out, 2, in, 1, trims, gains, n);
-    CHECK (left[0] == doctest::Approx (0.2505f).epsilon (1.0e-3f));
-
-    gains[0] = 0.0f;        // mute
-    mixMonitorBlock (out, 2, in, 1, trims, gains, n);
+    // No sources at all (input buffer absent): OFF stays silent, ON writes zeros.
+    writeMonitorBlock (out, 4, nullptr, 0, nullptr, nullptr, n, true);
     CHECK (left[0] == 0.0f);
+    CHECK (fourth[0] == 0.0f);
+}
+
+TEST_CASE ("routing: track insertion shifts sends and defaults the new track")
+{
+    using namespace rrs::routing;
+
+    // MAIN 1..3 + REC 1,2.
+    auto base = RoutingModel::defaults (std::vector<int> { 1, 2 }, 3);
+
+    SUBCASE ("insert at the beginning")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (1);
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) == nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::REC).size() == 2);   // inputs never shift
+
+        CHECK (m.ensureDefaultMainSend (1));
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 4);
+        CHECK_FALSE (m.ensureDefaultMainSend (1));        // idempotent
+    }
+
+    SUBCASE ("insert in the middle")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (2);
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+
+        REQUIRE (m.ensureDefaultMainSend (2));
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 4);
+    }
+
+    SUBCASE ("append at the end")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (4);                   // nothing to shift
+
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 3);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+
+        REQUIRE (m.ensureDefaultMainSend (4));
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 4);
+    }
+
+    SUBCASE ("a TRK -> MON cell shifts too and keeps its level")
+    {
+        auto m = base;
+
+        Send mon;
+        mon.receiver = Receiver::MON;
+        mon.source = { SourceKind::Track, 3 };
+        mon.gainDb = -6.0f;
+        REQUIRE (m.addSend (mon));
+
+        m.shiftAfterTrackInsertion (2);
+
+        const auto* shifted = m.findSend (Receiver::MON, { SourceKind::Track, 4 });
+        REQUIRE (shifted != nullptr);
+        CHECK (shifted->gainDb == doctest::Approx (-6.0f));
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 3 }) == nullptr);
+    }
+
+    SUBCASE ("a nonsense index is a no-op")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (0);
+        m.shiftAfterTrackInsertion (-2);
+        CHECK (m == base);
+    }
+}
+
+TEST_CASE ("routing model: new inputs get REC cells, missing cells are not invented")
+{
+    using namespace rrs::routing;
+
+    auto m = RoutingModel::defaults (std::vector<int> { 1 }, 1);
+
+    // Already there: nothing to do.
+    CHECK_FALSE (m.ensureDefaultRecSend (1));
+    CHECK (m.sendsFor (Receiver::REC).size() == 1);
+
+    // A NEW enabled input: FR-RTM-16 default, post-trim, 1:1.
+    REQUIRE (m.ensureDefaultRecSend (7));
+    const auto* rec = m.findSend (Receiver::REC, { SourceKind::Input, 7 });
+    REQUIRE (rec != nullptr);
+    CHECK (rec->tap == Tap::PostTrim);
+    CHECK (rec->enabled);
+    CHECK (rec->gainDb == doctest::Approx (0.0f));
+    CHECK_FALSE (m.ensureDefaultRecSend (7));         // idempotent
+    CHECK_FALSE (m.ensureDefaultRecSend (0));         // bad number, no crash
+    CHECK_FALSE (m.ensureDefaultRecSend (-4));
+
+    // A NEW track: MAIN post-fader.
+    REQUIRE (m.ensureDefaultMainSend (5));
+    const auto* main = m.findSend (Receiver::MAIN, { SourceKind::Track, 5 });
+    REQUIRE (main != nullptr);
+    CHECK (main->tap == Tap::PostFader);
+    CHECK_FALSE (m.ensureDefaultMainSend (5));
+
+    // "Ensure" ADDS the cell when it is absent (that is its job — it is called for a
+    // genuinely new input/track); it never invents cells for existing sources.
+    RoutingModel emptied;
+    CHECK (emptied.ensureDefaultRecSend (1));
+    CHECK (emptied.ensureDefaultMainSend (1));
+    CHECK (emptied.getSends().size() == 2);
+}
+
+TEST_CASE ("routing model: corrupt or partial JSON degrades honestly")
+{
+    using namespace rrs::routing;
+
+    juce::String error;
+
+    SUBCASE ("a cell without `enabled` loads ENABLED")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"rec","kind":"input","source":4,"tap":"post-trim"}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::REC, { SourceKind::Input, 4 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->enabled);   // the old (bool) var() default silently disabled it
+    }
+
+    SUBCASE ("an explicit enabled:false is honoured")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"mon","kind":"input","source":1,)"
+                     R"("tap":"post-trim","enabled":false,"gainDb":-6.0}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::MON, { SourceKind::Input, 1 });
+        REQUIRE (cell != nullptr);
+        CHECK_FALSE (cell->enabled);
+        CHECK (cell->gainDb == doctest::Approx (-6.0f));
+    }
+
+    SUBCASE ("`sends` that is not a list is an ERROR, not a silent empty map")
+    {
+        RoutingModel m;
+        CHECK_FALSE (m.fromVar (juce::JSON::parse (R"({"version":1,"sends":"nope"})"), error));
+        CHECK (error.isNotEmpty());
+    }
+
+    SUBCASE ("every entry illegal is an ERROR (the whole map would vanish)")
+    {
+        RoutingModel m;
+        CHECK_FALSE (m.fromVar (juce::JSON::parse (
+                         R"({"version":1,"sends":[{"receiver":"main","kind":"input","source":1},)"
+                         R"({"receiver":"rec","kind":"track","source":2}]})"),
+                     error));
+        CHECK (error.isNotEmpty());
+    }
+
+    SUBCASE ("a deliberately empty list stays legal (M3)")
+    {
+        RoutingModel m;
+        REQUIRE (m.addSend (Send { Receiver::MAIN, { SourceKind::Track, 1 }, Tap::PostFader,
+                                   true, 0.0f, false }));
+        REQUIRE (m.fromVar (juce::JSON::parse (R"({"version":1,"sends":[]})"), error));
+        CHECK (m.getSends().empty());
+    }
+
+    SUBCASE ("one good cell among junk keeps the good one")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"main","kind":"input","source":1},)"
+                     R"({"receiver":"rec","kind":"input","source":3,"tap":"post-trim"}]})"),
+                 error));
+        CHECK (m.getSends().size() == 1);
+        CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 3 }) != nullptr);
+    }
+
+    SUBCASE ("a missing `sends` is an empty model, a non-object is an error")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (R"({"version":1})"), error));
+        CHECK (m.getSends().empty());
+
+        CHECK_FALSE (m.fromVar (juce::JSON::parse ("[1,2,3]"), error));
+        CHECK (error.containsIgnoreCase ("object"));
+    }
+
+    SUBCASE ("the audit block round-trips as a routing (extra keys are ignored)")
+    {
+        RoutingModel original = RoutingModel::overdub1Mic (1, 1);
+        const auto audit = original.toAuditVar ("Overdub 1 mic", "2026-12-10T10:00:00Z");
+
+        REQUIRE (audit.getDynamicObject() != nullptr);
+        CHECK (audit.getDynamicObject()->getProperty ("preset").toString() == "Overdub 1 mic");
+        CHECK (audit.getDynamicObject()->getProperty ("changedAt").toString()
+               == "2026-12-10T10:00:00Z");
+        CHECK (audit.getDynamicObject()->getProperty ("source").toString() == "edit");
+
+        RoutingModel restored;
+        REQUIRE (restored.fromVar (audit, error));
+        CHECK (restored == original);
+    }
+}
+
+TEST_CASE ("routing defaults: duplicate input numbers never create duplicate REC cells")
+{
+    using namespace rrs::routing;
+
+    // A corrupt `rrsInputTrackModel` can list the same hardware input twice; that
+    // used to produce two (REC, IN n) cells — a direct bypass of FR-RTM-6.
+    auto m = RoutingModel::defaults (std::vector<int> { 1, 2, 2, 1, 0, -3 }, 2);
+    CHECK (m.sendsFor (Receiver::REC).size() == 2);
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 2 }) != nullptr);
+    CHECK (m.sendsFor (Receiver::MAIN).size() == 2);
+
+    // pruneInputs deduplicates its allowed list too.
+    m.pruneInputs ({ 2, 2, 1, 1 });
+    CHECK (m.sendsFor (Receiver::REC).size() == 2);
+
+    // Empty input list / no tracks is legal: REC is empty, MAIN is empty (FR-RTM-16).
+    const auto none = RoutingModel::defaults (std::vector<int> {}, 0);
+    CHECK (none.getSends().empty());
+    CHECK (RoutingModel::defaults (0, 0).getSends().empty());
+    CHECK (RoutingModel::defaults (-3, -7).getSends().empty());
+}
+
+TEST_CASE ("routing: MON level sits on the frozen 0.5 dB grid inside -60..+6")
+{
+    using namespace rrs::routing;
+
+    Send s;
+    s.receiver = Receiver::MON;
+    s.source = { SourceKind::Input, 1 };
+
+    // Bounds are accepted exactly.
+    s.gainDb = minMonitorDb;
+    CHECK (monitorCellGain (s) == doctest::Approx (0.001f).epsilon (1.0e-3));
+    s.gainDb = maxMonitorDb;
+    CHECK (monitorCellGain (s) == doctest::Approx (1.99526f).epsilon (1.0e-3));
+
+    // Out of range and off-grid are refused by the model.
+    RoutingModel m;
+    s.gainDb = 6.5f;
+    Validation validation;
+    CHECK_FALSE (m.addSend (s, &validation));
+    CHECK (validation.error == "bad-level");
+
+    s.gainDb = -60.5f;
+    CHECK_FALSE (m.addSend (s, &validation));
+
+    s.gainDb = -6.3f;   // not a 0.5 dB step
+    CHECK_FALSE (m.addSend (s, &validation));
+    CHECK (validation.error == "bad-level");
+
+    s.gainDb = -6.5f;
+    REQUIRE (m.addSend (s, &validation));
+
+    // A UI/caller level is snapped to the grid (and clamped), never stored off-grid.
+    CHECK (m.setMonitorLevel ({ SourceKind::Input, 1 }, -3.3f));
+    CHECK (m.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb
+           == doctest::Approx (-3.5f));
+    CHECK (m.setMonitorLevel ({ SourceKind::Input, 1 }, 12.0f));
+    CHECK (m.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb
+           == doctest::Approx (maxMonitorDb));
+
+    CHECK (snapMonitorDb (-59.7f) == doctest::Approx (-59.5f));
+    CHECK (snapMonitorDb (-60.4f) == doctest::Approx (minMonitorDb));   // clamped, not -60.5
+    CHECK (snapMonitorDb (1.2f) == doctest::Approx (1.0f));
+    CHECK (isOnMonitorGrid (-60.0f));
+    CHECK (isOnMonitorGrid (6.0f));
+    CHECK_FALSE (isOnMonitorGrid (6.5f));
+    CHECK_FALSE (isOnMonitorGrid (-0.25f));
 }
 
 TEST_CASE ("built-in speaker output names are recognised for the monitor guard")

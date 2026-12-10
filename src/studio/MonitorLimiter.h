@@ -7,9 +7,11 @@
 // takes (M8). The +12 overload test and the “-30 dBFS stays put” test both hold.
 //
 // It is the DSP used by `MonitorLimiterPlugin`, which lives IN the Edit's master
-// plugin chain (never in a device callback: a later AudioIODeviceCallback only gets
-// a zeroed temp buffer and cannot limit the engine output). The plugin bypasses in
-// offline render, so `WavExport`/stems are unaffected (FR-MST-2).
+// plugin chain (never in a device callback: an `AudioIODeviceCallback` that is not
+// first in JUCE's list only receives a SHARED temp buffer — uncleared, summed into
+// the real output after the engine rendered — so it cannot limit the engine output).
+// The plugin bypasses in offline render, so `WavExport`/stems are unaffected
+// (FR-MST-2).
 //
 // RT-safety: `process()` only reads/writes scalars and preallocated atomics; no
 // allocation, locks or I/O. The ceiling/enabled are atomics set on the message

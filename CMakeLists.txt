@@ -430,6 +430,9 @@ target_compile_definitions(raw_radio_studio_integration_tests PRIVATE
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LV2=$<BOOL:${RAW_RADIO_STUDIO_ENABLE_LV2}>
     JUCE_STANDALONE_APPLICATION=1
+    # Session exposes a few buffer-level hooks (the deterministic MON write) to the
+    # tests only; the shipping binary does not carry them.
+    RRS_STUDIO_TEST_HOOKS=1
     # Session::writeStudioNotes stamps the sidecar; keep it in step with the app.
     RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}")
 

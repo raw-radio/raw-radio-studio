@@ -166,6 +166,10 @@ namespace rrs
             /** R2b-1: the Inputs/Tracks model (enabled inputs, bindings, arm) as
                 JSON; empty when the studio has not adopted the model yet. */
             juce::var inputTrackModel;
+            /** R4b / FR-RTM-14: the routing matrix AUDIT copy — `{ sends[], preset,
+                changedAt, source: "edit" }`. Written only: the Edit state is the
+                source of truth and this block is never read back (D33). */
+            juce::var routing;
             juce::StringArray warnings;
 
             juce::var toVar() const;

@@ -621,6 +621,10 @@ namespace rrs
         if (! inputTrackModel.isVoid())
             object->setProperty ("inputTrackModel", inputTrackModel);
 
+        // R4b: the routing audit copy (FR-RTM-14). Written, never read back (D33).
+        if (! routing.isVoid())
+            object->setProperty ("routing", routing);
+
         juce::Array<juce::var> warningList;
 
         for (auto& warning : warnings)
@@ -648,7 +652,10 @@ namespace rrs
 
         readString (value, "studioVersion", notes.studioVersion);
         if (auto* model = value.getDynamicObject())
+        {
             notes.inputTrackModel = model->getProperty (juce::Identifier ("inputTrackModel"));
+            notes.routing = model->getProperty (juce::Identifier ("routing"));
+        }
 
         readString (value, "sourceKind", notes.sourceKind);
         readString (value, "sourceRoot", notes.sourceRoot);

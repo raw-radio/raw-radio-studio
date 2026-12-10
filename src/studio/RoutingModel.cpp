@@ -30,6 +30,77 @@ namespace rrs::routing
         return Tap::PostTrim;
     }
 
+    bool RoutingModel::normaliseAndValidate (Send& s, juce::String& error)
+    {
+        // Normalise meaningless cells (v1 has no input FX): REC/MAIN carry no
+        // level/mute; an input MON cell is post-trim, a track MON cell post-fader.
+        if (s.receiver != Receiver::MON)
+        {
+            s.gainDb = 0.0f;
+            s.mute = false;
+        }
+        else
+        {
+            s.tap = s.source.kind == SourceKind::Input ? Tap::PostTrim : Tap::PostFader;
+        }
+
+        if (s.source.index <= 0)
+        {
+            error = "bad-source";
+            return false;
+        }
+
+        // REC: inputs only, post-trim, one source per record channel.
+        if (s.receiver == Receiver::REC)
+        {
+            if (s.source.kind != SourceKind::Input)
+            {
+                error = "bad-source";
+                return false;
+            }
+
+            if (s.tap != Tap::PostTrim)
+            {
+                error = "bad-tap";
+                return false;
+            }
+        }
+
+        // MON: inputs and tracks; all three taps; level on the frozen grid.
+        if (s.receiver == Receiver::MON)
+        {
+            if (s.gainDb < minMonitorDb || s.gainDb > maxMonitorDb)
+            {
+                error = "bad-level";
+                return false;
+            }
+
+            if (! isOnMonitorGrid (s.gainDb))
+            {
+                error = "bad-level";
+                return false;
+            }
+        }
+
+        // MAIN: tracks only, post-fader.
+        if (s.receiver == Receiver::MAIN)
+        {
+            if (s.source.kind != SourceKind::Track)
+            {
+                error = "bad-source";
+                return false;
+            }
+
+            if (s.tap != Tap::PostFader)
+            {
+                error = "bad-tap";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     bool RoutingModel::addSend (const Send& send, Validation* result)
     {
         auto fail = [result] (const juce::String& error)
@@ -46,49 +117,11 @@ namespace rrs::routing
         if (result != nullptr)
             *result = {};
 
-        // Normalise meaningless cells (v1 has no input FX): REC/MAIN carry no
-        // level/mute; an input MON cell is post-trim, a track MON cell post-fader.
         auto s = send;
+        juce::String error;
 
-        if (s.receiver != Receiver::MON)
-        {
-            s.gainDb = 0.0f;
-            s.mute = false;
-        }
-        else
-        {
-            s.tap = s.source.kind == SourceKind::Input ? Tap::PostTrim : Tap::PostFader;
-        }
-
-        if (s.source.index <= 0)
-            return fail ("bad-source");
-
-        // REC: inputs only, post-trim, one source per record channel.
-        if (s.receiver == Receiver::REC)
-        {
-            if (s.source.kind != SourceKind::Input)
-                return fail ("bad-source");
-
-            if (s.tap != Tap::PostTrim)
-                return fail ("bad-tap");
-        }
-
-        // MON: inputs and tracks; all three taps; level range.
-        if (s.receiver == Receiver::MON)
-        {
-            if (s.gainDb < minMonitorDb || s.gainDb > maxMonitorDb)
-                return fail ("bad-level");
-        }
-
-        // MAIN: tracks only, post-fader.
-        if (s.receiver == Receiver::MAIN)
-        {
-            if (s.source.kind != SourceKind::Track)
-                return fail ("bad-source");
-
-            if (s.tap != Tap::PostFader)
-                return fail ("bad-tap");
-        }
+        if (! normaliseAndValidate (s, error))
+            return fail (error);
 
         // Duplicate (receiver, source) is forbidden. IN->TRK is a different
         // relation and is not considered here.
@@ -158,6 +191,8 @@ namespace rrs::routing
             return false;
         }
 
+        copy.gainDb = snapMonitorDb (copy.gainDb);
+
         if (auto* existing = const_cast<Send*> (findSend (Receiver::MON, send.source)))
         {
             *existing = copy;
@@ -182,7 +217,9 @@ namespace rrs::routing
     {
         if (auto* s = const_cast<Send*> (findSend (Receiver::MON, source)))
         {
-            s->gainDb = juce::jlimit (minMonitorDb, maxMonitorDb, gainDb);
+            // The UI level is on the frozen 0.5 dB grid (FR-RTM-4/11); snapping here
+            // keeps a slider/caller off-grid value out of the model.
+            s->gainDb = snapMonitorDb (gainDb);
             return true;
         }
 
@@ -233,16 +270,34 @@ namespace rrs::routing
             return false;
         }
 
-        sends.clear();
+        // A routing whose `sends` is present but is NOT a list is corrupt: the old
+        // code returned "true" with an empty model and the user's whole map silently
+        // vanished. An ABSENT `sends` (a legacy/partial object) still means "no
+        // cells"; an array that is present but whose every entry is illegal is
+        // reported too — a deliberate empty `[]` stays legal (M3).
+        const auto sendsValue = root->getProperty (juce::Identifier ("sends"));
+        auto* list = sendsValue.getArray();
 
-        if (auto* list = root->getProperty (juce::Identifier ("sends")).getArray())
+        if (list == nullptr && ! sendsValue.isVoid())
+        {
+            error = "routing.sends is not a list";
+            return false;
+        }
+
+        RoutingModel parsed;
+        int rejected = 0;
+
+        if (list != nullptr)
         {
             for (auto& entry : *list)
             {
                 auto* o = entry.getDynamicObject();
 
                 if (o == nullptr)
+                {
+                    ++rejected;
                     continue;
+                }
 
                 Send s;
                 s.receiver = receiverFromString (o->getProperty ("receiver").toString());
@@ -250,17 +305,63 @@ namespace rrs::routing
                                     ? SourceKind::Track : SourceKind::Input;
                 s.source.index = (int) o->getProperty ("source");
                 s.tap = tapFromString (o->getProperty ("tap").toString());
-                s.enabled = (bool) o->getProperty ("enabled");
+
+                // A cell without an explicit `enabled` is ENABLED: that matches the
+                // `Send` default and `addSend`, and the old `(bool) var()` turned
+                // every hand-written/legacy cell into a silently disabled one.
+                s.enabled = o->hasProperty (juce::Identifier ("enabled"))
+                                ? (bool) o->getProperty ("enabled") : true;
                 s.gainDb = (float) (double) o->getProperty ("gainDb");
                 s.mute = (bool) o->getProperty ("mute");
 
                 // Re-validate so a hand-edited file cannot carry illegal cells.
-                if (! addSend (s))
-                    continue;
+                if (! parsed.addSend (s))
+                    ++rejected;
+            }
+
+            if (list->size() > 0 && parsed.sends.empty())
+            {
+                error = "routing.sends has no valid cells";
+                return false;
             }
         }
 
+        sends = std::move (parsed.sends);
         return true;
+    }
+
+    juce::var RoutingModel::toAuditVar (const juce::String& presetName,
+                                        const juce::String& changedAtIso) const
+    {
+        auto result = toVar();
+
+        if (auto* root = result.getDynamicObject())
+        {
+            root->setProperty ("preset", presetName);
+            root->setProperty ("changedAt", changedAtIso);
+            // D33: the audit copy is written, never read back.
+            root->setProperty ("source", "edit");
+        }
+
+        return result;
+    }
+
+    namespace
+    {
+        /** Input numbers are a SET in the model: a corrupt `rrsInputTrackModel`
+            can carry duplicates, and feeding those to `defaults()` produced
+            duplicate `(REC, IN n)` cells — a direct bypass of FR-RTM-6. */
+        std::vector<int> dedupeInputNumbers (const std::vector<int>& numbers)
+        {
+            std::vector<int> result;
+            result.reserve (numbers.size());
+
+            for (int hw : numbers)
+                if (hw > 0 && std::find (result.begin(), result.end(), hw) == result.end())
+                    result.push_back (hw);
+
+            return result;
+        }
     }
 
     RoutingModel RoutingModel::defaults (int enabledInputs, int tracks)
@@ -278,7 +379,7 @@ namespace rrs::routing
     {
         RoutingModel m;
 
-        for (int hw : inputNumbers)
+        for (int hw : dedupeInputNumbers (inputNumbers))
         {
             Send rec;
             rec.receiver = Receiver::REC;
@@ -314,10 +415,14 @@ namespace rrs::routing
 
     void RoutingModel::pruneInputs (const std::vector<int>& allInputNumbers)
     {
+        // Deduplicated first: the allowed list is a SET (a corrupt model may carry
+        // the same input twice and prune must stay deterministic).
+        const auto allowedNumbers = dedupeInputNumbers (allInputNumbers);
+
         auto allowed = [&] (int hw)
         {
-            return std::find (allInputNumbers.begin(), allInputNumbers.end(), hw)
-                != allInputNumbers.end();
+            return std::find (allowedNumbers.begin(), allowedNumbers.end(), hw)
+                != allowedNumbers.end();
         };
 
         sends.erase (std::remove_if (sends.begin(), sends.end(),
@@ -341,6 +446,57 @@ namespace rrs::routing
             if (s.source.kind == SourceKind::Track
                 && s.source.index > removedTrackModelIndex)
                 --s.source.index;
+    }
+
+    void RoutingModel::shiftAfterTrackInsertion (int insertedTrackModelIndex)
+    {
+        if (insertedTrackModelIndex <= 0)
+            return;
+
+        // The model renumbers its tracks on insert, so every send at or after the
+        // insertion point must move UP by one to keep pointing at the same track.
+        // The freed index belongs to the new track (which gets its own default
+        // `MAIN` cell via `ensureDefaultMainSend`), so no duplicate can appear.
+        for (auto& s : sends)
+            if (s.source.kind == SourceKind::Track
+                && s.source.index >= insertedTrackModelIndex)
+                ++s.source.index;
+    }
+
+    bool RoutingModel::ensureDefaultRecSend (int hardwareInput)
+    {
+        if (hardwareInput <= 0 || findSend (Receiver::REC, { SourceKind::Input, hardwareInput }) != nullptr)
+            return false;
+
+        Send rec;
+        rec.receiver = Receiver::REC;
+        rec.source = { SourceKind::Input, hardwareInput };
+        rec.tap = Tap::PostTrim;
+
+        Validation validation;
+
+        if (! addSend (rec, &validation))
+            return false;
+
+        return true;
+    }
+
+    bool RoutingModel::ensureDefaultMainSend (int trackModelIndex)
+    {
+        if (trackModelIndex <= 0 || findSend (Receiver::MAIN, { SourceKind::Track, trackModelIndex }) != nullptr)
+            return false;
+
+        Send main;
+        main.receiver = Receiver::MAIN;
+        main.source = { SourceKind::Track, trackModelIndex };
+        main.tap = Tap::PostFader;
+
+        Validation validation;
+
+        if (! addSend (main, &validation))
+            return false;
+
+        return true;
     }
 
     RoutingModel RoutingModel::concert18ch (int inputs, int tracks)

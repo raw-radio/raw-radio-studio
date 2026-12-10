@@ -262,11 +262,19 @@ namespace rrs
 
         inputTap = std::make_unique<InputTap> (inputLevels, inputTrimGain);
         audio.deviceManager().deviceManager.addAudioCallback (inputTap.get());
+
+        // Owner decision (2026-12-10): the Tracktion DEVICE monitor is never our
+        // monitoring path (the routing MON bus is), but Tracktion creates/re-creates
+        // input devices monitoring ON. React to device-list changes on the message
+        // thread and force it off again right there (see changeListenerCallback).
+        audio.deviceManager().deviceManager.addChangeListener (this);
     }
 
     Session::~Session()
     {
         stopTimer();
+
+        audio.deviceManager().deviceManager.removeChangeListener (this);
 
         if (inputTap != nullptr)
         {
@@ -1680,6 +1688,11 @@ namespace rrs
         // R4 gain staging: ensure the pre/post/fader taps exist on every track.
         ensureTrackGainStagePlugins();
 
+        // Owner decision (2026-12-10): (re)building the input layout may have
+        // re-created wave devices with Tracktion's default monitor ON; the routing
+        // MON bus is the only monitoring path, so force the device monitor off again.
+        enforceDeviceMonitorOff();
+
         // A channel missing/occupied is a real, user-facing error (RT-2b);
         // report it instead of clearing it with the success path.
         if (firstProblem.isNotEmpty())
@@ -2404,6 +2417,11 @@ namespace rrs
         if (! inputTrackModel.isEmpty())
             notes.inputTrackModel = inputTrackModel.toVar();
 
+        // R4b / FR-RTM-14: the routing matrix audit copy (sends + the preset that
+        // produced them + a timestamp). Written for concert/recording sessions too —
+        // the Edit stays the source of truth and the copy is never read back (D33).
+        notes.routing = routingAuditVar();
+
         for (auto& marker : project.getMarkers())
         {
             juce::DynamicObject::Ptr object (new juce::DynamicObject());
@@ -2656,6 +2674,26 @@ namespace rrs
         const auto mode = shouldMonitor ? te::InputDevice::MonitorMode::on
                                         : te::InputDevice::MonitorMode::off;
 
+        if (! shouldMonitor)
+        {
+            // OFF is unconditional and covers EVERY wave input device: the owner
+            // decision is that Tracktion's device monitor is never our monitoring
+            // path (the routing MON bus is), so a device the matrix does not
+            // reference must not keep monitoring either (Tracktion creates input
+            // devices monitoring ON). `setMonitorMode` early-returns when unchanged.
+            auto& dm = audio.deviceManager();
+            bool anyDevice = false;
+
+            for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+                if (auto* device = dm.getWaveInDevice (i))
+                {
+                    anyDevice = true;
+                    device->setMonitorMode (mode);
+                }
+
+            return anyDevice;
+        }
+
         std::set<te::InputDevice*> devices;
 
         for (auto index : inputTrackIndices())
@@ -2674,6 +2712,22 @@ namespace rrs
             device->setMonitorMode (mode);
 
         return ! devices.empty();
+    }
+
+    void Session::enforceDeviceMonitorOff()
+    {
+        // OWNER DECISION (2026-12-10): the Tracktion per-device monitor is NEVER our
+        // monitoring path — the routing MON bus is. Tracktion re-creates wave input
+        // devices with monitoring ON (`HostedAudioDeviceInterface::initialise` does it
+        // explicitly; a device reload resets the property), so every device (re)build
+        // must force it off again or an input would be heard TWICE as soon as a MON
+        // cell is active. `setMonitorMode` early-returns when the mode is unchanged
+        // (cheap), but it restarts the transports when it does change — so never call
+        // this during a take (FR-RTM-13: a routing/monitor change must not stop one).
+        if (edit == nullptr || isRecording() || modelTakeActive)
+            return;
+
+        applyMonitoringToDevices (false);
     }
 
     bool Session::setMonitoringEnabled (bool shouldMonitor, bool confirmSpeakers)
@@ -2722,24 +2776,29 @@ namespace rrs
                 }
         }
 
-        // `InputDevice::setMonitorMode` calls `restartAllTransports`, whose
-        // `stopIfRecording()` STOPS the take (owner bug: pressing Monitor during
-        // recording ended the take). Keep the intent and apply it after the pass.
+        // OWNER DECISION (2026-12-10): the routing MON bus (`monitorOn`, applied by
+        // `refreshMonitorMix`) is the ONLY monitoring path in v1. Tracktion's
+        // per-device monitor for inputs stays OFF whatever this button does, so
+        // turning monitoring ON never calls `InputDevice::setMonitorMode` — and a
+        // take is never restarted by the Monitor button (FR-RTM-13).
+        //
+        // Turning monitoring OFF still forces the device monitor off as an
+        // idempotent safety net (a control surface / an older build's persisted
+        // state could have left it on, which would double the input). That call
+        // goes through `restartAllTransports`, so during a pass it is deferred
+        // (`monitorApplyPending`); the MON-bus half below is immediate.
         if (isRecording() || modelTakeActive)
         {
-            // DELIBERATE: the routing MON bus (input tap) is already updated by
-            // `refreshMonitorMix()` below and applies immediately; only the
-            // TRACKTION DEVICE monitor is deferred to after the pass.
-            monitorApplyPending = true;
-            refreshMonitorMix();
-            sendChangeMessage();
-            return true;
+            monitorApplyPending = monitorApplyPending || ! shouldMonitor;
+        }
+        else
+        {
+            enforceDeviceMonitorOff();
         }
 
-        const bool applied = applyMonitoringToDevices (shouldMonitor);
         refreshMonitorMix();
         sendChangeMessage();
-        return applied;
+        return true;
     }
 
     bool Session::isMonitoringEnabled() const
@@ -6874,12 +6933,18 @@ namespace rrs
         monitoringEnabled = false;
         monitoringMode = MonitoringMode::studio;
         monitorGateEnabled = true;
+        monitorGateActive = false;
         monitorApplyPending = false;
 
         // P0: a closed session must SILENCE the monitor bus. The Session object
         // lives on ("No session"), and its InputTap keeps summing input into the
-        // output unless we clear the sends + the on flag here.
+        // output unless we clear the sends + the on flag here. Dropping the routing
+        // is what makes the tap write ZEROS (never the last monitored block) into
+        // every device output channel from now on.
         routingModel = {};
+        routingPresets.clear();
+        lastRoutingPresetName.clear();
+        lastRoutingChangedAt.clear();
         refreshMonitorMix();
 
         inputLevels.reset();
@@ -7178,8 +7243,50 @@ namespace rrs
     void Session::setInputTrackModel (const InputTrackModel& model)
     {
         dbg (modelSummary (model));
+
+        // FR-RTM-16: a NEWLY enabled input brings its default `IN -> REC` cell, and
+        // an APPENDED track its `TRK -> MAIN` cell. Diffed deliberately (never "any
+        // input without a REC cell"): a routing the engineer emptied on purpose must
+        // stay empty, and a pruned cell is a decision, not a gap.
+        std::vector<int> newInputs;
+
+        for (auto* input : model.enabledInputs())
+        {
+            if (input == nullptr)
+                continue;
+
+            const auto* before = inputTrackModel.findInput (input->hardwareInput);
+
+            if (before == nullptr || ! before->enabled)
+                newInputs.push_back (input->hardwareInput);
+        }
+
+        const auto oldTrackCount = (int) inputTrackModel.getTracks().size();
+        const auto newTrackCount = (int) model.getTracks().size();
+
         inputTrackModel = model;
+
+        bool routingChanged = false;
+
+        for (int hw : newInputs)
+            routingChanged = routingModel.ensureDefaultRecSend (hw) || routingChanged;
+
+        // Appended tracks only: a track inserted in the MIDDLE comes through
+        // `createTrackFromInput`, which shifts the existing sends first.
+        for (int index = oldTrackCount + 1; index <= newTrackCount; ++index)
+            routingChanged = routingModel.ensureDefaultMainSend (index) || routingChanged;
+
+        if (routingChanged)
+        {
+            storeRoutingInEdit();
+            refreshMonitorMix();
+        }
+
         storeInputTrackModelInEdit();
+
+        if (routingChanged)
+            writeRoutingAuditCopy();
+
         save();
         sendChangeMessage();
     }
@@ -7231,7 +7338,17 @@ namespace rrs
             const auto parsed = juce::JSON::parse (edit->state.getProperty (idRouting).toString());
 
             if (routingModel.fromVar (parsed, error))
+            {
                 loaded = true;
+            }
+            else
+            {
+                // Never a silent EMPTY map: a corrupt property falls back to the model
+                // defaults (stored back into the Edit) and the user is told.
+                studioWarnings.addIfNotAlreadyThere ("The saved routing could not be read ("
+                                                     + error + "); model defaults were applied.");
+                dbg ("routing: could not load (" + error + "), applying defaults");
+            }
         }
 
         if (! loaded)
@@ -7275,9 +7392,11 @@ namespace rrs
     void Session::setRoutingModel (const routing::RoutingModel& model, const juce::String& presetName)
     {
         routingModel = model;
+        lastRoutingPresetName = presetName;
+        lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
         storeRoutingInEdit();
         refreshMonitorMix();
-        writeStudioTakeNotes();
+        writeRoutingAuditCopy();
         sendChangeMessage();
 
         if (presetName.isNotEmpty())
@@ -7378,6 +7497,9 @@ namespace rrs
         routingModel.prune (inputNumbers, (int) inputTrackModel.getTracks().size());
         storeRoutingInEdit();
         refreshMonitorMix();
+        // The audit copy is rewritten on EVERY routing change (FR-RTM-14): a prune
+        // after a track/input removal must not leave a stale map in notes.json.
+        writeRoutingAuditCopy();
     }
 
     void Session::refreshMonitorMix()
@@ -7408,9 +7530,34 @@ namespace rrs
                 anyActive = true;
         }
 
-        inputTap->monitorOn.store (monitoringEnabled && anyActive, std::memory_order_relaxed);
+        // The MON bus is the ONLY monitoring path (owner decision 2026-12-10) and is
+        // silent while the monitor gate holds a pass. When it goes inactive the tap
+        // still writes ZEROS into the device block — never "leaves it as it was".
+        inputTap->monitorOn.store (monitoringEnabled && anyActive && ! monitorGateActive,
+                                   std::memory_order_relaxed);
     }
 
+    juce::var Session::routingAuditVar() const
+    {
+        return routingModel.toAuditVar (lastRoutingPresetName, lastRoutingChangedAt);
+    }
+
+    void Session::writeRoutingAuditCopy()
+    {
+        if (studioProject != nullptr)
+        {
+            // A concert/recording session: the FULL notes writer owns notes.json (it
+            // carries the tracks/markers/link groups), so the routing is added to it
+            // instead of replacing the file with a take sidecar (MAJOR: a concert
+            // session used to be the one place with no routing record at all).
+            writeStudioNotes();
+            return;
+        }
+
+        writeStudioTakeNotes();
+    }
+
+#if RRS_STUDIO_TEST_HOOKS
     void Session::setMonitorMixEnabledForTest (bool enabled)
     {
         if (inputTap != nullptr)
@@ -7429,6 +7576,17 @@ namespace rrs
 
         return inputTap->monitorSendGain[hardwareInput - 1].load (std::memory_order_relaxed);
     }
+
+    void Session::renderMonitorBlockForTest (float* const* dst, int numDst,
+                                             const float* const* src, int numSrc, int numSamples)
+    {
+        if (inputTap == nullptr)
+            return;
+
+        // Exactly the audio-callback path (meter push + deterministic MON write).
+        inputTap->audioDeviceIOCallbackWithContext (src, numSrc, dst, numDst, numSamples, {});
+    }
+#endif // RRS_STUDIO_TEST_HOOKS
 
     bool Session::removeInput (int hardwareInput)
     {
@@ -7598,43 +7756,29 @@ namespace rrs
         if (edit == nullptr || ! monitorGateEnabled)
             return;
 
-        std::set<tracktion::InputDevice*> seen;
+        // OWNER DECISION (2026-12-10): the routing MON bus is the ONLY monitoring
+        // path, so the gate must silence IT for the pass (the performer hears
+        // himself through the desk). Restored by `endMonitorGate` from
+        // `monitoringEnabled` — the gate never turns monitoring on itself.
+        monitorGateActive = true;
+        refreshMonitorMix();
 
-        for (auto& track : inputTrackModel.getTracks())
-        {
-            if (! track.armed || track.inputHardware <= 0)
-                continue;
-
-            InputMapping mapping;
-            mapping.layout = InputLayout::Mono;
-            mapping.firstChannel = juce::jlimit (0, 31, track.inputHardware - 1);
-            mapping.numChannels = 1;
-
-            auto* device = resolveInputDeviceFor (mapping);
-
-            if (device == nullptr || ! seen.insert (device).second)
-                continue;
-
-            const auto previous = device->getMonitorMode();
-
-            if (previous == tracktion::InputDevice::MonitorMode::off)
-                continue;
-
-            GatedDevice gated;
-            gated.device = device;
-            gated.previous = previous;
-            gatedDevices.push_back (gated);
-            device->setMonitorMode (tracktion::InputDevice::MonitorMode::off);
-        }
+        // Idempotent safety only: a device monitor left ON would double the input.
+        // Normally a no-op (`InputDevice::setMonitorMode` early-returns when the
+        // mode is unchanged), and it runs BEFORE the roll, never during it.
+        enforceDeviceMonitorOff();
     }
 
     void Session::endMonitorGate()
     {
-        for (auto& gated : gatedDevices)
-            if (gated.device != nullptr)
-                gated.device->setMonitorMode (gated.previous);
+        // The gate never RESTORES the tracktion device monitor (it is not our
+        // monitoring path any more); it only releases the MON-bus silence.
+        monitorGateActive = false;
+        refreshMonitorMix();
 
-        gatedDevices.clear();
+        // A device (re)build may have happened while the gate held the pass; put the
+        // device monitor back to its owner-decided state (off).
+        enforceDeviceMonitorOff();
     }
 
     void Session::applyPendingModelChanges()
@@ -8251,6 +8395,8 @@ namespace rrs
         };
 
         bool changed = false;
+        juce::Array<int> newInputs;   // FR-RTM-16: need their default REC cell
+        juce::Array<int> newTracks;   // FR-RTM-5/16: need their default MAIN cell
 
         for (auto engineIndex : inputTrackIndices())
         {
@@ -8295,6 +8441,7 @@ namespace rrs
                         if (! input->enabled)
                         {
                             input->enabled = true;
+                            newInputs.addIfNotAlreadyThere (hardware);
                             changed = true;
                         }
                     }
@@ -8307,11 +8454,13 @@ namespace rrs
                         auto inputs = inputTrackModel.getInputs();
                         inputs.push_back (source);
                         inputTrackModel.setInputs (inputs);
+                        newInputs.addIfNotAlreadyThere (hardware);
                         changed = true;
                     }
                 }
 
                 const auto modelIndex = inputTrackModel.addTrack (hardware, track->getName());
+                newTracks.add (modelIndex);
                 target = inputTrackModel.findTrack (modelIndex);
             }
 
@@ -8340,6 +8489,25 @@ namespace rrs
 
         if (changed)
         {
+            // FR-RTM-16 / FR-RTM-5: an input or track that just appeared gets its
+            // default routing cell, so a track adopted from the engine is not silently
+            // missing from the master sum and a new input is not missing from REC.
+            bool routingChanged = false;
+
+            for (int hw : newInputs)
+                routingChanged = routingModel.ensureDefaultRecSend (hw) || routingChanged;
+
+            for (int index : newTracks)
+                if (index > 0)
+                    routingChanged = routingModel.ensureDefaultMainSend (index) || routingChanged;
+
+            if (routingChanged)
+            {
+                storeRoutingInEdit();
+                refreshMonitorMix();
+                writeRoutingAuditCopy();
+            }
+
             storeInputTrackModelInEdit();
             sendChangeMessage();
         }
@@ -8459,6 +8627,11 @@ namespace rrs
                  + " available=" + juce::String (available)
                  + " modelNeedsInputs=1");
         }
+
+        // Opening/re-opening the input side re-creates wave devices, and Tracktion
+        // brings a new input device up monitoring ON. The routing MON bus is the only
+        // monitoring path (owner decision 2026-12-10), so force it off again.
+        enforceDeviceMonitorOff();
     }
 
     void Session::applyInputTrimToChannel (int firstChannel, int numChannels, float db)
@@ -8617,7 +8790,10 @@ namespace rrs
             return;
 
         monitorApplyPending = false;
-        applyMonitoringToDevices (monitoringEnabled);
+
+        // Only the safety net is deferred: device monitoring is never the monitor
+        // path (owner decision), so this is just an idempotent forced-off.
+        enforceDeviceMonitorOff();
     }
 
     int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
@@ -8636,17 +8812,33 @@ namespace rrs
             return -1;
         }
 
+        // The model renumbered its tracks (the new one was inserted), so the routing
+        // has to follow: shift the existing `MAIN`/`MON` send indices UP and give the
+        // new track its default `MAIN` post-fader cell (FR-RTM-5/16). Without this a
+        // middle insert silently re-pointed every send at the wrong track and left
+        // the new track out of the master sum.
+        const auto routingBefore = routingModel;
+        routingModel.shiftAfterTrackInsertion (modelIndex);
+        routingModel.ensureDefaultMainSend (modelIndex);
+        storeRoutingInEdit();
+        refreshMonitorMix();
+
         storeInputTrackModelInEdit();
 
         if (! applyInputTrackModelToEngine())
         {
             inputTrackModel.removeTrack (modelIndex);
+            routingModel = routingBefore;
+            storeRoutingInEdit();
+            refreshMonitorMix();
             storeInputTrackModelInEdit();
+            writeRoutingAuditCopy();
             sendChangeMessage();
             return -1;
         }
 
         storeInputTrackModelInEdit();
+        writeRoutingAuditCopy();
         save();
         sendChangeMessage();
         return modelIndex;
@@ -9110,6 +9302,12 @@ namespace rrs
         if (editFile == juce::File() || isConcertRecordingSession())
             return false;
 
+        // A concert/recording session's notes.json belongs to the FULL writer
+        // (`writeStudioNotes`): this take sidecar would replace it and drop the
+        // tracks/markers/link groups. `writeRoutingAuditCopy` picks the right one.
+        if (studioProject != nullptr)
+            return false;
+
         auto directory = editFile.getParentDirectory().getChildFile ("studio");
 
         if (! directory.createDirectory())
@@ -9119,7 +9317,9 @@ namespace rrs
         root->setProperty ("version", 1);
         root->setProperty ("session", takeSessionToken());
         root->setProperty ("inputTrackModel", inputTrackModel.toVar());
-        root->setProperty ("routing", routingModel.toVar());
+        // FR-RTM-14: the audit block carries the sends + the preset + a timestamp;
+        // the Edit state is the source of truth (D33).
+        root->setProperty ("routing", routingAuditVar());
 
         return directory.getChildFile ("notes.json")
                         .replaceWithText (juce::JSON::toString (juce::var (root), true));
@@ -9388,7 +9588,7 @@ namespace rrs
                                                               int numOutputChannels, int numSamples,
                                                               const juce::AudioIODeviceCallbackContext&)
     {
-        if (inputChannelData == nullptr || numSamples <= 0)
+        if (numSamples <= 0)
             return;
 
         const auto channels = juce::jmin (numInputChannels, InputLevels::maxChannels);
@@ -9397,50 +9597,57 @@ namespace rrs
         // If input 14 is live but this is 2, the device was not opened wide enough.
         deviceInputBuffers.store (numInputChannels, std::memory_order_relaxed);
 
-        for (int ch = 0; ch < channels; ++ch)
+        if (inputChannelData != nullptr)
         {
-            const float* pointer = inputChannelData[ch];
-
-            if (pointer == nullptr)
-                continue;
-
-            const auto gain = trimGain != nullptr ? trimGain[ch].load (std::memory_order_relaxed)
-                                                  : 1.0f;
-
-            levels.pushScaled (ch, pointer, 1, numSamples, gain);
-        }
-
-        // R4b MONITOR: write ONLY our monitor mix into the callback's output buffer
-        // (JUCE sums non-first callbacks into the real output). Never read `dst`:
-        // that temp buffer is not cleared and summed, so reading it accumulates the
-        // monitor into a runaway tone (P0). Skip entirely when the device aliases
-        // input==output (in-place): writing would corrupt the recorded input.
-        if (monitorOn.load (std::memory_order_relaxed) && outputChannelData != nullptr
-            && numOutputChannels > 0)
-        {
-            bool aliasesInput = false;
-
-            for (int ch = 0; ch < juce::jmin (numOutputChannels, numInputChannels); ++ch)
-                if (outputChannelData[ch] == inputChannelData[ch])
-                    aliasesInput = true;
-
-            if (! aliasesInput)
+            for (int ch = 0; ch < channels; ++ch)
             {
-                // Snapshot gains+trims once per block (no per-sample atomics).
-                float gains[InputLevels::maxChannels] {};
-                float trims[InputLevels::maxChannels] {};
+                const float* pointer = inputChannelData[ch];
 
-                for (int ch = 0; ch < channels; ++ch)
-                {
-                    gains[ch] = monitorSendGain[ch].load (std::memory_order_relaxed);
-                    trims[ch] = trimGain != nullptr ? trimGain[ch].load (std::memory_order_relaxed)
-                                                    : 1.0f;
-                }
+                if (pointer == nullptr)
+                    continue;
 
-                routing::mixMonitorBlock (outputChannelData, numOutputChannels,
-                                          inputChannelData, channels, trims, gains, numSamples);
+                const auto gain = trimGain != nullptr ? trimGain[ch].load (std::memory_order_relaxed)
+                                                      : 1.0f;
+
+                levels.pushScaled (ch, pointer, 1, numSamples, gain);
             }
         }
+
+        if (outputChannelData == nullptr || numOutputChannels <= 0)
+            return;
+
+        // An in-place device aliases input and output: writing there (even zeros)
+        // would corrupt the recorded input, so the MON write is skipped altogether.
+        // Such a device cannot accumulate a stale block either — it hands the same
+        // buffers to everyone.
+        if (inputChannelData != nullptr)
+        {
+            for (int ch = 0; ch < juce::jmin (numOutputChannels, numInputChannels); ++ch)
+                if (outputChannelData[ch] == inputChannelData[ch])
+                    return;
+        }
+
+        // R4b MONITOR: DETERMINISTIC write of the callback's whole output block.
+        // `outputChannelData` is the real output for callbacks[0] and JUCE's SHARED,
+        // NOT-cleared temp buffer for every later callback (which is then summed into
+        // the real output), so whatever we leave there is added again on every
+        // following block. `writeMonitorBlock` therefore always overwrites every
+        // channel: the mix on 0..1 when the MON bus is on, zeros everywhere else
+        // (monitor off, gated, or the session closed — the old "write nothing" kept
+        // the last monitored block and JUCE re-summed it as a runaway tone, P0).
+        float gains[InputLevels::maxChannels] {};
+        float trims[InputLevels::maxChannels] {};
+
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            gains[ch] = monitorSendGain[ch].load (std::memory_order_relaxed);
+            trims[ch] = trimGain != nullptr ? trimGain[ch].load (std::memory_order_relaxed)
+                                            : 1.0f;
+        }
+
+        routing::writeMonitorBlock (outputChannelData, numOutputChannels,
+                                    inputChannelData, channels, trims, gains, numSamples,
+                                    monitorOn.load (std::memory_order_relaxed));
 
         // NOTE: the monitor limiter/clamp for the ENGINE output is a master plugin
         // (`MonitorLimiterPlugin`), not here: a later callback only sees a temp
@@ -9657,6 +9864,14 @@ namespace rrs
     }
 
     //==============================================================================
+    void Session::changeListenerCallback (juce::ChangeBroadcaster* source)
+    {
+        if (source != &audio.deviceManager().deviceManager)
+            return;
+
+        enforceDeviceMonitorOff();
+    }
+
     void Session::timerCallback()
     {
         if (edit == nullptr)

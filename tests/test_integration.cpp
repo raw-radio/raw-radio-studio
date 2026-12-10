@@ -3618,7 +3618,24 @@ TEST_CASE ("routing defaults, persistence and notes.json audit")
     REQUIRE (notes.existsAsFile());
     const auto audit = juce::JSON::parse (notes.loadFileAsString());
     REQUIRE (audit.getDynamicObject() != nullptr);
-    CHECK (audit.getDynamicObject()->hasProperty ("routing"));
+    REQUIRE (audit.getDynamicObject()->hasProperty ("routing"));
+
+    const auto routingAudit = audit.getDynamicObject()->getProperty ("routing").getDynamicObject();
+    REQUIRE (routingAudit != nullptr);
+    CHECK (routingAudit->getProperty ("preset").toString() == "Overdub 1 mic");
+    CHECK (routingAudit->getProperty ("changedAt").toString().isNotEmpty());
+    CHECK (routingAudit->getProperty ("source").toString() == "edit");
+    CHECK (routingAudit->getProperty ("sends").getArray() != nullptr);
+
+    // close() drops the session-scoped user presets; opening restores them from the
+    // Edit (the source of truth), never from notes.json.
+    session.saveRoutingPreset ("Mine");
+    REQUIRE (session.getUserRoutingPresets().contains ("Mine"));
+    REQUIRE (session.save());
+    session.close();
+    CHECK (session.getUserRoutingPresets().isEmpty());
+    REQUIRE (session.open (file));
+    CHECK (session.getUserRoutingPresets().contains ("Mine"));
 
     // Board L/R warns when the two tracks do not exist.
     Session fresh (audio);
@@ -3629,6 +3646,158 @@ TEST_CASE ("routing defaults, persistence and notes.json audit")
 
     session.close();
     fresh.close();
+}
+
+//==============================================================================
+// MAJOR (review 2026-12-10): a track INSERTED in the middle renumbers the model,
+// so the routing must shift with it — otherwise every `MAIN`/`MON` send points at
+// the wrong track and the new track is missing from the master sum. A newly
+// appearing enabled INPUT gets its default `IN -> REC` cell (FR-RTM-16).
+TEST_CASE ("routing follows a track insertion and a new input")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-insert");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Insert.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    // Three enabled inputs, three tracks bound 1:1.
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 3; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    for (int hw = 1; hw <= 3; ++hw)
+        REQUIRE (model.addTrack (hw) > 0);
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());
+
+    // FR-RTM-16 defaults for the NEW inputs and the APPENDED tracks.
+    CHECK (session.getRoutingModel().sendsFor (Receiver::REC).size() == 3);
+    CHECK (session.getRoutingModel().findSend (Receiver::MAIN, { SourceKind::Track, 3 })
+           != nullptr);
+
+    // Insert a track right after track 1 (the owner's "second take" flow).
+    REQUIRE (session.createTrackFromInput (1, 2) == 2);
+
+    {
+        const auto& routing = session.getRoutingModel();
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);  // unchanged
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);  // the NEW one
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);  // old 2
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);  // old 3
+        CHECK (routing.sendsFor (Receiver::MAIN).size() == 4);
+        CHECK (routing.sendsFor (Receiver::REC).size() == 3);   // inputs never shift
+    }
+
+    // A newly enabled input gets its REC cell; existing ones are not duplicated.
+    {
+        auto extended = session.getInputTrackModel();
+        auto inputs = extended.getInputs();
+        rrs::InputSource extra;
+        extra.hardwareInput = 7;
+        extra.enabled = true;
+        inputs.push_back (extra);
+        extended.setInputs (inputs);
+        session.setInputTrackModel (extended);
+    }
+
+    CHECK (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 7 })
+           != nullptr);
+    CHECK (session.getRoutingModel().sendsFor (Receiver::REC).size() == 4);
+
+    // The shift is persisted, not just in memory.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    const auto persisted = session.getRoutingModel();
+    CHECK (persisted.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+    CHECK (persisted.findSend (Receiver::REC, { SourceKind::Input, 7 }) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// MAJOR (review 2026-12-10): the audit copy is rewritten on EVERY routing change,
+// including a prune after a track removal — otherwise `studio/notes.json` keeps a
+// stale map that contradicts the Edit.
+TEST_CASE ("routing: a prune rewrites the notes.json audit copy")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-prune-audit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Prune.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 3; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    for (int hw = 1; hw <= 3; ++hw)
+        REQUIRE (model.addTrack (hw) > 0);
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());
+    REQUIRE (session.getRoutingModel().sendsFor (Receiver::MAIN).size() == 3);
+    REQUIRE (session.save());
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+
+    auto auditSendCount = [&notesFile]
+    {
+        const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+        auto* root = notes.getDynamicObject();
+
+        if (root == nullptr)
+            return -1;
+
+        auto* routing = root->getProperty ("routing").getDynamicObject();
+
+        if (routing == nullptr)
+            return -1;
+
+        auto* sends = routing->getProperty ("sends").getArray();
+        return sends != nullptr ? sends->size() : -1;
+    };
+
+    REQUIRE (notesFile.existsAsFile());
+    const auto before = auditSendCount();
+    REQUIRE (before == 6);   // REC 1,2,3 + MAIN 1,2,3
+
+    // Remove the MIDDLE track: its MAIN cell goes away and the rest shift down.
+    REQUIRE (session.removeAudioTrack (1));
+
+    CHECK (session.getRoutingModel().sendsFor (Receiver::MAIN).size() == 2);
+    CHECK (session.getRoutingModel().findSend (Receiver::MAIN, { SourceKind::Track, 3 })
+           == nullptr);
+
+    const auto after = auditSendCount();
+    REQUIRE (after == 5);    // REC 1,2,3 + MAIN 1,2 — the copy was rewritten, not stale
+
+    session.close();
 }
 
 //==============================================================================
@@ -3656,12 +3825,19 @@ TEST_CASE ("empty routing is preserved across save and open")
 }
 
 //==============================================================================
-// NOTE: an audio-level MON test is not reliable in the hosted-device harness:
-// with `AudioEngine(false)` the tap is JUCE callbacks[0], where output aliases the
-// input buffer, and the alias guard correctly disables the MON write (protecting
-// the recording). On a real device the tap is callbacks[1] (temp output, summed).
-// The mix math is covered by `monitorCellGain` unit tests; the app path was
-// verified manually on macOS (enable a MON send, listen 10-20 s: no build-up).
+// NOTE: what the headless harness can and cannot cover for the MON bus.
+// With `AudioEngine(false)` the tap is registered before the engine's hosted device,
+// so it can end up as JUCE `callbacks[0]` and the harness gives no guarantee about
+// the real device's buffer layout (an in-place device may hand input == output).
+// The tap therefore has an alias guard, and the DEVICE-level path (aliasing, callback
+// order) stays a hardware check.
+// The MIX/WRITE behaviour itself IS covered here: `routing::writeMonitorBlock` is a
+// pure function with unit tests (off = zeros on every channel, no accumulation,
+// on->off leaves nothing), and `Session::renderMonitorBlockForTest` drives the real
+// `InputTap` with a synthetic block, so the flag-level assertions in the routing
+// tests are backed by buffer-level ones. The earlier claim that the app path had
+// been "verified by ear" was dropped: an audible check while monitoring is ON cannot
+// exercise the failure mode of B1 (a stale block summed while monitoring is OFF).
 
 // BLOCKER 2: a refused Monitor (trim > 0) must leave the MON mix OFF.
 TEST_CASE ("refused monitor (trim > 0) leaves the monitor mix off")
@@ -3694,8 +3870,11 @@ TEST_CASE ("refused monitor (trim > 0) leaves the monitor mix off")
 }
 
 //==============================================================================
-// BLOCKER: closing a session must silence the MON bus (the Session object lives
-// on as "No session"; its InputTap must not keep summing the mic into the output).
+// BLOCKER: closing a session must silence the MON bus — and it must be silent at
+// the BUFFER level, not just in the flags. JUCE hands a non-first callback a
+// SHARED temp buffer that is NOT cleared between blocks and sums it into the real
+// output, so "write nothing while off" re-added the last monitored block on every
+// following block (a runaway tone). The tap must therefore write ZEROS.
 TEST_CASE ("closing a session silences the monitor bus")
 {
     using namespace rrs::routing;
@@ -3715,12 +3894,167 @@ TEST_CASE ("closing a session silences the monitor bus")
     auto routing = session.getRoutingModel();
     REQUIRE (routing.addSend (mon));
     session.setRoutingModel (routing);
-    session.setMonitorMixEnabledForTest (true);
-    CHECK (session.isMonitorMixActiveForTest());
+
+    constexpr int n = 16;
+    float input[n], left[n], right[n], third[n];
+
+    for (auto& v : input)
+        v = 0.25f;
+
+    const float* src[1] { input };
+    float* dst[3] { left, right, third };
+
+    auto dirty = [n] (float* buf) { for (int i = 0; i < n; ++i) buf[i] = 0.7f; };
+
+    auto expectSilent = [&] (const char* where)
+    {
+        for (int s = 0; s < n; ++s)
+        {
+            INFO (where);
+            CHECK (left[s] == 0.0f);
+            CHECK (right[s] == 0.0f);
+            CHECK (third[s] == 0.0f);
+        }
+    };
+
+    // Monitor ON (the MON bus is the only monitoring path): the tap writes the mix.
+    REQUIRE (session.setMonitoringEnabled (true));
+    REQUIRE (session.isMonitorMixActiveForTest());
+
+    dirty (left); dirty (right); dirty (third);
+    session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+    CHECK (left[0] == doctest::Approx (0.25f));
+    CHECK (right[0] == doctest::Approx (0.25f));
+    CHECK (third[0] == 0.0f);          // MON is a stereo bus; 3..N zeroed
+
+    // Monitor OFF: two blocks in a row are silent, nothing accumulates.
+    REQUIRE (session.setMonitoringEnabled (false));
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+
+    for (int block = 0; block < 2; ++block)
+    {
+        dirty (left); dirty (right); dirty (third);
+        session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+        expectSilent ("monitor off");
+    }
+
+    // Back ON, then CLOSE: the closed session must be silent, block after block.
+    REQUIRE (session.setMonitoringEnabled (true));
+    dirty (left); dirty (right); dirty (third);
+    session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+    CHECK (left[0] == doctest::Approx (0.25f));
 
     session.close();
     CHECK_FALSE (session.isMonitorMixActiveForTest());
     CHECK (session.monitorSendGainForTest (1) == 0.0f);
+
+    for (int block = 0; block < 2; ++block)
+    {
+        dirty (left); dirty (right); dirty (third);
+        session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+        expectSilent ("session closed");
+    }
+}
+
+//==============================================================================
+// OWNER DECISION (2026-12-10): the routing MON bus is the ONLY monitoring path. The
+// Tracktion per-device monitor for inputs stays OFF whatever Monitor does (no double
+// monitoring), and the monitor gate silences the MON bus for the pass, restoring it
+// afterwards without ever turning monitoring on.
+TEST_CASE ("monitor is a single path: MON bus only, device monitor stays off")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("monitor-single-path");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Single.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+
+    auto& dm = audio.deviceManager();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    juce::String error;
+    REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
+    REQUIRE (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Input, 1 })
+             != nullptr);
+
+    // Track 0 records input 1 (the Overdub 1 mic setup).
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    auto deviceMonitorsOff = [&dm]
+    {
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+            if (auto* device = dm.getWaveInDevice (i))
+                if (device->getMonitorMode() != te::InputDevice::MonitorMode::off)
+                    return false;
+
+        return true;
+    };
+
+    // A device-list rebuild must settle (Tracktion creates the new devices monitoring
+    // ON; the app re-asserts OFF as soon as the device manager reports the change).
+    auto pumpDeviceChanges = [&dm]
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            dm.dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        }
+    };
+
+    // Monitor ON enables the MON BUS only — exactly one monitoring path.
+    REQUIRE (session.setMonitoringEnabled (true));
+    CHECK (session.isMonitoringEnabled());
+    CHECK (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // The gate covers the MON bus as well: during the pass it is silent (the
+    // performer hears himself through the desk) and the device monitor is still off.
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    session.stop();
+
+    // Stop releases the gate: the MON bus comes back from `monitoringEnabled`, and
+    // no path re-enabled the device monitor.
+    CHECK (session.isMonitoringEnabled());
+    CHECK (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // Monitor OFF silences the bus and still leaves the device off.
+    session.setMonitoringEnabled (false);
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    session.close();
 }
 
 TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
@@ -8268,14 +8602,16 @@ TEST_CASE ("Epic 5: instrument insert on an input track spawns a MIDI track and 
     CHECK (mappingAfter.firstChannel == mappingBefore.firstChannel);
     CHECK (mappingAfter.numChannels == mappingBefore.numChannels);
 
-    // Monitoring and the wave device are still live — the measured regression.
+    // Monitoring and the wave device are still live — the measured regression. The
+    // DEVICE monitor stays off (owner decision 2026-12-10): the MON bus is the only
+    // monitoring path, so the input cannot be heard twice.
     CHECK (session.isInputConfigured());
     CHECK (session.isMonitoringEnabled());
     dm.dispatchPendingUpdates();
     auto* waveInAfter = dm.getDefaultWaveInDevice();
     REQUIRE (waveInAfter != nullptr);
     CHECK (waveInAfter->isEnabled());
-    CHECK (waveInAfter->getMonitorMode() != te::InputDevice::MonitorMode::off);
+    CHECK (waveInAfter->getMonitorMode() == te::InputDevice::MonitorMode::off);
 
     // A second instrument on the same MIDI track is still rejected (one per track).
     session.clearLastError();
@@ -8481,7 +8817,8 @@ TEST_CASE ("Epic 5: opening a session with no input track recovers a fresh Input
     auto* waveIn = dm.getDefaultWaveInDevice();
     REQUIRE (waveIn != nullptr);
     CHECK (waveIn->isEnabled());
-    CHECK (waveIn->getMonitorMode() != te::InputDevice::MonitorMode::off);
+    // Owner decision 2026-12-10: device monitoring is never our path; the MON bus is.
+    CHECK (waveIn->getMonitorMode() == te::InputDevice::MonitorMode::off);
 
     reopened.close();
 }
@@ -10499,6 +10836,107 @@ TEST_CASE ("concert session: opens a cm project read-only with tracks, roles, re
     CHECK (studioDir.getChildFile ("notes.json").existsAsFile());
 
     // FR-CM-3: the source project is untouched.
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+//==============================================================================
+// MAJOR (review 2026-12-10): a CONCERT session had no routing audit copy anywhere —
+// `writeStudioTakeNotes` refuses concert sessions and `writeConcertNotes` did not
+// carry routing at all. `<root>/studio/notes.json` must record the sends, the preset
+// used and a timestamp, WITHOUT touching `record.json`/`audiofiles` (FR-CM-3) and
+// without dropping the tracks/markers the full writer owns (D33: written, never read).
+TEST_CASE ("concert session: the routing audit copy lands in studio/notes.json")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-routing-audit");
+    const juce::String roles[] = { "mic_1", "mic_2", "room_l", "room_r" };
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { roles[0], roles[1], roles[2], roles[3] },
+                               markersJson, true);
+
+    SourceSnapshot snapshot (dir);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    juce::String error;
+    juce::ignoreUnused (error);
+
+    // A concert session's input model is empty (playback-only import), so the
+    // routing is set explicitly — the audit copy must follow whatever the Edit holds.
+    RoutingModel routing;
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+    REQUIRE (routing.addSend (rec));
+
+    Send main;
+    main.receiver = Receiver::MAIN;
+    main.source = { SourceKind::Track, 2 };
+    main.tap = Tap::PostFader;
+    REQUIRE (routing.addSend (main));
+
+    session.setRoutingModel (routing, "Concert 18ch");
+
+    auto readNotes = [&notesFile]
+    {
+        return juce::JSON::parse (notesFile.loadFileAsString());
+    };
+
+    {
+        const auto notes = readNotes();
+        REQUIRE (notes.getDynamicObject() != nullptr);
+        const auto routing = notes.getDynamicObject()->getProperty ("routing").getDynamicObject();
+        REQUIRE (routing != nullptr);
+
+        CHECK (routing->getProperty ("preset").toString() == "Concert 18ch");
+        CHECK (routing->getProperty ("changedAt").toString().isNotEmpty());
+        CHECK (routing->getProperty ("source").toString() == "edit");
+
+        const auto* sends = routing->getProperty ("sends").getArray();
+        REQUIRE (sends != nullptr);
+        CHECK (sends->size() > 0);
+
+        // The full notes writer still owns the file: the routing did not replace the
+        // imported tracks or the markers.
+        CHECK (notes.getDynamicObject()->getProperty ("tracks").getArray() != nullptr);
+        CHECK (notes.getDynamicObject()->getProperty ("tracks").getArray()->size() == 4);
+        CHECK (notes.getDynamicObject()->getProperty ("markers").getArray() != nullptr);
+    }
+
+    // A second routing change rewrites the audit copy (preset + timestamp follow).
+    RoutingModel second;
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 2 };
+    mon.gainDb = -6.0f;
+    REQUIRE (second.addSend (mon));
+    session.setRoutingModel (second, "Overdub 1 mic");
+
+    {
+        const auto notes = readNotes();
+        const auto routing = notes.getDynamicObject()->getProperty ("routing").getDynamicObject();
+        REQUIRE (routing != nullptr);
+        CHECK (routing->getProperty ("preset").toString() == "Overdub 1 mic");
+        CHECK (notes.getDynamicObject()->getProperty ("tracks").getArray()->size() == 4);
+    }
+
+    // FR-CM-3: the source session is byte-for-byte untouched (studio/ excluded).
     CHECK (snapshot.unchanged (dir));
 
     session.close();

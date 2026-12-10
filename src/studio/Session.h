@@ -39,7 +39,8 @@ namespace rrs
 
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
-                          private juce::Timer
+                          private juce::Timer,
+                          private juce::ChangeListener
     {
     public:
         explicit Session (AudioEngine&);
@@ -341,10 +342,19 @@ namespace rrs
         void deleteRoutingPreset (const juce::String& name);
 
         /** Test hooks: force/enable the MON audio mix independently of Tracktion's
-            own device monitor path (isolates the tap's mix in hosted-device tests). */
+            own device monitor path (isolates the tap's mix in hosted-device tests).
+            Not part of the shipping API — compiled only with `RRS_STUDIO_TEST_HOOKS`
+            (set on the test targets in CMakeLists.txt). */
+#if RRS_STUDIO_TEST_HOOKS
         void setMonitorMixEnabledForTest (bool);
         bool isMonitorMixActiveForTest() const;
         float monitorSendGainForTest (int hardwareInput) const;
+        /** Drives the REAL `InputTap` with one synthetic block (same code path as
+            the audio callback, including the alias guard and the atomics), so a test
+            can assert what actually lands in the output buffer. */
+        void renderMonitorBlockForTest (float* const* dst, int numDst,
+                                       const float* const* src, int numSrc, int numSamples);
+#endif
 
         /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
             it become None; the engine follows immediately and the edit is saved. */
@@ -380,7 +390,7 @@ namespace rrs
             off keeps the studio monitor live during the take. */
         void setMonitorGateEnabled (bool shouldEnable);
         bool isMonitorGateEnabled() const noexcept                      { return monitorGateEnabled; }
-        bool isMonitorGateActive() const noexcept                       { return ! gatedDevices.empty(); }
+        bool isMonitorGateActive() const noexcept                       { return monitorGateActive; }
 
         /** Brings the ENGINE in line with the model: creates a missing input track
             per model track, maps each track to its mono hardware channel (or None),
@@ -1321,6 +1331,10 @@ namespace rrs
     private:
         //==============================================================================
         void timerCallback() override;
+        /** Device-manager change: Tracktion re-creates input devices monitoring ON,
+            so the "device monitor is never our path" rule is re-asserted as soon as
+            the device list changes (message thread, asynchronous). */
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
         bool createOrOpenEdit (const juce::File&, bool loadIfExists);
 
         /** Ensures at least one input track exists, then resolves and binds the
@@ -1623,11 +1637,20 @@ namespace rrs
         /** R4b: routing sends (Edit is source of truth; notes.json is audit copy). */
         routing::RoutingModel routingModel;
         std::vector<routing::Preset> routingPresets;
+        /** The preset that produced the current routing + when it was last applied
+            (audit copy only, FR-RTM-14). Empty for a hand-edited/default routing. */
+        juce::String lastRoutingPresetName;
+        juce::String lastRoutingChangedAt;
         void loadRoutingFromEdit();
         void storeRoutingInEdit();
         void refreshMonitorMix();
         /** Drops routing sends for inputs/tracks that no longer exist. */
         void pruneRoutingToModel();
+        /** The `routing` audit block (`sends` + `preset` + `changedAt`), never read. */
+        juce::var routingAuditVar() const;
+        /** Rewrites `<…>/studio/notes.json` with the current routing: the FULL notes
+            writer for a concert/recording session, the take sidecar otherwise. */
+        void writeRoutingAuditCopy();
         /** True while `applyInputTrackModelToEngine()` drives the engine: guards the
             engine->model reconciliation inside `setTrackInputMapping` (which would
             mutate the model while that function iterates it). */
@@ -1641,17 +1664,17 @@ namespace rrs
         // --- R2b-2 model-driven recording ---
         MonitoringMode monitoringMode = MonitoringMode::studio;
         bool monitorGateEnabled = true;
-        /** A Monitor/Gate change requested WHILE a take rolls: Tracktion's
-            `setMonitorMode` calls `restartAllTransports`, which stops the recording.
-            The change is kept as intent and applied after the take. */
+        /** True between `beginMonitorGate()` and `endMonitorGate()`: the routing MON
+            bus is forced silent for the pass (the performer hears himself through
+            the desk) and restored from `monitoringEnabled` afterwards — the gate
+            never turns monitoring ON itself. */
+        bool monitorGateActive = false;
+        /** A Monitor change requested WHILE a take rolls: forcing the (never used)
+            Tracktion device monitor off calls `setMonitorMode`, whose
+            `restartAllTransports`/`stopIfRecording` would stop the recording. The
+            MON-bus half applies immediately; this safety net is deferred. */
         bool monitorApplyPending = false;
 
-        struct GatedDevice
-        {
-            tracktion::InputDevice* device = nullptr;
-            tracktion::InputDevice::MonitorMode previous = tracktion::InputDevice::MonitorMode::on;
-        };
-        std::vector<GatedDevice> gatedDevices;
         /** True between `record()` and the pass being captured (auto-stop too). */
         bool modelTakeActive = false;
         /** File names the take namer handed out during this pass (used to tell the
@@ -1663,6 +1686,11 @@ namespace rrs
         /** M6: older sessions have Tracktion's mute with no `rrsExplicitMute`.
             Copy it into the explicit flag so solo-bypass/render cannot erase it. */
         void migrateLegacyMutes();
+        /** Forced-off safety net for the Tracktion DEVICE monitor: it is never our
+            monitoring path (the routing MON bus is), but Tracktion re-creates input
+            devices monitoring ON, so every device (re)build re-asserts OFF. Skipped
+            during a take (a real mode change restarts the transports). */
+        void enforceDeviceMonitorOff();
         void beginMonitorGate();
         void endMonitorGate();
         /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
@@ -1688,13 +1716,18 @@ namespace rrs
         juce::int64 recordSerial = 0;
         int saveInvocationCount = 0;
 
-        /** Raw audio-device tap for the INPUT METERS.
+        /** Raw audio-device tap for the INPUT METERS and the MON bus.
             It reads the hardware input buffers straight from the device callback,
             so capture metering is completely independent of Tracktion's input
             instances, its playback-context rebuilds, `WaveInputDevice::enabled`
             and the monitor mode (owner bug: pressing Monitor killed the meters
             until the app was restarted). RT-safe: atomics only, no allocation,
-            no locks, no I/O. */
+            no locks, no I/O.
+            The MON write is DETERMINISTIC (owner decision 2026-12-10: the routing
+            MON bus is the ONLY monitoring path): every block overwrites every
+            output channel — mix on 0..1 when on, zeros otherwise — because JUCE
+            hands a non-first callback an uncleared shared temp buffer and sums it
+            into the real output. */
         struct InputTap final : public juce::AudioIODeviceCallback
         {
             InputTap (InputLevels& l, std::atomic<float>* trim) : levels (l), trimGain (trim) {}
@@ -1711,7 +1744,8 @@ namespace rrs
 
             void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                                    int numInputChannels,
-                                                   float* const*, int, int numSamples,
+                                                   float* const* outputChannelData,
+                                                   int numOutputChannels, int numSamples,
                                                    const juce::AudioIODeviceCallbackContext&) override;
 
             void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
