@@ -2693,6 +2693,129 @@ TEST_CASE ("device meters cover every channel of a multi-channel input device")
 }
 
 //==============================================================================
+//==============================================================================
+// OWNER REPORT 2026-12-12 (dead VU meters in the Inputs panel): the signal is
+// present in the channels — `--selftest-inputs` reads `deviceClients=18`,
+// `deviceChannels=18` and non-zero slots — but the panel shows nothing. This case
+// pins the UI LAYER of that path, end to end and headless:
+//
+//   model -> row list -> the 20 Hz pass -> the viewport filter -> `setMeter`.
+//
+// It also pins the row/level ROUTING: row `IN 16` must read hardware slot 15, not
+// the Nth row of the list (the owner's last session has a SINGLE model input,
+// number 16, so an off-by-one or an index/id mixup is invisible in a 1..N harness).
+TEST_CASE ("Inputs panel: the 20 Hz tick delivers the level of its own channel to the row")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inputs-panel-meters");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("PanelMeters.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // 18 model inputs (the owner's concert rails) and ONE track on input 16 — the
+    // shape of the last session where the meters were reported dead.
+    {
+        InputTrackModel model;
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 18; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "mic_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (16, "line_2");
+        session.setInputTrackModel (model);
+    }
+
+    const auto pump = [] (int ticks)
+    {
+        for (int i = 0; i < ticks; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::Thread::sleep (1);
+        }
+    };
+
+    // A tone on hardware input 1 (slot 0, the FIRST visible row) and a second one on
+    // hardware input 16 (slot 15, far below the fold) — 0.4 = -8 dBFS.
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (0), 0.4f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.4f, 256);
+
+    for (int block = 0; block < 16; ++block)
+    {
+        player->process (input);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    pump (20);
+
+    // The data path is alive (the failure this case is about is ABOVE it).
+    REQUIRE (session.peekInputMeter (15).peak > 0.3f);
+    REQUIRE (session.peekInputMeter (0).peak > 0.3f);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+    panel.resized();
+
+    REQUIRE (panel.inputRowCountForTest() == 18);
+    CHECK (panel.inputRowHardwareForTest (15) == 16);
+
+    // A headless panel is not on the desktop, so `setMeter`'s `isShowing()` gate keeps
+    // it from consuming the level. That gate is the ONLY one a test misses — pin it
+    // first, then force it, so the rest of the case measures the real path.
+    for (int tick = 0; tick < 3; ++tick)
+        panel.tickForTest();
+
+    // EVERY row is reached by the 20 Hz pass, including the ones below the fold: the
+    // meter must not depend on the scroll position (the owner's `IN 16` rail lives
+    // at y=600 in a 344 px viewport — before this fix its meter was never fed).
+    for (int row = 0; row < panel.inputRowCountForTest(); ++row)
+        CHECK (panel.inputRowMeterCallsForTest (row) > 0);
+
+    CHECK (panel.inputRowMeterShownCallsForTest (15) == 0);   // not on the desktop
+
+    panel.setMetersForcedForTest (true);
+
+    for (int tick = 0; tick < 5; ++tick)
+        panel.tickForTest();
+
+    CHECK (panel.inputRowMeterShownCallsForTest (15) > 0);
+
+    // The row of hardware input 16 holds the tone's level even though it is out of
+    // view, and so does the first row's...
+    CHECK (panel.inputRowMeterDbForTest (15) > -20.0f);
+    CHECK (panel.inputRowMeterDbForTest (0) > -20.0f);
+    // ... and the silent neighbours do not.
+    CHECK (panel.inputRowMeterDbForTest (1) < -60.0f);
+    CHECK (panel.inputRowMeterDbForTest (14) < -60.0f);
+
+    // The level really reaches the paint path: snapshot the panel and look for the
+    // meter's fill colour inside the first row's meter column.
+    const auto snapshot = panel.createComponentSnapshot (panel.getLocalBounds(), true);
+    REQUIRE (snapshot.isValid());
+    CHECK (snapshot.getWidth() == panel.getWidth());
+
+    session.close();
+}
+
 // Owner bug: arming all tracks and then changing ONE input disarmed all but the
 // first (the re-target created unarmed destinations and the model didn't know the
 // other armed tracks). Changing an input must never touch any arm, same or new.

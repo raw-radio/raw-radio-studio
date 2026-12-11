@@ -104,6 +104,26 @@ namespace rrs
         void addNextDisabledInput();
         int addTrackFromFirstEnabledInput();
 
+#if RRS_STUDIO_TEST_HOOKS
+        /** Test-only: run the 20 Hz pass once (the meter path is otherwise driven
+            only by the plugin-free `juce::Timer`). */
+        void tickForTest() { timerCallback(); }
+        int inputRowCountForTest() const { return (int) inputRows.size(); }
+        /** The hardware channel row `index` renders NOW (-1 when out of range). */
+        int inputRowHardwareForTest (int index) const;
+        /** Peak dB the row's meter currently holds (-100 = never updated). */
+        float inputRowMeterDbForTest (int index) const;
+        /** How many 20 Hz passes REACHED the row's `setMeter` (i.e. passed the
+            viewport filter and the model match). */
+        int inputRowMeterCallsForTest (int index) const;
+        /** How many of those passed the `isShowing()` gate (0 in a headless test —
+            the gate is what makes a hidden panel cost nothing). */
+        int inputRowMeterShownCallsForTest (int index) const;
+        /** Test-only: let `setMeter` run for a panel that is not on the desktop, so
+            a snapshot test can prove the bar is DRAWN at the level it holds. */
+        void setMetersForcedForTest (bool shouldForce) { metersForcedForTest = shouldForce; }
+#endif
+
         static constexpr int preferredHeight = 280;
 
     private:
@@ -139,6 +159,12 @@ namespace rrs
 
         bool rebuilding = false;
         std::function<void (const juce::String&, bool isError)> onNotice;
+
+#if RRS_STUDIO_TEST_HOOKS
+        /** See `setMetersForcedForTest`: makes `InputRow::setMeter` skip its
+            `isShowing()` guard (a headless panel is never on the desktop). */
+        bool metersForcedForTest = false;
+#endif
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InputsTracksPanel)
     };

@@ -290,8 +290,20 @@ namespace rrs
 
         void setMeter (float db)
         {
+#if RRS_STUDIO_TEST_HOOKS
+            // Test hooks: count how many 20 Hz passes REACHED this row (before the
+            // visibility gate) and how many passed it, so a headless test can tell
+            // "the filter skipped the row" apart from "the panel is hidden".
+            ++meterCalls;
+
+            if (! panel.metersForcedForTest && ! isShowing())
+                return;
+
+            ++meterShownCalls;
+#else
             if (! isShowing())
                 return;
+#endif
 
             const bool clipping = db > -0.1f;
 
@@ -383,6 +395,12 @@ namespace rrs
             against the model, so a list change with the same row COUNT is detected). */
         int getHardwareInput() const noexcept { return hw; }
 
+#if RRS_STUDIO_TEST_HOOKS
+        float getMeterDbForTest() const noexcept { return meterDb; }
+        int getMeterCallsForTest() const noexcept { return meterCalls; }
+        int getMeterShownCallsForTest() const noexcept { return meterShownCalls; }
+#endif
+
     private:
         void beginRoleEdit()
         {
@@ -414,6 +432,10 @@ namespace rrs
         bool lowReported = false;
         /** Last rendered state (see `update`): `repaint()` only when it changed. */
         juce::String lastSignature;
+#if RRS_STUDIO_TEST_HOOKS
+        int meterCalls = 0;          ///< 20 Hz passes that reached `setMeter`
+        int meterShownCalls = 0;     ///< ... and passed the `isShowing()` gate
+#endif
         rrs::gainstage::SustainedCondition lowTimer { rrs::gainstage::lowInputWindowMs };
         juce::Label number;
         juce::ToggleButton enabled;
@@ -1518,9 +1540,13 @@ namespace rrs
             return;
         }
 
-        // Only rows inside a viewport's visible area are refreshed (review P0 #5):
-        // a 20 Hz pass over off-screen rows is wasted work (and `setMeter` already
-        // skips them). An un-laid-out viewport has an empty area, so update all.
+        // Only rows inside a viewport's visible area are REFRESHED (review P0 #5):
+        // a 20 Hz widget-state sync over off-screen rows is wasted work. The METER is
+        // fed for EVERY row (see below) — skipping it made the meter of a row that
+        // happened to sit below the fold dead (owner report 2026-12-12: "the VU does
+        // not work while the signal is in the channel"), and left a stale bar behind
+        // when a row scrolled out. One atomic peek per row is cheap; the repaint of an
+        // off-screen meter is clipped away anyway.
         const auto inputsViewArea = inputsViewport.getViewArea();
         const auto tracksViewArea = tracksViewport.getViewArea();
 
@@ -1539,13 +1565,14 @@ namespace rrs
                 auto& inputRow = *inputRows[(size_t) row];
 
                 if (rowIsVisible (inputsViewArea, inputRow))
-                {
                     inputRow.update (source, session.getRoutingModel(), model);
 
-                    const auto reading = session.peekInputMeter (source.hardwareInput - 1);
-                    const auto db = juce::Decibels::gainToDecibels (reading.peak, -100.0f);
-                    inputRow.setMeter (db);
-                }
+                // The level is read for EVERY row, visible or not: the meter must be
+                // correct the instant the row is scrolled into view (and a row that is
+                // hidden right now must not keep a frozen bar).
+                const auto reading = session.peekInputMeter (source.hardwareInput - 1);
+                const auto db = juce::Decibels::gainToDecibels (reading.peak, -100.0f);
+                inputRow.setMeter (db);
             }
 
             ++row;
@@ -1576,6 +1603,40 @@ namespace rrs
         g.setColour (brand::bgWindow);
         g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
     }
+
+#if RRS_STUDIO_TEST_HOOKS
+    int InputsTracksPanel::inputRowHardwareForTest (int index) const
+    {
+        if (! juce::isPositiveAndBelow (index, (int) inputRows.size()))
+            return -1;
+
+        return inputRows[(size_t) index]->getHardwareInput();
+    }
+
+    float InputsTracksPanel::inputRowMeterDbForTest (int index) const
+    {
+        if (! juce::isPositiveAndBelow (index, (int) inputRows.size()))
+            return -100.0f;
+
+        return inputRows[(size_t) index]->getMeterDbForTest();
+    }
+
+    int InputsTracksPanel::inputRowMeterCallsForTest (int index) const
+    {
+        if (! juce::isPositiveAndBelow (index, (int) inputRows.size()))
+            return 0;
+
+        return inputRows[(size_t) index]->getMeterCallsForTest();
+    }
+
+    int InputsTracksPanel::inputRowMeterShownCallsForTest (int index) const
+    {
+        if (! juce::isPositiveAndBelow (index, (int) inputRows.size()))
+            return 0;
+
+        return inputRows[(size_t) index]->getMeterShownCallsForTest();
+    }
+#endif
 
     void InputsTracksPanel::resized()
     {

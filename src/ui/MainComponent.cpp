@@ -4388,10 +4388,26 @@ namespace rrs
         // the engineer copies an error. Transport/zoom keep working there (that is what
         // "focus must not get in the way of the transport" means); clip-edit hotkeys do
         // NOT (typing 'd' while copying text must never duplicate a clip).
+        //
+        // And they work with ANY non-text control focused too (a transport Button, a
+        // combo, the Inputs/Tracks rows): the owner pressed Home/Fit right after
+        // clicking a toolbar button and nothing happened, which reads exactly like
+        // "the timeline zoom is broken". A `TextEditor` keeps its keys for itself
+        // (typing 'd' in a rename field must not duplicate a clip), and JUCE hands us
+        // only the keys it did not consume, so the guard is the text field alone.
         const auto* focusedComponent = juce::Component::getCurrentlyFocusedComponent();
         const bool statusLineHasFocus = focusedComponent == &statusLabel;
-        const bool transportHotkeysAllowed = (focusedComponent == this || statusLineHasFocus)
-                                             && ! pianoRoll.isVisible();
+        const bool textFieldHasFocus =
+            dynamic_cast<const juce::TextEditor*> (focusedComponent) != nullptr;
+
+        // Transport, arm, record and TIME ZOOM: global (except in the piano roll and
+        // while a text field has the keys).
+        const bool transportHotkeysAllowed = ! textFieldHasFocus && ! pianoRoll.isVisible();
+
+        // Clip edits belong to the arrangement: the arrangement (or the read-only
+        // status line) must own the focus.
+        const bool clipEditHotkeysAllowed = (focusedComponent == this || statusLineHasFocus)
+                                            && ! pianoRoll.isVisible();
 
         // Auto-repeat guard: JUCE has no repeat flag, so a hotkey that is still
         // held is ignored until keyStateChanged() sees it released.
@@ -4565,7 +4581,7 @@ namespace rrs
 
         if (! mods.isCommandDown() && ! mods.isAltDown())
         {
-            if (! statusLineHasFocus)   // see above: text selection, not clip edits
+            if (clipEditHotkeysAllowed)   // see above: text selection, not clip edits
             {
                 if (code == 's' || code == 'S') { splitSelectedAtPlayhead(); return true; }
                 if (code == 'd' || code == 'D') { duplicateSelectedClip(); return true; }

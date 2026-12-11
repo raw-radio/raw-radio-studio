@@ -7517,6 +7517,50 @@ TEST_CASE ("Inputs/Tracks model: armed-without-input is repaired on load")
     CHECK (model.validate().ok);
 }
 
+//==============================================================================
+// OWNER REPORT 2026-12-12 ("the timeline zoom no longer does anything"): the view
+// is a GLOBAL settings key, so the span fitted in a 5 h 15 min concert session
+// (`ui.timelineView.span = 18905.66` — measured in the owner's settings file) is
+// restored when a 38 s session is opened. `clamp` used to cap the span only at the
+// 6 h hardware limit, so the session stayed 498x smaller than the viewport, and
+// `+`/`-` (1.5x) or Cmd+wheel (a few percent) changed nothing a human could see.
+// "Fit the whole session" must be the WIDEST view there is.
+TEST_CASE ("Timeline view: a span carried over from a longer session collapses to the session")
+{
+    using namespace rrs::timeline_view;
+
+    // Exactly the owner's state: a 5 h 15 min span, follow off, origin 0.
+    const auto stale = fromVar (toVar (ViewState { 0.0, 18905.662145936443267, false }),
+                                fitAll (10.0));
+    REQUIRE (stale.spanSeconds == doctest::Approx (18905.66).epsilon (0.0001));
+
+    // A 37.927 s session (the owner's test edit): the view is a whole-session fit.
+    const auto fitted = clamp (stale, 37.927);
+    CHECK (fitted.spanSeconds == doctest::Approx (37.927 * 1.05));
+    CHECK (fitted.originSeconds == doctest::Approx (0.0));
+
+    // ... and one `+` press is a REAL change: half the session gone from the view.
+    const auto zoomed = zoomAt (fitted, 1.5, 19.0, 37.927);
+    CHECK (zoomed.spanSeconds == doctest::Approx (fitted.spanSeconds / 1.5));
+
+    // Zooming out stops at the fit — `-` held down can no longer walk the view into
+    // a 5-hour window where nothing is visible.
+    auto out = fitted;
+    for (int i = 0; i < 20; ++i)
+        out = zoomAt (out, 1.0 / 1.5, 19.0, 37.927);
+    CHECK (out.spanSeconds == doctest::Approx (fitted.spanSeconds));
+    CHECK (out.spanSeconds <= 37.927 * 1.05 + 1.0e-6);
+
+    // The cap never grows a span that is already tighter than the session (a real
+    // zoom-in survives a session that grows under it).
+    const auto tight = zoomAt (fitted, 4.0, 10.0, 37.927);
+    CHECK (clamp (tight, 600.0).spanSeconds == doctest::Approx (tight.spanSeconds));
+
+    // `fitAll` itself stays the widest view (no regression on Home/Fit).
+    const auto all = fitAll (37.927, true);
+    CHECK (clamp (all, 37.927).spanSeconds == doctest::Approx (all.spanSeconds));
+}
+
 TEST_CASE ("Timeline view: the recording frame update keeps the span while the session grows")
 {
     using namespace rrs::timeline_view;

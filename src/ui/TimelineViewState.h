@@ -53,13 +53,22 @@ namespace rrs::timeline_view
         return view;
     }
 
-    /** Keeps the window inside `[0, contentEnd]` with a little padding. */
+    /** Keeps the window inside `[0, contentEnd]` with a little padding.
+
+        The SPAN is capped at `contentEnd` as well: "fit the whole session" is the
+        widest useful view, so a span carried over from a LONGER session can never
+        leave the current one a sub-pixel sliver. The settings key is GLOBAL (not per
+        session), so without this cap the 5 h 15 min span fitted in a concert session
+        stayed in effect after opening a 38 s session — 498x too wide, where `+`/`-`
+        and Cmd+wheel changed nothing on screen (owner report 2026-12-12: "zoom no
+        longer does anything"). */
     inline ViewState clamp (ViewState view, double sessionLengthSeconds) noexcept
     {
-        const auto span = juce::jlimit (minViewSpanSeconds, maxViewSpanSeconds,
+        const auto contentEnd = std::max (sessionLengthSeconds, 10.0) * (1.0 + endPaddingFraction);
+        const auto span = juce::jlimit (minViewSpanSeconds,
+                                        juce::jmin (maxViewSpanSeconds, contentEnd),
                                         view.spanSeconds > 0.0 ? view.spanSeconds
                                                                : maxViewSpanSeconds);
-        const auto contentEnd = std::max (sessionLengthSeconds, 10.0) * (1.0 + endPaddingFraction);
         view.spanSeconds = span;
         view.originSeconds = juce::jlimit (0.0, juce::jmax (0.0, contentEnd - span),
                                            view.originSeconds);
