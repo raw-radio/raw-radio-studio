@@ -382,6 +382,11 @@ namespace rrs
             losing the edit silently. Returns false when the write failed. */
         bool flushPendingRoutingSave();
 
+        /** `save()` without Tracktion's own failure alert: the deferred routing flush
+            reports through `studioWarnings`/`lastError` and must not raise a second
+            (modal, and in headless runs parentless) dialog. */
+        bool saveInternal (bool warnOfFailure);
+
         /** Test hooks: force/enable the MON audio mix independently of Tracktion's
             own device monitor path (isolates the tap's mix in hosted-device tests).
             Not part of the shipping API — compiled only with `RRS_STUDIO_TEST_HOOKS`

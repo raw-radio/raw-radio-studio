@@ -5617,9 +5617,9 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     CHECK (full.badge.getX() >= full.monLevel.getRight());
     CHECK (full.badge.getRight() <= full.requiredWidth);    // nothing spills past the row
 
-    // Compact and pinned: two 20 px lines = exactly 40 px per row (a two-line row
-    // must not triple the scrolling of a single-line one; the panel's 280 px then shows
-    // five rows, and the viewport height itself is not pinned here).
+    // Compact and pinned: two 20 px lines = exactly 40 px per row. The scrolling budget
+    // ("at the panel's 280 px ~5 rows instead of 4") lives in `InputTrackLayout.h` next
+    // to the constants; this test pins only the row height, so the two cannot disagree.
     CHECK (inputRowLineHeight * 2 == 40);
 
     // A single-line row still lays out line 1 (old callers) with an empty line 2.

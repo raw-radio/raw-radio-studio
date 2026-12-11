@@ -1490,7 +1490,14 @@ namespace rrs
             self->concertTakeStartedMs = 0;
             self->resized();
 
-            self->showStatus ("Session closed.");
+            // NEW-1: a deferred save that failed while closing (a read-only share, a
+            // vanished folder) is the LAST chance to tell the user — the Edit is already
+            // destroyed, so a bare "Session closed." would hide a lost edit.
+            if (self->session.getLastError().isNotEmpty())
+                self->showStatus ("Session closed, but " + self->session.getLastError(), true);
+            else
+                self->showStatus ("Session closed.");
+
             self->refreshTransportUi();
         };
 
@@ -2309,6 +2316,23 @@ namespace rrs
 
         preloadClipThumbnails();
         pruneClipThumbnails();
+
+        // NEW-1: warnings the SESSION raised (a deferred save that could not be written,
+        // a skipped marker, …) are surfaced once instead of only being visible to whoever
+        // reads `getStudioWarnings()`. The counter also notices a cleared list (a new
+        // session starts without the previous warnings).
+        const auto warnings = session.getStudioWarnings();
+
+        if (warnings.size() < shownStudioWarnings)
+        {
+            shownStudioWarnings = warnings.size();
+        }
+        else if (warnings.size() > shownStudioWarnings)
+        {
+            showStatus (warnings[warnings.size() - 1], true);
+            shownStudioWarnings = warnings.size();
+        }
+
         refreshTransportUi();
     }
 

@@ -455,7 +455,7 @@ namespace rrs
         // so it can never leak into the next session (a stale flag would save the new Edit
         // spuriously and the old one would lose the edit). A failed write is reported
         // (`studioWarnings` + `lastError`), never swallowed.
-        flushPendingRoutingSave();
+        const auto routingFlushed = flushPendingRoutingSave();
         routingSavePending = false;
 
         masterLimiterPlugin = nullptr;
@@ -584,7 +584,13 @@ namespace rrs
         startTimerHz (10);
         lastAutosaveMs = juce::Time::getMillisecondCounterHiRes();
         refreshMetersIfNeeded();
-        clearLastError();
+
+        // NEW-2: a deferred save of the session being REPLACED must not be swallowed by
+        // the success path of the new one — the UI shows `lastError` after an open, so
+        // keeping it is how the user learns the old edit did not reach the disk.
+        if (routingFlushed)
+            clearLastError();
+
         return true;
     }
 
@@ -6969,6 +6975,11 @@ namespace rrs
     //==============================================================================
     bool Session::save()
     {
+        return saveInternal (/*warnOfFailure*/ true);
+    }
+
+    bool Session::saveInternal (bool warnOfFailure)
+    {
         if (edit == nullptr || editFile == juce::File())
             return false;
 
@@ -6978,7 +6989,10 @@ namespace rrs
 
         // A transient record-pass clip mute must never reach the file: lift it
         // for the write and reinstate it after (see withRecordPassMutesLifted).
-        withRecordPassMutesLifted ([&] { ops.save (true, true, false); });
+        // `warnOfFailure` is false for the deferred routing flush: that path reports the
+        // failure itself, and Tracktion's modal alert would be a second dialog (and, in
+        // headless runs, an alert window with no desktop to live on).
+        withRecordPassMutesLifted ([&] { ops.save (warnOfFailure, true, false); });
 
         if (! editFile.existsAsFile())
         {
@@ -7015,6 +7029,10 @@ namespace rrs
             lastError = "Failed to save the session as:\n" + file.getFullPathName();
             return false;
         }
+
+        // NEW-5: a Save-As writes the whole Edit, so it satisfies a deferred routing save
+        // exactly like `save()` does (no extra rewrite afterwards).
+        routingSavePending = false;
 
         // Retarget subsequent saves, temp versions (autosave/recovery) and
         // relative-path resolution at the new file. Without this, Tracktion keeps
@@ -7866,29 +7884,37 @@ namespace rrs
 
         routingSavePending = false;
 
-        // m4: the caller is about to destroy the Edit, so a failed write must never be
-        // silent — the change would be gone with the object. A read-only folder is the
-        // realistic failure (a vanished file is caught by `save()` itself).
-        const auto parent = editFile.getParentDirectory();
-
-        if (editFile == juce::File()
-            || (parent.isDirectory() && ! parent.hasWriteAccess()))
-        {
-            const auto message = "The routing change could not be saved to "
-                               + (editFile != juce::File() ? editFile.getFullPathName()
-                                                           : juce::String ("the session"))
-                               + ": the session folder is not writable.";
-            studioWarnings.addIfNotAlreadyThere (message);
-            lastError = message;
-            dbg ("routing: " + message);
-            return false;
-        }
-
-        if (save())
+        if (editFile == juce::File())
             return true;
 
-        const auto message = "The routing change could not be saved to "
-                           + editFile.getFullPathName() + ". " + lastError;
+        // NEW-4: never pre-judge writability — a share/ACL can make a permission check lie
+        // about a session that saves fine, so the ATTEMPT comes first.
+        const auto stampBefore = editFile.getLastModificationTime();
+        const bool saveReported = saveInternal (/*warnOfFailure*/ false);
+
+        // The rename landed: that is the only reliable success signal.
+        if (saveReported && editFile.getLastModificationTime() != stampBefore)
+            return true;
+
+        // No timestamp change: either the Edit was already clean, or the write failed
+        // silently (`save()` only notices a missing output file — Tracktion writes a temp
+        // file and renames it, and a failed rename only raises its own alert). Distinguish
+        // with a REAL write probe of the folder: an actual create+delete cannot be fooled by
+        // SMB/ACL the way a permission flag can.
+        const auto probe = editFile.getSiblingFile (".rrs-routing-save-probe");
+        const bool folderWritable = probe.replaceWithText ("probe") && probe.deleteFile();
+
+        if (saveReported && folderWritable && ! edit->hasChangedSinceSaved())
+            return true;   // nothing was pending: a clean Edit needs no write
+
+        auto message = "The routing change could not be saved to " + editFile.getFullPathName();
+
+        if (lastError.isNotEmpty())
+            message << ". " << lastError;
+
+        if (! folderWritable)
+            message << " (the session folder did not accept a write)";
+
         studioWarnings.addIfNotAlreadyThere (message);
         lastError = message;
         dbg ("routing: " + message);

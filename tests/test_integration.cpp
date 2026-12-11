@@ -4234,6 +4234,10 @@ TEST_CASE ("routing: a mid-take edit saves once after the take and never leaks")
         session.close();
         CHECK_FALSE (session.isRoutingSavePendingForTest());
 
+        // NEW-4: a normal, writable folder must NOT be rejected — the flush really wrote
+        // and reported nothing.
+        CHECK (session.getLastError().isEmpty());
+
         Session probe2 (audio);
         REQUIRE (probe2.open (fileC));
 
@@ -4756,6 +4760,28 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
     // writes twice: the model setter and the re-apply. Bounded and deterministic, not
     // per tick.
     CHECK (session.getSaveInvocationCountForTest() == beforeNone + 2);
+
+    // NEW-3: both "nothing to do" branches of `Mon` report the truth and write NOTHING.
+    const auto beforeMonOff = session.getSaveInvocationCountForTest();
+    panel.onInputMon (1, false);   // it IS in the bus (added at the top)
+    CHECK (lastNotice.containsIgnoreCase ("left the monitor bus"));
+    const auto afterMonOff = session.getSaveInvocationCountForTest();
+    CHECK (afterMonOff == beforeMonOff + 1);
+
+    panel.onInputMon (1, false);   // stale: already out
+    CHECK_FALSE (lastNoticeIsError);
+    CHECK (lastNotice.containsIgnoreCase ("is not in the monitor bus"));
+    CHECK (session.getSaveInvocationCountForTest() == afterMonOff);
+
+    const auto beforeMonOn = session.getSaveInvocationCountForTest();
+    panel.onInputMon (1, true);
+    const auto afterMonOn = session.getSaveInvocationCountForTest();
+    CHECK (afterMonOn == beforeMonOn + 1);
+
+    panel.onInputMon (1, true);    // stale: already in
+    CHECK_FALSE (lastNoticeIsError);
+    CHECK (lastNotice.containsIgnoreCase ("already in the monitor bus"));
+    CHECK (session.getSaveInvocationCountForTest() == afterMonOn);
 
     session.close();
 }
