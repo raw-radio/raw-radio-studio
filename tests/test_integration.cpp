@@ -10875,61 +10875,58 @@ TEST_CASE ("the recorded part does not move while the take grows (JIT)")
                                << " s");
     CHECK (oldDrift > 0);
 
-    // The fix, page by page: inside one page the recorded part sits on EXACTLY the
-    // same pixel, the span NEVER changes (no re-scaling), and every page flip moves the
-    // origin on by a whole number of the frozen span.
+    // The fix: the span NEVER changes (no re-scaling, so the recorded wave cannot
+    // drift) and the origin only ever moves FORWARD, one head-advance at a time — the
+    // "ribbon" pan. There is no page jump that would throw the playhead back.
     const auto sameValue = [] (double a, double b) { return std::abs (a - b) < 1.0e-6; };
 
-    double lastOrigin = -1.0, lastSpan = -1.0;
-    int xStartInPage = -1;
-    int pages = 0;
+    double lastOrigin = -1.0, lastSpan = -1.0, lastEnd = -1.0;
+    int panMoves = 0;
 
     for (const auto& s : samples)
     {
-        if (sameValue (s.span, lastSpan) && sameValue (s.origin, lastOrigin))
+        CHECK (s.span == doctest::Approx (samples.front().span));   // frozen on the first frame
+
+        if (lastOrigin < 0.0)
         {
-            CHECK (s.xStartNew == xStartInPage);   // nothing moved within the page
+            lastOrigin = s.origin;
+            lastSpan = s.span;
+            lastEnd = s.end;
             continue;
         }
 
-        if (pages > 0)
-        {
-            // A new page: the SCALE is untouched, and the origin advanced by a whole
-            // number of spans (one discrete jump, never a re-scale).
-            CHECK (s.span == doctest::Approx (lastSpan));
+        CHECK (s.span == doctest::Approx (lastSpan));
+        CHECK (s.end >= lastEnd);                                   // the head only advances
 
-            const auto steps = (s.origin - lastOrigin) / lastSpan;
-            INFO ("page step " << steps << " spans (origin " << lastOrigin << " -> " << s.origin
-                               << ", span " << s.span << ")");
-            CHECK (std::abs (steps - std::round (steps)) < 1.0e-6);
-            CHECK (steps >= 1.0);
-        }
+        // Continuous follow: never backwards, and never more than the follow window in
+        // a single frame (a page-sized jump would break this).
+        CHECK (s.origin >= lastOrigin - 1.0e-9);
+        CHECK (s.origin - lastOrigin <= s.span * TakeFrozenWindow::rightMarginFraction + 1.0e-6);
+
+        if (s.origin > lastOrigin + 1.0e-9)
+            ++panMoves;
 
         lastOrigin = s.origin;
         lastSpan = s.span;
-        xStartInPage = s.xStartNew;
-        ++pages;
+        lastEnd = s.end;
     }
 
-    INFO ("pages seen: " << pages << " (span " << lastSpan << " s)");
-    CHECK (pages >= 1);
+    INFO ("pan moves: " << panMoves << " (frozen span " << samples.front().span << " s)");
+    CHECK (lastSpan == doctest::Approx (samples.front().span));
 
-    // The take still grows to the right within the first page (its head advances).
+    // The take's left edge stays on the SAME pixel while the window does not pan (the
+    // old fit-all mapping drifted; this is the assertion that catches a re-scale).
+    for (const auto& s : samples)
+        if (sameValue (s.origin, samples.front().origin))
+            CHECK (s.xStartNew == samples.front().xStartNew);
+
+    // The take still grows to the right inside the frozen window (its head advances).
     {
         const auto first = samples.front();
-        const auto samePage = std::find_if (samples.begin(), samples.end(),
-                                            [&first, &sameValue] (const Sample& s)
-                                            { return ! sameValue (s.origin, first.origin); });
-        const auto lastInPage = samePage == samples.begin() ? samples.end() : samePage;
-
-        if (lastInPage != samples.begin())
-        {
-            const auto before = xForTime (first.end, { first.origin, first.span }, area);
-            const auto after = xForTime ((lastInPage - 1)->end,
-                                         { first.origin, first.span }, area);
-            INFO ("take head within the page: " << before << " -> " << after << " px");
-            CHECK (after > before);
-        }
+        const auto before = xForTime (first.end, { first.origin, first.span }, area);
+        const auto after = xForTime (samples.back().end, { first.origin, first.span }, area);
+        INFO ("take head inside the frozen window: " << before << " -> " << after << " px");
+        CHECK (after >= before);
     }
 
     // Pixel level: two frames of the same take at different heads drawn with the SAME
@@ -10982,9 +10979,9 @@ TEST_CASE ("the recorded part does not move while the take grows (JIT)")
     }
 
     // --- BLOCKER end to end: a NEW take after a rewind must be visible ------------
-    // The first take pushed the window to the second page (origin 30 s). A new take
-    // starting at 25 s is LEFT of that origin: without the rebuild rule the page loop
-    // could only push the origin further right and the take would be invisible.
+    // The first take shifted the window past its start. A new take starting at 25 s is
+    // LEFT of that origin: without the rebuild rule the follow pan could only push the
+    // origin further right and the take would be invisible.
     {
         session.getEdit()->getTransport().setPosition (te::TimePosition::fromSeconds (25.0));
         REQUIRE (session.record());

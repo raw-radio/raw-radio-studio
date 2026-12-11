@@ -1677,12 +1677,13 @@ TEST_CASE ("clip waveform amplitude scale, view normalisation and band layout (W
 }
 
 //==============================================================================
-// JIT: the take-frozen window state machine. This is the heart of the fix and of the
-// review's blocker: the window must stay stable inside a take (page flips aside),
-// must be REBUILT when a new take starts left of the frozen window (rewind between
-// takes — otherwise the take would sit entirely off-screen), and must be RELEASED
-// deterministically when the transport stops recording.
-TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release (JIT)")
+// JIT: the take-frozen window state machine. The window must stay STABLE inside a
+// take (the span is frozen), FOLLOW the head CONTINUOUSLY once it reaches the right
+// margin (owner: a ribbon — the head stays put, the content slides left; the old
+// whole-page jump "threw the playhead back to the start"), be REBUILT when a new take
+// starts left of the window (rewind between takes), hand control to the operator when
+// they zoom/scroll mid-take, and RELEASE deterministically when the transport stops.
+TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild and release (JIT)")
 {
     using namespace rrs::timeline_view;
 
@@ -1694,10 +1695,11 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     constexpr juce::int64 takeA = 0x1111;
     constexpr juce::int64 takeB = 0x2222;
 
-    // A take that starts a third of the way into a 30 s session, so the page boundary
-    // (30 s) is well clear of its start — the normal owner situation.
+    // A take that starts a third of the way into a 30 s session.
     constexpr double startA = 10.0;
     constexpr double span30 = 30.0;
+    constexpr double margin = TakeFrozenWindow::rightMarginFraction;   // 0.85
+    constexpr double followEdge = span30 * margin;                     // 25.5 s
 
     TakeFrozenWindow tracker;
 
@@ -1708,39 +1710,58 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     CHECK (w1.originSeconds == doctest::Approx (0.0));
     CHECK (w1.spanSeconds == doctest::Approx (span30));
 
-    // Same take, head still inside the page: an IDENTICAL window — no re-scaling, so
-    // the already-recorded part sits on exactly the same pixels even though the
+    // Same take, head still left of the margin: an IDENTICAL window — no re-scaling,
+    // so the already-recorded part sits on exactly the same pixels even though the
     // timeline length grew from 30 to 32 s.
     auto w2 = tracker.update (true, true, takeA, startA, 12.0, 32.0);
     CHECK (w2.originSeconds == doctest::Approx (w1.originSeconds));
     CHECK (w2.spanSeconds == doctest::Approx (w1.spanSeconds));
     CHECK (xOf (startA, w2) == xOf (startA, w1));
 
-    // The head passes the right edge: ONE whole page, the span unchanged.
+    // The head crosses the right margin: the window PANS to hold it at 85 %, span
+    // unchanged (no re-fit => no wave drift), and no "thrown back" jump.
     auto w3 = tracker.update (true, true, takeA, startA, 31.0, 31.0);
-    CHECK (w3.originSeconds == doctest::Approx (span30));   // exactly one span on
+    CHECK (w3.originSeconds == doctest::Approx (31.0 - followEdge));   // 5.5 s
     CHECK (w3.spanSeconds == doctest::Approx (span30));
-    CHECK (xOf (30.9, w3) > 0);                             // the head is visible again
+    CHECK (xOf (31.0, w3) > xOf (25.0, w3));       // the head moved right, not to 0
+    CHECK (xOf (31.0, w3) > 0);                    // ... and it is on screen
+    CHECK (xOf (31.0, w3) < 1000);
 
-    // A long take advances in WHOLE PAGES: the origin is always a whole number of the
-    // frozen span and the scale never changes.
+    // CONTINUOUS movement: several frames in a row advance the origin monotonically and
+    // by no more than the head actually moved; the span never changes.
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 31.0, span30);
+        double previous = t.window().originSeconds;
+
+        for (double head = 31.05; head <= 34.0; head += 0.05)
+        {
+            const auto w = t.update (true, true, takeA, startA, head, head);
+            CHECK (w.spanSeconds == doctest::Approx (span30));
+            CHECK (w.originSeconds >= previous);
+            CHECK (w.originSeconds - previous <= span30 * margin + 1.0e-9);
+            CHECK (w.originSeconds == doctest::Approx (head - followEdge));
+            CHECK (xOf (head, w) > 0);
+            previous = w.originSeconds;
+        }
+    }
+
+    // A long take keeps panning (no page lattice, no jumps): origin = head - margin.
     auto w4 = tracker.update (true, true, takeA, startA, 95.0, 95.0);
     CHECK (w4.spanSeconds == doctest::Approx (span30));
-    CHECK (w4.originSeconds == doctest::Approx (90.0));      // 30 * ceil((95-30)/30)
+    CHECK (w4.originSeconds == doctest::Approx (95.0 - followEdge));   // 69.5 s
 
-    // Still the same take: the window does NOT jump back even though the take's start
-    // is now left of it (the price of a paged window — such material is culled).
     auto w5 = tracker.update (true, true, takeA, startA, 95.4, 95.4);
-    CHECK (w5.originSeconds == doctest::Approx (90.0));
+    CHECK (w5.originSeconds == doctest::Approx (95.4 - followEdge));
     CHECK (w5.spanSeconds == doctest::Approx (span30));
 
     // --- BLOCKER: a NEW take is rebuilt so it cannot hide off-screen --------------
     // (a) a new take at a DIFFERENT start after a rewind,
-    // (b) a new take at the SAME start (the window was already paged past it).
+    // (b) a new take at the SAME start (the window was already panned past it).
     {
         TakeFrozenWindow t;
         (void) t.update (true, true, takeA, startA, 95.0, span30);
-        REQUIRE (t.window().originSeconds == doctest::Approx (90.0));
+        REQUIRE (t.window().originSeconds == doctest::Approx (95.0 - followEdge));
 
         // Stop (release), then record take B at 5 s after a rewind.
         (void) t.update (false, false, 0, 0.0, 0.0, 95.0);
@@ -1755,10 +1776,10 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     {
         TakeFrozenWindow t;
         (void) t.update (true, true, takeA, startA, 95.0, span30);
-        REQUIRE (t.window().originSeconds == doctest::Approx (90.0));
+        REQUIRE (t.window().originSeconds == doctest::Approx (95.0 - followEdge));
 
         // The SAME start, but a different take file: without the identity rule the old
-        // window (paged to 90 s) would be kept and the new take — which lives at 10 s —
+        // window (panned to ~70 s) would be kept and the take — which lives at 10 s —
         // would be invisible.
         const auto b = t.update (true, true, takeB, startA, 10.1, span30);
         CHECK (b.originSeconds == doctest::Approx (0.0));
@@ -1772,7 +1793,7 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
         const auto both = t.update (true, true, takeA, startA, 42.0, 42.0); // track B ahead
 
         CHECK (both.spanSeconds == doctest::Approx (span30));   // the take's span, unchanged
-        CHECK (both.originSeconds == doctest::Approx (30.0));   // paged once for the head
+        CHECK (both.originSeconds == doctest::Approx (42.0 - followEdge));   // 16.5 s
         CHECK (xOf (42.0, both) > 0);                           // the latest head is visible
     }
 
@@ -1807,13 +1828,43 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     {
         TakeFrozenWindow t;
         const auto rolling = t.update (true, true, takeA, startA, 31.0, span30);
-        REQUIRE (rolling.originSeconds == doctest::Approx (span30));   // already paged
+        REQUIRE (rolling.originSeconds == doctest::Approx (31.0 - followEdge));
 
         // The transport is rewound inside the take: Session clamps the head to the take
         // start, so the window simply stays where it is.
         const auto rewound = t.update (true, true, takeA, startA, startA, span30);
         CHECK (rewound.originSeconds == doctest::Approx (rolling.originSeconds));
         CHECK (rewound.spanSeconds == doctest::Approx (rolling.spanSeconds));
+    }
+
+    // --- The OPERATOR zooms mid-take: their view is frozen, auto-follow stops ------
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 20.0, span30);
+
+        // A zoom event: the base window is the operator's new one, flagged as such.
+        const auto user = t.updateWithWindow (true, true, takeA, startA, 20.0, { 8.0, 12.0 }, true);
+        CHECK (user.originSeconds == doctest::Approx (8.0));
+        CHECK (user.spanSeconds == doctest::Approx (12.0));
+        CHECK (t.isFollowSuppressed());
+
+        // The head keeps moving: the window stays put (no auto-follow) and the span is
+        // still the operator's.
+        const auto later = t.updateWithWindow (true, true, takeA, startA, 40.0, { 8.0, 12.0 });
+        CHECK (later.originSeconds == doctest::Approx (8.0));
+        CHECK (later.spanSeconds == doctest::Approx (12.0));
+
+        // Stop clears the suppression; the next take follows again.
+        (void) t.updateWithWindow (false, false, 0, 0.0, 0.0, { 0.0, 30.0 });
+        CHECK_FALSE (t.isFollowSuppressed());
+
+        const auto next = t.updateWithWindow (true, true, takeB, 5.0, 5.1, { 0.0, 30.0 });
+        CHECK_FALSE (t.isFollowSuppressed());
+        CHECK (next.originSeconds == doctest::Approx (0.0));
+
+        const auto rolled = t.updateWithWindow (true, true, takeB, 5.0, 28.0, { 0.0, 30.0 });
+        CHECK (rolled.originSeconds == doctest::Approx (28.0 - followEdge));
+        CHECK (rolled.spanSeconds == doctest::Approx (span30));
     }
 
     // --- Degenerate input never produces NaN/zero spans ---------------------------

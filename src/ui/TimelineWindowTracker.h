@@ -7,8 +7,13 @@
 // frame at 30 Hz). This tracker keeps the window STABLE for the duration of a take:
 //
 //   * the span is frozen at the value that was in effect when the take started,
-//   * when the head reaches the right edge the window advances in WHOLE PAGES — one
-//     discrete jump per page, never a continuous re-scale,
+//   * when the head reaches `rightMarginFraction` of the viewport the window PANS
+//     CONTINUOUSLY (the head is then held at that fraction and the content slides left
+//     like a ribbon) — the span never changes, so nothing is re-scaled and the recorded
+//     wave cannot drift. The old whole-page jump (owner report 2026-12-12: "the playhead
+//     is thrown back to the start and the page is repainted") is gone,
+//   * a zoom/scroll the USER makes during the take wins: the frozen window rebases onto
+//     their view once and the auto-follow stays off until the transport stops,
 //   * the freeze is REBUILT for a different take, and in particular for a take that
 //     starts LEFT of the frozen window (rewind / "go to start" between takes):
 //     without that rule the page loop could only ever push the origin right and the
@@ -45,14 +50,25 @@ namespace rrs::timeline_view
                                      fromLength (displayLength));
         }
 
+        /** Fraction of the viewport the head may reach before the window follows. 0.85
+            keeps ~15 % of look-ahead so the waveform forming at the head is visible (and
+            the ruler's last label is not glued to the edge) while the head stays on
+            screen for the whole take. */
+        static constexpr double rightMarginFraction = 0.85;
+
         /** Same state machine, but the span to freeze comes from `baseWindow`
             (the user's current zoom/pan) instead of the whole-timeline fit. R3 made
             the span a USER setting, so a take must freeze THAT span — deriving it
             from the growing session length would squeeze every clip on screen,
             exactly the re-fit R3 removed. When the take's start lies outside
-            `baseWindow`, the window is shifted minimally so the take is visible. */
+            `baseWindow`, the window is shifted minimally so the take is visible.
+
+            `userViewChanged` says the zoom/pan that produced `baseWindow` came from the
+            operator THIS event: during a frozen take it rebases the window onto their
+            choice (once) and switches the auto-follow off until the transport stops. */
         const Window& updateWithWindow (bool recording, bool takeActive, juce::int64 takeId,
-                                        double takeStart, double takeEnd, Window baseWindow)
+                                        double takeStart, double takeEnd, Window baseWindow,
+                                        bool userViewChanged = false)
         {
             if (! takeActive || takeId == 0)
             {
@@ -65,7 +81,22 @@ namespace rrs::timeline_view
 
                 frozen = false;
                 frozenTakeStart = -1.0;
+                followSuppressed = false;
                 current = baseWindow;
+                return current;
+            }
+
+            // The operator zoomed/scrolled mid-take: their window is the truth now. It
+            // becomes the frozen window and auto-follow stops until stop — otherwise the
+            // next frame would drag the view straight back off what they just chose.
+            if (userViewChanged && frozen)
+            {
+                current = baseWindow;
+
+                if (current.spanSeconds <= 0.0)
+                    current = fromLength (juce::jmax (baseWindow.spanSeconds, takeStart));
+
+                followSuppressed = true;
                 return current;
             }
 
@@ -86,6 +117,7 @@ namespace rrs::timeline_view
                 frozen = true;
                 frozenTakeId = takeId;
                 frozenTakeStart = takeStart;
+                followSuppressed = false;        // a new take follows again
                 current = baseWindow;
 
                 if (current.spanSeconds <= 0.0)
@@ -98,10 +130,21 @@ namespace rrs::timeline_view
                     current.originSeconds = juce::jmax (0.0, takeStart - margin);
             }
 
-            // Whole-page advance so the head stays visible without ever re-scaling what
-            // is already recorded.
-            while (takeEnd > current.originSeconds + current.spanSeconds)
-                current.originSeconds += current.spanSeconds;
+            // CONTINUOUS pan: once the head passes the right margin, hold it AT that
+            // margin and slide the content left. The span is untouched, so the scale
+            // never changes and the recorded wave cannot drift — this is a pan, not a
+            // re-fit. Per frame the origin moves by exactly the head's own advance, so
+            // there is no page-sized jump.
+            if (! followSuppressed)
+            {
+                const auto followEdge = current.originSeconds
+                                        + current.spanSeconds * rightMarginFraction;
+
+                if (takeEnd > followEdge)
+                    current.originSeconds = juce::jmax (0.0,
+                                                        takeEnd - current.spanSeconds
+                                                            * rightMarginFraction);
+            }
 
             return current;
         }
@@ -112,6 +155,9 @@ namespace rrs::timeline_view
         /** True while a take is holding the span frozen. */
         bool isFrozen() const noexcept             { return frozen; }
 
+        /** True when the operator zoomed/scrolled this take and auto-follow is off. */
+        bool isFollowSuppressed() const noexcept   { return followSuppressed; }
+
         /** The window the current freeze was built for (-1 when not frozen). */
         double frozenStart() const noexcept        { return frozenTakeStart; }
 
@@ -121,6 +167,7 @@ namespace rrs::timeline_view
     private:
         Window current { 0.0, 1.0 };
         bool frozen = false;
+        bool followSuppressed = false;   // the operator took over this take's view
         double frozenTakeStart = -1.0;
         juce::int64 frozenTakeId = 0;
     };

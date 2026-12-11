@@ -3617,10 +3617,18 @@ namespace rrs
         // path that actually draws the recorded take (paint() calls this every
         // frame), so the freeze is applied to what is on screen.
         const auto take = session.getActiveTakeView();
+
+        // A zoom/pan the OPERATOR made reproduces exactly the view they asked for; the
+        // tracker freezes that instead of dragging it back (and stops auto-follow until
+        // the take ends). Consumed once per event.
+        const bool userEditedView = timelineViewUserEdited;
+        timelineViewUserEdited = false;
+
         timelineWindow = timelineWindowTracker.updateWithWindow (
             session.isRecording(), take.active, take.id,
             take.startSeconds, take.endSeconds,
-            { timelineView.originSeconds, timelineView.spanSeconds });
+            { timelineView.originSeconds, timelineView.spanSeconds },
+            userEditedView);
 
         static const bool guiDebug =
             juce::SystemStats::getEnvironmentVariable ("RRS_DEBUG_GUI", "0") == "1";
@@ -3937,6 +3945,7 @@ namespace rrs
             }
 
             timelineViewInitialised = true;
+            timelineViewUserEdited = true;   // mid-take: their view wins, follow off
             persistTimelineView();
             repaint();
             return;
@@ -4371,6 +4380,7 @@ namespace rrs
             timelineView = timeline_view::zoomAt (timelineView, 1.5, anchor,
                                                   session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
+            timelineViewUserEdited = true;
             persistTimelineView();
             repaint();
             return true;
@@ -4384,6 +4394,7 @@ namespace rrs
             timelineView = timeline_view::zoomAt (timelineView, 1.0 / 1.5, anchor,
                                                   session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
+            timelineViewUserEdited = true;
             persistTimelineView();
             repaint();
             return true;
@@ -4397,6 +4408,7 @@ namespace rrs
             timelineView = timeline_view::fitAll (session.getTimelineLengthSeconds(),
                                                   timelineView.followPlayhead);
             timelineViewInitialised = true;
+            timelineViewUserEdited = true;
             persistTimelineView();
             repaint();
             showStatus ("Timeline: fit whole session.");
@@ -4418,6 +4430,7 @@ namespace rrs
                                                        session.getSelectionEndSeconds(),
                                                        session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
+            timelineViewUserEdited = true;
             persistTimelineView();
             repaint();
             showStatus ("Timeline: zoomed to the selection.");
