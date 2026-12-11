@@ -78,6 +78,9 @@ licensing/corresponding-source section).
   requirements are FR-CM-*, FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*,
   FR-MST-*, FR-AB-*, FR-RTM-*, NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in
   §3.9 / §3.10 / §3.11–§3.13 / §3.15 / §4.8–§4.10.
+- [`RECORDING_CONCERT_RUNBOOK.md`](RECORDING_CONCERT_RUNBOOK.md) — **operator runbook (Russian)**: recording
+  a live concert with the studio's native recorder through the GUI — disk space, input checks, the `Record`
+  5–8 s before the first bar (start gap ~1.8 s), HUD/status reading, device loss, `cm-record verify`, backup.
 - [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — concert-recorder soak protocol and
   gate: 2 h × 18 ch and 3 h × 32 ch runs, metrics (xruns, lost frames, channel
   lengths, size, `cm-record verify`), the `kill -9` recovery drill, the separate

@@ -175,6 +175,10 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 ## 5. Дальше по плану
 
+> **Перед боевой записью** (нативный рекордер, GUI) — операторская памятка на русском:
+> [`RECORDING_CONCERT_RUNBOOK.md`](RECORDING_CONCERT_RUNBOOK.md) (место на диске, входы, `Record` за 5–8 с
+> до музыки из-за стартового gap ~1.8 с, HUD, потеря устройства, `cm-record verify`, бэкап).
+
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
 | 0 | **Пакет NEW-1…NEW-6** (follow-up'ы `approve`-раунда `d46fa2c`, не блокировали установку): видимость провала flush в `performClose`/`createOrOpenEdit`, тест no-op `onInputMon`, `save()` вместо pre-check `hasWriteAccess()`, `saveAs()` сбрасывает флаг, формулировка теста. Отдельным пакетом со своим ревью | FR-RTM-14, FR-RTM-11, D33 | `src/ui/MainComponent.cpp`, `src/studio/Session.cpp`, `tests/*` |
