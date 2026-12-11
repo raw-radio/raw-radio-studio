@@ -521,6 +521,17 @@ namespace rrs
         int lastShownWarningSeq = 0;
         int shownWarningSessionSerial = -1;
 
+        /** LIVE concert-take HUD (R2-A safety): elapsed / channels / xrun / free disk,
+            read from the recorder on the message thread and painted into the status line.
+            `recordHudRecorder` identifies the take (a new object = reset the alert), and the
+            rejected `recordHudAlertShown` makes the device-lost alert fire ONCE. */
+        void updateRecordHud();
+        juce::String lastRecordHudText;
+        juce::int64 recordHudFreeBytes = -1;
+        juce::int64 recordHudDiskMs = 0;
+        bool recordHudAlertShown = false;
+        const ConcertRecorder* recordHudRecorder = nullptr;
+
         /** Lane rectangles in `trackLaneArea`, engine-track order (FR-REC-2:
             click a lane to arm/disarm it). Computed with `laneScrollOffsetY` and
             `trackHeightPreset` so paint() and every hit-test share one mapping. */

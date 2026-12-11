@@ -5,6 +5,7 @@
 #include "studio/AppPaths.h"
 #include "studio/ConcertRecordSetup.h"
 #include "ui/ConcertRecordDialog.h"
+#include "ui/RecordHudModel.h"
 #include "studio/AudioImport.h"
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
@@ -2326,6 +2327,70 @@ namespace rrs
     }
 
     //==============================================================================
+    void MainComponent::updateRecordHud()
+    {
+        const auto* recorder = session.getConcertRecorder();
+
+        // A new recorder object is a new take: the alert may fire again.
+        if (recorder != recordHudRecorder)
+        {
+            recordHudRecorder = recorder;
+            recordHudAlertShown = false;
+            recordHudFreeBytes = -1;
+            recordHudDiskMs = 0;
+            lastRecordHudText.clear();
+        }
+
+        if (recorder == nullptr)
+            return;
+
+        const auto nowMs = juce::Time::currentTimeMillis();
+
+        // Free space is the only expensive probe (a network share answers slowly): at most
+        // once every two seconds, on the message thread. Nothing here touches the audio
+        // callback - the recorder itself is read-only (`getXrunCount` & co are counters).
+        if (recordHudDiskMs == 0 || nowMs - recordHudDiskMs >= 2000)
+        {
+            recordHudDiskMs = juce::jmax ((juce::int64) 1, nowMs);
+
+            const auto root = session.getConcertSessionRoot();
+            recordHudFreeBytes = root != juce::File() ? root.getBytesFreeOnVolume() : -1;
+        }
+
+        recordhud::State state;
+        state.active = recorder->isActive();
+        state.deviceLost = recorder->wasDeviceLost();
+        state.interrupted = recorder->wasInterrupted();
+        state.channels = (int) recorder->getPlan().getChannels().size();
+        state.xruns = recorder->getXrunCount();
+        state.freeBytes = recordHudFreeBytes;
+
+        const auto firstFrameMs = recorder->getFirstFrameTimeMs();
+        state.elapsedMs = firstFrameMs > 0 ? nowMs - firstFrameMs : 0;
+
+        const auto text = recordhud::formatHud (state);
+
+        if (text != lastRecordHudText)
+        {
+            lastRecordHudText = text;
+            showStatus (text, false);   // neutral: a live read-out, not an error
+        }
+
+        if (recordhud::shouldShowDeviceLostAlert (state.deviceLost, recordHudAlertShown))
+        {
+            recordHudAlertShown = true;
+
+            juce::NativeMessageBox::showAsync (
+                juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::WarningIcon)
+                    .withTitle ("Recording stopped: audio device lost")
+                    .withMessage (recordhud::deviceLostAlertText (state))
+                    .withButton ("OK"),
+                nullptr);
+        }
+    }
+
+    //==============================================================================
     void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     {
         // The track/clip set changed (Epic 8 phase 2): forget the live takes when
@@ -2356,6 +2421,9 @@ namespace rrs
 
         if (! newWarnings.isEmpty())
             showStatus (newWarnings[newWarnings.size() - 1], true);
+
+        // The device-lost finalize arrives as a change message; pick it up here too.
+        updateRecordHud();
 
         refreshTransportUi();
     }
@@ -2633,6 +2701,10 @@ namespace rrs
         const double dt = lastLaneMeterMs > 0.0 ? (now - lastLaneMeterMs) / 1000.0 : 1.0 / 30.0;
         lastLaneMeterMs = now;
         pumpMeters (dt);
+
+        // R2-A safety: a live concert take shows its health (elapsed / channels / xrun /
+        // free disk) and raises the device-lost alert once (see `updateRecordHud`).
+        updateRecordHud();
 
         if (++uiRefreshTicks >= 3)
         {

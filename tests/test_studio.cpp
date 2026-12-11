@@ -21,6 +21,7 @@
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
+#include "ui/RecordHudModel.h"
 #include "ui/RoutingListModel.h"
 #include "studio/MonitorLimiter.h"
 #include "studio/InputTrackModel.h"
@@ -5626,6 +5627,83 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     const auto oneLine = layoutInputRow ({ 0, 0, required, inputRowLineHeight }, roleWidth);
     CHECK (oneLine.rec.isEmpty());
     CHECK (oneLine.number.getWidth() == rowNumberWidth);
+}
+
+TEST_CASE ("record HUD: elapsed, free-space head-room, one-shot device-lost alert")
+{
+    using namespace rrs::recordhud;
+
+    // Elapsed: MM:SS, H:MM:SS past an hour, never negative.
+    CHECK (formatElapsed (0) == "0:00");
+    CHECK (formatElapsed (-5000) == "0:00");
+    CHECK (formatElapsed (59000) == "0:59");
+    CHECK (formatElapsed (65000) == "1:05");
+    CHECK (formatElapsed (3600000) == "1:00:00");
+    CHECK (formatElapsed (3725000) == "1:02:05");
+
+    // Free space.
+    CHECK (formatBytes (-1) == "?");
+    CHECK (formatBytes (512 * 1024 * 1024) == "512 MB");
+    CHECK (formatBytes ((juce::int64) (42.1 * 1024.0 * 1024.0 * 1024.0)) == "42.1 GB");
+
+    // 18 channels, 24-bit / 48 kHz = 155.52 MB per minute.
+    CHECK (recordBytesPerMinute (18) == 155520000);
+    CHECK (recordBytesPerMinute (0) == 0);
+    CHECK (recordBytesPerMinute (-3) == 0);
+
+    // Head-room: exactly ten minutes of space is NOT enough for ten more (10 % margin).
+    const auto perMinute = recordBytesPerMinute (18);
+    CHECK_FALSE (hasRoomForMinutes (perMinute * 10, 18, 10.0));
+    CHECK (hasRoomForMinutes ((juce::int64) ((double) (perMinute * 10) * 1.1) + 1, 18, 10.0));
+    CHECK (hasRoomForMinutes (-1, 18, 10.0));       // unknown: no false alarm
+    CHECK (hasRoomForMinutes (0, 0, 10.0));         // no channels: nothing to need
+
+    // The live line.
+    State state;
+    state.active = true;
+    state.elapsedMs = 754000;                        // 12:34
+    state.channels = 18;
+    state.xruns = 2;
+    state.freeBytes = (juce::int64) (42.1 * 1024.0 * 1024.0 * 1024.0);
+
+    const auto hud = formatHud (state);
+    CHECK (hud.startsWith ("REC "));
+    CHECK (hud.contains ("12:34"));
+    CHECK (hud.contains ("18 ch"));
+    CHECK (hud.contains ("xrun 2"));
+    CHECK (hud.contains ("free 42.1 GB"));
+    CHECK_FALSE (hud.contains ("LOW DISK"));
+    CHECK_FALSE (hud.contains ("DEVICE LOST"));
+
+    // After a loss the head says so (the take was finalized degraded).
+    state.active = false;
+    state.deviceLost = true;
+    CHECK (formatHud (state).startsWith ("REC DEVICE LOST"));
+
+    // Low disk: one minute of room left for an 18-channel take.
+    state.deviceLost = false;
+    state.active = true;
+    state.freeBytes = perMinute;
+    CHECK (formatHud (state).contains ("LOW DISK"));
+
+    // Unknown disk space never claims a shortage.
+    state.freeBytes = -1;
+    CHECK_FALSE (formatHud (state).contains ("LOW DISK"));
+
+    // One alert per take.
+    CHECK (shouldShowDeviceLostAlert (true, false));
+    CHECK_FALSE (shouldShowDeviceLostAlert (true, true));
+    CHECK_FALSE (shouldShowDeviceLostAlert (false, false));
+
+    // The alert body: ASCII, says the files are safe, says it does not resume.
+    const auto text = deviceLostAlertText (state);
+    CHECK (text.contains ("degraded"));
+    CHECK (text.contains ("record.json"));
+    CHECK (text.contains ("concert session"));
+    CHECK (text.contains ("does not resume"));
+
+    for (auto character : text)
+        CHECK ((int) character < 128);
 }
 
 TEST_CASE ("routing lists: record state, free channel, monitor toggle, level steps, badges")
