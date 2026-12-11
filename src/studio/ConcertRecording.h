@@ -284,6 +284,11 @@ namespace rrs
             /** Frames lost to gaps AFTER the startup window: the performance lost audio
                 in the middle of the set, which stays `degraded` / `interrupted`. */
             juce::int64 lateGapFrames = 0;
+            /** An interruption (the engine discarded the segment) happened AFTER the
+                startup window. The measured gap can be ZERO there (a restarted segment
+                that never produced a frame writes no `take.gap`), so this signal keeps
+                such a hole a degradation (review D2). */
+            bool interruptedAfterWindow = false;
             /** Stream gaps the recorder reported. TELEMETRY ONLY: the count is derived
                 from the wall clock (`expected - written`), so a stalled message thread
                 also shows up here — it never makes a take `degraded` (review M2). */
@@ -324,10 +329,20 @@ namespace rrs
         juce::int64 getStartGapFrames() const;
 
         /** Window (seconds from the timeline start) inside which a restart is the engine's
-            post-start rebuild: 3 s — the observed artefact lands at ~0.9 s and loses
-            ~1.8 s, and 3 s is far below any musically meaningful start of a concert while
-            still comfortably covering a slow device-list rebuild. */
-        static constexpr double startGapWindowSeconds = 3.0;
+            post-start rebuild: 5 s. The observed artefact starts at ~0.9 s and ends at
+            ~2.7 s, and a 3 s window left only 267 ms of margin against a 100 ms tick — one
+            slower rebuild would have made the take `degraded` again (review D5). The first
+            five seconds of a concert are count-in / room noise, so nothing musical can be
+            lost there. */
+        static constexpr double startGapWindowSeconds = 5.0;
+
+        /** Splits restart gaps by the startup window (`startGapWindowSeconds`): frames
+            whose gap starts AND ends inside it go to `startGapFrames`, everything else to
+            `lateGapFrames` (a gap that starts inside and ends OUTSIDE is late). Pure, so
+            the boundary is unit-tested (review D6). */
+        static void splitGapsByWindow (const std::vector<Gap>& gaps, int sampleRate,
+                                       juce::int64& startGapFrames,
+                                       juce::int64& lateGapFrames);
 
         /** Finalises: `files[]` (frames/bytes/sha256), `clips[]`, `summary`,
             the `stop` event and the final `record.json`. `status` is `completed`
@@ -477,6 +492,9 @@ namespace rrs
         juce::int64 droppedFrames = 0;
         juce::int64 lossAtMs = 0;
         juce::int64 framesAtLoss = 0;
+        /** Take frames at the FIRST interruption (-1 = none): tells a startup restart
+            from a hole in the middle of the set even when no gap was measurable. */
+        juce::int64 firstInterruptFrame = -1;
         juce::int64 segmentStartMs = 0;
         juce::int64 segmentEmptySinceMs = 0;
         std::vector<Gap> gaps;

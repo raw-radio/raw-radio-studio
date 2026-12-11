@@ -929,20 +929,28 @@ namespace rrs
             return;
         }
 
-        auto model = session.getInputTrackModel();
-
-        if (! model.setTrackName (trackIndex, checked.value))
+        // D1: a narrow rename — the generic model setter re-derives track identity and
+        // would drop the channel's MON cells (a concert rail has no engineItemID).
+        if (! session.renameInputTrack (trackIndex, checked.value))
         {
-            report ("The name of track " + juce::String (trackIndex) + " could not be set.",
+            report (session.getLastError().isNotEmpty()
+                        ? session.getLastError()
+                        : "The name of track " + juce::String (trackIndex) + " could not be set.",
                     true);
-            refreshStructure();
+            refreshStructure();     // put the old label back
             return;
         }
 
-        applyModel (model);
+        // D7: ONE honest message. Mid-take the name is STORED and the engine label follows
+        // after the pass; the panel no longer prints "renamed" next to the generic
+        // "cannot change inputs/arm while a take is recording" notice.
         report ("Track " + juce::String (trackIndex) + " name: " + checked.value
-                    + " (future takes only; recorded files keep their names).",
+                    + (session.isRecording()
+                           ? " (saved; applies after the take stops)."
+                           : " (future takes only; recorded files keep their names)."),
                 false);
+
+        refreshStructure();
     }
 
     void InputsTracksPanel::onInputTrim (int hardwareInput, float db, bool persist)

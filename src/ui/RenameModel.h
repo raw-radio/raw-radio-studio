@@ -70,18 +70,40 @@ namespace rrs::rename
         return result;
     }
 
-    /** MODEL track name: trimmed, control characters and doubled spaces removed, length
-        bounded (`maxTrackNameLength`), non-empty, unique among the other tracks. */
+    /** Characters `juce::File::createLegalFileName` would rewrite: refusing them keeps the
+        take file name mapping back to its track (`_<track>_Take_`, used by recovery). */
+    inline juce::String forbiddenTrackNameChars()
+    {
+        return "\\/:*?\"<>|";
+    }
+
+    /** MODEL track name: fully trimmed, ALL control characters removed (not just CR/LF/TAB),
+        length bounded (`maxTrackNameLength`), non-empty, unique among the other tracks, and
+        free of the characters JUCE would rewrite into `_`. */
     inline Result checkTrackName (const juce::String& raw, const juce::StringArray& otherNames)
     {
         Result result;
 
-        auto name = raw.removeCharacters ("\r\n\t");
-        name = name.replace ("  ", " ").trim();
+        juce::String name;
 
-        // Collapse any remaining runs of spaces (the loop above only handles pairs once).
+        for (auto character : raw)
+            if (character >= 32 && character != 127)
+                name += juce::String::charToString (character);
+
+        // Collapse runs of spaces left behind by the filtering.
         while (name.contains ("  "))
             name = name.replace ("  ", " ");
+
+        name = name.trim();
+
+        // D8: `createLegalFileName` turns these into '_', which breaks the
+        // `_<track>_Take_` match used by the orphan-take recovery — refuse, don't rewrite.
+        for (auto character : name)
+            if (forbiddenTrackNameChars().containsChar (character))
+            {
+                result.error = "A track name cannot contain \\ / : * ? \" < > |.";
+                return result;
+            }
 
         if (name.isEmpty())
         {

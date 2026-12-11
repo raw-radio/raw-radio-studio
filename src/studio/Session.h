@@ -431,6 +431,16 @@ namespace rrs
         bool isRoutingSavePendingForTest() const noexcept { return routingSavePending; }
 #endif
 
+        /** Renames a MODEL track (inline editor). Narrow on purpose: only the name
+            changes — NO model-set identity diff, NO `remapTrackSources`, NO routing
+            rewrite. The generic `setInputTrackModel` derives track identity from
+            `engineItemID` (else name+input), and a concert rail has no itemID, so a rename
+            through it looks like "track removed + inserted" and the channel's MON cells
+            are dropped (review D1). `storeInputTrackModelInEdit` + the engine track name
+            follow; mid-take the engine label is deferred to after the pass
+            (`applyPendingTrackRenames`), the model is stored at once. */
+        bool renameInputTrack (int modelTrackIndex, const juce::String& name);
+
         /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
             it become None; the engine follows immediately and the edit is saved. */
         bool removeInput (int hardwareInput);
@@ -1747,6 +1757,14 @@ namespace rrs
         void markRoutingEdited();
         /** A routing `save()` was deferred because a pass was rolling. */
         bool routingSavePending = false;
+        /** Track renames whose ENGINE label waits for the transport to stop. */
+        struct PendingTrackRename
+        {
+            int modelIndex = 0;
+            juce::String name;
+        };
+        std::vector<PendingTrackRename> pendingTrackRenames;
+        void applyPendingTrackRenames();
         void loadRoutingFromEdit();
         void storeRoutingInEdit();
         void refreshMonitorMix();

@@ -457,6 +457,7 @@ namespace rrs
         // sticky `pendingSaveError`, never swallowed (D1/D3).
         flushPendingRoutingSave();
         routingSavePending = false;
+        pendingTrackRenames.clear();
 
         // D2: the warnings belong to the session being replaced. Cleared BEFORE anything of
         // the new session runs, so the warnings IT raises (an unreadable routing, a
@@ -2854,6 +2855,7 @@ namespace rrs
         // A routing save deferred during the take is written now that nothing rolls
         // (FR-RTM-13: the take itself is never disturbed, the edit is not lost).
         applyPendingRoutingSave();
+        applyPendingTrackRenames();
 
         // Stop holds the playhead where it stopped (owner request): it does NOT
         // rewind. Returning to 0 is the job of the dedicated Go-to-start button
@@ -9402,6 +9404,71 @@ namespace rrs
         enforceDeviceMonitorOff();
     }
 
+    bool Session::renameInputTrack (int modelTrackIndex, const juce::String& name)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session first.";
+            return false;
+        }
+
+        auto* binding = inputTrackModel.findTrack (modelTrackIndex);
+        const auto trimmed = name.trim();
+
+        if (binding == nullptr)
+        {
+            lastError = "No such track.";
+            return false;
+        }
+
+        if (trimmed.isEmpty())
+        {
+            lastError = "A track name cannot be empty.";
+            return false;
+        }
+
+        // D1: ONLY the name. A model-set would re-derive identity (`engineItemID`, else
+        // name+input), and a concert rail has no itemID — the rename would read as "track
+        // removed + inserted", `remapTrackSources` would drop the channel's MON cells and
+        // the session would be re-saved with a rebuilt monitor, even mid-take.
+        binding->name = trimmed;
+        storeInputTrackModelInEdit();
+
+        if (isRecording())
+        {
+            // Never touch the engine mid-take: the label (and the take namer) follow after
+            // the pass. The MODEL is already stored, so nothing is lost.
+            pendingTrackRenames.push_back ({ modelTrackIndex, trimmed });
+            sendChangeMessage();
+            return true;
+        }
+
+        if (const auto engineIndex = engineIndexForModelTrack (modelTrackIndex); engineIndex >= 0)
+            if (auto* track = getTrack (engineIndex))
+                track->setName (trimmed);
+
+        save();
+        sendChangeMessage();
+        return true;
+    }
+
+    void Session::applyPendingTrackRenames()
+    {
+        if (pendingTrackRenames.empty() || edit == nullptr || isRecording())
+            return;
+
+        for (auto& rename : pendingTrackRenames)
+        {
+            if (const auto engineIndex = engineIndexForModelTrack (rename.modelIndex);
+                engineIndex >= 0)
+                if (auto* track = getTrack (engineIndex))
+                    track->setName (rename.name);
+        }
+
+        pendingTrackRenames.clear();
+        sendChangeMessage();
+    }
+
     int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
     {
         if (edit == nullptr)
@@ -10543,6 +10610,9 @@ namespace rrs
 
         // A routing save deferred mid-take is written once the transport is idle.
         applyPendingRoutingSave();
+
+        // Track names stored during a take get their engine label now.
+        applyPendingTrackRenames();
 
         // Arming can only complete once the engine built its wave-device list.
         if (concertArmPending && concertRecorder != nullptr && ! isRecording())

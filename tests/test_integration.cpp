@@ -4880,10 +4880,38 @@ TEST_CASE ("inputs: a concert session locks the role but not the track name")
     REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
     CHECK (session.getInputTrackModel().findInput (1)->role == "kick");
 
+    // D1: a concert rail has NO engineItemID, so a rename through the generic model setter
+    // read as "track removed + inserted" and `remapTrackSources` dropped the channel's MON
+    // cells. Give the track a custom MON cell and prove the rename leaves the routing alone.
+    {
+        rrs::routing::Send mon;
+        mon.receiver = rrs::routing::Receiver::MON;
+        mon.source = { rrs::routing::SourceKind::Track, 1 };
+        mon.gainDb = -6.0f;
+        REQUIRE (session.updateRoutingSend (mon, /*persist*/ true));
+    }
+
+    const auto routingBefore = session.getRoutingModel();
+    REQUIRE (routingBefore.findSend (rrs::routing::Receiver::MON,
+                                    { rrs::routing::SourceKind::Track, 1 }) != nullptr);
+
     // The track name is not part of the plan: renaming is allowed (files untouched).
     panel.commitTrackName (1, "Lead");
     REQUIRE (session.getInputTrackModel().findTrack (1) != nullptr);
     CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead");
+
+    // ... and the routing is EXACTLY what it was (cell, level, no rebuild).
+    CHECK (session.getRoutingModel() == routingBefore);
+    CHECK (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
+                                              { rrs::routing::SourceKind::Track, 1 })->gainDb
+           == doctest::Approx (-6.0f));
+
+    // The rename touched no audio file and no record.json.
+    {
+        juce::Array<juce::File> wavs;
+        session.getConcertSessionRoot().findChildFiles (wavs, juce::File::findFiles, true, "*.wav");
+        CHECK (wavs.isEmpty());
+    }
 
     session.close();
 }

@@ -892,6 +892,7 @@ namespace rrs
         currentSegmentLost = false;
         lossAtMs = 0;
         framesAtLoss = 0;
+        firstInterruptFrame = -1;
         segmentStartMs = 0;
         gaps.clear();
         channels.assign (channels.size(), ChannelState {});
@@ -1160,6 +1161,10 @@ namespace rrs
                     segment.lost = true;
                     currentSegmentLost = true;
                     interrupted = true;
+
+                    if (firstInterruptFrame < 0)
+                        firstInterruptFrame = lastMinFrames;
+
                     lossAtMs = now;
                     framesAtLoss = getTakeFrames();
 
@@ -1284,6 +1289,12 @@ namespace rrs
         {
             currentSegmentLost = true;
             interrupted = true;
+
+            // No `take.gap` is written here (the segment never produced a frame), so the
+            // timeline position of the hole is the only record of WHEN it happened
+            // (review D2).
+            if (firstInterruptFrame < 0)
+                firstInterruptFrame = lastMinFrames;
 
             auto* event = new juce::DynamicObject();
             event->setProperty ("kind", "warning");
@@ -1661,16 +1672,12 @@ namespace rrs
         // post-start device-list rebuild (owner report 2026-12-11: `take.file-lost` ~0.9 s
         // in, a 1.833 s gap, all files intact) — a note, not a degradation. Anything later
         // is audio lost in the middle of the set.
-        const auto windowFrames = (juce::int64) std::ceil (startGapWindowSeconds * 48000.0);
+        splitGapsByWindow (gaps, 48000, signals.startGapFrames, signals.lateGapFrames);
 
-        for (auto& gap : gaps)
-        {
-            if (gap.startFrame <= windowFrames
-                && gap.startFrame + gap.frames <= windowFrames)
-                signals.startGapFrames += gap.frames;
-            else
-                signals.lateGapFrames += gap.frames;
-        }
+        // A hole AFTER the window with no measurable gap (the restarted segment never
+        // wrote a frame, so no `take.gap` exists) is still lost audio (review D2).
+        const auto windowFrames = (juce::int64) std::ceil (startGapWindowSeconds * 48000.0);
+        signals.interruptedAfterWindow = interrupted && firstInterruptFrame > windowFrames;
 
         juce::int64 minFrames = std::numeric_limits<juce::int64>::max();
         juce::int64 maxFrames = 0;
@@ -1727,7 +1734,8 @@ namespace rrs
         //    take is `completed` and the lost frames are reported as a warning plus
         //    `getStartGapFrames()` (the cm enum has no `start-gap` value and `summary` is
         //    closed by the schema).
-        if (signals.anyChannelMissing || signals.lengthsDiffer || signals.lateGapFrames > 0)
+        if (signals.anyChannelMissing || signals.lengthsDiffer || signals.lateGapFrames > 0
+            || signals.interruptedAfterWindow)
         {
             degradedReason = "channel-error";
             return "degraded";
@@ -1748,7 +1756,7 @@ namespace rrs
 
         // A gap AFTER the startup window, or a file the engine discarded once the take
         // already held material: real lost audio.
-        if (signals.lateGapFrames > 0)
+        if (signals.lateGapFrames > 0 || signals.interruptedAfterWindow)
             return "interrupted";
 
         if (signals.startGapFrames > 0)
@@ -1768,16 +1776,33 @@ namespace rrs
         return degradedCauseForSignals (collectFinalizeSignals());
     }
 
+    void ConcertRecorder::splitGapsByWindow (const std::vector<Gap>& gapList, int sampleRate,
+                                              juce::int64& startGapFrames,
+                                              juce::int64& lateGapFrames)
+    {
+        startGapFrames = 0;
+        lateGapFrames = 0;
+
+        const auto rate = juce::jmax (1, sampleRate);
+        const auto windowFrames = (juce::int64) std::ceil (startGapWindowSeconds * (double) rate);
+
+        for (auto& gap : gapList)
+        {
+            // Both ends must be inside: a gap that STARTS inside the window but runs past
+            // it lost audio of the performance, so it is late.
+            if (gap.startFrame <= windowFrames && gap.startFrame + gap.frames <= windowFrames)
+                startGapFrames += gap.frames;
+            else
+                lateGapFrames += gap.frames;
+        }
+    }
+
     juce::int64 ConcertRecorder::getStartGapFrames() const
     {
-        const auto windowFrames = (juce::int64) std::ceil (startGapWindowSeconds * 48000.0);
-        juce::int64 total = 0;
-
-        for (auto& gap : gaps)
-            if (gap.startFrame <= windowFrames && gap.startFrame + gap.frames <= windowFrames)
-                total += gap.frames;
-
-        return total;
+        juce::int64 startFrames = 0;
+        juce::int64 lateFrames = 0;
+        splitGapsByWindow (gaps, 48000, startFrames, lateFrames);
+        return startFrames;
     }
 
     juce::String ConcertRecorder::statusForFinalize (juce::String& degradedReason) const
@@ -2269,21 +2294,52 @@ namespace rrs
 
         // REVIEW M2: a measured stream gap is WORTH TELLING (the take may be shorter than
         // the wall clock) but it is not a degradation of the files: telemetry + warning.
+        // D3: "complete and equal-length" is only claimed when the take really is
+        // `completed`; a degraded take must not be described as intact.
+        const auto intact = status == "completed";
+
         if (xrunCount > 0)
             sessionWarnings.add ("The recorder measured " + juce::String (xrunCount)
-                                 + " stream gap(s) (xrun): the channel files are complete and "
-                                   "equal-length, but the take may be shorter than the wall "
-                                   "clock. See the journal.");
+                                 + " stream gap(s) (xrun): the take may be shorter than the wall "
+                                   "clock"
+                                 + (intact ? juce::String (", but the channel files are complete "
+                                                           "and equal-length.")
+                                           : juce::String ("."))
+                                 + " See the journal.");
 
         // OWNER REPORT 2026-12-11: every take restarts once right after the start (the
-        // engine's post-start device-list rebuild). The files are intact and equal-length,
-        // so the take is `completed` — but the lost frames are stated, not hidden.
-        if (getStartGapFrames() > 0)
-            sessionWarnings.add ("The take restarted right after the start: the first "
-                                 + juce::String ((double) getStartGapFrames() / 48000.0, 3)
-                                 + " s (" + juce::String (getStartGapFrames())
-                                 + " frames) are missing, so it is shorter than the wall clock. "
-                                   "The channel files are complete and equal-length.");
+        // engine's post-start device-list rebuild). D4: say WHERE the hole is (start..end
+        // inside the window) instead of a bare total.
+        juce::int64 startGaps = 0;
+        juce::int64 lateGaps = 0;
+        splitGapsByWindow (gaps, 48000, startGaps, lateGaps);
+
+        if (startGaps > 0)
+        {
+            juce::int64 firstFrame = -1;
+            juce::int64 lastEnd = -1;
+
+            for (auto& gap : gaps)
+            {
+                if (gap.startFrame + gap.frames > (juce::int64) std::ceil (startGapWindowSeconds * 48000.0))
+                    continue;
+
+                if (firstFrame < 0 || gap.startFrame < firstFrame)
+                    firstFrame = gap.startFrame;
+
+                lastEnd = juce::jmax (lastEnd, gap.startFrame + gap.frames);
+            }
+
+            sessionWarnings.add ("The take restarted inside the first "
+                                 + juce::String (startGapWindowSeconds, 1) + " s: "
+                                 + juce::String ((double) startGaps / 48000.0, 3)
+                                 + " s missing (gap "
+                                 + juce::String ((double) juce::jmax ((juce::int64) 0, firstFrame) / 48000.0, 3)
+                                 + "-" + juce::String ((double) juce::jmax ((juce::int64) 0, lastEnd) / 48000.0, 3)
+                                 + " s)"
+                                 + (intact ? juce::String ("; the channel files are complete and equal-length.")
+                                           : juce::String (".")));
+        }
 
         // The journal closes first, so `record.json` never lags behind it; the
         // `stop` event is appended BEFORE the document is built so

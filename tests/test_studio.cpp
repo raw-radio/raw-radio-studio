@@ -5644,6 +5644,86 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     CHECK (oneLine.number.getWidth() == rowNumberWidth);
 }
 
+TEST_CASE ("concert finalize: the startup window split and the track-name charset")
+{
+    using Signals = rrs::ConcertRecorder::FinalizeSignals;
+
+    auto finalise = [] (const Signals& signals)
+    {
+        juce::String reason;
+        const auto status = rrs::ConcertRecorder::classifyForFinalize (signals, reason);
+        return std::make_tuple (status, reason,
+                                rrs::ConcertRecorder::degradedCauseForSignals (signals));
+    };
+
+    // D6: the split itself, on the boundary. Window = 5.0 s = 240 000 frames.
+    {
+        std::vector<rrs::ConcertRecorder::Gap> gaps;
+        gaps.push_back ({ 0, 24000 });            // 0.5 s in, entirely inside
+        gaps.push_back ({ 100000, 48000 });       // 2.08-3.08 s, inside
+        gaps.push_back ({ 230000, 30000 });       // 4.79-5.42 s: STARTS inside, ENDS outside
+
+        juce::int64 startFrames = 0;
+        juce::int64 lateFrames = 0;
+        rrs::ConcertRecorder::splitGapsByWindow (gaps, 48000, startFrames, lateFrames);
+
+        CHECK (startFrames == 24000 + 48000);
+        CHECK (lateFrames == 30000);
+    }
+
+    // A gap after the window counts as late.
+    {
+        std::vector<rrs::ConcertRecorder::Gap> gaps;
+        gaps.push_back ({ 48000 * 30, 48000 * 2 });
+        juce::int64 startFrames = 0;
+        juce::int64 lateFrames = 0;
+        rrs::ConcertRecorder::splitGapsByWindow (gaps, 48000, startFrames, lateFrames);
+        CHECK (startFrames == 0);
+        CHECK (lateFrames == 48000 * 2);
+    }
+
+    // D2: an interruption AFTER the window with NO measurable gap (the restarted segment
+    // wrote no frame, so no `take.gap` exists) is still lost audio.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 60;
+        signals.interrupted = true;
+        signals.interruptedAfterWindow = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "interrupted");
+    }
+
+    // ... while an interruption inside the window stays a startup note.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 60;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "take-restart");
+    }
+
+    // D8/D9: the track-name charset. The characters `createLegalFileName` would rewrite are
+    // refused, and ALL control characters are dropped (not just CR/LF/TAB).
+    using namespace rrs::rename;
+
+    CHECK_FALSE (checkTrackName ("a/b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a:b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a*b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a?b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a\"b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a<b>c", {}).ok);
+    CHECK_FALSE (checkTrackName ("a|b", {}).ok);
+    CHECK (checkTrackName ("a/b", {}).error.contains ("\""));   // quotes the set
+
+    CHECK (checkTrackName ("Kick\u0001Drum", {}).value == "KickDrum");
+    CHECK (checkTrackName ("A\u007fB", {}).value == "AB");
+    CHECK (checkTrackName ("Room  L", {}).value == "Room L");
+}
+
 TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-lost")
 {
     using Signals = rrs::ConcertRecorder::FinalizeSignals;
