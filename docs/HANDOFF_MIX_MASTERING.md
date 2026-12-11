@@ -14,7 +14,7 @@
 | Финальный кандидат | **`7033e6f`** — `fix(record): rename keeps the routing, silence-is-not-a-gap, 5 s start window`; на нём **`approve`**. **Код заморожен до концерта**: новые пакеты — только после него |
 | HEAD ветки | `2cdffb7` — только документация поверх кандидата |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
-| CI | **финальный гейт, не per-commit** (решение владельца 2026-12-11): один прогон на кандидате перед приёмкой/мержем. **Финальный CI-прогон кандидата `7033e6f` — в работе** (`final CI run on the candidate is in progress`); предыдущий успешный — `48702243462` на `d46fa2c`. Зелёный CI — **не** `approve` |
+| CI | **финальный гейт, не per-commit** (решение владельца 2026-12-11): один прогон на кандидате перед приёмкой/мержем. **Финальный прогон — `48770631445`, `success` (17m40s), `headSha = 2cdffb7`, `workflow_dispatch`, ретраев не было:** `ubuntu` CTest **12/12** (207.93 s), `macos` **12/12** (737.30 s), `asan` **12/12** (215.33 s), `playback_selftest` зелёный во всех трёх (3.29 / 3.33 / 27.32 s), `publish` skipped (без тега). **sha256:** артефакт CI `raw-radio-studio-0.1.3-macos` (13 980 859 B) — `6de1cefc4a873eeacf9b37d4211af14470c45fd019fb703c5dba4d777e8844aa`; **установленный** локальный dmg — `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2` (13.5M). Хэши **различаются законно** — разные сборки (локальный `make-dmg.sh` vs CI-раннер, оба неподписанные, разный порядок/mtime в образе); установлен **локальный**. Зелёный CI — **не** `approve` |
 | Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **`approve`** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта; `cce64e6..7033e6f` — **`approve` на `7033e6f`**, код **заморожен до концерта** |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
@@ -205,7 +205,6 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Финальный CI-прогон кандидата `7033e6f`** — **в работе** (`final CI run on the candidate is in progress`); дождаться зелёного — это финальный гейт до приёмки/мержа | — | — |
 | 1 | **Приёмка владельцем / концерт**: сборка уже установлена (sha256 в §1), `status: completed`, `startGapSeconds ≈ 1.85`, `cm-record verify` → `ok`; итог — в `EPIC9_GAPS.md` | FR-CAP-12/13, FR-RTM-3/4/9/13 | — |
 | 2 | **Код разморозить после концерта**; новые пакеты — своим ревью (любой коммит аннулирует `approve` на `7033e6f`) | — | — |
 | 3 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
@@ -395,7 +394,8 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
   `monitorCellFor` / `stepMonitorLevel`; `src/ui/InputsTracksPanel.cpp` — тултип `Rec` «Until REC feeds
   the take writer, recording follows the arm (IN -> track)»; `Session.h` — `updateRoutingSend`,
   `updateMonitorLevel`, `persistRoutingState`; `InputsTracksPanel.h` — `preferredHeight = 280`.
-- CI: `48702243462` → `success`, `headSha = d46fa2c` (macos/ubuntu/asan 12/12); ранее `48681854331`
+- CI финального кандидата: `48770631445` → `success` (17m40s), `headSha = 2cdffb7`, все три джоба
+  12/12, `playback_selftest` зелёный, `publish` skipped; ранее `48702243462` на `d46fa2c` и `48681854331`
   на `52dc88a` и `48660681842` на `0832ac5`.
 - `git show 55de332` — восемь нитов (хук прохода, `forceDeviceMonitorOff()`, prune после `adopt`,
   `channelCount`, схемный merge, копия `previousTracks`, комментарий про нормализацию);

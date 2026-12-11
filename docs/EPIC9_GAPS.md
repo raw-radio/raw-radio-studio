@@ -1059,6 +1059,18 @@ false`; `frames` equal on all 18 (850 080 = 17.710 s), RIFF/PCM/24-bit/48 kHz, s
 `4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4`, ad-hoc unsigned, quarantine
 removed).
 
+**Final CI run — `48770631445`, `success` (17m40s), `headSha = 2cdffb7`, `workflow_dispatch`, no retries:**
+`ubuntu` CTest **12/12** (207.93 s), `macos` **12/12** (737.30 s), `asan` **12/12** (215.33 s),
+`playback_selftest` green in all three (3.29 / 3.33 / 27.32 s), `publish` skipped (no tag). Artifact
+`raw-radio-studio-0.1.3-macos` (13 980 859 B), sha256
+`6de1cefc4a873eeacf9b37d4211af14470c45fd019fb703c5dba4d777e8844aa`; the **installed** local dmg
+(13.5M) is `94ddbbed…9470f2` — the hashes differ legitimately (local `make-dmg.sh` vs the CI runner,
+both unsigned, different file order/mtimes in the image); the installed build is the **local** one.
+
+**All gates are closed:** gate 2 (Release + ASan `ctest` on the Linux machine, 12/12), gate 3
+(`approve` on `7033e6f`), gate 4 (CI `48770631445`). What remains is the **owner's acceptance** (the
+concert) and, after it, unfreezing the code.
+
 ## 8. Related
 
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — epic 9 decomposition (R1…R7 + R2b), acceptance
