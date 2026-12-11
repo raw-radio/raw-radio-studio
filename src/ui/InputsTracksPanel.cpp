@@ -31,28 +31,6 @@ namespace rrs
         }
     }
 
-    namespace
-    {
-        /** Combo popups are separate windows; their item rows default to ~14 px, which is
-            hard to hit in a dense list. One shared, stateless LookAndFeel raises them to
-            20 px (FR-RTM-10; the 40 px row itself is unaffected — the popup is a window). */
-        struct ListPopupLookAndFeel final : juce::LookAndFeel_V4
-        {
-            juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox& box,
-                                                                    juce::Label& label) override
-            {
-                return juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label)
-                    .withStandardItemHeight (20);
-            }
-        };
-
-        ListPopupLookAndFeel& listPopupLookAndFeel()
-        {
-            static ListPopupLookAndFeel instance;
-            return instance;
-        }
-    }
-
     //==============================================================================
     class InputsTracksPanel::InputRow final : public juce::Component
     {
@@ -118,10 +96,9 @@ namespace rrs
 
             assignTo.setTooltip ("Track that records this input (None = not assigned). "
                                  "One input may feed two tracks (duplicate take).");
-            // Readable popup rows: the popup is its own window, and a 14 px list entry is
-            // hard to hit (FR-RTM-10 is a list control). JUCE exposes the height only
-            // through the LookAndFeel hook.
-            assignTo.setLookAndFeel (&listPopupLookAndFeel());
+            // The popup row height (20 px) comes from the GLOBAL `BrandLookAndFeel`
+            // override: a component-local LookAndFeel would short-circuit `findColour`
+            // and paint this combo (and its menu) outside the brand palette.
             assignTo.onChange = [this]
             {
                 const auto id = assignTo.getSelectedId();
@@ -809,6 +786,24 @@ namespace rrs
     void InputsTracksPanel::onInputRec (int hardwareInput, bool shouldRecord)
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
+        const auto label = "Input " + juce::String (hardwareInput).paddedLeft ('0', 2);
+        const auto before = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
+
+        // m3: never announce an action that did not happen. A stale toggle (the cell is
+        // already in the requested state) says so and writes nothing at all.
+        if (! shouldRecord && ! before.assigned)
+        {
+            report (label + " already has no record channel.", false);
+            return;
+        }
+
+        if (shouldRecord && before.assigned)
+        {
+            report (label + " already holds record channel "
+                        + juce::String (before.recordChannel) + ".",
+                    false);
+            return;
+        }
 
         routing::Send send;
         send.receiver = routing::Receiver::REC;
@@ -820,9 +815,8 @@ namespace rrs
         // switches it back on instead of re-adding it as a duplicate).
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + (shouldRecord ? " cannot take a record channel: "
-                                        : " cannot clear its record channel: ")
+            report (label + (shouldRecord ? " cannot take a record channel: "
+                                          : " cannot clear its record channel: ")
                         + session.getLastError(),
                     true);
             return;
@@ -830,15 +824,12 @@ namespace rrs
 
         if (! shouldRecord)
         {
-            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " no longer holds a record channel.",
-                    false);
+            report (label + " no longer holds a record channel.", false);
             return;
         }
 
         const auto state = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
-        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                    + " assigns record channel " + juce::String (state.recordChannel)
+        report (label + " assigns record channel " + juce::String (state.recordChannel)
                     + " (recording still follows the arm).",
                 false);
     }
@@ -895,22 +886,37 @@ namespace rrs
     void InputsTracksPanel::onInputMon (int hardwareInput, bool shouldMonitor)
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
+        const auto label = "Input " + juce::String (hardwareInput).paddedLeft ('0', 2);
+
+        const auto* existing = session.getRoutingModel().findSend (routing::Receiver::MON,
+                                                                  source);
+        const bool monitors = existing != nullptr && existing->enabled;
+
+        // m3: a stale toggle writes nothing and says the truth instead of claiming it
+        // "left the monitor bus" when it was never in it.
+        if (shouldMonitor == monitors)
+        {
+            report (label + (shouldMonitor ? " is already in the monitor bus."
+                                           : " is not in the monitor bus."),
+                    false);
+            return;
+        }
+
         const auto send = routinglist::monitorToggleSend (session.getRoutingModel(), source,
                                                           shouldMonitor);
 
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report ("The monitor bus cannot be changed: " + session.getLastError(), true);
+            report (label + ": the monitor bus cannot be changed: " + session.getLastError(),
+                    true);
             return;
         }
 
         // Deliberate (FR-RTM-13): a MON cell NEVER turns monitoring on. Only the
         // Monitor button does, so the message says where the sound comes from.
         report (shouldMonitor
-                    ? "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                          + " is in the monitor bus. Monitoring itself stays the Monitor button."
-                    : "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                          + " left the monitor bus.",
+                    ? label + " is in the monitor bus. Monitoring itself stays the Monitor button."
+                    : label + " left the monitor bus.",
                 false);
     }
 

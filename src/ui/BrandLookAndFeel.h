@@ -19,6 +19,15 @@ namespace rrs
     public:
         BrandLookAndFeel();
 
+        /** Popup lists use 20 px rows instead of the ~16 px default (the combo label's
+            height): the routing lists are the primary UI (FR-RTM-10) and a denser menu
+            is hard to hit. Stateless — no allocation, no state, safe to call per popup.
+            Deliberately the ONE global override, so every combo keeps the brand colours
+            (`Component::findColour` short-circuits on a component's own LookAndFeel, so a
+            local one here would have replaced the whole palette). */
+        juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox&,
+                                                                juce::Label&) override;
+
     private:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BrandLookAndFeel)
     };

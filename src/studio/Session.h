@@ -377,6 +377,11 @@ namespace rrs
         /** Applies a routing `save()` that was deferred because a pass was rolling. */
         void applyPendingRoutingSave();
 
+        /** Writes a deferred routing `save()` before the Edit is destroyed (close/session
+            switch) and REPORTS a failed write (`studioWarnings` + `lastError`) instead of
+            losing the edit silently. Returns false when the write failed. */
+        bool flushPendingRoutingSave();
+
         /** Test hooks: force/enable the MON audio mix independently of Tracktion's
             own device monitor path (isolates the tap's mix in hosted-device tests).
             Not part of the shipping API — compiled only with `RRS_STUDIO_TEST_HOOKS`

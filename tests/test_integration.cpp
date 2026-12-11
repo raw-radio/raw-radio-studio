@@ -4199,7 +4199,121 @@ TEST_CASE ("routing: a mid-take edit saves once after the take and never leaks")
         CHECK (probeRec->enabled);
         probe.close();
     }
+
+    // m1: `close()` must ALSO flush a deferred save. It used to drop the flag after the
+    // Edit was destroyed, so the edit vanished whenever `hasUnsavedChanges()` was already
+    // false (any earlier save during the pass) and the unsaved-changes prompt stayed quiet.
+    {
+        const auto fileC = dir.getChildFile ("C.tracktionedit");
+        REQUIRE (session.createNew (fileC));
+
+        for (int i = 0; i < 300; ++i)
+        {
+            dm.dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+        REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+        REQUIRE (session.setTrackArmed (0, true));
+        REQUIRE (session.record());
+
+        Send rec2;
+        rec2.receiver = Receiver::REC;
+        rec2.source = { SourceKind::Input, 2 };   // the seed's other cell
+        rec2.tap = Tap::PostTrim;
+        rec2.enabled = false;
+        REQUIRE (session.updateRoutingSend (rec2, /*persist*/ true));
+        CHECK (session.isRoutingSavePendingForTest());
+
+        session.close();
+        CHECK_FALSE (session.isRoutingSavePendingForTest());
+
+        Session probe2 (audio);
+        REQUIRE (probe2.open (fileC));
+
+        const auto* cell = probe2.getRoutingModel().findSend (Receiver::REC,
+                                                             { SourceKind::Input, 2 });
+        REQUIRE (cell != nullptr);
+        CHECK_FALSE (cell->enabled);     // close() wrote the deferred edit
+        probe2.close();
+    }
 }
+
+//==============================================================================
+// m4: a deferred routing save that cannot be written must never be silent — the Edit is
+// about to be destroyed, so the change would be gone with it.
+TEST_CASE ("routing: an unwritable deferred save is reported, not lost silently")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-flush-readonly");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("ReadOnly.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+
+    auto& dm = audio.deviceManager();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setCountInMode (te::Edit::CountIn::none);
+    REQUIRE (session.record());
+
+    Send recOff;
+    recOff.receiver = Receiver::REC;
+    recOff.source = { SourceKind::Input, 1 };
+    recOff.tap = Tap::PostTrim;
+    recOff.enabled = false;
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
+    REQUIRE (session.isRoutingSavePendingForTest());
+
+    // A read-only session folder: the flush cannot write the Edit.
+    REQUIRE (dir.setReadOnly (true));
+    const auto unwritable = ! dir.hasWriteAccess();
+
+    session.close();
+
+    // Restore FIRST so the scratch folder can be cleaned up.
+    REQUIRE (dir.setReadOnly (false));
+
+    // Root (or a filesystem without permissions) cannot produce the failure: skip.
+    if (unwritable)
+    {
+        CHECK (session.getLastError().containsIgnoreCase ("could not be saved"));
+        CHECK (session.getStudioWarnings().joinIntoString ("\n")
+                   .containsIgnoreCase ("could not be saved"));
+    }
+}
+
+//==============================================================================
+// m1/deferred-save note above: the same Session is reused after `close()`.
 
 //==============================================================================
 // M3: an explicitly EMPTY routing must survive save/open (only a MISSING property
@@ -4553,6 +4667,15 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
     panel.setSize (900, 500);
     panel.refreshStructure();
 
+    juce::String lastNotice;
+    bool lastNoticeIsError = false;
+    panel.setNoticeCallback ([&lastNotice, &lastNoticeIsError] (const juce::String& message,
+                                                               bool isError)
+                             {
+                                 lastNotice = message;
+                                 lastNoticeIsError = isError;
+                             });
+
     // Bind the seeded model track to its engine track FIRST, so the `-> Track` action
     // below cannot append a track (which saves on its own) and the "one write per
     // action" assertion is about the routing list only.
@@ -4598,11 +4721,21 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
     CHECK (session.getRoutingModel().sendsFor (rrs::routing::Receiver::REC).size() == 2);
     CHECK (session.getSaveInvocationCountForTest() == beforeRec + 2);
 
-    // A stale toggle (ON while the cell is already enabled) is the model's duplicate.
+    // m3: a stale toggle says the truth and writes NOTHING (it used to announce a
+    // removal that never happened, or bounce off the model as `duplicate-send`).
     const auto afterRec = session.getSaveInvocationCountForTest();
-    panel.onInputRec (1, true);
-    CHECK (session.getLastError() == "duplicate-send");
-    CHECK (session.getSaveInvocationCountForTest() == afterRec);   // nothing written
+    panel.onInputRec (1, true);    // already holds channel 1
+    CHECK_FALSE (lastNoticeIsError);
+    CHECK (lastNotice.containsIgnoreCase ("already holds record channel"));
+    CHECK (session.getSaveInvocationCountForTest() == afterRec);
+
+    panel.onInputRec (1, false);   // switch it off ...
+    CHECK (lastNotice.containsIgnoreCase ("no longer holds a record channel"));
+    const auto afterOff = session.getSaveInvocationCountForTest();
+
+    panel.onInputRec (1, false);   // ... off again: no action, no write
+    CHECK (lastNotice.containsIgnoreCase ("already has no record channel"));
+    CHECK (session.getSaveInvocationCountForTest() == afterOff);
 
     // `-> Track` assigns the input to a MODEL track (None unbinds it again): exactly
     // one write per action (`setInputTrackModel`; the engine apply does not save).

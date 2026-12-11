@@ -453,13 +453,9 @@ namespace rrs
         // be REPLACED. Write it NOW even if the transport still rolls — `save()` lifts the
         // pass mutes itself, and the take dies with the Edit anyway — then clear the flag
         // so it can never leak into the next session (a stale flag would save the new Edit
-        // spuriously and the old one would lose the edit).
-        if (routingSavePending && edit != nullptr)
-        {
-            routingSavePending = false;
-            save();
-        }
-
+        // spuriously and the old one would lose the edit). A failed write is reported
+        // (`studioWarnings` + `lastError`), never swallowed.
+        flushPendingRoutingSave();
         routingSavePending = false;
 
         masterLimiterPlugin = nullptr;
@@ -6991,6 +6987,12 @@ namespace rrs
         }
 
         clearLastError();
+
+        // m2: the routing state lives IN the Edit, so any successful full save satisfies
+        // a deferred routing write — no second `.tracktionedit` rewrite on a natural stop
+        // (`captureModelTakes()` saves, then the timer's `applyPendingRoutingSave` is a
+        // no-op instead of writing the same file again).
+        routingSavePending = false;
         return true;
     }
 
@@ -7089,6 +7091,12 @@ namespace rrs
         // its Edit and take files still exist.
         endConcertRecording();
 
+        // m1: a routing save deferred during a take belongs to THIS Edit. `close()` is a
+        // deliberate action, so the edit must hit the disk before the Edit is destroyed —
+        // otherwise `hasUnsavedChanges()` is already false and the change would vanish
+        // without the unsaved-changes prompt ever asking.
+        const auto routingFlushed = flushPendingRoutingSave();
+
         // Drop any autosave temp version *before* the Edit goes away: a
         // deliberately-closed project must leave no stale recovery artifact
         // behind (otherwise the next launch would prompt for a resolved session).
@@ -7145,7 +7153,11 @@ namespace rrs
         // masquerade as an interrupted session.
         clearInterruptionMarker();
 
-        clearLastError();
+        // A failed deferred flush (m4) is a REAL problem about a file that now belongs to
+        // history: keep its message the user can act on instead of wiping it.
+        if (routingFlushed)
+            clearLastError();
+
         sendChangeMessage();
     }
 
@@ -7845,6 +7857,42 @@ namespace rrs
 
         routingSavePending = false;
         save();
+    }
+
+    bool Session::flushPendingRoutingSave()
+    {
+        if (! routingSavePending || edit == nullptr)
+            return true;
+
+        routingSavePending = false;
+
+        // m4: the caller is about to destroy the Edit, so a failed write must never be
+        // silent — the change would be gone with the object. A read-only folder is the
+        // realistic failure (a vanished file is caught by `save()` itself).
+        const auto parent = editFile.getParentDirectory();
+
+        if (editFile == juce::File()
+            || (parent.isDirectory() && ! parent.hasWriteAccess()))
+        {
+            const auto message = "The routing change could not be saved to "
+                               + (editFile != juce::File() ? editFile.getFullPathName()
+                                                           : juce::String ("the session"))
+                               + ": the session folder is not writable.";
+            studioWarnings.addIfNotAlreadyThere (message);
+            lastError = message;
+            dbg ("routing: " + message);
+            return false;
+        }
+
+        if (save())
+            return true;
+
+        const auto message = "The routing change could not be saved to "
+                           + editFile.getFullPathName() + ". " + lastError;
+        studioWarnings.addIfNotAlreadyThere (message);
+        lastError = message;
+        dbg ("routing: " + message);
+        return false;
     }
 
     bool Session::applyRoutingPreset (const juce::String& name, juce::String& error)
