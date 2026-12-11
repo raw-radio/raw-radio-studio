@@ -1790,8 +1790,13 @@ namespace rrs
         bool applyingInputModelToEngine = false;
         void loadInputTrackModelFromEdit();
         /** True when the edit carried a stored `rrsInputTrackModel` (even if it
-            failed to parse): the studio-default seed must never overwrite it. */
+            failed to parse). A VALID stored model — empty included — is authoritative
+            and must never be overwritten by the studio-default seed; `stored` below
+            tells "remembered empty" apart from "nothing was ever written". */
         bool hadStoredInputTrackModel = false;
+        /** The stored model was present but unreadable: the seed MUST run even though
+            `hadStoredInputTrackModel` is true (the review's "default blocked" bug). */
+        bool storedInputModelUnreadable = false;
         void storeInputTrackModelInEdit();
 
         // --- R2b-2 model-driven recording ---
@@ -1930,6 +1935,17 @@ namespace rrs
             channel, then appends. Returns the still-unmatched engine tracks. */
         juce::Array<int> syncModelWithEngineInputTracks();
 
+        /** Deletes the model rows that name an ENGINE INPUT TRACK that no longer
+            exists (after a delete / a MIDI conversion). ONLY rows with a non-empty
+            `engineItemID` are candidates: an unbound row carries no engine identity,
+            so "no live twin" cannot be proven for it — a concert/imported rail or a
+            model-only row mid-take legitimately has none (owner report 2026-12-12).
+            Works from a SNAPSHOT taken after the sync (the sync may adopt rows and
+            renumber them), removes from the highest index down (one
+            `shiftAfterTrackRemoval` per row, so every surviving row keeps its sends)
+            and returns how many rows were dropped. Studio sessions only. */
+        int prunePhantomModelTracks();
+
         /** Applies `db` to EVERY WaveInputDevice that carries the channel(s). A
             stereo-pair device and a split mono device can both carry a channel and
             only one of them is the recorder, so resolving a single device (the old
@@ -1976,7 +1992,10 @@ namespace rrs
         };
 
         std::vector<std::unique_ptr<DeviceMeterClient>> deviceMeters;
-        std::vector<tracktion::WaveInputDevice*> deviceMeterDevices;
+        /** Device pointers AND their channel counts: a rebuild can keep the pointer
+            and change the layout (18 mono -> 9 stereo), which must re-attach the
+            clients so every channel is metered. */
+        std::vector<std::pair<tracktion::WaveInputDevice*, int>> deviceMeterSignature;
         InputLevels deviceInputLevels;
 
         void syncDeviceMeters();

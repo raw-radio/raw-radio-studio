@@ -1681,8 +1681,9 @@ TEST_CASE ("clip waveform amplitude scale, view normalisation and band layout (W
 // take (the span is frozen), FOLLOW the head CONTINUOUSLY once it reaches the right
 // margin (owner: a ribbon — the head stays put, the content slides left; the old
 // whole-page jump "threw the playhead back to the start"), be REBUILT when a new take
-// starts left of the window (rewind between takes), hand control to the operator when
-// they zoom/scroll mid-take, and RELEASE deterministically when the transport stops.
+// starts left of the window (rewind between takes), ADOPT an operator zoom mid-take
+// while STILL following (a manual zoom must never freeze the head at the edge), and
+// RELEASE deterministically when the transport stops.
 TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild and release (JIT)")
 {
     using namespace rrs::timeline_view;
@@ -1837,34 +1838,54 @@ TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild a
         CHECK (rewound.spanSeconds == doctest::Approx (rolling.spanSeconds));
     }
 
-    // --- The OPERATOR zooms mid-take: their view is frozen, auto-follow stops ------
+    // --- The OPERATOR zooms mid-take: the SPAN changes, the follow CONTINUES ------
     {
         TakeFrozenWindow t;
-        (void) t.update (true, true, takeA, startA, 20.0, span30);
+        (void) t.updateWithWindow (true, true, takeA, startA, 20.0, { 0.0, span30 });
+        REQUIRE (t.window().originSeconds == doctest::Approx (0.0));
 
-        // A zoom event: the base window is the operator's new one, flagged as such.
-        const auto user = t.updateWithWindow (true, true, takeA, startA, 20.0, { 8.0, 12.0 }, true);
-        CHECK (user.originSeconds == doctest::Approx (8.0));
+        // The operator's zoom (12 s at 8 s) is adopted for the rest of the take — and
+        // the pan runs in the SAME call, so the head is at the NEW margin, not stuck.
+        const auto user = t.updateWithWindow (true, true, takeA, startA, 20.0,
+                                              { 8.0, 12.0 }, true);
         CHECK (user.spanSeconds == doctest::Approx (12.0));
-        CHECK (t.isFollowSuppressed());
+        CHECK (user.originSeconds == doctest::Approx (20.0 - 12.0 * margin));   // 9.8 s
 
-        // The head keeps moving: the window stays put (no auto-follow) and the span is
-        // still the operator's.
-        const auto later = t.updateWithWindow (true, true, takeA, startA, 40.0, { 8.0, 12.0 });
-        CHECK (later.originSeconds == doctest::Approx (8.0));
-        CHECK (later.spanSeconds == doctest::Approx (12.0));
+        // Consecutive frames: origin grows monotonically with THEIR span — the old
+        // behaviour froze it here until the next take (owner report 2026-12-12).
+        double previous = user.originSeconds;
 
-        // Stop clears the suppression; the next take follows again.
-        (void) t.updateWithWindow (false, false, 0, 0.0, 0.0, { 0.0, 30.0 });
-        CHECK_FALSE (t.isFollowSuppressed());
+        for (double head = 20.1; head <= 23.0; head += 0.1)
+        {
+            const auto w = t.updateWithWindow (true, true, takeA, startA, head, { 8.0, 12.0 });
+            CHECK (w.spanSeconds == doctest::Approx (12.0));
+            CHECK (w.originSeconds >= previous);
+            CHECK (w.originSeconds == doctest::Approx (head - 12.0 * margin));
+            previous = w.originSeconds;
+        }
 
-        const auto next = t.updateWithWindow (true, true, takeB, 5.0, 5.1, { 0.0, 30.0 });
-        CHECK_FALSE (t.isFollowSuppressed());
+        // Stop releases the freeze; the next take follows with the base span again.
+        (void) t.update (false, false, 0, 0.0, 0.0, span30);
+        CHECK_FALSE (t.isFrozen());
+
+        const auto next = t.update (true, true, takeB, 5.0, 5.1, span30);
         CHECK (next.originSeconds == doctest::Approx (0.0));
 
-        const auto rolled = t.updateWithWindow (true, true, takeB, 5.0, 28.0, { 0.0, 30.0 });
-        CHECK (rolled.originSeconds == doctest::Approx (28.0 - followEdge));
+        const auto rolled = t.update (true, true, takeB, 5.0, 28.0, span30);
+        CHECK (rolled.originSeconds == doctest::Approx (28.0 - span30 * margin));
         CHECK (rolled.spanSeconds == doctest::Approx (span30));
+    }
+
+    // Looking AHEAD of the head during a take (a scroll to the right) is allowed: the
+    // follow only pans when the head passes the margin, it never yanks the view back.
+    {
+        TakeFrozenWindow t;
+        (void) t.updateWithWindow (true, true, takeA, startA, 20.0, { 0.0, span30 });
+
+        const auto ahead = t.updateWithWindow (true, true, takeA, startA, 20.0,
+                                               { 40.0, 12.0 }, true);
+        CHECK (ahead.originSeconds == doctest::Approx (40.0));
+        CHECK (ahead.spanSeconds == doctest::Approx (12.0));
     }
 
     // --- Degenerate input never produces NaN/zero spans ---------------------------
@@ -1886,6 +1907,41 @@ TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild a
         CHECK (t.isFrozen());                                   // held, not rescaled
         CHECK (unknown.spanSeconds == doctest::Approx (span30));
     }
+}
+
+TEST_CASE ("timeline follow: a manual view change stops the pull until F")
+{
+    using namespace rrs::timeline_view;
+
+    ViewState view = fitAll (600.0, true);
+    REQUIRE (view.followPlayhead);
+
+    // Zoom in at 100 s. The span is the operator's.
+    auto zoomed = zoomAt (view, 4.0, 100.0, 600.0);
+    REQUIRE (zoomed.spanSeconds < view.spanSeconds);
+
+    // Follow ON: a head far right pulls the window (the old "zoom does nothing" bug).
+    const auto pulled = followPlayhead (zoomed, 500.0, 600.0);
+    CHECK (pulled.originSeconds > zoomed.originSeconds);
+    CHECK (pulled.spanSeconds == doctest::Approx (zoomed.spanSeconds));
+
+    // What a manual zoom/pan now does: follow OFF. The window stays exactly where the
+    // operator put it, whatever the head does.
+    zoomed.followPlayhead = false;
+    const auto stayed = followPlayhead (zoomed, 500.0, 600.0);
+    CHECK (stayed.originSeconds == doctest::Approx (zoomed.originSeconds));
+    CHECK (stayed.spanSeconds == doctest::Approx (zoomed.spanSeconds));
+
+    // The zoom itself is intact (and zooming further still works with follow off).
+    auto tighter = zoomAt (zoomed, 2.0, zoomed.originSeconds, 600.0);
+    CHECK (tighter.spanSeconds == doctest::Approx (zoomed.spanSeconds / 2.0));
+    CHECK_FALSE (tighter.followPlayhead);
+
+    // `F` re-enables it: the pull is back.
+    tighter.followPlayhead = true;
+    const auto again = followPlayhead (tighter, 500.0, 600.0);
+    CHECK (again.originSeconds > tighter.originSeconds);
+    CHECK (again.spanSeconds == doctest::Approx (tighter.spanSeconds));
 }
 
 //==============================================================================
@@ -5711,7 +5767,24 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         REQUIRE (fixed.findInput (31) != nullptr);
         CHECK (fixed.findInput (31)->enabled);
 
+        // A parse failure (no object at all) is an error.
         CHECK_FALSE (rrs::InputTrackModel {}.fromVar (juce::var(), error));
+
+        // An EMPTY model (`{}` / empty arrays) is VALID: it is what removing every
+        // track persists, and rejecting it resurrected the deleted tracks on reopen.
+        {
+            rrs::InputTrackModel empty;
+            juce::String emptyError;
+
+            auto emptyVar = juce::var (new juce::DynamicObject());
+            emptyVar.getDynamicObject()->setProperty ("version", 1);
+            emptyVar.getDynamicObject()->setProperty ("inputs", juce::Array<juce::var>());
+            emptyVar.getDynamicObject()->setProperty ("tracks", juce::Array<juce::var>());
+
+            CHECK (empty.fromVar (emptyVar, emptyError));
+            CHECK (empty.isEmpty());
+            CHECK (emptyError.isEmpty());
+        }
     }
 }
 
@@ -5764,6 +5837,8 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     CHECK (columns.arm.getRight() <= columns.meter.getX());
     CHECK (columns.number.getWidth() == rowNumberWidth);
     CHECK (columns.role.getWidth() == roleWidth);
+    // The read-only `IN 02` cell (5 mono glyphs + padding) lives on line 2.
+    CHECK (rowHardwareWidth >= 5 * 8);
 
     // A narrower row is flagged: the panel gives the row at least `requiredWidth`
     // and enables the horizontal scrollbar instead of drawing a 0-width meter.
@@ -5782,16 +5857,16 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
 
     CHECK (full.requiredHeight == inputRowLineHeight * 2);
     CHECK (full.rec.getWidth() == rowRecWidth);
-    CHECK (full.trackLabel.getWidth() == rowTrackLabelWidth);
-    CHECK (full.toTrack.getWidth() == rowTrackWidth);
+    // The input row shows its PHYSICAL channel read-only; the `-> Track` selector is
+    // gone (the link is chosen on the track row), so the columns are one less.
+    CHECK (full.hardware.getWidth() == rowHardwareWidth);
     CHECK (full.mon.getWidth() == rowMonWidth);
     CHECK (full.monLevel.getWidth() == rowMonLevelWidth);
     CHECK (full.badge.getWidth() == rowBadgeWidth);
 
     CHECK (full.rec.getY() >= full.number.getBottom());     // line 2 sits below line 1
-    CHECK (full.trackLabel.getX() >= full.rec.getRight());
-    CHECK (full.toTrack.getX() >= full.trackLabel.getRight());
-    CHECK (full.mon.getX() >= full.toTrack.getRight());
+    CHECK (full.hardware.getX() >= full.rec.getRight());
+    CHECK (full.mon.getX() >= full.hardware.getRight());
     CHECK (full.monLevel.getX() >= full.mon.getRight());
     CHECK (full.badge.getX() >= full.monLevel.getRight());
     CHECK (full.badge.getRight() <= full.requiredWidth);    // nothing spills past the row

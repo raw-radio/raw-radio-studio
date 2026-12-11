@@ -471,10 +471,12 @@ namespace rrs
                 const auto problem = session.getTrackInputProblem (index);
 
                 if (problem.isNotEmpty())
-                    showStatus ("Added " + name + " \u2014 " + problem, true);
+                    showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
+                                    + "\" \u2014 " + problem, true);
                 else
-                    showStatus ("Added " + name + " ("
-                                + juce::String (session.getNumAudioTracks()) + " tracks)");
+                    showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
+                                + "\" (" + juce::String (session.getNumAudioTracks())
+                                + " tracks)");
 
                 // OWNER: the new track must appear in the Inputs/Tracks panel at once.
                 // `addAudioTrack` now syncs the model (a re-pointed row alone would not
@@ -1598,6 +1600,11 @@ namespace rrs
             }
 
             self->inputsTracksPanel.setVisible (false);
+
+            // The closed session's rows must not survive into the next one (they would
+            // be stale shells until the next open rebuild) — review P0 #1.
+            self->inputsTracksPanel.refreshStructure();
+
             self->concertLimitMinutes = 0.0;
             self->concertTakeStartedMs = 0;
             self->resized();
@@ -2415,11 +2422,15 @@ namespace rrs
                 showStatus ("Session: " + session.getEditFile().getFullPathName());
         }
 
+        // The Inputs/Tracks panel reads the NEW session's model: rebuild it on every
+        // open (the old code did it only for a concert recording, so a studio session
+        // kept the previous session's rows — review P0 #1).
+        inputsTracksPanel.refreshStructure();
+
         // Epic 9 (R2-A3): the concert strips exist only for a recording session
         // (an imported R1 concert stays on the normal layout).
         if (session.isConcertRecordingSession())
         {
-            inputsTracksPanel.refreshStructure();
             resized();
         }
         else
@@ -2810,6 +2821,11 @@ namespace rrs
             settings->setValue ("ui.bottomShowsInputs", bottomShowsInputs);
             settings->saveIfNeeded();
         }
+
+        // Opening the Inputs/Tracks tab reads the CURRENT model (a session swap, an
+        // external `+`, a MIDI conversion may have moved it while the tab was hidden).
+        if (bottomShowsInputs)
+            inputsTracksPanel.refreshStructure();
 
         resized();
     }
@@ -3573,6 +3589,24 @@ namespace rrs
                                                        laneScrollOffsetY, trackHeightPreset);
     }
 
+    void MainComponent::noteUserTimelineViewChange()
+    {
+        timelineViewUserEdited = true;
+
+        // OUTSIDE a take the operator is now looking where they chose, so the explicit
+        // follow flag goes OFF (otherwise `followPlayhead` drags the window back to the
+        // head every frame and a zoom-in looks like it "does nothing" — owner report
+        // 2026-12-12). `F` turns it back on. During a take this is a no-op: the
+        // fingerprint tracker follows the head regardless of the flag (the take must not
+        // stop panning just because the engineer zoomed).
+        if (! session.isRecording() && timelineView.followPlayhead)
+        {
+            timelineView.followPlayhead = false;
+            persistTimelineView();
+            showStatus ("Timeline follow: OFF \u2014 press F to re-enable.");
+        }
+    }
+
     void MainComponent::refreshMarkerCache()
     {
         const auto serial = session.getSessionSerial();
@@ -3607,8 +3641,16 @@ namespace rrs
         }
 
         timelineView = timeline_view::clamp (timelineView, length);
-        timelineView = timeline_view::followPlayhead (timelineView,
-                                                      session.getPositionSeconds(), length);
+
+        // A zoom/pan the OPERATOR made reproduces exactly the view they asked for: on
+        // that frame the follow must not shift it, and the tracker below must not drag
+        // it back (it adopts it and keeps panning). Consumed once per event.
+        const bool userEditedView = timelineViewUserEdited;
+        timelineViewUserEdited = false;
+
+        if (! userEditedView)
+            timelineView = timeline_view::followPlayhead (timelineView,
+                                                          session.getPositionSeconds(), length);
 
         // JIT (owner: "waves tremble / the content squeezes while recording"): the
         // span is a USER setting (R3), and growing the session while a take rolls
@@ -3617,12 +3659,6 @@ namespace rrs
         // path that actually draws the recorded take (paint() calls this every
         // frame), so the freeze is applied to what is on screen.
         const auto take = session.getActiveTakeView();
-
-        // A zoom/pan the OPERATOR made reproduces exactly the view they asked for; the
-        // tracker freezes that instead of dragging it back (and stops auto-follow until
-        // the take ends). Consumed once per event.
-        const bool userEditedView = timelineViewUserEdited;
-        timelineViewUserEdited = false;
 
         timelineWindow = timelineWindowTracker.updateWithWindow (
             session.isRecording(), take.active, take.id,
@@ -3945,7 +3981,7 @@ namespace rrs
             }
 
             timelineViewInitialised = true;
-            timelineViewUserEdited = true;   // mid-take: their view wins, follow off
+            noteUserTimelineViewChange();
             persistTimelineView();
             repaint();
             return;
@@ -4380,7 +4416,7 @@ namespace rrs
             timelineView = timeline_view::zoomAt (timelineView, 1.5, anchor,
                                                   session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
-            timelineViewUserEdited = true;
+            noteUserTimelineViewChange();
             persistTimelineView();
             repaint();
             return true;
@@ -4394,7 +4430,7 @@ namespace rrs
             timelineView = timeline_view::zoomAt (timelineView, 1.0 / 1.5, anchor,
                                                   session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
-            timelineViewUserEdited = true;
+            noteUserTimelineViewChange();
             persistTimelineView();
             repaint();
             return true;
@@ -4408,7 +4444,7 @@ namespace rrs
             timelineView = timeline_view::fitAll (session.getTimelineLengthSeconds(),
                                                   timelineView.followPlayhead);
             timelineViewInitialised = true;
-            timelineViewUserEdited = true;
+            noteUserTimelineViewChange();
             persistTimelineView();
             repaint();
             showStatus ("Timeline: fit whole session.");
@@ -4430,7 +4466,7 @@ namespace rrs
                                                        session.getSelectionEndSeconds(),
                                                        session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
-            timelineViewUserEdited = true;
+            noteUserTimelineViewChange();
             persistTimelineView();
             repaint();
             showStatus ("Timeline: zoomed to the selection.");
@@ -4748,7 +4784,8 @@ namespace rrs
         const auto items = session.getInputChannelMenu (trackIndex);
 
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Input for " + session.getTrackName (trackIndex));
+        menu.addSectionHeader ("IN for TRK " + juce::String (trackIndex + 1) + " \""
+                               + session.getTrackName (trackIndex) + "\"");
         menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
                                        items, mapping.firstChannel,
                                        mapping.layout != InputLayout::None,
@@ -4790,7 +4827,12 @@ namespace rrs
         }
 
         selectClip (-1, -1); // the removed track's selection is gone
-        showStatus ("Removed track: " + name);
+        showStatus ("Removed TRK " + juce::String (index + 1) + " \"" + name + "\"");
+
+        // The model shrank with the engine track (Session reconciles it); the panel
+        // rebuilds from that model, so a removed track cannot linger as a phantom row.
+        inputsTracksPanel.refreshStructure();
+
         refreshTransportUi();
         repaint();
     }

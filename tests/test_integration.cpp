@@ -2631,7 +2631,18 @@ TEST_CASE ("device meters cover every channel of a multi-channel input device")
     {
         const auto diag = session.getInputMeterDiagnostics();
         CHECK (diag.deviceClients == 9);
-        CHECK (diag.deviceChannels == 18);
+        // The measurer clients are re-attached on the session's 10 Hz tick, and the
+        // device layout settles asynchronously after the channel-configuration pass,
+        // so wait (bounded) for the coverage to reach every physical channel.
+        for (int i = 0; i < 300; ++i)
+        {
+            if (session.getInputMeterDiagnostics().deviceChannels == 18)
+                break;
+
+            pump (1);
+        }
+
+        CHECK (session.getInputMeterDiagnostics().deviceChannels == 18);
     }
 
     // Hardware input 1 silent, input 2 at 0.4 (-8 dBFS). Neither track is armed
@@ -3739,9 +3750,13 @@ TEST_CASE ("panel makeup maps model row to the right engine track after an inser
     CHECK (session.getTrackMakeupDb (1) != doctest::Approx (6.0f));
 
     // Input -> MIDI shift: converting engine track 0 to MIDI drops it from
-    // `inputTrackIndices()`, but identity mapping keeps the later rows correct.
+    // `inputTrackIndices()`, and its model row no longer has a live input twin, so
+    // the delete-path prune removes it (identity `engineItemID` only). The surviving
+    // rows keep their identity mapping; row 1 is now the inserted track.
     REQUIRE (session.convertTrackToMidi (0));
-    CHECK (session.engineIndexForModelTrack (2) == engineNew);
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
+    CHECK (session.engineIndexForModelTrack (1) == engineNew);
+    CHECK (session.engineIndexForModelTrack (2) == 1);
 
     session.close();
 }
@@ -4945,6 +4960,197 @@ TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
 }
 
 //==============================================================================
+// OWNER REPORT 2026-12-12 (phantom rows): deleting a track must leave the model with
+// exactly the surviving tracks. The old code guessed the model row by `engineItemID`
+// or — for a legacy binding with an EMPTY id — by the pre-delete input-track ORDINAL;
+// a delete shifts the ordinals, so it removed the wrong row or none, and the panel
+// kept showing phantom tracks while the timeline had one lane.
+TEST_CASE ("inputs: deleting tracks reconciles the model (no phantom rows)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("remove-track-reconcile");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Remove.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    // Three input tracks through the toolbar `+` path (which binds them to the model).
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
+
+    const auto middleName = session.getTrackName (1);
+    REQUIRE (middleName.isNotEmpty());
+
+    // Delete the MIDDLE engine track: the model keeps the other two BY IDENTITY.
+    REQUIRE (session.removeAudioTrack (1));
+    CHECK (session.getNumAudioTracks() == 2);
+    CHECK (session.getInputTrackModel().getTracks().size() == 2);
+
+    for (auto& binding : session.getInputTrackModel().getTracks())
+        CHECK (binding.name != middleName);
+
+    // Delete the last remaining extra track: one track left on both sides.
+    REQUIRE (session.removeAudioTrack (session.getNumAudioTracks() - 1));
+    CHECK (session.getNumAudioTracks() == 1);
+    CHECK (session.getInputTrackModel().getTracks().size() == 1);
+    CHECK (session.getInputTrackModel().findTrack (1) != nullptr);
+
+    // Routing never points at a track that is gone.
+    for (auto& send : session.getRoutingModel().getSends())
+        if (send.source.kind == rrs::routing::SourceKind::Track)
+            CHECK (send.source.index <= (int) session.getInputTrackModel().getTracks().size());
+
+    // Persisted: the reconciled state survives save/open (no resurrection on apply).
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getNumAudioTracks() == 1);
+    CHECK (reopened.getInputTrackModel().getTracks().size() == 1);
+    reopened.close();
+}
+
+//==============================================================================
+// LEGACY (unbound) model rows carry no `engineItemID`, so identity alone cannot
+// prove that a row is a phantom. The prune is deliberately limited to identity-bound
+// rows: the sync adopts what it can by hardware, and an unbound leftover (a concert
+// rail, a model-only row mid-take) is NEVER eaten. Reconciling those is the P1
+// `reconcileInputTracks()` work, not a delete-path heuristic.
+TEST_CASE ("inputs: a delete never prunes UNBOUND legacy model rows")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("remove-track-legacy");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("LegacyRemove.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    // Simulate a session written before the model carried engine identities.
+    auto model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 3);
+
+    for (auto& binding : model.getTracks())
+        binding.engineItemID.clear();
+
+    session.setInputTrackModel (model);   // no apply: the engine is untouched
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
+
+    REQUIRE (session.removeAudioTrack (1));
+    CHECK (session.getNumAudioTracks() == 2);
+
+    // The sync adopted the survivors by hardware; the deleted channel's row stays
+    // UNBOUND and is left alone — it is not proof of a phantom.
+    auto& prunedModel = session.getInputTrackModel();
+    CHECK (prunedModel.getTracks().size() == 3);
+
+    int unbound = 0;
+
+    for (auto& binding : prunedModel.getTracks())
+        if (binding.engineItemID.isEmpty())
+            ++unbound;
+
+    CHECK (unbound == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// "Delete everything but one": repeated deletes leave exactly one model row (and one
+// engine track), never a build-up of phantoms.
+TEST_CASE ("inputs: deleting all but one track leaves one model row")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("remove-all-but-one");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AllButOne.tracktionedit")));
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.addAudioTrack() >= 0);
+
+    REQUIRE (session.getNumAudioTracks() == 4);
+
+    while (session.getNumAudioTracks() > 1)
+        REQUIRE (session.removeAudioTrack (session.getNumAudioTracks() - 1));
+
+    CHECK (session.getNumAudioTracks() == 1);
+    CHECK (session.getInputTrackModel().getTracks().size() == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// OWNER REPORT 2026-12-12: deleting every track must STAY deleted. An empty model is
+// persisted (the old `storeInputTrackModelInEdit` silently returned on an empty model,
+// so the previous value — or "no value" — survived and the default seed resurrected
+// the tracks on reopen).
+TEST_CASE ("inputs: an emptied model persists and reopens empty")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("empty-model-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Empty.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 1);   // studio default
+
+    session.setInputTrackModel (rrs::InputTrackModel {});
+    REQUIRE (session.getInputTrackModel().isEmpty());
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getInputTrackModel().isEmpty());
+    CHECK (reopened.getInputTrackModel().getTracks().empty());
+    reopened.close();
+}
+
+//==============================================================================
+// A stored model that cannot be parsed must fall back to the studio default — the old
+// `hadStoredInputTrackModel` flag made the (empty) failed load block the seed, so the
+// session opened with no inputs and no tracks.
+TEST_CASE ("inputs: an unreadable stored model falls back to the studio default")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("corrupt-model-default");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Corrupt.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    edit->state.setProperty ("rrsInputTrackModel", "{\"inputs\":", nullptr);
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK_FALSE (reopened.getInputTrackModel().isEmpty());
+    CHECK (reopened.getInputTrackModel().getTracks().size() == 1);   // studioDefault(2)
+    CHECK (reopened.getInputTrackModel().findInput (1) != nullptr);
+    reopened.close();
+}
+
+//==============================================================================
 // OWNER: the toolbar `+` created an ENGINE track that never reached the
 // Inputs/Tracks panel, because `addAudioTrack` did not sync the model (only
 // `record()` and `setTrackInputMapping` did). The model is the panel's source of
@@ -5290,16 +5496,17 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
     CHECK (lastNotice.containsIgnoreCase ("already has no record channel"));
     CHECK (session.getSaveInvocationCountForTest() == afterOff);
 
-    // `-> Track` assigns the input to a MODEL track (None unbinds it again): exactly
-    // one write per action (`setInputTrackModel`; the engine apply does not save).
+    // The TRACK row's `Input` selector is the surviving path (the input row's
+    // `-> Track` combo is gone): assigning the input to a MODEL track is exactly one
+    // write (`setInputTrackModel`; the engine apply does not save).
     const auto beforeTrack = session.getSaveInvocationCountForTest();
-    panel.onInputTrack (1, 1);
+    panel.onTrackInput (1, 1);
     CHECK (session.getInputTrackModel().findTrack (1) != nullptr);
     CHECK (session.getInputTrackModel().findTrack (1)->inputHardware == 1);
     CHECK (session.getSaveInvocationCountForTest() == beforeTrack + 1);
 
     const auto beforeNone = session.getSaveInvocationCountForTest();
-    panel.onInputTrack (1, 0);     // None
+    panel.onTrackInput (1, 0);     // None
     const auto* unbound = session.getInputTrackModel().findTrack (1);
     const bool unboundIsNone = unbound == nullptr || unbound->inputHardware == 0;
     CHECK (unboundIsNone);
@@ -5309,6 +5516,18 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
     // writes twice: the model setter and the re-apply. Bounded and deterministic, not
     // per tick.
     CHECK (session.getSaveInvocationCountForTest() == beforeNone + 2);
+
+    // A volume/pan drag writes NOTHING per step — the row persists once, on mouse-up
+    // (`onTrackModelEditEnd`), because `setInputTrackModel` no longer saves (review P0 #5).
+    const auto beforeVolumeDrag = session.getSaveInvocationCountForTest();
+
+    for (int step = 0; step < 20; ++step)
+        panel.onTrackVolume (1, -0.5f * (float) step);
+
+    CHECK (session.getSaveInvocationCountForTest() == beforeVolumeDrag);
+
+    panel.onTrackModelEditEnd();
+    CHECK (session.getSaveInvocationCountForTest() == beforeVolumeDrag + 1);
 
     // NEW-3: both "nothing to do" branches of `Mon` report the truth and write NOTHING.
     const auto beforeMonOff = session.getSaveInvocationCountForTest();

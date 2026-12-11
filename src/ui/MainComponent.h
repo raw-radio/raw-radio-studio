@@ -588,9 +588,13 @@ namespace rrs
         int markerCacheSerial = -1;
         void refreshMarkerCache();
 
-        /** True when a zoom/pan came from the user: during a take it rebases the frozen
-            window on the user's choice and switches the auto-follow off until stop. */
+        /** True when a zoom/pan came from the user: during a take the frozen window
+            adopts their span/origin ONCE (and keeps following); outside a take the
+            action also switches `followPlayhead` off, because the operator is now
+            looking where they chose. */
         bool timelineViewUserEdited = false;
+        /** Single place every manual view action goes through (see above). */
+        void noteUserTimelineViewChange();
 
         /** R3: the user's time zoom / pan (fit-all replaced the old implicit fit). */
         rrs::timeline_view::ViewState timelineView;

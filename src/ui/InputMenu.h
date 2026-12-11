@@ -27,7 +27,7 @@ namespace rrs::input_menu
         current one and marking channels owned by another track.
 
         `trackNameFor` resolves the owning track index to a display name (the
-        labels read `Input 2 — used by "Input 1"` / `Input 2 — shared with "Input 1"`). */
+        labels read `IN 02 — used by "Input 1"` / `IN 02 — shared with "Input 1"`). */
     inline juce::PopupMenu buildChannelMenu (const std::vector<ChannelMenuItem>& items,
                                              int currentChannel,
                                              bool assigned,
@@ -40,7 +40,9 @@ namespace rrs::input_menu
             const bool isCurrent = assigned && item.channel == currentChannel;
             const auto ownerName = item.ownerTrackIndex >= 0 ? trackNameFor (item.ownerTrackIndex)
                                                              : juce::String();
-            auto label = "Input " + juce::String (item.channel + 1);
+            // Same identity form as the panel and the statuses: `IN 02` is the
+            // PHYSICAL device channel, never a track ordinal.
+            auto label = "IN " + juce::String (item.channel + 1).paddedLeft ('0', 2);
             bool enabled = true;
 
             switch (item.availability)

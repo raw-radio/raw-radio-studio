@@ -703,12 +703,9 @@ namespace rrs
             }
         }
 
-        if (newInputs.empty() && newTracks.empty())
-        {
-            error = "input/track model has neither inputs nor tracks";
-            return false;
-        }
-
+        // An EMPTY model is valid: it is what a session with every track removed
+        // persists (owner report 2026-12-12). Only a non-object root is an error —
+        // treating "nothing to read" as corrupt made the delete resurrect the tracks.
         setInputs (std::move (newInputs));
 
         // A track's channel assignment must NEVER be lost on load. If it points at

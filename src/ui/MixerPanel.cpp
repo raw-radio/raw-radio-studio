@@ -759,7 +759,8 @@ namespace rrs
         }
 
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Input for " + session.getTrackName (trackIndex));
+        menu.addSectionHeader ("IN for TRK " + juce::String (trackIndex + 1) + " \""
+                               + session.getTrackName (trackIndex) + "\"");
         menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
                                        items, mapping.firstChannel,
                                        mapping.layout != InputLayout::None,

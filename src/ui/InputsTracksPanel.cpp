@@ -166,23 +166,16 @@ namespace rrs
             rec.onClick = [this] { panel.onInputRec (hw, rec.getToggleState()); };
             addAndMakeVisible (rec);
 
-            trackLabel.setText ("Track", juce::dontSendNotification);
-            trackLabel.setFont (brand::monoRegular (11.0f));
-            trackLabel.setColour (juce::Label::textColourId, brand::textSecondary);
-            trackLabel.setJustificationType (juce::Justification::centredLeft);
-            addAndMakeVisible (trackLabel);
-
-            assignTo.setTooltip ("Track that records this input (None = not assigned). "
-                                 "One input may feed two tracks (duplicate take).");
-            // The popup row height (20 px) comes from the GLOBAL `BrandLookAndFeel`
-            // override: a component-local LookAndFeel would short-circuit `findColour`
-            // and paint this combo (and its menu) outside the brand palette.
-            assignTo.onChange = [this]
-            {
-                const auto id = assignTo.getSelectedId();
-                panel.onInputTrack (hw, id > 0 ? id - 1 : 0);   // 0 = None
-            };
-            addAndMakeVisible (assignTo);
+            // READ-ONLY physical channel: the input row no longer chooses a track
+            // (`-> Track` is gone — the input/track link lives on the TRACK row, so one
+            // relation has one selector). This cell just says which hardware input this
+            // row IS, in the same `IN NN` form the statuses use.
+            hwLabel.setFont (brand::monoRegular (11.0f));
+            hwLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+            hwLabel.setJustificationType (juce::Justification::centredLeft);
+            hwLabel.setTooltip ("Physical device input channel. The track that records "
+                                "it is chosen on the TRACK row.");
+            addAndMakeVisible (hwLabel);
 
             mon.setButtonText ("Mon");
             mon.setTooltip ("Put this input in the monitor bus (headphones). It does NOT "
@@ -217,6 +210,30 @@ namespace rrs
         void update (const InputSource& source, const routing::RoutingModel& routing,
                      const InputTrackModel& model)
         {
+            const auto record = routinglist::recordStateFor (routing, source.hardwareInput);
+            const auto* monitor = routing.findSend (routing::Receiver::MON,
+                                                    { routing::SourceKind::Input,
+                                                      source.hardwareInput });
+            const bool monitors = monitor != nullptr && monitor->enabled;
+            const auto badge = routinglist::duplicateRecordBadge (routing, model,
+                                                                  source.hardwareInput);
+
+            // Repaint ONLY when something visible changed (review P0 #5): this runs at
+            // 20 Hz and an unconditional `repaint()` kept the whole row dirty every
+            // tick. The meter repaints separately in `setMeter`.
+            const auto signature = juce::String ((int) source.enabled)
+                                       + "|" + juce::String ((int) source.armed)
+                                       + "|" + source.role
+                                       + "|" + juce::String (source.trimDb, 2)
+                                       + "|" + juce::String ((int) record.assigned)
+                                       + "|" + juce::String ((int) monitors)
+                                       + "|" + juce::String (monitor != nullptr ? monitor->gainDb
+                                                                                : -60.0f, 1)
+                                       + "|" + badge;
+
+            const bool changed = signature != lastSignature;
+            lastSignature = signature;
+
             armedState = source.enabled && source.armed;
             number.setText (juce::String (source.hardwareInput).paddedLeft ('0', 2),
                             juce::dontSendNotification);
@@ -243,21 +260,13 @@ namespace rrs
             roleLabel.setEnabled (source.enabled);
 
             // --- R4b routing lists -------------------------------------------------
-            const auto record = routinglist::recordStateFor (routing, source.hardwareInput);
             rec.setToggleState (record.assigned, juce::dontSendNotification);
             rec.setEnabled (source.enabled);
 
-            const auto assignment = routinglist::trackForInput (model, source.hardwareInput);
-            refreshTrackItems (model);
-            assignTo.setSelectedId (assignment.trackIndex > 0 ? assignment.trackIndex + 1 : 1,
-                                    juce::dontSendNotification);
-            assignTo.setEnabled (! model.getTracks().empty());
+            hwLabel.setText ("IN " + juce::String (source.hardwareInput).paddedLeft ('0', 2),
+                             juce::dontSendNotification);
 
-            const auto* monitor = routing.findSend (routing::Receiver::MON,
-                                                    { routing::SourceKind::Input,
-                                                      source.hardwareInput });
-            mon.setToggleState (monitor != nullptr && monitor->enabled,
-                                juce::dontSendNotification);
+            mon.setToggleState (monitors, juce::dontSendNotification);
             mon.setEnabled (source.enabled);
 
             if (! monLevel.isMouseButtonDown() && monitor != nullptr
@@ -266,13 +275,11 @@ namespace rrs
 
             monLevel.setEnabled (monitor != nullptr && source.enabled);
 
-            const auto badge = routinglist::duplicateRecordBadge (routing, model,
-                                                                  source.hardwareInput);
-
             if (routingBadge.getText() != badge)
                 routingBadge.setText (badge, juce::dontSendNotification);
 
-            repaint();
+            if (changed)
+                repaint();
         }
 
         void setMeter (float db)
@@ -293,7 +300,7 @@ namespace rrs
             if (low && ! lowReported)
             {
                 lowReported = true;
-                panel.report ("Low input ch " + juce::String (hw)
+                panel.report ("Low IN " + juce::String (hw).paddedLeft ('0', 2)
                                   + ": raise gain on the console.", false);
             }
             else if (! low)
@@ -355,8 +362,7 @@ namespace rrs
             const auto controls = [] (juce::Rectangle<int> r) { return r.reduced (0, 2); };
 
             rec.setBounds (controls (columns.rec));
-            trackLabel.setBounds (controls (columns.trackLabel));
-            assignTo.setBounds (controls (columns.toTrack));
+            hwLabel.setBounds (controls (columns.hardware));
             mon.setBounds (controls (columns.mon));
             monLevel.setBounds (controls (columns.monLevel));
             routingBadge.setBounds (controls (columns.badge));
@@ -390,6 +396,8 @@ namespace rrs
         juce::Rectangle<int> meterBounds;
         bool armedState = false;
         bool lowReported = false;
+        /** Last rendered state (see `update`): `repaint()` only when it changed. */
+        juce::String lastSignature;
         rrs::gainstage::SustainedCondition lowTimer { rrs::gainstage::lowInputWindowMs };
         juce::Label number;
         juce::ToggleButton enabled;
@@ -403,12 +411,10 @@ namespace rrs
 
         // R4b / S1 routing lists (FR-RTM-10).
         juce::ToggleButton rec;
-        juce::Label trackLabel;       ///< ASCII `Track` label in front of the combo
-        juce::ComboBox assignTo;      ///< None + one item per MODEL track (`index + 1`)
+        juce::Label hwLabel;          ///< read-only `IN NN` (physical input)
         juce::ToggleButton mon;
         juce::Slider monLevel;        ///< -60…+6 dB, 0.5 dB steps
         juce::Label routingBadge;
-        std::vector<std::pair<int, juce::String>> offeredTracks;   ///< what the combo shows
         /** A monitor-level change sits in the live model but is not persisted yet.
             `onValueChange` fires per drag step AND once more around the release, so the
             flag keeps exactly ONE session write per drag (measured: a 30-step drag
@@ -424,33 +430,6 @@ namespace rrs
             panel.onInputMonitorDragEnd (hw, (float) monLevel.getValue());
         }
 
-        /** Rebinds the `-> Track` combo when the list CHANGED — by index AND by name, so
-            a renamed track does not keep its stale label (a rebuild every 20 Hz tick
-            would close an open popup, so it is diffed). `None` is always present, even
-            when the model has no tracks yet. */
-        void refreshTrackItems (const InputTrackModel& model)
-        {
-            std::vector<std::pair<int, juce::String>> wanted;
-            wanted.reserve (model.getTracks().size());
-
-            for (auto& track : model.getTracks())
-                wanted.emplace_back (track.index,
-                                     track.name.isNotEmpty()
-                                         ? track.name
-                                         : juce::String ("Track ") + juce::String (track.index));
-
-            if (wanted == offeredTracks)
-                return;
-
-            offeredTracks = wanted;
-            assignTo.clear (juce::dontSendNotification);
-            assignTo.addItem ("None", 1);
-
-            for (auto& entry : wanted)
-                assignTo.addItem (juce::String ("-> ") + juce::String (entry.first) + " "
-                                      + entry.second,
-                                  entry.first + 1);
-        }
     };
 
     //==============================================================================
@@ -460,6 +439,17 @@ namespace rrs
         TrackRow (InputsTracksPanel& ownerPanel, int trackIndex)
             : panel (ownerPanel), index (trackIndex)
         {
+            // Explicit track identity next to the editable name: `TRK 2` (the INPUT
+            // rows say `IN 02` — an ordinal and a hardware channel must never read the
+            // same). The name itself stays the rename target.
+            indexLabel.setFont (brand::monoRegular (11.0f));
+            indexLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+            indexLabel.setJustificationType (juce::Justification::centredLeft);
+            indexLabel.setText ("TRK " + juce::String (index), juce::dontSendNotification);
+            indexLabel.setTooltip ("Track number (the input row says IN NN for the "
+                                   "physical channel)");
+            addAndMakeVisible (indexLabel);
+
             // The track name renames inline (click it): Enter commits, Esc / focus loss
             // cancels. It only affects the label and FUTURE take names.
             nameLabel.setFont (brand::monoRegular (12.0f));
@@ -480,6 +470,7 @@ namespace rrs
             { panel.commitTrackName (index, text); };
             addChildComponent (nameEditor);
 
+            input.setTooltip ("Physical input this track records from (IN NN)");
             input.onChange = [this] { panel.onTrackInput (index, input.getSelectedId() - 1); };
             addAndMakeVisible (input);
 
@@ -487,14 +478,30 @@ namespace rrs
             volume.setRange (-60.0, 12.0, 0.1);
             volume.setTextBoxStyle (juce::Slider::TextBoxRight, true, 44, 18);
             volume.setTooltip ("Track volume (dB)");
-            volume.onValueChange = [this] { panel.onTrackVolume (index, (float) volume.getValue()); };
+            volume.onValueChange = [this]
+            {
+                panel.onTrackVolume (index, (float) volume.getValue());
+
+                // Discrete (keyboard/arrow) changes persist at once; a drag persists
+                // ONCE on mouse-up (`onDragEnd`), never per step (review P0 #5).
+                if (! volume.isMouseButtonDown())
+                    panel.onTrackModelEditEnd();
+            };
+            volume.onDragEnd = [this] { panel.onTrackModelEditEnd(); };
             addAndMakeVisible (volume);
 
             pan.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             pan.setRange (-1.0, 1.0, 0.01);
             pan.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
             pan.setTooltip ("Pan");
-            pan.onValueChange = [this] { panel.onTrackPan (index, (float) pan.getValue()); };
+            pan.onValueChange = [this]
+            {
+                panel.onTrackPan (index, (float) pan.getValue());
+
+                if (! pan.isMouseButtonDown())
+                    panel.onTrackModelEditEnd();
+            };
+            pan.onDragEnd = [this] { panel.onTrackModelEditEnd(); };
             addAndMakeVisible (pan);
 
             armed.setButtonText ("Arm");
@@ -543,6 +550,14 @@ namespace rrs
         void update (const TrackBinding& track, const std::vector<int>& selectable,
                      const InputTrackModel& model)
         {
+            // The row follows its CURRENT model index: a rebuild is not always in front
+            // of a model reorder (the 20 Hz tick re-reads), and a row frozen on the index
+            // it was constructed with would act on the wrong track (review P0 #1).
+            index = track.index;
+
+            if (indexLabel.getText() != "TRK " + juce::String (index))
+                indexLabel.setText ("TRK " + juce::String (index), juce::dontSendNotification);
+
             currentName = track.name.isNotEmpty() ? track.name
                                                   : juce::String ("Track ") + juce::String (track.index);
 
@@ -564,10 +579,11 @@ namespace rrs
                 for (auto hardwareInput : selectable)
                 {
                     const auto* source = model.findInput (hardwareInput);
-                    const auto text = hardwareInput == 0 ? juce::String ("None")
-                                                         : juce::String (hardwareInput).paddedLeft ('0', 2)
-                                                               + " " + (source != nullptr ? source->role
-                                                                                          : juce::String());
+                    const auto text = hardwareInput == 0
+                                          ? juce::String ("None")
+                                          : "IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                                                + " " + (source != nullptr ? source->role
+                                                                           : juce::String());
                     input.addItem (text, hardwareInput + 1);
                 }
             }
@@ -652,7 +668,21 @@ namespace rrs
                 applySuggest.setVisible (false);
             }
 
-            repaint();
+            // 20 Hz reader: paint only when a VISIBLE value changed (review P0 #5).
+            const auto signature = currentName + "|" + juce::String (track.inputHardware)
+                                       + "|" + juce::String (track.volumeDb, 2)
+                                       + "|" + juce::String (track.pan, 2)
+                                       + "|" + juce::String ((int) track.armed)
+                                       + "|" + juce::String ((int) isDupe)
+                                       + "|" + gains.getText()
+                                       + "|" + juce::String (lastSuggest, 1)
+                                       + "|" + juce::String ((int) applySuggest.isVisible());
+
+            if (signature != lastSignature)
+            {
+                lastSignature = signature;
+                repaint();
+            }
         }
 
         void resized() override
@@ -662,6 +692,8 @@ namespace rrs
             // Top line: name / input / new / arm / dupe / pan / volume.
             auto top = area.removeFromTop (20);
 
+            indexLabel.setBounds (top.removeFromLeft (44));
+            top.removeFromLeft (4);
             nameLabel.setBounds (top.removeFromLeft (110));
             nameEditor.setBounds (nameLabel.getBounds());
             top.removeFromLeft (4);
@@ -688,7 +720,8 @@ namespace rrs
 
     private:
         InputsTracksPanel& panel;
-        const int index;
+        int index = 0;                ///< CURRENT model track index (refreshed in update)
+        juce::Label indexLabel;       ///< `TRK N`
         ClickLabel nameLabel;
         InlineEditor nameEditor;
         juce::String currentName;
@@ -704,6 +737,8 @@ namespace rrs
         float lastSuggest = 0.0f;
         bool armedState = false;
         std::vector<int> offeredInputs;
+        /** Last rendered state (see `update`): `repaint()` only when it changed. */
+        juce::String lastSignature;
     };
 
     //==============================================================================
@@ -826,6 +861,9 @@ namespace rrs
             if (session.getLastError().isNotEmpty())
                 report (session.getLastError(), true);
 
+        // Discrete action end: exactly ONE session write here (the model setter itself
+        // no longer saves — `setInputTrackModel` runs per slider step).
+        session.save();
         refreshStructure();
     }
 
@@ -843,12 +881,12 @@ namespace rrs
         model.setInputEnabled (hardwareInput, shouldEnable);
         applyModel (model);
 
-        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
                     + (shouldEnable ? " enabled." : " disabled."),
                 false);
 
         if (! shouldEnable && disarmed > 0)
-            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
                         + " disabled: " + juce::String (disarmed)
                         + " track(s) were disarmed.", false);
     }
@@ -895,7 +933,7 @@ namespace rrs
 
         if (! model.setInputRole (hardwareInput, checked.value))
         {
-            report ("The role of input " + juce::String (hardwareInput)
+            report ("The role of IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
                         + " could not be set.", true);
             refreshStructure();
             return;
@@ -905,7 +943,7 @@ namespace rrs
         // stored value); future `audiofiles/NN_<role>.wav` names follow it.
         applyModel (model);
 
-        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2) + " role: "
+        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + " role: "
                     + checked.value
                     + (checked.sanitised ? " (normalised to a-z, 0-9, underscore)."
                                          : juce::String (".")),
@@ -935,7 +973,7 @@ namespace rrs
         {
             report (session.getLastError().isNotEmpty()
                         ? session.getLastError()
-                        : "The name of track " + juce::String (trackIndex) + " could not be set.",
+                        : "The name of TRK " + juce::String (trackIndex) + " could not be set.",
                     true);
             refreshStructure();     // put the old label back
             return;
@@ -944,7 +982,7 @@ namespace rrs
         // D7: ONE honest message. Mid-take the name is STORED and the engine label follows
         // after the pass; the panel no longer prints "renamed" next to the generic
         // "cannot change inputs/arm while a take is recording" notice.
-        report ("Track " + juce::String (trackIndex) + " name: " + checked.value
+        report ("TRK " + juce::String (trackIndex) + " name: " + checked.value
                     + (session.isRecording()
                            ? " (saved; applies after the take stops)."
                            : " (future takes only; recorded files keep their names)."),
@@ -985,7 +1023,7 @@ namespace rrs
             return;
         }
 
-        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
                     + " trim " + juce::String (db, 1) + " dB (recorded and monitored).",
                 false);
     }
@@ -1006,7 +1044,7 @@ namespace rrs
     void InputsTracksPanel::onInputRec (int hardwareInput, bool shouldRecord)
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
-        const auto label = "Input " + juce::String (hardwareInput).paddedLeft ('0', 2);
+        const auto label = "IN " + juce::String (hardwareInput).paddedLeft ('0', 2);
         const auto before = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
 
         // m3: never announce an action that did not happen. A stale toggle (the cell is
@@ -1054,59 +1092,10 @@ namespace rrs
                 false);
     }
 
-    void InputsTracksPanel::onInputTrack (int hardwareInput, int trackIndex)
-    {
-        auto model = session.getInputTrackModel();
-
-        if (trackIndex <= 0)
-        {
-            // "None": unbind the FIRST track that points at this input (the one the row
-            // shows). Other tracks, if any, keep their duplicate-take assignment.
-            const auto assignment = routinglist::trackForInput (model, hardwareInput);
-
-            if (assignment.trackIndex <= 0)
-                return;
-
-            model.setTrackInput (assignment.trackIndex, 0);
-        }
-        else if (! model.setTrackInput (trackIndex, hardwareInput))
-        {
-            report ("Track " + juce::String (trackIndex) + " cannot take input "
-                        + juce::String (hardwareInput) + ".", true);
-            return;
-        }
-
-        session.setInputTrackModel (model);
-
-        if (! session.applyInputTrackModelToEngine())
-            if (session.getLastError().isNotEmpty())
-                report (session.getLastError(), true);
-
-        const auto assignment = routinglist::trackForInput (session.getInputTrackModel(),
-                                                           hardwareInput);
-
-        if (assignment.trackIndex <= 0)
-        {
-            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " is no longer assigned to a track.",
-                    false);
-            return;
-        }
-
-        // FR-RTM-6: one input on two tracks is legal (a duplicate take) — say so
-        // instead of leaving the engineer wondering why two meters move.
-        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                    + " now records into track " + juce::String (trackIndex)
-                    + (assignment.boundCount > 1
-                           ? " (" + juce::String (assignment.boundCount) + " tracks share it)."
-                           : juce::String (".")),
-                false);
-    }
-
     void InputsTracksPanel::onInputMon (int hardwareInput, bool shouldMonitor)
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
-        const auto label = "Input " + juce::String (hardwareInput).paddedLeft ('0', 2);
+        const auto label = "IN " + juce::String (hardwareInput).paddedLeft ('0', 2);
 
         const auto* existing = session.getRoutingModel().findSend (routing::Receiver::MON,
                                                                   source);
@@ -1164,12 +1153,12 @@ namespace rrs
     {
         if (! session.removeInput (hardwareInput))
         {
-            report ("Could not remove input " + juce::String (hardwareInput) + ".", true);
+            report ("Could not remove IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + ".", true);
             return;
         }
 
         refreshStructure();
-        report ("Input " + juce::String (hardwareInput) + " removed (its tracks are now None).",
+        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + " removed (its tracks are now None).",
                 false);
     }
 
@@ -1196,6 +1185,8 @@ namespace rrs
 
     void InputsTracksPanel::onTrackVolume (int trackIndex, float db)
     {
+        // Live model only — no disk write per drag step (review P0 #5): the row saves
+        // once on mouse-up through `onTrackModelEditEnd`.
         auto model = session.getInputTrackModel();
         model.setTrackVolumeDb (trackIndex, db);
         session.setInputTrackModel (model);
@@ -1206,6 +1197,13 @@ namespace rrs
         auto model = session.getInputTrackModel();
         model.setTrackPan (trackIndex, pan);
         session.setInputTrackModel (model);
+    }
+
+    void InputsTracksPanel::onTrackModelEditEnd()
+    {
+        // The mouse-up of a volume/pan drag: exactly ONE session write for the whole
+        // drag (the model was already updated live by the value-change callbacks).
+        session.save();
     }
 
     void InputsTracksPanel::onTrackMakeup (int trackIndex, float db)
@@ -1260,7 +1258,7 @@ namespace rrs
         applyModel (model);
 
         if (shouldArm && model.isDuplicateArmedInput (hardwareInput))
-            report ("Track " + juce::String (trackIndex)
+            report ("TRK " + juce::String (trackIndex)
                         + " records the same input as another armed track (duplicate take).",
                     false);
     }
@@ -1289,7 +1287,7 @@ namespace rrs
         }
 
         refreshStructure();
-        report ("Track " + juce::String (created) + " created from input "
+        report ("TRK " + juce::String (created) + " created from IN "
                     + juce::String (hardwareInput).paddedLeft ('0', 2)
                     + " (arm is off).",
                 false);
@@ -1349,7 +1347,7 @@ namespace rrs
             }
 
             applyModel (model);
-            report ("Input " + juce::String (hw).paddedLeft ('0', 2) + " enabled.", false);
+            report ("IN " + juce::String (hw).paddedLeft ('0', 2) + " enabled.", false);
             return;
         }
 
@@ -1366,8 +1364,8 @@ namespace rrs
         if (index > 0)
         {
             applyModel (model);
-            report ("Track " + juce::String (index) + " created"
-                        + (hw > 0 ? " from input " + juce::String (hw).paddedLeft ('0', 2) : ""),
+            report ("TRK " + juce::String (index) + " created"
+                        + (hw > 0 ? " from IN " + juce::String (hw).paddedLeft ('0', 2) : ""),
                     false);
         }
         else
@@ -1426,14 +1424,16 @@ namespace rrs
         const auto& model = session.getInputTrackModel();
         const auto validation = model.validate();
 
-        juce::String text ("Inputs / Tracks");
+        juce::String text ("IN / TRK");
 
         if (session.isConcertRecordingSession())
             text << "  |  concert";
 
-        text << "  |  inputs " << (int) model.enabledInputs().size() << "/"
+        // Explicit identity: `IN` counts the physical device channels, `TRK` the model
+        // tracks (the old "inputs/tracks" wording read like two kinds of the same list).
+        text << "  |  IN " << (int) model.enabledInputs().size() << "/"
              << (int) model.getInputs().size();
-        text << "  |  tracks " << (int) model.getTracks().size();
+        text << "  |  TRK " << (int) model.getTracks().size();
 
         if (! validation.ok)
             text << "  |  " << validation.error;
@@ -1476,17 +1476,47 @@ namespace rrs
         }
 
         const auto& model = session.getInputTrackModel();
+
+        // A structural change that did NOT go through the panel (session opened/closed,
+        // an external model setter) must not leave empty shells: the old loop just
+        // skipped rows past the model, keeping stale row components on screen
+        // (review P0 #1). Rebuild once — the rows then carry the current indices.
+        if (! rebuilding
+            && (inputRows.size() != model.getInputs().size()
+                || trackRows.size() != model.getTracks().size()))
+        {
+            refreshStructure();
+            return;
+        }
+
+        // Only rows inside a viewport's visible area are refreshed (review P0 #5):
+        // a 20 Hz pass over off-screen rows is wasted work (and `setMeter` already
+        // skips them). An un-laid-out viewport has an empty area, so update all.
+        const auto inputsViewArea = inputsViewport.getViewArea();
+        const auto tracksViewArea = tracksViewport.getViewArea();
+
+        const auto rowIsVisible = [] (const juce::Rectangle<int>& viewArea,
+                                      const juce::Component& row)
+        {
+            return viewArea.isEmpty() || row.getBounds().intersects (viewArea);
+        };
+
         int row = 0;
 
         for (auto& source : model.getInputs())
         {
             if (row < (int) inputRows.size())
             {
-                inputRows[(size_t) row]->update (source, session.getRoutingModel(), model);
+                auto& inputRow = *inputRows[(size_t) row];
 
-                const auto reading = session.peekInputMeter (source.hardwareInput - 1);
-                const auto db = juce::Decibels::gainToDecibels (reading.peak, -100.0f);
-                inputRows[(size_t) row]->setMeter (db);
+                if (rowIsVisible (inputsViewArea, inputRow))
+                {
+                    inputRow.update (source, session.getRoutingModel(), model);
+
+                    const auto reading = session.peekInputMeter (source.hardwareInput - 1);
+                    const auto db = juce::Decibels::gainToDecibels (reading.peak, -100.0f);
+                    inputRow.setMeter (db);
+                }
             }
 
             ++row;
@@ -1497,9 +1527,14 @@ namespace rrs
         for (auto& track : model.getTracks())
         {
             if (trackRow < (int) trackRows.size())
-                trackRows[(size_t) trackRow]->update (track,
-                                                      model.selectableInputsForTrack (track.index),
-                                                      model);
+            {
+                auto& rowComponent = *trackRows[(size_t) trackRow];
+
+                if (rowIsVisible (tracksViewArea, rowComponent))
+                    rowComponent.update (track,
+                                         model.selectableInputsForTrack (track.index),
+                                         model);
+            }
 
             ++trackRow;
         }

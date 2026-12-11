@@ -502,10 +502,13 @@ namespace rrs
         // R2b-1: the Inputs/Tracks model lives in the edit state.
         loadInputTrackModelFromEdit();
 
-        // R2b-2: a studio session with no model adopts the studio default (inputs
-        // 1..2 enabled, one track on input 1). Concert projects and playback-only
-        // imports keep their own (empty) model: they are not recorded this way.
-        if (inputTrackModel.isEmpty() && ! hadStoredInputTrackModel
+        // R2b-2: a studio session with NO model adopts the studio default (inputs
+        // 1..2 enabled, one track on input 1). A VALID stored model is authoritative
+        // even when it is empty (the owner deleted every track); only a missing or
+        // unreadable state gets the seed. Concert projects and playback-only imports
+        // keep their own (empty) model: they are not recorded this way.
+        if (inputTrackModel.isEmpty()
+            && (! hadStoredInputTrackModel || storedInputModelUnreadable)
             && ! isConcertRecordingSession() && ! hasPlaybackOnlyTracks())
         {
             inputTrackModel = InputTrackModel::studioDefault (2);
@@ -1028,6 +1031,14 @@ namespace rrs
         detachTrackFromHardwareInput (trackIndex);
         track->state.setProperty (idMidiTrack, true, nullptr);
 
+        // Detaching leaves its model row without a live input twin: drop that row
+        // (engineItemID-only, so an unbound rail is never eaten).
+        if (prunePhantomModelTracks() > 0)
+        {
+            storeInputTrackModelInEdit();
+            pruneRoutingToModel();
+        }
+
         edit->restartPlayback();
         save();
         sendChangeMessage();
@@ -1193,20 +1204,13 @@ namespace rrs
             }
         }
 
-        // Keep an auto-generated name honest when the assignment state flips
-        // (RT-4: assigned -> "Input N", unassigned -> "Track N"). Custom names are
-        // never touched.
-        {
-            const auto idxs = inputTrackIndices();
-            const int ordinal = juce::jmax (0, idxs.indexOf (trackIndex));
-            const auto autoInput = "Input " + juce::String (ordinal + 1);
-            const auto autoTrack = "Track " + juce::String (ordinal + 1);
-            const auto current = track->getName();
-            const auto want = mapping.layout == InputLayout::None ? autoTrack : autoInput;
-
-            if ((current == autoInput || current == autoTrack) && current != want)
-                track->setName (want);
-        }
+        // The engine track follows the MODEL's name (the model knows the real input,
+        // so the mixer cannot claim "Input 2" for a channel that is `IN 05`). The old
+        // code renamed after the ordinal; custom engine names are still respected when
+        // the model has none.
+        if (auto* binding = modelBindingForEngineTrack (trackIndex))
+            if (binding->name.isNotEmpty() && track->getName() != binding->name)
+                track->setName (binding->name);
 
         inputsConfigured = false;
         configureTracks();
@@ -1828,11 +1832,13 @@ namespace rrs
         }
 
         writeTrackMapping (*track, mapping);
-        // Name must not lie about the channel: assigned -> "Input N", unassigned
-        // (RT-4) -> "Track N".
+        // Never name an engine track after a TRACK ORDINAL (`Input 2`) — the mixer
+        // would claim a channel that may be a different one (review P0 #4). Custom
+        // names win; otherwise the ordinal-only `Track N`. The model, which records
+        // the real input, names it in `applyInputTrackModelToEngine`.
         track->setName (name.isNotEmpty()
                             ? name
-                            : (unassigned ? "Track " : "Input ") + juce::String (ordinal + 1));
+                            : "Track " + juce::String (ordinal + 1));
 
         // OWNER: `+` created an ENGINE track that the Inputs/Tracks panel never showed —
         // the model (its source of truth) was only synced from `record()` and
@@ -1881,38 +1887,24 @@ namespace rrs
 
         // M3: the model is the source of truth on open, so a deleted engine track
         // must lose its model binding too — otherwise `applyInputTrackModelToEngine`
-        // resurrects it (and it reappears after save/open). Legacy bindings have an
-        // EMPTY engineItemID, so also match the pre-delete input-track ordinal.
-        const auto deletedItemID = track->itemID.toString();
-        const auto deletedOrdinal = inputTrackIndices().indexOf (index) + 1;
-
+        // resurrects it (and it reappears after save/open).
+        //
+        // OWNER REPORT 2026-12-12 (phantoms): the old code GUESSED the row —
+        // `engineItemID`, else the pre-delete input-track ORDINAL. A delete shifts the
+        // ordinals, so the guess removed the WRONG row or none at all, and the rest sat
+        // in the panel as phantom tracks while the timeline showed one lane. Reconcile
+        // against the ENGINE instead: the sync re-binds/adopts by itemID or hardware,
+        // then `prunePhantomModelTracks` drops whatever no longer has a live track.
+        // Neither runs while `applyInputTrackModelToEngine` is walking the model (it
+        // holds a reference into the tracks vector).
         edit->deleteTrack (track);
 
-        int modelIndexToRemove = -1;
+        // Reconcile against the ENGINE (the review's note: the sync may ADOPT rows and
+        // renumber them, so the prune below takes its own snapshot AFTER this call).
+        syncModelWithEngineInputTracks();
 
-        for (auto& binding : inputTrackModel.getTracks())
+        if (prunePhantomModelTracks() > 0)
         {
-            if (binding.engineItemID == deletedItemID)
-            {
-                modelIndexToRemove = binding.index;
-                break;
-            }
-
-            if (binding.engineItemID.isEmpty() && deletedOrdinal > 0
-                && binding.index == deletedOrdinal)
-            {
-                modelIndexToRemove = binding.index;
-                break;
-            }
-        }
-
-        if (modelIndexToRemove > 0)
-        {
-            inputTrackModel.removeTrack (modelIndexToRemove);
-            // Track sources are model indices: drop the removed one and shift the
-            // rest down (a plain count prune would leave a send pointing at the
-            // WRONG track after a middle removal).
-            routingModel.shiftAfterTrackRemoval (modelIndexToRemove);
             storeInputTrackModelInEdit();
             pruneRoutingToModel();
         }
@@ -1922,6 +1914,53 @@ namespace rrs
         save();
         sendChangeMessage();
         return true;
+    }
+
+    int Session::prunePhantomModelTracks()
+    {
+        // Concerts keep their rails: a model row there carries no engine identity, and
+        // even a bound one may describe a planned channel, not a live studio track.
+        if (edit == nullptr || applyingInputModelToEngine
+            || isConcertSession() || isConcertRecordingSession())
+            return 0;
+
+        // Live engine INPUT tracks by identity. A model row that names an engine track
+        // outside this set describes a track that was deleted (or converted to MIDI).
+        juce::StringArray liveIDs;
+
+        for (auto engineIndex : inputTrackIndices())
+            if (auto* engineTrack = getTrack (engineIndex))
+                liveIDs.addIfNotAlreadyThere (engineTrack->itemID.toString());
+
+        // A model row is a phantom ONLY when it names an engine track that is gone.
+        // An UNBOUND row carries no identity, so "no live twin" cannot be proven for
+        // it — a concert/imported rail or a model-only row mid-take legitimately has
+        // none, and an ordinal/hardware guess would eat the wrong row (owner report
+        // 2026-12-12). Reconciling those is the P1 `reconcileInputTracks()` work.
+
+        // SNAPSHOT of the rows, taken AFTER the caller's sync: the sync may adopt rows
+        // and renumber them, and iterating the live vector while `removeTrack()`
+        // renumbers it would visit the wrong entries.
+        std::vector<int> orphans;
+
+        for (const auto& binding : inputTrackModel.getTracks())
+            if (binding.engineItemID.isNotEmpty() && ! liveIDs.contains (binding.engineItemID))
+                orphans.push_back (binding.index);
+
+        // Highest index first: removing a row never renumbers the rows BELOW it, so
+        // each `shiftAfterTrackRemoval` uses the index that is current at that moment —
+        // exactly one shift per removed row (no double shift), and every surviving
+        // row keeps its routing sends.
+        int removed = 0;
+
+        for (auto it = orphans.rbegin(); it != orphans.rend(); ++it)
+            if (inputTrackModel.removeTrack (*it))
+            {
+                routingModel.shiftAfterTrackRemoval (*it);
+                ++removed;
+            }
+
+        return removed;
     }
 
     //==============================================================================
@@ -5605,6 +5644,15 @@ namespace rrs
 
         if (auto* track = getTrack (trackIndex))
             edit->deleteTrack (track);
+
+        // A rolled-back insert leaves the model row it declared behind: drop it by
+        // identity (never an unbound row), so the panel does not show a track the
+        // engine no longer has.
+        if (prunePhantomModelTracks() > 0)
+        {
+            storeInputTrackModelInEdit();
+            pruneRoutingToModel();
+        }
     }
 
     bool Session::insertInstrumentPlugin (int trackIndex, const juce::PluginDescription& description)
@@ -7580,7 +7628,12 @@ namespace rrs
         if (routingChanged)
             writeRoutingAuditCopy();
 
-        save();
+        // NO `save()` here (review P0 #5): this setter runs once PER SLIDER STEP
+        // (`onTrackVolume` / `onTrackPan`), and rewriting the whole `.tracktionedit`
+        // 20 times a second is the stutter. The model is stored in the Edit state
+        // above; the DISCRETE caller persists — the panel saves on mouse-up /
+        // action end (`InputsTracksPanel::applyModel`), and `setTrackInputMapping`
+        // saves on its own when the engine mapping changes.
         sendChangeMessage();
     }
 
@@ -8266,9 +8319,13 @@ namespace rrs
 
     void Session::storeInputTrackModelInEdit()
     {
-        if (edit == nullptr || inputTrackModel.isEmpty())
+        if (edit == nullptr)
             return;
 
+        // An EMPTY model is a decision, not "nothing to say": removing every track
+        // must persist as empty, otherwise the property keeps the old value (or is
+        // absent) and the next open seeds `studioDefault` — the deleted tracks come
+        // back (owner report 2026-12-12).
         edit->state.setProperty (idInputTrackModel,
                                  juce::JSON::toString (inputTrackModel.toVar(), true),
                                  nullptr);
@@ -8278,6 +8335,7 @@ namespace rrs
     {
         inputTrackModel = InputTrackModel {};
         hadStoredInputTrackModel = false;
+        storedInputModelUnreadable = false;
 
         if (edit == nullptr)
             return;
@@ -8292,7 +8350,11 @@ namespace rrs
 
         if (! inputTrackModel.fromVar (juce::JSON::parse (stored), error))
         {
+            // Unreadable state: fall back to the studio default (the seed in
+            // `createOrOpenEdit`) instead of staying empty behind a `hadStored`
+            // flag that would have blocked it.
             inputTrackModel = InputTrackModel {};
+            storedInputModelUnreadable = true;
             addStudioWarning ("The saved input/track model could not be read: "
                                                  + error);
             return;
@@ -9354,11 +9416,21 @@ namespace rrs
             if (auto* device = dm.getWaveInDevice (i))
                 devices.push_back (device);
 
-        if (devices == deviceMeterDevices)
+        // A rebuild can keep the SAME device pointers and only change the channel
+        // configuration (e.g. 18 mono -> 9 stereo), so the pointer list alone is not a
+        // change signature: a client attached while the device was mono would keep
+        // metering one channel. Compare the channel count too.
+        std::vector<std::pair<tracktion::WaveInputDevice*, int>> signature;
+        signature.reserve (devices.size());
+
+        for (auto* device : devices)
+            signature.emplace_back (device, device->getChannels().getNumChannels());
+
+        if (signature == deviceMeterSignature)
             return;
 
         detachDeviceMeters();
-        deviceMeterDevices = devices;
+        deviceMeterSignature = signature;
 
         for (auto* device : devices)
         {
@@ -9393,7 +9465,7 @@ namespace rrs
                     measurer->removeClient (meter->client);
 
         deviceMeters.clear();
-        deviceMeterDevices.clear();
+        deviceMeterSignature.clear();
     }
 
     void Session::refreshDeviceMeters()

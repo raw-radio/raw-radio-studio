@@ -4,8 +4,10 @@
 //
 //   INPUTS — every ENABLED device channel: number, role, meter (from the shared
 //            per-channel `InputLevels`), arm, enable toggle, and (R4b / S1) the
-//            routing lists of FR-RTM-10 on a second line: `Rec` (IN -> REC),
-//            `-> Track` (IN -> TRK) and `Mon` + level (IN -> MON).
+//            routing lists of FR-RTM-10 on a second line: `Rec` (IN -> REC), the
+//            read-only physical `IN NN` and `Mon` + level (IN -> MON). The input/
+//            track link is chosen on the TRACK row (`Input ▾`) — one relation, one
+//            selector.
 //   TRACKS — every model track: name, input selector (None + enabled inputs),
 //            volume, pan, arm.
 //
@@ -63,10 +65,9 @@ namespace rrs
             (IN -> REC, post-trim). Off DISABLES the cell (it keeps its place and level),
             so switching it back on is not a duplicate. */
         void onInputRec (int hardwareInput, bool shouldRecord);
-        /** `-> Track`: assign this input to a MODEL track (0 = None, i.e. unbind the
-            first track pointing at it). One input on two tracks stays legal (duplicate
-            take, FR-RTM-6). */
-        void onInputTrack (int hardwareInput, int trackIndex);
+        /** The input row shows its PHYSICAL channel read-only. The input/track link is
+            chosen on the TRACK row (`Input ▾`) — the old `-> Track` combo here was the
+            same relation with a second selector (owner 2026-12-12). */
         /** `Mon`: put/remove this input in the MON bus. Never turns monitoring ON
             (FR-RTM-13) — that stays the Monitor button. */
         void onInputMon (int hardwareInput, bool shouldMonitor);
@@ -83,6 +84,9 @@ namespace rrs
         void onTrackInput (int trackIndex, int hardwareInput);
         void onTrackVolume (int trackIndex, float db);
         void onTrackPan (int trackIndex, float pan);
+        /** The mouse-up / discrete end of a volume or pan edit: the SINGLE session
+            write for a drag (`setInputTrackModel` no longer saves per step). */
+        void onTrackModelEditEnd();
         /** R4 gain staging: post-FX makeup (pre-fader) and "Apply suggested". */
         void onTrackMakeup (int trackIndex, float db);
         void onTrackArmed (int trackIndex, bool shouldArm);
