@@ -527,9 +527,16 @@ namespace rrs
             bool monitoringEnabled = false;
             juce::Array<bool> deviceEnabled;
             juce::Array<juce::String> deviceNames;
-            juce::Array<float> slots;           ///< First 8 combined peaks (linear).
-            juce::Array<float> tapSlots;        ///< First 8 raw-tap peaks.
-            juce::Array<float> deviceSlots;     ///< First 8 device-measurer peaks.
+            juce::Array<float> slots;           ///< Per-slot combined peaks (linear, all 32).
+            juce::Array<float> tapSlots;        ///< Per-slot raw-tap peaks.
+            juce::Array<float> deviceSlots;     ///< Per-slot device-measurer peaks.
+            /** Device-measurer plumbing: one `LevelMeasurer` client per
+                `WaveInputDevice` (whatever its channel count) and the TOTAL number
+                of channels those clients meter. `deviceClients < waveInDevices` or
+                `deviceChannels < active input channels` means the second meter
+                source does not cover every physical input. */
+            int deviceClients = 0;
+            int deviceChannels = 0;
         };
 
         InputMeterDiagnostics getInputMeterDiagnostics() const;
@@ -1264,10 +1271,12 @@ namespace rrs
 
         InputMeterReading peekInputMeter (int channel) const noexcept;
 
-        /** Pushes one captured input block into the meter accumulator (RT-safe).
-            Diagnostic/test entry point: the LIVE path is the raw device tap
-            (`InputTap`), which reads the hardware buffers directly. Kept public so
-            the allocation-free guarantee of the meter path can be measured. */
+        /** Pushes one captured input block into the SAME accumulator the raw device
+            tap (`InputTap`) writes (RT-safe: atomics only, no allocation). NOT a
+            production path — the live feed is `InputTap` — but it lets the meter
+            path's allocation-free guarantee and the peak/RMS maths be exercised
+            without hardware, and it is how the meters are driven in a hosted-device
+            test. */
         void acceptInputBuffer (choc::buffer::ChannelArrayView<float>);
 
         /** Peak level (dBFS, one value per channel) + clip/overload flag for a
@@ -1944,14 +1953,26 @@ namespace rrs
             of every `WaveInputDevice`. Tracktion recreates those devices on a
             device-list rebuild, so the clients are re-attached whenever the device
             pointer set changes (see `syncDeviceMeters`). Combined with the raw tap
-            via `max` in `peekInputMeter`, a dead source can never blank the meter. */
+            via `max` in `peekInputMeter`, a dead source can never blank the meter.
+
+            ONE client per device, metering EVERY channel the device carries: a
+            `WaveInputDevice` is not necessarily mono. Tracktion's default device
+            layout is stereo pairs (`In 3 + 4`, `In 5 + 6`, …), and the per-channel
+            split is only requested when the session needs more devices than the
+            card exposes — so a multi-channel device is a NORMAL state, not an edge
+            case. The old client only read channel 0 (`setNumChannelsUsed (1)`), so
+            every second physical input of such a pair stayed at −100 dB.
+            `channels[i]` is the hardware (`indexInDevice`) slot channel `i` of the
+            measurer's buffer feeds — the measurer indexes by the DEVICE's channel
+            set, the UI (`peekInputMeter`) by the hardware channel. */
         struct DeviceMeterClient
         {
             tracktion::LevelMeasurer::Client client;
             /** WEAK: Tracktion destroys its WaveInputDevices on every device-list
                 rebuild, so a raw pointer would be used after free on detach. */
             juce::WeakReference<tracktion::LevelMeasurer> measurer;
-            int channel = 0;
+            /** measurer channel -> hardware channel (`indexInDevice`). */
+            std::vector<int> channels;
         };
 
         std::vector<std::unique_ptr<DeviceMeterClient>> deviceMeters;

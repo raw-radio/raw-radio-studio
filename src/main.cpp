@@ -1435,7 +1435,9 @@ namespace
 
         settle();
 
-        constexpr int maxChannels = 8;
+        // ALL input slots, not the old first 8: an 18-channel card (XR18) keeps its
+        // live inputs on channels the 8-slot snapshot could never show.
+        constexpr int maxChannels = rrs::InputLevels::maxChannels;
 
         auto samplePhase = [&] (double secondsToSample, juce::Array<float>& peaks)
         {
@@ -1485,6 +1487,19 @@ namespace
                 slots.add ((double) value);
 
             object->setProperty ("slots", juce::var (slots));
+
+            // The SECOND meter source on its own (`deviceSlots` = per-device
+            // LevelMeasurer only) plus its plumbing: `deviceChannels` must equal the
+            // number of open hardware inputs, otherwise a device's channels are not
+            // all metered (the old one-client-channel-0 bug).
+            juce::Array<juce::var> deviceSlots;
+
+            for (auto value : diag.deviceSlots)
+                deviceSlots.add ((double) value);
+
+            object->setProperty ("deviceSlots", juce::var (deviceSlots));
+            object->setProperty ("deviceClients", diag.deviceClients);
+            object->setProperty ("deviceChannels", diag.deviceChannels);
 
             return juce::var (object);
         };

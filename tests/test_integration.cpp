@@ -2517,6 +2517,171 @@ TEST_CASE ("input meters carry channels 14/15/16 without Monitor")
 }
 
 //==============================================================================
+// Owner bug (XR18, Inputs panel): the VU meters of inputs other than the FIRST
+// channel of a device read -100 dB forever. A `WaveInputDevice` is not
+// necessarily mono — Tracktion's default layout is stereo pairs (`In 3 + 4`), and
+// the per-channel split is only requested when the session needs more devices than
+// the card exposes — so the per-device `LevelMeasurer` client has to meter EVERY
+// channel of the device, and each measurer channel has to land on its own
+// hardware slot (`indexInDevice`).
+//
+// What this case CAN pin in the hosted harness:
+//   * the COVERAGE contract — one measurer client per device and EVERY channel of
+//     it registered (`deviceClients` / `deviceChannels`); before the fix each
+//     client was `setNumChannelsUsed (1)` and read `channels[0]`, so 9 stereo
+//     pairs reported 9 metered channels instead of 18, and the second input of
+//     every pair was dead;
+//   * the user-facing `peekInputMeter` of an odd channel (input 2 of "In 1 + 2").
+// The hosted device does drive the raw `InputTap` (it sits on the JUCE
+// `AudioDeviceManager` caller list) but NOT the per-device `LevelMeasurer` clients
+// (measured: `deviceSlots` all 0 while the tap carries the block), so the LEVEL of
+// the second source is verified on real hardware instead: `--selftest-inputs`
+// reports `deviceSlots` / `deviceClients` / `deviceChannels` in its snapshot.
+TEST_CASE ("device meters cover every channel of a multi-channel input device")
+{
+    auto dir = scratchDirectory ("device-meters-multichannel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MultiChannelMeters.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    auto& dm = audio.deviceManager();
+
+    // The engine's DEFAULT layout for an 18-channel card: nine STEREO pairs. This
+    // is the state the owner's Mac is in whenever the session does not need a
+    // device per channel, i.e. the normal studio session. The rebuild is async, so
+    // wait for it before the session looks at the device list.
+    dm.setAllWaveInputsToNumChannels (2);
+
+    const auto pump = [] (int ticks)
+    {
+        for (int i = 0; i < ticks; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::Thread::sleep (1);
+        }
+    };
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        pump (1);
+
+        if (dm.getNumWaveInDevices() == 9 && dm.getWaveInDevice (0) != nullptr
+            && dm.getWaveInDevice (0)->getChannels().getNumChannels() == 2)
+            break;
+    }
+
+    // Two model inputs and two tracks. The ENGINE track under test records a
+    // STEREO span (0+1): that is what keeps the first device a stereo pair — a
+    // Mono mapping narrows it to one channel by design (the recording file size
+    // follows the span), and per-track narrowing of a shared pair is the P1
+    // routing work, not this metering contract.
+    {
+        InputTrackModel model;
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 2; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = hw == 1 ? "mic" : "room_l";
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "mic");
+        model.addTrack (2, "room_l");
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 2, InputLayout::Stereo }));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        pump (1);
+
+        if (session.isInputConfigured() && dm.getNumWaveInDevices() > 0)
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+    REQUIRE (dm.getNumWaveInDevices() > 0);
+
+    // The layout really is multi-channel — otherwise this case would silently
+    // degenerate into the mono-split one it is meant to cover.
+    const auto* firstDevice = dm.getWaveInDevice (0);
+    REQUIRE (firstDevice != nullptr);
+    REQUIRE (firstDevice->getChannels().getNumChannels() == 2);
+    CHECK (dm.getNumWaveInDevices() == 9);
+
+    // ONE client per device, ALL of its channels metered (9 devices x 2 channels).
+    {
+        const auto diag = session.getInputMeterDiagnostics();
+        CHECK (diag.deviceClients == 9);
+        CHECK (diag.deviceChannels == 18);
+    }
+
+    // Hardware input 1 silent, input 2 at 0.4 (-8 dBFS). Neither track is armed
+    // and nothing is recording: the meters must not depend on Arm/record.
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (1), 0.4f, 256);
+
+    for (int block = 0; block < 12; ++block)
+    {
+        player->process (input);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    // The measurer clients are read+cleared on the Session's 10 Hz timer, so let a
+    // tick run before the levels are inspected.
+    pump (20);
+
+    // Hardware input 2 is read as slot 1 even though it is the SECOND channel of a
+    // stereo device (the old single-channel client never read it: this was the dead
+    // VU). `peekInputMeter` is the USER-FACING contract — it combines the raw tap and
+    // the per-device measurer, so it proves channel 1 is metered whichever source the
+    // hosted harness happens to feed (`deviceSlots`, the measurer-only diagnostics,
+    // stays empty here; the per-device client is exercised on real hardware).
+    CHECK (session.peekInputMeter (1).peak > 0.3f);
+
+    // ... and the silent neighbour stays silent.
+    CHECK (session.peekInputMeter (0).peak < 1.0e-3f);
+
+    // Inputs beyond the two model rows are metered too (the panel shows every
+    // enabled device channel): a tone on hardware input 4 must reach slot 3 — the
+    // second channel of the SECOND stereo pair ("In 3 + 4").
+    juce::AudioBuffer<float> second (18, 256);
+    second.clear();
+    juce::FloatVectorOperations::fill (second.getWritePointer (3), 0.25f, 256);
+
+    for (int block = 0; block < 12; ++block)
+    {
+        player->process (second);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    pump (20);
+
+    CHECK (session.peekInputMeter (3).peak > 0.2f);
+
+    session.close();
+}
+
+//==============================================================================
 // Owner bug: arming all tracks and then changing ONE input disarmed all but the
 // first (the re-target created unarmed destinations and the model didn't know the
 // other armed tracks). Changing an input must never touch any arm, same or new.

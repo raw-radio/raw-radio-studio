@@ -349,6 +349,21 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
   second source, re-attached when Tracktion recreates the wave devices; `peekInputMeter` returns the
   max of both. Monitor mode, the gate, Console/Studio and playback-context rebuilds no longer affect
   metering.
+  **Every channel of a device is metered (fix 2026-12-11).** ONE measurer client per
+  `WaveInputDevice`, with `setNumChannelsUsed (N)` and measurer channel `i` mapped to
+  `getChannels()[i].indexInDevice` (the UI slot). Before, a client was created with
+  `setNumChannelsUsed (1)` and read only `channels[0]`, so on any device carrying more than one
+  channel — the engine's DEFAULT layout is stereo pairs (`In 3 + 4`, …), and the per-channel split
+  only happens when the session needs more devices than the card exposes — every second physical
+  input read −100 dB in that source (measured: 9 stereo pairs over 18 channels → 9 of 18 channels
+  metered). `deviceInputLevels` takes the max over the devices that carry a slot, so a disabled
+  duplicate device cannot blank a live one.
+  Meters do **not** depend on Arm, record or Monitor: the tap is fed by the device callback alone.
+  Diagnostics: `--selftest-inputs` now reports all 32 slots plus `deviceClients`, `deviceChannels`
+  and `deviceSlots` (the measurer-only read); on the XR18 that is 18 clients / 18 channels with live
+  signal in slots 0,1,13…17. Note the hosted test harness drives the tap but NOT the per-device
+  measurers, so the integration case pins the coverage contract and the level of the second source
+  is verified on hardware.
 - **Monitor never interrupts a take.** `InputDevice::setMonitorMode` calls
   `TransportControl::restartAllTransports`, whose `stopIfRecording()` stopped the recording; the
   intent is now stored (`monitorApplyPending`) and applied after the pass, so toggling Monitor

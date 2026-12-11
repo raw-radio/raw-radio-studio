@@ -9363,19 +9363,22 @@ namespace rrs
         for (auto* device : devices)
         {
             const auto& channels = device->getChannels();
+            const auto numChannels = channels.getNumChannels();
 
-            if (channels.getNumChannels() <= 0)
+            if (numChannels <= 0)
                 continue;
 
-            const auto channel = (int) channels[0].indexInDevice;
-
-            if (channel < 0 || channel >= InputLevels::maxChannels)
-                continue;
-
+            // EVERY channel of the device, not just `channels[0]`: a stereo-pair
+            // device (`In 3 + 4`) is the engine's DEFAULT layout, so metering only
+            // channel 0 left the second physical input permanently at -100 dB.
             auto meter = std::make_unique<DeviceMeterClient>();
             meter->measurer = juce::WeakReference<te::LevelMeasurer> (&device->levelMeasurer);
-            meter->channel = channel;
-            meter->client.setNumChannelsUsed (1);
+            meter->channels.reserve ((size_t) numChannels);
+
+            for (int i = 0; i < numChannels; ++i)
+                meter->channels.push_back ((int) channels[i].indexInDevice);
+
+            meter->client.setNumChannelsUsed (numChannels);
             device->levelMeasurer.setMode (te::LevelMeasurer::peakMode);
             device->levelMeasurer.addClient (meter->client);
             deviceMeters.push_back (std::move (meter));
@@ -9395,15 +9398,38 @@ namespace rrs
 
     void Session::refreshDeviceMeters()
     {
+        // Per hardware channel, the LOUDEST reading of every device that carries it
+        // (the same channel can appear on two devices: a stereo pair and a split
+        // mono one). A `max` here keeps a silent duplicate device from blanking the
+        // slot the live one just filled.
+        float levels[InputLevels::maxChannels] {};
+
         for (auto& meter : deviceMeters)
         {
             if (meter == nullptr)
                 continue;
 
-            const auto level = meter->client.getAndClearAudioLevel (0);
-            const auto gain = juce::Decibels::decibelsToGain (level.dB, -100.0f);
-            deviceInputLevels.pushValue (meter->channel, gain);
+            const auto used = juce::jlimit (0, (int) meter->channels.size(),
+                                            meter->client.getNumChannelsUsed());
+
+            for (int i = 0; i < used; ++i)
+            {
+                const auto channel = meter->channels[(size_t) i];
+
+                if (channel < 0 || channel >= InputLevels::maxChannels)
+                    continue;
+
+                const auto level = meter->client.getAndClearAudioLevel (i);
+                const auto gain = juce::Decibels::decibelsToGain (level.dB, -100.0f);
+                levels[channel] = juce::jmax (levels[channel], gain);
+            }
         }
+
+        // Slots no device covers read silence from this source; `peekInputMeter`
+        // still takes the max with the raw tap, so a device that is disabled (no
+        // destination, no arm) cannot blank a live hardware input.
+        for (int ch = 0; ch < InputLevels::maxChannels; ++ch)
+            deviceInputLevels.pushValue (ch, levels[ch]);
     }
 
     void Session::applyPendingMonitorChange()
@@ -10366,6 +10392,13 @@ namespace rrs
         info.meterCountSnapshot = audio.getNumActiveInputChannels();
         info.monitoringEnabled = isMonitoringEnabled();
 
+        for (const auto& meter : deviceMeters)
+            if (meter != nullptr)
+            {
+                ++info.deviceClients;
+                info.deviceChannels += (int) meter->channels.size();
+            }
+
         for (int i = 0; i < info.waveInDevices; ++i)
             if (auto* device = audio.deviceManager().getWaveInDevice (i))
             {
@@ -10373,7 +10406,9 @@ namespace rrs
                 info.deviceNames.add (device->getName());
             }
 
-        for (int ch = 0; ch < 8; ++ch)
+        // ALL slots: a signal on hardware input 14 lives at index 13 (the old
+        // 8-slot snapshot could never show it).
+        for (int ch = 0; ch < InputLevels::maxChannels; ++ch)
         {
             info.tapSlots.add (inputLevels.peekPeak (ch));
             info.deviceSlots.add (deviceInputLevels.peekPeak (ch));
@@ -10385,9 +10420,18 @@ namespace rrs
 
     Session::InputMeterReading Session::peekInputMeter (int channel) const noexcept
     {
-        // TWO independent sources: the raw device tap and the per-device level
-        // measurer. Whichever still sees the input wins - a torn-down Tracktion
-        // device can never blank the meters (owner bug).
+        // TWO independent, BOTH LIVE sources, combined with `max` so neither can
+        // blank the other:
+        //   * `inputLevels` — the raw hardware tap (`InputTap`): every block of the
+        //     open device, all channels, independent of Arm, recording, the monitor
+        //     mode, `WaveInputDevice::enabled` and Tracktion's device rebuilds. This
+        //     is the PRIMARY source (the measurement instrument: `--selftest-inputs`).
+        //   * `deviceInputLevels` — the per-`WaveInputDevice` `LevelMeasurer`
+        //     clients (`syncDeviceMeters`, re-attached on every device-list
+        //     rebuild): every channel of the device, slotted by `indexInDevice`.
+        // Keep both: a torn-down Tracktion device must not blank a live input, and
+        // the engine-side source is what survives on paths where the raw callback is
+        // not part of the audio chain.
         return { juce::jmax (inputLevels.peekPeak (channel), deviceInputLevels.peekPeak (channel)),
                  juce::jmax (inputLevels.peekRms (channel), deviceInputLevels.peekRms (channel)) };
     }
