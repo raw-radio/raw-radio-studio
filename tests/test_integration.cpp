@@ -11775,6 +11775,11 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
     REQUIRE (session.isConcertRecordingSession());
     CHECK (session.getStudioProject() == nullptr);   // the live path, not an import
 
+    // D1: the free space the disk guard measured must survive `beginConcertRecording` — it
+    // calls `endConcertRecording()` (which resets the field) BEFORE the take is built, so a
+    // seed written earlier was always lost and the HUD's `LOW DISK` could never fire.
+    CHECK (session.getConcertFreeBytesAtStart() >= 0);
+
     const auto root = session.getConcertSessionRoot();
     REQUIRE (root != juce::File());
     REQUIRE (root.getChildFile ("record.json").existsAsFile());
@@ -11917,6 +11922,10 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
     CHECK (snapshot.unchanged (root));
 
     session.close();
+
+    // The seed belongs to the FINISHED take: `close()` finalizes it and the field is reset,
+    // so a later HUD tick can never show a stale figure for a new session.
+    CHECK (session.getConcertFreeBytesAtStart() == -1);
 }
 
 //==============================================================================

@@ -5771,7 +5771,9 @@ TEST_CASE ("record HUD: headroom estimated from the bytes written, plus the stat
     State state;
     state.active = true;
     state.channels = 32;
-    state.freeBytes = estimateFreeBytes (600'000'000, 0, 0, 32);   // 10 minutes of room
+    // 600 MB at 32 ch / 24-bit / 48 kHz = 600e6 / (48000*32*3) ~= 130 s (about two minutes),
+    // i.e. under the five-minute threshold of `formatHud`.
+    state.freeBytes = estimateFreeBytes (600'000'000, 0, 0, 32);
     CHECK (formatHud (state).contains ("LOW DISK"));
 
     state.freeBytes = estimateFreeBytes (60'000'000'000, 0, 0, 32);

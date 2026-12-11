@@ -3005,7 +3005,9 @@ namespace rrs
         const int channels = (int) plan.getChannels().size();
 
         // FR-CAP-10/22: refuse before a single byte is written when the volume
-        // cannot hold the take plus head-room.
+        // cannot hold the take plus head-room. The measured value also seeds the HUD's
+        // estimate baseline (it must not run `statvfs` while the take rolls).
+        juce::int64 seedFreeBytes = -1;
         {
             juce::String spaceError;
             juce::int64 neededBytes = 0, reserveBytes = 0;
@@ -3017,10 +3019,7 @@ namespace rrs
                 return false;
             }
 
-            // The HUD needs a start-of-take free-space figure and must NOT run `statvfs`
-            // from the message thread while the take rolls (review Major-2/minor 1): seed it
-            // from the guard that just ran.
-            concertFreeBytesAtStart = freeBytes;
+            seedFreeBytes = freeBytes;
         }
 
         int highestInput = 0;
@@ -3132,6 +3131,12 @@ namespace rrs
 
         concertRecorder = std::move (recorder);
         concertSessionRoot = plan.getRoot();
+
+        // D1: seed the HUD's free-space baseline at the LAST point before the take is live.
+        // `endConcertRecording()` resets the field and is called from `createOrOpenEdit` too
+        // (which runs between the disk guard and here), so any earlier assignment is lost —
+        // and the HUD would always see "unknown", never firing `LOW DISK`.
+        concertFreeBytesAtStart = seedFreeBytes;
         concertUserStopped = false;
         concertTakeFinalized = false;
         concertTakeRolled = false;

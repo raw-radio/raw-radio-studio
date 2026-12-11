@@ -1119,7 +1119,6 @@ namespace rrs
         }
     }
 
-
     //==============================================================================
     void MainComponent::confirmUnsavedChanges (const juce::String& title, std::function<void()> onProceed,
                                                std::function<void()> onCancel)
