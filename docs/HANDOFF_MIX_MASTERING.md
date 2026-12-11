@@ -11,18 +11,18 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| HEAD | **`52dc88a`** — `fix(routing-ui): honest Rec wording, re-enable off cells, compact rows, audit freshness` (2026-12-11); перед ним `5a5a04c` — **S1 UI R4b** (2026-12-11) |
+| HEAD | **`d46fa2c`** — `fix(routing-ui): keep the combo in the brand theme, flush deferred saves on close` (2026-12-11); **`approve` дельты `97ecc83..d46fa2c` ожидается**. Перед ним: `97ecc83` (`changes requested`, M1), `52dc88a` (**`approve`**), `5a5a04c` — **S1 UI R4b** |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
-| CI на HEAD | **зелёный**: run `48681854331`, `success`, `headSha` = `52dc88a` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
-| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`** (7 миноров вынесены в follow-up, `EPIC9_GAPS.md` §5.4b) (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
+| CI на HEAD | **зелёный**: run `48702243462`, `success`, `headSha` = `d46fa2c` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
+| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **дельта-ревью идёт** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
 | CTest | **12 тестов** (2 бинаря `test_studio`/`test_integration` + 10 headless-хелперов, включая device-independent `raw_radio_studio_concert_check_helpers`; `grep -c add_test CMakeLists.txt` = 12) |
 
-Прогон на `52dc88a` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **12/12** и
-ASan **12/12**; unit **145** кейсов, integration **167** кейсов. Предыдущие прогоны: `3c2e925` —
-unit 144 / integration 165;
+Прогон на `d46fa2c` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **12/12** и
+ASan **12/12**; unit **145** кейсов, integration **169** кейсов. Предыдущие прогоны: `97ecc83` —
+unit 145 / integration 168; `52dc88a` — 145/167; `3c2e925` — unit 144 / integration 165;
 `94d5906` — 11/11, unit 144 / integration 164; `915bb86` — unit 143 / integration 160.
 Прежние «10 тестов / unit 112 / integration 121» относились к состоянию до `d5caf07` (тогда в
 `CMakeLists.txt` было 10 `add_test`) и в текущем дереве недействительны. Любая цифра перед
@@ -82,6 +82,8 @@ unit 144 / integration 165;
 | **R4b hygiene-пакет** | Закрыты `approve`-миноры ревью `3c2e925`: сброс тест-хука прохода перенесён **в первую строку** `configureTracks` (выше всех early-out; проверено откатом в обе стороны — вниз под `edit == nullptr` и возврат `monitoringEnabled ? on : off` по очереди валят ассерт); классификатор концерта **сужен** до точных фраз бинаря — конфиг-отказ (`no input device assigned yet`) теперь **FAIL**, а не «нет звуковой карты» (два кейса это пинят); `--expect-skip` = honest assert (настоящий skip → 0, pass/fail → **exit 3**); удалён мёртвый код `expect_skip`; битый/чужой `studio/notes.json` сохраняется как `.bak.<UTC>` (новейшие 5) с предупреждением и переносом нечитаемых блоков; комментарий про `sparse plan` исправлен. CTest #12 → **17 кейсов**, гейты **12/12**, CI **`48660681842`**; дельта-ревью `3c2e925..0832ac5` — **`approve` на `0832ac5`** (7 миноров — follow-up, не fixed) | `0832ac5` |
 | **S1 UI R4b** | `Rec` / `-> Track` / `Mon` (+ уровень −60…+6 дБ, шаг 0.5) в строке Inputs; `src/ui/RoutingListModel.{h,cpp}` — чистые хелперы состояния/шага; тонкий live-API `Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`; один persist на drag; ячейка OFF остаётся на месте и включается обратно | `5a5a04c` |
 | **S1 fixes (ревью)** | Честный текст `Rec` («assigns the record channel… until REC feeds the take writer, recording follows the arm»); повторное включение disabled-ячейки; компактные строки **40 px** (было 30; при панели 280 px видно 5 полных строк); свежесть аудит-копии; `save()` отложен до конца прохода (mid-pass) | `52dc88a` |
+| **S1 fixes 2 (`97ecc83`)** | Отложенные сохранения принадлежат своей сессии: `createOrOpenEdit` флашит их в **старый** файл (до ретаргета `editFile`) и сбрасывает флаг, `stop()` тоже применяет; гейт отложенности = `isRecording()` только. Ложный бейдж: `duplicateRecordBadge` считает только **включённые** ячейки. Ghost-ячейки: OFF для несуществующей ячейки — no-op (без записи). Пресет откладывается мид-тейка (`setRoutingModel` идёт тем же путём). `preset: "manual"` вместо пустой строки. Disabled REC round-trip через save/open | `97ecc83` |
+| **S1 fixes 3 (`d46fa2c`)** | **M1 (визуальный):** `-> Track` нёс свой `juce::LookAndFeel_V4`, а `Component::findColour` короткозамыкается на LookAndFeel компонента → стоковая палитра V4 вместо брендовой; override перенесён в **`BrandLookAndFeel`** (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`), `setLookAndFeel` из `src/` убран, попапы всех комбо — 20 px. m1–m5: flush в `close()` до `edit.reset()` через общий `flushPendingRoutingSave`; провал flush больше не молчит (`studioWarnings` + `lastError`); честные no-op сообщения («already …», без записи); успешный `save()` сбрасывает отложенный флаг — двойного `save()` на авто-стопе нет; коммент-ниты | `d46fa2c` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -121,8 +123,17 @@ early-out'ов и проверен откатом в обе стороны; су
 **S1 UI R4b `5a5a04c` + правки `52dc88a`.** Первый UI-пакет маршрутизации: списки `Rec` / `-> Track` /
 `Mon` (+ уровень) в строке Inputs, тонкий live-API, один persist на drag; правки ревью — честные
 формулировки `Rec`, повторное включение disabled-ячейки, строки 40 px, свежесть аудита, отложенный
-`save()` mid-pass. Гейты **12/12** (unit 145 / integration 167), CI **`48681854331`**. Идёт
-**дельта-ревью `5a5a04c..52dc88a`** — `approve` на `52dc88a` **нет**.
+`save()` mid-pass. Гейты **12/12** (unit 145 / integration 167), CI **`48681854331`**; дельта-ревью —
+**`approve` на `52dc88a`**.
+
+**`97ecc83` → `d46fa2c`.** Ревью `52dc88a..97ecc83` дало **`changes requested`** с одним **мажором
+M1 — визуальным**: комбо `-> Track` нёс собственный `juce::LookAndFeel_V4`, а
+`Component::findColour` **короткозамыкается на LookAndFeel компонента**, поэтому стоковая палитра V4
+подменяла брендовую (`bgPanel`/`border`/`accentMuted`), а строки попапа оставались дефолтной высоты.
+`d46fa2c` перенёс override в `BrandLookAndFeel` (все комбо получают 20 px строки, ни один компонент не
+переопределяет цвета) и закрыл миноры m1–m5 (flush в `close()`, провал flush не молчит, честные
+no-op, двойной `save()` устранён). Гейты **12/12** (unit 145 / integration 169), CI **`48702243462`**.
+**Идёт дельта-ревью `97ecc83..d46fa2c` — `approve` на `d46fa2c` нет.**
 
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
@@ -158,7 +169,7 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Закрыть дельта-ревью `5a5a04c..52dc88a`** (S1 UI R4b): гейты **12/12**, CI `48681854331`, `approve` пока нет | FR-RTM-10 | — |
+| 0 | **Закрыть дельта-ревью `97ecc83..d46fa2c`** (S1 UI R4b, бренд-тема комбо + отложенные сохранения): гейты **12/12**, CI `48702243462`, `approve` пока нет | FR-RTM-10 | — |
 | 1 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
 | **S2** | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
 | **S3** | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |
@@ -290,8 +301,9 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - этот пакет — CTest **12** (`55de332`/`3c2e925`), skip-классификатор `1930de3` (skip при нехватке
   каналов, `--expect-skip` → exit 3), правило про mtime при `rsync` на сборочную машину.
 - `3b1c2ff` — `approve` на `0832ac5`, follow-up'ы (7 миноров) в `EPIC9_GAPS.md` §5.4b.
-- `5a5a04c`/`52dc88a` — S1 UI R4b (`Rec`/`Track`/`Mon` в Inputs), дельта-ревью идёт; разрыв
-  `REC`↔take writer зафиксирован в `EPIC9_GAPS.md` §5.4b (R4b-9).
+- `5a5a04c`/`52dc88a` — S1 UI R4b (`Rec`/`Track`/`Mon` в Inputs), `52dc88a` — **`approve`**.
+- `97ecc83`/`d46fa2c` — отложенные сохранения, честный бейдж/no-op, ghost-ячейки, бренд-тема комбо
+  (M1); дельта-ревью `97ecc83..d46fa2c` идёт. Разрыв `REC`↔take writer — `EPIC9_GAPS.md` §5.4b (R4b-9).
 
 Осталось:
 
@@ -309,15 +321,15 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 
 ## 11. Факты и проверки, на которых построен файл
 
-- `git rev-parse --short HEAD` → `52dc88a`; `git show --stat` по `52dc88a`, `5a5a04c` (S1 UI R4b),
+- `git rev-parse --short HEAD` → `d46fa2c`; `git show --stat` по `d46fa2c`, `97ecc83`, `52dc88a`, `5a5a04c` (S1 UI R4b),
   `3c2e925`, `55de332`, `1930de3`, `94d5906` и `915bb86` — состав пакетов (`src/ui/*`,
   `src/studio/*`, `tests/*`, `CMakeLists.txt`, `docs/EPIC9_GAPS.md`).
 - `src/ui/RoutingListModel.h` — `recordStateFor` / `trackForInput` / `nextFreeRecordChannel` /
   `monitorCellFor` / `stepMonitorLevel`; `src/ui/InputsTracksPanel.cpp` — тултип `Rec` «Until REC feeds
   the take writer, recording follows the arm (IN -> track)»; `Session.h` — `updateRoutingSend`,
   `updateMonitorLevel`, `persistRoutingState`; `InputsTracksPanel.h` — `preferredHeight = 280`.
-- CI: `48681854331` → `success`, `headSha = 52dc88a` (macos/ubuntu/asan 12/12); ранее `48660681842`
-  на `0832ac5`.
+- CI: `48702243462` → `success`, `headSha = d46fa2c` (macos/ubuntu/asan 12/12); ранее `48681854331`
+  на `52dc88a` и `48660681842` на `0832ac5`.
 - `git show 55de332` — восемь нитов (хук прохода, `forceDeviceMonitorOff()`, prune после `adopt`,
   `channelCount`, схемный merge, копия `previousTracks`, комментарий про нормализацию);
   `git show 1930de3` — `tests/concert_check_helpers.py` + `test_concert_check_helpers.py`

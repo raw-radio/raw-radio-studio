@@ -13,9 +13,10 @@
 > tab**, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` was reviewed
 > **`changes requested`**, fix package `915bb86` landed and its delta fixes are in `94d5906`; the
 > delta was `approve`d on `94d5906` and the cleanup/hygiene packages on `3c2e925`/`0832ac5` (§7.2);
-> **S1 UI R4b is in the tree** (`5a5a04c` + `52dc88a`, `Rec`/`Track`/`Mon` in the Inputs rows; delta
-> review running) and **`REC` does not feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code is
-> accepted, S1's delta review is running, and the stage acceptance (R4b-6) is still open; spec **1.14.0** states the v1
+> **S1 UI R4b is in the tree** (`5a5a04c`, review fixes `52dc88a` — **`approve`** — then `97ecc83` and
+> `d46fa2c`, whose delta review is running; `Rec`/`Track`/`Mon` in the Inputs rows) and **`REC` does not
+> feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code and `52dc88a` are accepted, the latest
+> deltas are not, and the stage acceptance (R4b-6) is still open; spec **1.14.0** states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) on top of
 > **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
 > off = 0 dBFS, on = ceiling, bypass in render) — `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10.*
@@ -641,7 +642,7 @@ a real scroll are unmeasured.
 |------|-------------|--------|
 | R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | **delivered** (`7691d63`, `c25ebf8`, `660b3fa` + fix package `915bb86`) — `RoutingModel` (`Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), validation + `rejected: duplicate-send`, defaults (`REC` 1:1, `MAIN` all tracks, `MON` empty), presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, persistence as `rrsRouting`/`rrsRoutingPresets` Edit-state properties, empty routing preserved, **track-insert shifting + default `REC`/`MAIN` cells**, **strict `fromVar`** (a missing `enabled` loads ENABLED; junk is an error that falls back to defaults with a warning; duplicate input numbers are de-duplicated) and the **audit copy for a concert project and for a live recording session** (`notes.json.routing = {sends, preset, changedAt, source}`, rewritten on every change incl. `pruneRoutingToModel`; a live session goes through `writeConcertRecordingNotes()`, which merges the routing block, the channel map, `pair_*` link groups and `inputTrackModel` — `94d5906`, row R4b-8) |
 | R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | **partial** — the `MON` bus exists for **inputs**: `InputTap` sums the enabled `IN→MON` cells (trim × cell level) in `routing::writeMonitorBlock`, per-source `gainDb`/`mute` in the model on the frozen −60…+6 dB / 0.5 dB grid, gated by the monitoring flag **and** the take gate; the tap is **deterministic** (every output channel overwritten every block — zeros when off, gated or closed; B1 fixed, §7.2) and the device monitor is **off inside the `configureTracks` pass** since `94d5906` (`enforceDeviceMonitorOff()` stays as a backstop; B2 closed, §7.2). **Open:** `TRK→MON` audio (no send plugin/ring buffer) and the overall monitor level (FR-RTM-11). The input tap is `post-trim` **by contract** (v1, spec 1.14.0) — `post-fader` for an input arrives with the input fader/FX stage, so it is a planned step, not a gap |
-| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | **delivered for the Inputs rows (S1, `5a5a04c` + `52dc88a`)** — `Rec` / `-> Track` / `Mon` (+ level, −60…+6 dB, step 0.5) in every input row, `src/ui/RoutingListModel.{h,cpp}` (pure state/step helpers), a thin live API (`Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`), one persist per drag, disabled cells keep their place and can be re-enabled, tooltips state honestly that recording still follows the arm. **Open:** `Monitor on/off + level` in the track strip (S4), the compact Monitor overlay (S2), the Routing tab (S5). **Until S4/S2 the input-row `Mon` cell is the only way to get a `MON` cell besides the `Overdub 1 mic` preset** (build consequence, not a defect) |
+| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | **delivered for the Inputs rows (S1, `5a5a04c`, review fixes `52dc88a`)** — `Rec` / `-> Track` / `Mon` (+ level, −60…+6 dB, step 0.5) in every input row; rows are **40 px** (two 20 px lines) and every combo popup row is **20 px** through `BrandLookAndFeel` (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`, FR-RTM-10) with **no per-component LookAndFeel**; at the 280 px panel that is **5 full rows** — a known UX compromise, compact mode is an **S2** candidate; `src/ui/RoutingListModel.{h,cpp}` (pure state/step helpers), a thin live API (`Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`), one persist per drag, disabled cells keep their place and can be re-enabled, tooltips state honestly that recording still follows the arm. **Open:** `Monitor on/off + level` in the track strip (S4), the compact Monitor overlay (S2), the Routing tab (S5). **Until S4/S2 the input-row `Mon` cell is the only way to get a `MON` cell besides the `Overdub 1 mic` preset** (build consequence, not a defect) |
 | R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
 | R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary sessions, concert **projects** and **live recording** sessions (`94d5906`), off-grid MON levels **snapped** on load instead of dropping the cell, `setRoutingModel` validating its input (headless path keeps FR-RTM-6), `remapTrackSources` for a middle insert/remove, and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test on hardware (FR-RTM-9) and the XR18 acceptance (R4b-6). The S1 package adds **headless routing invariants**: Rec/Mon persistence round-trip, a duplicate send refused, and «enabling a `MON` cell does not switch monitoring on». |
 | R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
@@ -821,7 +822,7 @@ contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026
 They are blockers to be fixed before the merge, not deferred limitations: §4 lists deliberate scope
 deferrals, and none of these four belongs there.
 
-### 7.2 Review chain `7691d63..660b3fa` → `915bb86` → `94d5906` → `3c2e925` → **`approve` on `0832ac5`**
+### 7.2 Review chain `7691d63..660b3fa` → `915bb86` → `94d5906` → `3c2e925` → `0832ac5` → `5a5a04c` → `52dc88a` → `97ecc83` → `d46fa2c` (**pending**)
 
 The package `7691d63`, `c25ebf8`, `660b3fa` (routing model, persistence, presets, input `MON` bus and
 two follow-up fixes) was reviewed on **2026-12-10**. Verdict: **`changes requested`** on `660b3fa`.
@@ -878,6 +879,24 @@ overwriting them; and corrects the `sparse plan` comment (a take with fewer chan
 → **17 cases**; gates **12/12**; CI **`48660681842`**; delta review `3c2e925..0832ac5` — **`approve`
 on `0832ac5`** (no blockers, no majors). **Caveat:** any later commit invalidates it; the seven
 minors below stay **open follow-ups**, and the stage acceptance R4b-6 is still open.
+
+**S1 UI R4b `5a5a04c` → `52dc88a` → `97ecc83` → `d46fa2c`.** First routing UI package: `Rec` /
+`-> Track` / `Mon` (+ level) in the Inputs rows, `RoutingListModel`, a thin live API, one persist per
+drag. `52dc88a` (honest `Rec` wording, re-enabled off cells, 40 px rows, audit freshness, deferred
+`save()` mid-pass) is **`approve`d**. `97ecc83` then fixed the deferred-save ownership (flush into the
+OLD file on a session switch, in `stop()`/`close()`), the badge (count only ENABLED cells), the ghost
+cell (OFF for a cell that does not exist is a no-op), preset deferral mid-take, `preset: "manual"` and
+a disabled REC round-trip — its delta review returned **`changes requested`** with **one major (M1,
+visual)**: the `-> Track` combo carried its own `juce::LookAndFeel_V4`, and `Component::findColour`
+short-circuits on the component's LookAndFeel, so the stock V4 palette replaced the brand colours
+(`bgPanel`/`border`/`accentMuted`) and the popup rows kept the default height. `d46fa2c` fixes it by
+moving the popup-row override into **`BrandLookAndFeel`** (`getOptionsForComboBoxPopupMenu` →
+`withStandardItemHeight (20)`), so every combo gets readable 20 px rows and no component overrides
+colours; the minors m1–m5 ride along (flush in `close()` before the Edit is reset, one
+`flushPendingRoutingSave` helper, a failed flush reported instead of silent, stale toggles answer
+"already …" and write nothing, a successful full `save()` clears the pending flag so the natural stop
+saves once, comment nits). Gates **12/12** (unit 145 / integration 169), CI **`48702243462`**. **Delta
+review `97ecc83..d46fa2c` is running — `approve` on `d46fa2c` has not been given.**
 
 **Blockers**
 
