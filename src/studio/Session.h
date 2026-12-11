@@ -1936,15 +1936,16 @@ namespace rrs
             channel, then appends. Returns the still-unmatched engine tracks. */
         juce::Array<int> syncModelWithEngineInputTracks();
 
-        /** Deletes the model rows that name an ENGINE INPUT TRACK that no longer
-            exists (after a delete / a MIDI conversion). ONLY rows with a non-empty
-            `engineItemID` are candidates: an unbound row carries no engine identity,
-            so "no live twin" cannot be proven for it — a concert/imported rail or a
-            model-only row mid-take legitimately has none (owner report 2026-12-12).
+        /** Deletes the model rows that no longer describe a LIVE engine input track
+            (after a delete / a MIDI conversion). A row naming a vanished `engineItemID`
+            is an orphan; so is an UNBOUND row once the caller's sync has adopted every
+            row it could onto a live track — EXCEPT while a take is recording or a model
+            apply is pending, where a model-only row is the operator's pending track.
             Works from a SNAPSHOT taken after the sync (the sync may adopt rows and
             renumber them), removes from the highest index down (one
             `shiftAfterTrackRemoval` per row, so every surviving row keeps its sends)
-            and returns how many rows were dropped. Studio sessions only. */
+            and returns how many rows were dropped. Studio sessions only: a concert
+            model's rails carry no engine ids, so pruning them would empty the plan. */
         int prunePhantomModelTracks();
 
         /** Applies `db` to EVERY WaveInputDevice that carries the channel(s). A

@@ -1943,11 +1943,14 @@ namespace rrs
             if (auto* engineTrack = getTrack (engineIndex))
                 liveIDs.addIfNotAlreadyThere (engineTrack->itemID.toString());
 
-        // A model row is a phantom ONLY when it names an engine track that is gone.
-        // An UNBOUND row carries no identity, so "no live twin" cannot be proven for
-        // it — a concert/imported rail or a model-only row mid-take legitimately has
-        // none, and an ordinal/hardware guess would eat the wrong row (owner report
-        // 2026-12-12). Reconciling those is the P1 `reconcileInputTracks()` work.
+        // A model row is a phantom when it names an engine track that is gone, OR when
+        // it is UNBOUND after the caller's sync. This is not a guess: the sync has
+        // already adopted every row it could onto a live track (by itemID, then
+        // hardware), so a row STILL without an identity has no engine track at all
+        // (the legacy binding the ordinal heuristic used to mis-delete). The exception
+        // is a DEFERRED apply: while a take rolls (or an apply is queued) a model-only
+        // row is the operator's pending track, not a phantom.
+        const bool unboundRowsMayBePending = isRecording() || pendingModelApply;
 
         // SNAPSHOT of the rows, taken AFTER the caller's sync: the sync may adopt rows
         // and renumber them, and iterating the live vector while `removeTrack()`
@@ -1955,8 +1958,17 @@ namespace rrs
         std::vector<int> orphans;
 
         for (const auto& binding : inputTrackModel.getTracks())
-            if (binding.engineItemID.isNotEmpty() && ! liveIDs.contains (binding.engineItemID))
+        {
+            if (binding.engineItemID.isNotEmpty())
+            {
+                if (! liveIDs.contains (binding.engineItemID))
+                    orphans.push_back (binding.index);
+            }
+            else if (! unboundRowsMayBePending)
+            {
                 orphans.push_back (binding.index);
+            }
+        }
 
         // Highest index first: removing a row never renumbers the rows BELOW it, so
         // each `shiftAfterTrackRemoval` uses the index that is current at that moment —
