@@ -411,7 +411,12 @@ namespace rrs
         juce::Label midiInputLabel;
         juce::ComboBox midiInputBox;
 
-        juce::Label titleLabel, transportLabel, statusLabel;
+        juce::Label titleLabel, transportLabel;
+        /** OWNER: the status line must be copyable (errors are pasted into bug
+            reports), so it is a READ-ONLY one-line `TextEditor` styled to look like
+            the old label (transparent background, no outline, same font/colour).
+            `applyStatus` writes into it programmatically (`dontSendNotification`). */
+        juce::TextEditor statusLabel;
 
         /** Concert-master provenance shown in the title while a concert session is
             open (FR-CM-7); empty for ordinary sessions. Read-only: the UI has no
@@ -550,6 +555,8 @@ namespace rrs
         void refreshStickyStatus();
         /** One place that talks to `statusLabel` (colour + the sticky/transient policy). */
         void applyStatus (const juce::String&, statusline::Kind);
+        /** Styles `statusLabel` as the old label and paints its text in `colour`. */
+        void setStatusLineColour (juce::Colour colour);
         juce::String stickyStatusText;
         juce::int64 stickyStatusUntilMs = 0;
         /** While set, an error/warning owns the line and the sticky returns after it. */

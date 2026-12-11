@@ -68,9 +68,26 @@ namespace rrs
         transportLabel.setFont (brand::monoRegular (13.0f));
         transportLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         transportLabel.setJustificationType (juce::Justification::centredLeft);
+        // OWNER: errors are copied out of the status line into bug reports, so it is a
+        // read-only TextEditor (mouse/keyboard selection + Cmd/Ctrl+C + right-click
+        // Copy) styled to look EXACTLY like the old Label: transparent background, no
+        // outline or shadow, the same font, 22 px row, text painted by colour only.
+        statusLabel.setMultiLine (false);
+        statusLabel.setReturnKeyStartsNewLine (false);
+        statusLabel.setReadOnly (true);
+        statusLabel.setPopupMenuEnabled (true);
+        statusLabel.setScrollbarsShown (false);
+        statusLabel.setCaretVisible (true);
+        statusLabel.setJustification (juce::Justification::centredLeft);
         statusLabel.setFont (brand::uiRegular (13.0f));
-        statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
-        statusLabel.setJustificationType (juce::Justification::centredLeft);
+        statusLabel.setIndents (0, 3);
+        statusLabel.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::shadowColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::highlightColourId, brand::accentMuted);
+        statusLabel.setColour (juce::TextEditor::highlightedTextColourId, brand::textPrimary);
+        setStatusLineColour (brand::textSecondary);
 
         // M1: the live take HUD has its OWN line. When it shared the status label, its
         // once-a-second repaint erased warnings before the operator could read them
@@ -115,6 +132,10 @@ namespace rrs
         {
             tab->setClickingTogglesState (false);
             tab->setColour (juce::TextButton::buttonOnColourId, brand::accent);
+            // OWNER: the ON background is the orange accent, and the LookAndFeel paints
+            // the ON text in the SAME accent — orange on orange, unreadable. White on the
+            // accent pill (a palette token, not a literal).
+            tab->setColour (juce::TextButton::textColourOnId, brand::textPrimary);
             addAndMakeVisible (*tab);
         }
 
@@ -454,6 +475,11 @@ namespace rrs
                 else
                     showStatus ("Added " + name + " ("
                                 + juce::String (session.getNumAudioTracks()) + " tracks)");
+
+                // OWNER: the new track must appear in the Inputs/Tracks panel at once.
+                // `addAudioTrack` now syncs the model (a re-pointed row alone would not
+                // add one), and the panel rebuilds its rows from that model here.
+                inputsTracksPanel.refreshStructure();
             }
 
             refreshTransportUi();
@@ -1049,6 +1075,11 @@ namespace rrs
         applyStatus (message, statusline::Kind::Warning);
     }
 
+    void MainComponent::setStatusLineColour (juce::Colour colour)
+    {
+        statusLabel.setColour (juce::TextEditor::textColourId, colour);
+    }
+
     void MainComponent::applyStatus (const juce::String& message, statusline::Kind kind)
     {
         const auto now = juce::Time::currentTimeMillis();
@@ -1066,10 +1097,11 @@ namespace rrs
         statusMessage = message;
         statusIsError = kind == statusline::Kind::Error;
 
-        statusLabel.setColour (juce::Label::textColourId,
-                               kind == statusline::Kind::Error ? brand::errorText
-                                   : (kind == statusline::Kind::Warning ? brand::warning
-                                                                        : brand::textSecondary));
+        setStatusLineColour (kind == statusline::Kind::Error ? brand::errorText
+                             : (kind == statusline::Kind::Warning ? brand::warning
+                                                                  : brand::textSecondary));
+
+        // Programmatic only: never notify and never steal focus from the transport.
         statusLabel.setText (message, juce::dontSendNotification);
     }
 
@@ -1081,7 +1113,7 @@ namespace rrs
 
         statusMessage = message;
         statusIsError = true;
-        statusLabel.setColour (juce::Label::textColourId, brand::errorText);
+        setStatusLineColour (brand::errorText);
         statusLabel.setText (message, juce::dontSendNotification);
     }
 
@@ -1114,7 +1146,7 @@ namespace rrs
             transientStatusUntilMs = 0;
             statusMessage = stickyStatusText;
             statusIsError = true;
-            statusLabel.setColour (juce::Label::textColourId, brand::errorText);
+            setStatusLineColour (brand::errorText);
             statusLabel.setText (stickyStatusText, juce::dontSendNotification);
         }
     }
@@ -4228,7 +4260,14 @@ namespace rrs
         // already reacts to Space/R itself) and never while the MIDI piano-roll
         // overlay is open (Space/R would otherwise start the transport/record
         // mid-edit). S/D/L/F (clip edits) are unaffected.
-        const bool transportHotkeysAllowed = (juce::Component::getCurrentlyFocusedComponent() == this)
+        //
+        // OWNER: the status line is selectable/copyable, so it CAN own the focus while
+        // the engineer copies an error. Transport/zoom keep working there (that is what
+        // "focus must not get in the way of the transport" means); clip-edit hotkeys do
+        // NOT (typing 'd' while copying text must never duplicate a clip).
+        const auto* focusedComponent = juce::Component::getCurrentlyFocusedComponent();
+        const bool statusLineHasFocus = focusedComponent == &statusLabel;
+        const bool transportHotkeysAllowed = (focusedComponent == this || statusLineHasFocus)
                                              && ! pianoRoll.isVisible();
 
         // Auto-repeat guard: JUCE has no repeat flag, so a hotkey that is still
@@ -4365,6 +4404,9 @@ namespace rrs
 
         if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
         {
+            if (statusLineHasFocus)
+                return false;      // selecting text in the status line, not editing clips
+
             deleteSelectedClip();
             return true;
         }
@@ -4400,10 +4442,13 @@ namespace rrs
 
         if (! mods.isCommandDown() && ! mods.isAltDown())
         {
-            if (code == 's' || code == 'S') { splitSelectedAtPlayhead(); return true; }
-            if (code == 'd' || code == 'D') { duplicateSelectedClip(); return true; }
-            if (code == 'l' || code == 'L') { loopSelectedClip(); return true; }
-            if (code == 'f' || code == 'F') { crossfadeSelectedClip(); return true; }
+            if (! statusLineHasFocus)   // see above: text selection, not clip edits
+            {
+                if (code == 's' || code == 'S') { splitSelectedAtPlayhead(); return true; }
+                if (code == 'd' || code == 'D') { duplicateSelectedClip(); return true; }
+                if (code == 'l' || code == 'L') { loopSelectedClip(); return true; }
+                if (code == 'f' || code == 'F') { crossfadeSelectedClip(); return true; }
+            }
 
             // R = toggle record (same as the Record button).
             if (code == 'r' || code == 'R')

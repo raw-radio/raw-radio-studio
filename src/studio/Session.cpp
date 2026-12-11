@@ -1834,6 +1834,13 @@ namespace rrs
                             ? name
                             : (unassigned ? "Track " : "Input ") + juce::String (ordinal + 1));
 
+        // OWNER: `+` created an ENGINE track that the Inputs/Tracks panel never showed —
+        // the model (its source of truth) was only synced from `record()` and
+        // `setTrackInputMapping`. Declare the new track to the model HERE, before the
+        // save, so it gets its binding, its default routing cell (the sync also persists
+        // and audits, like every other model path) and appears in the panel at once.
+        syncModelWithEngineInputTracks();
+
         inputsConfigured = false;
         configureTracks();
         save();
