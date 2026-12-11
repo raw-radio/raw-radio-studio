@@ -158,7 +158,10 @@ namespace rrs::routinglist
 
     /** One step of a MON level control: snapped to the frozen 0.5 dB grid, stepped and
         clamped to -60…+6 (FR-RTM-4/11). The bottom detent is a -60 dB level; the
-        per-source mute is a separate control, not part of the step. */
+        per-source mute is a separate control, not part of the step.
+        The widget is a JUCE slider configured with the same 0.5 dB interval, so this is
+        the pure form of the rule — used by the tests to drive a drag deterministically
+        (it is a helper, not a call the slider makes). */
     inline float stepMonitorLevel (float currentDb, float deltaSteps) noexcept
     {
         return routing::snapMonitorDb (routing::snapMonitorDb (currentDb)
@@ -166,10 +169,11 @@ namespace rrs::routinglist
     }
 
     /** Badge text for an input row's routing lists, empty when nothing is off.
-        Two REAL situations (no hypothetical ones): a REC cell kept on an input that is
-        no longer enabled (the model keeps the cell, but nothing can record from it), and
-        the FR-RTM-6 duplicate take — one input feeding two ARMED tracks (two files,
-        warned on the track rows too). */
+        Two REAL situations (no hypothetical ones): an ENABLED REC cell on an input that
+        is no longer enabled (nothing can record from it), and the FR-RTM-6 duplicate
+        take — one input feeding two ARMED tracks (two files, warned on the track rows
+        too). A cell the engineer switched OFF does not warn: `Rec` is off, there is
+        nothing to say. */
     inline juce::String duplicateRecordBadge (const routing::RoutingModel& routing,
                                               const InputTrackModel& model,
                                               int hardwareInput)
@@ -177,7 +181,7 @@ namespace rrs::routinglist
         if (hardwareInput <= 0)
             return {};
 
-        if (recordStateFor (routing, hardwareInput).cells > 0)
+        if (recordStateFor (routing, hardwareInput).assigned)
         {
             const auto* input = model.findInput (hardwareInput);
 

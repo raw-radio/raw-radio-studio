@@ -394,6 +394,8 @@ namespace rrs
             pass (0 = off, 1 = on; -1 = never). Proves a re-apply with Monitor ON
             never live-plays the input through the device monitor. */
         int monitorModeDuringApplyForTest() const noexcept { return monitorModeDuringApply; }
+        /** A routing `save()` is waiting for the transport to go idle. */
+        bool isRoutingSavePendingForTest() const noexcept { return routingSavePending; }
 #endif
 
         /** Removes a device input from the model (UI "×"/Remove). Tracks bound to

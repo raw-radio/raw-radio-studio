@@ -78,9 +78,9 @@ namespace rrs::inputpanel
     inline constexpr int inputRowLineHeight = 20;
     inline constexpr int rowRecWidth = 48;
     inline constexpr int rowTrackLabelWidth = 34;
-    inline constexpr int rowTrackWidth = 148;
+    inline constexpr int rowTrackWidth = 140;
     inline constexpr int rowMonWidth = 52;
-    inline constexpr int rowMonLevelWidth = 138;
+    inline constexpr int rowMonLevelWidth = 146;
     inline constexpr int rowBadgeWidth = 64;
 
     struct InputRowColumns

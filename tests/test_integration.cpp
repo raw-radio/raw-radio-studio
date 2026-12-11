@@ -4015,6 +4015,40 @@ TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per 
     CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
     CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
 
+    // D3: OFF for a cell that does not exist is a NO-OP — no ghost cell appears.
+    {
+        const auto sendsBefore = session.getRoutingModel().getSends().size();
+
+        Send ghostRec = recOff;
+        ghostRec.source = { SourceKind::Input, 9 };   // no REC cell for input 9
+        CHECK (session.updateRoutingSend (ghostRec, /*persist*/ false));
+
+        Send ghostMon;
+        ghostMon.receiver = Receiver::MON;
+        ghostMon.source = { SourceKind::Input, 9 };   // no MON cell either
+        ghostMon.enabled = false;
+        CHECK (session.updateRoutingSend (ghostMon, /*persist*/ false));
+
+        CHECK (session.getRoutingModel().getSends().size() == sendsBefore);
+    }
+
+    // D8(a): a DISABLED cell survives save/open (it is stored in the .tracktionedit).
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    const auto afterReopen = rrs::routinglist::recordStateFor (session.getRoutingModel(), 1);
+    CHECK_FALSE (afterReopen.assigned);
+    CHECK (afterReopen.cells == 1);
+
+    // The cell can be switched back on after the reopen (no duplicate).
+    Send recOn;
+    recOn.receiver = Receiver::REC;
+    recOn.source = { SourceKind::Input, 1 };
+    recOn.tap = Tap::PostTrim;
+    REQUIRE (session.updateRoutingSend (recOn, /*persist*/ false));
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+
     const auto monOff = rrs::routinglist::monitorToggleSend (session.getRoutingModel(),
                                                        { SourceKind::Input, 1 }, false);
     REQUIRE (session.updateRoutingSend (monOff, /*persist*/ true));
@@ -4055,6 +4089,116 @@ TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per 
 
     session.setMonitoringEnabled (false);
     session.close();
+}
+
+//==============================================================================
+// D8(b)/D1 (FR-RTM-13): a routing edit made while a take rolls writes the Edit ONCE,
+// after the take — and a deferred save belongs to the session that made it: switching
+// sessions flushes it and never leaks the flag into the next Edit.
+TEST_CASE ("routing: a mid-take edit saves once after the take and never leaks")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-deferred-save");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+
+    auto& dm = audio.deviceManager();
+
+    const auto fileA = dir.getChildFile ("A.tracktionedit");
+    REQUIRE (session.createNew (fileA));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setCountInMode (te::Edit::CountIn::none);
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+
+    // Mid-take: the cell changes in the LIVE model, the Edit is NOT written.
+    const auto savesMidTake = session.getSaveInvocationCountForTest();
+
+    Send recOff;
+    recOff.receiver = Receiver::REC;
+    recOff.source = { SourceKind::Input, 1 };
+    recOff.tap = Tap::PostTrim;
+    recOff.enabled = false;
+
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesMidTake);   // deferred
+    CHECK (session.isRoutingSavePendingForTest());
+    CHECK (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
+           != nullptr);
+    CHECK_FALSE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
+                     ->enabled);
+
+    session.stop();
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isRoutingSavePendingForTest());
+    CHECK (session.getSaveInvocationCountForTest() == savesMidTake + 1);   // exactly one
+
+    // Now a SECOND mid-take edit, and a session switch WITHOUT `close()`: the deferred
+    // save is flushed into the OLD edit before the Edit is replaced, and the flag must
+    // not survive.
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+
+    Send recOn;
+    recOn.receiver = Receiver::REC;
+    recOn.source = { SourceKind::Input, 1 };
+    recOn.tap = Tap::PostTrim;
+    recOn.enabled = true;                      // re-enable the cell switched off above
+    REQUIRE (session.updateRoutingSend (recOn, /*persist*/ true));
+    CHECK (session.isRoutingSavePendingForTest());
+
+    {
+        const auto* live = session.getRoutingModel().findSend (Receiver::REC,
+                                                              { SourceKind::Input, 1 });
+        REQUIRE (live != nullptr);
+        CHECK (live->enabled);
+    }
+
+    const auto savesBeforeSwitch = session.getSaveInvocationCountForTest();
+    const auto fileB = dir.getChildFile ("B.tracktionedit");
+    REQUIRE (session.createNew (fileB));       // no close(): createOrOpenEdit must flush
+
+    CHECK_FALSE (session.isRoutingSavePendingForTest());   // the flag belonged to A
+    CHECK (session.getSaveInvocationCountForTest() > savesBeforeSwitch);   // A was written
+
+    // The old edit really carries the change: opening it shows REC 1 enabled again.
+    session.close();
+
+    {
+        Session probe (audio);
+        REQUIRE (probe.open (fileA));
+
+        const auto* probeRec = probe.getRoutingModel().findSend (Receiver::REC,
+                                                                { SourceKind::Input, 1 });
+        REQUIRE (probeRec != nullptr);
+        CHECK (probeRec->enabled);
+        probe.close();
+    }
 }
 
 //==============================================================================
@@ -4437,7 +4581,9 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
            == doctest::Approx (-15.0f));
 
     // Mouse-up (`onDragEnd` of the slider, i.e. the handler the row calls): exactly ONE
-    // write for the whole drag, and a second drag-end without a new value writes nothing.
+    // write for the whole drag. The row's private dirty flag is what makes a repeated
+    // `onDragEnd` a no-op; this PUBLIC handler is the final action, so each call writes
+    // (that is the contract the row relies on, and it is not called twice by JUCE).
     panel.onInputMonitorDragEnd (1, db);
     CHECK (session.getSaveInvocationCountForTest() == beforeDrag + 1);
 

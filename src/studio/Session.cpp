@@ -448,6 +448,20 @@ namespace rrs
         // Open A -> New B).
         detachMeters();
         detachDeviceMeters();
+
+        // D1: a routing save deferred during a take belongs to the Edit that is about to
+        // be REPLACED. Write it NOW even if the transport still rolls — `save()` lifts the
+        // pass mutes itself, and the take dies with the Edit anyway — then clear the flag
+        // so it can never leak into the next session (a stale flag would save the new Edit
+        // spuriously and the old one would lose the edit).
+        if (routingSavePending && edit != nullptr)
+        {
+            routingSavePending = false;
+            save();
+        }
+
+        routingSavePending = false;
+
         masterLimiterPlugin = nullptr;
         edit.reset();
 
@@ -2828,6 +2842,10 @@ namespace rrs
         // Item 4: re-apply a model change deferred during the take now that the
         // transport stopped (disarm/input edits must reach the engine).
         applyPendingModelChanges();
+
+        // A routing save deferred during the take is written now that nothing rolls
+        // (FR-RTM-13: the take itself is never disturbed, the edit is not lost).
+        applyPendingRoutingSave();
 
         // Stop holds the playhead where it stopped (owner request): it does NOT
         // rewind. Returning to 0 is the job of the dedicated Go-to-start button
@@ -7656,16 +7674,17 @@ namespace rrs
         }
 
         routingModel = validated;
-        lastRoutingPresetName = presetName;
+        // D7: an unnamed application (a headless caller, a restored model) is a MANUAL
+        // routing, not a preset literally named "".
+        lastRoutingPresetName = presetName.isNotEmpty() ? presetName : juce::String ("manual");
         lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
-        storeRoutingInEdit();
         refreshMonitorMix();
-        writeRoutingAuditCopy();
         sendChangeMessage();
 
-        // A preset application is a FINAL action (never a slider tick), so it is
-        // durable straight away — that is exactly what `persistRoutingState()` means.
-        save();
+        // Same durable path as a cell edit: the Edit state + the audit copy are written
+        // now, the `save()` is deferred while a pass rolls (FR-RTM-13 covers presets
+        // too — a routing change never disturbs a take).
+        persistRoutingState();
 
         if (presetName.isNotEmpty())
             dbg ("routing: applied preset " + presetName);
@@ -7682,6 +7701,15 @@ namespace rrs
         }
 
         juce::String refusal;
+
+        // D3: OFF for a cell that does not exist is a NO-OP. Creating a disabled ghost
+        // cell would pollute the matrix and the audit with a control that was never on
+        // (the lists UI can send this on a stale toggle).
+        if (! send.enabled && routingModel.findSend (send.receiver, send.source) == nullptr)
+        {
+            clearLastError();
+            return true;
+        }
 
         if (send.receiver == routing::Receiver::MON)
         {
@@ -7799,7 +7827,9 @@ namespace rrs
         // immediately, but rewriting the whole `.tracktionedit` mid-take is needless
         // I/O — and a routing edit must never disturb a pass (FR-RTM-13). The save is
         // applied as soon as the transport is idle (`applyPendingRoutingSave`).
-        if (isRecording() || modelTakeActive)
+        // `modelTakeActive` alone (a take that just stopped, not yet captured) is fine to
+        // save: nothing is rolling any more.
+        if (isRecording())
         {
             routingSavePending = true;
             return;
@@ -7810,7 +7840,7 @@ namespace rrs
 
     void Session::applyPendingRoutingSave()
     {
-        if (! routingSavePending || edit == nullptr || isRecording() || modelTakeActive)
+        if (! routingSavePending || edit == nullptr || isRecording())
             return;
 
         routingSavePending = false;

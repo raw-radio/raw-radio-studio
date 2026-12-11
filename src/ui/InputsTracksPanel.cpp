@@ -31,6 +31,28 @@ namespace rrs
         }
     }
 
+    namespace
+    {
+        /** Combo popups are separate windows; their item rows default to ~14 px, which is
+            hard to hit in a dense list. One shared, stateless LookAndFeel raises them to
+            20 px (FR-RTM-10; the 40 px row itself is unaffected — the popup is a window). */
+        struct ListPopupLookAndFeel final : juce::LookAndFeel_V4
+        {
+            juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox& box,
+                                                                    juce::Label& label) override
+            {
+                return juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label)
+                    .withStandardItemHeight (20);
+            }
+        };
+
+        ListPopupLookAndFeel& listPopupLookAndFeel()
+        {
+            static ListPopupLookAndFeel instance;
+            return instance;
+        }
+    }
+
     //==============================================================================
     class InputsTracksPanel::InputRow final : public juce::Component
     {
@@ -96,6 +118,10 @@ namespace rrs
 
             assignTo.setTooltip ("Track that records this input (None = not assigned). "
                                  "One input may feed two tracks (duplicate take).");
+            // Readable popup rows: the popup is its own window, and a 14 px list entry is
+            // hard to hit (FR-RTM-10 is a list control). JUCE exposes the height only
+            // through the LookAndFeel hook.
+            assignTo.setLookAndFeel (&listPopupLookAndFeel());
             assignTo.onChange = [this]
             {
                 const auto id = assignTo.getSelectedId();
@@ -111,7 +137,8 @@ namespace rrs
 
             monLevel.setSliderStyle (juce::Slider::LinearHorizontal);
             monLevel.setRange (-60.0, 6.0, 0.5);
-            monLevel.setTextBoxStyle (juce::Slider::TextBoxRight, true, 56, 16);
+            // 64 px for "-60.0 dB" (8 glyphs + padding); the 8 px came off `-> Track`.
+            monLevel.setTextBoxStyle (juce::Slider::TextBoxRight, true, 64, 16);
             monLevel.setTextValueSuffix (" dB");
             monLevel.setTooltip ("Monitor level for this input (-60...+6 dB, 0.5 dB steps)");
             monLevel.onValueChange = [this]
@@ -793,8 +820,9 @@ namespace rrs
         // switches it back on instead of re-adding it as a duplicate).
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report (juce::String (shouldRecord ? "The record channel cannot be assigned: "
-                                              : "The record channel cannot be cleared: ")
+            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + (shouldRecord ? " cannot take a record channel: "
+                                        : " cannot clear its record channel: ")
                         + session.getLastError(),
                     true);
             return;

@@ -5617,9 +5617,10 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     CHECK (full.badge.getX() >= full.monLevel.getRight());
     CHECK (full.badge.getRight() <= full.requiredWidth);    // nothing spills past the row
 
-    // Compact: two 20 px lines = 40 px per row (a two-line row must not triple the
-    // scrolling of a single-line one).
-    CHECK (inputRowLineHeight * 2 <= 40);
+    // Compact and pinned: two 20 px lines = exactly 40 px per row (a two-line row
+    // must not triple the scrolling of a single-line one; at the panel's 280 px
+    // that is 5 full rows in the 232 px viewport).
+    CHECK (inputRowLineHeight * 2 == 40);
 
     // A single-line row still lays out line 1 (old callers) with an empty line 2.
     const auto oneLine = layoutInputRow ({ 0, 0, required, inputRowLineHeight }, roleWidth);
@@ -5756,6 +5757,15 @@ TEST_CASE ("routing lists: record state, free channel, monitor toggle, level ste
     // A REC cell on a DISABLED (or missing) input is flagged.
     auto withDisabledInput = tracks;
     withDisabledInput.setInputEnabled (3, false);
+    CHECK (duplicateRecordBadge (routing, withDisabledInput, 3) == "no input");
+
+    // D2: a cell the engineer switched OFF says nothing — "Rec off" is not "no input"
+    // (the badge used to count DISABLED cells too, so Rec on -> Rec off -> input off
+    // showed a warning for a control that is off).
+    RoutingModel recOff = routing;
+    REQUIRE (recOff.setSendEnabled (Receiver::REC, { SourceKind::Input, 3 }, false));
+    CHECK (duplicateRecordBadge (recOff, withDisabledInput, 3).isEmpty());
+    // ... while the enabled cell on the same disabled input still warns.
     CHECK (duplicateRecordBadge (routing, withDisabledInput, 3) == "no input");
     CHECK (duplicateRecordBadge (routing, tracks, 3).isEmpty());
     CHECK (duplicateRecordBadge (routing, tracks, 7) == "no input");   // REC 7, no such input
