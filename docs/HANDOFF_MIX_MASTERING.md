@@ -21,7 +21,7 @@
 | Спека | `docs/STUDIO_SPEC.md` **1.14.1** (2026-12-11; FR-RTM-10 — один селектор `IN→TRK`), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
 | CTest | **12 тестов** (2 бинаря `test_studio`/`test_integration` + 10 headless-хелперов, включая device-independent `raw_radio_studio_concert_check_helpers`; `grep -c add_test CMakeLists.txt` = 12) |
-| Артефакт установки | Сборка под `8ed2175` собирается и ставится владельцем (`packaging/macos/make-dmg.sh`) — **sha256 dmg/бинаря обновить после установки** (плейсхолдер, агент ещё не отчитался). **Предыдущая установка (на `db4e99b`):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`, sha256 `ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`; бинарь в бандле `829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`; версия **0.1.3**, ad-hoc unsigned, quarantine снят, установлено в `/Applications/raw-radio-studio.app`. Ещё раньше (сборка кандидата концерта): dmg `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2`, бинарь `4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4` |
+| Артефакт установки | Сборка под `8ed2175` собрана и **установлена** владельцем (`packaging/macos/make-dmg.sh`): `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 147 769 B**), sha256 `abdd478bfbb05689a04a77c305f2841ad6042219dee8c150f83d5dcb2f883a35`; бинарь в бандле — sha256 `e7ee361e0863906a0496a45ec27779ab8efd0e39f55b4439720cd69f6c82ba05`; версия **0.1.3**, ad-hoc unsigned, quarantine снят, `/Applications/raw-radio-studio.app`; данные (`~/Library/raw-radio-studio`, `~/concerts`) не тронуты. **Предыдущая установка (на `db4e99b`):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`, sha256 `ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`; бинарь в бандле `829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`; версия **0.1.3**, ad-hoc unsigned, quarantine снят, установлено в `/Applications/raw-radio-studio.app`. Ещё раньше (сборка кандидата концерта): dmg `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2`, бинарь `4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4` |
 
 **Гейт 2 (Linux-машина, канонический) на `80f6f78`:** Release **12/12** (unit **148** / 5614 assertions,
 integration **171** / 3305), ASan **12/12**, LSan чист (один известный suppression `fontconfig`),
@@ -68,7 +68,7 @@ integration **171** / 3305), ASan **12/12**, LSan чист (один извес�
   открытой (§4).
 - **`8ed2175` — принят:** гейты 2 и 3 пройдены (Release **12/12** + ASan **12/12** по отчёту агента;
   **`approve` на `8ed2175`**); CI на кандидате не запускался — финальный гейт 4 перед мержем/приёмкой;
-  сборка ставится владельцем, sha256 — после установки. Follow-up-миноры ревью — §4/§5, очередь 1.
+  сборка собрана и установлена, sha256 — §1. Follow-up-миноры ревью — §4/§5, очередь 1.
 - `approve` выдаётся на **конкретный коммит**; любой следующий коммит его аннулирует → ревью
   **дельты** (`reviewed..HEAD`).
 - Без `approve` сборка **не устанавливается** и следующая стадия **не начинается**.
@@ -193,8 +193,8 @@ open/close и после удаления трека, пустая модель 
 `2145a60..cb97db9` дало **`changes requested`** (в первичной записи — M1/M2/M3); `8ed2175` закрыл
 **M1/M3/M4/M7** в коде, `97b29d7` закрыл **M2** — спека **1.14.1** (FR-RTM-10: один селектор
 `IN→TRK`) и `USAGE*`. Дельта-ревью **`cb97db9..8ed2175` — `approve` на `8ed2175`** (блокеров и
-мажоров нет). Гейт 2 (Linux, по отчёту агента): Release **12/12**, ASan **12/12**; сборка собирается
-и ставится владельцем, sha256 в §1 — **обновить после установки**.
+мажоров нет). Гейт 2 (Linux, по отчёту агента): Release **12/12**, ASan **12/12**; сборка собрана
+и установлена владельцем (sha256 в §1).
 
 **Follow-up-миноры этого ревью (не fixed, очередь 1 в §5):** тест M1 проверяет adopt-ветку, а не
 prune→recreate; `applyInputTrackModelToEngine` не проверяет, что identity-цель — input-трек (нет
@@ -240,7 +240,7 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Владелец тестирует установленную сборку `8ed2175`** (локальный dmg `packaging/macos/make-dmg.sh`; sha256 в §1 и `EPIC9_GAPS.md` — **обновить после установки**) | FR-RTM-10, R2b | `packaging/macos/*` |
+| 0 | **Владелец тестирует установленную сборку `8ed2175`** (локальный dmg `packaging/macos/make-dmg.sh`; dmg `abdd478b…`, бинарь `e7ee36…`, версия 0.1.3, sha256 в §1 и `EPIC9_GAPS.md` §5.4i) | FR-RTM-10, R2b | `packaging/macos/*` |
 | 1 | **Follow-up-миноры дельта-ревью `cb97db9..8ed2175`** (не fixed): тест M1 проверяет adopt-ветку, а не prune→recreate; `applyInputTrackModelToEngine` не проверяет, что identity-цель — input-трек (страховка `isMidiTrack`/`isInputTrack`); комментарий-обоснование M1 неточен; M4/M7 без тестов; convert→restore теряет non-default sends (`TRK→MON`). Плюс ранее открытые **D1–D4** ревью `db4e99b`: маркеры после `close()`, клик мимо `isEnabled`, полный репейнт при смене цвета, показ хвоста вместо начала | — | `src/ui/*`, `src/studio/*`, `tests/*` |
 | 2 | **P1/P2 панели Inputs/Tracks** (`EPIC9_GAPS.md` §5.4i): identity-реконсайл без ordinal fallback, обязательный `engineItemID`, volume/pan модели → движок, `InputSource::armed` (решение владельца) | FR-RTM-10, R2b | `src/ui/InputsTracksPanel.*`, `src/studio/*` |
 | 3 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |

@@ -758,8 +758,14 @@ The review of `2145a60..cb97db9` returned **`changes requested`** (the first wri
 **`cb97db9..8ed2175`** gave **`approve` on `8ed2175`** — no blockers, no majors: **M1/M3/M4/M7** are
 closed in code (`8ed2175`) and **M2** (spec/USAGE divergence) in the docs commit `97b29d7`
 (`STUDIO_SPEC.md` **1.14.1**, FR-RTM-10 rewritten, `USAGE*`). Gate 2 (Linux, the agent's report):
-Release **12/12**, ASan **12/12**. The build is assembled and installed by the owner; the dmg/binary
-`sha256` is to be pinned after installation (not yet reported).
+Release **12/12**, ASan **12/12**. The build is assembled and installed by the owner: local
+`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 147 769 B**), dmg sha256
+`abdd478bfbb05689a04a77c305f2841ad6042219dee8c150f83d5dcb2f883a35`, bundle binary sha256
+`e7ee361e0863906a0496a45ec27779ab8efd0e39f55b4439720cd69f6c82ba05`, version **0.1.3**, ad-hoc
+unsigned, quarantine removed, `/Applications/raw-radio-studio.app`; data (`~/Library/raw-radio-studio`,
+`~/concerts`) untouched. Previous installation (`db4e99b`): dmg
+`ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`, binary
+`829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`.
 
 **Follow-up minors from this review — not fixed** (a separate package; `HANDOFF_MIX_MASTERING.md` §5,
 queue 1):
