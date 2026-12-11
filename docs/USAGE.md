@@ -434,6 +434,30 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
 
 ---
 
+## 14. Status line, tabs, `+`, markers, recording scroll
+
+**Status line.** It is a **read-only single-line editor** in the same place and look: select with the
+mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom
+(same close, moving the window) keep working while it has focus; the clip shortcuts (**Delete**,
+**S / D / L / F**) do **not** — they belong to the timeline.
+
+**Tabs.** The active `Mixer` / `Inputs` tab is **white** on the brand background (it used to be orange
+on orange).
+
+**`+` (toolbar and Inputs panel).** Adds a track **and declares it to the model**, so the new track
+appears in the **Inputs** panel right away; the status line reports `Added Input N (N tracks)`.
+
+**Markers and regions.** Imported concert-master markers/regions are **drawn** (display only): a region
+band or a flag with its label on the ruler, a line (a light underlay for a region) on the lanes. A click
+within **5 px** of a flag moves the playhead there. **Creating, dragging, renaming, deleting and writing
+markers back are not implemented yet** — that is the next stage.
+
+**During a recording the view is a ribbon.** The playhead is held at ~**85 %** of the viewport and the
+window **pans left continuously** — no page jumps, the scale does not change. A manual zoom or scroll
+during the take **suppresses the auto-follow until the take stops**.
+
+---
+
 ## Where things live
 
 | Thing | Location |

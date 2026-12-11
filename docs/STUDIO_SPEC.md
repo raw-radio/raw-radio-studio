@@ -440,7 +440,8 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 > instead of re-importing. Acceptance on `lissa-day-041226` (macOS, 2026-12-06, §9 «Acceptance
 > evidence»): 4 channels → 4 tracks, region «Нико - трек 1», link pair `room_l`+`room_r`,
 > `--open-project --verify` → JSON `ok: true`, exit 0, and **no `studio/` created** (read-only path
-> proven). Gaps of that stage — markers not drawn/clickable, no link-pair UI,
+> proven). Gaps of that stage — markers were not drawn/clickable then (**rendering delivered in
+> `87aa730`, editing/authoring still open**, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h), no link-pair UI,
 > no `Renders/`, `notes.json` rewritten on every open, stereo sources accepted as a stereo clip,
 > relocation untested — are tracked in
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2; FR-CM-5 (markers-only re-import) is still open.
@@ -1858,8 +1859,10 @@ only (D31).
 > persistence, presets, input `MON` bus — reviewed `changes requested`, fix packages
 > `915bb86`/`94d5906` — **`approve` on `94d5906`**). Still absent: region scope,
 > automation, loudness metering, a **master-chain UI for user plugins** (`PluginBrowser` targets
-> tracks only), the routing **lists / Monitor panel / Routing tab**, `TRK→MON` audio; markers and
-> regions exist in the Edit but are not drawn or clickable. What *does* not exist yet has its written
+> tracks only), the routing **lists / Monitor panel / Routing tab**, `TRK→MON` audio. Markers and regions
+> are **drawn** since `87aa730` (ruler band/flag/label, lane line/underlay, flag click → playhead) —
+> **display only**: creating, dragging, renaming, deleting and writing them back are open
+> ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h). What *does* not exist yet has its written
 > contract —
 > [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned) (R4),
 > [§3.12](#312-automation--fader-and-pan-stage-r5-planned) (R5),

@@ -11,8 +11,8 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| Финальный кандидат | **`7033e6f`** — `fix(record): rename keeps the routing, silence-is-not-a-gap, 5 s start window`; на нём **`approve`**. **Код заморожен до концерта**: новые пакеты — только после него |
-| HEAD ветки | `2cdffb7` — только документация поверх кандидата |
+| HEAD | **`db4e99b`** — `fix(inputs): do not sync the model while applyInputTrackModelToEngine walks it`; на нём **`approve`**. Пакет UI-фиксов: `ecb5fba` (копируемая строка статуса, читаемые вкладки, `+` объявляет трек модели), `87aa730` (маркеры/регионы рисуются), `3fd8c89` (лента при записи), `db4e99b` (UAF в `+`-синхронизации) |
+| Предыдущий кандидат | `7033e6f` — финальный кандидат концерта (**`approve`**), на нём прошёл CI `48770631445`; после концерта код разморожен |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
 | CI | **финальный гейт, не per-commit** (решение владельца 2026-12-11): один прогон на кандидате перед приёмкой/мержем. **Финальный прогон — `48770631445`, `success` (17m40s), `headSha = 2cdffb7`, `workflow_dispatch`, ретраев не было:** `ubuntu` CTest **12/12** (207.93 s), `macos` **12/12** (737.30 s), `asan` **12/12** (215.33 s), `playback_selftest` зелёный во всех трёх (3.29 / 3.33 / 27.32 s), `publish` skipped (без тега). **sha256:** артефакт CI `raw-radio-studio-0.1.3-macos` (13 980 859 B) — `6de1cefc4a873eeacf9b37d4211af14470c45fd019fb703c5dba4d777e8844aa`; **установленный** локальный dmg — `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2` (13.5M). Хэши **различаются законно** — разные сборки (локальный `make-dmg.sh` vs CI-раннер, оба неподписанные, разный порядок/mtime в образе); установлен **локальный**. Зелёный CI — **не** `approve` |
 | Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **`approve`** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта; `cce64e6..7033e6f` — **`approve` на `7033e6f`**, код **заморожен до концерта** |
@@ -20,12 +20,12 @@
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
 | CTest | **12 тестов** (2 бинаря `test_studio`/`test_integration` + 10 headless-хелперов, включая device-independent `raw_radio_studio_concert_check_helpers`; `grep -c add_test CMakeLists.txt` = 12) |
-| Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`, **sha256 `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2`**; бинарь в бандле **`4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4`**; версия **0.1.3**, ad-hoc unsigned, quarantine снят, установлено в `/Applications/raw-radio-studio.app` (локальная сборка через `packaging/macos/make-dmg.sh`) |
+| Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`, **sha256 `ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`**; бинарь в бандле **`829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`**; версия **0.1.3**, ad-hoc unsigned, quarantine снят, установлено в `/Applications/raw-radio-studio.app` (локальная сборка через `packaging/macos/make-dmg.sh`). **Предыдущие (сборка кандидата концерта):** dmg `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2`, бинарь `4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4` |
 
 **Гейт 2 (Linux-машина, канонический) на `80f6f78`:** Release **12/12** (unit **148** / 5614 assertions,
 integration **171** / 3305), ASan **12/12**, LSan чист (один известный suppression `fontconfig`),
-`playback_selftest` не флейкал. **На `7033e6f`** (по отчёту агента): unit **150**, integration **173**, гейты 12/12 в обеих
-конфигурациях (на `4e238ac` было 149/173). Предыдущие прогоны: `d46fa2c` — unit 145 / integration 169;
+`playback_selftest` не флейкал. **На `db4e99b`** (по отчёту агента): unit **151**, integration **175**, гейты 12/12 в обеих
+конфигурациях (на `7033e6f` было 150/173, на `4e238ac` — 149/173). Предыдущие прогоны: `d46fa2c` — unit 145 / integration 169;
 `97ecc83` — 145/168; `52dc88a` — 145/167; `3c2e925` — 144/165; `94d5906` — 11/11, 144/164.
 Прежние «10 тестов / unit 112 / integration 121» относились к состоянию до `d5caf07` (тогда в
 `CMakeLists.txt` было 10 `add_test`) и в текущем дереве недействительны. Любая цифра перед
@@ -95,6 +95,7 @@ integration **171** / 3305), ASan **12/12**, LSan чист (один извес�
 | **Start-gap (`4246b5a`)** | Стартовый рестарт тейка перестал быть деградацией: `startGapWindowSeconds = 3.0`, gap внутри окна → `status: completed`, `degradedReason: null`, `repair.required: false`, cause `start-gap` + warning с потерянными секундами; gap позже окна → `degraded`/`channel-error` (`interrupted`); `xrun` — телеметрия/warning; `device-lost` и реальные проблемы каналов — как раньше. Величина: `getStartGapFrames()` → warning/HUD, журнал `take.gap`, отчёт `--record-session` (`startGapFrames`/`startGapSeconds`); в `record.json`/`summary` **не** пишется — cm-схема закрыта. Окно позже поднято до **5.0 с** — `7033e6f` | `4246b5a` |
 | **Inline rename (`4e238ac`)** | Клик по подписи роли (строка Inputs) или имени MODEL-трека → поле на месте; **Enter** сохраняет, **Esc** и потеря фокуса отменяют; 20 Гц-рефреш не трогает открытый редактор. Роль валидируется как в диалоге записи (`[a-z0-9_]`, `-`→`_`, непустая, без дублей — `ui/RenameModel.h`), имя трека — trim/без control/≤48/без дублей. В концертной сессии роль read-only, имя трека можно; файлы на диске не переименовываются | `4e238ac` |
 | **Start-gap 5 с + rename (`7033e6f`)** | D1: переименование MODEL-трека идёт узким путём `Session::renameInputTrack` — идентичность не пересчитывается, `remapTrackSources` не срабатывает, **routing канала (MON-ячейки) не сбрасывается**; посреди тейка имя применяется после stop («saved; applies after the take stops»), модель сохраняется сразу. D2: прерывание **после** окна деградирует всегда (`firstInterruptFrame`), даже если измеренного gap нет. D5: `startGapWindowSeconds` **3.0 → 5.0** (наблюдаемый gap кончается на ~2.73 с; первые 5 с — count-in/шум зала). D3/D4: warning про стартовый gap называет место дыры («The take restarted inside the first 5.0 s: 1.833 s missing (gap 0.893-2.732 s)»), «complete and equal-length» — только при `status == completed`. D6: `splitGapsByWindow` — чистая функция, граница покрыта тестом. D7: честное сообщение вместо «renamed»; панель не ходит через `applyModel`. D8/D9: имя трека не может содержать `\ / : * ? " < > \|` (иначе ломается recovery сирот) и любые control-символы (`< 32`, `127`) | `7033e6f` |
+| **UI-фиксы (`ecb5fba`, `87aa730`, `3fd8c89`, `db4e99b`)** | `ecb5fba`: строка статуса — **read-only однострочный редактор** (выделение мышью/клавиатурой, `Cmd/Ctrl+C`, `Cmd/Ctrl+A`, правый клик → Copy; транспорт и зум при фокусе работают, клиповые хоткеи Delete/S/D/L/F — нет); активная вкладка `Mixer`/`Inputs` — **белым** (было оранжевым по оранжевому); `+` (тулбар и панель Inputs) **объявляет трек модели** → виден в Inputs сразу, статус `Added Input N (N tracks)`. `87aa730`: маркеры/регионы **рисуются** (полоса/флажок/подпись на линейке, линия/подложка на дорожках; клик в 5 px от флажка двигает плейхед) — **только показ**, редактирование/запись не сделаны. `3fd8c89`: при записи окно **едет непрерывно** (`origin = takeEnd − span*0.85`), span заморожен, ручной зум/скролл подавляет авто-follow до остановки. `db4e99b`: UAF в `+`-синхронизации модели (`applyInputTrackModelToEngine` держал ссылку на вектор) — синхронизация пропускается под тем же guard, GUI-рекорд 3 каналов снова проходит | `ecb5fba`, `87aa730`, `3fd8c89`, `db4e99b` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -167,6 +168,13 @@ no-op, двойной `save()` устранён). Гейты **12/12** (unit 145
 `cm-record verify` → `ok, problems: []`; журнал: `take.gap` 1.848 с, `take.restarted` seg 2,
 `xrun 0`, `device.lost 0`.
 
+**UI-фиксы `ecb5fba` → `87aa730` → `3fd8c89` → `db4e99b`.** Ревью — **`approve` на `db4e99b`**: гейты
+12/12, unit **151** / integration **175** (по отчёту агента); сборка собрана и установлена
+(sha256 в §1). **Оговорка:** любой следующий коммит аннулирует `approve`. Ревьюер вынес четыре
+минора **D1–D4** — **follow-up, не fixed**: маркеры после `close()`; клик мимо `isEnabled`;
+переключение только цвета вместо полного репейнта; показ хвоста вместо начала. Мелкий пакет — §5,
+очередь `1`.
+
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
 `Monitor` даёт **тишину**, кроме пресета `Overdub 1 mic` (он заводит `IN 1 → MON`). Ячейки появятся
@@ -205,8 +213,9 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 1 | **Приёмка владельцем / концерт**: сборка уже установлена (sha256 в §1), `status: completed`, `startGapSeconds ≈ 1.85`, `cm-record verify` → `ok`; итог — в `EPIC9_GAPS.md` | FR-CAP-12/13, FR-RTM-3/4/9/13 | — |
-| 2 | **Код разморозить после концерта**; новые пакеты — своим ревью (любой коммит аннулирует `approve` на `7033e6f`) | — | — |
+| 0 | **Владелец тестирует установленную сборку** (`db4e99b`, sha256 в §1): копирование статус-строки, белый активный таб, `+` → трек в Inputs, маркеры/регионы на линейке, лента при записи; итог — в `EPIC9_GAPS.md` | FR-CAP-12/13, FR-CM-2 | — |
+| 1 | **Мелкий пакет D1–D4** (follow-up ревью `db4e99b`, не fixed): маркеры после `close()`, клик мимо `isEnabled`, полный репейнт при смене цвета, показ хвоста вместо начала | — | `src/ui/*` |
+| 2 | **Помнить:** код разморожен, `approve` на `db4e99b` аннулируется следующим коммитом; дальнейшие пакеты — своим ревью | — | — |
 | 3 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
 | 4 | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
 | 5 | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |

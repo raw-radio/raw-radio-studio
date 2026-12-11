@@ -445,8 +445,12 @@ These are deliberate/deferred, not defects to be re-discovered.
 
 ### 4.1 R1 (unchanged)
 
-1. **Markers and regions are not drawn in the timeline and are not clickable.** The engine holds
-   them (`Session::getMarkers()`); `src/ui/` has no marker painting or hit testing. Stage R4-5.
+1. **Markers and regions are drawn, but not editable.** Since `87aa730` the timeline **paints** what the
+   engine holds (`Session::getMarkers()`): a region band / flag with its label on the ruler, a line or an
+   underlay on the lanes, and a click within 5 px of a flag moves the playhead. **Creating, dragging,
+   renaming, deleting and writing them back are not implemented** — region-as-scope stays R4-5; authoring
+   markers in the studio (with the cm project derived from the process — owner decision) is the open
+   item tracked in §5.4h.
 2. **Meters** are two-channel per track/master, drawn as one `max(L,R)` bar. Per-track stereo meters
    are R4-1; the **per-input** meters of R2/R2b are a separate, delivered subsystem.
 3. **No UI for link groups** (`getLinkGroups()` / `setLinkGroupGainDb()` exist; R4-2).
@@ -609,7 +613,7 @@ a real scroll are unmeasured.
 | R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | open — model only (§4.1 п. 3) |
 | R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | **open** — the master-chain UI/API for **user** plugins is absent: `Session::insertPlugin` takes a `trackIndex` only (`Session.h`), `PluginBrowser` targets audio tracks and has no «Master» entry, and there are no master slots / order / bypass UI. The built-in limiter in the Edit master list belongs to **R4-8 / FR-LIM-1 / FR-CAP-27**, not to this task |
 | R4-4 — per-track chain ordering, bypass, failed-plugin indication | FR-MM-2 | open |
-| R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — closes §4.1 п. 1; `TimelineViewState::zoomToRange` exists, no action |
+| R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — markers/regions are **drawn** since `87aa730` (§4.1 п. 1), region-as-scope is not; `TimelineViewState::zoomToRange` exists, no action |
 | R4-6 — curated plugin set + mixing guide | FR-MM-15, NFR-L-5 | open — **scheduled in R5** by §9 (plan task numbering only) |
 | R4-7 — R4 tests + review | — | open |
 | **R4-8 — master limiter (master plugin)** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (off = 0 dBFS, on = ceiling, bypass in render) | **partial** — delivered: the protection is a real master-plugin in the Edit graph (last in the chain), `LIM on` = user ceiling (default **−1.0 dBFS**, 0…−6), `LIM off` = hard **0 dBFS** limit, **bypassed in every offline render** (`2e05e6c`, `07d6bcf`; tests `master limiter plugin clamps the real output`, `limiter is bypassed during offline render`, `limiter plugin is recreated for every Open/New`). **Open (FR-LIM-3/4/6):** the GR read-out is a single text value with a 0.5 s max-hold decay (`MonitorLimiter.h`), there is **no «active» lamp** and no separate «current vs max-hold», the «heavily limited» warning (GR > 6 dB for 2 s) is not implemented, and the state lives in the **Edit state**, not in `studio/notes.json` as FR-LIM-6 words it |
@@ -692,6 +696,22 @@ the install. None of them is fixed here; a **small package is in progress**.
 | **NEW-4** | The `hasWriteAccess()` pre-check can refuse a writable SMB/ACL share (the project root may live on a share) — try `save()` first | **FR-RTM-14 / D33** |
 | **NEW-5** | `saveAs()` does not clear `routingSavePending` (one redundant rewrite) | **FR-RTM-14** |
 | **NEW-6** | The "five rows" wording in a test disagrees with `InputTrackLayout.h` | tests |
+
+### 5.4h Markers and regions — authoring (open)
+
+**Rendering delivered, editing open.** `87aa730` paints imported cm markers/regions on the ruler and the
+lanes (display only, click on a flag moves the playhead). **Creating, dragging, renaming, deleting and
+writing markers back are not implemented.**
+
+| Item | Requirement | Status |
+|------|-------------|--------|
+| Marker/region **rendering** (`ui/MarkerLayout.h`, ruler + lanes, 5 px flag hit) | FR-CM-2 (import half) | **delivered** (`87aa730`) |
+| Marker/region **scope** (focus, solo, next/prev, zoom-to-region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
+| Marker/region **authoring** in the studio (create/drag/rename/delete) and writing it back | *needs an owner decision*: the cm project would then be **derived from the studio process** instead of being read-only input | open — **no requirement ID yet** |
+| Persisting studio-authored markers | would land in `<cm-project>/studio/` (D27/D33), never in `raw/` | open |
+
+Authoring is not part of the post-concert backlog until the owner decides the direction (studio as the
+source of the process, `cm` derived from it), because it changes the read-only import contract of D27.
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -1070,6 +1090,26 @@ both unsigned, different file order/mtimes in the image); the installed build is
 **All gates are closed:** gate 2 (Release + ASan `ctest` on the Linux machine, 12/12), gate 3
 (`approve` on `7033e6f`), gate 4 (CI `48770631445`). What remains is the **owner's acceptance** (the
 concert) and, after it, unfreezing the code.
+
+### 7.4 UI-fixes package `ecb5fba` → `87aa730` → `3fd8c89` → `db4e99b` — **`approve` on `db4e99b`**
+
+Four commits on top of the concert candidate: `ecb5fba` — the status line is a **read-only one-line
+editor** (mouse/keyboard selection, `Cmd/Ctrl+C`, `Cmd/Ctrl+A`, right-click → Copy; transport and zoom keep
+working while it has focus, the clip shortcuts Delete/S/D/L/F do not), the active `Mixer`/`Inputs` tab is
+**white** (it used to be orange on orange), and `+` (toolbar and Inputs panel) **declares its track to the
+model**, so a new track shows up in Inputs immediately (`Added Input N (N tracks)`); `87aa730` — cm
+markers/regions are **painted** (ruler band/flag/label, lane line/underlay, click within 5 px of a flag
+moves the playhead) — **rendering only**; `3fd8c89` — during a take the window **pans continuously**
+(`origin = takeEnd − span*0.85`, span frozen, no page jumps; a manual zoom/scroll suppresses the
+auto-follow until the stop); `db4e99b` — a use-after-free in the `+` model sync
+(`applyInputTrackModelToEngine` held a reference into the vector) — the sync is skipped under the same
+guard, and the 3-channel GUI record case passes again.
+
+Gates 12/12 (unit **151**, integration **175**, agent's run); the build is installed (hashes in
+[`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §1). The review returned **`approve` on `db4e99b`**
+with four **follow-up minors (D1–D4, not fixed)**: markers after `close()`, a click past `isEnabled`, a
+colour-only repaint instead of a full one, and showing the end instead of the beginning. **Caveat:** any
+later commit invalidates the `approve`.
 
 ## 8. Related
 
