@@ -370,6 +370,16 @@ Every enabled input row in the **Inputs/Tracks** panel carries three routing con
   0.5**). Enabling the cell does **not** switch monitoring on: it is heard only once monitoring is on (the
   **Monitor** button). Track-level `Mon` and the overall level are still to come (S4/S3).
 
+### Renaming an input role and a track name
+
+**Click the name** — the role label in an input row, or the name of a model track — and an editor opens
+**in place**. **Enter** saves, **Esc** and **clicking elsewhere** cancel. The role follows the record
+dialog's rules (`[a-z0-9_]`, `-` becomes `_`, not empty, no duplicates, e.g. `vox_1`); a track name is
+trimmed, stripped of control characters and limited to 48 characters. **In a concert session the input
+role is read-only** (`Role is fixed by the concert plan; change it in the record dialog.`) while the
+track name can still be changed. Files already on disk keep their names — only the session model, the
+label and future takes use the new one.
+
 > **Self-check:** `raw-radio-studio --selftest-inputs <session|tracktionedit> [--seconds N]
 > [--device "<substr>"] [--allow-monitor]` prints JSON with OFF/ON phase levels and the monitoring
 > intent. Without `--allow-monitor` monitoring is **never** enabled (`monitorSkipped: true`).

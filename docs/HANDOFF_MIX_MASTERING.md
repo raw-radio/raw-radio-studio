@@ -11,7 +11,7 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| HEAD | **`d46fa2c`** — `fix(routing-ui): keep the combo in the brand theme, flush deferred saves on close` (2026-12-11); дельта `97ecc83..d46fa2c` — **`approve` на `d46fa2c`**. Перед ним: `97ecc83` (`changes requested`, M1), `52dc88a` (**`approve`**), `5a5a04c` — **S1 UI R4b** |
+| HEAD | **`4e238ac`** — `feat(inputs): rename an input role and a track name inline (click, Enter, Esc)` (2026-12-11); перед ним `4246b5a` — start-gap вместо деградации |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
 | CI | **финальный гейт, не per-commit** (решение владельца 2026-12-11): один прогон на кандидате перед приёмкой/мержем. Последний прогон — `48702243462`, `success`, `headSha = d46fa2c` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped); это CI **прошлого кандидата**, на текущие коммиты S1-фиксов CI не запускался. Зелёный CI — **не** `approve` |
 | Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **`approve`** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
@@ -20,10 +20,11 @@
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
 | CTest | **12 тестов** (2 бинаря `test_studio`/`test_integration` + 10 headless-хелперов, включая device-independent `raw_radio_studio_concert_check_helpers`; `grep -c add_test CMakeLists.txt` = 12) |
 
-Прогон на `d46fa2c` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **12/12** и
-ASan **12/12**; unit **145** кейсов, integration **169** кейсов. Предыдущие прогоны: `97ecc83` —
-unit 145 / integration 168; `52dc88a` — 145/167; `3c2e925` — unit 144 / integration 165;
-`94d5906` — 11/11, unit 144 / integration 164; `915bb86` — unit 143 / integration 160.
+**Гейт 2 (Linux-машина, канонический) на `80f6f78`:** Release **12/12** (unit **148** / 5614 assertions,
+integration **171** / 3305), ASan **12/12**, LSan чист (один известный suppression `fontconfig`),
+`playback_selftest` не флейкал. **На `4e238ac`** (по отчёту агента): unit **149**, integration **173**,
+гейты 12/12 в обеих конфигурациях. Предыдущие прогоны: `d46fa2c` — unit 145 / integration 169;
+`97ecc83` — 145/168; `52dc88a` — 145/167; `3c2e925` — 144/165; `94d5906` — 11/11, 144/164.
 Прежние «10 тестов / unit 112 / integration 121» относились к состоянию до `d5caf07` (тогда в
 `CMakeLists.txt` было 10 `add_test`) и в текущем дереве недействительны. Любая цифра перед
 публикацией — только из свежего прогона на боксе.
@@ -89,6 +90,8 @@ unit 145 / integration 168; `52dc88a` — 145/167; `3c2e925` — unit 144 / inte
 | **S1 fixes (ревью)** | Честный текст `Rec` («assigns the record channel… until REC feeds the take writer, recording follows the arm»); повторное включение disabled-ячейки; компактные строки **40 px** (было 30; при панели 280 px видно 5 полных строк); свежесть аудит-копии; `save()` отложен до конца прохода (mid-pass) | `52dc88a` |
 | **S1 fixes 2 (`97ecc83`)** | Отложенные сохранения принадлежат своей сессии: `createOrOpenEdit` флашит их в **старый** файл (до ретаргета `editFile`) и сбрасывает флаг, `stop()` тоже применяет; гейт отложенности = `isRecording()` только. Ложный бейдж: `duplicateRecordBadge` считает только **включённые** ячейки. Ghost-ячейки: OFF для несуществующей ячейки — no-op (без записи). Пресет откладывается мид-тейка (`setRoutingModel` идёт тем же путём). `preset: "manual"` вместо пустой строки. Disabled REC round-trip через save/open | `97ecc83` |
 | **S1 fixes 3 (`d46fa2c`)** | **M1 (визуальный):** `-> Track` нёс свой `juce::LookAndFeel_V4`, а `Component::findColour` короткозамыкается на LookAndFeel компонента → стоковая палитра V4 вместо брендовой; override перенесён в **`BrandLookAndFeel`** (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`), `setLookAndFeel` из `src/` убран, попапы всех комбо — 20 px. m1–m5: flush в `close()` до `edit.reset()` через общий `flushPendingRoutingSave`; провал flush больше не молчит (`studioWarnings` + `lastError`); честные no-op сообщения («already …», без записи); успешный `save()` сбрасывает отложенный флаг — двойного `save()` на авто-стопе нет; коммент-ниты | `d46fa2c` |
+| **Start-gap (`4246b5a`)** | Стартовый рестарт тейка перестал быть деградацией: `startGapWindowSeconds = 3.0`, gap внутри окна → `status: completed`, `degradedReason: null`, `repair.required: false`, cause `start-gap` + warning с потерянными секундами; gap позже окна → `degraded`/`channel-error` (`interrupted`); `xrun` — телеметрия/warning; `device-lost` и реальные проблемы каналов — как раньше. Величина: `getStartGapFrames()` → warning/HUD, журнал `take.gap`, отчёт `--record-session` (`startGapFrames`/`startGapSeconds`); в `record.json`/`summary` **не** пишется — cm-схема закрыта | `4246b5a` |
+| **Inline rename (`4e238ac`)** | Клик по подписи роли (строка Inputs) или имени MODEL-трека → поле на месте; **Enter** сохраняет, **Esc** и потеря фокуса отменяют; 20 Гц-рефреш не трогает открытый редактор. Роль валидируется как в диалоге записи (`[a-z0-9_]`, `-`→`_`, непустая, без дублей — `ui/RenameModel.h`), имя трека — trim/без control/≤48/без дублей. В концертной сессии роль read-only, имя трека можно; файлы на диске не переименовываются | `4e238ac` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -143,6 +146,13 @@ no-op, двойной `save()` устранён). Гейты **12/12** (unit 145
 отдельным пакетом — список с привязкой к требованиям в `EPIC9_GAPS.md` §5.4b «Post-approve follow-ups».
 Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта.
 
+**`80f6f78` → `4246b5a` → `4e238ac` (рекордер + Inputs).** Гейт 2 на `80f6f78` — Release 12/12
+(unit 148 / 5614 assertions, integration 171 / 3305), ASan 12/12, LSan чист (один известный
+`fontconfig` suppression), `playback_selftest` не флейкал. `4246b5a` развёл стартовый gap и деградацию,
+`4e238ac` добавил inline-переименование роли/имени трека. Кейсы на `4e238ac` (по отчёту агента):
+unit **149**, integration **173**, гейты 12/12 в обеих конфигурациях. **Идёт дельта-ревью
+`80f6f78..4e238ac` — `approve` нет.**
+
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
 `Monitor` даёт **тишину**, кроме пресета `Overdub 1 mic` (он заводит `IN 1 → MON`). Ячейки появятся
@@ -181,18 +191,21 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Пакет NEW-1…NEW-6** (follow-up'ы `approve`-раунда `d46fa2c`, не блокировали установку): видимость провала flush в `performClose`/`createOrOpenEdit`, тест no-op `onInputMon`, `save()` вместо pre-check `hasWriteAccess()`, `saveAs()` сбрасывает флаг, формулировка теста. Отдельным пакетом со своим ревью | FR-RTM-14, FR-RTM-11, D33 | `src/ui/MainComponent.cpp`, `src/studio/Session.cpp`, `tests/*` |
-| 1 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
-| **S2** | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
-| **S3** | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |
-| **S4** | **`Monitor on/off` в строке трека** (TrackRow стрипа) | FR-RTM-10 | `MixerPanel.*` |
-| **S5** | **Вкладка «Routing»** (три таблицы, tap-dots + легенда, точка по умолчанию) **и переименование оверлея Epic 3 в `Outputs`** | FR-RTM-12/14 | новый `RoutingTab.*`, `RoutingPanel.cpp` (только заголовок/кнопка) |
-| **S6** | **Пресеты + undo** (`Concert 18ch` / `Overdub 1 mic` / `Board L/R`, один undoable шаг) | FR-RTM-14 | `RoutingModel.*`, `MainComponent.*` |
-| 7 | **Track→MON**: send-плагин + ring buffer, задержка на блок — сейчас модель принимает `TRK→MON`, но **звука нет**; отдельная стадия после фикс-пакета и UI | FR-RTM-7/11/17 | `Session.cpp`, плагин сенда |
-| 8 | **R5 — автоматизация** (фейдер/панорама, read/touch/latch/write, один проезд = одна undo, lane-UI на зуме R3) | FR-AUT-1…8 | `Session.*`, lane-UI |
-| 9 | **R6 — мастеринг**: LUFS/TP (EBU R128), рендер региона/трека/стемов, доставка `studio/Renders/*.wav` 24/48 + JSON-отчёт, A/B с эталоном `cm` (`<cm-project>/master/*.wav`), решение по dither (R6-9, дефолт off на 24 бит) | FR-MST-1…7, FR-AB-1…5 | `WavExport.*`, новый `Renders/` |
-| 10 | **R7 — наставник** (opencode-агент вне приложения, `studio/mentor/context.json`) | FR-MM-16 | docs/skill |
-| 11 | **Soak 2 ч × 18 кан. через USB-петлю** + `kill -9` drill — гейт D31; без него живые концерты остаются на `cm-record` | NFR-CAP-1…5 | `docs/RECORDING_SOAK.md` |
+| 0 | **Закрыть дельта-ревью `80f6f78..4e238ac`** (`4246b5a` start-gap, `4e238ac` inline rename): гейты 12/12, `approve` пока нет | FR-CAP-12/13, FR-RTM-10 | — |
+| 1 | **Собрать локальный dmg** (`packaging/macos/make-dmg.sh`, такой же неподписанный, как CI) и записать `sha256` | — | — |
+| 2 | **Установить** сборку и проверить: концертный тейк → `completed` без `degraded`, inline-rename, HUD | FR-CAP-12/13 | — |
+| 3 | **Приёмка**: стадийная R4b-6 (XR18 + наушники) и боевой концерт по `RECORDING_CONCERT_RUNBOOK.md`; итог — в `EPIC9_GAPS.md` | FR-RTM-3/4/9/13, FR-CAP-20/21 | — |
+| 4 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
+| 5 | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
+| 6 | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |
+| 7 | **`Monitor on/off` в строке трека** (TrackRow стрипа) | FR-RTM-10 | `MixerPanel.*` |
+| 8 | **Вкладка «Routing»** (три таблицы, tap-dots + легенда, точка по умолчанию) **и переименование оверлея Epic 3 в `Outputs`** | FR-RTM-12/14 | новый `RoutingTab.*`, `RoutingPanel.cpp` (только заголовок/кнопка) |
+| 9 | **Пресеты + undo** (`Concert 18ch` / `Overdub 1 mic` / `Board L/R`, один undoable шаг) | FR-RTM-14 | `RoutingModel.*`, `MainComponent.*` |
+| 10 | **Track→MON**: send-плагин + ring buffer, задержка на блок — сейчас модель принимает `TRK→MON`, но **звука нет**; отдельная стадия после фикс-пакета и UI | FR-RTM-7/11/17 | `Session.cpp`, плагин сенда |
+| 11 | **R5 — автоматизация** (фейдер/панорама, read/touch/latch/write, один проезд = одна undo, lane-UI на зуме R3) | FR-AUT-1…8 | `Session.*`, lane-UI |
+| 12 | **R6 — мастеринг**: LUFS/TP (EBU R128), рендер региона/трека/стемов, доставка `studio/Renders/*.wav` 24/48 + JSON-отчёт, A/B с эталоном `cm` (`<cm-project>/master/*.wav`), решение по dither (R6-9, дефолт off на 24 бит) | FR-MST-1…7, FR-AB-1…5 | `WavExport.*`, новый `Renders/` |
+| 13 | **R7 — наставник** (opencode-агент вне приложения, `studio/mentor/context.json`) | FR-MM-16 | docs/skill |
+| 14 | **Soak 2 ч × 18 кан. через USB-петлю** + `kill -9` drill — гейт D31; без него живые концерты остаются на `cm-record` | NFR-CAP-1…5 | `docs/RECORDING_SOAK.md` |
 
 ## 6. Как поставить сборку (macOS)
 
@@ -256,9 +269,10 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
    микса покрыта юнит-тестами `monitorCellGain`/`mixMonitorBlock`. Поэтому накопление блока в
    `tempBuffer` (B1, §4) этот путь не ловит — фикс-пакет обязан добавить отдельный тест на
    «MON замолкает при off/close»; «слышно ли» — по-прежнему приёмка на Mac + наушники.
-7. Нет runtime-восстановления по журналу, нет счётчика xrun в UI, нет блокирующего алерта при потере
-   устройства, `cm-record verify|repair` не обёрнуты, `record.json` в CI со схемой не сверяется,
-   32-канальная запись не замерена.
+7. Нет runtime-восстановления по журналу, `cm-record verify|repair` не обёрнуты, `record.json` в CI со
+   схемой не сверяется, 32-канальная запись не замерена. **`xrun` теперь виден в HUD и остаётся
+   телеметрией** (не деградация, `d988457`), **потеря устройства даёт один модальный алерт**
+   (`REC DEVICE LOST`).
 8. **Общий monitor level — в плане, не реализован** (FR-RTM-11). Per-source уровень и mute есть в
    модели (`RoutingModel::Send.gainDb`/`mute`, −60…+6 дБ, шаг 0.5), но **не в UI**, и **общего**
    уровня монитора пока нет. Монитор входов идёт через `MON`-шину (v1, решение владельца
@@ -286,6 +300,17 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
     пользователь узнаёт только из сайдкара, когда правка уже потеряна. UI-поверхность уведомления —
     в работе (**NEW-1/NEW-2**, `EPIC9_GAPS.md` §5.4b «Post-approve follow-ups»). Известное ограничение
     сборки, не дефект новой фичи.
+
+13. **Роль входа в концертной сессии фиксируется планом.** Inline-переименование роли в строке Inputs
+    недоступно (`Role is fixed by the concert plan; change it in the record dialog.`); имя трека менять
+    можно. Уже записанные файлы не переименовываются — только модель, подпись и будущие имена тейков
+    (`4e238ac`).
+14. **Стартовый рестарт тейка больше не деградация, но кадры теряются.** Gap, целиком уложившийся в
+    `startGapWindowSeconds = 3.0`, даёт `status: completed`, `degradedReason: null`,
+    `repair.required: false` и warning с потерянными секундами; gap позже окна — `degraded`/
+    `channel-error` (`interrupted`). Файл короче стенных часов на ~2 с; величина есть в журнале
+    (`take.gap`) и в `--record-session` (`startGapFrames`/`startGapSeconds`), но **не** в
+    `record.json` — cm-схема закрыта (`additionalProperties: false`, `4246b5a`).
 
 ## 9. Тест-сессии (проверено на месте, 2026-12-10)
 
@@ -320,6 +345,9 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - этот пакет — CTest **12** (`55de332`/`3c2e925`), skip-классификатор `1930de3` (skip при нехватке
   каналов, `--expect-skip` → exit 3), правило про mtime при `rsync` на сборочную машину.
 - `3b1c2ff` — `approve` на `0832ac5`, follow-up'ы (7 миноров) в `EPIC9_GAPS.md` §5.4b.
+- `4c546b8` — runbook боевой записи (RU).
+- этот пакет — start-gap vs деградация (`4246b5a`), inline-rename (`4e238ac`), актуальные числа
+  (148/171 на `80f6f78`, 149/173 на `4e238ac`), §7.3 в `EPIC9_GAPS.md`.
 - `5a5a04c`/`52dc88a` — S1 UI R4b (`Rec`/`Track`/`Mon` в Inputs), `52dc88a` — **`approve`**.
 - `97ecc83`/`d46fa2c` — отложенные сохранения, честный бейдж/no-op, ghost-ячейки, бренд-тема комбо
   (M1); дельта-ревью `97ecc83..d46fa2c` идёт. Разрыв `REC`↔take writer — `EPIC9_GAPS.md` §5.4b (R4b-9).

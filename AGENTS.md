@@ -42,7 +42,8 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   (≈2× faster, 4 of 10 cores); the cold build stays at `-j 2` (above 4 the gain is < 10 %).
 - **12 CTests** (2 test binaries + 10 headless helpers; the device-free
   `raw_radio_studio_concert_check_helpers` unit test is #12 since `3c2e925`);
-  `grep -c add_test CMakeLists.txt` = 12.
+  `grep -c add_test CMakeLists.txt` = 12. Case counts **as of `4e238ac`**: unit **149**,
+  integration **173** (agent's run; gate 2 on `80f6f78` measured 148/171).
 - **A machine that cannot run a check SKIPs it with a reason, a real failure stays FAIL** (`1930de3`):
   no input device, or fewer input channels than the take needs
   (`needs 2 input channels, device exposes 1`). The CMake `*_skip` cases assert the skip —
