@@ -13,6 +13,7 @@
 #include "ui/ClipSnap.h"
 #include "ui/ClipWaveformDraw.h"
 #include "ui/DevicePanelLayout.h"
+#include "ui/HotkeyGate.h"
 #include "ui/InputMenu.h"
 #include "ui/StemSelection.h"
 #include "ui/TrackLaneLayout.h"
@@ -4378,36 +4379,41 @@ namespace rrs
         const auto mods = key.getModifiers();
         const auto code = key.getKeyCode();
 
-        // Transport/arm hotkeys only act when MainComponent itself owns the
-        // keyboard focus (never when a juce::Button has it - a focused button
-        // already reacts to Space/R itself) and never while the MIDI piano-roll
-        // overlay is open (Space/R would otherwise start the transport/record
-        // mid-edit). S/D/L/F (clip edits) are unaffected.
+        // Hotkey gates - the rule itself lives in ui/HotkeyGate.h (unit-tested).
         //
-        // OWNER: the status line is selectable/copyable, so it CAN own the focus while
-        // the engineer copies an error. Transport/zoom keep working there (that is what
-        // "focus must not get in the way of the transport" means); clip-edit hotkeys do
-        // NOT (typing 'd' while copying text must never duplicate a clip).
+        // Transport/arm/record/time-zoom (Space, R, A, Home, +/-, plain Z) act under ANY
+        // focused control EXCEPT a WRITABLE text field: the arrangement, a transport
+        // Button, a combo, the Inputs/Tracks rows and the read-only status line. The
+        // owner pressed Home/Fit right after clicking a toolbar button and nothing
+        // happened, which reads exactly like "the timeline zoom is broken"; the same
+        // happened on the status line once it became a selectable TextEditor (Space/R/
+        // Home went dead there). A writable `TextEditor` keeps its keys for itself
+        // (typing 'd' in a rename field must not duplicate a clip) and JUCE hands us only
+        // the keys it did not consume - and a READ-ONLY editor (the status line) passes
+        // everything except Cmd+C/Cmd+A, so it must NOT count as a text field here.
         //
-        // And they work with ANY non-text control focused too (a transport Button, a
-        // combo, the Inputs/Tracks rows): the owner pressed Home/Fit right after
-        // clicking a toolbar button and nothing happened, which reads exactly like
-        // "the timeline zoom is broken". A `TextEditor` keeps its keys for itself
-        // (typing 'd' in a rename field must not duplicate a clip), and JUCE hands us
-        // only the keys it did not consume, so the guard is the text field alone.
+        // Clip edits (S/D/L/F) belong to the arrangement: ONLY `this` may own the focus.
+        // The status line passes S/D/L/F straight through, so the old "arrangement OR
+        // status line" gate really did split/duplicate/loop/crossfade a clip while the
+        // engineer was selecting an error to copy.
+        //
+        // Both gates close while the MIDI piano-roll overlay is open (Space/R would
+        // otherwise start the transport/record mid-edit).
         const auto* focusedComponent = juce::Component::getCurrentlyFocusedComponent();
         const bool statusLineHasFocus = focusedComponent == &statusLabel;
-        const bool textFieldHasFocus =
-            dynamic_cast<const juce::TextEditor*> (focusedComponent) != nullptr;
 
-        // Transport, arm, record and TIME ZOOM: global (except in the piano roll and
-        // while a text field has the keys).
-        const bool transportHotkeysAllowed = ! textFieldHasFocus && ! pianoRoll.isVisible();
+        auto focusKind = hotkeys::Focus::OtherControl;
 
-        // Clip edits belong to the arrangement: the arrangement (or the read-only
-        // status line) must own the focus.
-        const bool clipEditHotkeysAllowed = (focusedComponent == this || statusLineHasFocus)
-                                            && ! pianoRoll.isVisible();
+        if (focusedComponent == this)
+            focusKind = hotkeys::Focus::Arrangement;
+        else if (statusLineHasFocus)
+            focusKind = hotkeys::Focus::StatusLine;
+        else if (dynamic_cast<const juce::TextEditor*> (focusedComponent) != nullptr)
+            focusKind = hotkeys::Focus::TextField;
+
+        const auto hotkeyGates = hotkeys::gates (focusKind, pianoRoll.isVisible());
+        const bool transportHotkeysAllowed = hotkeyGates.transport;
+        const bool clipEditHotkeysAllowed  = hotkeyGates.clipEdit;
 
         // Auto-repeat guard: JUCE has no repeat flag, so a hotkey that is still
         // held is ignored until keyStateChanged() sees it released.
@@ -4520,8 +4526,9 @@ namespace rrs
         {
             // M2: never act while the MIDI piano-roll overlay is open (the piano
             // roll only consumes the BARE Delete, so Cmd+Delete would otherwise
-            // bubble up here and delete a track mid-edit), and only when this
-            // component owns the focus - the same gate as the transport hotkeys.
+            // bubble up here and delete a track mid-edit), and only behind the
+            // transport gate - i.e. under any focus except a writable text field
+            // (see HotkeyGate.h; RT-9 in deleteTrackAt() refuses a rolling take).
             if (! transportHotkeysAllowed)
                 return true;
 

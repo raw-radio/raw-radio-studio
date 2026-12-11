@@ -25,6 +25,7 @@
 #include "ui/RecordHudModel.h"
 #include "ui/RenameModel.h"
 #include "ui/StatusLinePolicy.h"
+#include "ui/HotkeyGate.h"
 #include "ui/RoutingListModel.h"
 #include "studio/MonitorLimiter.h"
 #include "studio/InputTrackModel.h"
@@ -6137,6 +6138,38 @@ TEST_CASE ("record HUD: headroom estimated from the bytes written, plus the stat
     CHECK (decide (Kind::Warning, true).armTransient);
     CHECK (decide (Kind::Error, true).show);
     CHECK (decide (Kind::Error, true).armTransient);
+}
+
+TEST_CASE ("hotkey gates: the status line keeps transport/zoom but never clip edits")
+{
+    using namespace rrs::hotkeys;
+    using F = Focus;
+
+    // The arrangement owns both classes.
+    CHECK (gates (F::Arrangement, false).transport);
+    CHECK (gates (F::Arrangement, false).clipEdit);
+
+    // The read-only status line consumes nothing but Cmd+C/Cmd+A, so transport/zoom
+    // (Space/R/A/Home/+/-/Z) must keep working there - and clip edits must NOT (typing
+    // 'd' while copying an error must never duplicate a clip).
+    CHECK (gates (F::StatusLine, false).transport);
+    CHECK_FALSE (gates (F::StatusLine, false).clipEdit);
+
+    // A focused Button/combo/lane row keeps the transport too (the owner lost Home/Fit
+    // after clicking a toolbar button), and still never edits clips.
+    CHECK (gates (F::OtherControl, false).transport);
+    CHECK_FALSE (gates (F::OtherControl, false).clipEdit);
+
+    // A writable text field keeps every key for itself.
+    CHECK_FALSE (gates (F::TextField, false).transport);
+    CHECK_FALSE (gates (F::TextField, false).clipEdit);
+
+    // The MIDI piano-roll overlay closes both classes for every focus kind.
+    for (const auto kind : { F::Arrangement, F::StatusLine, F::TextField, F::OtherControl })
+    {
+        CHECK_FALSE (gates (kind, true).transport);
+        CHECK_FALSE (gates (kind, true).clipEdit);
+    }
 }
 
 TEST_CASE ("inline rename: role rules follow the record dialog, track names are trimmed")
