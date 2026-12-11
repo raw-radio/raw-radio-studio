@@ -5016,12 +5016,11 @@ TEST_CASE ("inputs: deleting tracks reconciles the model (no phantom rows)")
 }
 
 //==============================================================================
-// LEGACY (unbound) model rows carry no `engineItemID`, so identity alone cannot
-// prove that a row is a phantom. The prune is deliberately limited to identity-bound
-// rows: the sync adopts what it can by hardware, and an unbound leftover (a concert
-// rail, a model-only row mid-take) is NEVER eaten. Reconciling those is the P1
-// `reconcileInputTracks()` work, not a delete-path heuristic.
-TEST_CASE ("inputs: a delete never prunes UNBOUND legacy model rows")
+// The same, with LEGACY (unbound) model rows — the exact shape the ordinal heuristic
+// broke on: rows carry no `engineItemID`, so identity alone cannot name the deleted
+// one. The sync adopts the survivors by hardware and the prune drops the leftover;
+// no ordinal is ever consulted.
+TEST_CASE ("inputs: a delete reconciles legacy model rows without engine ids")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -5046,23 +5045,41 @@ TEST_CASE ("inputs: a delete never prunes UNBOUND legacy model rows")
     session.setInputTrackModel (model);   // no apply: the engine is untouched
     REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
 
+    const auto middleName = session.getTrackName (1);
+    const auto lastEngineName = session.getTrackName (2);
+
     REQUIRE (session.removeAudioTrack (1));
     CHECK (session.getNumAudioTracks() == 2);
 
-    // The sync adopted the survivors by hardware; the deleted channel's row stays
-    // UNBOUND and is left alone — it is not proof of a phantom.
-    auto& prunedModel = session.getInputTrackModel();
-    CHECK (prunedModel.getTracks().size() == 3);
+    // Exactly the two survivors: the deleted channel's row does not linger.
+    CHECK (session.getInputTrackModel().getTracks().size() == 2);
 
-    int unbound = 0;
+    for (auto& binding : session.getInputTrackModel().getTracks())
+    {
+        CHECK (binding.name != middleName);
+        CHECK (binding.engineItemID.isNotEmpty());   // the sync bound what it kept
+    }
 
-    for (auto& binding : prunedModel.getTracks())
-        if (binding.engineItemID.isEmpty())
-            ++unbound;
+    // The surviving engine track's row is still there (adopted by hardware).
+    {
+        bool found = false;
 
-    CHECK (unbound == 1);
+        for (auto& binding : session.getInputTrackModel().getTracks())
+            if (binding.name == lastEngineName)
+                found = true;
 
+        CHECK (found);
+    }
+
+    // Save/open keeps the reconciled model (three rows do not come back).
+    REQUIRE (session.save());
     session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getNumAudioTracks() == 2);
+    CHECK (reopened.getInputTrackModel().getTracks().size() == 2);
+    reopened.close();
 }
 
 //==============================================================================
