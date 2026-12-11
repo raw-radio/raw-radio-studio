@@ -6,6 +6,7 @@
 #include "studio/ConcertRecordSetup.h"
 #include "ui/ConcertRecordDialog.h"
 #include "ui/RecordHudModel.h"
+#include "ui/StatusLinePolicy.h"
 #include "studio/AudioImport.h"
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
@@ -78,7 +79,7 @@ namespace rrs
         recordHudLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         recordHudLabel.setJustificationType (juce::Justification::centredLeft);
         recordHudLabel.setTooltip ("Live take: elapsed / channels / stream gaps / free disk "
-                                   "when the take started");
+                                   "(estimated from the bytes written since the take started)");
         addAndMakeVisible (recordHudLabel);
 
         selectionLabel.setFont (brand::monoRegular (11.0f));
@@ -1040,21 +1041,35 @@ namespace rrs
 
     void MainComponent::showStatus (const juce::String& message, bool isError)
     {
-        // M4: a failure the operator must see (a deferred save that did not land) OWNS the
-        // line until it expires — ordinary progress messages ("Recording: 8 channels", a
-        // resolved clip, a concert import) cannot overwrite it in the same stack.
-        if (stickyStatusUntilMs > 0)
-        {
-            if (juce::Time::currentTimeMillis() < stickyStatusUntilMs)
-                return;
+        applyStatus (message, isError ? statusline::Kind::Error : statusline::Kind::Progress);
+    }
 
+    void MainComponent::showWarning (const juce::String& message)
+    {
+        applyStatus (message, statusline::Kind::Warning);
+    }
+
+    void MainComponent::applyStatus (const juce::String& message, statusline::Kind kind)
+    {
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (stickyStatusUntilMs > 0 && now >= stickyStatusUntilMs)
             clearStickyStatus();
-        }
+
+        const auto decision = statusline::decide (kind, stickyStatusUntilMs > 0);
+
+        if (! decision.show)
+            return;   // progress while a sticky failure holds the line
+
+        transientStatusUntilMs = decision.armTransient ? now + transientStatusHoldMs : 0;
 
         statusMessage = message;
-        statusIsError = isError;
+        statusIsError = kind == statusline::Kind::Error;
+
         statusLabel.setColour (juce::Label::textColourId,
-                               isError ? brand::errorText : brand::textSecondary);
+                               kind == statusline::Kind::Error ? brand::errorText
+                                   : (kind == statusline::Kind::Warning ? brand::warning
+                                                                        : brand::textSecondary));
         statusLabel.setText (message, juce::dontSendNotification);
     }
 
@@ -1062,6 +1077,7 @@ namespace rrs
     {
         stickyStatusText = message;
         stickyStatusUntilMs = juce::Time::currentTimeMillis() + juce::jmax (1000, holdMs);
+        transientStatusUntilMs = 0;
 
         statusMessage = message;
         statusIsError = true;
@@ -1073,15 +1089,36 @@ namespace rrs
     {
         stickyStatusText.clear();
         stickyStatusUntilMs = 0;
+        transientStatusUntilMs = 0;
     }
 
-    void MainComponent::showWarning (const juce::String& message)
+    void MainComponent::refreshStickyStatus()
     {
-        statusMessage = message;
-        statusIsError = false;
-        statusLabel.setColour (juce::Label::textColourId, brand::warning);
-        statusLabel.setText (message, juce::dontSendNotification);
+        if (stickyStatusUntilMs <= 0)
+            return;
+
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (now >= stickyStatusUntilMs)
+        {
+            // The hold is over: the sticky is no longer re-asserted and the last message
+            // stays on the line until something else is reported.
+            clearStickyStatus();
+            return;
+        }
+
+        // An error/warning took the line for a few seconds — bring the sticky back, it is
+        // still an unresolved failure (Major-1: nothing is lost silently).
+        if (transientStatusUntilMs > 0 && now >= transientStatusUntilMs)
+        {
+            transientStatusUntilMs = 0;
+            statusMessage = stickyStatusText;
+            statusIsError = true;
+            statusLabel.setColour (juce::Label::textColourId, brand::errorText);
+            statusLabel.setText (stickyStatusText, juce::dontSendNotification);
+        }
     }
+
 
     //==============================================================================
     void MainComponent::confirmUnsavedChanges (const juce::String& title, std::function<void()> onProceed,
@@ -2393,16 +2430,29 @@ namespace rrs
             lastRecordHudText.clear();
         }
 
-        // M3: `getBytesFreeOnVolume()` is a synchronous `statvfs` — on a network share it
-        // stalls the message thread, which also fed the recorder's wall-clock xrun
-        // heuristic. Probe ONCE when the take appears (a start-of-take snapshot is what the
-        // HUD promises) and refresh at most every 15 s only AFTER it stopped; never inside a
-        // running take.
-        if (recordHudLastProbeMs == 0
-            || (! recorder->isActive() && nowMs - recordHudLastProbeMs >= 15000))
+        // M3 + Major-2: `getBytesFreeOnVolume()` is a synchronous `statvfs` and never runs
+        // while the take rolls. The START value comes from the disk guard
+        // (`Session::getConcertFreeBytesAtStart()`); afterwards — and only once the recorder
+        // stopped — it is re-measured at most every 15 s. In between, the HUD ESTIMATES the
+        // headroom from the recorder's RT-safe frame counter, so `LOW DISK` really fires
+        // during a long take (32 ch x 24/48 is ~16.6 GB/h).
+        if (recordHudLastProbeMs == 0)
+        {
+            recordHudFreeBytes = session.getConcertFreeBytesAtStart();
+            recordHudProbeFrames = recorder->getTakeFrames();
+            recordHudLastProbeMs = juce::jmax ((juce::int64) 1, nowMs);
+        }
+        else if (! recorder->isActive() && nowMs - recordHudLastProbeMs >= 15000)
         {
             const auto root = session.getConcertSessionRoot();
-            recordHudFreeBytes = root != juce::File() ? root.getBytesFreeOnVolume() : -1;
+            const auto measured = root != juce::File() ? root.getBytesFreeOnVolume() : -1;
+
+            if (measured >= 0)
+            {
+                recordHudFreeBytes = measured;
+                recordHudProbeFrames = recorder->getTakeFrames();
+            }
+
             recordHudLastProbeMs = juce::jmax ((juce::int64) 1, nowMs);
         }
 
@@ -2412,7 +2462,11 @@ namespace rrs
         state.interrupted = recorder->wasInterrupted();
         state.channels = (int) recorder->getPlan().getChannels().size();
         state.xruns = recorder->getXrunCount();
-        state.freeBytes = recordHudFreeBytes;
+
+        // Major-2: the live headroom is `freeAtProbe - bytes written since the probe`.
+        // Cheap arithmetic on a counter the recorder already keeps — no filesystem call.
+        state.freeBytes = recordhud::estimateFreeBytes (recordHudFreeBytes, recordHudProbeFrames,
+                                                       recorder->getTakeFrames(), state.channels);
 
         const auto firstFrameMs = recorder->getFirstFrameTimeMs();
         state.elapsedMs = firstFrameMs > 0 ? nowMs - firstFrameMs : 0;
@@ -2758,6 +2812,10 @@ namespace rrs
         // R2-A safety: a live concert take shows its health (elapsed / channels / xrun /
         // free disk) and raises the device-lost alert once (see `updateRecordHud`).
         updateRecordHud();
+
+        // Major-1: an error/warning that took the status line hands it back to the sticky
+        // failure after a few seconds (see `refreshStickyStatus`).
+        refreshStickyStatus();
 
         if (++uiRefreshTicks >= 3)
         {

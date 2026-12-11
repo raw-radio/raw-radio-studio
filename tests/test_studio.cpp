@@ -22,6 +22,7 @@
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
 #include "ui/RecordHudModel.h"
+#include "ui/StatusLinePolicy.h"
 #include "ui/RoutingListModel.h"
 #include "studio/MonitorLimiter.h"
 #include "studio/InputTrackModel.h"
@@ -5743,6 +5744,55 @@ TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-l
         CHECK (reason == "channel-error");
         CHECK (cause == "channel-error");
     }
+}
+
+TEST_CASE ("record HUD: headroom estimated from the bytes written, plus the status policy")
+{
+    using namespace rrs::recordhud;
+
+    // Major-2: no `statvfs` while a take rolls — the estimate is `freeAtProbe - written`.
+    CHECK (estimateFreeBytes (-1, 0, 100, 8) == -1);                 // unknown stays unknown
+    CHECK (estimateFreeBytes (10'000'000'000, 0, 0, 8) == 10'000'000'000);
+
+    // One second of 8 channels at 24-bit / 48 kHz = 1 152 000 bytes.
+    CHECK (estimateFreeBytes (10'000'000'000, 0, 48000, 8)
+           == 10'000'000'000 - 48000 * 8 * 3);
+
+    // 32 channels: one hour is ~16.6 GB; the estimate never goes below zero.
+    const auto hour = estimateFreeBytes (20'000'000'000, 0, 48000 * 3600, 32);
+    CHECK (hour == 20'000'000'000 - (juce::int64) 48000 * 3600 * 32 * 3);
+    CHECK (hour < 4'000'000'000);
+    CHECK (estimateFreeBytes (1000, 0, 48000 * 3600, 32) == 0);
+
+    // A newer probe baseline wins (the frames written before it are already accounted for).
+    CHECK (estimateFreeBytes (5'000'000, 48000, 96000, 8) == 5'000'000 - 48000 * 8 * 3);
+
+    // The estimate feeds the LOW DISK marker of the live line.
+    State state;
+    state.active = true;
+    state.channels = 32;
+    state.freeBytes = estimateFreeBytes (600'000'000, 0, 0, 32);   // 10 minutes of room
+    CHECK (formatHud (state).contains ("LOW DISK"));
+
+    state.freeBytes = estimateFreeBytes (60'000'000'000, 0, 0, 32);
+    CHECK_FALSE (formatHud (state).contains ("LOW DISK"));
+
+    // --- Major-1/minor 3: the status-line policy -------------------------------
+    using namespace rrs::statusline;
+
+    // No sticky: everything shows.
+    CHECK (decide (Kind::Progress, false).show);
+    CHECK (decide (Kind::Warning, false).show);
+    CHECK (decide (Kind::Error, false).show);
+    CHECK_FALSE (decide (Kind::Error, false).armTransient);
+
+    // Sticky active: progress is suppressed, errors and warnings ALWAYS pass and arm the
+    // transient window (the sticky returns afterwards).
+    CHECK_FALSE (decide (Kind::Progress, true).show);
+    CHECK (decide (Kind::Warning, true).show);
+    CHECK (decide (Kind::Warning, true).armTransient);
+    CHECK (decide (Kind::Error, true).show);
+    CHECK (decide (Kind::Error, true).armTransient);
 }
 
 TEST_CASE ("record HUD: elapsed, free-space head-room, one-shot device-lost alert")

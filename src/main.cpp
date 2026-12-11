@@ -1994,8 +1994,9 @@ namespace
         report->setProperty ("interrupted", interrupted);
         report->setProperty ("restarts", restarts);
         // The STUDIO-side cause (`record.json`'s enum is closed by the cm schema):
-        // `device-lost` only for a real loss, otherwise `interrupted`/`gap`/`xrun`/
-        // `take-restart`/`channel-error`, empty for a clean take.
+        // `device-lost` only for a real loss, otherwise `interrupted`/`gap`/
+        // `take-restart`/`channel-error`, empty for a clean take. `xruns` are NOT a cause
+        // (review M2: they are telemetry — a stalled message thread also produces them).
         report->setProperty ("degradedCause",
                              recorder != nullptr ? recorder->getDegradedCause() : juce::String());
         report->setProperty ("segments", segments);

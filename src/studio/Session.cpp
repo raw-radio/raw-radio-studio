@@ -3016,6 +3016,11 @@ namespace rrs
                 lastError = spaceError;
                 return false;
             }
+
+            // The HUD needs a start-of-take free-space figure and must NOT run `statvfs`
+            // from the message thread while the take rolls (review Major-2/minor 1): seed it
+            // from the guard that just ran.
+            concertFreeBytesAtStart = freeBytes;
         }
 
         int highestInput = 0;
@@ -3787,6 +3792,7 @@ namespace rrs
         // meters/edit are being torn down.
         concertSessionRoot = juce::File();
         concertPairs.clear();
+        concertFreeBytesAtStart = -1;
         concertUserStopped = false;
         concertTakeFinalized = false;
         concertTakeRolled = false;

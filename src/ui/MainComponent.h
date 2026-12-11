@@ -21,6 +21,8 @@
 #include "studio/Session.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
+
+#include "ui/StatusLinePolicy.h"
 #include "ui/BrandButton.h"
 #include "ui/ClipWaveform.h"
 #include "ui/DevicePanel.h"
@@ -531,16 +533,28 @@ namespace rrs
         juce::String lastRecordHudText;
         juce::String recordHudTakeId;
         juce::int64 recordHudFreeBytes = -1;
+        /** `getTakeFrames()` at the last real probe: the estimate subtracts the bytes
+            written since (Major-2 — no `statvfs` on the message thread during a take). */
+        juce::int64 recordHudProbeFrames = 0;
         juce::int64 recordHudLastProbeMs = 0;
         bool recordHudAlertShown = false;
 
         /** M4: a failure that must stay visible (a deferred save that did not land). It
-            owns the status line until `holdMs` expires — ordinary progress messages cannot
-            overwrite it. */
+            owns the status line until `holdMs` expires; PROGRESS messages cannot overwrite
+            it, while errors and warnings always show (Major-1) and hand the line back after
+            `transientStatusHoldMs` (`refreshStickyStatus`). */
         void showStickyStatus (const juce::String&, int holdMs = 120000);
         void clearStickyStatus();
+        /** Timer hook: expires the sticky hold and re-asserts its text after an
+            error/warning took the line. */
+        void refreshStickyStatus();
+        /** One place that talks to `statusLabel` (colour + the sticky/transient policy). */
+        void applyStatus (const juce::String&, statusline::Kind);
         juce::String stickyStatusText;
         juce::int64 stickyStatusUntilMs = 0;
+        /** While set, an error/warning owns the line and the sticky returns after it. */
+        juce::int64 transientStatusUntilMs = 0;
+        static constexpr int transientStatusHoldMs = 6000;
 
         /** Lane rectangles in `trackLaneArea`, engine-track order (FR-REC-2:
             click a lane to arm/disarm it). Computed with `laneScrollOffsetY` and

@@ -582,6 +582,11 @@ namespace rrs
             sessions). */
         juce::File getConcertSessionRoot() const noexcept { return concertSessionRoot; }
 
+        /** Free space on the session volume measured by the disk guard at take start
+            (-1 when unknown / no take): the HUD's seed, so it never calls `statvfs` on the
+            message thread while a take rolls. */
+        juce::int64 getConcertFreeBytesAtStart() const noexcept { return concertFreeBytesAtStart; }
+
         /** The active recorder (null for ordinary sessions / after finalize).
             Exposed for the UI/headless status lines and for the tests. */
         const ConcertRecorder* getConcertRecorder() const noexcept { return concertRecorder.get(); }
@@ -2009,6 +2014,8 @@ namespace rrs
         bool concertTakeRolled = false;
         /** Waiting for the engine to close the take files (size-settled). */
         bool concertSettling = false;
+        /** `getBytesFreeOnVolume()` measured by the disk guard at take start (-1 = none). */
+        juce::int64 concertFreeBytesAtStart = -1;
         /** Concert stereo pairs (track index pairs) and the submix folders that
             carry their insert chain. */
         std::vector<std::pair<int, int>> concertPairs;

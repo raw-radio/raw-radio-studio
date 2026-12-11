@@ -84,6 +84,27 @@ namespace rrs::recordhud
         return (juce::int64) count * recordSampleRate * recordBytesPerSample * 60;
     }
 
+    /** Free space ESTIMATED from the bytes written since the last real probe (Major-2: a
+        running take must not call `statvfs` from the message thread — on a network share it
+        stalls the UI and used to feed the recorder's wall-clock xrun heuristic).
+
+        `freeAtProbe` is the last measured value, `framesAtProbe` the recorder's take frames
+        at that moment (`ConcertRecorder::getTakeFrames()`, an RT-safe counter), `framesNow`
+        the current value. One frame per channel is 3 bytes (24-bit). Unknown (-1) stays
+        unknown; the estimate never goes negative. */
+    inline juce::int64 estimateFreeBytes (juce::int64 freeAtProbe, juce::int64 framesAtProbe,
+                                          juce::int64 framesNow, int channels) noexcept
+    {
+        if (freeAtProbe < 0)
+            return -1;
+
+        const auto bytesPerFrame = (juce::int64) juce::jmax (0, channels) * recordBytesPerSample;
+        const auto written = juce::jmax ((juce::int64) 0, framesNow - juce::jmax ((juce::int64) 0, framesAtProbe))
+                           * bytesPerFrame;
+
+        return juce::jmax ((juce::int64) 0, freeAtProbe - written);
+    }
+
     /** True when `freeBytes` covers `minutes` more of this take with 10 % head-room.
         UNKNOWN free space (-1) returns true: the HUD warns about a real shortage, never
         about a value it could not read (a share that refuses `getBytesFreeOnVolume`). */
