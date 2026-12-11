@@ -540,15 +540,33 @@ These are deliberate/deferred, not defects to be re-discovered.
     gap could be measured — `firstInterruptFrame`. §7.3), but the frames are gone: the file is ~2 s shorter than the wall clock and the
     loss is reported as a warning, in the journal (`take.gap`) and in the `--record-session` report.
 
-18. **The Inputs/Tracks panel prunes only *identical* phantom rows.** A model row is dropped when it
-    names an engine INPUT track that no longer exists (`engineItemID`, snapshot taken after the sync,
-    `cb97db9`); a row with **no** engine binding (a concert rail, a model-only row created mid-take)
-    is **never** pruned. The panel is rebuilt on session open/close and after a track is removed, an
-    emptied model is persisted, and model edits are saved on mouse-up/discrete action — panel
-    behaviour, not routing. Finishing the model↔engine reconcile, a mandatory `engineItemID`,
-    volume/pan reaching the engine track and the meaning of `InputSource::armed` stay **open**
-    (§5.4i). Input **meters** cover every channel of every `WaveInputDevice` since `0e2c47b`
-    (18/18 on the XR18; stereo pairs no longer meter only their first channel).
+18. **The Inputs/Tracks panel prunes phantom rows by engine identity — and, since `99a5f16`, also
+    unbound rows outside a deferred apply.** A model row is dropped when it names an engine INPUT track
+    that no longer exists (`engineItemID`, snapshot taken after the sync, `cb97db9`), or when it is
+    **unbound** after `syncModelWithEngineInputTracks()` has adopted everything it could (then it has no
+    engine track at all — this is not an ordinal guess, the old ordinal path is gone). Two guards keep
+    legitimate rows: while a take rolls or an apply is queued (`isRecording() || pendingModelApply`) a
+    model-only row is the operator's pending track, and **concert sessions keep their rails** —
+    `prunePhantomModelTracks()` returns early for `isConcertSession()`/`isConcertRecordingSession()`,
+    because a concert model's rows carry no engine ids and pruning them would empty the plan. The panel
+    is rebuilt on session open/close and after a track is removed, an emptied model is persisted, and
+    model edits are saved on mouse-up/discrete action — panel behaviour, not routing. Finishing the
+    model↔engine reconcile (identity-only `modelBindingForEngineTrack()`), volume/pan reaching the engine
+    track and the meaning of `InputSource::armed` stay **open** (§5.4i). Input **meters** cover every
+    channel of every `WaveInputDevice` since `0e2c47b` (18/18 on the XR18; stereo pairs no longer meter
+    only their first channel).
+
+19. **Two regressions of the `cb97db9` package (both fixed in `0a3d9ee`, kept here as history).**
+    (a) **Time zoom looked broken**: `ui.timelineView` is a **global** settings key, so the
+    `span = 18905.66 s` fitted in the 5 h 15 min concert session was restored in a 37.9 s session, and
+    `timeline_view::clamp()` capped the span only at the 6 h hardware limit — one 1.5× key step changed
+    nothing visible. The span is now capped at the session content end (`max(len, 10) * 1.05`), so a
+    carried-over span collapses to "fit whole session". The same keys also needed the arrangement to own
+    the focus; transport and zoom now work with any **non-text** control focused (`TextEditor` keeps its
+    keys, clip shortcuts keep a narrower gate). (b) **Input meters below the fold were dead**: the
+    viewport filter wrapped `setMeter` as well, so an off-screen row never got a level (headless repro:
+    row 15 / `IN 16` — `calls=0`, −100 dB). `setMeter` is now fed for every row each tick; only the
+    widget-state sync stays filtered.
 
 ## 5. Open items by stage
 
@@ -748,8 +766,10 @@ source of the process, `cm` derived from it), because it changes the read-only i
 The panel is not a spec stage of its own; it carries FR-RTM-10 (`IN NN` / `TRK N`, the one
 `IN → TRK` selector) and the R2b model UI. **P0 package `cb97db9`**: rebuild on session open/close
 and on bottom-panel switch, the 20 Hz tick leaves no stale rows, an emptied model persists, an
-unreadable model falls back to the studio default, identical phantoms are pruned by `engineItemID`,
-the duplicate input-row `-> Track` is gone, and model edits save on mouse-up/discrete action; the same
+unreadable model falls back to the studio default, phantoms are pruned by `engineItemID` (and, since
+`99a5f16`, unbound rows with no live engine track — protected by the recording/apply guard and by the
+concert-session early return), the duplicate input-row `-> Track` is gone, and model edits save on
+mouse-up/discrete action; the same
 package also fixed **timeline follow** (a zoom/pan during a take adopts the operator's span and keeps
 following the head, `followSuppressed` removed). Input meters cover **every** channel of every device
 (`0e2c47b`).
@@ -757,18 +777,51 @@ following the head, `followSuppressed` removed). Input meters cover **every** ch
 The review of `2145a60..cb97db9` returned **`changes requested`** (the first write-up named M1/M2/M3). The delta review of
 **`cb97db9..8ed2175`** gave **`approve` on `8ed2175`** — no blockers, no majors: **M1/M3/M4/M7** are
 closed in code (`8ed2175`) and **M2** (spec/USAGE divergence) in the docs commit `97b29d7`
-(`STUDIO_SPEC.md` **1.14.1**, FR-RTM-10 rewritten, `USAGE*`). Gate 2 (Linux, the agent's report):
-Release **12/12**, ASan **12/12**. The build is assembled and installed by the owner: local
-`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 147 769 B**), dmg sha256
-`abdd478bfbb05689a04a77c305f2841ad6042219dee8c150f83d5dcb2f883a35`, bundle binary sha256
-`e7ee361e0863906a0496a45ec27779ab8efd0e39f55b4439720cd69f6c82ba05`, version **0.1.3**, ad-hoc
+(`STUDIO_SPEC.md` **1.14.1`, FR-RTM-10 rewritten, `USAGE*`). Gate 2 (Linux, the agent's report):
+Release **12/12**, ASan **12/12**.
+
+**Night fix after the owner's reports (`99a5f16`, `0a3d9ee`) — `approve` not given, delta review
+`8ed2175..0a3d9ee` in progress.** Two regressions of the `cb97db9` package, both reported by the owner on
+the installed `8ed2175` build, plus the phantom-row gap behind them:
+
+- **Time zoom did nothing** (`Cmd/Ctrl+wheel`, `+`/`-`, Home/Fit). The settings key `ui.timelineView` is
+  **global**, not per session: the span fitted in the 5 h 15 min concert session
+  (`span = 18905.6621… s`) was restored when a 37.9 s session was opened, and `timeline_view::clamp()`
+  capped the span only at the 6 h hardware limit — the session stayed a ~2 px sliver, where one 1.5× key
+  step or a wheel notch is invisible. `clamp()` now caps the **span** at the session content end
+  (`max(len, 10) * 1.05`): "fit the whole session" is the widest useful view, a carried-over span
+  collapses to a fit, zooming out stops at the fit (`0a3d9ee`). The same keys also required the
+  arrangement itself to own the keyboard focus; transport and time zoom now work with **any non-text
+  control** focused — a `TextEditor` keeps its own keys, and the clip shortcuts (`Delete`, `S/D/L/F`)
+  keep a narrower gate (arrangement or the status line).
+- **Input VU meters dead below the fold.** `cb97db9` wrapped both the 20 Hz widget sync **and**
+  `setMeter` in the viewport filter, so a row outside the visible area was never fed and stayed at
+  −100 dB while its channel carried signal (headless repro on 18 rails: a visible row read −7.96 dB,
+  row 15 = hardware `IN 16` never reached `setMeter`, `calls=0`). The level is read for **every** row on
+  every tick; only the heavier widget-state sync stays filtered (`0a3d9ee`).
+- **Phantom model rows.** A delete reconciled the model by `engineItemID`, else by the **pre-delete
+  ordinal** — and a delete shifts the ordinals, so it removed the wrong row or none, leaving phantom
+  tracks in the panel while the timeline showed one lane. `99a5f16` closes the gap: after
+  `syncModelWithEngineInputTracks()`, an **unbound** row (no `engineItemID`) has no live engine track at
+  all, so it is pruned too — except while a take rolls or an apply is queued (`isRecording() ||
+  pendingModelApply`), and **concert sessions keep their rails** (`prunePhantomModelTracks()` returns
+  early for `isConcertSession()`/`isConcertRecordingSession()`).
+
+Gates for `0a3d9ee` (Linux, the agent's report): Release **12/12**, ASan **12/12**, unit **153** /
+integration **182** (`99a5f16` alone: 12/12, unit 152 / integration 181). The build is assembled and
+installed by the owner **before** the review (owner's decision, live concert): local
+`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 302 099 B**), dmg sha256
+`c0f57d036cb722b684b726b4002baa6d8366fac853104bbb51b4a6e43df8678d`, bundle binary sha256
+`375c5a4fabc5bb9a23a6044921264592cc275ce1da09dee1c457b1e053f8287a`, version **0.1.3**, ad-hoc
 unsigned, quarantine removed, `/Applications/raw-radio-studio.app`; data (`~/Library/raw-radio-studio`,
-`~/concerts`) untouched. Previous installation (`db4e99b`): dmg
+`~/concerts`) untouched. Previous installation (`8ed2175`): dmg (**14 147 769 B**)
+`abdd478bfbb05689a04a77c305f2841ad6042219dee8c150f83d5dcb2f883a35`, binary
+`e7ee361e0863906a0496a45ec27779ab8efd0e39f55b4439720cd69f6c82ba05`; before that (`db4e99b`): dmg
 `ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`, binary
 `829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`.
 
 **Follow-up minors from this review — not fixed** (a separate package; `HANDOFF_MIX_MASTERING.md` §5,
-queue 1):
+queue 2):
 
 - the M1 test exercises the **adopt** branch, not the **prune → recreate** round trip;
 - `applyInputTrackModelToEngine` does not check that the identity target is an **input** track (no
@@ -782,7 +835,7 @@ queue 1):
 | P0 — panel rebuild on open/close/panel switch and after a track is removed; empty model persisted; unreadable model → studio default; save on mouse-up/discrete action | FR-RTM-10, R2b | **delivered** (`cb97db9`), **`approve`d on `8ed2175`**; build installed by the owner |
 | P0 — meters of **every** channel of every `WaveInputDevice` (stereo pairs included) | FR-CAP-23, FR-RTM-10 | **delivered** (`0e2c47b`) — 18/18 on the XR18 |
 | P1 — **model ↔ engine reconcile**: `syncModelWithEngineInputTracks()` binds by `engineItemID`/hardware and `prunePhantomModelTracks()` drops identical phantoms (`cb97db9`), but `modelBindingForEngineTrack()` still has an **ordinal fallback** that can pair an armed engine track with an unrelated model track — an identity-only reconcile is open | FR-RTM-10, R2b | open — partial in `cb97db9` |
-| P1 — **mandatory `engineItemID`** for an input-model track (today an unbound model row is legal) | R2b | open — by design until the reconcile lands, unbound rows must not be pruned |
+| P1 — **mandatory `engineItemID`** for an input-model track (today an unbound model row is legal) | R2b | open — an unbound row survives only as a deferred/pending apply (`isRecording() \|\| pendingModelApply`) or inside a concert session; any other unbound row is pruned by `prunePhantomModelTracks()` (`99a5f16`), concert rails are protected by the session guard |
 | P1 — **volume/pan of the model row reach the engine track** (today the row's fader/pan update the model and are persisted, the engine track is not driven) | FR-MM-5, R2b | open |
 | P2 — **`InputSource::armed`**: the input row's `Arm` is persisted in the model, while recording arms **tracks** (`Session::startModelTake` checks an armed track); one arm notion or two — undecided | FR-RTM-10, R2b | open — needs an owner decision |
 
@@ -1168,7 +1221,8 @@ concert) and, after it, unfreezing the code.
 
 Four commits on top of the concert candidate: `ecb5fba` — the status line is a **read-only one-line
 editor** (mouse/keyboard selection, `Cmd/Ctrl+C`, `Cmd/Ctrl+A`, right-click → Copy; transport and zoom keep
-working while it has focus, the clip shortcuts Delete/S/D/L/F do not), the active `Mixer`/`Inputs` tab is
+working while it has focus — and since `0a3d9ee` with **any non-text control** focused, a text field keeps its
+keys; the clip shortcuts Delete/S/D/L/F do not), the active `Mixer`/`Inputs` tab is
 **white** (it used to be orange on orange), and `+` (toolbar and Inputs panel) **declares its track to the
 model**, so a new track shows up in Inputs immediately (`Added Input N (N tracks)`); `87aa730` — cm
 markers/regions are **painted** (ruler band/flag/label, lane line/underlay, click within 5 px of a flag

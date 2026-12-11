@@ -357,6 +357,9 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
   after toggling Monitor is a defect, not a mode. **Every channel of every device is metered**: on an
   XR18 all 18 slots show the incoming level, including the second channel of each stereo pair (before
   `0e2c47b` only the first channel of each `WaveInputDevice` was read — 9 of 18 on stereo pairs).
+- **Every row is fed, on-screen or not.** Levels are shown for **all** rows, including those below the
+  fold: the bar is correct the moment the row is scrolled into view, and a row that scrolls out does
+  not keep a frozen value (`0a3d9ee`).
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
@@ -463,8 +466,13 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
 
 **Status line.** It is a **read-only single-line editor** in the same place and look: select with the
 mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom
-(same close, moving the window) keep working while it has focus; the clip shortcuts (**Delete**,
+keep working with **any non-text control** focused, including this line; the clip shortcuts (**Delete**,
 **S / D / L / F**) do **not** — they belong to the timeline.
+
+**Time zoom.** The view is saved **globally**, across sessions: opening a shorter session scales the
+view to its length (fit is the widest zoom), so `+`/`-`, `Cmd/Ctrl+wheel` and Home/Fit always make a
+visible change. Transport and time-zoom keys work with any non-text control focused (a toolbar button,
+a combo, an Inputs row); a text field keeps its own keys.
 
 **Tabs.** The active `Mixer` / `Inputs` tab is **white** on the brand background (it used to be orange
 on orange).
