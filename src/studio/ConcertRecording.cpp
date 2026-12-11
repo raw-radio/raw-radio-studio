@@ -1647,11 +1647,15 @@ namespace rrs
         return files;
     }
 
-    juce::String ConcertRecorder::statusForFinalize (juce::String& degradedReason) const
+    ConcertRecorder::FinalizeSignals ConcertRecorder::collectFinalizeSignals() const
     {
-        degradedReason.clear();
+        FinalizeSignals signals;
+        signals.deviceLost = deviceLost;
+        signals.interrupted = interrupted;
+        signals.gapFrames = getGapsTotalFrames();
+        signals.xruns = xrunCount;
+        signals.restarts = getRestartCount();
 
-        bool anyMissing = false;
         juce::int64 minFrames = std::numeric_limits<juce::int64>::max();
         juce::int64 maxFrames = 0;
 
@@ -1659,7 +1663,7 @@ namespace rrs
         {
             if (! state.measured || state.measuredFrames <= 0)
             {
-                anyMissing = true;
+                signals.anyChannelMissing = true;
                 continue;
             }
 
@@ -1667,23 +1671,80 @@ namespace rrs
             maxFrames = juce::jmax (maxFrames, state.measuredFrames);
         }
 
-        if (maxFrames == 0)
+        signals.maxFrames = maxFrames;
+        signals.lengthsDiffer = maxFrames > 0 && minFrames != maxFrames;
+        return signals;
+    }
+
+    juce::String ConcertRecorder::classifyForFinalize (const FinalizeSignals& signals,
+                                                       juce::String& degradedReason)
+    {
+        degradedReason.clear();
+
+        if (signals.maxFrames <= 0)
         {
             degradedReason = "channel-error";
             return "failed";
         }
 
-        // The cm schema fixes the degradedReason enum, so an engine discard that
-        // was recovered by a restart is reported as `device-lost` (it IS a lost
-        // device/graph). The restart count and the gaps live in the journal and in
-        // the `--record-session` report, which cm does not constrain.
-        if (deviceLost || anyMissing || interrupted || minFrames != maxFrames)
+        // OWNER REPORT (2026-12-11, XR18, 8 x 120 s): a device-list rebuild ~0.9 s after
+        // the start made the engine discard the take, the restart path recovered it, and a
+        // `device-lost` reason was written although `device.lost = 0` — the pipeline then
+        // demanded `--accept-degraded` for a take that lost no device. `device-lost` is now
+        // reserved for a REAL loss.
+        if (signals.deviceLost)
         {
-            degradedReason = (deviceLost || interrupted) ? "device-lost" : "channel-error";
+            degradedReason = "device-lost";
             return "degraded";
         }
 
+        // Data actually missing: a channel with no audio, a preserved segment the engine
+        // unlinked, unequal lengths, frames lost across a restart, or a stream gap the
+        // recorder measured (an xrun is >= 1 s of audio). The cm enum has no finer value
+        // than `channel-error`; `degradedCauseForSignals` names the real cause.
+        if (signals.anyChannelMissing || signals.interrupted || signals.lengthsDiffer
+            || signals.gapFrames > 0 || signals.xruns > 0)
+        {
+            degradedReason = "channel-error";
+            return "degraded";
+        }
+
+        // A restart that lost NOTHING (the twin was preserved and the new segment starts at
+        // the same frame) is not a degradation: one file per channel, equal lengths.
         return "completed";
+    }
+
+    juce::String ConcertRecorder::degradedCauseForSignals (const FinalizeSignals& signals)
+    {
+        if (signals.deviceLost)
+            return "device-lost";
+
+        if (signals.maxFrames <= 0 || signals.anyChannelMissing)
+            return "channel-error";
+
+        if (signals.interrupted)
+            return "interrupted";
+
+        if (signals.gapFrames > 0)
+            return "gap";
+
+        if (signals.xruns > 0)
+            return "xrun";
+
+        if (signals.restarts > 0)
+            return "take-restart";
+
+        return {};
+    }
+
+    juce::String ConcertRecorder::getDegradedCause() const
+    {
+        return degradedCauseForSignals (collectFinalizeSignals());
+    }
+
+    juce::String ConcertRecorder::statusForFinalize (juce::String& degradedReason) const
+    {
+        return classifyForFinalize (collectFinalizeSignals(), degradedReason);
     }
 
     //==============================================================================

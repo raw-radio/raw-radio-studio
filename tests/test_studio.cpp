@@ -4654,7 +4654,13 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
     CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
     CHECK (record.getProperty ("summary", juce::var())
                .getProperty ("degradedReason", juce::var()).toString()
-           == "device-lost");
+           == "channel-error");
+
+    // OWNER REPORT 2026-12-11 (XR18, 8 x 120 s): a recovered engine discard is NOT a lost
+    // device. The take lost audio (a gap), so it stays degraded - but the reason must not
+    // claim `device-lost`, and the studio-side cause names the real event.
+    CHECK_FALSE (recorder.wasDeviceLost());
+    CHECK (recorder.getDegradedCause() == "interrupted");
 
     auto* files = record.getProperty ("files", juce::var()).getArray();
     REQUIRE (files != nullptr);
@@ -4948,6 +4954,8 @@ TEST_CASE ("ConcertRecorder records a device loss and finalizes degraded (FR-CAP
     CHECK (record.getProperty ("summary", juce::var())
                .getProperty ("degradedReason", juce::var()).toString()
            == "device-lost");
+
+    CHECK (recorder.getDegradedCause() == "device-lost");
 
     bool sawDeviceLost = false;
 
@@ -5627,6 +5635,112 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     const auto oneLine = layoutInputRow ({ 0, 0, required, inputRowLineHeight }, roleWidth);
     CHECK (oneLine.rec.isEmpty());
     CHECK (oneLine.number.getWidth() == rowNumberWidth);
+}
+
+TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-lost")
+{
+    using Signals = rrs::ConcertRecorder::FinalizeSignals;
+
+    auto finalise = [] (const Signals& signals)
+    {
+        juce::String reason;
+        const auto status = rrs::ConcertRecorder::classifyForFinalize (signals, reason);
+        return std::make_tuple (status, reason,
+                                rrs::ConcertRecorder::degradedCauseForSignals (signals));
+    };
+
+    // A clean take.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
+    }
+
+    // A restart that lost NOTHING is completed (equal files, no gap): a studio note only.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.restarts = 1;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "take-restart");
+    }
+
+    // A REAL device loss is the only `device-lost`.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.deviceLost = true;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "device-lost");
+        CHECK (cause == "device-lost");
+    }
+
+    // A gap across a restart: degraded, but NOT `device-lost`.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.interrupted = true;
+        signals.gapFrames = 88032;      // the measured 1.834 s of the owner's report
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause != "device-lost");
+    }
+
+    // A stream gap the recorder measured (xrun, >= 1 s of audio) has its own cause.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.xruns = 2;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "xrun");
+    }
+
+    // A preserved segment the engine unlinked (no device loss).
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "interrupted");
+    }
+
+    // A channel with no audio, and unequal lengths.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.anyChannelMissing = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "channel-error");
+
+        Signals unequal;
+        unequal.maxFrames = 48000 * 120;
+        unequal.lengthsDiffer = true;
+        CHECK (std::get<0> (finalise (unequal)) == "degraded");
+        CHECK (std::get<1> (finalise (unequal)) == "channel-error");
+    }
+
+    // Nothing recorded at all is `failed`.
+    {
+        Signals signals;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "failed");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "channel-error");
+    }
 }
 
 TEST_CASE ("record HUD: elapsed, free-space head-room, one-shot device-lost alert")

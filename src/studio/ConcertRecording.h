@@ -266,6 +266,43 @@ namespace rrs
         /** Periodic bookkeeping: `frames` (<= 2 s apart) and gap detection. */
         void tick();
 
+        //==========================================================================
+        /** Everything the final status/reason depends on, gathered once so the decision
+            itself is PURE (unit-tested without a recorder). */
+        struct FinalizeSignals
+        {
+            bool deviceLost = false;          ///< a REAL `device.lost` (`noteDeviceLost`)
+            bool interrupted = false;         ///< the engine unlinked a take file
+            bool anyChannelMissing = false;
+            bool lengthsDiffer = false;
+            juce::int64 gapFrames = 0;        ///< frames lost across restarts
+            int xruns = 0;                    ///< stream gaps the recorder reported
+            int restarts = 0;                 ///< segment restarts (> 0 without loss: fine)
+            juce::int64 maxFrames = 0;        ///< longest measured channel
+        };
+
+        /** `status` + `degradedReason` for a finished take.
+
+            `device-lost` is reserved for a REAL device loss — a graph rebuild that the
+            restart path recovered, a preserved segment the engine unlinked, a gap or an
+            xrun are all `channel-error` (the cm `degradedReason` enum has no finer value;
+            the precise cause is `degradedCauseForSignals`). A restart that lost NOTHING is
+            `completed`: the files are complete and equal-length. */
+        static juce::String classifyForFinalize (const FinalizeSignals&,
+                                                juce::String& degradedReason);
+
+        /** The STUDIO-side cause for the journal/report (`record.json`'s enum cannot carry
+            it): `device-lost`, `channel-error`, `interrupted`, `gap`, `xrun`,
+            `take-restart`, or empty for a clean take. */
+        static juce::String degradedCauseForSignals (const FinalizeSignals&);
+
+        /** `FinalizeSignals` read from this recorder (after `finalize` they describe the
+            finished take; before it, what is known so far). */
+        FinalizeSignals collectFinalizeSignals() const;
+
+        /** Studio-side cause of this take (see `degradedCauseForSignals`). */
+        juce::String getDegradedCause() const;
+
         /** Finalises: `files[]` (frames/bytes/sha256), `clips[]`, `summary`,
             the `stop` event and the final `record.json`. `status` is `completed`
             unless a channel is missing or its length differs (`degraded` /

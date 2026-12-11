@@ -1993,6 +1993,11 @@ namespace
         report->setProperty ("deviceLost", deviceLost);
         report->setProperty ("interrupted", interrupted);
         report->setProperty ("restarts", restarts);
+        // The STUDIO-side cause (`record.json`'s enum is closed by the cm schema):
+        // `device-lost` only for a real loss, otherwise `interrupted`/`gap`/`xrun`/
+        // `take-restart`/`channel-error`, empty for a clean take.
+        report->setProperty ("degradedCause",
+                             recorder != nullptr ? recorder->getDegradedCause() : juce::String());
         report->setProperty ("segments", segments);
         report->setProperty ("gaps", juce::var (gaps));
         report->setProperty ("finalized", finalized);
