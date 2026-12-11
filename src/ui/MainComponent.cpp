@@ -2884,6 +2884,7 @@ namespace rrs
         // `ui/TimelineWindowTracker.h`). The ruler gets the same snapshot pushed, and
         // the mouse handlers refresh it again per event, so painting and hit-testing
         // can never disagree.
+        refreshMarkerCache();
         refreshTimelineWindow();
         timeline.setWindow (timelineWindow);
         const auto& window = timelineWindow;
@@ -3228,6 +3229,61 @@ namespace rrs
                 g.drawText ("No session loaded", lanes, juce::Justification::centred);
             }
 
+            // cm markers/regions: a translucent band for a region plus a full-height
+            // line for every marker, in the SAME window/x map as the clips (so the
+            // ruler flag and the lane line are the same x). Drawn over the clips,
+            // under the selection band and the playhead.
+            for (auto& marker : markerSpans)
+            {
+                if (! rrs::markers::inWindow (marker, window))
+                    continue;
+
+                const auto x = (float) markers::xForMarker (marker.startSeconds, window,
+                                                           trackTimelineArea);
+
+                if (marker.isRange())
+                {
+                    const auto x2 = (float) markers::xForMarker (marker.endSeconds, window,
+                                                                 trackTimelineArea);
+                    const auto width = juce::jmax (1.0f, x2 - x);
+
+                    g.setColour (brand::remote.withAlpha (0.07f));
+                    g.fillRect (juce::Rectangle<float> (x, (float) trackLaneArea.getY() + 2.0f,
+                                                        width,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+
+                    g.setColour (brand::remote.withAlpha (0.45f));
+                    g.fillRect (juce::Rectangle<float> (x, (float) trackLaneArea.getY() + 2.0f,
+                                                        1.0f,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+                    g.fillRect (juce::Rectangle<float> (x2 - 1.0f,
+                                                        (float) trackLaneArea.getY() + 2.0f,
+                                                        1.0f,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+
+                    // Region name once, at the top of the band, cut to its width.
+                    const auto budget = (int) width - 6;
+
+                    if (budget >= 60)
+                    {
+                        g.setFont (brand::monoRegular (10.0f));
+                        g.setColour (brand::remote);
+                        g.drawText (markers::fitLabel (markers::labelFor (marker), budget,
+                                                       markers::approxCharWidthPx),
+                                    juce::Rectangle<int> ((int) x + 3,
+                                                          trackLaneArea.getY() + 4, budget, 12),
+                                    juce::Justification::centredLeft, true);
+                    }
+                }
+                else
+                {
+                    g.setColour (brand::remote.withAlpha (0.6f));
+                    g.fillRect (juce::Rectangle<float> (x, (float) trackLaneArea.getY() + 2.0f,
+                                                        1.0f,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+                }
+            }
+
             // FR-EXP-2: shade the selected region across the arrangement so the
             // export span is unmistakable (drawn under the playhead).
             if (session.getEdit() != nullptr && session.hasSelection()
@@ -3515,6 +3571,25 @@ namespace rrs
         // are baked in here, so paint() and every hit-test share one mapping.
         trackLaneRects = track_lane::computeLaneRects (trackLaneArea, session.getNumAudioTracks(),
                                                        laneScrollOffsetY, trackHeightPreset);
+    }
+
+    void MainComponent::refreshMarkerCache()
+    {
+        const auto serial = session.getSessionSerial();
+
+        if (serial == markerCacheSerial)
+            return;
+
+        markerCacheSerial = serial;
+        markerSpans.clear();
+
+        for (auto& marker : session.getMarkers())
+            markerSpans.push_back ({ marker.startSeconds, marker.endSeconds,
+                                     marker.isRegion, marker.name });
+
+        // The ruler keeps its own copy so its paint path does no session I/O (and no
+        // per-frame allocation). Pushed only when the session identity changes.
+        timeline.setMarkers (markerSpans);
     }
 
     void MainComponent::refreshTimelineWindow()

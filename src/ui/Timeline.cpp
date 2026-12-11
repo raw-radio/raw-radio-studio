@@ -36,6 +36,11 @@ namespace rrs
         window = newWindow;
     }
 
+    void Timeline::setMarkers (std::vector<rrs::markers::MarkerSpan> markersToDraw)
+    {
+        markers = std::move (markersToDraw);
+    }
+
     //==============================================================================
     void Timeline::seekFromX (int x)
     {
@@ -48,6 +53,29 @@ namespace rrs
 
     void Timeline::mouseDown (const juce::MouseEvent& e)
     {
+        // A plain click ON a marker flag jumps the playhead to it (the flag is drawn
+        // exactly where `xForMarker` says, so the hit zone is its own 5 px). Shift is
+        // left alone: it starts a region selection, marker under the pointer or not.
+        if (! e.mods.isShiftDown())
+        {
+            const auto bounds = getLocalBounds();
+            const auto hitZone = 5;
+
+            for (auto& span : markers)
+            {
+                if (! rrs::markers::inWindow (span, window))
+                    continue;
+
+                if (std::abs (rrs::markers::xForMarker (span.startSeconds, window, bounds)
+                              - e.getPosition().x) <= hitZone)
+                {
+                    session.setPositionSeconds (span.startSeconds);
+                    repaint();
+                    return;
+                }
+            }
+        }
+
         // Shift-drag creates an export region (FR-EXP-2); a plain click keeps
         // the existing scrub/seek behaviour and clears any stale selection.
         if (e.mods.isShiftDown())
@@ -159,6 +187,52 @@ namespace rrs
             }
         }
 
+        // Markers / regions (cm import). Regions paint a translucent band with their
+        // name, point markers get a small flag; both use the SAME window and x map as
+        // the clips. Labels are pre-cut to their slot (`placeMarkers`), so they never
+        // overlap a neighbour; the playhead is drawn last and stays on top.
+        {
+            rrs::markers::fillPlacements (markers, window, bounds, markerPlacements);
+
+            g.setFont (brand::monoRegular (9.0f));
+
+            for (auto& placement : markerPlacements)
+                if (placement.region)
+                {
+                    const auto x1 = (float) placement.x;
+                    const auto x2 = (float) juce::jmax (placement.x + 1, placement.endX);
+
+                    g.setColour (brand::remote.withAlpha (0.16f));
+                    g.fillRect (juce::Rectangle<float> (x1, (float) bounds.getY(),
+                                                        x2 - x1, (float) bounds.getHeight()));
+
+                    g.setColour (brand::remote.withAlpha (0.6f));
+                    g.fillRect (juce::Rectangle<float> (x1, (float) bounds.getY(), 1.0f,
+                                                        (float) bounds.getHeight()));
+                    g.fillRect (juce::Rectangle<float> (x2 - 1.0f, (float) bounds.getY(), 1.0f,
+                                                        (float) bounds.getHeight()));
+                }
+
+            for (auto& placement : markerPlacements)
+            {
+                if (placement.region)
+                    continue;
+
+                const auto x = (float) placement.x;
+
+                g.setColour (brand::remote);
+                g.fillRect (juce::Rectangle<float> (x, (float) bounds.getY(), 1.0f,
+                                                    (float) bounds.getHeight()));
+
+                // Flag: a small pennant hanging from the top edge.
+                juce::Path flag;
+                flag.addTriangle (x, (float) bounds.getY(), x + 5.0f, (float) bounds.getY(),
+                                  x, (float) bounds.getY() + 6.0f);
+                g.fillPath (flag);
+            }
+
+        }
+
         // Ticks + labels.
         const auto step = chooseTickStep (length, bounds.getWidth());
         const auto tickY = (float) bounds.getBottom() - 7.0f;
@@ -178,6 +252,32 @@ namespace rrs
             g.drawText (formatRulerTime (t),
                         juce::Rectangle<int> ((int) tx - 26, bounds.getY() + 2, 52, 12),
                         juce::Justification::centred);
+        }
+
+        // Marker/region labels LAST (after the tick labels), each on its own small
+        // backdrop: an imported marker's name stays readable and two labels can never
+        // run into each other (their slots were cut by `placeMarkers`).
+        g.setFont (brand::monoRegular (9.0f));
+
+        for (auto& placement : markerPlacements)
+        {
+            if (! placement.labelVisible)
+                continue;
+
+            const auto textWidth = (int) std::ceil ((float) placement.label.length()
+                                                    * rrs::markers::approxCharWidthPx);
+            const auto width = juce::jlimit (1, juce::jmax (1, placement.labelBudgetPx),
+                                             textWidth + 4);
+
+            const juce::Rectangle<int> labelRect (placement.labelX, bounds.getY() + 1,
+                                                  width, 12);
+
+            g.setColour (brand::bgWindow.withAlpha (0.88f));
+            g.fillRoundedRectangle (labelRect.toFloat(), 2.0f);
+
+            g.setColour (brand::remote);
+            g.drawText (placement.label, labelRect.reduced (2, 0),
+                        juce::Justification::centredLeft, true);
         }
 
         // Playhead: a full-height line with a small triangular head so it reads

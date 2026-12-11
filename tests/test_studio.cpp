@@ -18,6 +18,7 @@
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
 #include "ui/StemSelection.h"
+#include "ui/MarkerLayout.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
@@ -1834,6 +1835,117 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
         CHECK (t.isFrozen());                                   // held, not rescaled
         CHECK (unknown.spanSeconds == doctest::Approx (span30));
     }
+}
+
+//==============================================================================
+TEST_CASE ("markers: placement follows the shared timeline window")
+{
+    using namespace rrs::markers;
+    using rrs::timeline_view::Window;
+
+    const juce::Rectangle<int> area { 112, 0, 888, 28 };
+    const Window window { 10.0, 20.0 };          // 10 s .. 30 s
+
+    // Same map as the ruler and the clips (a marker cannot drift from its clip).
+    CHECK (xForMarker (10.0, window, area) == rrs::timeline_view::xForTime (10.0, window, area));
+    CHECK (xForMarker (20.0, window, area) == rrs::timeline_view::xForTime (20.0, window, area));
+    CHECK (xForMarker (15.0, window, area) > xForMarker (10.0, window, area));
+    CHECK (xForMarker (20.0, window, area) > xForMarker (15.0, window, area));
+
+    // Outside the window: clamped to an edge (the flag is culled by `inWindow`).
+    CHECK (xForMarker (5.0, window, area) == xForMarker (10.0, window, area));
+
+    MarkerSpan point;
+    point.startSeconds = 20.0;
+    MarkerSpan region;
+    region.startSeconds = 5.0;
+    region.endSeconds = 12.0;
+    region.isRegion = true;
+    MarkerSpan late;
+    late.startSeconds = 31.0;
+    late.endSeconds = 40.0;
+    late.isRegion = true;
+
+    CHECK (inWindow (point, window));
+    CHECK_FALSE (inWindow (late, window));
+    CHECK (inWindow (region, window));            // starts before, overlaps
+    CHECK_FALSE (inWindow (MarkerSpan { 9.0, 9.0, false, {} }, window));
+
+    // Placement: only visible markers, ordered, with a label slot per marker.
+    {
+        MarkerSpan first;
+        first.startSeconds = 10.5;
+        first.name = "Intro";
+        MarkerSpan second;
+        second.startSeconds = 25.0;
+        second.name = "Chorus";
+
+        const auto placements = placeMarkers ({ first, second }, window, area);
+        REQUIRE (placements.size() == 2);
+        CHECK (placements[0].index == 0);
+        CHECK (placements[1].index == 1);
+        CHECK (placements[0].x < placements[1].x);
+        CHECK (placements[0].labelVisible);
+        CHECK (placements[0].label == "Intro");
+        CHECK (placements[1].labelVisible);           // room up to the area edge
+        CHECK (placements[1].label == "Chorus");
+        // The label slot never crosses the next flag.
+        CHECK (placements[0].labelX + placements[0].labelBudgetPx
+               < placements[1].x);
+    }
+
+    // Markers packed together: the first label is squeezed out, the flags remain.
+    {
+        MarkerSpan a, b;
+        a.startSeconds = 20.00;
+        a.name = "one";
+        b.startSeconds = 20.20;
+        b.name = "two";
+
+        const auto placements = placeMarkers ({ a, b }, window, area);
+        REQUIRE (placements.size() == 2);
+        CHECK_FALSE (placements[0].labelVisible);     // < minLabelPx to the next flag
+        CHECK (placements[0].labelBudgetPx < minLabelPx);
+    }
+
+    // A region's label is capped by its own end, not by the ruler edge.
+    {
+        MarkerSpan r;
+        r.startSeconds = 12.0;
+        r.endSeconds = 12.5;
+        r.isRegion = true;
+        r.name = "a rather long region name";
+
+        const auto placements = placeMarkers ({ r }, window, area);
+        REQUIRE (placements.size() == 1);
+        CHECK (placements[0].region);
+        CHECK (placements[0].endX >= placements[0].x);
+        CHECK (placements[0].labelVisible == (placements[0].labelBudgetPx >= minLabelPx));
+
+        if (placements[0].labelVisible)
+            CHECK (placements[0].label.length() < r.name.length());
+    }
+
+    // Labels: a name when present, `m:ss` otherwise; ASCII only; cut with "..".
+    MarkerSpan unnamed;
+    unnamed.startSeconds = 65.4;
+    MarkerSpan named;
+    named.startSeconds = 20.0;
+    named.name = "Kick In";
+
+    CHECK (labelFor (unnamed) == "1:05");
+    CHECK (labelFor (named) == "Kick In");
+
+    CHECK (fitLabel ("Lead Vocal", 1000, approxCharWidthPx) == "Lead Vocal");
+    CHECK (fitLabel ("Lead Vocal", 17, 5.6f) == "L..");       // 3 chars fit, 1 + ".."
+    CHECK (fitLabel ("Lead Vocal", 17, 5.6f).length() == 3);
+    CHECK (fitLabel ("Lead Vocal", 10, 5.6f).isEmpty());      // too tight for even "X.."
+    CHECK (fitLabel ("Lead Vocal", 2, 5.6f).isEmpty());
+
+    for (auto text : { labelFor (unnamed), labelFor (named),
+                       fitLabel ("Lead Vocal", 17, 5.6f) })
+        for (auto character : text)
+            CHECK ((int) character < 128);
 }
 
 //==============================================================================

@@ -63,6 +63,8 @@ int main (int argc, char** argv)
 #include "ui/BrandFonts.h"
 #include "ui/ClipWaveformDraw.h"
 #include "ui/LiveTakeThumbnails.h"
+#include "ui/MarkerLayout.h"
+#include "ui/Timeline.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/InputMenuModel.h"
@@ -4775,6 +4777,124 @@ TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
     CHECK (session.getInputTrackModel().findInput (5) != nullptr);
 
     session.close();
+}
+
+//==============================================================================
+// OWNER: the toolbar `+` created an ENGINE track that never reached the
+// Inputs/Tracks panel, because `addAudioTrack` did not sync the model (only
+// `record()` and `setTrackInputMapping` did). The model is the panel's source of
+// truth, so the new track must be declared to it at creation time.
+TEST_CASE ("inputs: the toolbar + declares the new track to the model at once")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("add-track-model");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("AddTrack.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    const auto before = session.getInputTrackModel().getTracks().size();
+    const auto index = session.addAudioTrack();
+    REQUIRE (index >= 0);
+
+    // The model grew by exactly one track and it carries the engine track's name.
+    const auto tracks = session.getInputTrackModel().getTracks();
+    CHECK (tracks.size() == before + 1);
+
+    bool found = false;
+
+    for (auto& binding : tracks)
+        if (binding.name == session.getTrackName (index))
+            found = true;
+
+    CHECK (found);
+
+    // ... and the binding is the engine track (a re-pointed legacy row would not add
+    // one, which is exactly the bug).
+    CHECK (session.getInputTrackModel().findTrack (index) != nullptr);
+
+    // The panel rebuilds from the model without inventing or losing a row.
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+    CHECK (session.getInputTrackModel().getTracks().size() == tracks.size());
+
+    // Persisted: a fresh Session sees the same model after a reopen.
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getInputTrackModel().getTracks().size() == tracks.size());
+    reopened.close();
+}
+
+//==============================================================================
+// OWNER: a cm import brings `edits.markers`, but the ruler drew nothing. The ruler
+// now paints a flag/line at the SAME x the clip map gives (one window), so this
+// renders the component offscreen and checks the pixels at the mapped position.
+TEST_CASE ("timeline: a marker is drawn at the shared window's x")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-marker");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Markers.tracktionedit")));
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    timeline.setWindow ({ 0.0, 30.0 });
+
+    rrs::markers::MarkerSpan marker;
+    marker.startSeconds = 5.0;
+    marker.name = "Intro";
+    timeline.setMarkers ({ marker });
+
+    const auto nearRemote = [] (juce::Colour colour)
+    {
+        const auto dr = (float) colour.getRed() - (float) rrs::brand::remote.getRed();
+        const auto dg = (float) colour.getGreen() - (float) rrs::brand::remote.getGreen();
+        const auto db = (float) colour.getBlue() - (float) rrs::brand::remote.getBlue();
+        return std::sqrt (dr * dr + dg * dg + db * db) < 90.0f;
+    };
+
+    const auto hasRemotePixels = [&nearRemote] (const juce::Image& image, int column)
+    {
+        // The marker line and its flag are painted in the brand "remote" colour; the
+        // tick labels next to them are grey, so a colour distance is what identifies
+        // the marker (a brightness test would be fooled by a tick label).
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int y = 2; y < image.getHeight() - 2; ++y)
+                if (nearRemote (image.getPixelAt (juce::jlimit (0, image.getWidth() - 1,
+                                                                column + dx), y)))
+                    return true;
+
+        return false;
+    };
+
+    const auto image = timeline.createComponentSnapshot (timeline.getLocalBounds(), true);
+    REQUIRE (image.isValid());
+
+    const auto x = rrs::markers::xForMarker (5.0, { 0.0, 30.0 },
+                                             timeline.getLocalBounds());
+    REQUIRE (x > 0);
+    REQUIRE (x < timeline.getWidth());
+    CHECK (hasRemotePixels (image, x));
+
+    // A marker far outside the window paints nothing at all.
+    rrs::markers::MarkerSpan outside;
+    outside.startSeconds = 120.0;
+    outside.endSeconds = 120.0;
+    timeline.setMarkers ({ outside });
+    CHECK_FALSE (rrs::markers::inWindow (outside, { 0.0, 30.0 }));
+
+    const auto emptyImage = timeline.createComponentSnapshot (timeline.getLocalBounds(), true);
+    REQUIRE (emptyImage.isValid());
+    CHECK_FALSE (hasRemotePixels (emptyImage, x));
 }
 
 //==============================================================================

@@ -32,6 +32,7 @@
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
+#include "ui/MarkerLayout.h"
 #include "ui/MeterPanel.h"
 #include "ui/CompactMeters.h"
 #include "ui/PluginBrowser.h"
@@ -580,6 +581,16 @@ namespace rrs
             the ONE value this frame draws and hits with. */
         rrs::timeline_view::TakeFrozenWindow timelineWindowTracker;
         rrs::timeline_view::Window timelineWindow { 0.0, 1.0 };
+
+        /** cm markers/regions, cached from the session (rebuilt only when the session
+            identity changes — never per frame) and mirrored to the ruler. */
+        std::vector<rrs::markers::MarkerSpan> markerSpans;
+        int markerCacheSerial = -1;
+        void refreshMarkerCache();
+
+        /** True when a zoom/pan came from the user: during a take it rebases the frozen
+            window on the user's choice and switches the auto-follow off until stop. */
+        bool timelineViewUserEdited = false;
 
         /** R3: the user's time zoom / pan (fit-all replaced the old implicit fit). */
         rrs::timeline_view::ViewState timelineView;

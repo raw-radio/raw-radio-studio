@@ -22,6 +22,7 @@
 #include <JuceHeader.h>
 
 #include "studio/Session.h"
+#include "ui/MarkerLayout.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TrackLaneLayout.h"
 
@@ -62,6 +63,11 @@ namespace rrs
             the ruler's own mouse events use — i.e. exactly what the user saw. */
         void setWindow (rrs::timeline_view::Window window);
 
+        /** The markers/regions to draw (cm import). MainComponent rebuilds this only
+            when the session changes (never per frame) — the ruler itself does no
+            session I/O on the paint path. */
+        void setMarkers (std::vector<rrs::markers::MarkerSpan> markersToDraw);
+
     private:
         void seekFromX (int x);
 
@@ -73,6 +79,10 @@ namespace rrs
 
         Session& session;
         rrs::timeline_view::Window window { 0.0, 1.0 };
+        std::vector<rrs::markers::MarkerSpan> markers;
+        /** Placement scratch, capacity kept across frames (the paint path allocates
+            nothing after the first frames — the window moves during a take's pan). */
+        std::vector<rrs::markers::Placement> markerPlacements;
         bool scrubbing = false;
 
         /** Shift-drag region selection (FR-EXP-2): the anchor is the time under

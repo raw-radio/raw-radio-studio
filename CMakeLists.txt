@@ -413,7 +413,10 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/BrandButton.cpp
     src/ui/IconCache.cpp
     src/ui/BrandFonts.cpp
-    src/ui/InputsTracksPanel.cpp)
+    src/ui/InputsTracksPanel.cpp
+    # The ruler is rendered offscreen by the marker test (a cm import must actually
+    # light its markers up — a pixel assertion, not just the pure placement maths).
+    src/ui/Timeline.cpp)
 
 target_include_directories(raw_radio_studio_integration_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
