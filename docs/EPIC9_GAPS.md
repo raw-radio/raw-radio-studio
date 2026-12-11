@@ -809,8 +809,9 @@ them in new commits; the next review covers the **delta** only. Blockers (crash,
 security, regression of a contracted guarantee) must be fixed before the merge; majors too, or they
 are carried as an explicit follow-up with the reason and the impacted requirement recorded. Review
 scope: `src/`, `tests/` and build/CI configuration **always**; documentation selectively. The gate
-order — self-check → local Release + ASan `ctest` → **review `approve`** → **CI green** (parallel with
-the review, mandatory before the merge and the owner's acceptance) → owner acceptance → commit/merge —
+order — self-check → local Release + ASan `ctest` → **review `approve`** → **CI green on the final
+candidate** (one run per candidate since 2026-12-11, not per commit; mandatory before the merge and the
+owner's acceptance) → owner acceptance → commit/merge —
 and the definition-of-done checklist are in [`DEVELOPMENT.md`](DEVELOPMENT.md) §1–§2, mirrored for the
 epic in [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §10.
 

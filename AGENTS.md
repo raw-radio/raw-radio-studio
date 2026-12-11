@@ -54,6 +54,12 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   in seconds. `--test-all` is the full `ctest` (`CTEST_TIMEOUT`, default 900 s): on a Mac the headless
   integration binary cannot create a CoreAudio context and blocks in `DeviceManager::addContext`
   until the timeout.
+- **CI is the final gate, not a per-commit one (owner decision 2026-12-11).** During development the
+  loop is local: `--test` (~3 s fast set) as a smoke, `packaging/macos/make-dmg.sh` for an unsigned dmg
+  of the same kind CI builds, and gate 2 on the Linux machine for the canonical numbers. CI
+  (`ubuntu`/`macos`/`asan`) runs **once on the final candidate**, before the owner's acceptance and the
+  merge — that green run stays mandatory. Record the local dmg's `sha256` when the candidate is built
+  locally.
 - **Canonical numbers come only from the remote Linux build machine** — Release + ASan `ctest` is
   gate 2 of [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1. A macOS build is one platform in one
   configuration: it is **not** evidence for an NFR and does **not** replace that gate, nor CI.

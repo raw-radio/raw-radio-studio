@@ -7,18 +7,19 @@
 
 ## 1. The gate order
 
-A change package travels through the gates **in order**, with **one deliberate exception: CI (gate 4)
-runs in parallel with the code review (gate 3)** — the review no longer waits for a full CI run. That
-is a scheduling relaxation, not a requirements one: a red CI still blocks the merge and the owner's
-acceptance, and no build is installed and no stage is accepted until **gate 3 (`approve`) and gate 4
-(green CI)** have both passed.
+A change package travels through the gates **in order**. Since **2026-12-11** CI is the **final** gate,
+not a per-commit one: during development the loop is local (gate 2 on the Linux machine, a `--test`
+smoke and an ad-hoc dmg on the Mac), and **one CI run on the final candidate** covers everything before
+the owner's acceptance and the merge. That is a scheduling decision, not a requirements one: **a green
+CI on the final candidate is mandatory** — no build is installed and no stage is accepted until **gate
+3 (`approve`) and gate 4 (green CI)** have both passed, and a red CI blocks the merge.
 
 | # | Gate | Who | Evidence |
 |---|------|-----|----------|
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |
 | 2 | **Local gates**: full `ctest` on the dedicated Linux build machine in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) — the canonical numbers | author | CTest output (12 CTests green in both builds; see `README.md` §Tests) |
 | 3 | **Code review — `approve`** by an independent reviewer (`code-reviewer`), never the author of the change | reviewer | review verdict naming the reviewed commit |
-| 4 | **CI green** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). **May run in parallel with gate 3**, but must be green **before the merge and before the owner's acceptance** | pipeline | CI run |
+| 4 | **CI green on the final candidate** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). **One run per candidate**, started when the package is actually going to the owner / merge (**not on every commit**); must be green **before the merge and before the owner's acceptance** | pipeline | CI run of the candidate |
 | 5 | **Owner acceptance** on the Mac / real hardware with the packaged build | owner | recorded in `docs/EPIC*_GAPS.md` |
 | 6 | **Commit / merge** (DCO `-s` on every commit); a tag only at the end of the plan's stage sequence | author | git |
 
@@ -66,10 +67,17 @@ Notes:
   not a defect in the build machine or the script.
 - **A green CI is not a review.** Gates 2 and 4 prove that the code compiles and the suite passes;
   they do not see contract regressions, missing guards or wrong-by-design behaviour.
-- **Why the review no longer waits for CI.** A full CI run is long, and it added a fixed delay in
-  front of every review while telling the reviewer nothing about the contract. The reviewer now
-  starts as soon as gate 2 is green; CI finishes in parallel. **The merge condition did not change:**
-  a package with a red CI is never merged and never accepted, whatever the review said.
+- **Why CI is final-only (owner decision, 2026-12-11).** Eleven CI runs in one day (~26 min each) on
+  intermediate commits added nothing to the signal gate 2 already gives; the public repo's minutes are
+  not billed, so the cost was **waiting time**. The iteration loop is: `scripts/local-macos-build.sh
+  --test` (the ~3 s fast set) as a smoke, `packaging/macos/make-dmg.sh` for an **unsigned dmg of the
+  same kind CI builds**, and gate 2 on the Linux machine for the canonical numbers. CI then runs
+  **once**, on the candidate that goes to acceptance/merge.
+- **Install artefacts.** If the final candidate is built by CI, install its artefact; if it is built
+  locally, install the local dmg and record its `sha256` in the docs/handoff, so the acceptance names
+  exactly what was installed. Unsigned either way (notarisation is deferred).
+- **The merge condition did not change:** a package with a red CI on its final candidate is never
+  merged and never accepted, whatever the review said.
 - The owner's acceptance is on **real material and real hardware** — spec §9 «Acceptance evidence»
   and, for stage R1, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6; a synthetic fixture or a headless
   `--verify` is not an acceptance.
@@ -95,8 +103,9 @@ A task is done only when **every** box below is ticked. A stage is done when all
       tolerances, channel lengths) is covered by unit tests; a fixed bug has a test that fails
       before it.
 - [ ] **Code review: `approve`** (§3) — the verdict names the reviewed commit.
-- [ ] **CI green** (`build` + `asan`) — **before the merge**; it may have been running in parallel
-      with the review (§1).
+- [ ] **CI green on the final candidate** (`build` + `asan`) — **before the merge and before the
+      acceptance**; one run per candidate, not per commit (§1). If the candidate was built locally,
+      its dmg `sha256` is recorded.
 - [ ] Blockers and majors are closed, or explicitly carried as follow-ups with a written reason
       (§3.4).
 
