@@ -6,6 +6,7 @@
 #include <juce_cryptography/juce_cryptography.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <set>
@@ -1656,6 +1657,21 @@ namespace rrs
         signals.xruns = xrunCount;
         signals.restarts = getRestartCount();
 
+        // Split the restart gaps: one that ENDS inside the startup window is the engine's
+        // post-start device-list rebuild (owner report 2026-12-11: `take.file-lost` ~0.9 s
+        // in, a 1.833 s gap, all files intact) — a note, not a degradation. Anything later
+        // is audio lost in the middle of the set.
+        const auto windowFrames = (juce::int64) std::ceil (startGapWindowSeconds * 48000.0);
+
+        for (auto& gap : gaps)
+        {
+            if (gap.startFrame <= windowFrames
+                && gap.startFrame + gap.frames <= windowFrames)
+                signals.startGapFrames += gap.frames;
+            else
+                signals.lateGapFrames += gap.frames;
+        }
+
         juce::int64 minFrames = std::numeric_limits<juce::int64>::max();
         juce::int64 maxFrames = 0;
 
@@ -1698,25 +1714,27 @@ namespace rrs
             return "degraded";
         }
 
-        // Data actually missing: a channel with no audio, a preserved segment the engine
-        // unlinked, unequal lengths, or frames lost across a restart. The cm enum has no
-        // finer value than `channel-error`; `degradedCauseForSignals` names the real cause.
+        // Data actually missing: a channel with no audio, unequal lengths, or frames lost to
+        // a restart AFTER the startup window. The cm enum has no finer value than
+        // `channel-error`; `degradedCauseForSignals` names the real cause.
         //
-        // REVIEW M2: `xruns` are deliberately NOT here. The recorder derives them from the
-        // wall clock (`expected - written`), so a stalled message thread (a dialog, a heavy
-        // clip, a slow `statvfs` on a share) counts as an xrun while the audio itself is
-        // intact - and `degraded` would force `cm import --accept-degraded` on a perfectly
-        // good take. They stay telemetry: the journal has the events, the HUD shows the
-        // count and `finalize()` records a warning.
-        if (signals.anyChannelMissing || signals.interrupted || signals.lengthsDiffer
-            || signals.gapFrames > 0)
+        // Deliberately NOT here:
+        //  * `xruns` (review M2) — derived from the wall clock, so a stalled message thread
+        //    produces one while the audio is intact; telemetry + warning;
+        //  * a restart INSIDE the startup window (owner report 2026-12-11, XR18) — the
+        //    engine's post-start device rebuild discards the first ~1 s of every take and
+        //    the restart path recovers it; the files are complete and equal-length, so the
+        //    take is `completed` and the lost frames are reported as a warning plus
+        //    `getStartGapFrames()` (the cm enum has no `start-gap` value and `summary` is
+        //    closed by the schema).
+        if (signals.anyChannelMissing || signals.lengthsDiffer || signals.lateGapFrames > 0)
         {
             degradedReason = "channel-error";
             return "degraded";
         }
 
-        // A restart that lost NOTHING (the twin was preserved and the new segment starts at
-        // the same frame) is not a degradation: one file per channel, equal lengths.
+        // A start-window restart (with or without a measured gap) or a restart that lost
+        // NOTHING: one file per channel, equal lengths.
         return "completed";
     }
 
@@ -1728,23 +1746,38 @@ namespace rrs
         if (signals.maxFrames <= 0 || signals.anyChannelMissing)
             return "channel-error";
 
-        if (signals.interrupted)
+        // A gap AFTER the startup window, or a file the engine discarded once the take
+        // already held material: real lost audio.
+        if (signals.lateGapFrames > 0)
             return "interrupted";
 
-        if (signals.gapFrames > 0)
-            return "gap";
+        if (signals.startGapFrames > 0)
+            return "start-gap";
+
+        // A restart/file-discard that lost nothing (the twin kept every frame).
+        if (signals.interrupted || signals.restarts > 0)
+            return "take-restart";
 
         // `xruns` are telemetry, not a degradation cause (see `classifyForFinalize`): they
         // are reported by the HUD and by the warning `finalize()` records.
-        if (signals.restarts > 0)
-            return "take-restart";
-
         return {};
     }
 
     juce::String ConcertRecorder::getDegradedCause() const
     {
         return degradedCauseForSignals (collectFinalizeSignals());
+    }
+
+    juce::int64 ConcertRecorder::getStartGapFrames() const
+    {
+        const auto windowFrames = (juce::int64) std::ceil (startGapWindowSeconds * 48000.0);
+        juce::int64 total = 0;
+
+        for (auto& gap : gaps)
+            if (gap.startFrame <= windowFrames && gap.startFrame + gap.frames <= windowFrames)
+                total += gap.frames;
+
+        return total;
     }
 
     juce::String ConcertRecorder::statusForFinalize (juce::String& degradedReason) const
@@ -2241,6 +2274,16 @@ namespace rrs
                                  + " stream gap(s) (xrun): the channel files are complete and "
                                    "equal-length, but the take may be shorter than the wall "
                                    "clock. See the journal.");
+
+        // OWNER REPORT 2026-12-11: every take restarts once right after the start (the
+        // engine's post-start device-list rebuild). The files are intact and equal-length,
+        // so the take is `completed` — but the lost frames are stated, not hidden.
+        if (getStartGapFrames() > 0)
+            sessionWarnings.add ("The take restarted right after the start: the first "
+                                 + juce::String ((double) getStartGapFrames() / 48000.0, 3)
+                                 + " s (" + juce::String (getStartGapFrames())
+                                 + " frames) are missing, so it is shorter than the wall clock. "
+                                   "The channel files are complete and equal-length.");
 
         // The journal closes first, so `record.json` never lags behind it; the
         // `stop` event is appended BEFORE the document is built so

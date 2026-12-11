@@ -4652,16 +4652,20 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
     }
 
     const auto record = recorder.readRecordJson();
-    CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
-    CHECK (record.getProperty ("summary", juce::var())
-               .getProperty ("degradedReason", juce::var()).toString()
-           == "channel-error");
 
-    // OWNER REPORT 2026-12-11 (XR18, 8 x 120 s): a recovered engine discard is NOT a lost
-    // device. The take lost audio (a gap), so it stays degraded - but the reason must not
-    // claim `device-lost`, and the studio-side cause names the real event.
+    // OWNER REPORT 2026-12-11 (XR18): the engine rebuilds its device list right after the
+    // start; the restart path recovers the take and loses the first ~1.8 s. The files are
+    // intact and equal-length, so this is `completed` with the loss stated — not a
+    // degradation and not a repair. (Here the loss is measured at ~20 ms of a 4000-frame
+    // take, i.e. well inside the startup window.)
     CHECK_FALSE (recorder.wasDeviceLost());
-    CHECK (recorder.getDegradedCause() == "interrupted");
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).isVoid());
+    CHECK_FALSE ((bool) record.getProperty ("repair", juce::var())
+                          .getProperty ("required", juce::var()));
+    CHECK (recorder.getDegradedCause() == "start-gap");
+    CHECK (recorder.getStartGapFrames() > 0);
 
     auto* files = record.getProperty ("files", juce::var()).getArray();
     REQUIRE (files != nullptr);
@@ -4743,11 +4747,12 @@ TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-r
 
     CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
 
-    // The (degraded) session still opens through the studio's loader.
+    // The session (a startup restart with intact files, i.e. `completed`) still opens
+    // through the studio's loader.
     const auto loaded = rrs::StudioProject::load (plan.getRoot());
     INFO (loaded.error);
     REQUIRE (loaded.success);
-    CHECK (loaded.project->getStatus() == "degraded");
+    CHECK (loaded.project->getStatus() == "completed");
     CHECK (loaded.project->getChannels().size() == 2);
 }
 
@@ -5683,16 +5688,33 @@ TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-l
         CHECK (cause == "device-lost");
     }
 
-    // A gap across a restart: degraded, but NOT `device-lost`.
+    // OWNER REPORT 2026-12-11 (XR18): the engine rebuilds its device list ~0.9 s into every
+    // take; the restart path recovers it and loses ~1.8 s at the very START. The files are
+    // intact and equal-length, so this is NOT a degradation — the loss is a note.
     {
         Signals signals;
         signals.maxFrames = 48000 * 120;
         signals.interrupted = true;
-        signals.gapFrames = 88032;      // the measured 1.834 s of the owner's report
+        signals.gapFrames = 87984;        // the measured 1.833 s of the owner's report
+        signals.startGapFrames = 87984;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "start-gap");
+    }
+
+    // The same restart AFTER the startup window: audio lost in the middle of the set is a
+    // real degradation (the boundary is `startGapWindowSeconds`).
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 180;  // a 3-minute take
+        signals.interrupted = true;
+        signals.gapFrames = 48000 * 2;
+        signals.lateGapFrames = 48000 * 2;       // a 2 s hole after the start
         const auto [status, reason, cause] = finalise (signals);
         CHECK (status == "degraded");
         CHECK (reason == "channel-error");
-        CHECK (cause != "device-lost");
+        CHECK (cause == "interrupted");
     }
 
     // M2: an xrun is TELEMETRY, not a degradation. The count comes from the wall clock
@@ -5708,15 +5730,16 @@ TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-l
         CHECK (cause.isEmpty());
     }
 
-    // A preserved segment the engine unlinked (no device loss).
+    // A take file the engine discarded at the START with nothing lost (the twin kept every
+    // frame): completed, only a studio-side note.
     {
         Signals signals;
         signals.maxFrames = 48000 * 120;
         signals.interrupted = true;
         const auto [status, reason, cause] = finalise (signals);
-        CHECK (status == "degraded");
-        CHECK (reason == "channel-error");
-        CHECK (cause == "interrupted");
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "take-restart");
     }
 
     // A channel with no audio, and unequal lengths.

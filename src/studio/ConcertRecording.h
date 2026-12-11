@@ -275,7 +275,15 @@ namespace rrs
             bool interrupted = false;         ///< the engine unlinked a take file
             bool anyChannelMissing = false;
             bool lengthsDiffer = false;
-            juce::int64 gapFrames = 0;        ///< frames lost across restarts
+            /** Frames lost across restarts (all gaps, both kinds below). */
+            juce::int64 gapFrames = 0;
+            /** Frames lost to gaps that END inside the startup window — the engine's
+                post-start device-list rebuild lands there, before any material is
+                recorded, so it is a NOTE, not a degradation (owner field report, XR18). */
+            juce::int64 startGapFrames = 0;
+            /** Frames lost to gaps AFTER the startup window: the performance lost audio
+                in the middle of the set, which stays `degraded` / `interrupted`. */
+            juce::int64 lateGapFrames = 0;
             /** Stream gaps the recorder reported. TELEMETRY ONLY: the count is derived
                 from the wall clock (`expected - written`), so a stalled message thread
                 also shows up here — it never makes a take `degraded` (review M2). */
@@ -286,18 +294,21 @@ namespace rrs
 
         /** `status` + `degradedReason` for a finished take.
 
-            `device-lost` is reserved for a REAL device loss — a graph rebuild that the
-            restart path recovered, a preserved segment the engine unlinked, a gap or an
-            xrun are all `channel-error` (the cm `degradedReason` enum has no finer value;
-            the precise cause is `degradedCauseForSignals`). A restart that lost NOTHING is
-            `completed`: the files are complete and equal-length. */
+            `device-lost` is reserved for a REAL device loss. Data actually missing (a
+            channel with no audio, unequal lengths, frames lost to a restart AFTER the
+            startup window) is `degraded` / `channel-error`. A restart inside the startup
+            window (`startGapWindowSeconds`) — the engine's post-start device rebuild, which
+            happens before the take holds any material — and a restart that lost NOTHING are
+            `completed`: the files are complete and equal-length, and the loss (if any) is
+            recorded as a warning plus `getStartGapFrames()` (the cm enum has no value for
+            it, and `summary` is closed by the schema). */
         static juce::String classifyForFinalize (const FinalizeSignals&,
                                                 juce::String& degradedReason);
 
         /** The STUDIO-side cause for the journal/report (`record.json`'s enum cannot carry
-            it): `device-lost`, `channel-error`, `interrupted`, `gap`, `take-restart`, or
-            empty for a clean take. `xrun` is NOT a cause: it is telemetry (see
-            `FinalizeSignals::xruns`). */
+            it): `device-lost`, `channel-error`, `interrupted`, `start-gap`,
+            `take-restart`, or empty for a clean take. `xrun` is NOT a cause: it is
+            telemetry (see `FinalizeSignals::xruns`). */
         static juce::String degradedCauseForSignals (const FinalizeSignals&);
 
         /** `FinalizeSignals` read from this recorder (after `finalize` they describe the
@@ -306,6 +317,17 @@ namespace rrs
 
         /** Studio-side cause of this take (see `degradedCauseForSignals`). */
         juce::String getDegradedCause() const;
+
+        /** Frames lost to a restart that happened inside the startup window (see
+            `startGapWindowSeconds`). A NOTE for the report/warning, never a degradation
+            when the channel files are intact and equal-length. */
+        juce::int64 getStartGapFrames() const;
+
+        /** Window (seconds from the timeline start) inside which a restart is the engine's
+            post-start rebuild: 3 s — the observed artefact lands at ~0.9 s and loses
+            ~1.8 s, and 3 s is far below any musically meaningful start of a concert while
+            still comfortably covering a slow device-list rebuild. */
+        static constexpr double startGapWindowSeconds = 3.0;
 
         /** Finalises: `files[]` (frames/bytes/sha256), `clips[]`, `summary`,
             the `stop` event and the final `record.json`. `status` is `completed`

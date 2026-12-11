@@ -1999,6 +1999,13 @@ namespace
         // (review M2: they are telemetry — a stalled message thread also produces them).
         report->setProperty ("degradedCause",
                              recorder != nullptr ? recorder->getDegradedCause() : juce::String());
+
+        // The startup restart is not a degradation, but its cost is stated: frames lost to
+        // a gap that ended inside the recorder's startup window (`record.json` cannot carry
+        // this — its `summary` is closed by the cm schema).
+        const auto startGapFrames = recorder != nullptr ? recorder->getStartGapFrames() : 0;
+        report->setProperty ("startGapFrames", startGapFrames);
+        report->setProperty ("startGapSeconds", (double) startGapFrames / 48000.0);
         report->setProperty ("segments", segments);
         report->setProperty ("gaps", juce::var (gaps));
         report->setProperty ("finalized", finalized);
