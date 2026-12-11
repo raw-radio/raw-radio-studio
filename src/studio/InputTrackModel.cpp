@@ -223,6 +223,17 @@ namespace rrs
         return true;
     }
 
+    bool InputTrackModel::setTrackName (int trackIndex, const juce::String& name)
+    {
+        auto* track = findTrack (trackIndex);
+
+        if (track == nullptr || name.trim().isEmpty())
+            return false;
+
+        track->name = name.trim();
+        return true;
+    }
+
     bool InputTrackModel::setInputTrimDb (int hardwareInput, float db)
     {
         auto* input = findInput (hardwareInput);

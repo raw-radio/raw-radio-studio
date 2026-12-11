@@ -4778,6 +4778,117 @@ TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
 }
 
 //==============================================================================
+// Inputs rows: renaming in place. The ROLE is cm data (sanitised, unique, locked in a
+// concert session); the MODEL track name is a label plus the FUTURE take file names —
+// nothing already recorded is renamed.
+TEST_CASE ("inputs: inline renaming persists; concert roles are locked")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inline-rename");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Rename.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    panel.setNoticeCallback ([&lastNotice] (const juce::String& message, bool)
+                             { lastNotice = message; });
+
+    // A role is sanitised like the record dialog and stored in the model.
+    panel.commitInputRole (1, "  Kick 1  ");
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick_1");
+    CHECK (lastNotice.containsIgnoreCase ("kick_1"));
+
+    // A duplicate of another input's role is refused, and the old role stays.
+    panel.commitInputRole (2, "KICK_1");
+    CHECK (lastNotice.containsIgnoreCase ("already uses"));
+    CHECK (session.getInputTrackModel().findInput (2)->role != "kick_1");
+
+    // An unusable role is refused too.
+    panel.commitInputRole (1, "!!!");
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick_1");
+
+    // A MODEL track name is trimmed and persisted; it only feeds FUTURE take names.
+    const auto token = juce::String ("tok");
+    const auto beforeRename = rrs::InputTrackModel::takeFileName (token, "mic_1", 1);
+    panel.commitTrackName (1, "  Lead   Vocal  ");
+    REQUIRE (session.getInputTrackModel().findTrack (1) != nullptr);
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead Vocal");
+    CHECK (rrs::InputTrackModel::takeFileName (token, "Lead Vocal", 1) != beforeRename);
+
+    // No recorded file exists yet, and nothing was written outside the session.
+    juce::Array<juce::File> recordings;
+    dir.findChildFiles (recordings, juce::File::findFiles, true, "*.wav");
+    CHECK (recordings.isEmpty());
+
+    // Both survive save/open.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick_1");
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead Vocal");
+    session.close();
+}
+
+//==============================================================================
+// A concert session's roles come from the cm plan: after the take is armed they are
+// read-only (the panel refuses and says why), while a track name may still change.
+TEST_CASE ("inputs: a concert session locks the role but not the track name")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inline-rename-concert");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Rename Lock";
+    request.roles = { "kick", "snare" };
+    REQUIRE (session.beginConcertRecording (request));
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    panel.setNoticeCallback ([&lastNotice] (const juce::String& message, bool)
+                             { lastNotice = message; });
+
+    CHECK_FALSE (panel.isInputRoleEditable());
+    panel.commitInputRole (1, "changed");
+    CHECK (lastNotice.containsIgnoreCase ("concert plan"));
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick");
+
+    // The track name is not part of the plan: renaming is allowed (files untouched).
+    panel.commitTrackName (1, "Lead");
+    REQUIRE (session.getInputTrackModel().findTrack (1) != nullptr);
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead");
+
+    session.close();
+}
+
+//==============================================================================
 // R4b / S1: the Inputs-row HANDLERS (exactly what the widgets call) write the session
 // once per discrete action. The slider's `onValueChange` passes `persist=false` while
 // the button is down and the row persists on mouse-up (`onDragEnd`), so a drag is ONE

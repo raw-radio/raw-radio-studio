@@ -9,6 +9,7 @@
 #include "studio/Session.h"
 #include "studio/GainStageHints.h"
 
+#include "RenameModel.h"
 #include "RoutingListModel.h"
 
 #include <algorithm>
@@ -29,6 +30,74 @@ namespace rrs
 
             return db > -18.0f ? juce::Colour (0xff6cc28a) : juce::Colour (0xff4a8f5f);
         }
+
+        /** A label that reports a click (JUCE's `Label` has no click callback). */
+        struct ClickLabel final : juce::Label
+        {
+            std::function<void()> onClick;
+
+            void mouseUp (const juce::MouseEvent& event) override
+            {
+                juce::Label::mouseUp (event);
+
+                if (event.mouseWasClicked() && onClick != nullptr)
+                    onClick();
+            }
+        };
+
+        /** A one-shot inline editor: Enter COMMITS, Esc and losing focus CANCEL (a click
+            elsewhere must never rename something behind the operator's back). */
+        class InlineEditor final : public juce::TextEditor
+        {
+        public:
+            InlineEditor()
+            {
+                setFont (brand::monoRegular (12.0f));
+                setSelectAllWhenFocused (true);
+                setIndents (2, 0);
+                setInputRestrictions (64);
+                setVisible (false);
+
+                onReturnKey = [this] { finish (false); };
+                onEscapeKey = [this] { finish (true); };
+                onFocusLost = [this] { finish (true); };
+            }
+
+            std::function<void (const juce::String&)> onCommit;
+
+            void begin (const juce::String& text, juce::Rectangle<int> bounds)
+            {
+                finishing = false;
+                setText (text, juce::dontSendNotification);
+                setBounds (bounds);
+                setVisible (true);
+                toFront (true);
+                grabKeyboardFocus();
+                selectAll();
+            }
+
+            void cancel()
+            {
+                finishing = true;
+                setVisible (false);
+            }
+
+        private:
+            void finish (bool cancelled)
+            {
+                if (finishing)
+                    return;
+
+                finishing = true;
+                const auto text = getText();
+                setVisible (false);
+
+                if (! cancelled && onCommit != nullptr)
+                    onCommit (text);
+            }
+
+            bool finishing = false;
+        };
     }
 
     //==============================================================================
@@ -47,10 +116,19 @@ namespace rrs
             enabled.onClick = [this] { panel.onInputEnabled (hw, enabled.getToggleState()); };
             addAndMakeVisible (enabled);
 
-            role.setFont (brand::monoRegular (12.0f));
-            role.setSelectAllWhenFocused (true);
-            role.onTextChange = [this] { panel.onInputRole (hw, role.getText()); };
-            addAndMakeVisible (role);
+            // The role renames INLINE: click the label, Enter commits, Esc / focus loss
+            // cancels (see `InlineEditor`). A concert session's roles come from the plan,
+            // so the panel refuses the edit (and says so).
+            roleLabel.setFont (brand::monoRegular (12.0f));
+            roleLabel.setColour (juce::Label::textColourId, brand::textPrimary);
+            roleLabel.setTooltip ("Click to rename the role (a-z, 0-9, underscore). "
+                                  "Enter saves, Esc cancels.");
+            roleLabel.onClick = [this] { beginRoleEdit(); };
+            addAndMakeVisible (roleLabel);
+
+            roleEditor.onCommit = [this] (const juce::String& text)
+            { panel.commitInputRole (hw, text); };
+            addChildComponent (roleEditor);
 
             armed.setButtonText ("Arm");
             armed.onClick = [this] { panel.onInputArmed (hw, armed.getToggleState()); };
@@ -146,15 +224,23 @@ namespace rrs
             armed.setToggleState (source.armed, juce::dontSendNotification);
             armed.setEnabled (source.enabled);
 
-            // Do not fight the user while the field has focus.
-            if (! role.hasKeyboardFocus (true) && role.getText() != source.role)
-                role.setText (source.role, false);
+            currentRole = source.role;
+
+            // Never fight an open inline editor: the label underneath is hidden and its
+            // text is refreshed when the editor closes (a rebuilt row starts clean).
+            if (! roleEditor.isVisible())
+            {
+                roleLabel.setVisible (true);
+
+                if (roleLabel.getText() != source.role)
+                    roleLabel.setText (source.role, juce::dontSendNotification);
+            }
 
             if (! trim.isMouseButtonDown()
                 && std::abs ((float) trim.getValue() - source.trimDb) > 0.01f)
                 trim.setValue (source.trimDb, juce::dontSendNotification);
 
-            role.setEnabled (source.enabled);
+            roleLabel.setEnabled (source.enabled);
 
             // --- R4b routing lists -------------------------------------------------
             const auto record = routinglist::recordStateFor (routing, source.hardwareInput);
@@ -258,7 +344,8 @@ namespace rrs
 
             number.setBounds (fit (columns.number));
             enabled.setBounds (fit (columns.enabled));
-            role.setBounds (fit (columns.role));
+            roleLabel.setBounds (fit (columns.role));
+            roleEditor.setBounds (fit (columns.role));
             trim.setBounds (fit (columns.trim));
             clip.setBounds (fit (columns.clip));
             armed.setBounds (fit (columns.arm));
@@ -281,6 +368,21 @@ namespace rrs
         }
 
     private:
+        void beginRoleEdit()
+        {
+            if (roleEditor.isVisible())
+                return;
+
+            if (! panel.isInputRoleEditable())
+            {
+                panel.reportRoleLocked();
+                return;
+            }
+
+            roleLabel.setVisible (false);
+            roleEditor.begin (currentRole, roleLabel.getBounds());
+        }
+
         InputsTracksPanel& panel;
         const int hw;
         int roleWidth = 110;
@@ -291,7 +393,9 @@ namespace rrs
         rrs::gainstage::SustainedCondition lowTimer { rrs::gainstage::lowInputWindowMs };
         juce::Label number;
         juce::ToggleButton enabled;
-        juce::TextEditor role;
+        ClickLabel roleLabel;
+        InlineEditor roleEditor;
+        juce::String currentRole;
         juce::Slider trim;
         juce::Label clip;
         juce::ToggleButton armed;
@@ -356,9 +460,25 @@ namespace rrs
         TrackRow (InputsTracksPanel& ownerPanel, int trackIndex)
             : panel (ownerPanel), index (trackIndex)
         {
-            name.setFont (brand::monoRegular (12.0f));
-            name.setColour (juce::Label::textColourId, brand::textPrimary);
-            addAndMakeVisible (name);
+            // The track name renames inline (click it): Enter commits, Esc / focus loss
+            // cancels. It only affects the label and FUTURE take names.
+            nameLabel.setFont (brand::monoRegular (12.0f));
+            nameLabel.setColour (juce::Label::textColourId, brand::textPrimary);
+            nameLabel.setTooltip ("Click to rename the track (future take names only; "
+                                  "recorded files keep theirs).");
+            nameLabel.onClick = [this]
+            {
+                if (nameEditor.isVisible())
+                    return;
+
+                nameLabel.setVisible (false);
+                nameEditor.begin (currentName, nameLabel.getBounds());
+            };
+            addAndMakeVisible (nameLabel);
+
+            nameEditor.onCommit = [this] (const juce::String& text)
+            { panel.commitTrackName (index, text); };
+            addChildComponent (nameEditor);
 
             input.onChange = [this] { panel.onTrackInput (index, input.getSelectedId() - 1); };
             addAndMakeVisible (input);
@@ -423,9 +543,16 @@ namespace rrs
         void update (const TrackBinding& track, const std::vector<int>& selectable,
                      const InputTrackModel& model)
         {
-            name.setText (track.name.isNotEmpty() ? track.name
-                                                  : juce::String ("Track ") + juce::String (track.index),
-                          juce::dontSendNotification);
+            currentName = track.name.isNotEmpty() ? track.name
+                                                  : juce::String ("Track ") + juce::String (track.index);
+
+            if (! nameEditor.isVisible())
+            {
+                nameLabel.setVisible (true);
+
+                if (nameLabel.getText() != currentName)
+                    nameLabel.setText (currentName, juce::dontSendNotification);
+            }
 
             const int wanted = track.inputHardware + 1;
 
@@ -469,7 +596,7 @@ namespace rrs
                 takesTip << ")";
             }
 
-            name.setTooltip (takesTip);
+            nameLabel.setTooltip (takesTip);
             newFromInput.setEnabled (track.inputHardware > 0);
 
             const bool isDupe = track.armed && model.isDuplicateArmedInput (track.inputHardware);
@@ -535,7 +662,8 @@ namespace rrs
             // Top line: name / input / new / arm / dupe / pan / volume.
             auto top = area.removeFromTop (20);
 
-            name.setBounds (top.removeFromLeft (110));
+            nameLabel.setBounds (top.removeFromLeft (110));
+            nameEditor.setBounds (nameLabel.getBounds());
             top.removeFromLeft (4);
             input.setBounds (top.removeFromLeft (150));
             top.removeFromLeft (4);
@@ -561,7 +689,9 @@ namespace rrs
     private:
         InputsTracksPanel& panel;
         const int index;
-        juce::Label name;
+        ClickLabel nameLabel;
+        InlineEditor nameEditor;
+        juce::String currentName;
         juce::ComboBox input;
         juce::Slider volume, pan;
         juce::ToggleButton armed;
@@ -723,14 +853,96 @@ namespace rrs
                         + " track(s) were disarmed.", false);
     }
 
-    void InputsTracksPanel::onInputRole (int hardwareInput, const juce::String& role)
+    bool InputsTracksPanel::isInputRoleEditable() const
     {
-        if (role.trim().isEmpty())
+        // A concert session (live or imported) takes its roles from the cm plan: renaming
+        // one would break that session's `audiofiles/NN_<role>.wav` contract.
+        return rename::canEditInputRole (session.isConcertSession()
+                                         || session.isConcertRecordingSession());
+    }
+
+    void InputsTracksPanel::reportRoleLocked()
+    {
+        report (rename::roleLockedMessage(), false);
+    }
+
+    void InputsTracksPanel::commitInputRole (int hardwareInput, const juce::String& raw)
+    {
+        if (! isInputRoleEditable())
+        {
+            reportRoleLocked();
+            refreshStructure();
             return;
+        }
+
+        // Same rules as the record dialog: sanitise, refuse `unknown`, refuse a duplicate.
+        juce::StringArray otherRoles;
+
+        for (auto& input : session.getInputTrackModel().getInputs())
+            if (input.hardwareInput != hardwareInput)
+                otherRoles.add (ConcertSessionPlan::sanitizeRole (input.role));
+
+        const auto checked = rename::checkInputRole (raw, otherRoles);
+
+        if (! checked.ok)
+        {
+            report (checked.error, true);
+            refreshStructure();     // put the old label back
+            return;
+        }
 
         auto model = session.getInputTrackModel();
-        model.setInputRole (hardwareInput, role);
+
+        if (! model.setInputRole (hardwareInput, checked.value))
+        {
+            report ("The role of input " + juce::String (hardwareInput)
+                        + " could not be set.", true);
+            refreshStructure();
+            return;
+        }
+
+        // Persists, applies to the engine and rebuilds the rows (the label shows the
+        // stored value); future `audiofiles/NN_<role>.wav` names follow it.
         applyModel (model);
+
+        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2) + " role: "
+                    + checked.value
+                    + (checked.sanitised ? " (normalised to a-z, 0-9, underscore)."
+                                         : juce::String (".")),
+                false);
+    }
+
+    void InputsTracksPanel::commitTrackName (int trackIndex, const juce::String& raw)
+    {
+        juce::StringArray otherNames;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.index != trackIndex)
+                otherNames.add (track.name);
+
+        const auto checked = rename::checkTrackName (raw, otherNames);
+
+        if (! checked.ok)
+        {
+            report (checked.error, true);
+            refreshStructure();     // put the old label back
+            return;
+        }
+
+        auto model = session.getInputTrackModel();
+
+        if (! model.setTrackName (trackIndex, checked.value))
+        {
+            report ("The name of track " + juce::String (trackIndex) + " could not be set.",
+                    true);
+            refreshStructure();
+            return;
+        }
+
+        applyModel (model);
+        report ("Track " + juce::String (trackIndex) + " name: " + checked.value
+                    + " (future takes only; recorded files keep their names).",
+                false);
     }
 
     void InputsTracksPanel::onInputTrim (int hardwareInput, float db, bool persist)

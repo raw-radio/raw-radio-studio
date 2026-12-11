@@ -133,6 +133,11 @@ namespace rrs
             full enabled list for setup). */
         std::vector<int> inputsInUse() const;
         bool setInputRole (int hardwareInput, const juce::String& role);
+
+        /** Renames a MODEL track. The name only affects the UI and the FUTURE take file
+            names (`<session>_<track>_Take_<n>.wav`): files already recorded keep theirs.
+            Trims; refuses an empty name. */
+        bool setTrackName (int trackIndex, const juce::String& name);
         bool setInputArmed (int hardwareInput, bool shouldArm);
         /** Digital input trim in dB (clamped to -24..+24). */
         bool setInputTrimDb (int hardwareInput, float db);

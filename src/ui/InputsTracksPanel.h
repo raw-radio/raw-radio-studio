@@ -47,9 +47,18 @@ namespace rrs
 
         // Row callbacks (the nested row classes are members of this class).
         void onInputEnabled (int hardwareInput, bool shouldEnable);
-        void onInputRole (int hardwareInput, const juce::String& role);
         void onInputArmed (int hardwareInput, bool shouldArm);
         void onInputTrim (int hardwareInput, float db, bool persist = true);
+        /** Inline renaming (click the role label / the track name): the editor commits on
+            Enter, cancels on Esc and on focus loss. Roles are cm data, so they are
+            sanitised and de-duplicated like the record dialog; a concert session's roles
+            come from the plan and are read-only. */
+        bool isInputRoleEditable() const;
+        void reportRoleLocked();
+        void commitInputRole (int hardwareInput, const juce::String& raw);
+        /** Renames a MODEL track (the UI label + future take file names only). */
+        void commitTrackName (int trackIndex, const juce::String& raw);
+
         /** R4b / S1 lists (FR-RTM-10): `Rec` — assign this input its record channel
             (IN -> REC, post-trim). Off DISABLES the cell (it keeps its place and level),
             so switching it back on is not a duplicate. */

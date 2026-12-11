@@ -22,6 +22,7 @@
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
 #include "ui/RecordHudModel.h"
+#include "ui/RenameModel.h"
 #include "ui/StatusLinePolicy.h"
 #include "ui/RoutingListModel.h"
 #include "studio/MonitorLimiter.h"
@@ -5818,6 +5819,52 @@ TEST_CASE ("record HUD: headroom estimated from the bytes written, plus the stat
     CHECK (decide (Kind::Warning, true).armTransient);
     CHECK (decide (Kind::Error, true).show);
     CHECK (decide (Kind::Error, true).armTransient);
+}
+
+TEST_CASE ("inline rename: role rules follow the record dialog, track names are trimmed")
+{
+    using namespace rrs::rename;
+
+    // Roles: the cm contract (sanitise, no `unknown`, no duplicates).
+    CHECK_FALSE (checkInputRole ("", {}).ok);
+    CHECK_FALSE (checkInputRole ("   ", {}).ok);
+    CHECK_FALSE (checkInputRole ("!!!", {}).ok);          // sanitises to `unknown`
+    CHECK (checkInputRole ("!!!", {}).error.containsIgnoreCase ("usable"));
+
+    const auto kick = checkInputRole ("  Kick 1  ", {});
+    REQUIRE (kick.ok);
+    CHECK (kick.value == "kick_1");
+    CHECK (kick.sanitised);
+
+    const auto clean = checkInputRole ("room_l", { "kick_1" });
+    REQUIRE (clean.ok);
+    CHECK (clean.value == "room_l");
+    CHECK_FALSE (clean.sanitised);
+
+    const auto dupe = checkInputRole ("KICK_1", { "kick_1" });
+    CHECK_FALSE (dupe.ok);
+    CHECK (dupe.error.containsIgnoreCase ("already uses"));
+
+    // Track names: trimmed, control characters dropped, doubles collapsed, non-empty,
+    // unique, bounded.
+    const auto name = checkTrackName ("  Lead   Vocal\t", {});
+    REQUIRE (name.ok);
+    CHECK (name.value == "Lead Vocal");
+    CHECK (name.sanitised);
+
+    CHECK_FALSE (checkTrackName ("   ", {}).ok);
+    CHECK_FALSE (checkTrackName ("lead vocal", { "Lead Vocal" }).ok);
+    CHECK (checkTrackName (juce::String::repeatedString ("x", 80), {}).value.length()
+           == maxTrackNameLength);
+    CHECK (checkTrackName ("One", { "Two" }).ok);
+
+    // Concert sessions take their roles from the plan.
+    CHECK_FALSE (canEditInputRole (true));
+    CHECK (canEditInputRole (false));
+    CHECK (roleLockedMessage().containsIgnoreCase ("concert plan"));
+
+    for (auto character : roleLockedMessage())
+        CHECK ((int) character < 128);
 }
 
 TEST_CASE ("record HUD: elapsed, free-space head-room, one-shot device-lost alert")
