@@ -467,7 +467,8 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
 **Status line.** It is a **read-only single-line editor** in the same place and look: select with the
 mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom
 keep working with **any non-text control** focused, including this line; the clip shortcuts (**Delete**,
-**S / D / L / F**) do **not** — they belong to the timeline.
+**S / D / L / F**) do **not** — they belong to the timeline and work only with the focus on the
+arrangement itself.
 
 **Time zoom.** The view is saved **globally**, across sessions: opening a shorter session scales the
 view to its length (fit is the widest zoom), so `+`/`-`, `Cmd/Ctrl+wheel` and Home/Fit always make a

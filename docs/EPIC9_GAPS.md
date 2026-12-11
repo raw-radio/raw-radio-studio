@@ -16,7 +16,8 @@
 > **S1 UI R4b is in the tree** (`5a5a04c`, review fixes `52dc88a` and `97ecc83`/`d46fa2c` —
 > **`approve` on `d46fa2c`**; `Rec`/`Mon` and a read-only `IN NN` in the Inputs rows, the single
 > `Input ▾` on the `TRK` row — the duplicate `-> Track` was removed in `cb97db9`, and the P0 panel
-> package is **`approve`d on `8ed2175`**, §5.4i) and **`REC` does not
+> package is **`approve`d on `8ed2175`**, §5.4i); the night fixes (`0a3d9ee`, §5.4i) and the
+> hotkey-gate fix (`0142bac`) are installed but **not yet `approve`d**; and **`REC` does not
 > feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code and S1 are accepted, six
 > post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; spec **1.14.1** states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
@@ -556,17 +557,32 @@ These are deliberate/deferred, not defects to be re-discovered.
     channel of every `WaveInputDevice` since `0e2c47b` (18/18 on the XR18; stereo pairs no longer meter
     only their first channel).
 
-19. **Two regressions of the `cb97db9` package (both fixed in `0a3d9ee`, kept here as history).**
+19. **Three regressions of the `cb97db9`/UI-gate line (all fixed, kept here as history).**
     (a) **Time zoom looked broken**: `ui.timelineView` is a **global** settings key, so the
     `span = 18905.66 s` fitted in the 5 h 15 min concert session was restored in a 37.9 s session, and
     `timeline_view::clamp()` capped the span only at the 6 h hardware limit — one 1.5× key step changed
     nothing visible. The span is now capped at the session content end (`max(len, 10) * 1.05`), so a
     carried-over span collapses to "fit whole session". The same keys also needed the arrangement to own
-    the focus; transport and zoom now work with any **non-text** control focused (`TextEditor` keeps its
-    keys, clip shortcuts keep a narrower gate). (b) **Input meters below the fold were dead**: the
+    the focus; transport and zoom now work with any **non-text** control focused (fixed in `0a3d9ee`).
+    (b) **Input meters below the fold were dead**: the
     viewport filter wrapped `setMeter` as well, so an off-screen row never got a level (headless repro:
     row 15 / `IN 16` — `calls=0`, −100 dB). `setMeter` is now fed for every row each tick; only the
-    widget-state sync stays filtered.
+    widget-state sync stays filtered (`0a3d9ee`).
+    (c) **Hotkey gates (D1/D2, fixed in `0142bac`)**: the status line became a selectable, read-only
+    `juce::TextEditor` (`ecb5fba`) and the gate kept classifying the focus with a single
+    `dynamic_cast<juce::TextEditor*>`. A read-only editor passes every key up except `Cmd+C`/`Cmd+A`,
+    so (D1) **transport/zoom died on the status line** (`transportHotkeysAllowed` was false there:
+    `Space/R/A/Home/±/Z` did nothing, while `USAGE*` promise they work), and (D2) the clip gate
+    `(focusedComponent == this || statusLineHasFocus)` **let `S`/`D`/`L`/`F` split / duplicate / loop /
+    crossfade the selected clip** exactly while the engineer was selecting an error to copy. The rule now
+    lives in `src/ui/HotkeyGate.h` — `gates(Focus, pianoRollVisible)` with `Focus{Arrangement,
+    StatusLine, TextField, OtherControl}`: transport = any focus except a **writable** text field (the
+    arrangement, buttons, combos, Inputs rows, the status line), clip edits = the arrangement only, both
+    closed while the MIDI piano roll is open. It is unit-tested (`tests/test_studio.cpp`, `hotkey gates:
+    the status line keeps transport/zoom but never clip edits`, **16 assertions**), so the next focus
+    refactor cannot re-break it silently. `Cmd+Delete` deliberately stays behind the wide transport gate
+    (owner decision); a rolling take is refused by RT-9 in `deleteTrackAt()` and again in
+    `Session::removeAudioTrack()`.
 
 ## 5. Open items by stage
 
@@ -791,9 +807,10 @@ the installed `8ed2175` build, plus the phantom-row gap behind them:
   step or a wheel notch is invisible. `clamp()` now caps the **span** at the session content end
   (`max(len, 10) * 1.05`): "fit the whole session" is the widest useful view, a carried-over span
   collapses to a fit, zooming out stops at the fit (`0a3d9ee`). The same keys also required the
-  arrangement itself to own the keyboard focus; transport and time zoom now work with **any non-text
-  control** focused — a `TextEditor` keeps its own keys, and the clip shortcuts (`Delete`, `S/D/L/F`)
-  keep a narrower gate (arrangement or the status line).
+  arrangement itself to own the keyboard focus at that point; transport and time zoom now work with **any
+  non-text control** focused — a writable `TextEditor` keeps its own keys. The clip shortcuts
+  (`Delete`, `S/D/L/F`) took the narrower gate of `0a3d9ee` (arrangement or the status line), which the
+  review then found wrong — see the `0142bac` block below.
 - **Input VU meters dead below the fold.** `cb97db9` wrapped both the 20 Hz widget sync **and**
   `setMeter` in the viewport filter, so a row outside the visible area was never fed and stayed at
   −100 dB while its channel carried signal (headless repro on 18 rails: a visible row read −7.96 dB,
@@ -820,9 +837,34 @@ unsigned, quarantine removed, `/Applications/raw-radio-studio.app`; data (`~/Lib
 `ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`, binary
 `829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`.
 
-**Follow-up minors from this review — not fixed** (a separate package; `HANDOFF_MIX_MASTERING.md` §5,
-queue 2):
+**Hotkey-gate fix `0142bac` — D1/D2 of the `0a3d9ee` review, `approve` not given, delta review
+`0a3d9ee..0142bac` in progress.** Both regressions came from the same root — the focus kind was guessed
+from one `dynamic_cast<juce::TextEditor*>` instead of being classified, while the status line had become a
+read-only editor (`ecb5fba`). **D1**: `textFieldHasFocus` caught the status line itself, so
+`transportHotkeysAllowed` was false there and `Space/R/A/Home/±/Z` were dead although `USAGE*` promise they
+work (a read-only `TextEditor` consumes only `Cmd+C`/`Cmd+A`). **D2**: `clipEditHotkeysAllowed` still
+admitted the status line, and that same pass-through meant `S`/`D`/`L`/`F` really split / duplicated /
+looped / crossfaded the selected clip while the engineer was selecting an error to copy. The rule moved to
+`src/ui/HotkeyGate.h` (`gates(Focus, pianoRollVisible)`, juce-free, header-only — no CMake change):
+transport = any focus except a **writable** text field (arrangement, buttons, combos, Inputs rows, status
+line), clip edits = the arrangement alone, both closed while the piano roll is open. Covered by
+`tests/test_studio.cpp` "hotkey gates: the status line keeps transport/zoom but never clip edits"
+(**16 assertions**). `Cmd+Delete` keeps the wide transport gate (owner decision); the rolling take is
+refused by RT-9 in `deleteTrackAt()` and again in `Session::removeAudioTrack()`. Gates (Linux, agent's
+report): Release **12/12**, ASan **12/12**, unit **154** / 6195 assertions (Linux + local macOS fast set);
+the integration case count was not reported — **needs a run**. Installed build (owner, before the
+review): `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 302 511 B**), dmg sha256
+`bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e`, bundle binary sha256
+`6e3a9115e8800dcb64d3308ef2abb2a82ed86ec1642e0a6735c4dd14924414fc`, version **0.1.3**, ad-hoc unsigned,
+quarantine removed; previous installation (`0a3d9ee`) kept above.
 
+**Follow-up minors of the last two reviews — not fixed** (a separate package; `HANDOFF_MIX_MASTERING.md`
+§5, queue 2):
+
+- **hotkey-gate review**: **D3** — `Cmd+Delete` still sits behind the wide transport gate (owner decision,
+  but the gate is broad); **D4** — prune inside a concert session located outside `studio/`;
+  **D5** — the guards around the gates have no tests; **D6** — carried in the review verdict, not restated
+  here; **D7** — `timeline_view::updateFrame` is used only by the tests, the GUI does not call it;
 - the M1 test exercises the **adopt** branch, not the **prune → recreate** round trip;
 - `applyInputTrackModelToEngine` does not check that the identity target is an **input** track (no
   `isMidiTrack`/`isInputTrack` guard);
@@ -1222,7 +1264,8 @@ concert) and, after it, unfreezing the code.
 Four commits on top of the concert candidate: `ecb5fba` — the status line is a **read-only one-line
 editor** (mouse/keyboard selection, `Cmd/Ctrl+C`, `Cmd/Ctrl+A`, right-click → Copy; transport and zoom keep
 working while it has focus — and since `0a3d9ee` with **any non-text control** focused, a text field keeps its
-keys; the clip shortcuts Delete/S/D/L/F do not), the active `Mixer`/`Inputs` tab is
+keys; since `0142bac` the read-only status line counts as non-text and the clip shortcuts Delete/S/D/L/F
+work **only** with the arrangement focused), the active `Mixer`/`Inputs` tab is
 **white** (it used to be orange on orange), and `+` (toolbar and Inputs panel) **declares its track to the
 model**, so a new track shows up in Inputs immediately (`Added Input N (N tracks)`); `87aa730` — cm
 markers/regions are **painted** (ruler band/flag/label, lane line/underlay, click within 5 px of a flag
