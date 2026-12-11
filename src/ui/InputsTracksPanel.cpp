@@ -210,6 +210,11 @@ namespace rrs
         void update (const InputSource& source, const routing::RoutingModel& routing,
                      const InputTrackModel& model)
         {
+            // Follow the CURRENT model row (review M4): every callback below reads `hw`,
+            // so it must name the channel this row renders NOW, not the one the row was
+            // constructed with.
+            hw = source.hardwareInput;
+
             const auto record = routinglist::recordStateFor (routing, source.hardwareInput);
             const auto* monitor = routing.findSend (routing::Receiver::MON,
                                                     { routing::SourceKind::Input,
@@ -221,7 +226,8 @@ namespace rrs
             // Repaint ONLY when something visible changed (review P0 #5): this runs at
             // 20 Hz and an unconditional `repaint()` kept the whole row dirty every
             // tick. The meter repaints separately in `setMeter`.
-            const auto signature = juce::String ((int) source.enabled)
+            const auto signature = juce::String (source.hardwareInput)
+                                       + "|" + juce::String ((int) source.enabled)
                                        + "|" + juce::String ((int) source.armed)
                                        + "|" + source.role
                                        + "|" + juce::String (source.trimDb, 2)
@@ -373,6 +379,10 @@ namespace rrs
             roleWidth = rolePx;
         }
 
+        /** The channel this row renders NOW (review M4: the 20 Hz guard compares it
+            against the model, so a list change with the same row COUNT is detected). */
+        int getHardwareInput() const noexcept { return hw; }
+
     private:
         void beginRoleEdit()
         {
@@ -390,7 +400,13 @@ namespace rrs
         }
 
         InputsTracksPanel& panel;
-        const int hw;
+        /** The row's hardware channel. MUTABLE and refreshed from the model in
+            `update()`: the row callbacks (`onInputEnabled`, `onInputRemove`, …) read
+            THIS member, so a row that survived a model change with the same ROW COUNT
+            would otherwise act on the channel it was built with (review M4). The
+            20 Hz guard rebuilds on a list-signature change, so this is the second
+            line of defence, not the only one. */
+        int hw;
         int roleWidth = 110;
         float meterDb = -100.0f;
         juce::Rectangle<int> meterBounds;
@@ -1481,9 +1497,22 @@ namespace rrs
         // an external model setter) must not leave empty shells: the old loop just
         // skipped rows past the model, keeping stale row components on screen
         // (review P0 #1). Rebuild once — the rows then carry the current indices.
-        if (! rebuilding
-            && (inputRows.size() != model.getInputs().size()
-                || trackRows.size() != model.getTracks().size()))
+        //
+        // Compare the hardware LIST, not just its size (review M4): a model change that
+        // swaps the channel set but keeps the row count would otherwise keep rows whose
+        // clicks target the OLD `hw`.
+        bool structureChanged = inputRows.size() != model.getInputs().size()
+                                || trackRows.size() != model.getTracks().size();
+
+        if (! structureChanged)
+            for (size_t i = 0; i < inputRows.size(); ++i)
+                if (inputRows[i]->getHardwareInput() != model.getInputs()[i].hardwareInput)
+                {
+                    structureChanged = true;
+                    break;
+                }
+
+        if (! rebuilding && structureChanged)
         {
             refreshStructure();
             return;

@@ -1083,6 +1083,17 @@ namespace rrs
         // the instrument removal; save()ing here too duplicated the round-trip.
         inputsConfigured = false;
         configureTracks();
+
+        // Review M1: `convertTrackToMidi` prunes the model row that lost its engine
+        // twin (the track was MIDI then). The restore makes the track an ENGINE input
+        // again, so its row must come back BEFORE the caller saves — otherwise the
+        // panel shows no track for a live input (and the model does not match the
+        // engine) until some unrelated sync. The sync re-adopts/creates the row,
+        // persists it and audits, exactly like the delete path does. Never while
+        // `applyInputTrackModelToEngine` walks the model (it holds a reference).
+        if (! applyingInputModelToEngine)
+            syncModelWithEngineInputTracks();
+
         return true;
     }
 
@@ -9417,14 +9428,26 @@ namespace rrs
                 devices.push_back (device);
 
         // A rebuild can keep the SAME device pointers and only change the channel
-        // configuration (e.g. 18 mono -> 9 stereo), so the pointer list alone is not a
-        // change signature: a client attached while the device was mono would keep
-        // metering one channel. Compare the channel count too.
-        std::vector<std::pair<tracktion::WaveInputDevice*, int>> signature;
+        // configuration (e.g. 18 mono -> 9 stereo), or REMAP the same number of
+        // channels onto different hardware slots. Both must re-attach, so the change
+        // signature carries the full `indexInDevice` map per device, not a count
+        // (review M7).
+        std::vector<std::pair<tracktion::WaveInputDevice*, std::vector<int>>> signature;
         signature.reserve (devices.size());
 
         for (auto* device : devices)
-            signature.emplace_back (device, device->getChannels().getNumChannels());
+        {
+            const auto& channels = device->getChannels();
+            const auto numChannels = channels.getNumChannels();
+
+            std::vector<int> channelMap;
+            channelMap.reserve ((size_t) juce::jmax (0, numChannels));
+
+            for (int i = 0; i < numChannels; ++i)
+                channelMap.push_back ((int) channels[i].indexInDevice);
+
+            signature.emplace_back (device, std::move (channelMap));
+        }
 
         if (signature == deviceMeterSignature)
             return;
@@ -9432,8 +9455,9 @@ namespace rrs
         detachDeviceMeters();
         deviceMeterSignature = signature;
 
-        for (auto* device : devices)
+        for (size_t deviceIndex = 0; deviceIndex < devices.size(); ++deviceIndex)
         {
+            auto* device = devices[deviceIndex];
             const auto& channels = device->getChannels();
             const auto numChannels = channels.getNumChannels();
 
@@ -9445,10 +9469,7 @@ namespace rrs
             // channel 0 left the second physical input permanently at -100 dB.
             auto meter = std::make_unique<DeviceMeterClient>();
             meter->measurer = juce::WeakReference<te::LevelMeasurer> (&device->levelMeasurer);
-            meter->channels.reserve ((size_t) numChannels);
-
-            for (int i = 0; i < numChannels; ++i)
-                meter->channels.push_back ((int) channels[i].indexInDevice);
+            meter->channels = signature[deviceIndex].second;   // exact map we compared
 
             meter->client.setNumChannelsUsed (numChannels);
             device->levelMeasurer.setMode (te::LevelMeasurer::peakMode);

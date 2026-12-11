@@ -1555,8 +1555,9 @@ namespace rrs
         int createMidiTrackInternal (const juce::String& name);
 
         /** Restores a converted track to its input state (marker, channel
-            mapping, trim and monitoring) from the restore marker. Returns false
-            when the track is not a converted input track. */
+            mapping, trim and monitoring) from the restore marker, and reconciles the
+            Inputs/Tracks model so its (pruned) row comes back within the same
+            action. Returns false when the track is not a converted input track. */
         bool restoreInputStateFromMarker (int trackIndex);
 
         /** Length of a MIDI clip in beats at its timeline position (used to clamp
@@ -1968,8 +1969,9 @@ namespace rrs
         /** SECOND, independent input-meter source: the per-DEVICE `LevelMeasurer`
             of every `WaveInputDevice`. Tracktion recreates those devices on a
             device-list rebuild, so the clients are re-attached whenever the device
-            pointer set changes (see `syncDeviceMeters`). Combined with the raw tap
-            via `max` in `peekInputMeter`, a dead source can never blank the meter.
+            pointer set OR the channel map changes (see `syncDeviceMeters`). Combined
+            with the raw tap via `max` in `peekInputMeter`, a dead source can never
+            blank the meter.
 
             ONE client per device, metering EVERY channel the device carries: a
             `WaveInputDevice` is not necessarily mono. Tracktion's default device
@@ -1992,10 +1994,12 @@ namespace rrs
         };
 
         std::vector<std::unique_ptr<DeviceMeterClient>> deviceMeters;
-        /** Device pointers AND their channel counts: a rebuild can keep the pointer
-            and change the layout (18 mono -> 9 stereo), which must re-attach the
-            clients so every channel is metered. */
-        std::vector<std::pair<tracktion::WaveInputDevice*, int>> deviceMeterSignature;
+        /** Device pointers AND their channel MAP (`indexInDevice` per measurer
+            channel): a rebuild can keep the pointer and change the layout (18 mono ->
+            9 stereo), and a REMAP with the SAME channel count must re-attach too —
+            the old `(ptr, numChannels)` signature missed it (review M7), leaving
+            `DeviceMeterClient::channels` pointing at the old hardware slots. */
+        std::vector<std::pair<tracktion::WaveInputDevice*, std::vector<int>>> deviceMeterSignature;
         InputLevels deviceInputLevels;
 
         void syncDeviceMeters();

@@ -3602,9 +3602,13 @@ namespace rrs
         if (! session.isRecording() && timelineView.followPlayhead)
         {
             timelineView.followPlayhead = false;
-            persistTimelineView();
             showStatus ("Timeline follow: OFF \u2014 press F to re-enable.");
         }
+
+        // Persist ONCE per discrete action: this is the single place every manual view
+        // action goes through, so callers must NOT persist again (the old pairs did a
+        // second full settings write on every zoom/fit — review M3).
+        persistTimelineView();
     }
 
     void MainComponent::refreshMarkerCache()
@@ -3982,7 +3986,6 @@ namespace rrs
 
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
-            persistTimelineView();
             repaint();
             return;
         }
@@ -4417,7 +4420,6 @@ namespace rrs
                                                   session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
-            persistTimelineView();
             repaint();
             return true;
         }
@@ -4431,7 +4433,6 @@ namespace rrs
                                                   session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
-            persistTimelineView();
             repaint();
             return true;
         }
@@ -4445,7 +4446,6 @@ namespace rrs
                                                   timelineView.followPlayhead);
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
-            persistTimelineView();
             repaint();
             showStatus ("Timeline: fit whole session.");
             return true;
@@ -4467,7 +4467,6 @@ namespace rrs
                                                        session.getTimelineLengthSeconds());
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
-            persistTimelineView();
             repaint();
             showStatus ("Timeline: zoomed to the selection.");
             return true;

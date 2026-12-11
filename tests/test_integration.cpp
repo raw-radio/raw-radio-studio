@@ -10185,11 +10185,35 @@ TEST_CASE ("Epic 5: removing an instrument from a converted track restores the i
     CHECK (mappingAfter.firstChannel == mappingBefore.firstChannel);
     CHECK (mappingAfter.numChannels == mappingBefore.numChannels);
 
+    // Review M1: the conversion PRUNED the model row (the track was MIDI then, so it
+    // had no live input twin). The restore must bring the row back in the SAME
+    // action — the panel and the engine have to agree right away, not after some
+    // unrelated sync. Row 1 is the restored track, bound by identity.
+    const auto& restoredModel = session.getInputTrackModel();
+    REQUIRE (restoredModel.getTracks().size() == 1);
+    const auto* restoredRow = restoredModel.findTrack (1);
+    REQUIRE (restoredRow != nullptr);
+    CHECK (restoredRow->engineItemID == session.getTrack (0)->itemID.toString());
+    CHECK (restoredRow->inputHardware == mappingAfter.firstChannel + 1);
+    CHECK (session.engineIndexForModelTrack (1) == 0);
+
     dm.dispatchPendingUpdates();
     REQUIRE (session.setMonitoringEnabled (true));      // R2b-3: default is OFF
     CHECK (session.isMonitoringEnabled());
 
     session.close();
+    player.reset();
+
+    // The restored row is PERSISTED with the session (the sync stores the model in
+    // the edit before the caller's save) — a reopen must not lose the track row.
+    {
+        Session reopened (audio);
+        REQUIRE (reopened.open (dir.getChildFile ("Restore.tracktionedit")));
+        REQUIRE (reopened.getInputTrackModel().getTracks().size() == 1);
+        CHECK (reopened.getInputTrackModel().getTracks()[0].inputHardware
+               == mappingAfter.firstChannel + 1);
+        reopened.close();
+    }
 }
 
 // Epic 5 requirement 6 / session recovery: a session whose first track is a MIDI
