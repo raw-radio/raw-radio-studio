@@ -279,7 +279,7 @@ capable», not «production recorder».
 - **Unit 112 cases; integration 121 cases** (unit count after `d91b3b2`, which added the timeline-view
   case; 111 before it — numbers reported by the implementing agent on the Linux box; `64d8375` and
   `d91b3b2` both report Release 10/10 / ASan 10/10).
-  **Current tree:** 12 CTests, unit **149** / integration **173** on `4e238ac` (agent's run; gate 2 on
+  **Current tree:** 12 CTests, unit **150** / integration **173** on `7033e6f` (agent's run; gate 2 on
   `80f6f78` measured 148/171 — §7.3). The 112/121 numbers describe those older commits only.
 - Recorder-specific CTest helpers (all skip with exit 0 when the machine has no input device):
   `check_concert_churn.py` (segment restart, per-channel size == `dataOffset + bytes`, header frames
@@ -512,9 +512,10 @@ These are deliberate/deferred, not defects to be re-discovered.
     the cm plan, so it is read-only in the Inputs row (`Role is fixed by the concert plan; change it in
     the record dialog.`); a **track** name can still be renamed inline. Renaming never touches files
     already on disk — only the session model, the label and FUTURE `audiofiles/NN_<role>.wav` names.
-17. **A start restart still costs the first ~1.8 s.** The classification changed (`4246b5a`: a gap that
-    ends inside `startGapWindowSeconds = 3.0` is a `completed` note with `repair.required: false`, not a
-    degradation — §7.3), but the frames are gone: the file is ~2 s shorter than the wall clock and the
+17. **A start restart still costs the first ~1.8 s.** The classification changed (`4246b5a`, window raised
+    to `startGapWindowSeconds = 5.0` in `7033e6f`: a gap that ends inside the window is a `completed` note
+    with `repair.required: false`; an interruption **after** the window degrades **always**, even when no
+    gap could be measured — `firstInterruptFrame`. §7.3), but the frames are gone: the file is ~2 s shorter than the wall clock and the
     loss is reported as a warning, in the journal (`take.gap`) and in the `--record-session` report.
 
 ## 5. Open items by stage
@@ -993,7 +994,7 @@ separate package, and the **stage acceptance R4b-6 (XR18 + headphones) is still 
 | minor — middle insert/remove | `RoutingModel::remapTrackSources` remaps the sends after a track insert/remove in the middle of the list. |
 | minor — documented caveat | `writeMonitorBlock` documents that it zeroes channels 2..N **of its own buffer** and what a wider multi-channel MON bus must change instead. |
 
-### 7.3 Recorder review chain — `80f6f78` → `4246b5a` → `4e238ac` (delta review pending)
+### 7.3 Recorder review chain — `80f6f78` → `4246b5a` → `4e238ac` → `7033e6f` (delta review pending)
 
 Gate 2 on **`80f6f78`** (Linux machine, canonical): Release **12/12** (unit 148 cases / 5614 assertions,
 integration 171 / 3305), ASan **12/12**, LSan clean (one known `fontconfig` suppression),
@@ -1004,7 +1005,9 @@ take on the XR18 restarted once ~0.9 s after the start (post-start device-list r
 ×18 → `take.restarted` → `take.gap` 87 984 frames / 1.833 s), files complete and equal-length,
 `cm-record verify` ok, `xrun = 0`, `device-lost = 0` — yet `record.json` said `degraded` /
 `channel-error` with `repair.required: true`. The classifier now splits restarts by **where they end**
-(`startGapWindowSeconds = 3.0`): a gap that ends inside the window is cause `start-gap` →
+(`startGapWindowSeconds = 5.0` since `7033e6f`; it was 3.0 in `4246b5a`, and the observed restart ends at
+~2.73 s, leaving 267 ms of margin against a 100 ms tick — the first five seconds are count-in / room
+noise): a gap that ends inside the window is cause `start-gap` →
 `status: completed`, `degradedReason: null`, `repair.required: false`, plus a warning stating the lost
 seconds; a gap **after** the window stays `degraded` / `channel-error` with cause `interrupted`;
 `xrun` remains telemetry + warning (never a degradation); `device-lost` and real channel problems are
@@ -1014,17 +1017,35 @@ unchanged. The lost amount is in `getStartGapFrames()`, in `sessionWarnings`, in
 `degradedReason`), so a new field would invalidate the document for `cm import`. Recording mechanics
 did not change.
 
-**`4e238ac` — inline rename in the Inputs rows.** A click on the role label (input row) or the name
+**`4e238ac` + `7033e6f` — inline rename in the Inputs rows.** A click on the role label (input row) or the name
 label (track row) opens an inline editor in place: **Enter** commits, **Esc** and **losing focus**
 cancel; a 20 Hz row refresh never touches an open editor. Roles validate exactly like the record
 dialog (`[a-z0-9_]`, `-` → `_`, non-empty, no duplicates — `ui/RenameModel.h`, unit-tested); a track
 name is trimmed, stripped of control characters, collapsed and limited to 48 characters, unique among
 tracks. In a **concert session** the role is read-only (`Role is fixed by the concert plan; change it
 in the record dialog.`) while a track name can still change; nothing on disk is renamed — only the
-model, the label and FUTURE take names. Case counts on this commit: unit **149**, integration **173**
-(agent's run, gates 12/12 in both configurations).
+model, the label and FUTURE take names. `7033e6f` narrows the track rename to
+`Session::renameInputTrack` (only the name — no identity diff, so `remapTrackSources` does not run and the
+channel's MON cells survive; mid-take the engine label is deferred to `stop()` with "saved; applies after
+the take stops"), and refuses `\ / : * ? " < > |` (a rewritten take filename would no longer match
+`_<track>_Take_` and orphan recovery would drop the take) plus every control character. Case counts on `4e238ac`: unit **149**, integration **173** (agent's run, gates 12/12 in both
+configurations).
 
-**Delta review `80f6f78..4e238ac` is running — no `approve` has been given.**
+**`7033e6f` — the `4e238ac` review majors (D1–D9).** D1: a MODEL-track rename goes through the narrow
+`Session::renameInputTrack` — no identity diff, no `remapTrackSources`, so the channel's MON cells are
+**not** dropped (test: a −6 dB MON cell on track 1 survives the rename, `getRoutingModel() == before`);
+mid-take the engine label is deferred to `stop()` ("saved; applies after the take stops") while the
+model is stored at once. D2: an interruption **after** the window degrades **always**
+(`firstInterruptFrame` / `interruptedAfterWindow`), even when a restarted segment produced no frame and
+no `take.gap` exists. D5: `startGapWindowSeconds` **3.0 → 5.0**. D3/D4: the warning names the hole —
+"The take restarted inside the first 5.0 s: 1.833 s missing (gap 0.893-2.732 s)" — and "complete and
+equal-length" is claimed only when `status == completed`. D6: `ConcertRecorder::splitGapsByWindow` is a
+pure, tested split (a gap that starts inside and ends outside counts as late). D7: the mid-take rename
+message is the honest "saved; applies after the take stops". D8/D9: a track name refuses
+`\ / : * ? " < > |` and every control character. Gates **12/12** (unit **150** / 5728 assertions,
+integration **173** / 3334, agent's run); CI not run (final-candidate gate).
+
+**Delta review `cce64e6..7033e6f` is running — no `approve` has been given.**
 
 ## 8. Related
 

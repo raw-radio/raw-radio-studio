@@ -380,6 +380,12 @@ role is read-only** (`Role is fixed by the concert plan; change it in the record
 track name can still be changed. Files already on disk keep their names — only the session model, the
 label and future takes use the new one.
 
+A track name **cannot contain** `\ / : * ? " < > |` (or control characters): a rewritten take filename
+would no longer match `_<track>_Take_` and orphan recovery would drop the take. **Renaming during a take**
+is saved immediately and applied to the engine label **after the take stops** ("saved; applies after the
+take stops"). **Renaming does not reset the channel routing** — the input's `MON` cell and its level
+survive the rename.
+
 > **Self-check:** `raw-radio-studio --selftest-inputs <session|tracktionedit> [--seconds N]
 > [--device "<substr>"] [--allow-monitor]` prints JSON with OFF/ON phase levels and the monitoring
 > intent. Without `--allow-monitor` monitoring is **never** enabled (`monitorSkipped: true`).

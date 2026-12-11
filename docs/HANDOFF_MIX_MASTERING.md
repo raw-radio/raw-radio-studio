@@ -11,7 +11,7 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| HEAD | **`4e238ac`** — `feat(inputs): rename an input role and a track name inline (click, Enter, Esc)` (2026-12-11); перед ним `4246b5a` — start-gap вместо деградации |
+| HEAD | **`7033e6f`** — `fix(record): rename keeps the routing, silence-is-not-a-gap, 5 s start window` (2026-12-11); перед ним `4e238ac` (inline rename), `4246b5a` (start-gap вместо деградации) |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
 | CI | **финальный гейт, не per-commit** (решение владельца 2026-12-11): один прогон на кандидате перед приёмкой/мержем. Последний прогон — `48702243462`, `success`, `headSha = d46fa2c` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped); это CI **прошлого кандидата**, на текущие коммиты S1-фиксов CI не запускался. Зелёный CI — **не** `approve` |
 | Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **`approve`** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
@@ -22,8 +22,8 @@
 
 **Гейт 2 (Linux-машина, канонический) на `80f6f78`:** Release **12/12** (unit **148** / 5614 assertions,
 integration **171** / 3305), ASan **12/12**, LSan чист (один известный suppression `fontconfig`),
-`playback_selftest` не флейкал. **На `4e238ac`** (по отчёту агента): unit **149**, integration **173**,
-гейты 12/12 в обеих конфигурациях. Предыдущие прогоны: `d46fa2c` — unit 145 / integration 169;
+`playback_selftest` не флейкал. **На `7033e6f`** (по отчёту агента): unit **150**, integration **173**, гейты 12/12 в обеих
+конфигурациях (на `4e238ac` было 149/173). Предыдущие прогоны: `d46fa2c` — unit 145 / integration 169;
 `97ecc83` — 145/168; `52dc88a` — 145/167; `3c2e925` — 144/165; `94d5906` — 11/11, 144/164.
 Прежние «10 тестов / unit 112 / integration 121» относились к состоянию до `d5caf07` (тогда в
 `CMakeLists.txt` было 10 `add_test`) и в текущем дереве недействительны. Любая цифра перед
@@ -90,8 +90,9 @@ integration **171** / 3305), ASan **12/12**, LSan чист (один извес�
 | **S1 fixes (ревью)** | Честный текст `Rec` («assigns the record channel… until REC feeds the take writer, recording follows the arm»); повторное включение disabled-ячейки; компактные строки **40 px** (было 30; при панели 280 px видно 5 полных строк); свежесть аудит-копии; `save()` отложен до конца прохода (mid-pass) | `52dc88a` |
 | **S1 fixes 2 (`97ecc83`)** | Отложенные сохранения принадлежат своей сессии: `createOrOpenEdit` флашит их в **старый** файл (до ретаргета `editFile`) и сбрасывает флаг, `stop()` тоже применяет; гейт отложенности = `isRecording()` только. Ложный бейдж: `duplicateRecordBadge` считает только **включённые** ячейки. Ghost-ячейки: OFF для несуществующей ячейки — no-op (без записи). Пресет откладывается мид-тейка (`setRoutingModel` идёт тем же путём). `preset: "manual"` вместо пустой строки. Disabled REC round-trip через save/open | `97ecc83` |
 | **S1 fixes 3 (`d46fa2c`)** | **M1 (визуальный):** `-> Track` нёс свой `juce::LookAndFeel_V4`, а `Component::findColour` короткозамыкается на LookAndFeel компонента → стоковая палитра V4 вместо брендовой; override перенесён в **`BrandLookAndFeel`** (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`), `setLookAndFeel` из `src/` убран, попапы всех комбо — 20 px. m1–m5: flush в `close()` до `edit.reset()` через общий `flushPendingRoutingSave`; провал flush больше не молчит (`studioWarnings` + `lastError`); честные no-op сообщения («already …», без записи); успешный `save()` сбрасывает отложенный флаг — двойного `save()` на авто-стопе нет; коммент-ниты | `d46fa2c` |
-| **Start-gap (`4246b5a`)** | Стартовый рестарт тейка перестал быть деградацией: `startGapWindowSeconds = 3.0`, gap внутри окна → `status: completed`, `degradedReason: null`, `repair.required: false`, cause `start-gap` + warning с потерянными секундами; gap позже окна → `degraded`/`channel-error` (`interrupted`); `xrun` — телеметрия/warning; `device-lost` и реальные проблемы каналов — как раньше. Величина: `getStartGapFrames()` → warning/HUD, журнал `take.gap`, отчёт `--record-session` (`startGapFrames`/`startGapSeconds`); в `record.json`/`summary` **не** пишется — cm-схема закрыта | `4246b5a` |
+| **Start-gap (`4246b5a`)** | Стартовый рестарт тейка перестал быть деградацией: `startGapWindowSeconds = 3.0`, gap внутри окна → `status: completed`, `degradedReason: null`, `repair.required: false`, cause `start-gap` + warning с потерянными секундами; gap позже окна → `degraded`/`channel-error` (`interrupted`); `xrun` — телеметрия/warning; `device-lost` и реальные проблемы каналов — как раньше. Величина: `getStartGapFrames()` → warning/HUD, журнал `take.gap`, отчёт `--record-session` (`startGapFrames`/`startGapSeconds`); в `record.json`/`summary` **не** пишется — cm-схема закрыта. Окно позже поднято до **5.0 с** — `7033e6f` | `4246b5a` |
 | **Inline rename (`4e238ac`)** | Клик по подписи роли (строка Inputs) или имени MODEL-трека → поле на месте; **Enter** сохраняет, **Esc** и потеря фокуса отменяют; 20 Гц-рефреш не трогает открытый редактор. Роль валидируется как в диалоге записи (`[a-z0-9_]`, `-`→`_`, непустая, без дублей — `ui/RenameModel.h`), имя трека — trim/без control/≤48/без дублей. В концертной сессии роль read-only, имя трека можно; файлы на диске не переименовываются | `4e238ac` |
+| **Start-gap 5 с + rename (`7033e6f`)** | D1: переименование MODEL-трека идёт узким путём `Session::renameInputTrack` — идентичность не пересчитывается, `remapTrackSources` не срабатывает, **routing канала (MON-ячейки) не сбрасывается**; посреди тейка имя применяется после stop («saved; applies after the take stops»), модель сохраняется сразу. D2: прерывание **после** окна деградирует всегда (`firstInterruptFrame`), даже если измеренного gap нет. D5: `startGapWindowSeconds` **3.0 → 5.0** (наблюдаемый gap кончается на ~2.73 с; первые 5 с — count-in/шум зала). D3/D4: warning про стартовый gap называет место дыры («The take restarted inside the first 5.0 s: 1.833 s missing (gap 0.893-2.732 s)»), «complete and equal-length» — только при `status == completed`. D6: `splitGapsByWindow` — чистая функция, граница покрыта тестом. D7: честное сообщение вместо «renamed»; панель не ходит через `applyModel`. D8/D9: имя трека не может содержать `\ / : * ? " < > \|` (иначе ломается recovery сирот) и любые control-символы (`< 32`, `127`) | `7033e6f` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -146,12 +147,14 @@ no-op, двойной `save()` устранён). Гейты **12/12** (unit 145
 отдельным пакетом — список с привязкой к требованиям в `EPIC9_GAPS.md` §5.4b «Post-approve follow-ups».
 Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта.
 
-**`80f6f78` → `4246b5a` → `4e238ac` (рекордер + Inputs).** Гейт 2 на `80f6f78` — Release 12/12
-(unit 148 / 5614 assertions, integration 171 / 3305), ASan 12/12, LSan чист (один известный
+**`80f6f78` → `4246b5a` → `4e238ac` → `7033e6f` (рекордер + Inputs).** Гейт 2 на `80f6f78` — Release
+12/12 (unit 148 / 5614 assertions, integration 171 / 3305), ASan 12/12, LSan чист (один известный
 `fontconfig` suppression), `playback_selftest` не флейкал. `4246b5a` развёл стартовый gap и деградацию,
-`4e238ac` добавил inline-переименование роли/имени трека. Кейсы на `4e238ac` (по отчёту агента):
-unit **149**, integration **173**, гейты 12/12 в обеих конфигурациях. **Идёт дельта-ревью
-`80f6f78..4e238ac` — `approve` нет.**
+`4e238ac` добавил inline-переименование роли/имени трека, `7033e6f` закрыл ревью-мажоры D1–D9 (rename
+без сброса routing, `firstInterruptFrame`, окно **5 с**, честные тексты, charset). Кейсы (по отчёту
+агента): на `4e238ac` — 149/173, на **`7033e6f`** — unit **150** / 5728 assertions, integration **173** /
+3334, гейты 12/12 в обеих конфигурациях; CI не запускался (финальный гейт). **Идёт дельта-ревью
+`cce64e6..7033e6f` — `approve` нет.**
 
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
@@ -191,7 +194,7 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Закрыть дельта-ревью `80f6f78..4e238ac`** (`4246b5a` start-gap, `4e238ac` inline rename): гейты 12/12, `approve` пока нет | FR-CAP-12/13, FR-RTM-10 | — |
+| 0 | **Закрыть дельта-ревью `cce64e6..7033e6f`** (`7033e6f`: rename без сброса routing, окно 5 с, тексты, charset): гейты 12/12 (150/173), `approve` пока нет | FR-CAP-12/13, FR-RTM-10 | — |
 | 1 | **Собрать локальный dmg** (`packaging/macos/make-dmg.sh`, такой же неподписанный, как CI) и записать `sha256` | — | — |
 | 2 | **Установить** сборку и проверить: концертный тейк → `completed` без `degraded`, inline-rename, HUD | FR-CAP-12/13 | — |
 | 3 | **Приёмка**: стадийная R4b-6 (XR18 + наушники) и боевой концерт по `RECORDING_CONCERT_RUNBOOK.md`; итог — в `EPIC9_GAPS.md` | FR-RTM-3/4/9/13, FR-CAP-20/21 | — |
@@ -306,7 +309,7 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
     можно. Уже записанные файлы не переименовываются — только модель, подпись и будущие имена тейков
     (`4e238ac`).
 14. **Стартовый рестарт тейка больше не деградация, но кадры теряются.** Gap, целиком уложившийся в
-    `startGapWindowSeconds = 3.0`, даёт `status: completed`, `degradedReason: null`,
+    `startGapWindowSeconds = 5.0`, даёт `status: completed`, `degradedReason: null`,
     `repair.required: false` и warning с потерянными секундами; gap позже окна — `degraded`/
     `channel-error` (`interrupted`). Файл короче стенных часов на ~2 с; величина есть в журнале
     (`take.gap`) и в `--record-session` (`startGapFrames`/`startGapSeconds`), но **не** в
@@ -346,8 +349,10 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
   каналов, `--expect-skip` → exit 3), правило про mtime при `rsync` на сборочную машину.
 - `3b1c2ff` — `approve` на `0832ac5`, follow-up'ы (7 миноров) в `EPIC9_GAPS.md` §5.4b.
 - `4c546b8` — runbook боевой записи (RU).
-- этот пакет — start-gap vs деградация (`4246b5a`), inline-rename (`4e238ac`), актуальные числа
-  (148/171 на `80f6f78`, 149/173 на `4e238ac`), §7.3 в `EPIC9_GAPS.md`.
+- start-gap vs деградация (`4246b5a`), inline-rename (`4e238ac`), актуальные числа
+  (148/171 на `80f6f78`, 149/173 на `4e238ac`, 150/173 на `7033e6f`), §7.3 в `EPIC9_GAPS.md`.
+- `cce64e6` — пакет доков по start-gap/rename; `7033e6f` — окно 5 с, `firstInterruptFrame`, rename без
+  сброса routing, charset; дельта-ревью `cce64e6..7033e6f` идёт.
 - `5a5a04c`/`52dc88a` — S1 UI R4b (`Rec`/`Track`/`Mon` в Inputs), `52dc88a` — **`approve`**.
 - `97ecc83`/`d46fa2c` — отложенные сохранения, честный бейдж/no-op, ghost-ячейки, бренд-тема комбо
   (M1); дельта-ревью `97ecc83..d46fa2c` идёт. Разрыв `REC`↔take writer — `EPIC9_GAPS.md` §5.4b (R4b-9).
