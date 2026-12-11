@@ -11,10 +11,10 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| HEAD | **`d46fa2c`** — `fix(routing-ui): keep the combo in the brand theme, flush deferred saves on close` (2026-12-11); **`approve` дельты `97ecc83..d46fa2c` ожидается**. Перед ним: `97ecc83` (`changes requested`, M1), `52dc88a` (**`approve`**), `5a5a04c` — **S1 UI R4b** |
+| HEAD | **`d46fa2c`** — `fix(routing-ui): keep the combo in the brand theme, flush deferred saves on close` (2026-12-11); дельта `97ecc83..d46fa2c` — **`approve` на `d46fa2c`**. Перед ним: `97ecc83` (`changes requested`, M1), `52dc88a` (**`approve`**), `5a5a04c` — **S1 UI R4b** |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
 | CI на HEAD | **зелёный**: run `48702243462`, `success`, `headSha` = `d46fa2c` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
-| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **дельта-ревью идёт** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
+| Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`**; S1 UI R4b: `5a5a04c` — `changes requested`, `52dc88a` — **`approve`**, `97ecc83` — `changes requested` (M1, визуальный), `d46fa2c` — **`approve`** (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
@@ -133,7 +133,10 @@ M1 — визуальным**: комбо `-> Track` нёс собственны
 `d46fa2c` перенёс override в `BrandLookAndFeel` (все комбо получают 20 px строки, ни один компонент не
 переопределяет цвета) и закрыл миноры m1–m5 (flush в `close()`, провал flush не молчит, честные
 no-op, двойной `save()` устранён). Гейты **12/12** (unit 145 / integration 169), CI **`48702243462`**.
-**Идёт дельта-ревью `97ecc83..d46fa2c` — `approve` на `d46fa2c` нет.**
+Дельта-ревью `97ecc83..d46fa2c` — **`approve` на `d46fa2c`** (блокеров и мажоров нет; M1 и m1–m5
+закрыты). Ревьюер вынес **шесть follow-up'ов (NEW-1…NEW-6)**, которые не блокировали установку и уходят
+отдельным пакетом — список с привязкой к требованиям в `EPIC9_GAPS.md` §5.4b «Post-approve follow-ups».
+Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта.
 
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
@@ -169,7 +172,7 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Закрыть дельта-ревью `97ecc83..d46fa2c`** (S1 UI R4b, бренд-тема комбо + отложенные сохранения): гейты **12/12**, CI `48702243462`, `approve` пока нет | FR-RTM-10 | — |
+| 0 | **Пакет NEW-1…NEW-6** (follow-up'ы `approve`-раунда `d46fa2c`, не блокировали установку): видимость провала flush в `performClose`/`createOrOpenEdit`, тест no-op `onInputMon`, `save()` вместо pre-check `hasWriteAccess()`, `saveAs()` сбрасывает флаг, формулировка теста. Отдельным пакетом со своим ревью | FR-RTM-14, FR-RTM-11, D33 | `src/ui/MainComponent.cpp`, `src/studio/Session.cpp`, `tests/*` |
 | 1 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
 | **S2** | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
 | **S3** | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |
@@ -268,6 +271,13 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
     «один источник на канал, `post-trim`» — контракт модели, а не поведение рекордера. Формулировки
     в доках и в тултипе `Rec` именно такие; «records» про REC не пишем.
 
+12. **Провал записи при закрытии/смене сессии пока виден только в `studioWarnings`.** `performClose`
+    после `session.close()` печатает «Session closed.» и не читает `lastError`/`studioWarnings`, а
+    `createOrOpenEdit` игнорирует результат flush — то есть о неудачном отложенном сохранении
+    пользователь узнаёт только из сайдкара, когда правка уже потеряна. UI-поверхность уведомления —
+    в работе (**NEW-1/NEW-2**, `EPIC9_GAPS.md` §5.4b «Post-approve follow-ups»). Известное ограничение
+    сборки, не дефект новой фичи.
+
 ## 9. Тест-сессии (проверено на месте, 2026-12-10)
 
 | Путь | Что внутри |
@@ -318,6 +328,11 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 - **Семь миноров hygiene-ревью — открытые follow-up'ы** (не fixed): `.bak`-политика аудит-копии
   (локальное время/DST, fail-open, `warnings`, коллизии, тестовая дыра), асимметрия
   `writeStudioNotes` (FR-RTM-14/D33) и косметика — список в `EPIC9_GAPS.md` §5.4b «R4b follow-ups».
+- **Шесть follow-up'ов `d46fa2c`-ревью (NEW-1…NEW-6)** — не fixed, пакет в работе: видимость провала
+  flush в `performClose`/`createOrOpenEdit` (NEW-1/NEW-2, FR-RTM-14), тест no-op `onInputMon`
+  (FR-RTM-11), `save()` вместо pre-check `hasWriteAccess()` на шаре (NEW-4, FR-RTM-14/D33),
+  `saveAs()` без сброса флага (NEW-5), формулировка теста (NEW-6) — `EPIC9_GAPS.md` §5.4b
+  «Post-approve follow-ups».
 
 ## 11. Факты и проверки, на которых построен файл
 
