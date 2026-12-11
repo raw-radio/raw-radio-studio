@@ -1839,7 +1839,14 @@ namespace rrs
         // `setTrackInputMapping`. Declare the new track to the model HERE, before the
         // save, so it gets its binding, its default routing cell (the sync also persists
         // and audits, like every other model path) and appears in the panel at once.
-        syncModelWithEngineInputTracks();
+        //
+        // NEVER while `applyInputTrackModelToEngine` is walking the model: that function
+        // holds a REFERENCE into `inputTrackModel.getTracks()` and calls us to append a
+        // track for a model binding with no engine twin, so appending here would realloc
+        // the vector mid-iteration (heap-use-after-free). In that path the model already
+        // owns the track — there is nothing to sync.
+        if (! applyingInputModelToEngine)
+            syncModelWithEngineInputTracks();
 
         inputsConfigured = false;
         configureTracks();
