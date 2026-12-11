@@ -763,11 +763,15 @@ routing.
 
 ### 3.15 Routing matrix — destinations × sources × tap points (stage R4b, planned)
 
-> **Status (2026-12-10): the model half is delivered, the UI half is not started.** In the tree:
-> `RoutingModel` (the rules of §3.15.2, `rejected: duplicate-send`), Edit-state persistence, the three
-> presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`); that package is **`changes
-> requested`** in review, so none of it is accepted yet ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2). Open:
-> the routing lists, the Monitor panel, the Routing tab, `TRK→MON` audio and the XR18 acceptance.
+> **Status (2026-12-11): the model half is delivered and the Inputs-row lists have shipped (S1).** In the
+> tree: `RoutingModel` (the rules of §3.15.2, `rejected: duplicate-send`), Edit-state persistence, the
+> three presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`), reviewed through
+> `94d5906`/`3c2e925`/`0832ac5` ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2); and **S1 delivered** —
+> `Rec` / `Track` / `Mon` (+ level) in the Inputs rows with a thin live routing API (`5a5a04c`,
+> `52dc88a`), whose delta review is still running. **`REC` cells do not feed the take writer yet**
+> (recording follows `Arm`/`IN→TRK`; FR-RTM-3, next package). Open: the Monitor panel (S2), the
+> overall monitor level (S3), `Monitor` in the track strip (S4), the Routing tab and the `Outputs`
+> rename (S5), presets/undo (S6), `TRK→MON` audio and the XR18 acceptance.
 > Contract of stage **R4b**
 > ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R4b»), inserted **after R4 and before
 > R5** with no renumbering of R5–R7 in [§9](#9-roadmap-epics-09). Numbered **FR-RTM-1…17**; no
@@ -1773,7 +1777,9 @@ native concert recorder) and the owner's R2b overdub stage delivered on `feat/mi
 (2026-12-06 … 2026-12-08); R3 in progress; **R4 and R4b have their first slices in the tree** (stereo
 meters, the master-plugin output protection, stems selection + export progress/cancel, gain staging;
 the routing model, its Edit-state persistence, the presets and the input `MON` bus — the R4b package
-was **`changes requested`**, fix packages `915bb86`/`94d5906` — **`approve` on `94d5906`**), while the rest of R4/R4b and **R5–R7 are not started** —
+was **`changes requested`**, fix packages `915bb86`/`94d5906` — **`approve` on `94d5906`**, then
+`3c2e925`/`0832ac5`; **S1 (Inputs rows) delivered** — `5a5a04c`/`52dc88a`, delta review running, `REC`
+does not feed the writer yet), while the rest of R4/R4b and **R5–R7 are not started** —
 R4/R5/R6 and **R4b** carry a written implementation contract
 ([§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned),
 [§3.12](#312-automation--fader-and-pan-stage-r5-planned),

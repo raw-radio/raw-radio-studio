@@ -353,10 +353,22 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
   user ceiling (default −1.0 dBFS), limiter **off** = a hard 0 dBFS limit; offline renders bypass it.
 - **Input meters are always live** — independent of Monitor/Gate/Console/Studio. A meter that dies
   after toggling Monitor is a defect, not a mode.
-- **Build limitation (before the R4b routing lists).** The input monitor is the routing `MON` bus only —
-  the Tracktion device monitor is off for inputs. This build's UI cannot create `MON` cells yet, so the
-  **Monitor** button is audible **only through the `Overdub 1 mic` preset** (it creates `IN 1 → MON`);
-  otherwise it is silent. The cells arrive with the `Rec` / `Track` / `Mon` lists.
+- **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
+  off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
+  all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
+
+### Inputs row: `Rec`, `Track`, `Mon` (S1)
+
+Every enabled input row in the **Inputs/Tracks** panel carries three routing controls:
+
+- **`Rec`** — assigns the input to the next free **record channel** (`IN → REC`, `post-trim`). Switching it
+  off keeps the cell's place, so it can be turned back on. **Until REC feeds the take writer (next
+  package), recording still follows the armed track (`Arm` / `IN → TRK`)** — the tooltip says so too.
+- **`Track`** — the R2b input assignment (`IN → TRK`): the drop-down picks the track; the same input may
+  feed two tracks (duplicate take).
+- **`Mon`** — adds or removes this input's cell on the **`MON`** bus and sets its level (**−60 … +6 dB, step
+  0.5**). Enabling the cell does **not** switch monitoring on: it is heard only once monitoring is on (the
+  **Monitor** button). Track-level `Mon` and the overall level are still to come (S4/S3).
 
 > **Self-check:** `raw-radio-studio --selftest-inputs <session|tracktionedit> [--seconds N]
 > [--device "<substr>"] [--allow-monitor]` prints JSON with OFF/ON phase levels and the monitoring

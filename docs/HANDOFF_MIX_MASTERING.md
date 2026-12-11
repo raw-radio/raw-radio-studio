@@ -11,17 +11,18 @@
 | Что | Значение |
 |-----|----------|
 | Ветка | `feat/mix-mastering` |
-| HEAD | **`3c2e925`** — `test(concert): register the skip-classifier unit test as CTest #12` (2026-12-11); перед ним `55de332` — cleanup-ниты (2026-12-11) |
+| HEAD | **`52dc88a`** — `fix(routing-ui): honest Rec wording, re-enable off cells, compact rows, audit freshness` (2026-12-11); перед ним `5a5a04c` — **S1 UI R4b** (2026-12-11) |
 | Предыдущие пункты | `94d5906` — фикс-пакет дельты (**`approve`**); `915bb86` — первый фикс-пакет (B1 + четыре мажора, B2 частично); `660b3fa` — пакет R4b-1..3a, по которому ревью дало `changes requested` (§4) |
-| CI на HEAD | **зелёный**: run `48649607253`, `success`, `headSha` = `3c2e925` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
+| CI на HEAD | **зелёный**: run `48681854331`, `success`, `headSha` = `52dc88a` (macos 12/12, ubuntu 12/12, asan 12/12; publish skipped). Зелёный CI — **не** `approve` |
 | Ревью | цепочка: `660b3fa` — **`changes requested`**; `915bb86` — дельта `changes requested` (2 мажора + 5 миноров), закрыты в `94d5906` — **`approve` на `94d5906`**; cleanup-пакет `55de332`+`3c2e925` — **`approve` на `3c2e925`**; hygiene-пакет `0832ac5` — **`approve` на `0832ac5`** (7 миноров вынесены в follow-up, `EPIC9_GAPS.md` §5.4b) (§4). Оговорка: любой следующий коммит аннулирует `approve`; стадийная приёмка R4b-6 (XR18 + наушники) открыта |
 | Версия проекта (`CMakeLists.txt`) | **0.1.3** → имя артефакта `raw-radio-studio-0.1.3-macos` |
 | Спека | `docs/STUDIO_SPEC.md` **1.14.0** (2026-12-10), решения **D26–D33** |
 | Локальные гейты | Канонические — **Release + ASan `ctest` на удалённой Linux-машине** (SSH-таргет `<build-user>@<build-host>` — адрес и логин в приватной заметке, в `docs/` не переносятся), каталоги `~/projects/raw-radio/{src,build,build-asan,verify,artifacts}`. Локальная сборка на Mac **разрешена и проверена** (`scripts/local-macos-build.sh`: Ninja, `build-macos/`, `taskpolicy -b` + `nice -n 20`, `-j 2`, ccache). Замер на Apple Silicon (10 ядер/16 ГБ), **не норматив**: холодная сборка 264 целей **49 мин 13 с** при `-j 2` (configure 105 с, `build-macos` ≈225 МБ), инкремент после правки 15 целей **336 с**, без изменений **2 с**; для инкремента рекомендуется `--jobs 4`. На Mac: `--test` — быстрый device-free набор (unit-бинарь + `concert_check_helpers` + `ui_ascii`, `CTEST_FAST_TIMEOUT=300`), `--test-all` — полный `ctest` (`CTEST_TIMEOUT=900`), integration-сьют виснет без CoreAudio-контекста и гоняется на Linux-машине. Это **смоук**, не гейт и не замена Linux-прогону |
 | CTest | **12 тестов** (2 бинаря `test_studio`/`test_integration` + 10 headless-хелперов, включая device-independent `raw_radio_studio_concert_check_helpers`; `grep -c add_test CMakeLists.txt` = 12) |
 
-Прогон на `3c2e925` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **12/12** и
-ASan **12/12**; unit **144** кейса, integration **165** кейсов (3092 assertions). Предыдущие прогоны:
+Прогон на `52dc88a` **по отчёту агента** (в этом хендоффе не перепроверялся): Release **12/12** и
+ASan **12/12**; unit **145** кейсов, integration **167** кейсов. Предыдущие прогоны: `3c2e925` —
+unit 144 / integration 165;
 `94d5906` — 11/11, unit 144 / integration 164; `915bb86` — unit 143 / integration 160.
 Прежние «10 тестов / unit 112 / integration 121» относились к состоянию до `d5caf07` (тогда в
 `CMakeLists.txt` было 10 `add_test`) и в текущем дереве недействительны. Любая цифра перед
@@ -79,6 +80,8 @@ ASan **12/12**; unit **144** кейса, integration **165** кейсов (3092 
 | **R4b cleanup-ниты** | Восемь нитов `approve`-раунда, без изменения аудио-поведения: тест-хук прохода **сбрасывается** в начале каждого `configureTracks` (проверено откатом старой строки — тест падает с `CHECK(2 == 0)`); `applyMonitoringToDevices(bool)` заменён на `forceDeviceMonitorOff()` **без `on`-ветки** (мёртвые хелперы удалены); routing **prune** после `adoptConcertInputModel` (нет `REC`-ячеек вне сессии); `channelCount` аудита — из плана/модели, а не `concertPairs.size()*2`; схемный merge аудита сохраняет чужие ключи (`session` тейк-сайдкара переживает правку); `setInputTrackModel` копирует `previousTracks`; комментарий про нормализацию честный вместо «pass unchanged». Гейты **12/12**, CI `48649607253`; **`approve` на `3c2e925`** | `55de332` |
 | **R4b CTest #12** | `raw_radio_studio_concert_check_helpers` (#5 в списке CTest) — device-independent unittest-обвязка skip-классификатора, **13 кейсов** на `3c2e925` (**17** после `0832ac5`). Классификатор (`1930de3`) теперь понимает «мало каналов»: skip с причиной `needs 2 input channels, device exposes 1`, реальные падения остаются fail; `--expect-skip` больше не no-op — CMake-кейсы `*_skip` падают с **exit 3**, если skip не случился. Итого CTest **11 → 12** | `3c2e925`, `1930de3` |
 | **R4b hygiene-пакет** | Закрыты `approve`-миноры ревью `3c2e925`: сброс тест-хука прохода перенесён **в первую строку** `configureTracks` (выше всех early-out; проверено откатом в обе стороны — вниз под `edit == nullptr` и возврат `monitoringEnabled ? on : off` по очереди валят ассерт); классификатор концерта **сужен** до точных фраз бинаря — конфиг-отказ (`no input device assigned yet`) теперь **FAIL**, а не «нет звуковой карты» (два кейса это пинят); `--expect-skip` = honest assert (настоящий skip → 0, pass/fail → **exit 3**); удалён мёртвый код `expect_skip`; битый/чужой `studio/notes.json` сохраняется как `.bak.<UTC>` (новейшие 5) с предупреждением и переносом нечитаемых блоков; комментарий про `sparse plan` исправлен. CTest #12 → **17 кейсов**, гейты **12/12**, CI **`48660681842`**; дельта-ревью `3c2e925..0832ac5` — **`approve` на `0832ac5`** (7 миноров — follow-up, не fixed) | `0832ac5` |
+| **S1 UI R4b** | `Rec` / `-> Track` / `Mon` (+ уровень −60…+6 дБ, шаг 0.5) в строке Inputs; `src/ui/RoutingListModel.{h,cpp}` — чистые хелперы состояния/шага; тонкий live-API `Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`; один persist на drag; ячейка OFF остаётся на месте и включается обратно | `5a5a04c` |
+| **S1 fixes (ревью)** | Честный текст `Rec` («assigns the record channel… until REC feeds the take writer, recording follows the arm»); повторное включение disabled-ячейки; компактные строки **40 px** (было 30; при панели 280 px видно 5 полных строк); свежесть аудит-копии; `save()` отложен до конца прохода (mid-pass) | `52dc88a` |
 
 Что реально есть в дереве сейчас: `src/studio/{RoutingModel,MonitorLimiterPlugin,TrackGainStagePlugin,StemsExport,WavExport,WavRepair,GainStageHints}.*`,
 `src/ui/{StemSelection,CompactMeters,InputMenuModel,TimelineViewState}.*`. Чего **нет**:
@@ -115,6 +118,12 @@ early-out'ов и проверен откатом в обе стороны; су
 `EPIC9_GAPS.md` §5.4b «R4b follow-ups». Оговорка: любой следующий коммит аннулирует `approve`;
 стадийная приёмка R4b-6 открыта.
 
+**S1 UI R4b `5a5a04c` + правки `52dc88a`.** Первый UI-пакет маршрутизации: списки `Rec` / `-> Track` /
+`Mon` (+ уровень) в строке Inputs, тонкий live-API, один persist на drag; правки ревью — честные
+формулировки `Rec`, повторное включение disabled-ячейки, строки 40 px, свежесть аудита, отложенный
+`save()` mid-pass. Гейты **12/12** (unit 145 / integration 167), CI **`48681854331`**. Идёт
+**дельта-ревью `5a5a04c..52dc88a`** — `approve` на `52dc88a` **нет**.
+
 **Последствие для сборки (ограничение, не дефект).** После снятия device-monitor единственный путь
 мониторинга входа — `MON`-шина, а UI пока не умеет создавать `MON`-ячейки: в сборке до S1 кнопка
 `Monitor` даёт **тишину**, кроме пресета `Overdub 1 mic` (он заводит `IN 1 → MON`). Ячейки появятся
@@ -149,8 +158,8 @@ inside the pass; аудит-копия для живой recording-сессии)
 
 | Очередь | Работа | Требования | Файлы (план) |
 |---------|--------|-----------|--------------|
-| 0 | **Фикс-пакеты доставлены и приняты ревью** (`915bb86`, `94d5906`, `3c2e925`, **`0832ac5`**), гейты **12/12**, CI `48660681842` (§3/§4). Семь миноров hygiene-ревью — **follow-up, не fixed** (`EPIC9_GAPS.md` §5.4b «R4b follow-ups») | FR-RTM-14, D33 | — |
-| **S1 — в работе** | **UI R4b:** списки `→ Rec` / `→ Track ▾` / `→ Mon` (+уровень) в строке Inputs + **тонкий live-API маршрутизации** (создание/правка `MON`-ячеек из UI, чтобы кнопка `Monitor` перестала быть немой без пресета) | FR-RTM-10, 11 | `src/ui/InputsTracksPanel.*`, `RoutingModel.*`, `Session.*` |
+| 0 | **Закрыть дельта-ревью `5a5a04c..52dc88a`** (S1 UI R4b): гейты **12/12**, CI `48681854331`, `approve` пока нет | FR-RTM-10 | — |
+| 1 | **REC → take writer** (следующий пакет, FR-RTM-3): писатель читает `REC`-ячейки, `post-trim`, один источник на канал; до него запись идёт по `Arm` | FR-RTM-3/9 | `Session.*`, рекордер |
 | **S2** | **Оверлей Monitor** — немодальный, по кнопке `Monitor`: источники + уровень −60…+6 дБ шаг 0.5 + mute | FR-RTM-11 | новый `MonitorPanel.*` |
 | **S3** | **Общий уровень монитора** — один на все источники, −60…+6 дБ | FR-RTM-11 | `Session.*`, `MonitorPanel.*` |
 | **S4** | **`Monitor on/off` в строке трека** (TrackRow стрипа) | FR-RTM-10 | `MixerPanel.*` |
@@ -237,11 +246,16 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
    время прохода; `enforceDeviceMonitorOff()` вне прохода остаётся страховкой.
 9. Точность `--bench-project` частичная: `scrollFps`/`zoomOpsPerSec` — тайминги view-функций, не
    рендера; SLA на 18-канальной 56-минутной фикстуре **не замерен** (NFR-MM-1…4 не приняты).
-10. **Монитор в сборках до S1 UI R4b — только через пресет `Overdub 1 mic`.** Так как device-monitor
-    для входов снят (`94d5906`), единственный путь мониторинга входа — `MON`-шина, а UI пока не умеет
-    создавать `MON`-ячейки (списков `Rec`/`Track`/`Mon` нет). Поэтому кнопка `Monitor` в этих сборках
-    даёт **тишину**, если не выбран пресет `Overdub 1 mic` (он заводит `IN 1 → MON`). Это ограничение
-    сборки, а не дефект: ячейки появятся вместе со списками (`Rec`/`Track`/`Mon`), очередь §5, шаг 1.
+10. **Монитор: с S1 `MON`-ячейку можно создать вручную** — в строке Inputs есть `Mon` (+ уровень
+    −60…+6 дБ, шаг 0.5); вход слышен, **если ячейка включена и мониторинг включён** (сама ячейка
+    монитор не включает). Без ячейки кнопка `Monitor` по-прежнему даёт тишину, кроме пресета
+    `Overdub 1 mic`. Трековый `Mon` (`Monitor on/off + level` в стрипе) и общий уровень — S4/S3.
+    Device-monitor для входов не используется (`94d5906`) — это ограничение сборки, не дефект.
+11. **`Rec` назначает канал записи, но запись пока идёт по arm.** `REC`-ячейки принимает модель и
+    показывает/правит UI (`5a5a04c`, `52dc88a`), однако **take writer их не читает**: рекордер
+    пишет по `Arm` / `IN→TRK`. Пакет **REC → take writer** — следующий по плану (до S2/S4); до него
+    «один источник на канал, `post-trim`» — контракт модели, а не поведение рекордера. Формулировки
+    в доках и в тултипе `Rec` именно такие; «records» про REC не пишем.
 
 ## 9. Тест-сессии (проверено на месте, 2026-12-10)
 
@@ -275,6 +289,9 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
   `--test`: **3/3 passed за ~3.1 с**, сборка — `ninja: no work to do`, весь запуск ≈12 с.
 - этот пакет — CTest **12** (`55de332`/`3c2e925`), skip-классификатор `1930de3` (skip при нехватке
   каналов, `--expect-skip` → exit 3), правило про mtime при `rsync` на сборочную машину.
+- `3b1c2ff` — `approve` на `0832ac5`, follow-up'ы (7 миноров) в `EPIC9_GAPS.md` §5.4b.
+- `5a5a04c`/`52dc88a` — S1 UI R4b (`Rec`/`Track`/`Mon` в Inputs), дельта-ревью идёт; разрыв
+  `REC`↔take writer зафиксирован в `EPIC9_GAPS.md` §5.4b (R4b-9).
 
 Осталось:
 
@@ -292,9 +309,15 @@ RRS_DEBUG_GUI=1 open -a raw-radio-studio                      # запуск с 
 
 ## 11. Факты и проверки, на которых построен файл
 
-- `git rev-parse --short HEAD` → `3c2e925`; `git show --stat` по `3c2e925`, `55de332`, `1930de3`,
-  `94d5906` и `915bb86` — состав пакетов (`src/studio/*`, `tests/*`, `CMakeLists.txt`,
-  `docs/EPIC9_GAPS.md`).
+- `git rev-parse --short HEAD` → `52dc88a`; `git show --stat` по `52dc88a`, `5a5a04c` (S1 UI R4b),
+  `3c2e925`, `55de332`, `1930de3`, `94d5906` и `915bb86` — состав пакетов (`src/ui/*`,
+  `src/studio/*`, `tests/*`, `CMakeLists.txt`, `docs/EPIC9_GAPS.md`).
+- `src/ui/RoutingListModel.h` — `recordStateFor` / `trackForInput` / `nextFreeRecordChannel` /
+  `monitorCellFor` / `stepMonitorLevel`; `src/ui/InputsTracksPanel.cpp` — тултип `Rec` «Until REC feeds
+  the take writer, recording follows the arm (IN -> track)»; `Session.h` — `updateRoutingSend`,
+  `updateMonitorLevel`, `persistRoutingState`; `InputsTracksPanel.h` — `preferredHeight = 280`.
+- CI: `48681854331` → `success`, `headSha = 52dc88a` (macos/ubuntu/asan 12/12); ранее `48660681842`
+  на `0832ac5`.
 - `git show 55de332` — восемь нитов (хук прохода, `forceDeviceMonitorOff()`, prune после `adopt`,
   `channelCount`, схемный merge, копия `previousTracks`, комментарий про нормализацию);
   `git show 1930de3` — `tests/concert_check_helpers.py` + `test_concert_check_helpers.py`
