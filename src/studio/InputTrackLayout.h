@@ -72,20 +72,23 @@ namespace rrs::inputpanel
     // R4b / S1: the SECOND line of an input row carries the routing lists of
     // FR-RTM-10 — `Rec` (IN -> REC), `Track` (IN -> TRK) and `Mon` + level
     // (IN -> MON). Fixed widths, and the row's minimum width covers both lines, so a
-    // narrow list scrolls instead of clipping a control away.
-    inline constexpr int inputRowLineHeight = 26;
+    // narrow list scrolls instead of clipping a control away. Two 20 px lines keep the
+    // row at 40 px (a two-line row must not cost three single-line rows of scrolling:
+    // at the panel's 280 px ≈5 rows are visible instead of 4).
+    inline constexpr int inputRowLineHeight = 20;
     inline constexpr int rowRecWidth = 48;
+    inline constexpr int rowTrackLabelWidth = 34;
     inline constexpr int rowTrackWidth = 148;
     inline constexpr int rowMonWidth = 52;
-    inline constexpr int rowMonLevelWidth = 130;
+    inline constexpr int rowMonLevelWidth = 138;
     inline constexpr int rowBadgeWidth = 64;
 
     struct InputRowColumns
     {
         // Line 1: identity + capture (number, remove, On, role, trim, clip, Arm, meter).
         juce::Rectangle<int> number, enabled, role, trim, clip, arm, meter, remove;
-        // Line 2: the routing lists (Rec, -> Track, Mon, level, badge).
-        juce::Rectangle<int> rec, toTrack, mon, monLevel, badge;
+        // Line 2: the routing lists (Rec, `Track` label + combo, Mon, level, badge).
+        juce::Rectangle<int> rec, trackLabel, toTrack, mon, monLevel, badge;
         int requiredWidth = 0;
         /** Height the row needs for BOTH lines (`inputRowLineHeight * 2`). */
         int requiredHeight = 0;
@@ -101,15 +104,16 @@ namespace rrs::inputpanel
         const auto line1 = rowHorizontalPadding + rowNumberWidth + rowEnabledWidth + roleWidth
                          + rowTrimWidth + rowClipWidth + rowArmWidth + rowMeterWidth
                          + rowRemoveWidth + rowGap * 7;
-        const auto line2 = rowHorizontalPadding + rowRecWidth + rowTrackWidth + rowMonWidth
-                         + rowMonLevelWidth + rowBadgeWidth + rowGap * 4;
+        const auto line2 = rowHorizontalPadding + rowRecWidth + rowTrackLabelWidth
+                         + rowTrackWidth + rowMonWidth + rowMonLevelWidth + rowBadgeWidth
+                         + rowGap * 5;
 
         return juce::jmax (line1, line2);
     }
 
     /** Lays out one input row over two lines:
         line 1 — number | × | On | role | trim | clip | Arm | METER,
-        line 2 — Rec | → Track | Mon | level | badge.
+        line 2 — Rec | Track | → Track | Mon | level | badge.
         The Remove (×) sits near the LEFT so it is always visible (the old trailing
         × scrolled off-screen and the owner could not remove old inputs); the meter
         never overlaps Arm (explicit 90 px column). A row given only one line of
@@ -140,11 +144,17 @@ namespace rrs::inputpanel
 
         auto controls = line2.reduced (rowHorizontalPadding / 2, 0);
 
-        columns.rec      = controls.removeFromLeft (rowRecWidth);      controls.removeFromLeft (rowGap);
-        columns.toTrack  = controls.removeFromLeft (rowTrackWidth);    controls.removeFromLeft (rowGap);
-        columns.mon      = controls.removeFromLeft (rowMonWidth);      controls.removeFromLeft (rowGap);
-        columns.monLevel = controls.removeFromLeft (rowMonLevelWidth);  controls.removeFromLeft (rowGap);
-        columns.badge    = controls.removeFromLeft (rowBadgeWidth);
+        columns.rec        = controls.removeFromLeft (rowRecWidth);
+        controls.removeFromLeft (rowGap);
+        columns.trackLabel = controls.removeFromLeft (rowTrackLabelWidth);
+        controls.removeFromLeft (rowGap);
+        columns.toTrack    = controls.removeFromLeft (rowTrackWidth);
+        controls.removeFromLeft (rowGap);
+        columns.mon        = controls.removeFromLeft (rowMonWidth);
+        controls.removeFromLeft (rowGap);
+        columns.monLevel   = controls.removeFromLeft (rowMonLevelWidth);
+        controls.removeFromLeft (rowGap);
+        columns.badge      = controls.removeFromLeft (rowBadgeWidth);
 
         return columns;
     }

@@ -213,6 +213,17 @@ namespace rrs::routing
         return false;
     }
 
+    bool RoutingModel::setSendEnabled (Receiver receiver, const Source& source, bool enabled)
+    {
+        if (auto* s = const_cast<Send*> (findSend (receiver, source)))
+        {
+            s->enabled = enabled;
+            return true;
+        }
+
+        return false;
+    }
+
     bool RoutingModel::setMonitorLevel (const Source& source, float gainDb)
     {
         if (auto* s = const_cast<Send*> (findSend (Receiver::MON, source)))

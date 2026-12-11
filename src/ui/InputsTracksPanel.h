@@ -50,8 +50,9 @@ namespace rrs
         void onInputRole (int hardwareInput, const juce::String& role);
         void onInputArmed (int hardwareInput, bool shouldArm);
         void onInputTrim (int hardwareInput, float db, bool persist = true);
-        /** R4b / S1 lists (FR-RTM-10): `Rec` — give this input its own record channel
-            (IN -> REC, post-trim). Off removes the cell. */
+        /** R4b / S1 lists (FR-RTM-10): `Rec` — assign this input its record channel
+            (IN -> REC, post-trim). Off DISABLES the cell (it keeps its place and level),
+            so switching it back on is not a duplicate. */
         void onInputRec (int hardwareInput, bool shouldRecord);
         /** `-> Track`: assign this input to a MODEL track (0 = None, i.e. unbind the
             first track pointing at it). One input on two tracks stays legal (duplicate
@@ -63,6 +64,8 @@ namespace rrs
         /** MON level for this input. `persist` only on mouse-up / a final action: a
             drag edits the live model and writes the session ONCE at the end. */
         void onInputMonitorLevel (int hardwareInput, float db, bool persist);
+        /** The mouse-up of a level drag: the row's single session write. */
+        void onInputMonitorDragEnd (int hardwareInput, float db);
         /** Remove an input from the list entirely (old experiments otherwise keep
             inputs 1/2/13 enabled forever). Bound tracks become None. */
         void onInputRemove (int hardwareInput);

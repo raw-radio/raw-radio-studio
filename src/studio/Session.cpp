@@ -7095,6 +7095,7 @@ namespace rrs
         monitorGateEnabled = true;
         monitorGateActive = false;
         monitorApplyPending = false;
+        routingSavePending = false;
 
         // P0: a closed session must SILENCE the monitor bus. The Session object
         // lives on ("No session"), and its InputTap keeps summing input into the
@@ -7680,47 +7681,64 @@ namespace rrs
             return false;
         }
 
-        routing::Validation validation;
-        const bool ok = send.receiver == routing::Receiver::MON
-                            ? routingModel.upsertMonitorSend (send, &validation)
-                            : routingModel.addSend (send, &validation);
+        juce::String refusal;
 
-        if (! ok)
+        if (send.receiver == routing::Receiver::MON)
+        {
+            // One MON cell per source: upsert keeps level/tap/mute consistent.
+            routing::Validation validation;
+
+            if (! routingModel.upsertMonitorSend (send, &validation))
+                refusal = validation.error;
+        }
+        else if (const auto* existing = routingModel.findSend (send.receiver, send.source))
+        {
+            // A stored REC/MAIN cell is never re-added:
+            //  * OFF disables it (the lists UI keeps the cell with its place/level), an
+            //    already-disabled cell simply stays off;
+            //  * ON for an ENABLED cell is the duplicate the model must refuse;
+            //  * ON for a DISABLED cell switches it back on with its stored place.
+            if (! send.enabled)
+            {
+                if (existing->enabled)
+                    routingModel.setSendEnabled (send.receiver, send.source, false);
+            }
+            else if (existing->enabled)
+            {
+                refusal = "duplicate-send";
+            }
+            else
+            {
+                // Validate a normalised copy through the model first: an illegal
+                // tap/source is refused exactly like a fresh cell would be.
+                routing::RoutingModel validated;
+                routing::Validation validation;
+
+                if (! validated.addSend (send, &validation))
+                    refusal = validation.error;
+                else
+                    routingModel.setSendEnabled (send.receiver, send.source, true);
+            }
+        }
+        else
+        {
+            routing::Validation validation;
+
+            if (! routingModel.addSend (send, &validation))
+                refusal = validation.error;
+        }
+
+        if (refusal.isNotEmpty())
         {
             // The model's own code, so a caller/test can match it exactly
             // (`duplicate-send`, `bad-level`, `bad-tap`, `bad-source`).
-            lastError = validation.error.isNotEmpty() ? validation.error
-                                                      : juce::String ("rejected-send");
-            dbg ("routing: cell refused (" + lastError + ")");
+            lastError = refusal;
+            dbg ("routing: cell refused (" + refusal + ")");
             return false;
         }
 
         clearLastError();
-        refreshMonitorMix();
-        sendChangeMessage();
-
-        if (persist)
-            persistRoutingState();
-
-        return true;
-    }
-
-    bool Session::removeRoutingSend (routing::Receiver receiver, const routing::Source& source,
-                                     bool persist)
-    {
-        if (edit == nullptr)
-        {
-            lastError = "Open a session first.";
-            return false;
-        }
-
-        if (! routingModel.removeSend (receiver, source))
-        {
-            lastError = "bad-source";
-            return false;
-        }
-
-        clearLastError();
+        markRoutingEdited();
         refreshMonitorMix();
         sendChangeMessage();
 
@@ -7738,21 +7756,16 @@ namespace rrs
             return false;
         }
 
-        // A level needs its cell: creating one here would hide a cell behind a fader.
-        if (routingModel.findSend (routing::Receiver::MON, source) == nullptr)
+        // A level needs its cell: `setMonitorLevel` only edits an existing MON cell
+        // (creating one here would hide a cell behind a fader).
+        if (! routingModel.setMonitorLevel (source, gainDb))
         {
             lastError = "bad-source";
             return false;
         }
 
-        // `setMonitorLevel` snaps to the frozen 0.5 dB grid and clamps -60…+6.
-        if (! routingModel.setMonitorLevel (source, gainDb))
-        {
-            lastError = "bad-level";
-            return false;
-        }
-
         clearLastError();
+        markRoutingEdited();
         refreshMonitorMix();
         sendChangeMessage();
 
@@ -7762,13 +7775,45 @@ namespace rrs
         return true;
     }
 
+    void Session::markRoutingEdited()
+    {
+        // The audit copy's provenance follows the LIVE state: a cell edit invalidates
+        // "this came from preset X" (`manual`) and refreshes the timestamp, so
+        // `studio/notes.json` never shows a `changedAt` from an older action.
+        lastRoutingPresetName = "manual";
+        lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
+    }
+
     void Session::persistRoutingState()
     {
         if (edit == nullptr)
             return;
 
+        if (lastRoutingChangedAt.isEmpty())
+            lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
+
         storeRoutingInEdit();
         writeRoutingAuditCopy();
+
+        // Same rule as the input trim (`setInputTrimDb`): the state lives in the Edit
+        // immediately, but rewriting the whole `.tracktionedit` mid-take is needless
+        // I/O — and a routing edit must never disturb a pass (FR-RTM-13). The save is
+        // applied as soon as the transport is idle (`applyPendingRoutingSave`).
+        if (isRecording() || modelTakeActive)
+        {
+            routingSavePending = true;
+            return;
+        }
+
+        save();
+    }
+
+    void Session::applyPendingRoutingSave()
+    {
+        if (! routingSavePending || edit == nullptr || isRecording() || modelTakeActive)
+            return;
+
+        routingSavePending = false;
         save();
     }
 
@@ -10302,6 +10347,9 @@ namespace rrs
         // Item 4: a model change deferred during a take is applied as soon as the
         // transport is no longer recording (covers engine-side stops too).
         applyPendingModelChanges();
+
+        // A routing save deferred mid-take is written once the transport is idle.
+        applyPendingRoutingSave();
 
         // Arming can only complete once the engine built its wave-device list.
         if (concertArmPending && concertRecorder != nullptr && ! isRecording())

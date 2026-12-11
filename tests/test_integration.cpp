@@ -3928,16 +3928,24 @@ TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per 
     REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
 
     // A fresh session is SEEDED (`studioDefault(2)`): REC 1,2 + MAIN 1 already exist.
-    // Clear input 1's cell so the row starts from "does not record" (this also pins the
-    // ordinals: the cell of input 2 moves down to channel 1).
+    // Switch input 1's cell OFF (the lists UI's `Rec` off is a DISABLED cell, kept with
+    // its place) so the row starts from "does not hold a record channel". The ordinals
+    // follow the ENABLED cells, so input 2 moves down to channel 1.
     REQUIRE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
              != nullptr);
-    REQUIRE (session.removeRoutingSend (Receiver::REC, { SourceKind::Input, 1 },
-                                        /*persist*/ false));
+
+    Send recOff;
+    recOff.receiver = Receiver::REC;
+    recOff.source = { SourceKind::Input, 1 };
+    recOff.tap = Tap::PostTrim;
+    recOff.enabled = false;
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ false));
+
     CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
     CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 2).recordChannel == 1);
 
-    // --- Rec ON: one cell, post-trim, exactly one write -------------------------
+    // --- Rec ON: re-enables the SAME cell (not a duplicate), one write --------
     const auto savesBeforeRec = session.getSaveInvocationCountForTest();
 
     Send rec;
@@ -3948,7 +3956,11 @@ TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per 
     REQUIRE (session.updateRoutingSend (rec, /*persist*/ true));
     CHECK (session.getSaveInvocationCountForTest() == savesBeforeRec + 1);
     CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
-    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).recordChannel == 2);
+    // Re-enabling restores the cell's ORIGINAL place: input 1 is channel 1 again (it
+    // comes first in the list) and input 2 moves back to 2.
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).recordChannel == 1);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 2).recordChannel == 2);
+    CHECK (session.getRoutingModel().sendsFor (Receiver::REC).size() == 2);   // no second cell
 
     // --- a duplicate REC is refused by the model, with its code ----------------
     session.clearLastError();
@@ -3998,10 +4010,10 @@ TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per 
     CHECK (reopened->enabled);
     CHECK (reopened->gainDb == doctest::Approx (-12.5f));
 
-    // --- Rec OFF removes the cell; Mon OFF keeps the level --------------------
-    REQUIRE (session.removeRoutingSend (Receiver::REC, { SourceKind::Input, 1 },
-                                        /*persist*/ true));
+    // --- Rec OFF disables the cell (it keeps its place); Mon OFF keeps the level
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
     CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
 
     const auto monOff = rrs::routinglist::monitorToggleSend (session.getRoutingModel(),
                                                        { SourceKind::Input, 1 }, false);
@@ -4012,6 +4024,22 @@ TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per 
     REQUIRE (offCell != nullptr);
     CHECK_FALSE (offCell->enabled);
     CHECK (offCell->gainDb == doctest::Approx (-12.5f));
+
+    // --- the audit copy's provenance follows the LIVE state --------------------
+    // A cell edit is not a preset: `preset` becomes `manual` and `changedAt` is
+    // refreshed, so `studio/notes.json` never shows a stale timestamp.
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    auto* notesObject = notes.getDynamicObject();
+    REQUIRE (notesObject != nullptr);
+
+    const auto audit = notesObject->getProperty ("routing").getDynamicObject();
+    REQUIRE (audit != nullptr);
+    CHECK (audit->getProperty ("preset").toString() == "manual");
+    CHECK (audit->getProperty ("changedAt").toString().isNotEmpty());
+    CHECK (audit->getProperty ("source").toString() == "edit");
 
     // --- TRK -> MON is accepted by the model but makes NO sound yet (S4) ------
     Send trackMon;
@@ -4381,6 +4409,11 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
     panel.setSize (900, 500);
     panel.refreshStructure();
 
+    // Bind the seeded model track to its engine track FIRST, so the `-> Track` action
+    // below cannot append a track (which saves on its own) and the "one write per
+    // action" assertion is about the routing list only.
+    REQUIRE (session.applyInputTrackModelToEngine());
+
     // `Mon` on: the cell goes in, monitoring stays OFF (FR-RTM-13).
     panel.onInputMon (1, true);
     REQUIRE (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
@@ -4403,34 +4436,47 @@ TEST_CASE ("routing lists: the Inputs row handlers write the session once per ac
                                                { rrs::routing::SourceKind::Input, 1 })->gainDb
            == doctest::Approx (-15.0f));
 
-    // Mouse-up: exactly ONE write for the whole drag.
-    panel.onInputMonitorLevel (1, db, /*persist*/ true);
+    // Mouse-up (`onDragEnd` of the slider, i.e. the handler the row calls): exactly ONE
+    // write for the whole drag, and a second drag-end without a new value writes nothing.
+    panel.onInputMonitorDragEnd (1, db);
     CHECK (session.getSaveInvocationCountForTest() == beforeDrag + 1);
 
-    // `Rec` off/on through the row handler: one write each, and no duplicates.
+    // `Rec` off DISABLES the cell (kept), on re-enables the SAME one: one write each,
+    // no duplicate.
     const auto beforeRec = session.getSaveInvocationCountForTest();
     panel.onInputRec (1, false);   // the seed has REC 1
     CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
     panel.onInputRec (1, true);
     CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (session.getRoutingModel().sendsFor (rrs::routing::Receiver::REC).size() == 2);
     CHECK (session.getSaveInvocationCountForTest() == beforeRec + 2);
 
+    // A stale toggle (ON while the cell is already enabled) is the model's duplicate.
     const auto afterRec = session.getSaveInvocationCountForTest();
-    panel.onInputRec (1, true);    // already records: the model refuses the duplicate
+    panel.onInputRec (1, true);
     CHECK (session.getLastError() == "duplicate-send");
     CHECK (session.getSaveInvocationCountForTest() == afterRec);   // nothing written
 
-    // `-> Track` assigns the input to a MODEL track (None unbinds it again).
+    // `-> Track` assigns the input to a MODEL track (None unbinds it again): exactly
+    // one write per action (`setInputTrackModel`; the engine apply does not save).
     const auto beforeTrack = session.getSaveInvocationCountForTest();
     panel.onInputTrack (1, 1);
     CHECK (session.getInputTrackModel().findTrack (1) != nullptr);
     CHECK (session.getInputTrackModel().findTrack (1)->inputHardware == 1);
-    CHECK (session.getSaveInvocationCountForTest() > beforeTrack);   // setInputTrackModel saves
+    CHECK (session.getSaveInvocationCountForTest() == beforeTrack + 1);
 
+    const auto beforeNone = session.getSaveInvocationCountForTest();
     panel.onInputTrack (1, 0);     // None
     const auto* unbound = session.getInputTrackModel().findTrack (1);
     const bool unboundIsNone = unbound == nullptr || unbound->inputHardware == 0;
     CHECK (unboundIsNone);
+
+    // An input -> None change also re-runs the engine mapping
+    // (`setTrackInputMapping` -> `configureTracks` + its own save), so this action
+    // writes twice: the model setter and the re-apply. Bounded and deterministic, not
+    // per tick.
+    CHECK (session.getSaveInvocationCountForTest() == beforeNone + 2);
 
     session.close();
 }

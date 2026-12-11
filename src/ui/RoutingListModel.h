@@ -54,8 +54,12 @@ namespace rrs::routinglist
 
             const bool mine = send.source.index == hardwareInput;
 
-            // The record channel is the ordinal among the ENABLED cells, so a disabled
-            // cell never shifts the channel another input reports.
+            // The record channel is the ordinal among the ENABLED cells, so a DISABLED
+            // cell does NOT hold a channel: switching it off moves the enabled cells
+            // below it down by one number (the unit test pins REC 3 disabled ->
+            // REC 7 reports channel 1 instead of 2), and re-enabling it moves them
+            // back. The disabled cell itself stays in the list (`cells`) so the row's
+            // `Rec` toggle can switch it on again instead of losing its place.
             if (send.enabled)
                 ++enabledChannels;
 

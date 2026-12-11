@@ -193,6 +193,13 @@ namespace rrs::routing
         bool setMonitorLevel (const Source&, float gainDb);
         bool setMonitorMute (const Source&, bool mute);
 
+        /** Enables/disables an EXISTING cell of any receiver (the lists UI keeps a
+            REC cell when its control goes off, and switches it back on later — the
+            stored level/tap/place are reused instead of re-adding the cell, which
+            `addSend` would refuse as a duplicate). Returns false when there is no such
+            cell. */
+        bool setSendEnabled (Receiver, const Source&, bool enabled);
+
         juce::var toVar() const;
         bool fromVar (const juce::var&, juce::String& error);
 

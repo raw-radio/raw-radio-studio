@@ -82,10 +82,17 @@ namespace rrs
 
             // --- R4b / S1: the routing lists (FR-RTM-10) --------------------------
             rec.setButtonText ("Rec");
-            rec.setTooltip ("Give this input its own record channel (IN -> REC, "
-                            "post-trim: the file depends on the trim only)");
+            rec.setTooltip ("Assigns the record channel of this input (IN -> REC, "
+                            "post-trim). Until REC feeds the take writer, recording "
+                            "follows the arm (IN -> track).");
             rec.onClick = [this] { panel.onInputRec (hw, rec.getToggleState()); };
             addAndMakeVisible (rec);
+
+            trackLabel.setText ("Track", juce::dontSendNotification);
+            trackLabel.setFont (brand::monoRegular (11.0f));
+            trackLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+            trackLabel.setJustificationType (juce::Justification::centredLeft);
+            addAndMakeVisible (trackLabel);
 
             assignTo.setTooltip ("Track that records this input (None = not assigned). "
                                  "One input may feed two tracks (duplicate take).");
@@ -104,7 +111,8 @@ namespace rrs
 
             monLevel.setSliderStyle (juce::Slider::LinearHorizontal);
             monLevel.setRange (-60.0, 6.0, 0.5);
-            monLevel.setTextBoxStyle (juce::Slider::TextBoxRight, true, 44, 16);
+            monLevel.setTextBoxStyle (juce::Slider::TextBoxRight, true, 56, 16);
+            monLevel.setTextValueSuffix (" dB");
             monLevel.setTooltip ("Monitor level for this input (-60...+6 dB, 0.5 dB steps)");
             monLevel.onValueChange = [this]
             {
@@ -256,6 +264,7 @@ namespace rrs
             const auto controls = [] (juce::Rectangle<int> r) { return r.reduced (0, 2); };
 
             rec.setBounds (controls (columns.rec));
+            trackLabel.setBounds (controls (columns.trackLabel));
             assignTo.setBounds (controls (columns.toTrack));
             mon.setBounds (controls (columns.mon));
             monLevel.setBounds (controls (columns.monLevel));
@@ -286,14 +295,15 @@ namespace rrs
 
         // R4b / S1 routing lists (FR-RTM-10).
         juce::ToggleButton rec;
+        juce::Label trackLabel;       ///< ASCII `Track` label in front of the combo
         juce::ComboBox assignTo;      ///< None + one item per MODEL track (`index + 1`)
         juce::ToggleButton mon;
         juce::Slider monLevel;        ///< -60…+6 dB, 0.5 dB steps
         juce::Label routingBadge;
-        std::vector<int> offeredTracks;   ///< model track indices the combo currently holds
+        std::vector<std::pair<int, juce::String>> offeredTracks;   ///< what the combo shows
         /** A monitor-level change sits in the live model but is not persisted yet.
             `onValueChange` fires per drag step AND once more around the release, so the
-            flag keeps exactly ONE session write per drag (measured: a 25-step drag
+            flag keeps exactly ONE session write per drag (measured: a 30-step drag
             persists once, on mouse-up). */
         bool levelDirty = false;
 
@@ -303,34 +313,35 @@ namespace rrs
                 return;
 
             levelDirty = false;
-            panel.onInputMonitorLevel (hw, (float) monLevel.getValue(), /*persist*/ true);
+            panel.onInputMonitorDragEnd (hw, (float) monLevel.getValue());
         }
 
-        /** Rebinds the `-> Track` combo ONLY when the track list changed: clearing it
-            every 20 Hz tick would close an open popup and cancel a selection. */
+        /** Rebinds the `-> Track` combo when the list CHANGED — by index AND by name, so
+            a renamed track does not keep its stale label (a rebuild every 20 Hz tick
+            would close an open popup, so it is diffed). `None` is always present, even
+            when the model has no tracks yet. */
         void refreshTrackItems (const InputTrackModel& model)
         {
-            std::vector<int> indices;
-            indices.reserve (model.getTracks().size());
+            std::vector<std::pair<int, juce::String>> wanted;
+            wanted.reserve (model.getTracks().size());
 
             for (auto& track : model.getTracks())
-                indices.push_back (track.index);
+                wanted.emplace_back (track.index,
+                                     track.name.isNotEmpty()
+                                         ? track.name
+                                         : juce::String ("Track ") + juce::String (track.index));
 
-            if (indices == offeredTracks)
+            if (wanted == offeredTracks)
                 return;
 
-            offeredTracks = indices;
+            offeredTracks = wanted;
             assignTo.clear (juce::dontSendNotification);
             assignTo.addItem ("None", 1);
 
-            for (auto& track : model.getTracks())
-            {
-                const auto name = track.name.isNotEmpty() ? track.name
-                                                          : juce::String ("Track ")
-                                                                + juce::String (track.index);
-                assignTo.addItem (juce::String ("-> ") + juce::String (track.index) + " " + name,
-                                  track.index + 1);
-            }
+            for (auto& entry : wanted)
+                assignTo.addItem (juce::String ("-> ") + juce::String (entry.first) + " "
+                                      + entry.second,
+                                  entry.first + 1);
         }
     };
 
@@ -772,38 +783,36 @@ namespace rrs
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
 
-        if (! shouldRecord)
-        {
-            // "Off" is the ABSENCE of the cell; a cell that was not there is not an error.
-            if (session.getRoutingModel().findSend (routing::Receiver::REC, source) != nullptr
-                && ! session.removeRoutingSend (routing::Receiver::REC, source, /*persist*/ true))
-            {
-                report ("Recording cannot be cleared for input "
-                            + juce::String (hardwareInput) + ": " + session.getLastError(), true);
-                return;
-            }
-
-            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " no longer records.", false);
-            return;
-        }
-
         routing::Send send;
         send.receiver = routing::Receiver::REC;
         send.source = source;
         send.tap = routing::Tap::PostTrim;   // FR-RTM-3: the record tap is post-trim
+        send.enabled = shouldRecord;
 
+        // OFF is a DISABLED cell (its place and level survive; `updateRoutingSend`
+        // switches it back on instead of re-adding it as a duplicate).
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report ("Recording cannot be assigned to input "
-                        + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + ": " + session.getLastError(), true);
+            report (juce::String (shouldRecord ? "The record channel cannot be assigned: "
+                                              : "The record channel cannot be cleared: ")
+                        + session.getLastError(),
+                    true);
+            return;
+        }
+
+        if (! shouldRecord)
+        {
+            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " no longer holds a record channel.",
+                    false);
             return;
         }
 
         const auto state = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
         report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                    + " records on channel " + juce::String (state.recordChannel) + ".", false);
+                    + " assigns record channel " + juce::String (state.recordChannel)
+                    + " (recording still follows the arm).",
+                false);
     }
 
     void InputsTracksPanel::onInputTrack (int hardwareInput, int trackIndex)
@@ -834,11 +843,24 @@ namespace rrs
             if (session.getLastError().isNotEmpty())
                 report (session.getLastError(), true);
 
-        report (trackIndex > 0
-                    ? "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                          + " now records into track " + juce::String (trackIndex) + "."
-                    : "Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                          + " is no longer assigned to a track.",
+        const auto assignment = routinglist::trackForInput (session.getInputTrackModel(),
+                                                           hardwareInput);
+
+        if (assignment.trackIndex <= 0)
+        {
+            report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " is no longer assigned to a track.",
+                    false);
+            return;
+        }
+
+        // FR-RTM-6: one input on two tracks is legal (a duplicate take) — say so
+        // instead of leaving the engineer wondering why two meters move.
+        report ("Input " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                    + " now records into track " + juce::String (trackIndex)
+                    + (assignment.boundCount > 1
+                           ? " (" + juce::String (assignment.boundCount) + " tracks share it)."
+                           : juce::String (".")),
                 false);
     }
 
@@ -875,6 +897,13 @@ namespace rrs
         // is a real error (the row disables the slider when there is no MON cell).
         if (persist)
             report ("Monitor level not applied: " + session.getLastError(), true);
+    }
+
+    void InputsTracksPanel::onInputMonitorDragEnd (int hardwareInput, float db)
+    {
+        // The mouse-up of a level drag: exactly ONE session write, whatever the number
+        // of value steps that arrived while the button was down.
+        onInputMonitorLevel (hardwareInput, db, /*persist*/ true);
     }
 
     void InputsTracksPanel::onInputRemove (int hardwareInput)

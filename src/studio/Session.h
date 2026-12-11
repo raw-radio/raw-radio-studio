@@ -353,15 +353,15 @@ namespace rrs
         // (mouse-up / a discrete action, never an interpolation step) touches the Edit,
         // `notes.json` and the disk.
 
-        /** Adds or updates ONE cell. MON goes through `upsertMonitorSend` (one cell per
-            source, level/tap normalised), REC/MAIN through `addSend`. On refusal:
-            `false` and `getLastError()` carries the model code (`duplicate-send`,
-            `bad-level`, `bad-tap`, `bad-source`). */
-        bool updateRoutingSend (const routing::Send& send, bool persist);
+        /** Adds, updates or (re)enables ONE cell.
 
-        /** Removes one cell (the UI's `Rec` OFF — a REC "off" is the absence of the
-            cell, not a disabled one). */
-        bool removeRoutingSend (routing::Receiver, const routing::Source&, bool persist);
+            MON goes through `upsertMonitorSend` (one cell per source, level/tap
+            normalised). REC/MAIN: a cell that already EXISTS is never re-added — an
+            enabled one is a `duplicate-send`, a DISABLED one is switched back on with
+            its stored level/place (the lists UI keeps a cell when its control goes
+            off). On refusal `false` and `getLastError()` carries the model code
+            (`duplicate-send`, `bad-level`, `bad-tap`, `bad-source`). */
+        bool updateRoutingSend (const routing::Send& send, bool persist);
 
         /** Level-only edit of an existing MON cell: snapped to the 0.5 dB grid and
             clamped to -60…+6. `false` + `getLastError()` (`bad-source`) when the source
@@ -369,8 +369,13 @@ namespace rrs
         bool updateMonitorLevel (routing::Source source, float gainDb, bool persist);
 
         /** The durable tail of a routing change: Edit state + audit copy + `save()`.
-            Message thread; call it on mouse-up / a final action, never per tick. */
+            Message thread; call it on mouse-up / a final action, never per tick. A
+            running pass defers only the `save()` (`applyPendingRoutingSave`), so a
+            routing edit never disturbs a take (FR-RTM-13). */
         void persistRoutingState();
+
+        /** Applies a routing `save()` that was deferred because a pass was rolling. */
+        void applyPendingRoutingSave();
 
         /** Test hooks: force/enable the MON audio mix independently of Tracktion's
             own device monitor path (isolates the tap's mix in hosted-device tests).
@@ -1673,6 +1678,11 @@ namespace rrs
             (audit copy only, FR-RTM-14). Empty for a hand-edited/default routing. */
         juce::String lastRoutingPresetName;
         juce::String lastRoutingChangedAt;
+        /** A cell edit invalidates the preset provenance and refreshes the audit
+            timestamp (`preset` becomes `manual`). */
+        void markRoutingEdited();
+        /** A routing `save()` was deferred because a pass was rolling. */
+        bool routingSavePending = false;
         void loadRoutingFromEdit();
         void storeRoutingInEdit();
         void refreshMonitorMix();

@@ -5603,17 +5603,23 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
 
     CHECK (full.requiredHeight == inputRowLineHeight * 2);
     CHECK (full.rec.getWidth() == rowRecWidth);
+    CHECK (full.trackLabel.getWidth() == rowTrackLabelWidth);
     CHECK (full.toTrack.getWidth() == rowTrackWidth);
     CHECK (full.mon.getWidth() == rowMonWidth);
     CHECK (full.monLevel.getWidth() == rowMonLevelWidth);
     CHECK (full.badge.getWidth() == rowBadgeWidth);
 
     CHECK (full.rec.getY() >= full.number.getBottom());     // line 2 sits below line 1
-    CHECK (full.toTrack.getX() >= full.rec.getRight());
+    CHECK (full.trackLabel.getX() >= full.rec.getRight());
+    CHECK (full.toTrack.getX() >= full.trackLabel.getRight());
     CHECK (full.mon.getX() >= full.toTrack.getRight());
     CHECK (full.monLevel.getX() >= full.mon.getRight());
     CHECK (full.badge.getX() >= full.monLevel.getRight());
     CHECK (full.badge.getRight() <= full.requiredWidth);    // nothing spills past the row
+
+    // Compact: two 20 px lines = 40 px per row (a two-line row must not triple the
+    // scrolling of a single-line one).
+    CHECK (inputRowLineHeight * 2 <= 40);
 
     // A single-line row still lays out line 1 (old callers) with an empty line 2.
     const auto oneLine = layoutInputRow ({ 0, 0, required, inputRowLineHeight }, roleWidth);
@@ -5731,6 +5737,21 @@ TEST_CASE ("routing lists: record state, free channel, monitor toggle, level ste
     REQUIRE (tracks.setTrackArmed (2, true));
     CHECK (duplicateRecordBadge (routing, tracks, 1) == "dupe take");
     CHECK (duplicateRecordBadge (routing, tracks, 2).isEmpty());
+
+    // --- a DISABLED cell can be switched back on in place (no duplicate) ---------
+    RoutingModel toggle = routing;
+    REQUIRE (toggle.setSendEnabled (Receiver::REC, { SourceKind::Input, 3 }, false));
+    CHECK_FALSE (recordStateFor (toggle, 3).assigned);
+    CHECK (recordStateFor (toggle, 3).cells == 1);
+
+    REQUIRE (toggle.setSendEnabled (Receiver::REC, { SourceKind::Input, 3 }, true));
+    CHECK (recordStateFor (toggle, 3).assigned);
+    CHECK (recordStateFor (toggle, 3).recordChannel == 1);
+    CHECK (toggle.sendsFor (Receiver::REC).size() == 2);   // re-enabled, not re-added
+
+    // No such cell: the helper says so instead of inventing one.
+    CHECK_FALSE (toggle.setSendEnabled (Receiver::REC, { SourceKind::Input, 5 }, true));
+    CHECK_FALSE (toggle.setSendEnabled (Receiver::MAIN, { SourceKind::Track, 9 }, false));
 
     // A REC cell on a DISABLED (or missing) input is flagged.
     auto withDisabledInput = tracks;
