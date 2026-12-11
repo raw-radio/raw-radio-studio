@@ -453,10 +453,17 @@ namespace rrs
         // be REPLACED. Write it NOW even if the transport still rolls — `save()` lifts the
         // pass mutes itself, and the take dies with the Edit anyway — then clear the flag
         // so it can never leak into the next session (a stale flag would save the new Edit
-        // spuriously and the old one would lose the edit). A failed write is reported
-        // (`studioWarnings` + `lastError`), never swallowed.
-        const auto routingFlushed = flushPendingRoutingSave();
+        // spuriously and the old one would lose the edit). A failed write lands in the
+        // sticky `pendingSaveError`, never swallowed (D1/D3).
+        flushPendingRoutingSave();
         routingSavePending = false;
+
+        // D2: the warnings belong to the session being replaced. Cleared BEFORE anything of
+        // the new session runs, so the warnings IT raises (an unreadable routing, a
+        // sanitised model, …) are the ones the UI will see. The sequence counter keeps
+        // growing, so nothing older can be displayed again.
+        clearStudioWarnings();
+        ++sessionSerial;
 
         masterLimiterPlugin = nullptr;
         edit.reset();
@@ -585,11 +592,10 @@ namespace rrs
         lastAutosaveMs = juce::Time::getMillisecondCounterHiRes();
         refreshMetersIfNeeded();
 
-        // NEW-2: a deferred save of the session being REPLACED must not be swallowed by
-        // the success path of the new one — the UI shows `lastError` after an open, so
-        // keeping it is how the user learns the old edit did not reach the disk.
-        if (routingFlushed)
-            clearLastError();
+        // A deferred save of the session being REPLACED is not reported through
+        // `lastError` any more (this path clears it); it lives in `pendingSaveError` until
+        // the UI consumes it (D1/D3).
+        clearLastError();
 
         return true;
     }
@@ -1939,7 +1945,7 @@ namespace rrs
     bool Session::openConcertSession (const StudioProject& project, bool persist)
     {
         clearSelection();
-        studioWarnings.clear();
+        clearStudioWarnings();
 
         const auto studioDir = project.getStudioDirectory();
         const auto studioEditFile = studioDir.getChildFile ("session.tracktionedit");
@@ -2043,7 +2049,7 @@ namespace rrs
 
             if (remapped)
             {
-                studioWarnings.add ("Clip sources were re-pointed at the canonical "
+                addStudioWarning ("Clip sources were re-pointed at the canonical "
                                     "audiofiles/*.wav of the session.");
                 std::cerr << "[session] clip sources re-pointed at absolute audiofiles/*.wav"
                           << std::endl;
@@ -2053,7 +2059,7 @@ namespace rrs
 
             if (! resolution.missing.isEmpty())
             {
-                studioWarnings.add ("Missing audio for " + juce::String (resolution.missing.size())
+                addStudioWarning ("Missing audio for " + juce::String (resolution.missing.size())
                                     + " clip(s), e.g. " + resolution.missing[0]);
                 lastError = "Missing audio: " + resolution.missing[0];
             }
@@ -2130,7 +2136,7 @@ namespace rrs
             if (marker == nullptr)
             {
                 // Metadata only: never fail the import, report it instead.
-                studioWarnings.add ("Could not import marker \""
+                addStudioWarning ("Could not import marker \""
                                     + (source.label.isNotEmpty() ? source.label : source.id) + "\".");
                 continue;
             }
@@ -3117,7 +3123,7 @@ namespace rrs
         }
 
         for (auto& warning : planWarnings)
-            studioWarnings.addIfNotAlreadyThere (warning);
+            addStudioWarning (warning);
 
         concertRecorder = std::move (recorder);
         concertSessionRoot = plan.getRoot();
@@ -3129,7 +3135,7 @@ namespace rrs
         deviceStableSinceMs = juce::Time::currentTimeMillis();
         concertSettleBytes = -1;
         concertSettleSinceMs = 0;
-        studioWarnings.clear();
+        clearStudioWarnings();
 
         installConcertRecordingNamer();
 
@@ -3318,7 +3324,7 @@ namespace rrs
         {
             backupAuditSidecar (notesFile);
 
-            studioWarnings.addIfNotAlreadyThere (
+            addStudioWarning (
                 "studio/notes.json could not be read (" + readError
                 + "); it was backed up and rewritten from the current session.");
         }
@@ -3565,11 +3571,11 @@ namespace rrs
                 edit->getTransport().stop (false, false);
 
             if (! concertRecorder->finalize (concertRecorder->getPlan().getSynchronousHashes()))
-                studioWarnings.addIfNotAlreadyThere ("The concert manifest could not be finalized: "
+                addStudioWarning ("The concert manifest could not be finalized: "
                                                      + concertRecorder->getLastError());
 
             for (auto& warning : concertRecorder->getWarnings())
-                studioWarnings.addIfNotAlreadyThere (warning);
+                addStudioWarning (warning);
 
             concertTakeFinalized = true;
             concertSettling = false;
@@ -3597,7 +3603,7 @@ namespace rrs
             if (! concertUserStopped && ! concertTakeFinalized && restartConcertTake())
                 return;
 
-            studioWarnings.addIfNotAlreadyThere (
+            addStudioWarning (
                 "The take could not be restarted after the audio device was rebuilt.");
             concertSettling = false;
         }
@@ -3644,14 +3650,14 @@ namespace rrs
         const bool synchronousHashes = concertRecorder->getPlan().getSynchronousHashes();
 
         if (! concertRecorder->finalize (synchronousHashes))
-            studioWarnings.addIfNotAlreadyThere ("The concert manifest could not be finalized: "
+            addStudioWarning ("The concert manifest could not be finalized: "
                                                  + concertRecorder->getLastError());
 
         for (auto& warning : concertRecorder->getWarnings())
-            studioWarnings.addIfNotAlreadyThere (warning);
+            addStudioWarning (warning);
 
         if (concertRecorder->wasInterrupted())
-            studioWarnings.addIfNotAlreadyThere (
+            addStudioWarning (
                 "The engine rebuilt the audio context during the take; the recording was "
                 "restarted and the lost part is reported in the journal (take.gap).");
 
@@ -3767,7 +3773,7 @@ namespace rrs
                 concertRecorder->finalize (false);
 
                 for (auto& warning : concertRecorder->getWarnings())
-                    studioWarnings.addIfNotAlreadyThere (warning);
+                    addStudioWarning (warning);
             }
 
             concertRecorder.reset();
@@ -7112,8 +7118,10 @@ namespace rrs
         // m1: a routing save deferred during a take belongs to THIS Edit. `close()` is a
         // deliberate action, so the edit must hit the disk before the Edit is destroyed —
         // otherwise `hasUnsavedChanges()` is already false and the change would vanish
-        // without the unsaved-changes prompt ever asking.
-        const auto routingFlushed = flushPendingRoutingSave();
+        // without the unsaved-changes prompt ever asking. A failure lands in
+        // `pendingSaveError` (D1/D3), which the UI shows once.
+        flushPendingRoutingSave();
+        clearStudioWarnings();   // the warnings belong to the session that just ended
 
         // Drop any autosave temp version *before* the Edit goes away: a
         // deliberately-closed project must leave no stale recovery artifact
@@ -7171,10 +7179,9 @@ namespace rrs
         // masquerade as an interrupted session.
         clearInterruptionMarker();
 
-        // A failed deferred flush (m4) is a REAL problem about a file that now belongs to
-        // history: keep its message the user can act on instead of wiping it.
-        if (routingFlushed)
-            clearLastError();
+        // The flush reports through `pendingSaveError`; `lastError` is transient session
+        // state and is cleared as before.
+        clearLastError();
 
         sendChangeMessage();
     }
@@ -7600,6 +7607,44 @@ namespace rrs
                                  nullptr);
     }
 
+    void Session::addStudioWarning (const juce::String& message)
+    {
+        if (message.isEmpty() || studioWarnings.contains (message))
+            return;
+
+        studioWarnings.add (message);
+        studioWarningSeqs.add (++studioWarningSeqCounter);
+    }
+
+    void Session::clearStudioWarnings()
+    {
+        // The counter is NOT reset: a session that is cleared and then collects a new
+        // warning must yield a seq ABOVE everything the UI has already displayed.
+        studioWarnings.clear();
+        studioWarningSeqs.clear();
+    }
+
+    int Session::collectStudioWarningsSince (int lastSeq, juce::StringArray& out) const
+    {
+        int newest = lastSeq;
+
+        for (int i = 0; i < studioWarnings.size() && i < studioWarningSeqs.size(); ++i)
+            if (studioWarningSeqs[i] > lastSeq)
+            {
+                out.add (studioWarnings[i]);
+                newest = juce::jmax (newest, studioWarningSeqs[i]);
+            }
+
+        return newest;
+    }
+
+    juce::String Session::consumePendingSaveError()
+    {
+        auto reason = pendingSaveError;
+        pendingSaveError.clear();
+        return reason;
+    }
+
     void Session::loadRoutingFromEdit()
     {
         routingPresets.clear();
@@ -7625,7 +7670,7 @@ namespace rrs
             {
                 // Never a silent EMPTY map: a corrupt property falls back to the model
                 // defaults (stored back into the Edit) and the user is told.
-                studioWarnings.addIfNotAlreadyThere ("The saved routing could not be read ("
+                addStudioWarning ("The saved routing could not be read ("
                                                      + error + "); model defaults were applied.");
                 dbg ("routing: could not load (" + error + "), applying defaults");
             }
@@ -7865,7 +7910,12 @@ namespace rrs
             return;
         }
 
-        save();
+        // D6: the silent save (Tracktion's own alert would be a second dialog, and a
+        // parentless window in headless runs); the failure is reported here instead.
+        if (! saveInternal (/*warnOfFailure*/ false))
+            addStudioWarning ("The routing change could not be saved: "
+                              + (lastError.isNotEmpty() ? lastError
+                                                        : editFile.getFullPathName()));
     }
 
     void Session::applyPendingRoutingSave()
@@ -7874,7 +7924,12 @@ namespace rrs
             return;
 
         routingSavePending = false;
-        save();
+
+        // D6: silent save + a warning (see `persistRoutingState`).
+        if (! saveInternal (/*warnOfFailure*/ false))
+            addStudioWarning ("The routing change could not be saved: "
+                              + (lastError.isNotEmpty() ? lastError
+                                                        : editFile.getFullPathName()));
     }
 
     bool Session::flushPendingRoutingSave()
@@ -7890,21 +7945,26 @@ namespace rrs
         // NEW-4: never pre-judge writability — a share/ACL can make a permission check lie
         // about a session that saves fine, so the ATTEMPT comes first.
         const auto stampBefore = editFile.getLastModificationTime();
-        const bool saveReported = saveInternal (/*warnOfFailure*/ false);
+        // D8: `save()` only reports that the output file still EXISTS after the attempt —
+        // Tracktion writes a temp file and renames it, so a failed rename leaves the old
+        // file in place and `save()` still says "true". Success is judged by the timestamp.
+        const bool fileStillThere = saveInternal (/*warnOfFailure*/ false);
 
-        // The rename landed: that is the only reliable success signal.
-        if (saveReported && editFile.getLastModificationTime() != stampBefore)
+        // The rename landed: the only reliable success signal.
+        if (fileStillThere && editFile.getLastModificationTime() != stampBefore)
             return true;
 
         // No timestamp change: either the Edit was already clean, or the write failed
-        // silently (`save()` only notices a missing output file — Tracktion writes a temp
-        // file and renames it, and a failed rename only raises its own alert). Distinguish
-        // with a REAL write probe of the folder: an actual create+delete cannot be fooled by
-        // SMB/ACL the way a permission flag can.
-        const auto probe = editFile.getSiblingFile (".rrs-routing-save-probe");
-        const bool folderWritable = probe.replaceWithText ("probe") && probe.deleteFile();
+        // silently. Distinguish with a REAL write probe of the folder — an actual
+        // create+delete cannot be fooled by SMB/ACL the way a permission flag can. D4: the
+        // probe gets a UNIQUE name, its cleanup never fails the save, and only a probe that
+        // did not WRITE counts as "not writable" (a stuck leftover file does not).
+        const auto probe = editFile.getSiblingFile (".rrs-routing-save-probe-"
+                                                    + juce::Uuid().toString());
+        const bool probeWrote = probe.replaceWithText ("probe");
+        probe.deleteFile();   // best effort: a stale probe must not look like a failure
 
-        if (saveReported && folderWritable && ! edit->hasChangedSinceSaved())
+        if (fileStillThere && probeWrote && ! edit->hasChangedSinceSaved())
             return true;   // nothing was pending: a clean Edit needs no write
 
         auto message = "The routing change could not be saved to " + editFile.getFullPathName();
@@ -7912,11 +7972,12 @@ namespace rrs
         if (lastError.isNotEmpty())
             message << ". " << lastError;
 
-        if (! folderWritable)
+        if (! probeWrote)
             message << " (the session folder did not accept a write)";
 
-        studioWarnings.addIfNotAlreadyThere (message);
-        lastError = message;
+        // D1/D3: ONE consumer. The sticky channel survives the open path (which clears
+        // `lastError`); the status line shows it once via `consumePendingSaveError()`.
+        pendingSaveError = message;
         dbg ("routing: " + message);
         return false;
     }
@@ -8188,7 +8249,7 @@ namespace rrs
         if (! inputTrackModel.fromVar (juce::JSON::parse (stored), error))
         {
             inputTrackModel = InputTrackModel {};
-            studioWarnings.addIfNotAlreadyThere ("The saved input/track model could not be read: "
+            addStudioWarning ("The saved input/track model could not be read: "
                                                  + error);
             return;
         }

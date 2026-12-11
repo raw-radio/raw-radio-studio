@@ -195,6 +195,34 @@ namespace rrs
             `notes.json` and shown in the status line. */
         juce::StringArray getStudioWarnings() const           { return studioWarnings; }
 
+        // --- ONE consumer per warning (the status line) ---------------------------
+        //
+        // Every entry carries a MONOTONIC sequence number that never resets (not even
+        // when the list is cleared), so the UI stores the newest seq it has displayed and
+        // asks only for the rest. That is what keeps one entry from being printed twice
+        // (once by an explicit close/open handler and once by the change listener).
+
+        /** Sequence of the newest warning (0 when the list is empty). */
+        int getNewestStudioWarningSeq() const noexcept
+        {
+            return studioWarningSeqs.isEmpty() ? 0 : studioWarningSeqs.getLast();
+        }
+
+        /** Copies the warnings added AFTER `lastSeq`; returns the newest seq seen (pass it
+            back on the next call, even when nothing was added). */
+        int collectStudioWarningsSince (int lastSeq, juce::StringArray& out) const;
+
+        /** A sticky "a deferred save of the replaced session could not be written" reason.
+            Separate from `lastError` on purpose: the open path clears `lastError`
+            (`createNew`→`save()`, `configureTracks()`, ...), so the user would never see a
+            lost edit after a New/Open. `consume…` returns it once and clears it. */
+        juce::String consumePendingSaveError();
+        juce::String peekPendingSaveError() const noexcept { return pendingSaveError; }
+
+        /** Identity of the open session: bumps on every create/open, so the UI can reset
+            its "already displayed" bookkeeping. */
+        int getSessionSerial() const noexcept { return sessionSerial; }
+
         /** True when the current session came from a concert-master session. */
         bool isConcertSession() const noexcept              { return studioProject != nullptr; }
 
@@ -378,14 +406,9 @@ namespace rrs
         void applyPendingRoutingSave();
 
         /** Writes a deferred routing `save()` before the Edit is destroyed (close/session
-            switch) and REPORTS a failed write (`studioWarnings` + `lastError`) instead of
-            losing the edit silently. Returns false when the write failed. */
+            switch) and REPORTS a failed write through the sticky `pendingSaveError`
+            instead of losing the edit silently. Returns false when the write failed. */
         bool flushPendingRoutingSave();
-
-        /** `save()` without Tracktion's own failure alert: the deferred routing flush
-            reports through `studioWarnings`/`lastError` and must not raise a second
-            (modal, and in headless runs parentless) dialog. */
-        bool saveInternal (bool warnOfFailure);
 
         /** Test hooks: force/enable the MON audio mix independently of Tracktion's
             own device monitor path (isolates the tap's mix in hosted-device tests).
@@ -1646,6 +1669,24 @@ namespace rrs
 
         /** Non-fatal import problems (see getStudioWarnings). */
         juce::StringArray studioWarnings;
+        /** Parallel to `studioWarnings`: each entry's monotonic sequence (the counter is
+            never reset, so a cleared list yields newer seqs than anything shown before). */
+        juce::Array<int> studioWarningSeqs;
+        int studioWarningSeqCounter = 0;
+        /** Appends `message` (deduplicated) and stamps it with the next sequence. */
+        void addStudioWarning (const juce::String& message);
+        /** Drops the entries but NOT the sequence counter (see getNewestStudioWarningSeq). */
+        void clearStudioWarnings();
+
+        /** Sticky reason of a deferred save that failed while a session was replaced. */
+        juce::String pendingSaveError;
+        /** Bumped on every successful create/open (session identity for the UI). */
+        int sessionSerial = 0;
+
+        /** `save()` without Tracktion's own failure alert: the routing paths report
+            through `pendingSaveError`/`studioWarnings` and must not raise a second (modal,
+            and in headless runs parentless) dialog. */
+        bool saveInternal (bool warnOfFailure);
 
         /** User plugin presets (FR-MIX-6); root overridable for tests. */
         PluginPresets presets;

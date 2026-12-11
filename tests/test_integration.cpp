@@ -4298,7 +4298,7 @@ TEST_CASE ("routing: an unwritable deferred save is reported, not lost silently"
     REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
     REQUIRE (session.isRoutingSavePendingForTest());
 
-    // A read-only session folder: the flush cannot write the Edit.
+    // A read-only session folder: the flush cannot rename its temp file into place.
     REQUIRE (dir.setReadOnly (true));
     const auto unwritable = ! dir.hasWriteAccess();
 
@@ -4309,15 +4309,104 @@ TEST_CASE ("routing: an unwritable deferred save is reported, not lost silently"
 
     // Root (or a filesystem without permissions) cannot produce the failure: skip.
     if (unwritable)
+        CHECK (session.peekPendingSaveError().containsIgnoreCase ("could not be saved"));
+
+    // D4: the write probe never leaves a file behind (unique name + best-effort cleanup).
+    juce::Array<juce::File> probes;
+    dir.findChildFiles (probes, juce::File::findFiles, false, ".rrs-routing-save-probe*");
+    CHECK (probes.isEmpty());
+
+    // D3: the reason SURVIVES a successful open of another session — `lastError` is cleared
+    // by the open path (`createNew`→`save()`, `configureTracks()`), which was exactly the
+    // hole that made the user never see a lost edit.
+    REQUIRE (session.createNew (dir.getChildFile ("After.tracktionedit")));
+    CHECK (session.getLastError().isEmpty());   // the transient channel says nothing
+
+    if (unwritable)
     {
-        CHECK (session.getLastError().containsIgnoreCase ("could not be saved"));
-        CHECK (session.getStudioWarnings().joinIntoString ("\n")
-                   .containsIgnoreCase ("could not be saved"));
+        const auto reason = session.consumePendingSaveError();
+        CHECK (reason.containsIgnoreCase ("could not be saved"));
+        CHECK (session.peekPendingSaveError().isEmpty());   // consumed exactly once
     }
 }
 
 //==============================================================================
 // m1/deferred-save note above: the same Session is reused after `close()`.
+
+//==============================================================================
+// D1/D2: session warnings are shown ONCE. Each entry carries a monotonic sequence that
+// never resets, the UI asks only for entries newer than the last one it displayed, and a
+// new/open session clears the list (so nothing from the previous session is re-shown) while
+// the counter keeps growing (so nothing NEW can be swallowed by the reset).
+TEST_CASE ("session warnings: monotonic sequence, one consumer, reset per session")
+{
+    auto dir = scratchDirectory ("warning-seq");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto fileA = dir.getChildFile ("A.tracktionedit");
+    REQUIRE (session.createNew (fileA));
+    CHECK (session.getNewestStudioWarningSeq() == 0);
+
+    const auto serialA = session.getSessionSerial();
+
+    {
+        juce::StringArray none;
+        CHECK (session.collectStudioWarningsSince (0, none) == 0);
+        CHECK (none.isEmpty());
+    }
+
+    // Give A a corrupt routing property and reopen it: the loader warns.
+    auto* editA = session.getEdit();
+    REQUIRE (editA != nullptr);
+    editA->state.setProperty (juce::Identifier ("rrsRouting"), "{ \"version\": 1, \"sends\": 7 }",
+                              nullptr);
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (fileA));
+
+    const auto seqA = session.getNewestStudioWarningSeq();
+    REQUIRE (seqA >= 1);
+
+    juce::StringArray shown;
+    const auto afterFirst = session.collectStudioWarningsSince (0, shown);
+    CHECK (afterFirst == seqA);
+    CHECK_FALSE (shown.isEmpty());
+    CHECK (shown[0].containsIgnoreCase ("routing could not be read"));
+
+    // The same entries are NOT returned a second time.
+    juce::StringArray again;
+    CHECK (session.collectStudioWarningsSince (afterFirst, again) == afterFirst);
+    CHECK (again.isEmpty());
+
+    // A NEW session clears the list (nothing of A can be re-displayed) and bumps the serial.
+    REQUIRE (session.createNew (dir.getChildFile ("B.tracktionedit")));
+    CHECK (session.getNewestStudioWarningSeq() == 0);
+    CHECK (session.getSessionSerial() > serialA);
+
+    // B's own warning (after its own corrupt routing) gets a sequence ABOVE everything shown
+    // before, so a consumer that has not reset its counter still sees it — that is the
+    // "3 shown -> new session with 1..2 warnings, both shown" scenario.
+    {
+        auto* editB = session.getEdit();
+        REQUIRE (editB != nullptr);
+        editB->state.setProperty (juce::Identifier ("rrsRouting"), "{ \"version\": 1, \"sends\": 7 }",
+                                  nullptr);
+        REQUIRE (session.save());
+        session.close();
+        REQUIRE (session.open (dir.getChildFile ("B.tracktionedit")));
+    }
+
+    const auto seqB = session.getNewestStudioWarningSeq();
+    CHECK (seqB > seqA);
+
+    juce::StringArray withStaleCounter;
+    CHECK (session.collectStudioWarningsSince (afterFirst, withStaleCounter) > afterFirst);
+    CHECK_FALSE (withStaleCounter.isEmpty());
+
+    session.close();
+}
 
 //==============================================================================
 // M3: an explicitly EMPTY routing must survive save/open (only a MISSING property

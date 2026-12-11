@@ -1288,6 +1288,11 @@ namespace rrs
                                       {
                                           messages.add (provenance + "  -  " + summary);
                                           showWarning (messages.joinIntoString ("  "));
+
+                                          // D1: shown here, so the change listener must not
+                                          // repeat the same entries.
+                                          lastShownWarningSeq = session.getNewestStudioWarningSeq();
+                                          shownWarningSessionSerial = session.getSessionSerial();
                                       }
                                       else
                                       {
@@ -1490,13 +1495,20 @@ namespace rrs
             self->concertTakeStartedMs = 0;
             self->resized();
 
-            // NEW-1: a deferred save that failed while closing (a read-only share, a
-            // vanished folder) is the LAST chance to tell the user — the Edit is already
-            // destroyed, so a bare "Session closed." would hide a lost edit.
-            if (self->session.getLastError().isNotEmpty())
+            // D1/D3: a deferred save that failed while closing is reported through the
+            // sticky `pendingSaveError`, and this is its ONE consumer (the change listener
+            // never sees it, so the line cannot appear twice). The Edit is already
+            // destroyed, so this is the last chance to say the edit was lost.
+            const auto closeReason = self->session.consumePendingSaveError();
+
+            if (closeReason.isNotEmpty())
+                self->showStatus ("Session closed, but " + closeReason, true);
+            else if (self->session.getLastError().isNotEmpty())
                 self->showStatus ("Session closed, but " + self->session.getLastError(), true);
             else
                 self->showStatus ("Session closed.");
+
+            self->lastShownWarningSeq = self->session.getNewestStudioWarningSeq();
 
             self->refreshTransportUi();
         };
@@ -2277,7 +2289,17 @@ namespace rrs
                               : 0.0)
                       << ", device=" << device.toStdString() << std::endl;
 
-            if (! resolution.missing.isEmpty())
+            // D1/D3: a deferred save of the session we just REPLACED is reported here,
+            // once, from its sticky slot (`lastError` cannot carry it — the open path
+            // clears that).
+            const auto replacedSaveError = session.consumePendingSaveError();
+            lastShownWarningSeq = session.getNewestStudioWarningSeq();
+            shownWarningSessionSerial = session.getSessionSerial();
+
+            if (replacedSaveError.isNotEmpty())
+                showStatus ("Session opened, but the previous one: " + replacedSaveError,
+                            true);
+            else if (! resolution.missing.isEmpty())
                 showStatus (juce::String (resolution.missing.size())
                                 + " clip(s) have no audio file, e.g. " + resolution.missing[0],
                             true);
@@ -2317,21 +2339,23 @@ namespace rrs
         preloadClipThumbnails();
         pruneClipThumbnails();
 
-        // NEW-1: warnings the SESSION raised (a deferred save that could not be written,
-        // a skipped marker, …) are surfaced once instead of only being visible to whoever
-        // reads `getStudioWarnings()`. The counter also notices a cleared list (a new
-        // session starts without the previous warnings).
-        const auto warnings = session.getStudioWarnings();
+        // D1/D2: warnings are shown ONCE, by sequence. The session identity resets the
+        // bookkeeping (a new/open bumps the serial and clears the list, so anything left
+        // from the previous session is dropped), and `collectStudioWarningsSince` returns
+        // only entries the status bar has not shown yet — the flush failure is not in this
+        // channel at all (it has its own sticky consumer), so nothing is printed twice.
+        if (session.getSessionSerial() != shownWarningSessionSerial)
+        {
+            shownWarningSessionSerial = session.getSessionSerial();
+            lastShownWarningSeq = 0;
+        }
 
-        if (warnings.size() < shownStudioWarnings)
-        {
-            shownStudioWarnings = warnings.size();
-        }
-        else if (warnings.size() > shownStudioWarnings)
-        {
-            showStatus (warnings[warnings.size() - 1], true);
-            shownStudioWarnings = warnings.size();
-        }
+        juce::StringArray newWarnings;
+        lastShownWarningSeq = session.collectStudioWarningsSince (lastShownWarningSeq,
+                                                                 newWarnings);
+
+        if (! newWarnings.isEmpty())
+            showStatus (newWarnings[newWarnings.size() - 1], true);
 
         refreshTransportUi();
     }

@@ -515,9 +515,11 @@ namespace rrs
             painting several recording tracks in one frame never re-fetches a file we
             already hold. Cleared when recording stops / the session changes. */
         LiveTakeThumbnails liveThumbnails;
-        /** How many `session.getStudioWarnings()` entries the status bar has already shown
-            (NEW-1): only NEW warnings are surfaced, and a cleared list resets the count. */
-        int shownStudioWarnings = 0;
+        /** D1/D2: the newest warning SEQUENCE the status bar has already shown, plus the
+            session identity it belongs to. The status bar is the ONE consumer — a warning is
+            displayed exactly once, and a new/open session resets the bookkeeping. */
+        int lastShownWarningSeq = 0;
+        int shownWarningSessionSerial = -1;
 
         /** Lane rectangles in `trackLaneArea`, engine-track order (FR-REC-2:
             click a lane to arm/disarm it). Computed with `laneScrollOffsetY` and
