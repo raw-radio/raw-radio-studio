@@ -512,7 +512,7 @@ These are deliberate/deferred, not defects to be re-discovered.
     the cm plan, so it is read-only in the Inputs row (`Role is fixed by the concert plan; change it in
     the record dialog.`); a **track** name can still be renamed inline. Renaming never touches files
     already on disk — only the session model, the label and FUTURE `audiofiles/NN_<role>.wav` names.
-17. **A start restart still costs the first ~1.8 s.** The classification changed (`4246b5a`, window raised
+17. **A start restart still costs the first ~1.85 s** (measured `startGapSeconds = 1.848` on the final smoke). The classification changed (`4246b5a`, window raised
     to `startGapWindowSeconds = 5.0` in `7033e6f`: a gap that ends inside the window is a `completed` note
     with `repair.required: false`; an interruption **after** the window degrades **always**, even when no
     gap could be measured — `firstInterruptFrame`. §7.3), but the frames are gone: the file is ~2 s shorter than the wall clock and the
@@ -994,7 +994,7 @@ separate package, and the **stage acceptance R4b-6 (XR18 + headphones) is still 
 | minor — middle insert/remove | `RoutingModel::remapTrackSources` remaps the sends after a track insert/remove in the middle of the list. |
 | minor — documented caveat | `writeMonitorBlock` documents that it zeroes channels 2..N **of its own buffer** and what a wider multi-channel MON bus must change instead. |
 
-### 7.3 Recorder review chain — `80f6f78` → `4246b5a` → `4e238ac` → `7033e6f` (delta review pending)
+### 7.3 Recorder review chain — `80f6f78` → `4246b5a` → `4e238ac` → **`approve` on `7033e6f`** (frozen for the concert)
 
 Gate 2 on **`80f6f78`** (Linux machine, canonical): Release **12/12** (unit 148 cases / 5614 assertions,
 integration 171 / 3305), ASan **12/12**, LSan clean (one known `fontconfig` suppression),
@@ -1045,7 +1045,19 @@ message is the honest "saved; applies after the take stops". D8/D9: a track name
 `\ / : * ? " < > |` and every control character. Gates **12/12** (unit **150** / 5728 assertions,
 integration **173** / 3334, agent's run); CI not run (final-candidate gate).
 
-**Delta review `cce64e6..7033e6f` is running — no `approve` has been given.**
+**Delta review `cce64e6..7033e6f` — `approve` on `7033e6f`** (no blockers, no majors; D1–D9 closed).
+**Caveat:** any later commit invalidates it; the code is **frozen for the concert** (new packages only
+after it, each with its own review), and the stage acceptance R4b-6 (XR18 + headphones) stays open.
+
+**Smoke on the installed build, real XR18 (18 channels × 20 s):** `status: "completed"`,
+`summary.degradedReason: null`, `repair.required: false`; the CLI report says `degradedCause:
+"start-gap"`, `startGapFrames: 88704`, `startGapSeconds: 1.848`, `restarts 1`, `xruns 0`, `deviceLost
+false`; `frames` equal on all 18 (850 080 = 17.710 s), RIFF/PCM/24-bit/48 kHz, sha256 match,
+`cm-record verify` → `ok, problems: []`; the journal has `take.gap` 1.848 s, `take.restarted` seg 2,
+`xrun 0`, `device.lost 0`. The build: local `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`
+(sha256 `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2`, bundle binary
+`4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4`, ad-hoc unsigned, quarantine
+removed).
 
 ## 8. Related
 
