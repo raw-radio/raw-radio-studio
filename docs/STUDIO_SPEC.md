@@ -5,8 +5,11 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.0
-> **Last updated:** 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
+> **Document version:** 1.14.1
+> **Last updated:** 2026-12-11 (Epic 9 R4b Inputs panel — **FR-RTM-10 revised, a requirement change**:
+> the duplicate `→ Track ▾` selector is **gone** from the Inputs row, which now shows a read-only
+> `IN NN`; the `IN → TRK` relation is edited in **one place** — the track row's `Input ▾` (owner
+> decision 2026-12-11); changelog 1.14.1.) Previously, 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
 > the **`MON` bus is the intended only input-monitoring path**; the Tracktion device monitor is not to be
 > used for inputs (implementation: `off` **inside the `configureTracks` pass** since `94d5906`, checked
 > by a test hook during the pass — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2), `enforceDeviceMonitorOff()`
@@ -768,8 +771,9 @@ routing.
 > tree: `RoutingModel` (the rules of §3.15.2, `rejected: duplicate-send`), Edit-state persistence, the
 > three presets and the input `MON` bus (`7691d63`, `c25ebf8`, `660b3fa`), reviewed through
 > `94d5906`/`3c2e925`/`0832ac5` ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §7.2); and **S1 delivered** —
-> `Rec` / `Track` / `Mon` (+ level) in the Inputs rows with a thin live routing API (`5a5a04c`,
-> `52dc88a`), whose delta review is still running. **`REC` cells do not feed the take writer yet**
+> `Rec` / `Mon` (+ level) in the Inputs rows with a read-only `IN NN` and the single `Input ▾` on the
+> `TRK` row with a thin live routing API (`5a5a04c`, `52dc88a`; the duplicate input-row `-> Track`
+> selector was removed in `cb97db9` — FR-RTM-10), whose delta review is still running. **`REC` cells do not feed the take writer yet**
 > (recording follows `Arm`/`IN→TRK`; FR-RTM-3, next package). Open: the Monitor panel (S2), the
 > overall monitor level (S3), `Monitor` in the track strip (S4), the Routing tab and the `Outputs`
 > rename (S5), presets/undo (S6), `TRK→MON` audio and the XR18 acceptance.
@@ -841,7 +845,7 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 | FR-RTM-7 | **Tap points: `post-trim`, `pre-fader`, `post-fader`; `pre-FX`/`post-FX` only with input FX.** `post-trim` — after the trim, before any fader/pan/mute (the `REC` tap). `pre-fader` — immediately before the source path's fader; `post-fader` — immediately after it (for an input that fader *is* the monitor send level). **While the input path has no FX chain, `pre-fader` is the same point as `post-trim`, so the UI offers a single item `post-trim`** — never two identical choices; `pre-fader` appears as its own item only when an input FX stage exists (then it means post-FX / pre-fader). `pre-FX` / `post-FX` are **not offered in v1** — there is no input FX stage; they appear with it, and then as **real** taps, never as placeholders. | [hard] | planned (R4b) |
 | FR-RTM-8 | **Level semantics (frozen).** `trim` = **digital record gain** — it changes the recorded file and the (post-trim) input meter (FR-CAP-25). `input fader` = the **Monitor** send level on that input — it never changes the file. `track fader/pan` = the track's contribution to **MAIN**. `master fader` = the overall studio output. One control name never means two things on two paths, and no routing cell silently re-scales a path that already has a fader. | [hard] | planned (R4b) |
 | FR-RTM-9 | **Recording is pre-fader and monitor-independent — verifiable.** With `IN → REC` at `post-trim`, **mute/solo, the track faders/pan and the monitor level never change a recorded sample**: a take recorded with monitoring off, the track muted and the monitor at −∞ is **byte-identical** to one recorded with monitoring on and the fader at unity from the same input. This is an acceptance test (sha256 of the WAV or a bit-compare of decoded samples), not an aspiration; the UI states that a recording cannot be «ridden» with a fader — level is set by trim. | [hard] | planned (R4b) |
-| FR-RTM-10 | **Lists are the primary UI.** In the **Inputs** row: `→ Rec` (checkbox), `→ Track ▾` (pick the track this input is assigned to), `→ Mon` (toggle + level). In the **track strip**: `Input ▾` (any enabled input; **the same input on two tracks is allowed** — duplicate take), `New track from this input`, `Monitor on/off + level`. *(The arrows and `▾` are documentation shorthand for placement and drop-downs — actual labels stay ASCII: `Rec`, `Track`, `Mon`; `tools/check_ui_ascii.py`.)* Every routing action of v1 is reachable from a list control; no action requires the matrix tab. | [hard] | planned (R4b) |
+| FR-RTM-10 | **Lists are the primary UI.** In the **Inputs** row: a **read-only `IN NN`** (the physical device channel this row *is* — it chooses nothing), the role, `Rec` (checkbox), `Mon` (toggle + level), plus `Arm`, trim, meter and `CLIP`. In the **track row**: `TRK N` + the editable name and the **single `Input ▾`** (any enabled input, `None` to unbind; **the same input on two tracks is allowed** — duplicate take), plus `New track from this input`, the track fader/pan and `Arm`. *(The arrows and `▾` are documentation shorthand for placement and drop-downs; actual labels stay ASCII — `Rec`, `Mon`; the input drop-down renders the current input as `IN NN <role>` / `None`; `tools/check_ui_ascii.py`.)* **Duplicate selector removed (owner decision 2026-12-11):** the Inputs row used to carry its own `→ Track ▾`, which duplicated `Input ▾` and let one relation be edited from two sides; it is gone — the IN→TRK relation is edited in **one place**. Every routing action of v1 is reachable from a list control; no action requires the matrix tab. | [hard] | planned (R4b) |
 | FR-RTM-11 | **A compact «Monitor» panel (Audacity-like).** A list of everything in the headphones — monitored **inputs and tracks** — with **level and a separate mute per source** plus one **overall level**, so the cue mix is built without leaving the working view. Ranges are fixed: per-source level and the overall level are **−60 … +6 dB, step 0.5** (the bottom is a mute detent; the per-source **mute** is a separate control, not the level detent). The panel is a view of the `MON` sends, not a third state: values edited here and in the lists/matrix are the same values. | [hard] | planned (R4b) |
 | FR-RTM-12 | **The «Routing» tab is the matrix — for overview and bulk edits.** Three tables — **`Record` / `Monitor` / `Master`** (the human labels of `REC` / `MON` / `MAIN`) — with rows = sources, **coloured tap dots** (`post-trim` **green**, `pre-fader` **yellow**, `post-fader` **blue** — the XR18 colour language) **+ a legend at the bottom of the panel**, a **default tap** field, and **presets** (`Concert 18ch`, `Overdub 1 mic`, `Board L/R`) that can be saved and loaded (FR-RTM-14). The tab is for seeing the whole map at once, switching presets and making bulk changes; it never replaces the lists (FR-RTM-10) and draws nothing on the timeline. | [hard] | planned (R4b) |
 | FR-RTM-13 | **Monitor is never automatic; speaker output is confirmed; a take is never interrupted.** Enabling a `MON` cell or raising its level configures the graph but does **not** turn monitoring on: the monitor path stays off until the engineer turns it on explicitly, and on open no persisted state re-enables it (FR-CAP-19/26). Routing `MON` to the built-in speakers requires the explicit confirmation with the acoustic-loop warning (the existing in = out guard); Monitor stays **headphones-only** by default. Applying a routing change never restarts the transport, stops a take or truncates a file (FR-CAP-24) — during a pass the intent is queued and applied after it. | [hard] | planned (R4b) |
@@ -854,7 +858,7 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 
 | Surface | Purpose | Must have |
 |---------|---------|-----------|
-| **Inputs rows / track strips (lists)** | the everyday workflow: assign an input to a record channel, to a track, to the monitor | `→ Rec`, `→ Track ▾`, `→ Mon` (+ level); `Input ▾`, `New track from this input`, `Monitor on/off + level` (FR-RTM-10) |
+| **Inputs rows / track strips (lists)** | the everyday workflow: assign an input to a record channel, to a track, to the monitor | Inputs row: read-only `IN NN`, `Rec`, `Mon` (+ level); track row: `TRK N`, the single `Input ▾`, `New track from this input`, fader/pan, `Arm` (FR-RTM-10). The `IN → TRK` choice exists **only** in the track row (duplicate `→ Track ▾` removed, owner decision 2026-12-11) |
 | **Compact «Monitor» panel** | build the headphone mix while working | every monitored input and track, level + mute per source, overall level (FR-RTM-11). **Surface (owner decision 2026-12-10): a non-modal overlay opened by the `Monitor` button** — not a column and not a tab; the working view stays on screen |
 | **«Routing» tab (matrix)** | see the whole map, bulk edits, presets | `Record` / `Monitor` / `Master` tables, coloured tap dots + legend, default tap, presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, save/load (FR-RTM-12, FR-RTM-14) |
 
@@ -1293,7 +1297,7 @@ components; Tracktion Engine supplies no UI.
 | **Channel presets** | Named role/input layouts (`band-18`), import/export, shared with the cm preset names. | Epic 9 R2 — **partial** (three built-in presets; no JSON import/export) |
 | **Inputs / Tracks panel** | Enabled inputs (On/role/meter/Arm/trim/CLIP) and unbounded tracks (input, fader/pan, Arm, dupe, New). | Epic 9 R2b — **delivered** |
 | **Master bus panel** | Master plugin chain, stereo master meter, master limiter (ceiling + GR), EBU R128 loudness / true-peak read-out. | Epic 9 **R4** (chain + limiter, §3.11) → **R6** (LUFS/TP, §3.13) |
-| **Routing — lists (primary)** | `→ Rec` / `→ Track ▾` / `→ Mon` (+ level) in the Inputs rows; `Input ▾` / `New track from this input` / `Monitor on/off + level` in the track strip. Every routing action of v1 is reachable here. | Epic 9 **R4b** (§3.15.4, FR-RTM-10) |
+| **Routing — lists (primary)** | Inputs row: read-only `IN NN`, `Rec`, `Mon` (+ level); track row: `TRK N`, the single `Input ▾` (the only `IN → TRK` editor), `New track from this input`, fader/pan, `Arm`. Every routing action of v1 is reachable here. | Epic 9 **R4b** (§3.15.4, FR-RTM-10) |
 | **Monitor panel (compact)** | Audacity-like list of everything in the headphones: monitored inputs and tracks, level (−60…+6 dB, step 0.5) + separate mute per source, one overall level. **Non-modal overlay** opened by the `Monitor` button (FR-RTM-11). | Epic 9 **R4b** (§3.15.4, FR-RTM-11) |
 | **Routing tab (matrix)** | `Record` / `Monitor` / `Master` tables with coloured tap dots (`post-trim` green, `pre-fader` yellow, `post-fader` blue) + legend at the panel bottom, default tap, presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R` (save/load). Overview and bulk edits only. The name `Routing` moves here from the Epic 3 overlay, which is now `Outputs` (§3.15.4). | Epic 9 **R4b** (§3.15.4, FR-RTM-12/14) |
 | **About / licenses** | Version, AGPLv3 notice, third-party NOTICE. | Epic 1 |
@@ -2216,6 +2220,26 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.1] — 2026-12-11 — R4b Inputs panel: one selector for `IN→TRK` (FR-RTM-10 rewritten)
+
+- **Changed [FR-RTM-10](#3153-requirements-fr-rtm-117) — a requirement change, not a wording fix.**
+  The **Inputs row no longer chooses a track**: it carries a **read-only `IN NN`** (the physical
+  device channel that row *is*), the role, `Rec`, `Mon` (+ level), `Arm`, trim, meter and `CLIP`. The
+  **track row** (`TRK N` + name) keeps the **single `Input ▾`** — the only editor of the `IN → TRK`
+  relation; one input on two tracks stays legal (duplicate take). **Duplicate selector removed
+  (owner decision 2026-12-11): the IN→TRK relation is edited in one place** — the removed input-row
+  `→ Track ▾` duplicated `Input ▾` and let the same link be changed from two sides. ASCII labels stay
+  `Rec`/`Mon`; the input drop-down renders the current input as `IN NN <role>` / `None`.
+- **§3.15.4 (surface table) and §6.2 (`Routing — lists` inventory row)** describe the same surface:
+  read-only `IN NN` + `Rec`/`Mon` in the input row, one `Input ▾` in the track row.
+- **Delivery note (S1 + P0 package).** The lists landed in `5a5a04c`/`52dc88a`; the duplicate selector
+  was removed in `cb97db9` together with the Inputs/Tracks P0 package (panel rebuild on
+  open/close and after a track is removed, emptied model persisted, edit saved on mouse-up/discrete
+  action instead of every slider step, `engineItemID`-based pruning of phantom rows). **`REC` still
+  does not feed the take writer** — recording follows `Arm`/`IN→TRK` (FR-RTM-3, next package).
+- **No code, dependency or licensing change in this document update; no other requirement amended.**
+  Bumped document version to **1.14.1**.
 
 ### [1.14.0] — 2026-12-10 — R4b v1 facts: `MON` bus is the intended only input monitoring path; one input tap; surfaces and naming
 

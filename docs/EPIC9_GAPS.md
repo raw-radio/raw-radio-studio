@@ -9,15 +9,17 @@
 > per-track stereo meters, the master-plugin output protection, stems selection with export
 > progress/cancel, gain staging, and the R4b model/persistence/presets plus the input `MON` bus
 > (`a0e89e8`, `b18653b`, `2e05e6c`, `b59c00c`, `7691d63`, `c25ebf8`, `660b3fa`; §5.4, §5.4b) — the
-> rest of R4/R4b (master chain UI for user plugins, region scope, routing **lists/Monitor panel/Routing
-> tab**, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` was reviewed
+> rest of R4/R4b (master chain UI for user plugins, region scope, the Monitor panel, the `Monitor`
+> control in the track strip, the Routing tab, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` was reviewed
 > **`changes requested`**, fix package `915bb86` landed and its delta fixes are in `94d5906`; the
 > delta was `approve`d on `94d5906` and the cleanup/hygiene packages on `3c2e925`/`0832ac5` (§7.2);
 > **S1 UI R4b is in the tree** (`5a5a04c`, review fixes `52dc88a` and `97ecc83`/`d46fa2c` —
-> **`approve` on `d46fa2c`**; `Rec`/`Track`/`Mon` in the Inputs rows) and **`REC` does not
+> **`approve` on `d46fa2c`**; `Rec`/`Mon` and a read-only `IN NN` in the Inputs rows, the single
+> `Input ▾` on the `TRK` row — the duplicate `-> Track` was removed in `cb97db9`) and **`REC` does not
 > feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code and S1 are accepted, six
-> post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; spec **1.14.0** states the v1
-> delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) on top of
+> post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; spec **1.14.1** states the v1
+> delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
+> the R4b Inputs-panel requirement (FR-RTM-10: the `IN→TRK` relation is edited in one place) on top of
 > **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
 > off = 0 dBFS, on = ceiling, bypass in render) — `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10.*
 > Live status of the whole epic lives here; the
@@ -537,6 +539,16 @@ These are deliberate/deferred, not defects to be re-discovered.
     gap could be measured — `firstInterruptFrame`. §7.3), but the frames are gone: the file is ~2 s shorter than the wall clock and the
     loss is reported as a warning, in the journal (`take.gap`) and in the `--record-session` report.
 
+18. **The Inputs/Tracks panel prunes only *identical* phantom rows.** A model row is dropped when it
+    names an engine INPUT track that no longer exists (`engineItemID`, snapshot taken after the sync,
+    `cb97db9`); a row with **no** engine binding (a concert rail, a model-only row created mid-take)
+    is **never** pruned. The panel is rebuilt on session open/close and after a track is removed, an
+    emptied model is persisted, and model edits are saved on mouse-up/discrete action — panel
+    behaviour, not routing. Finishing the model↔engine reconcile, a mandatory `engineItemID`,
+    volume/pan reaching the engine track and the meaning of `InputSource::armed` stay **open**
+    (§5.4i). Input **meters** cover every channel of every `WaveInputDevice` since `0e2c47b`
+    (18/18 on the XR18; stereo pairs no longer meter only their first channel).
+
 ## 5. Open items by stage
 
 Task IDs are the plan's (`PLAN_MIX_MASTERING.md` §3); requirement IDs point at `STUDIO_SPEC.md`.
@@ -650,8 +662,10 @@ a real scroll are unmeasured.
 > added exactly once. `TRK→MON` **and** `TRK→MAIN` at once is intended (headphones vs mix).
 > **Duplicate sends are refused by the model** (`rejected: duplicate-send`) while one input may feed
 > two tracks (duplicate take, R2b; two armed tracks = two files, a **warning/badge**, not an error).
-> **Lists are the primary UI**: `→ Rec` / `→ Track ▾` / `→ Mon` (+ level) in the Inputs rows,
-> `Input ▾` / `New track from this input` / `Monitor on/off + level` in the track strip, a compact
+> **Lists are the primary UI**: `→ Rec` / `→ Mon` (+ level) and a **read-only `IN NN`** in the Inputs
+> rows; `TRK N` + the **single `Input ▾`** (the only `IN→TRK` editor — the duplicate `→ Track ▾` was
+> removed by owner decision 2026-12-11, spec 1.14.1), `New track from this input`, fader/pan, `Arm` in
+> the track row; a compact
 > Audacity-like **Monitor panel** (sources + level/mute + overall level), and a **«Routing» tab** as
 > the overview matrix (three tables, tap dots `post-trim` green / `pre-fader` yellow / `post-fader`
 > blue + legend at the panel bottom, default tap, presets `Concert 18ch` / `Overdub 1 mic` /
@@ -672,7 +686,7 @@ a real scroll are unmeasured.
 |------|-------------|--------|
 | R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | **delivered** (`7691d63`, `c25ebf8`, `660b3fa` + fix package `915bb86`) — `RoutingModel` (`Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), validation + `rejected: duplicate-send`, defaults (`REC` 1:1, `MAIN` all tracks, `MON` empty), presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, persistence as `rrsRouting`/`rrsRoutingPresets` Edit-state properties, empty routing preserved, **track-insert shifting + default `REC`/`MAIN` cells**, **strict `fromVar`** (a missing `enabled` loads ENABLED; junk is an error that falls back to defaults with a warning; duplicate input numbers are de-duplicated) and the **audit copy for a concert project and for a live recording session** (`notes.json.routing = {sends, preset, changedAt, source}`, rewritten on every change incl. `pruneRoutingToModel`; a live session goes through `writeConcertRecordingNotes()`, which merges the routing block, the channel map, `pair_*` link groups and `inputTrackModel` — `94d5906`, row R4b-8) |
 | R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | **partial** — the `MON` bus exists for **inputs**: `InputTap` sums the enabled `IN→MON` cells (trim × cell level) in `routing::writeMonitorBlock`, per-source `gainDb`/`mute` in the model on the frozen −60…+6 dB / 0.5 dB grid, gated by the monitoring flag **and** the take gate; the tap is **deterministic** (every output channel overwritten every block — zeros when off, gated or closed; B1 fixed, §7.2) and the device monitor is **off inside the `configureTracks` pass** since `94d5906` (`enforceDeviceMonitorOff()` stays as a backstop; B2 closed, §7.2). **Open:** `TRK→MON` audio (no send plugin/ring buffer) and the overall monitor level (FR-RTM-11). The input tap is `post-trim` **by contract** (v1, spec 1.14.0) — `post-fader` for an input arrives with the input fader/FX stage, so it is a planned step, not a gap |
-| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | **delivered for the Inputs rows (S1, `5a5a04c`, review fixes `52dc88a`)** — `Rec` / `-> Track` / `Mon` (+ level, −60…+6 dB, step 0.5) in every input row; rows are **40 px** (two 20 px lines) and every combo popup row is **20 px** through `BrandLookAndFeel` (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`, FR-RTM-10) with **no per-component LookAndFeel**; at the 280 px panel that is **5 full rows** — a known UX compromise, compact mode is an **S2** candidate; `src/ui/RoutingListModel.{h,cpp}` (pure state/step helpers), a thin live API (`Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`), one persist per drag, disabled cells keep their place and can be re-enabled, tooltips state honestly that recording still follows the arm; **review approved (`d46fa2c`)**. **Open:** `Monitor on/off + level` in the track strip (S4), the compact Monitor overlay (S2), the Routing tab (S5). **Until S4/S2 the input-row `Mon` cell is the only way to get a `MON` cell besides the `Overdub 1 mic` preset** (build consequence, not a defect) |
+| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | **input rows delivered (S1, `5a5a04c`, review fixes `52dc88a`) and reworked in `cb97db9`** — `Rec` / `Mon` (+ level, −60…+6 dB, step 0.5) and a **read-only `IN NN`** in every input row; the duplicate `-> Track` is **gone** (`cb97db9`, owner decision 2026-12-11) and the `IN→TRK` choice lives **only** in the track row (`TRK N` + `Input ▾`, FR-RTM-10, spec 1.14.1); rows are **40 px** (two 20 px lines) and every combo popup row is **20 px** through `BrandLookAndFeel` (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`, FR-RTM-10) with **no per-component LookAndFeel**; at the 280 px panel that is **5 full rows** — a known UX compromise, compact mode is an **S2** candidate; `src/ui/RoutingListModel.{h,cpp}` (pure state/step helpers), a thin live API (`Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`), one persist per drag, disabled cells keep their place and can be re-enabled, tooltips state honestly that recording still follows the arm; **review approved (`d46fa2c`)**; the P0 package `cb97db9` (panel rebuild, empty-model persistence, `engineItemID` pruning, save on mouse-up) is **`changes requested`** on `2145a60..cb97db9` (M1/M2/M3) and **not installed**. **Open:** `Monitor on/off + level` in the track strip (S4), the compact Monitor overlay (S2), the Routing tab (S5). **Until S4/S2 the input-row `Mon` cell is the only way to get a `MON` cell besides the `Overdub 1 mic` preset** (build consequence, not a defect) |
 | R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
 | R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary sessions, concert **projects** and **live recording** sessions (`94d5906`), off-grid MON levels **snapped** on load instead of dropping the cell, `setRoutingModel` validating its input (headless path keeps FR-RTM-6), `remapTrackSources` for a middle insert/remove, and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test on hardware (FR-RTM-9) and the XR18 acceptance (R4b-6). The S1 package adds **headless routing invariants**: Rec/Mon persistence round-trip, a duplicate send refused, and «enabling a `MON` cell does not switch monitoring on». |
 | R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
@@ -727,6 +741,26 @@ writing markers back are not implemented.**
 
 Authoring is not part of the post-concert backlog until the owner decides the direction (studio as the
 source of the process, `cm` derived from it), because it changes the read-only import contract of D27.
+
+### 5.4i Inputs/Tracks panel — P0 package delivered, P1/P2 open
+
+The panel is not a spec stage of its own; it carries FR-RTM-10 (`IN NN` / `TRK N`, the one
+`IN → TRK` selector) and the R2b model UI. **P0 package `cb97db9`**: rebuild on session open/close
+and on bottom-panel switch, the 20 Hz tick leaves no stale rows, an emptied model persists, an
+unreadable model falls back to the studio default, identical phantoms are pruned by `engineItemID`,
+the duplicate input-row `-> Track` is gone, and model edits save on mouse-up/discrete action. The
+review of `2145a60..cb97db9` is **`changes requested`** (M1/M2/M3) — **`approve` is not issued, the
+package is not installed**, fixes are in progress. Input meters cover **every** channel of every
+device (`0e2c47b`).
+
+| Item | Requirement | Status |
+|------|-------------|--------|
+| P0 — panel rebuild on open/close/panel switch and after a track is removed; empty model persisted; unreadable model → studio default; save on mouse-up/discrete action | FR-RTM-10, R2b | **delivered** (`cb97db9`), **`changes requested`** (M1/M2/M3), not installed |
+| P0 — meters of **every** channel of every `WaveInputDevice` (stereo pairs included) | FR-CAP-23, FR-RTM-10 | **delivered** (`0e2c47b`) — 18/18 on the XR18 |
+| P1 — **model ↔ engine reconcile**: `syncModelWithEngineInputTracks()` binds by `engineItemID`/hardware and `prunePhantomModelTracks()` drops identical phantoms (`cb97db9`), but `modelBindingForEngineTrack()` still has an **ordinal fallback** that can pair an armed engine track with an unrelated model track — an identity-only reconcile is open | FR-RTM-10, R2b | open — partial in `cb97db9` |
+| P1 — **mandatory `engineItemID`** for an input-model track (today an unbound model row is legal) | R2b | open — by design until the reconcile lands, unbound rows must not be pruned |
+| P1 — **volume/pan of the model row reach the engine track** (today the row's fader/pan update the model and are persisted, the engine track is not driven) | FR-MM-5, R2b | open |
+| P2 — **`InputSource::armed`**: the input row's `Arm` is persisted in the model, while recording arms **tracks** (`Session::startModelTake` checks an armed track); one arm notion or two — undecided | FR-RTM-10, R2b | open — needs an owner decision |
 
 ### 5.5 R5 — automation (fader + pan)
 

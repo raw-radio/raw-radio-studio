@@ -315,12 +315,14 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 > **Owner stage R2b (2026-12-08).** The **Inputs / Tracks** panels appear for a studio session; a
 > concert session stays straight-line (one take per channel).
 
-1. **Inputs (what we record)** — the enabled physical interface channels: **On** checkbox, role, meter,
-   **Arm**, a **trim** slider and a **CLIP** indicator. `+ Input` at the end of the list enables the
-   next input.
-2. **Tracks (where we record)** — an unbounded list: name, input selector (`None` + enabled inputs),
-   volume, pan, **Arm**, a `dupe` badge. `+ Track` appends a track; the **New** button on a track row
-   is **"New track from this input"** (a new track bound to the same input — the "second take" flow).
+1. **Inputs (what we record)** — the enabled physical interface channels: **On** checkbox, read-only
+   `IN NN`, role, meter, **Arm**, a **trim** slider and a **CLIP** indicator. `+ Input` at the end of
+   the list enables the next input.
+2. **Tracks (where we record)** — an unbounded list: `TRK N` + name, **`Input ▾`** (`None` + enabled
+   inputs; the **only** place the `IN → TRK` link is chosen), volume, pan, **Arm**, a `dupe` badge.
+   `+ Track` appends a track; the **New** button on a track row is **"New track from this input"** (a
+   new track bound to the same input — the "second take" flow). The input rows above show a read-only
+   `IN NN` and have **no** track drop-down (see «Inputs row» below).
 3. **One input may feed several tracks.** Both tracks show `dupe` and recording proceeds, but the
    second track receives a **copy** of the first track's file (the engine records an input once).
 4. **Record from the cursor.** Put the playhead where you want, press **Record**: the take starts
@@ -352,23 +354,46 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
   feedback warning. The studio output is protected in the **master plugin**: limiter **on** = the
   user ceiling (default −1.0 dBFS), limiter **off** = a hard 0 dBFS limit; offline renders bypass it.
 - **Input meters are always live** — independent of Monitor/Gate/Console/Studio. A meter that dies
-  after toggling Monitor is a defect, not a mode.
+  after toggling Monitor is a defect, not a mode. **Every channel of every device is metered**: on an
+  XR18 all 18 slots show the incoming level, including the second channel of each stereo pair (before
+  `0e2c47b` only the first channel of each `WaveInputDevice` was read — 9 of 18 on stereo pairs).
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
 
-### Inputs row: `Rec`, `Track`, `Mon` (S1)
+### Inputs row: `Rec` and `Mon`; the input choice lives on the track row (S1)
 
-Every enabled input row in the **Inputs/Tracks** panel carries three routing controls:
+Every enabled input row in the **Inputs/Tracks** panel carries two routing controls plus a **read-only
+physical channel label**:
 
+- **`IN NN`** — read-only: the physical device channel this row *is* (`IN 03` on the XR18,
+  zero-padded to two digits). The row does not choose a track any more — the `-> Track` drop-down was **removed**
+  (owner decision 2026-12-11), because it duplicated `Input ▾` on the track row and let the same
+  `IN → TRK` link be edited from two sides.
 - **`Rec`** — assigns the input to the next free **record channel** (`IN → REC`, `post-trim`). Switching it
   off keeps the cell's place, so it can be turned back on. **Until REC feeds the take writer (next
   package), recording still follows the armed track (`Arm` / `IN → TRK`)** — the tooltip says so too.
-- **`Track`** — the R2b input assignment (`IN → TRK`): the drop-down picks the track; the same input may
-  feed two tracks (duplicate take).
 - **`Mon`** — adds or removes this input's cell on the **`MON`** bus and sets its level (**−60 … +6 dB, step
   0.5**). Enabling the cell does **not** switch monitoring on: it is heard only once monitoring is on (the
   **Monitor** button). Track-level `Mon` and the overall level are still to come (S4/S3).
+
+The **track row** carries the only `IN → TRK` editor: `TRK N` + the editable name, the **`Input ▾`**
+drop-down (items read `IN NN <role>`, plus `None`), the track fader/pan and `Arm`. The same input may
+feed two tracks (duplicate take). Track identity is `TRK N`, an ordinal — it never reads like the
+physical `IN NN`, and the engine's automatic track names follow the session model instead of a track
+number.
+
+### The panel stays in sync; model edits save on release
+
+- The **Inputs/Tracks** panel is rebuilt when a session opens or closes and when the bottom panel is
+  switched back in — the 20 Hz refresh never leaves stale row shells behind. Deleting a track rebuilds
+  the list, so the removed track's row does not linger.
+- Rows that name an **engine input track that no longer exists** (`engineItemID`) are pruned. Rows
+  with no engine binding (concert rails, a model row created mid-take) are **never** pruned.
+- An **emptied** input/track model is persisted: delete every track and reopen — the panel is empty.
+  An unreadable stored model falls back to the studio default instead of blocking the session.
+- Volume/pan/level edits are saved **once per discrete action** — on **mouse-up** of a slider drag or
+  on a keyboard/arrow step — not on every intermediate value; nothing is written mid-drag.
 
 ### Renaming an input role and a track name
 
