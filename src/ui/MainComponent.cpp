@@ -71,6 +71,16 @@ namespace rrs
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         statusLabel.setJustificationType (juce::Justification::centredLeft);
 
+        // M1: the live take HUD has its OWN line. When it shared the status label, its
+        // once-a-second repaint erased warnings before the operator could read them
+        // ("engine rebuilt the audio context", "take could not be restarted", ...).
+        recordHudLabel.setFont (brand::monoRegular (12.0f));
+        recordHudLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+        recordHudLabel.setJustificationType (juce::Justification::centredLeft);
+        recordHudLabel.setTooltip ("Live take: elapsed / channels / stream gaps / free disk "
+                                   "when the take started");
+        addAndMakeVisible (recordHudLabel);
+
         selectionLabel.setFont (brand::monoRegular (11.0f));
         selectionLabel.setColour (juce::Label::textColourId, brand::textTertiary);
         selectionLabel.setJustificationType (juce::Justification::centredLeft);
@@ -1030,11 +1040,39 @@ namespace rrs
 
     void MainComponent::showStatus (const juce::String& message, bool isError)
     {
+        // M4: a failure the operator must see (a deferred save that did not land) OWNS the
+        // line until it expires — ordinary progress messages ("Recording: 8 channels", a
+        // resolved clip, a concert import) cannot overwrite it in the same stack.
+        if (stickyStatusUntilMs > 0)
+        {
+            if (juce::Time::currentTimeMillis() < stickyStatusUntilMs)
+                return;
+
+            clearStickyStatus();
+        }
+
         statusMessage = message;
         statusIsError = isError;
         statusLabel.setColour (juce::Label::textColourId,
                                isError ? brand::errorText : brand::textSecondary);
         statusLabel.setText (message, juce::dontSendNotification);
+    }
+
+    void MainComponent::showStickyStatus (const juce::String& message, int holdMs)
+    {
+        stickyStatusText = message;
+        stickyStatusUntilMs = juce::Time::currentTimeMillis() + juce::jmax (1000, holdMs);
+
+        statusMessage = message;
+        statusIsError = true;
+        statusLabel.setColour (juce::Label::textColourId, brand::errorText);
+        statusLabel.setText (message, juce::dontSendNotification);
+    }
+
+    void MainComponent::clearStickyStatus()
+    {
+        stickyStatusText.clear();
+        stickyStatusUntilMs = 0;
     }
 
     void MainComponent::showWarning (const juce::String& message)
@@ -1503,9 +1541,9 @@ namespace rrs
             const auto closeReason = self->session.consumePendingSaveError();
 
             if (closeReason.isNotEmpty())
-                self->showStatus ("Session closed, but " + closeReason, true);
+                self->showStickyStatus ("Session closed, but " + closeReason);
             else if (self->session.getLastError().isNotEmpty())
-                self->showStatus ("Session closed, but " + self->session.getLastError(), true);
+                self->showStickyStatus ("Session closed, but " + self->session.getLastError());
             else
                 self->showStatus ("Session closed.");
 
@@ -2298,8 +2336,7 @@ namespace rrs
             shownWarningSessionSerial = session.getSessionSerial();
 
             if (replacedSaveError.isNotEmpty())
-                showStatus ("Session opened, but the previous one: " + replacedSaveError,
-                            true);
+                showStickyStatus ("Session opened, but the previous one: " + replacedSaveError);
             else if (! resolution.missing.isEmpty())
                 showStatus (juce::String (resolution.missing.size())
                                 + " clip(s) have no audio file, e.g. " + resolution.missing[0],
@@ -2331,30 +2368,42 @@ namespace rrs
     {
         const auto* recorder = session.getConcertRecorder();
 
-        // A new recorder object is a new take: the alert may fire again.
-        if (recorder != recordHudRecorder)
+        if (recorder == nullptr)
         {
-            recordHudRecorder = recorder;
+            if (recordHudLabel.getText().isNotEmpty())
+            {
+                recordHudLabel.setText ({}, juce::dontSendNotification);
+                recordHudTakeId.clear();
+                lastRecordHudText.clear();
+            }
+
+            return;
+        }
+
+        const auto takeId = recorder->getPlan().getSessionId();
+        const auto nowMs = juce::Time::currentTimeMillis();
+
+        // M6: the take identity is the plan's session id, NOT the recorder pointer (a new
+        // take can reuse the same address, and the device-lost alert must still fire again).
+        if (takeId != recordHudTakeId)
+        {
+            recordHudTakeId = takeId;
             recordHudAlertShown = false;
-            recordHudFreeBytes = -1;
-            recordHudDiskMs = 0;
+            recordHudLastProbeMs = 0;
             lastRecordHudText.clear();
         }
 
-        if (recorder == nullptr)
-            return;
-
-        const auto nowMs = juce::Time::currentTimeMillis();
-
-        // Free space is the only expensive probe (a network share answers slowly): at most
-        // once every two seconds, on the message thread. Nothing here touches the audio
-        // callback - the recorder itself is read-only (`getXrunCount` & co are counters).
-        if (recordHudDiskMs == 0 || nowMs - recordHudDiskMs >= 2000)
+        // M3: `getBytesFreeOnVolume()` is a synchronous `statvfs` — on a network share it
+        // stalls the message thread, which also fed the recorder's wall-clock xrun
+        // heuristic. Probe ONCE when the take appears (a start-of-take snapshot is what the
+        // HUD promises) and refresh at most every 15 s only AFTER it stopped; never inside a
+        // running take.
+        if (recordHudLastProbeMs == 0
+            || (! recorder->isActive() && nowMs - recordHudLastProbeMs >= 15000))
         {
-            recordHudDiskMs = juce::jmax ((juce::int64) 1, nowMs);
-
             const auto root = session.getConcertSessionRoot();
             recordHudFreeBytes = root != juce::File() ? root.getBytesFreeOnVolume() : -1;
+            recordHudLastProbeMs = juce::jmax ((juce::int64) 1, nowMs);
         }
 
         recordhud::State state;
@@ -2373,7 +2422,11 @@ namespace rrs
         if (text != lastRecordHudText)
         {
             lastRecordHudText = text;
-            showStatus (text, false);   // neutral: a live read-out, not an error
+
+            // M1: the HUD owns its OWN line, so a warning in the status line survives it.
+            recordHudLabel.setText (text, juce::dontSendNotification);
+            recordHudLabel.setColour (juce::Label::textColourId,
+                                      state.deviceLost ? brand::errorText : brand::textSecondary);
         }
 
         if (recordhud::shouldShowDeviceLostAlert (state.deviceLost, recordHudAlertShown))
@@ -3140,6 +3193,8 @@ namespace rrs
         // The status line and the action row are bottom-anchored full-width, so
         // the sidebar column (Epic 8 phase 1a) can run down to the action row.
         auto outer = area;
+        recordHudLabel.setBounds (outer.removeFromBottom (18));
+        outer.removeFromBottom (2);
         statusLabel.setBounds (outer.removeFromBottom (22));
         outer.removeFromBottom (4);
 

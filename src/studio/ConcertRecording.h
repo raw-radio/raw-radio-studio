@@ -276,7 +276,10 @@ namespace rrs
             bool anyChannelMissing = false;
             bool lengthsDiffer = false;
             juce::int64 gapFrames = 0;        ///< frames lost across restarts
-            int xruns = 0;                    ///< stream gaps the recorder reported
+            /** Stream gaps the recorder reported. TELEMETRY ONLY: the count is derived
+                from the wall clock (`expected - written`), so a stalled message thread
+                also shows up here — it never makes a take `degraded` (review M2). */
+            int xruns = 0;
             int restarts = 0;                 ///< segment restarts (> 0 without loss: fine)
             juce::int64 maxFrames = 0;        ///< longest measured channel
         };
@@ -292,8 +295,9 @@ namespace rrs
                                                 juce::String& degradedReason);
 
         /** The STUDIO-side cause for the journal/report (`record.json`'s enum cannot carry
-            it): `device-lost`, `channel-error`, `interrupted`, `gap`, `xrun`,
-            `take-restart`, or empty for a clean take. */
+            it): `device-lost`, `channel-error`, `interrupted`, `gap`, `take-restart`, or
+            empty for a clean take. `xrun` is NOT a cause: it is telemetry (see
+            `FinalizeSignals::xruns`). */
         static juce::String degradedCauseForSignals (const FinalizeSignals&);
 
         /** `FinalizeSignals` read from this recorder (after `finalize` they describe the

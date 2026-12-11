@@ -7910,12 +7910,14 @@ namespace rrs
             return;
         }
 
-        // D6: the silent save (Tracktion's own alert would be a second dialog, and a
-        // parentless window in headless runs); the failure is reported here instead.
-        if (! saveInternal (/*warnOfFailure*/ false))
+        // D6/M5: the silent, VERIFIED save (Tracktion's own alert would be a second dialog,
+        // and a parentless window in headless runs); a write that did not land is reported
+        // here as a session warning, which the status line shows once.
+        if (! saveVerified())
             addStudioWarning ("The routing change could not be saved: "
-                              + (lastError.isNotEmpty() ? lastError
-                                                        : editFile.getFullPathName()));
+                              + editFile.getFullPathName()
+                              + (lastError.isNotEmpty() ? " (" + lastError + ")"
+                                                        : juce::String()));
     }
 
     void Session::applyPendingRoutingSave()
@@ -7925,11 +7927,12 @@ namespace rrs
 
         routingSavePending = false;
 
-        // D6: silent save + a warning (see `persistRoutingState`).
-        if (! saveInternal (/*warnOfFailure*/ false))
+        // D6/M5: silent, verified save + a warning (see `persistRoutingState`).
+        if (! saveVerified())
             addStudioWarning ("The routing change could not be saved: "
-                              + (lastError.isNotEmpty() ? lastError
-                                                        : editFile.getFullPathName()));
+                              + editFile.getFullPathName()
+                              + (lastError.isNotEmpty() ? " (" + lastError + ")"
+                                                        : juce::String()));
     }
 
     bool Session::flushPendingRoutingSave()
@@ -7942,6 +7945,31 @@ namespace rrs
         if (editFile == juce::File())
             return true;
 
+        // M5: the same verified write the routing paths use (a silent `save()` can report
+        // "true" while the temp-file rename failed).
+        if (saveVerified())
+            return true;
+
+        auto message = "The routing change could not be saved to " + editFile.getFullPathName();
+
+        if (lastError.isNotEmpty())
+            message << ". " << lastError;
+
+        // D1/D3: ONE consumer. The sticky channel survives the open path (which clears
+        // `lastError`); the status line shows it once via `consumePendingSaveError()`.
+        pendingSaveError = message;
+        dbg ("routing: " + message);
+        return false;
+    }
+
+    bool Session::saveVerified()
+    {
+        if (edit == nullptr)
+            return false;
+
+        if (editFile == juce::File())
+            return saveInternal (/*warnOfFailure*/ false);
+
         // NEW-4: never pre-judge writability — a share/ACL can make a permission check lie
         // about a session that saves fine, so the ATTEMPT comes first.
         const auto stampBefore = editFile.getLastModificationTime();
@@ -7950,7 +7978,6 @@ namespace rrs
         // file in place and `save()` still says "true". Success is judged by the timestamp.
         const bool fileStillThere = saveInternal (/*warnOfFailure*/ false);
 
-        // The rename landed: the only reliable success signal.
         if (fileStillThere && editFile.getLastModificationTime() != stampBefore)
             return true;
 
@@ -7967,18 +7994,8 @@ namespace rrs
         if (fileStillThere && probeWrote && ! edit->hasChangedSinceSaved())
             return true;   // nothing was pending: a clean Edit needs no write
 
-        auto message = "The routing change could not be saved to " + editFile.getFullPathName();
-
-        if (lastError.isNotEmpty())
-            message << ". " << lastError;
-
-        if (! probeWrote)
-            message << " (the session folder did not accept a write)";
-
-        // D1/D3: ONE consumer. The sticky channel survives the open path (which clears
-        // `lastError`); the status line shows it once via `consumePendingSaveError()`.
-        pendingSaveError = message;
-        dbg ("routing: " + message);
+        lastError = probeWrote ? "the write did not land (the temp file was not renamed)"
+                               : "the session folder did not accept a write";
         return false;
     }
 

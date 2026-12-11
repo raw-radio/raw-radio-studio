@@ -5694,15 +5694,17 @@ TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-l
         CHECK (cause != "device-lost");
     }
 
-    // A stream gap the recorder measured (xrun, >= 1 s of audio) has its own cause.
+    // M2: an xrun is TELEMETRY, not a degradation. The count comes from the wall clock
+    // (`expected - written`), so a stalled message thread also produces one while the audio
+    // is intact — degrading the take would force `cm import --accept-degraded` for nothing.
     {
         Signals signals;
         signals.maxFrames = 48000 * 120;
         signals.xruns = 2;
         const auto [status, reason, cause] = finalise (signals);
-        CHECK (status == "degraded");
-        CHECK (reason == "channel-error");
-        CHECK (cause == "xrun");
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
     }
 
     // A preserved segment the engine unlinked (no device loss).

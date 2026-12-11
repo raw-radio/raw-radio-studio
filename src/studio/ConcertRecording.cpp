@@ -1699,11 +1699,17 @@ namespace rrs
         }
 
         // Data actually missing: a channel with no audio, a preserved segment the engine
-        // unlinked, unequal lengths, frames lost across a restart, or a stream gap the
-        // recorder measured (an xrun is >= 1 s of audio). The cm enum has no finer value
-        // than `channel-error`; `degradedCauseForSignals` names the real cause.
+        // unlinked, unequal lengths, or frames lost across a restart. The cm enum has no
+        // finer value than `channel-error`; `degradedCauseForSignals` names the real cause.
+        //
+        // REVIEW M2: `xruns` are deliberately NOT here. The recorder derives them from the
+        // wall clock (`expected - written`), so a stalled message thread (a dialog, a heavy
+        // clip, a slow `statvfs` on a share) counts as an xrun while the audio itself is
+        // intact - and `degraded` would force `cm import --accept-degraded` on a perfectly
+        // good take. They stay telemetry: the journal has the events, the HUD shows the
+        // count and `finalize()` records a warning.
         if (signals.anyChannelMissing || signals.interrupted || signals.lengthsDiffer
-            || signals.gapFrames > 0 || signals.xruns > 0)
+            || signals.gapFrames > 0)
         {
             degradedReason = "channel-error";
             return "degraded";
@@ -1728,9 +1734,8 @@ namespace rrs
         if (signals.gapFrames > 0)
             return "gap";
 
-        if (signals.xruns > 0)
-            return "xrun";
-
+        // `xruns` are telemetry, not a degradation cause (see `classifyForFinalize`): they
+        // are reported by the HUD and by the warning `finalize()` records.
         if (signals.restarts > 0)
             return "take-restart";
 
@@ -2228,6 +2233,14 @@ namespace rrs
         const auto status = statusForFinalize (degradedReason);
         finishedAtMs = nowMs();
         finalized = true;
+
+        // REVIEW M2: a measured stream gap is WORTH TELLING (the take may be shorter than
+        // the wall clock) but it is not a degradation of the files: telemetry + warning.
+        if (xrunCount > 0)
+            sessionWarnings.add ("The recorder measured " + juce::String (xrunCount)
+                                 + " stream gap(s) (xrun): the channel files are complete and "
+                                   "equal-length, but the take may be shorter than the wall "
+                                   "clock. See the journal.");
 
         // The journal closes first, so `record.json` never lags behind it; the
         // `stop` event is appended BEFORE the document is built so

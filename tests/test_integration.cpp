@@ -4334,6 +4334,42 @@ TEST_CASE ("routing: an unwritable deferred save is reported, not lost silently"
 // m1/deferred-save note above: the same Session is reused after `close()`.
 
 //==============================================================================
+// M5: the routing write paths verify the write like the flush does. `save()` reports only
+// that the output FILE exists, and Tracktion renames a temp file — a read-only folder fails
+// there silently, `save()` returns "true" and the old code reported nothing at all.
+TEST_CASE ("routing: the persist path reports a write that did not land")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-persist-readonly");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Persist.tracktionedit")));
+
+    REQUIRE (dir.setReadOnly (true));
+    const auto unwritable = ! dir.hasWriteAccess();
+
+    // A NON-deferred edit: the state is written into the Edit and `save()` runs now.
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.gainDb = -6.0f;
+    REQUIRE (session.updateRoutingSend (mon, /*persist*/ true));
+
+    REQUIRE (dir.setReadOnly (false));
+
+    if (unwritable)
+    {
+        CHECK (session.getStudioWarnings().joinIntoString ("\n")
+                   .containsIgnoreCase ("could not be saved"));
+        CHECK (session.getLastError().containsIgnoreCase ("write"));
+    }
+
+    session.close();
+}
+
+//==============================================================================
 // D1/D2: session warnings are shown ONCE. Each entry carries a monotonic sequence that
 // never resets, the UI asks only for entries newer than the last one it displayed, and a
 // new/open session clears the list (so nothing from the previous session is re-shown) while

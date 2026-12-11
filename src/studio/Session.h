@@ -1688,6 +1688,12 @@ namespace rrs
             and in headless runs parentless) dialog. */
         bool saveInternal (bool warnOfFailure);
 
+        /** Silent save that VERIFIES the write landed: `save()` only reports that the file
+            exists, and Tracktion renames a temp file (a failed rename is invisible to it).
+            Success = the timestamp moved, or the Edit was clean and the folder accepts a
+            real write probe. On failure `lastError` says which. */
+        bool saveVerified();
+
         /** User plugin presets (FR-MIX-6); root overridable for tests. */
         PluginPresets presets;
 

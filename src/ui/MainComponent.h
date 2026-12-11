@@ -522,15 +522,25 @@ namespace rrs
         int shownWarningSessionSerial = -1;
 
         /** LIVE concert-take HUD (R2-A safety): elapsed / channels / xrun / free disk,
-            read from the recorder on the message thread and painted into the status line.
-            `recordHudRecorder` identifies the take (a new object = reset the alert), and the
-            rejected `recordHudAlertShown` makes the device-lost alert fire ONCE. */
+            read from the recorder on the message thread and painted into its OWN label
+            (M1 — sharing the status line erased warnings once a second). `recordHudTakeId`
+            is the plan's session id, not the recorder pointer (M6); `recordHudAlertShown`
+            makes the device-lost alert fire ONCE per take. */
         void updateRecordHud();
+        juce::Label recordHudLabel;
         juce::String lastRecordHudText;
+        juce::String recordHudTakeId;
         juce::int64 recordHudFreeBytes = -1;
-        juce::int64 recordHudDiskMs = 0;
+        juce::int64 recordHudLastProbeMs = 0;
         bool recordHudAlertShown = false;
-        const ConcertRecorder* recordHudRecorder = nullptr;
+
+        /** M4: a failure that must stay visible (a deferred save that did not land). It
+            owns the status line until `holdMs` expires — ordinary progress messages cannot
+            overwrite it. */
+        void showStickyStatus (const juce::String&, int holdMs = 120000);
+        void clearStickyStatus();
+        juce::String stickyStatusText;
+        juce::int64 stickyStatusUntilMs = 0;
 
         /** Lane rectangles in `trackLaneArea`, engine-track order (FR-REC-2:
             click a lane to arm/disarm it). Computed with `laneScrollOffsetY` and
