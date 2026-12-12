@@ -11415,8 +11415,76 @@ namespace
         params.colour = juce::Colours::red;
         params.lineColour = juce::Colours::white.withAlpha (rrs::clipwave::centreLineAlpha);
 
+        // Same pixel anchoring the arrangement applies to EVERY clip now (a live take
+        // is not special in the bin grid any more).
+        rrs::clipwave::anchorBinsToTimeline (params, { originSeconds, spanSeconds }, area);
+
         rrs::clipwave::drawClipWaveform (g, params);
         return image;
+    }
+
+    /** One clip band laid out EXACTLY as the arrangement does it now: the rect comes
+        from the window mapping (clamped to the strip — that is what made a clip wider
+        than the window collapse to the whole strip) and the bins are anchored to the
+        window's pixels through the SAME helper `MainComponent::drawClip` calls. */
+    juce::Image wvRenderWindowedClip (juce::AudioThumbnailBase& thumb, int numChannels,
+                                      double clipStart, double clipEnd, double fileLength,
+                                      rrs::timeline_view::Window window, int width, int height)
+    {
+        const auto area = juce::Rectangle<int> (0, 0, width, height);
+        const auto x1 = rrs::timeline_view::xForTime (clipStart, window, area);
+        const auto x2 = rrs::timeline_view::xForTime (clipEnd, window, area);
+
+        juce::Image image (juce::Image::ARGB, width, height, true);
+        juce::Graphics g (image);
+        g.fillAll (juce::Colours::black);
+
+        rrs::clipwave::BandDrawParams params;
+        params.clipRect = { x1, 0, juce::jmax (3, x2 - x1), height };
+        params.thumb = &thumb;
+        params.numChannels = numChannels;
+        params.fileLength = fileLength;
+        params.startSeconds = clipStart;
+        params.endSeconds = clipEnd;
+        params.colour = juce::Colours::red;
+        params.scale = rrs::clipwave::WaveformScale::linear;
+
+        rrs::clipwave::anchorBinsToTimeline (params, window, area);
+        rrs::clipwave::drawClipWaveform (g, params);
+        return image;
+    }
+
+    /** The x range that carries wave ink. The test clips below are MONO, so the only
+        non-black pixels are the bars (no centre line / separator is drawn here). */
+    struct WvInkColumns
+    {
+        int first = -1;
+        int last = -1;
+        int count = 0;
+    };
+
+    WvInkColumns wvInkColumns (const juce::Image& image)
+    {
+        WvInkColumns out;
+
+        for (int x = 0; x < image.getWidth(); ++x)
+        {
+            bool inked = false;
+
+            for (int y = 0; y < image.getHeight() && ! inked; ++y)
+                inked = image.getPixelAt (x, y).getARGB() != 0xff000000u;
+
+            if (! inked)
+                continue;
+
+            if (out.first < 0)
+                out.first = x;
+
+            out.last = x;
+            ++out.count;
+        }
+
+        return out;
     }
 
     /** Non-black pixels inside a rectangle minus the always-drawn centre/separator
@@ -11610,6 +11678,79 @@ TEST_CASE ("clip waveform draws the silence floor as a minimal tick (WV-1)")
                                           rrs::clipwave::WaveformScale::decibel, false);
     CHECK (loudImage.getPixelAt (5, rrs::clipwave::wavePadY).getARGB() != 0xff000000u);
     CHECK (loudImage.getPixelAt (5, height - rrs::clipwave::wavePadY - 1).getARGB() != 0xff000000u);
+}
+
+//==============================================================================
+// D-render (owner): a clip WIDER than the view window must show the pixels of its
+// wave that are ON SCREEN, not the whole file squeezed into the strip. The bug was
+// that the clip rect is clamped by `xForTime` (window inside the clip => the rect is
+// the whole strip) while the bins were spread over the clip's own [start, end] — so
+// two different windows inside the same clip drew the IDENTICAL picture. The bins are
+// now anchored to the window: `time = timeForX(rect.x) + i * binWidth * secondsPerPixel`.
+//
+// Signal: one 0.1 s burst at 1.0 s of a 10 s file.
+//   * window [0, 2]   -> the burst sits at ~50 % of the strip,
+//   * window [1, 1.2] -> the burst starts at the LEFT edge,
+//   * window [4, 6]   -> no ink at all (the clip has nothing there).
+// The whole-clip spread (the OLD path) puts the burst at ~10 % — visibly different.
+TEST_CASE ("a zoomed window shows the clip's own pixels, not the whole clip (D-render)")
+{
+    using namespace rrs::timeline_view;
+
+    WvStubThumbnail burst (1, 10.0, [] (int, double t0, double t1)
+                           { return (t1 > 1.0 && t0 < 1.1) ? 1.0f : 0.0f; });
+
+    constexpr int width = 402;   // mapped span = width - 2 * hInset = 386 px
+    constexpr int height = 60;
+    const juce::Rectangle<int> area (0, 0, width, height);
+
+    // The historic path: the clip's whole [0, 10] spread over the strip.
+    const auto wholeClip = wvRenderBands (burst, 1, 10.0, width, height,
+                                          rrs::clipwave::WaveformScale::linear, false, 0.0, 10.0);
+    const auto whole = wvInkColumns (wholeClip);
+
+    // The fixed path: two DIFFERENT windows inside the same (wider) clip.
+    const auto nearStart = wvRenderWindowedClip (burst, 1, 0.0, 10.0, 10.0, { 0.0, 2.0 },
+                                                 width, height);
+    const auto onBurst = wvRenderWindowedClip (burst, 1, 0.0, 10.0, 10.0, { 1.0, 0.2 },
+                                               width, height);
+    const auto farEnd = wvRenderWindowedClip (burst, 1, 0.0, 10.0, 10.0, { 4.0, 2.0 },
+                                              width, height);
+
+    const auto a = wvInkColumns (nearStart);
+    const auto b = wvInkColumns (onBurst);
+    const auto c = wvInkColumns (farEnd);
+
+    INFO ("whole-clip spread: first=" << whole.first << " last=" << whole.last
+          << " cols=" << whole.count);
+    INFO ("window [0,2]:      first=" << a.first << " last=" << a.last << " cols=" << a.count);
+    INFO ("window [1,1.2]:    first=" << b.first << " last=" << b.last << " cols=" << b.count);
+    INFO ("window [4,6]:      first=" << c.first << " last=" << c.last << " cols=" << c.count);
+
+    // The two windows really do differ — this is the regression the fix removes.
+    CHECK (a.count > 0);
+    CHECK (b.count > 0);
+    CHECK (a.first != b.first);
+
+    // ... and each one matches the mapping: the burst sits where `xForTime` says.
+    const auto burstX = xForTime (1.0, { 0.0, 2.0 }, area);    // ~201 px (48 %)
+    CHECK (a.first >= burstX - 2);
+    CHECK (a.first <= burstX + 2);
+
+    const auto leftEdge = xForTime (0.0, { 1.0, 0.2 }, area);  // 1.0 s is the window origin
+    CHECK (b.first >= leftEdge - 2);
+    CHECK (b.first <= leftEdge + 2);
+    // The burst is 0.1 s of a 0.2 s window: about half the strip, not the whole one.
+    CHECK (b.last < xForTime (1.2, { 1.0, 0.2 }, area) - 4);
+
+    // Window past the burst: nothing to draw (and NOT a phantom tail at the clip end).
+    CHECK (c.count == 0);
+
+    // Contrast with the old spread: the burst was pinned at ~10 % instead of the
+    // window-relative position. (If the bins are ever spread over the clip again,
+    // these two numbers collapse onto each other and the check above fails.)
+    CHECK (whole.count > 0);
+    CHECK (std::abs (whole.first - burstX) > 100);
 }
 
 //==============================================================================
@@ -12063,11 +12204,19 @@ TEST_CASE ("the recorded part does not move while the take grows (JIT)")
         session.pause();
         CHECK_FALSE (session.isRecording());
 
+        // D3: the release hands out the PANNED take window once (flagged), so the view
+        // does not jump back to where the take started; the next update is the normal fit.
         const auto released = tracker.update (session.isRecording(), false, 0, 0.0, 0.0,
                                               session.getTimelineLengthSeconds());
         CHECK_FALSE (tracker.isFrozen());
-        CHECK (released.originSeconds == doctest::Approx (0.0));
-        CHECK (released.spanSeconds == doctest::Approx (session.getTimelineLengthSeconds()));
+        CHECK (tracker.justReleased());
+        CHECK (released.originSeconds > 0.0);   // the panned window, not the pre-take fit
+
+        const auto settled = tracker.update (session.isRecording(), false, 0, 0.0, 0.0,
+                                             session.getTimelineLengthSeconds());
+        CHECK_FALSE (tracker.justReleased());
+        CHECK (settled.originSeconds == doctest::Approx (0.0));
+        CHECK (settled.spanSeconds == doctest::Approx (session.getTimelineLengthSeconds()));
     }
 
     session.stop();

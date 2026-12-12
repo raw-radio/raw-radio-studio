@@ -72,6 +72,8 @@ namespace rrs::timeline_view
                                         double takeStart, double takeEnd, Window baseWindow,
                                         bool userViewChanged = false)
         {
+            releasedNow = false;
+
             if (! takeActive || takeId == 0)
             {
                 // No take range: if the transport is still RECORDING the range is
@@ -81,8 +83,20 @@ namespace rrs::timeline_view
                 if (recording && frozen)
                     return current;
 
-                frozen = false;
-                frozenTakeStart = -1.0;
+                if (frozen)
+                {
+                    // D3 (owner): the take panned the view (the playhead was held at
+                    // the right margin), but `baseWindow` is the caller's pre-take
+                    // zoom/pan, which did not move with it — returning it here snapped
+                    // the arrangement back to where the take STARTED. Hand the panned
+                    // window out ONCE more and flag the release, so the caller adopts
+                    // it as the user's new view instead of jumping back.
+                    frozen = false;
+                    frozenTakeStart = -1.0;
+                    releasedNow = true;
+                    return current;
+                }
+
                 current = baseWindow;
                 return current;
             }
@@ -156,9 +170,16 @@ namespace rrs::timeline_view
         /** The take identity the current freeze belongs to (0 when not frozen). */
         juce::int64 frozenId() const noexcept      { return frozenTakeId; }
 
+        /** True on the ONE `update` call that released a freeze: the window it
+            returned is the last panned take window, not the caller's base view. The
+            caller must adopt it (D3) so the arrangement does not jump back to the
+            pre-take zoom/pan. Cleared by the next `update`. */
+        bool justReleased() const noexcept         { return releasedNow; }
+
     private:
         Window current { 0.0, 1.0 };
         bool frozen = false;
+        bool releasedNow = false;
         double frozenTakeStart = -1.0;
         juce::int64 frozenTakeId = 0;
     };

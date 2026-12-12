@@ -15,6 +15,7 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include "ui/ClipWaveform.h"
+#include "ui/TimelineMapping.h"
 
 namespace rrs::clipwave
 {
@@ -59,6 +60,32 @@ namespace rrs::clipwave
         /** Colour of the centre line(s) and the L/R separator. */
         juce::Colour lineColour = juce::Colours::white.withAlpha (centreLineAlpha);
     };
+
+    /** Binds a clip's bin grid to the WINDOW's pixels (D-render): `clipRect` is
+        clamped to the strip (see `timeline_view::xForTime`), so when the window sits
+        INSIDE the clip the rect is the whole strip — spreading the clip's own
+        `[startSeconds, endSeconds]` over it would show the entire clip compressed
+        into the viewport and the wave would never change with the zoom (the owner
+        bug). Anchoring instead: the time under the rect's left edge plus ONE pixel
+        of the mapped span per pixel column, so a zoom really re-reads the pixels of
+        the clip that are on screen.
+
+        Uses the mapping's usable width (the area minus BOTH `hInset`s), the same
+        span `snapThresholdSeconds()` measures with — `xForTime` maps onto
+        `[area.x + hInset, area.right - hInset]`, so the full `getWidth()` would
+        drift by the inset fraction across the strip. */
+    inline void anchorBinsToTimeline (BandDrawParams& params, timeline_view::Window window,
+                                      juce::Rectangle<int> timelineArea) noexcept
+    {
+        const auto mappedPx = juce::jmax (1, timelineArea.getWidth() - 2 * timeline_view::hInset);
+
+        params.pixelAnchored = true;
+        params.secondsPerPixel = window.spanSeconds > 0.0
+                                     ? window.spanSeconds / (double) mappedPx
+                                     : 0.0;
+        params.binAnchorSeconds = timeline_view::timeForX (params.clipRect.getX(), window,
+                                                          timelineArea);
+    }
 
     /** Draws the clip's waveform bands. Returns the view gain used (1.0 when the
         clip was not normalised) so a caller/test can report it. */
@@ -146,6 +173,19 @@ namespace rrs::clipwave
                     // already drawn (no trembling / squeezing during a take).
                     t0 = params.binAnchorSeconds + (double) (i * binWidthPx) * params.secondsPerPixel;
                     t1 = t0 + (double) binWidthPx * params.secondsPerPixel;
+
+                    // The grid belongs to the WINDOW, the rect is clamped to the
+                    // strip: a bin can start left of the clip's first sample
+                    // (pixel rounding) or run past its last one (the rect is the
+                    // whole strip while the clip ends earlier). Clamp to the
+                    // clip's own span and drop the empty bins — `sourceTimeForBin`
+                    // would clamp a past-the-end bin to the file length and paint
+                    // a phantom tail "leaking" over the clip edge.
+                    t0 = juce::jmax (t0, params.startSeconds);
+                    t1 = juce::jmin (t1, params.endSeconds);
+
+                    if (! (t1 > t0))
+                        continue;
                 }
                 else
                 {

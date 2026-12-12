@@ -582,6 +582,10 @@ namespace rrs
         if (exportMetronomeWasEnabled)
             session.setMetronomeEnabled (true);
 
+        // D7: a debounced view write must not be lost when the app closes.
+        if (timelinePersistPending)
+            persistTimelineView();
+
         saveSettings();
     }
 
@@ -2219,6 +2223,16 @@ namespace rrs
                                 juce::JSON::toString (timeline_view::toVar (timelineView)));
             settings->saveIfNeeded();
         }
+
+        timelinePersistPending = false;
+    }
+
+    void MainComponent::persistTimelineViewSoon()
+    {
+        // D7: coalesce a wheel gesture into ONE settings write (see the header).
+        timelinePersistPending = true;
+        timelinePersistDueMs = juce::Time::getMillisecondCounterHiRes()
+                               + timelinePersistDelayMs;
     }
 
     void MainComponent::saveSettings()
@@ -2856,6 +2870,10 @@ namespace rrs
         const double dt = lastLaneMeterMs > 0.0 ? (now - lastLaneMeterMs) / 1000.0 : 1.0 / 30.0;
         lastLaneMeterMs = now;
         pumpMeters (dt);
+
+        // D7: the debounced timeline-view write lands here (at most one per gesture).
+        if (timelinePersistPending && now >= timelinePersistDueMs)
+            persistTimelineView();
 
         // R2-A safety: a live concert take shows its health (elapsed / channels / xrun /
         // free disk) and raises the device-lost alert once (see `updateRecordHud`).
@@ -3608,8 +3626,10 @@ namespace rrs
 
         // Persist ONCE per discrete action: this is the single place every manual view
         // action goes through, so callers must NOT persist again (the old pairs did a
-        // second full settings write on every zoom/fit — review M3).
-        persistTimelineView();
+        // second full settings write on every zoom/fit — review M3). D7: the write is
+        // DEBOUNCED — a wheel gesture is dozens of events and used to do a synchronous
+        // settings save per event (the zoom stuttered).
+        persistTimelineViewSoon();
     }
 
     void MainComponent::refreshMarkerCache()
@@ -3670,6 +3690,20 @@ namespace rrs
             take.startSeconds, take.endSeconds,
             { timelineView.originSeconds, timelineView.spanSeconds },
             userEditedView);
+
+        // D3 (owner): the tracker panned the window with the take, but `timelineView`
+        // stayed where the operator left it — on release the arrangement snapped back
+        // to the pre-take view. Adopt the tracker's last window as the user's view for
+        // the release frame and onwards (persisted like any other view change).
+        if (timelineWindowTracker.justReleased())
+        {
+            timelineView.originSeconds = timelineWindow.originSeconds;
+            timelineView.spanSeconds = timelineWindow.spanSeconds;
+            timelineView = timeline_view::clamp (timelineView, length);
+            timelineWindow = { timelineView.originSeconds, timelineView.spanSeconds };
+            timelineViewInitialised = true;
+            persistTimelineViewSoon();
+        }
 
         static const bool guiDebug =
             juce::SystemStats::getEnvironmentVariable ("RRS_DEBUG_GUI", "0") == "1";
@@ -3968,8 +4002,13 @@ namespace rrs
         const bool zoomMod = e.mods.isCommandDown() || e.mods.isCtrlDown();
         const bool panMod = e.mods.isShiftDown();
 
-        if ((zoomMod || panMod) && session.getEdit() != nullptr
-            && trackTimelineArea.contains (e.getPosition()))
+        // D5 (owner): the RULER is part of the time axis, so a zoom/pan gesture there
+        // must work too — the gate used to be the lanes only and the ruler forwarded
+        // the wheel to a handler that ignored it.
+        const auto overTimeAxis = trackTimelineArea.contains (e.getPosition())
+                                  || timeline.getBounds().contains (e.getPosition());
+
+        if ((zoomMod || panMod) && session.getEdit() != nullptr && overTimeAxis)
         {
             const auto length = session.getTimelineLengthSeconds();
             const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
@@ -4029,6 +4068,29 @@ namespace rrs
         }
 
         juce::Component::mouseWheelMove (e, wheel);
+    }
+
+    void MainComponent::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
+    {
+        // D6 (owner): trackpad pinch on the time axis. Same anchor rule as Cmd+wheel —
+        // the time under the pointer stays under the pointer — and the same
+        // user-action bookkeeping (follow off + debounced persist). The ruler forwards
+        // `mouseMagnify` up like the wheel, so a pinch there works too.
+        const auto overTimeAxis = trackTimelineArea.contains (e.getPosition())
+                                  || timeline.getBounds().contains (e.getPosition());
+
+        if (! overTimeAxis || session.getEdit() == nullptr || ! (scaleFactor > 0.0f))
+        {
+            juce::Component::mouseMagnify (e, scaleFactor);
+            return;
+        }
+
+        const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
+        timelineView = timeline_view::zoomAt (timelineView, (double) scaleFactor, anchor,
+                                              session.getTimelineLengthSeconds());
+        timelineViewInitialised = true;
+        noteUserTimelineViewChange();
+        repaint();
     }
 
     void MainComponent::mouseDown (const juce::MouseEvent& e)
@@ -5295,20 +5357,21 @@ namespace rrs
             params.normalise = waveformNormalise;
             params.lineColour = brand::textTertiary.withAlpha (clipwave::centreLineAlpha);
 
+            // The bin grid belongs to the WINDOW, for EVERY clip (the live take was
+            // the only one anchored; the rest spread their own [start, end] over the
+            // clamped rect, so a clip wider than the window drew as one strip-wide
+            // block and the wave never changed with the zoom — the owner bug). The
+            // anchor is the time under the rect's left edge, the step one pixel of
+            // the mapped window span.
+            clipwave::anchorBinsToTimeline (params, window, trackTimelineArea);
+
             if (live)
             {
                 // Owner: "the wave trembles / the content squeezes while recording".
                 // The span is frozen, so the only instability left in the paint path
-                // is (a) the envelope being re-split over the growing clip width and
-                // (b) view-normalisation re-deriving its gain as louder samples
-                // arrive. Anchor the bins to fixed pixels and freeze the gain for the
-                // take, so only NEW columns are added and nothing already drawn moves.
-                params.pixelAnchored = true;
-                params.secondsPerPixel = trackTimelineArea.getWidth() > 0
-                                             ? window.spanSeconds / (double) trackTimelineArea.getWidth()
-                                             : 0.0;
-                params.binAnchorSeconds = Timeline::timeForX (r.getX(), window, trackTimelineArea);
-
+                // is view-normalisation re-deriving its gain as louder samples
+                // arrive. Freeze it for the take, so only NEW columns are added and
+                // nothing already drawn moves.
                 if (waveformNormalise)
                 {
                     auto frozen = liveThumbnails.getFrozenViewGain (clip.sourceFile);

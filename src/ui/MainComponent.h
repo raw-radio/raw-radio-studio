@@ -64,6 +64,9 @@ namespace rrs
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        /** D6: trackpad pinch zooms the time axis at the pointer, same `zoomAt` as
+            Cmd+wheel (works over the lanes AND the ruler). */
+        void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
         bool keyPressed (const juce::KeyPress&) override;
         bool keyStateChanged (bool isKeyDown) override;
 
@@ -600,6 +603,14 @@ namespace rrs
         rrs::timeline_view::ViewState timelineView;
         bool timelineViewInitialised = false;
         void persistTimelineView();
+        /** D7: written at most once per ~400 ms burst. A Cmd+wheel gesture fires a
+            wheel event per tick, and each one used to do a synchronous settings write
+            (`saveIfNeeded`) on the message thread — the zoom stuttered. The pending
+            write is flushed from `timerCallback` and on destruction (see `~MainComponent`). */
+        void persistTimelineViewSoon();
+        bool timelinePersistPending = false;
+        double timelinePersistDueMs = 0.0;
+        static constexpr double timelinePersistDelayMs = 400.0;
 
         /** Global lane-height preset: 0 compact (56) / 1 normal (72) / 2 large (96). */
         int trackHeightPreset = 1;

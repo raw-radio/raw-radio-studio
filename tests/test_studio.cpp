@@ -1815,15 +1815,30 @@ TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild a
     }
 
     // --- Release: stop OR pause (the transport no longer records) ------------------
+    // D3: the release hands the PANNED window out once (and flags it) so the caller
+    // can adopt it; only the NEXT update returns the caller's base view. Before the
+    // fix it returned the base view immediately and the arrangement jumped back to
+    // where the take started.
     {
         TakeFrozenWindow t;
         (void) t.update (true, true, takeA, startA, 31.0, span30);
         REQUIRE (t.isFrozen());
+        const auto panned = t.window();
+        REQUIRE (panned.originSeconds == doctest::Approx (31.0 - followEdge));
 
         const auto released = t.update (false, false, 0, 0.0, 0.0, 31.0);  // stop / pause
         CHECK_FALSE (t.isFrozen());
-        CHECK (released.originSeconds == doctest::Approx (0.0));
-        CHECK (released.spanSeconds == doctest::Approx (31.0));             // the normal fit
+        CHECK (t.justReleased());
+        CHECK (released.originSeconds == doctest::Approx (panned.originSeconds));
+        CHECK (released.spanSeconds == doctest::Approx (panned.spanSeconds));
+
+        // The next frame is an ordinary unfrozen update: the base view (which the
+        // caller has now replaced with the adopted window) is returned, and the
+        // release flag is consumed.
+        const auto after = t.update (false, false, 0, 0.0, 0.0, 31.0);
+        CHECK_FALSE (t.justReleased());
+        CHECK (after.originSeconds == doctest::Approx (0.0));
+        CHECK (after.spanSeconds == doctest::Approx (31.0));             // the normal fit
     }
 
     // --- Scrub (rewind) DURING a take: the window never moves backwards ------------
@@ -1908,6 +1923,45 @@ TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild a
         CHECK (t.isFrozen());                                   // held, not rescaled
         CHECK (unknown.spanSeconds == doctest::Approx (span30));
     }
+}
+
+//==============================================================================
+// D3 (owner): after a take the view must NOT jump back. The tracker panned the
+// window with the head, but the caller's `baseWindow` (the user's zoom/pan) stayed at
+// the take START; the release used to return that base, so the arrangement snapped
+// back. The release now hands the panned window out once, flagged, and the caller
+// adopts it — the next frame draws exactly the same mapping (no jump at all).
+TEST_CASE ("a take release keeps the panned window instead of jumping back (D3)")
+{
+    using namespace rrs::timeline_view;
+
+    constexpr juce::int64 take = 0x33;
+    const auto area = juce::Rectangle<int> (0, 0, 1000, 40);
+
+    TakeFrozenWindow tracker;
+    ViewState view = fitAll (30.0, false);
+
+    // Record from 5 s and roll to 40 s: the window follows the head.
+    const auto base = Window { view.originSeconds, view.spanSeconds };
+    (void) tracker.updateWithWindow (true, true, take, 5.0, 5.1, base);
+    const auto rolling = tracker.updateWithWindow (true, true, take, 5.0, 40.0, base);
+    REQUIRE (rolling.originSeconds > 1.0);
+    const auto pannedOrigin = rolling.originSeconds;
+
+    // Stop: the release is flagged and still returns the PANNED window.
+    const auto released = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, base);
+    CHECK (tracker.justReleased());
+    CHECK (released.originSeconds == doctest::Approx (pannedOrigin));
+
+    // The caller adopts it (this is the 5-line block in `refreshTimelineWindow`).
+    view.originSeconds = released.originSeconds;
+    view.spanSeconds = released.spanSeconds;
+
+    const auto next = tracker.updateWithWindow (false, false, 0, 0.0, 0.0,
+                                                { view.originSeconds, view.spanSeconds });
+    CHECK_FALSE (tracker.justReleased());
+    CHECK (xForTime (40.0, next, area) == xForTime (40.0, released, area));
+    CHECK (next.originSeconds == doctest::Approx (pannedOrigin));
 }
 
 TEST_CASE ("timeline follow: a manual view change stops the pull until F")
@@ -2160,11 +2214,17 @@ TEST_CASE ("take freeze keeps the user's span unchanged while the take grows")
     CHECK (paged.spanSeconds == doctest::Approx (user.spanSeconds));
     CHECK (paged.originSeconds > user.originSeconds);
 
-    // Stop releases it back to the user's window.
+    // Stop releases it: the PANNED window is handed out once, flagged for adoption
+    // (D3 — no jump back to where the take started), then the user's base view.
     const auto released = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, user);
     CHECK_FALSE (tracker.isFrozen());
+    CHECK (tracker.justReleased());
     CHECK (released.spanSeconds == doctest::Approx (user.spanSeconds));
-    CHECK (released.originSeconds == doctest::Approx (user.originSeconds));
+    CHECK (released.originSeconds == doctest::Approx (paged.originSeconds));
+
+    const auto settled = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, user);
+    CHECK_FALSE (tracker.justReleased());
+    CHECK (settled.originSeconds == doctest::Approx (user.originSeconds));
 }
 
 //==============================================================================
