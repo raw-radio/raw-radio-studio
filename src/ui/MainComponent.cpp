@@ -3612,6 +3612,15 @@ namespace rrs
     {
         timelineViewUserEdited = true;
 
+        // A manual view change also RELEASES the clip-drag window pin. A move-drag
+        // freezes the window (`dragWindowFrozen`) so it can pan without re-fitting;
+        // it is released on mouse-up too, but a zoom/pan the operator makes must
+        // never be fought by `panToKeepVisible()` even if a drag ended abnormally
+        // (a lost mouse-up still left the arrangement pinned to the clip's end and
+        // made Shift+wheel look dead — owner report 2026-12-12).
+        dragWindowFrozen = false;
+        dragWindowSpan = 0.0;
+
         // OUTSIDE a take the operator is now looking where they chose, so the explicit
         // follow flag goes OFF (otherwise `followPlayhead` drags the window back to the
         // head every frame and a zoom-in looks like it "does nothing" — owner report
@@ -3903,6 +3912,14 @@ namespace rrs
         const auto mode = clipDragMode;
         clipDragMode = ClipDragMode::none;
 
+        // Release the move-drag window freeze. It used to stay set for the rest of
+        // the session, and `refreshTimelineWindow()` then re-pinned origin AND span
+        // to the last dragged clip's end on every frame — so after moving a clip
+        // Shift+wheel could not leave the clip and the zoom was reverted
+        // (owner report 2026-12-12: "at strong zoom I cannot scroll").
+        dragWindowFrozen = false;
+        dragWindowSpan = 0.0;
+
         constexpr double eps = 1.0e-4;
         bool changed = false;
 
@@ -4012,6 +4029,7 @@ namespace rrs
         {
             const auto length = session.getTimelineLengthSeconds();
             const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
+            const bool wasFollowing = timelineView.followPlayhead;
 
             if (zoomMod)
             {
@@ -4020,12 +4038,26 @@ namespace rrs
             }
             else
             {
-                const auto delta = -(double) wheel.deltaY * timelineView.spanSeconds * 0.2;
-                timelineView = timeline_view::scrollBy (timelineView, delta, length);
+                // R3/pan (owner report 2026-12-12: "at strong zoom I cannot
+                // scroll"): `panByWheel` reads BOTH axes (macOS puts Shift+wheel
+                // on `deltaX`, where a `deltaY`-only step is exactly zero),
+                // normalises a notch to a visible slice of the view (the old
+                // `deltaY * span * 0.2` was 8 px/clicks at deep zoom) and turns
+                // follow OFF — otherwise `followPlayhead()` dragged the window
+                // back to the head every frame and the pan was swallowed.
+                timelineView = timeline_view::panByWheel (timelineView, wheel.deltaX,
+                                                          wheel.deltaY, wheel.isSmooth, length);
             }
 
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
+
+            // `panByWheel` cleared the flag already, so `noteUserTimelineViewChange`
+            // could not report it: say it here, once, or the operator keeps pressing
+            // Shift+wheel against a view that is (legitimately) following the head.
+            if (! zoomMod && wasFollowing && ! session.isRecording())
+                showStatus ("Timeline follow: OFF (manual pan) - press F to re-enable.");
+
             repaint();
             return;
         }

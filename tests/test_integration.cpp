@@ -8413,6 +8413,245 @@ TEST_CASE ("compact meters: the master meter publishes BOTH OUT channels through
 }
 
 //==============================================================================
+// OWNER REPORT 2026-12-12 ("a recorded track peaks only on OUT L; the top
+// voltmeter shows only the left channel"). Reproduced on the owner's own session
+// and root-caused to a PLUGIN DECLARATION, not to the meter:
+//
+//   `rrsTrackGainStage` sits FIRST in every input track's chain and declared an
+//   "agnostic" pass-through bus (`ChannelConfiguration::none()`), while the ENGINE's
+//   default `getNumOutputChannelsGivenInputs()` reports Left + Right = 2 for ANY
+//   input. So the node declared 2 output channels for a MONO clip without any
+//   mono->stereo conversion (none is inserted when the declared input is empty):
+//   the graph widened the buffer and left channel 1 at digital silence. The fader
+//   then saw a "stereo" bus, skipped its own widening, and the dead right channel
+//   reached the master — measured: OUT R = -100 dB on a mono take, pan 0.
+//
+// The cases below are the guard rails, all through the PEEK path the UI uses:
+//   * a mono clip on a plain track is L == R;
+//   * a mono clip on the INPUT track (the gain-stage chain — the owner's layout)
+//     is L == R (this case FAILED before the fix: R = -100 dB);
+//   * a 1-channel output device does not lose a channel;
+//   * a stereo clip whose right channel is digital silence reads L-only — the meter
+//     is HONEST there, and the mono mirror must not disguise it.
+TEST_CASE ("master meter: a mono clip is L == R on a plain AND on an input track")
+{
+#if RRS_STUDIO_TEST_HOOKS
+    struct Measurement
+    {
+        float left = -100.0f, right = -100.0f;
+        int channels = 0;
+    };
+
+    // One full session per scenario: the master bus width comes from the OUTPUT
+    // device, which cannot change inside a live playback context.
+    auto measure = [] (const juce::String& tag, int outputChannels, int clipChannels,
+                       bool silentRight, bool ontoInputTrack) -> Measurement
+    {
+        auto dir = scratchDirectory (tag);
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile (tag + ".tracktionedit")));
+
+        te::HostedAudioDeviceInterface::Parameters params;
+        params.sampleRate = 48000.0;
+        params.blockSize = 256;
+        params.inputChannels = 2;
+        params.outputChannels = outputChannels;
+
+        auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+        for (int i = 0; i < 200; ++i)
+        {
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        const auto file = dir.getChildFile (tag + "-clip.wav");
+
+        if (! silentRight)
+        {
+            REQUIRE (writeSineWav (file, 48000.0, 2.0, 0.5f, 440.0, clipChannels).existsAsFile());
+        }
+        else
+        {
+            // Stereo file, sine on the left, digital silence on the right.
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+            auto writer = wav.createWriterFor (stream,
+                                               juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate (48000.0)
+                                                   .withNumChannels (2)
+                                                   .withBitsPerSample (24));
+            REQUIRE (writer != nullptr);
+
+            const auto numSamples = (int) (48000.0 * 2.0);
+            juce::AudioBuffer<float> buffer (2, numSamples);
+            buffer.clear();
+
+            for (int i = 0; i < numSamples; ++i)
+                buffer.setSample (0, i, 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                                                 * 440.0 * (double) i / 48000.0));
+
+            REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, numSamples));
+            writer.reset();
+            stream.reset();
+            REQUIRE (file.existsAsFile());
+        }
+
+        int clipTrack = -1;
+
+        if (ontoInputTrack)
+        {
+            // The OWNER's layout: the take lives on the recording track, whose chain
+            // carries the R4 gain-stage taps.
+            auto* track = session.getTrack (0);
+            REQUIRE (track != nullptr);
+            REQUIRE (session.getInputTrackIndices().contains (0));
+            REQUIRE (track->insertWaveClip ("take", file,
+                                            { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
+                                            false) != nullptr);
+            session.getEdit()->restartPlayback();
+            clipTrack = 0;
+        }
+        else
+        {
+            REQUIRE (session.importAudioFile (file));
+            clipTrack = session.getNumAudioTracks() - 1;
+        }
+
+        REQUIRE (clipTrack >= 0);
+        REQUIRE (! session.getClips (clipTrack).empty());
+
+        for (int i = 0; i < 40; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        REQUIRE (session.masterMeterAttachedForTest());
+        REQUIRE (session.setTrackPan (clipTrack, 0.0f));
+        REQUIRE (session.setTrackGainDb (clipTrack, 0.0f));
+        REQUIRE (session.setMasterGainDb (0.0f));
+        REQUIRE (session.setMasterPan (0.0f));
+        session.setMonitorLimiterEnabled (false);
+
+        session.setPositionSeconds (0.0);
+        session.play();
+
+        juce::AudioBuffer<float> silence (2, 256);
+        silence.clear();
+
+        Measurement result;
+
+        for (int i = 0; i < 90; ++i)
+        {
+            for (int block = 0; block < 2; ++block)
+            {
+                juce::AudioBuffer<float> blockBuffer (silence);
+                player->process (blockBuffer);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (i < 45)
+                continue;
+
+            const auto peeked = session.peekMasterMeter();
+            result.left  = juce::jmax (result.left,  peeked.peakDb[0]);
+            result.right = juce::jmax (result.right, peeked.peakDb[1]);
+            result.channels = session.masterMeterChannelsForTest();
+        }
+
+        session.stop();
+        session.close();
+        return result;
+    };
+
+    auto assertBothChannels = [] (const Measurement& m, const char* what)
+    {
+        INFO (what << ": L " << m.left << " dB, R " << m.right << " dB, channels " << m.channels);
+        CHECK (m.channels == 2);
+        CHECK (m.left > -20.0f);
+        CHECK (std::abs (m.right - m.left) < 0.5f);
+    };
+
+    // 1. Mono clip on a PLAIN (imported) track.
+    assertBothChannels (measure ("master-mono-clip", 2, 1, false, false), "plain track");
+
+    // 2. The owner's case: mono take on the INPUT track (gain-stage chain).
+    assertBothChannels (measure ("master-mono-input-track", 2, 1, false, true),
+                        "input track (gain stages)");
+
+    // 3. A 1-channel OUTPUT device: no channel may be lost. The engine widens the
+    //    mono bus to stereo inside the master chain (the fader's declared stereo
+    //    input), so both meter channels carry the signal; `readMasterMeter`'s
+    //    `channels == 1` mirror stays the fallback for a chain that really stays mono.
+    const auto monoDevice = measure ("master-mono-device", 1, 1, false, false);
+    INFO ("1-channel device: L " << monoDevice.left << " dB, R " << monoDevice.right
+                                 << " dB, channels " << monoDevice.channels);
+    CHECK (monoDevice.left > -20.0f);
+    CHECK (std::abs (monoDevice.right - monoDevice.left) < 0.5f);
+
+    // 4. Stereo clip with a silent right channel: L-only is the honest reading.
+    const auto silentRight = measure ("master-silent-right", 2, 2, true, false);
+    INFO ("silent right: L " << silentRight.left << " dB, R " << silentRight.right
+                             << " dB, channels " << silentRight.channels);
+    CHECK (silentRight.channels == 2);
+    CHECK (silentRight.left > -20.0f);
+    CHECK (silentRight.right <= -60.0f);
+#endif
+}
+
+//==============================================================================
+// The R4 gain-stage taps are inserted FIRST in every input track's chain, so their
+// declared channel count decides the width of everything downstream. A MONO track
+// bus must stay mono here (the fader widens it) — declaring 2 channels without a
+// conversion is what produced a dead right channel (see the meter case above).
+TEST_CASE ("gain-stage taps are channel-agnostic: the declared output follows the input")
+{
+#if RRS_STUDIO_TEST_HOOKS
+    auto dir = scratchDirectory ("gain-stage-channels");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("GainStage.tracktionedit")));
+
+    auto& list = session.getEdit()->getMasterPluginList();
+    auto plugin = list.insertPlugin (rrs::TrackGainStagePlugin::create (0), -1);
+    REQUIRE (plugin != nullptr);
+
+    auto* tap = dynamic_cast<rrs::TrackGainStagePlugin*> (plugin.get());
+    REQUIRE (tap != nullptr);
+
+    CHECK (tap->getNumOutputChannelsGivenInputs (1) == 1);    // mono stays mono
+    CHECK (tap->getNumOutputChannelsGivenInputs (2) == 2);
+    CHECK (tap->getNumOutputChannelsGivenInputs (8) == 8);
+    CHECK (tap->getBusses().inputs.front().getNumChannels() == 0);   // agnostic
+
+    // Makeup at the default 0 dB must still publish the OUTPUT level (the meter used
+    // to update only when the makeup was non-unity).
+    tap->setMakeupDb (0.0f);
+    tap->initialise ({ te::TimePosition(), 48000.0, 256 });
+
+    juce::AudioBuffer<float> block (1, 256);
+    for (int i = 0; i < 256; ++i)
+        block.setSample (0, i, 0.5f);
+
+    te::PluginRenderContext rc (&block, 0, block.getNumSamples(), nullptr, 0.0,
+                                te::TimeRange(), false, false, false, false);
+    tap->applyToBuffer (rc);
+
+    CHECK (tap->peekInputPeakDb() > -7.0f);
+    CHECK (tap->peekOutputPeakDb() > -7.0f);
+#endif
+}
+
+//==============================================================================
 // Epic 8/M (owner report): the MIXER STRIP meters. An input strip is a channel
 // VOLTMETER: it shows the live INPUT (trim included), not the track's playback
 // output — playback has its own output meters, and a record track with no clips

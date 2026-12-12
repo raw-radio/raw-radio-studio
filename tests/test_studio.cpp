@@ -7741,6 +7741,89 @@ TEST_CASE ("Timeline view: a span carried over from a longer session collapses t
     CHECK (clamp (all, 37.927).spanSeconds == doctest::Approx (all.spanSeconds));
 }
 
+//==============================================================================
+// OWNER REPORT 2026-12-12 ("at strong zoom I cannot scroll — panning does not
+// get away from the cursor"). Three defects in the Shift+wheel pan, all provable
+// on the pure state machine:
+//   * macOS reports a Shift+wheel gesture on `deltaX`, so a `deltaY`-only step
+//     was exactly ZERO — the view never moved;
+//   * the step was `deltaY * span * 0.2`: one notch (~0.039 on macOS) moved a
+//     1 s view by 8 ms = 8 px, so even a delivered pan looked dead at deep zoom;
+//   * the pan left `followPlayhead` ON, and `followPlayhead()` then pulled the
+//     window back to the head every frame, swallowing the pan.
+TEST_CASE ("Timeline view: Shift+wheel pans on EITHER axis, a visible step, and turns follow off")
+{
+    using namespace rrs::timeline_view;
+
+    constexpr double sessionLength = 600.0;   // a 10-minute session
+    const auto start = ViewState { .originSeconds = 300.0,
+                                   .spanSeconds = 1.0,       // deepest zoom
+                                   .followPlayhead = false };
+
+    // 1. macOS axis: the wheel arrives on deltaX only (deltaY == 0). The old code
+    //    produced exactly 0 s here — the "cannot scroll" report.
+    const auto macNotch = wheelPanSeconds (start.spanSeconds, 0.039f, 0.0f, false);
+    CHECK (macNotch != 0.0);
+    CHECK (std::abs (macNotch) >= start.spanSeconds * 0.03);   // a VISIBLE slice
+    CHECK (std::abs (macNotch) <= start.spanSeconds * 0.2);
+
+    // 2. A vertical notch (Windows/Linux mice, and macOS without the shift swap)
+    //    is the same visible slice, never a whole-screen jump.
+    const auto windowsNotch = wheelPanSeconds (start.spanSeconds, 0.0f, 0.234f, false);
+    CHECK (std::abs (windowsNotch) >= start.spanSeconds * 0.03);
+    CHECK (std::abs (windowsNotch) <= start.spanSeconds * 0.2);
+
+    // Trackpad (smooth) deltas stay proportional and smaller per event.
+    const auto trackpad = wheelPanSeconds (start.spanSeconds, 0.0f, 0.01f, true);
+    CHECK (trackpad != 0.0);
+    CHECK (std::abs (trackpad) < std::abs (macNotch));
+
+    // No movement at all for a zero gesture / a degenerate span.
+    CHECK (wheelPanSeconds (start.spanSeconds, 0.0f, 0.0f, false) == 0.0);
+    CHECK (wheelPanSeconds (0.0, 0.5f, 0.0f, false) == 0.0);
+
+    // 3. Follow OFF: twenty notches walk the view a real distance and the flag is
+    //    cleared (a still-following view would snap back to the head every frame).
+    auto view = start;
+    view.followPlayhead = true;
+    const auto originBefore = view.originSeconds;
+
+    for (int i = 0; i < 20; ++i)
+        view = panByWheel (view, 0.0f, 0.039f, false, sessionLength);
+
+    CHECK_FALSE (view.followPlayhead);
+    CHECK (view.spanSeconds == doctest::Approx (start.spanSeconds));     // pan never zooms
+    CHECK (std::abs (view.originSeconds - originBefore) >= 0.8);         // 20 notches of 600 s
+    CHECK (view.originSeconds >= 0.0);
+
+    // Panning walks the WHOLE session (origin is not clipped to a tiny window) and
+    // clamps at both ends instead of running away. At the deepest zoom one notch is
+    // a few percent of the 1 s view, so crossing a 10-minute session legitimately
+    // takes many of them.
+    auto out = start;
+    auto previous = out.originSeconds;
+
+    for (int i = 0; i < 20000; ++i)
+    {
+        out = panByWheel (out, 0.039f, 0.0f, false, sessionLength);
+        REQUIRE (out.originSeconds >= previous);       // never stuck, never backwards
+        previous = out.originSeconds;
+    }
+
+    CHECK (out.originSeconds > sessionLength * 0.95);   // reached the far end
+    CHECK (out.originSeconds <= sessionLength * 1.05 - out.spanSeconds + 1.0e-6); // still clamped
+
+    for (int i = 0; i < 20000; ++i)
+        out = panByWheel (out, -0.039f, 0.0f, false, sessionLength);
+    CHECK (out.originSeconds == doctest::Approx (0.0));
+
+    // A pan that is already inside the session is reproduced EXACTLY (no hidden
+    // re-clamp): the frame after the gesture must draw what the gesture asked for.
+    const auto oneStep = panByWheel (start, 0.0f, 0.039f, false, sessionLength);
+    CHECK (oneStep.originSeconds == doctest::Approx (start.originSeconds
+                                                     + wheelPanSeconds (1.0, 0.0f, 0.039f, false)));
+}
+
 TEST_CASE ("Timeline view: the recording frame update keeps the span while the session grows")
 {
     using namespace rrs::timeline_view;

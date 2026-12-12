@@ -8,6 +8,8 @@
 //   * `zoomAt()` keeps the time under the mouse/keyboard anchor stationary,
 //   * `zoomToRange()` is zoom-to-selection / region,
 //   * `scrollBy()` pans without changing the zoom, clamped to the session,
+//   * `wheelPanSeconds()` / `panByWheel()` turn a Shift+wheel gesture (either axis,
+//     platform-dependent delta scale) into a pan and take the view off the head,
 //   * `followPlayhead()` pans only when the head leaves the visible window,
 //   * `clamp()` enforces sane bounds (min span, no negative origin, a little
 //     empty space past the end so the last clip is not glued to the edge).
@@ -120,6 +122,61 @@ namespace rrs::timeline_view
         view = clamp (view, sessionLengthSeconds);
         view.originSeconds += deltaSeconds;
         return clamp (view, sessionLengthSeconds);
+    }
+
+    /** Shift+wheel pan step (seconds) for one wheel/trackpad event.
+
+        `deltaX`/`deltaY` are JUCE's `MouseWheelDetails` deltas. The HORIZONTAL axis
+        is honoured on purpose: macOS delivers a Shift+wheel gesture on `deltaX`
+        (the system turns the notch into a horizontal scroll), so a vertical-only
+        reader saw `deltaY == 0` and panned by exactly ZERO — the view never moved
+        at any zoom (owner report 2026-12-12: "at strong zoom I cannot scroll").
+
+        The raw delta is NOT a fraction of the viewport: one notch is ~0.039 on
+        macOS but ~0.23 on Windows/Linux, and the old `deltaY * 0.2` moved a 1 s
+        view by 8 ms (= 8 px) per notch, so even a pan that DID arrive looked dead
+        at deep zoom. A notched click is therefore normalised to a visible slice of
+        the view (6..15 %); a trackpad's fine, smooth deltas stay proportional
+        (a flick delivers hundreds of them). No single event pans more than half
+        the view.
+
+        Direction matches the previous behaviour for the vertical axis (wheel down
+        = earlier); horizontally `dx > 0` (scroll right) shows LATER material. */
+    inline double wheelPanSeconds (double spanSeconds, float deltaX, float deltaY,
+                                   bool isSmooth) noexcept
+    {
+        if (! (spanSeconds > 0.0))
+            return 0.0;
+
+        const auto dx = (double) deltaX;
+        const auto dy = (double) deltaY;
+        const bool horizontal = std::abs (dx) > std::abs (dy);
+        const auto amount = horizontal ? dx : dy;
+
+        if (amount == 0.0)
+            return 0.0;
+
+        const auto magnitude = std::abs (amount);
+        const auto fraction = std::min (isSmooth ? magnitude * 0.5
+                                                 : juce::jlimit (0.06, 0.15, magnitude * 0.6),
+                                        0.5);
+
+        const auto signedFraction = horizontal ? (dx > 0.0 ? fraction : -fraction)
+                                               : (dy > 0.0 ? -fraction : fraction);
+        return spanSeconds * signedFraction;
+    }
+
+    /** A manual (wheel) pan of the time axis: applies `wheelPanSeconds` and turns
+        the follow OFF. With follow still ON `followPlayhead()` pulled the window
+        straight back to the head on the very next frame, so the pan "did nothing"
+        (owner report 2026-12-12) — the same rule zoom/`F` already follow. */
+    inline ViewState panByWheel (ViewState view, float deltaX, float deltaY, bool isSmooth,
+                                 double sessionLengthSeconds) noexcept
+    {
+        view = clamp (view, sessionLengthSeconds);
+        view.followPlayhead = false;
+        return scrollBy (view, wheelPanSeconds (view.spanSeconds, deltaX, deltaY, isSmooth),
+                         sessionLengthSeconds);
     }
 
     /** Follow: pans only when the playhead leaves the visible window. */

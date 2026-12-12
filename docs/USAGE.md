@@ -483,6 +483,11 @@ view to its length (fit is the widest zoom), so `+`/`-`, `Cmd/Ctrl+wheel` and Ho
 visible change. Transport and time-zoom keys work with any non-text control focused (a toolbar button,
 a combo, an Inputs row); a text field keeps its own keys.
 
+**Time pan.** `Shift+wheel` moves the view **without changing the zoom** (one notch is a visible
+slice of the window, not a sub-pixel nudge — and the horizontal wheel axis works too, because macOS
+reports a Shift+wheel gesture there). Panning takes the view **off the playhead**: the follow is
+switched OFF with a status line reminder (`F` turns it back on), so the view stays where you put it.
+
 **Tabs.** The active `Mixer` / `Inputs` tab is **white** on the brand background (it used to be orange
 on orange).
 

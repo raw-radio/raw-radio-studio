@@ -115,11 +115,16 @@ namespace rrs
         const auto gain = juce::Decibels::decibelsToGain ((float) (double) makeupDb.get());
 
         if (std::abs (gain - 1.0f) > 1.0e-6f)
+        {
             for (int ch = 0; ch < channels; ++ch)
                 if (auto* data = rc.destBuffer->getWritePointer (ch) + start)
                     juce::FloatVectorOperations::multiply (data, gain, n);
+        }
 
-            publish (outPeak, outRms, peak * gain, rms * gain, decay);
+        // Published ALWAYS, not only when the makeup is non-unity: the old braces
+        // put this inside the `gain != 1` branch, so at 0 dB makeup (the default)
+        // the post-FX/post-fader taps never updated and froze at their last value.
+        publish (outPeak, outRms, peak * gain, rms * gain, decay);
     }
 
     te::Plugin::BusLayout TrackGainStagePlugin::getBusses() const
@@ -127,5 +132,13 @@ namespace rrs
         // Channel-agnostic pass-through: the tap/makeup work on whatever the track
         // bus carries (mono/stereo/multi).
         return te::Plugin::BusLayout::singlePassThrough();
+    }
+
+    int TrackGainStagePlugin::getNumOutputChannelsGivenInputs (int numInputs)
+    {
+        // See the header: the DEFAULT here reports 2 (Left + Right) for every input,
+        // which turned a MONO track bus into "stereo with a silent right channel"
+        // because a `singlePassThrough()` bus inserts no conversion.
+        return juce::jmax (0, numInputs);
     }
 }
