@@ -64,6 +64,7 @@ int main (int argc, char** argv)
 #include "ui/ClipWaveformDraw.h"
 #include "ui/LiveTakeThumbnails.h"
 #include "ui/MarkerLayout.h"
+#include "ui/MixerStripMeter.h"
 #include "ui/Timeline.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
