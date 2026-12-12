@@ -146,6 +146,34 @@ namespace rrs
         return true;
     }
 
+    InputSource* InputTrackModel::ensureInputEnabled (int hardwareInput)
+    {
+        if (hardwareInput <= 0)
+            return nullptr;
+
+        hardwareInput = juce::jlimit (1, 32, hardwareInput);
+
+        if (auto* input = findInput (hardwareInput))
+        {
+            input->enabled = true;
+            return input;
+        }
+
+        InputSource added;
+        added.hardwareInput = hardwareInput;
+        added.enabled = true;
+        added.role = "mic_" + juce::String (hardwareInput);
+        inputs.push_back (added);
+
+        // Same invariant as `setInputs`: the list stays ordered by channel number,
+        // so the panel renders IN 01 … IN N in that order.
+        std::sort (inputs.begin(), inputs.end(),
+                   [] (const InputSource& a, const InputSource& b)
+                   { return a.hardwareInput < b.hardwareInput; });
+
+        return findInput (hardwareInput);
+    }
+
     bool InputTrackModel::removeInput (int hardwareInput)
     {
         const auto it = std::find_if (inputs.begin(), inputs.end(),
@@ -520,14 +548,41 @@ namespace rrs
         return false;
     }
 
-    std::vector<int> InputTrackModel::selectableInputsForTrack (int) const
+    std::vector<int> InputTrackModel::selectableInputsForTrack (int, int deviceInputChannels) const
     {
         std::vector<int> selectable { 0 };      // None is always available
 
-        for (auto* input : enabledInputs())
-            selectable.push_back (input->hardwareInput);
+        int highestModelled = 0;
+
+        for (auto& input : inputs)
+            highestModelled = juce::jmax (highestModelled, input.hardwareInput);
+
+        // The owner's rule: the TRACK may be pointed at ANY physical channel of the
+        // device, not only the ones this session already lists. A disabled or not yet
+        // modelled channel is offered too — picking it enables the input
+        // (`ensureInputEnabled`), never silently maps the track to a different one.
+        const int limit = deviceInputChannels > 0
+                              ? juce::jlimit (1, 32, deviceInputChannels)
+                              : highestModelled;
+
+        for (int hardwareInput = 1; hardwareInput <= limit; ++hardwareInput)
+            selectable.push_back (hardwareInput);
 
         return selectable;
+    }
+
+    juce::String InputTrackModel::tracksUsingInputLabel (int hardwareInput) const
+    {
+        juce::String label;
+
+        if (hardwareInput == 0)
+            return label;
+
+        for (auto& track : tracks)
+            if (track.inputHardware == hardwareInput)
+                label << (label.isEmpty() ? "" : ", ") << "TRK " << track.index;
+
+        return label;
     }
 
     //==============================================================================

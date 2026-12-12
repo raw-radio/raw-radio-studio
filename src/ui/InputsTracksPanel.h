@@ -8,8 +8,8 @@
 //            read-only physical `IN NN` and `Mon` + level (IN -> MON). The input/
 //            track link is chosen on the TRACK row (`Input ▾`) — one relation, one
 //            selector.
-//   TRACKS — every model track: name, input selector (None + enabled inputs),
-//            volume, pan, arm.
+//   TRACKS — every model track: name, input selector (None + EVERY physical device
+//            channel, occupied ones marked), volume, pan, arm.
 //
 // R2b-2: the model drives the engine. `Record` applies it (`Session::record`),
 // starts at the CURSOR into a NEW uniquely named take, and the panel offers
@@ -98,13 +98,29 @@ namespace rrs
         void paint (juce::Graphics&) override;
         void resized() override;
 
-        /** "Add input..." turns the first disabled device input on; "New track"
-            appends a track bound to the first enabled input. Both edit only the
-            model (R2b-1). */
-        void addNextDisabledInput();
-        int addTrackFromFirstEnabledInput();
+        /** "+ Track" / "+ Input": a popup of EVERY physical device channel
+            (`IN 01 … IN N`, N = `Session::getNumInputChannels()`), each marked when a
+            track already uses it (`used by TRK 2`). Picking a channel creates the
+            track / enables the input; dismiss does nothing. A concert session's
+            channels are fixed by the plan, so its menu offers only the planned ones.
+            Both edit only the model (R2b-1). */
+        int addTrackForInput (int hardwareInput);
+        bool enableInputChannel (int hardwareInput);
+        /** The channels the "+"/`Input ▾` menus offer NOW: the whole device, or the
+            planned rows in a concert session. */
+        std::vector<int> channelChoices() const;
+        /** `Input ▾` list for one track: None + the offered channels. */
+        std::vector<int> selectableInputsForTrack (int trackIndex) const;
 
 #if RRS_STUDIO_TEST_HOOKS
+        /** Test-only: the `Input ▾` items the panel builds for `trackIndex` (the
+            same vector `channelChoices` feeds the menu). */
+        std::vector<int> trackInputChoicesForTest (int trackIndex) const
+        {
+            return selectableInputsForTrack (trackIndex);
+        }
+        /** Test-only: the physical channels "+ Track" / "+ Input" list NOW. */
+        std::vector<int> channelChoicesForTest() const { return channelChoices(); }
         /** Test-only: run the 20 Hz pass once (the meter path is otherwise driven
             only by the plugin-free `juce::Timer`). */
         void tickForTest() { timerCallback(); }
@@ -138,6 +154,11 @@ namespace rrs
         std::vector<int> modelToEngineCache;
         int modelToEngineCount = -1;
         void applyModel (const InputTrackModel&);   // persists through the session
+        /** `IN 09  kick  — used by TRK 2` (menu) / `IN 09 kick · TRK 2` (combo). */
+        static juce::String inputChoiceLabel (const InputTrackModel& model, int hardwareInput,
+                                              bool forMenu);
+        void showAddTrackMenu();
+        void showAddInputMenu();
         void rebuildRows();
         void updateHeader();
         void report (const juce::String& message, bool isError = false);

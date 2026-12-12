@@ -5084,6 +5084,129 @@ TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
 }
 
 //==============================================================================
+// OWNER (2026-12-12): `+` must ask WHICH input. The old "+ Track" bound the new
+// track to the first enabled input, so reaching IN 09 meant adding nine tracks and
+// deleting the first eight. The picker must create the track on exactly the chosen
+// channel — with channels 1…8 never entering the model — and `Input ▾` must offer
+// the WHOLE device (18 channels here), retargeting an existing track in place.
+TEST_CASE ("inputs: '+' picks IN 09 on an 18-channel device; Input menu offers all 18")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inputs-pick-channel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Pick.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;          // XR18: 18 physical inputs
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 300; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured() && session.getNumInputChannels() == 18)
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.getNumInputChannels() == 18);
+
+    // Start from an EMPTY model so "channels 1–8 never appeared" is a real assertion
+    // (a fresh studio session seeds inputs 1/2 + a track on input 1).
+    session.setInputTrackModel (rrs::InputTrackModel {});
+    REQUIRE (session.applyInputTrackModelToEngine());
+    REQUIRE (session.getInputTrackModel().getTracks().empty());
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+    panel.resized();
+
+    // What the "+ Track" popup offers: EVERY physical channel of the device, not just
+    // the ones the model already knows (the menu itself is modal; the item list is
+    // the same `channelChoices` the hook exposes through the track selector).
+    const auto menuChannels = panel.channelChoicesForTest();
+    REQUIRE (menuChannels.size() == 18);
+    CHECK (menuChannels.front() == 1);
+    CHECK (menuChannels.back() == 18);
+
+    // "+" → "IN 09".
+    REQUIRE (panel.addTrackForInput (9) == 1);
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 1);
+    CHECK (model.getTracks()[0].inputHardware == 9);
+
+    // Only the picked channel entered the model: no IN 01…IN 08 leftovers.
+    REQUIRE (model.findInput (9) != nullptr);
+    CHECK (model.findInput (9)->enabled);
+
+    for (int hw = 1; hw <= 8; ++hw)
+        CHECK (model.findInput (hw) == nullptr);
+
+    // Engine mapping follows the model: IN 09 = channel index 8, mono.
+    const int engineIndex = session.engineIndexForModelTrack (1);
+    REQUIRE (engineIndex >= 0);
+    CHECK (session.getTrackInputMapping (engineIndex).firstChannel == 8);
+    CHECK (session.getTrackInputMapping (engineIndex).layout == InputLayout::Mono);
+
+    // The INPUTS list shows exactly one row, `IN 09`.
+    panel.refreshStructure();
+    REQUIRE (panel.inputRowCountForTest() == 1);
+    CHECK (panel.inputRowHardwareForTest (0) == 9);
+
+    // `Input ▾` offers None + channels 1…18 (including never-modelled ones).
+    const auto choices = panel.trackInputChoicesForTest (1);
+    REQUIRE (choices.size() == 19);
+    CHECK (choices.front() == 0);
+    CHECK (choices[1] == 1);
+    CHECK (choices.back() == 18);
+
+    // Arm the track, then retarget it to IN 16 through the `Input ▾` path: the SAME
+    // engine track is kept (identity), the arm survives and the new input is enabled.
+    panel.onTrackArmed (1, true);
+    REQUIRE (session.getInputTrackModel().getTracks()[0].armed);
+    const auto engineItemID = session.getInputTrackModel().getTracks()[0].engineItemID;
+    REQUIRE (engineItemID.isNotEmpty());
+
+    panel.onTrackInput (1, 16);
+
+    const auto& rebound = session.getInputTrackModel();
+    REQUIRE (rebound.getTracks().size() == 1);
+    CHECK (rebound.getTracks()[0].inputHardware == 16);
+    CHECK (rebound.getTracks()[0].armed);                 // arm untouched
+    CHECK (rebound.getTracks()[0].engineItemID == engineItemID);
+    REQUIRE (rebound.findInput (16) != nullptr);          // the pick enabled it
+    CHECK (rebound.findInput (16)->enabled);
+    CHECK (rebound.findInput (9) != nullptr);             // IN 09 row stays (session history)
+
+    const int reboundEngineIndex = session.engineIndexForModelTrack (1);
+    REQUIRE (reboundEngineIndex == engineIndex);
+    CHECK (session.getTrackInputMapping (reboundEngineIndex).firstChannel == 15);
+
+    // Shared/duplicate takes still work: a second track on IN 16, armed, is legal and
+    // reported as a duplicate (the picker never hides an occupied channel).
+    REQUIRE (panel.addTrackForInput (16) == 2);
+    panel.onTrackArmed (2, true);
+
+    const auto& shared = session.getInputTrackModel();
+    REQUIRE (shared.getTracks().size() == 2);
+    CHECK (shared.getTracks()[1].armed);
+    CHECK (shared.isDuplicateArmedInput (16));
+    CHECK (shared.validate().ok);                          // duplicate takes are allowed
+
+    session.close();
+}
+
+//==============================================================================
 // OWNER REPORT 2026-12-12 (phantom rows): deleting a track must leave the model with
 // exactly the surviving tracks. The old code guessed the model row by `engineItemID`
 // or — for a legacy binding with an EMPTY id — by the pre-delete input-track ORDINAL;

@@ -5726,8 +5726,10 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         CHECK (validation.error.contains ("no input"));
     }
 
-    SUBCASE ("selectable inputs are None plus every enabled input")
+    SUBCASE ("selectable inputs are None plus every physical device channel")
     {
+        // Model-only caller (no device count): the highest modelled channel bounds the
+        // list, so the old contract still holds for a 3-input preset.
         const auto model = InputTrackModel::concertPreset (3);
         const auto selectable = model.selectableInputsForTrack (1);
 
@@ -5735,6 +5737,67 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         CHECK (selectable[0] == 0);
         CHECK (selectable[1] == 1);
         CHECK (selectable[3] == 3);
+
+        // With the DEVICE count the whole 18-channel card is offered — including
+        // channels the session has not enabled or even modelled (`Input ▾` must let the
+        // owner retarget a track straight to IN 16).
+        auto sparse = InputTrackModel::studioDefault (18);
+        sparse.setInputs ({});
+        const auto allChannels = sparse.selectableInputsForTrack (1, 18);
+        REQUIRE (allChannels.size() == 19);               // None + 1..18
+        CHECK (allChannels[0] == 0);
+        CHECK (allChannels[1] == 1);
+        CHECK (allChannels[18] == 18);
+
+        auto disabledOnly = InputTrackModel::studioDefault (2);
+        REQUIRE (disabledOnly.setInputEnabled (2, false));
+        const auto offered = disabledOnly.selectableInputsForTrack (1, 4);
+        REQUIRE (offered.size() == 5);                    // None + 1..4
+        CHECK (offered[2] == 2);                          // disabled input still offered
+        CHECK (offered[4] == 4);                          // never-modelled channel too
+    }
+
+    SUBCASE ("tracksUsingInputLabel names the tracks sharing a channel")
+    {
+        auto model = InputTrackModel::concertPreset (4);
+        CHECK (model.tracksUsingInputLabel (3) == "TRK 3");
+
+        const auto shared = model.addTrack (3, "guard");
+        REQUIRE (shared == 5);
+        CHECK (model.tracksUsingInputLabel (3) == "TRK 3, TRK 5");
+        CHECK (model.tracksUsingInputLabel (0).isEmpty());
+
+        // Removing the second track updates the label; duplicate takes stay legal.
+        REQUIRE (model.removeTrack (shared));
+        CHECK (model.tracksUsingInputLabel (3) == "TRK 3");
+    }
+
+    SUBCASE ("ensureInputEnabled adds or re-enables exactly the picked channel")
+    {
+        auto model = InputTrackModel::studioDefault (2);   // inputs 1/2 enabled
+
+        const auto* created = model.ensureInputEnabled (9);
+        REQUIRE (created != nullptr);
+        CHECK (created->hardwareInput == 9);
+        CHECK (created->enabled);
+        CHECK (created->role == "mic_9");
+        REQUIRE (model.findInput (9) != nullptr);
+        CHECK (model.findInput (1) != nullptr);            // nothing invented for 1..8
+        CHECK (model.findInput (8) == nullptr);
+
+        REQUIRE (model.setInputEnabled (2, false));
+        const auto* reEnabled = model.ensureInputEnabled (2);
+        REQUIRE (reEnabled != nullptr);
+        CHECK (reEnabled->enabled);
+
+        // The list stays ordered by channel number (IN 01 … IN N).
+        const auto& inputs = model.getInputs();
+        REQUIRE (inputs.size() == 3);
+        CHECK (inputs[0].hardwareInput == 1);
+        CHECK (inputs[1].hardwareInput == 2);
+        CHECK (inputs[2].hardwareInput == 9);
+
+        CHECK (model.ensureInputEnabled (0) == nullptr);
     }
 
     SUBCASE ("JSON round-trip keeps inputs, bindings, arm, volume and pan")

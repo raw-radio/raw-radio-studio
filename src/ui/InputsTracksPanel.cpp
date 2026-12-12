@@ -609,21 +609,28 @@ namespace rrs
 
             const int wanted = track.inputHardware + 1;
 
-            if (selectable != offeredInputs)
+            // The item TEXT carries the role and who already uses the channel, so the
+            // list is rebuilt when either changes — not only when the channel set does
+            // (a second track sharing an input must show up as `· TRK 3`).
+            juce::String choiceSignature;
+
+            for (auto hardwareInput : selectable)
+                choiceSignature << hardwareInput << ':'
+                                << InputsTracksPanel::inputChoiceLabel (model, hardwareInput, false)
+                                << '|';
+
+            if (selectable != offeredInputs || choiceSignature != offeredSignature)
             {
                 offeredInputs = selectable;
+                offeredSignature = choiceSignature;
                 input.clear (juce::dontSendNotification);
 
                 for (auto hardwareInput : selectable)
-                {
-                    const auto* source = model.findInput (hardwareInput);
-                    const auto text = hardwareInput == 0
-                                          ? juce::String ("None")
-                                          : "IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                                                + " " + (source != nullptr ? source->role
-                                                                           : juce::String());
-                    input.addItem (text, hardwareInput + 1);
-                }
+                    input.addItem (hardwareInput == 0
+                                       ? juce::String ("None")
+                                       : InputsTracksPanel::inputChoiceLabel (model, hardwareInput,
+                                                                              false),
+                                   hardwareInput + 1);
             }
 
             input.setSelectedId (wanted, juce::dontSendNotification);
@@ -735,7 +742,7 @@ namespace rrs
             nameLabel.setBounds (top.removeFromLeft (110));
             nameEditor.setBounds (nameLabel.getBounds());
             top.removeFromLeft (4);
-            input.setBounds (top.removeFromLeft (150));
+            input.setBounds (top.removeFromLeft (172));
             top.removeFromLeft (4);
             newFromInput.setBounds (top.removeFromLeft (46));
             top.removeFromLeft (4);
@@ -775,6 +782,7 @@ namespace rrs
         float lastSuggest = 0.0f;
         bool armedState = false;
         std::vector<int> offeredInputs;
+        juce::String offeredSignature;
         /** Last rendered state (see `update`): `repaint()` only when it changed. */
         juce::String lastSignature;
     };
@@ -798,12 +806,12 @@ namespace rrs
 
         // The add buttons live at the END of each list (the owner could not find
         // them in the header), as a normal row of the list.
-        addInputButton.setTooltip ("Enable the next device input in this session");
-        addInputButton.onClick = [this] { addNextDisabledInput(); };
+        addInputButton.setTooltip ("Enable a device input in this session (pick the channel)");
+        addInputButton.onClick = [this] { showAddInputMenu(); };
         inputsContent.addAndMakeVisible (addInputButton);
 
-        addTrackButton.setTooltip ("Create a track that records from the first enabled input");
-        addTrackButton.onClick = [this] { addTrackFromFirstEnabledInput(); };
+        addTrackButton.setTooltip ("Create a track for a picked device input");
+        addTrackButton.onClick = [this] { showAddTrackMenu(); };
         tracksContent.addAndMakeVisible (addTrackButton);
 
         removeUnusedButton.setTooltip ("Remove every input that is not bound to a track "
@@ -1216,8 +1224,22 @@ namespace rrs
 
     void InputsTracksPanel::onTrackInput (int trackIndex, int hardwareInput)
     {
+        hardwareInput = juce::jmax (0, hardwareInput);
+
         auto model = session.getInputTrackModel();
-        model.setTrackInput (trackIndex, juce::jmax (0, hardwareInput));
+
+        // `Input ▾` lists every device channel, so a pick may name an input this
+        // session has never had: enable it as part of the same edit BEFORE binding
+        // the track (otherwise `setTrackInput` refuses a missing/disabled row).
+        if (hardwareInput > 0 && model.ensureInputEnabled (hardwareInput) == nullptr)
+        {
+            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " is not on this device.",
+                    true);
+            return;
+        }
+
+        model.setTrackInput (trackIndex, hardwareInput);
         applyModel (model);
     }
 
@@ -1356,60 +1378,211 @@ namespace rrs
                 false);
     }
 
-    void InputsTracksPanel::addNextDisabledInput()
+    std::vector<int> InputsTracksPanel::channelChoices() const
     {
-        auto model = session.getInputTrackModel();
+        const auto& model = session.getInputTrackModel();
 
-        for (int hw = 1; hw <= 32; ++hw)
+        // A concert session's inputs come from the plan (cm channel rails) and are
+        // read-only: offer exactly the planned rows, never a channel the plan does
+        // not carry (R2-A1..A3e stays bit-identical).
+        if (session.isConcertRecordingSession())
         {
-            auto* source = model.findInput (hw);
+            std::vector<int> planned;
 
-            if (source != nullptr && source->enabled)
-                continue;
+            for (auto& source : model.getInputs())
+                planned.push_back (source.hardwareInput);
 
-            if (source != nullptr)
-            {
-                model.setInputEnabled (hw, true);
-            }
-            else
-            {
-                auto inputs = model.getInputs();
-
-                InputSource added;
-                added.hardwareInput = hw;
-                added.enabled = true;
-                added.role = "mic_" + juce::String (hw);
-                inputs.push_back (added);
-
-                model.setInputs (inputs);
-            }
-
-            applyModel (model);
-            report ("IN " + juce::String (hw).paddedLeft ('0', 2) + " enabled.", false);
-            return;
+            return planned;
         }
 
-        report ("Every device input is already enabled.", false);
+        // The owner's rule: the chooser lists the DEVICE's physical inputs (XR18: 18),
+        // not just the ones this session happened to enable. No device open (a stale
+        // or headless setup) falls back to the channels the model already knows.
+        int channels = session.getNumInputChannels();
+
+        if (channels <= 0)
+            for (auto& source : model.getInputs())
+                channels = juce::jmax (channels, source.hardwareInput);
+
+        std::vector<int> choices;
+
+        for (int hardwareInput = 1; hardwareInput <= juce::jlimit (0, 32, channels); ++hardwareInput)
+            choices.push_back (hardwareInput);
+
+        return choices;
     }
 
-    int InputsTracksPanel::addTrackFromFirstEnabledInput()
+    std::vector<int> InputsTracksPanel::selectableInputsForTrack (int trackIndex) const
     {
-        auto model = session.getInputTrackModel();
-        const auto enabled = model.enabledInputs();
-        const int hw = enabled.empty() ? 0 : enabled.front()->hardwareInput;
-        const int index = model.addTrack (hw);
+        const auto& model = session.getInputTrackModel();
 
-        if (index > 0)
+        if (session.isConcertRecordingSession())
         {
-            applyModel (model);
-            report ("TRK " + juce::String (index) + " created"
-                        + (hw > 0 ? " from IN " + juce::String (hw).paddedLeft ('0', 2) : ""),
-                    false);
+            std::vector<int> selectable { 0 };
+
+            for (auto& source : model.getInputs())
+                selectable.push_back (source.hardwareInput);
+
+            return selectable;
+        }
+
+        return model.selectableInputsForTrack (trackIndex, session.getNumInputChannels());
+    }
+
+    juce::String InputsTracksPanel::inputChoiceLabel (const InputTrackModel& model,
+                                                    int hardwareInput, bool forMenu)
+    {
+        juce::String text ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2));
+
+        if (const auto* source = model.findInput (hardwareInput))
+        {
+            if (source->role.isNotEmpty())
+                text << "  " << source->role;
+
+            if (! source->enabled)
+                text << " (off)";
         }
         else
         {
-            report ("Enable an input first.", true);
+            text << "  (new)";
         }
+
+        const auto usedBy = model.tracksUsingInputLabel (hardwareInput);
+
+        if (usedBy.isNotEmpty())
+            text << (forMenu ? "  - used by " : "  - ") << usedBy;
+
+        return text;
+    }
+
+    void InputsTracksPanel::showAddTrackMenu()
+    {
+        auto model = session.getInputTrackModel();
+        const auto choices = channelChoices();
+
+        juce::PopupMenu menu;
+        // A playback/dead track is still a valid state (the pre-picker "+" created one
+        // when nothing was enabled) — keep it reachable without a device.
+        menu.addItem (1, "None (no input)");
+
+        if (! choices.empty())
+            menu.addSeparator();
+
+        for (auto hardwareInput : choices)
+        {
+            const auto* source = model.findInput (hardwareInput);
+            const bool inSession = source != nullptr && source->enabled;
+
+            // Occupied inputs stay SELECTABLE on purpose: duplicate takes (two tracks
+            // on one input) are a supported owner flow — the label just says who is
+            // already there.
+            menu.addItem (hardwareInput + 1,
+                          inputChoiceLabel (model, hardwareInput, true),
+                          true, inSession);
+        }
+
+        juce::Component::SafePointer<InputsTracksPanel> safe (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addTrackButton),
+                            [safe] (int result)
+                            {
+                                if (auto* self = safe.getComponent();
+                                    self != nullptr && result > 0)
+                                    self->addTrackForInput (result - 1);
+                            });
+    }
+
+    void InputsTracksPanel::showAddInputMenu()
+    {
+        auto model = session.getInputTrackModel();
+        const auto choices = channelChoices();
+
+        if (choices.empty())
+        {
+            report ("No device inputs: connect the interface first.", true);
+            return;
+        }
+
+        juce::PopupMenu menu;
+
+        for (auto hardwareInput : choices)
+        {
+            const auto* source = model.findInput (hardwareInput);
+            const bool inSession = source != nullptr && source->enabled;
+
+            // Already enabled rows stay listed (ticked) and are not re-added; the
+            // click just reports the state.
+            menu.addItem (hardwareInput,
+                          inputChoiceLabel (model, hardwareInput, true),
+                          true, inSession);
+        }
+
+        juce::Component::SafePointer<InputsTracksPanel> safe (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addInputButton),
+                            [safe] (int result)
+                            {
+                                if (auto* self = safe.getComponent();
+                                    self != nullptr && result > 0)
+                                    self->enableInputChannel (result);
+                            });
+    }
+
+    bool InputsTracksPanel::enableInputChannel (int hardwareInput)
+    {
+        if (hardwareInput <= 0)
+            return false;
+
+        auto model = session.getInputTrackModel();
+
+        if (const auto* existing = model.findInput (hardwareInput);
+            existing != nullptr && existing->enabled)
+        {
+            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " is already enabled.",
+                    false);
+            return true;
+        }
+
+        if (model.ensureInputEnabled (hardwareInput) == nullptr)
+            return false;
+
+        applyModel (model);
+        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + " enabled.", false);
+        return true;
+    }
+
+    int InputsTracksPanel::addTrackForInput (int hardwareInput)
+    {
+        hardwareInput = juce::jmax (0, hardwareInput);
+
+        auto model = session.getInputTrackModel();
+
+        // Picking a channel the session never touched enables its input in the SAME
+        // model edit, so the track is bound to exactly the picked channel (`None`
+        // tracks excepted: 0 needs no input row).
+        if (hardwareInput > 0 && model.ensureInputEnabled (hardwareInput) == nullptr)
+        {
+            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                        + " is not on this device.",
+                    true);
+            return -1;
+        }
+
+        const int index = model.addTrack (hardwareInput);
+
+        if (index <= 0)
+        {
+            report ("That input does not exist.", true);
+            return -1;
+        }
+
+        applyModel (model);
+        report ("TRK " + juce::String (index) + " created"
+                    + (hardwareInput > 0
+                           ? " from IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
+                           : " (no input)"),
+                false);
 
         return index;
     }
@@ -1443,7 +1616,7 @@ namespace rrs
         for (auto& track : model.getTracks())
         {
             auto row = std::make_unique<TrackRow> (*this, track.index);
-            row->update (track, model.selectableInputsForTrack (track.index), model);
+            row->update (track, selectableInputsForTrack (track.index), model);
             tracksContent.addAndMakeVisible (*row);
             trackRows.push_back (std::move (row));
         }
@@ -1587,9 +1760,7 @@ namespace rrs
                 auto& rowComponent = *trackRows[(size_t) trackRow];
 
                 if (rowIsVisible (tracksViewArea, rowComponent))
-                    rowComponent.update (track,
-                                         model.selectableInputsForTrack (track.index),
-                                         model);
+                    rowComponent.update (track, selectableInputsForTrack (track.index), model);
             }
 
             ++trackRow;

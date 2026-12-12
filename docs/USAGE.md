@@ -317,12 +317,18 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 
 1. **Inputs (what we record)** — the enabled physical interface channels: **On** checkbox, read-only
    `IN NN`, role, meter, **Arm**, a **trim** slider and a **CLIP** indicator. `+ Input` at the end of
-   the list enables the next input.
-2. **Tracks (where we record)** — an unbounded list: `TRK N` + name, **`Input ▾`** (`None` + enabled
-   inputs; the **only** place the `IN → TRK` link is chosen), volume, pan, **Arm**, a `dupe` badge.
-   `+ Track` appends a track; the **New** button on a track row is **"New track from this input"** (a
-   new track bound to the same input — the "second take" flow). The input rows above show a read-only
-   `IN NN` and have **no** track drop-down (see «Inputs row» below).
+   the list opens a channel picker (`IN 01 … IN N`, the whole device): the chosen input is enabled in
+   the model. It no longer enables "the next" input, so IN 09 is one click away.
+2. **Tracks (where we record)** — an unbounded list: `TRK N` + name, **`Input ▾`** (`None` + **every**
+   physical device channel, not only the enabled ones; the **only** place the `IN → TRK` link is
+   chosen), volume, pan, **Arm**, a `dupe` badge. `+ Track` opens the same channel picker plus
+   `None (no input)`: the new track is bound to exactly the picked channel, and that input is enabled
+   in the model if it was not there yet (channels 1–8 never appear just because IN 09 was picked).
+   Occupied channels are **not hidden** — the menu marks them (`IN 09 kick — used by TRK 2`) because a
+   duplicate take is a supported flow. The **New** button on a track row is **"New track from this
+   input"** (a new track bound to the same input — the "second take" flow). The input rows above show
+   a read-only `IN NN` and have **no** track drop-down (see «Inputs row» below). A concert session's
+   channels are fixed by the cm plan: both pickers then list only the planned rows.
 3. **One input may feed several tracks.** Both tracks show `dupe` and recording proceeds, but the
    second track receives a **copy** of the first track's file (the engine records an input once).
 4. **Record from the cursor.** Put the playhead where you want, press **Record**: the take starts
@@ -381,10 +387,12 @@ physical channel label**:
   **Monitor** button). Track-level `Mon` and the overall level are still to come (S4/S3).
 
 The **track row** carries the only `IN → TRK` editor: `TRK N` + the editable name, the **`Input ▾`**
-drop-down (items read `IN NN <role>`, plus `None`), the track fader/pan and `Arm`. The same input may
-feed two tracks (duplicate take). Track identity is `TRK N`, an ordinal — it never reads like the
-physical `IN NN`, and the engine's automatic track names follow the session model instead of a track
-number.
+drop-down (items read `IN NN <role>` plus the tracks already on that channel — `IN 09 kick · TRK 2` —
+and `None`), the track fader/pan and `Arm`. The list is the **whole device** (`IN 01 … IN N`), so a
+track can be retargeted straight to a channel the session has never used: picking it enables that
+input in the model. The same input may feed two tracks (duplicate take; the channel stays selectable
+and is marked as used). Track identity is `TRK N`, an ordinal — it never reads like the physical
+`IN NN`, and the engine's automatic track names follow the session model instead of a track number.
 
 ### The panel stays in sync; model edits save on release
 

@@ -118,6 +118,12 @@ namespace rrs
         /** Enables/disables an input. Disabling also disarms the tracks bound to it
             (an armed track without a live input is meaningless). */
         bool setInputEnabled (int hardwareInput, bool shouldEnable);
+
+        /** Makes sure `hardwareInput` exists in the model AND is enabled: re-enables
+            an existing row or appends a fresh one with the default `mic_N` role.
+            Returns the row (nullptr for 0). Used by the channel choosers, where the
+            owner may pick a device channel the session has never touched yet. */
+        InputSource* ensureInputEnabled (int hardwareInput);
         /** Removes an input from the list entirely (the owner's "×"/Remove — old
             experiments left inputs 1/2/13 enabled forever). Any track bound to it
             becomes None and is disarmed. Returns true when something was removed. */
@@ -195,9 +201,21 @@ namespace rrs
         bool isDuplicateArmedInput (int hardwareInput) const;
 
         /** Pure UI helper: which inputs a track may select. Sharing is allowed, so
-            every ENABLED input is offered; the arm conflict is reported by
-            `validate()` instead of hiding choices. */
-        std::vector<int> selectableInputsForTrack (int trackIndex) const;
+            EVERY physical channel of the device (1..`deviceInputChannels`) is
+            offered — enabled or not, modelled or not — plus `None`; the arm/duplicate
+            rules are reported by `validate()` instead of hiding choices.
+            `deviceInputChannels` is the device's active input count
+            (`Session::getNumInputChannels`); 0 (headless/unit use) falls back to the
+            highest channel present in the model, so a model-only caller still gets a
+            sane list. */
+        std::vector<int> selectableInputsForTrack (int trackIndex,
+                                                   int deviceInputChannels = 0) const;
+
+        /** Pure UI helper: `TRK 2, TRK 5` — the ordinals of the model tracks bound to
+            `hardwareInput` (empty when none). The choosers mark an input with it so
+            the owner sees at a glance that a channel is already in use (duplicate
+            takes stay selectable — they are a supported flow). */
+        juce::String tracksUsingInputLabel (int hardwareInput) const;
 
         bool isEmpty() const noexcept { return inputs.empty() && tracks.empty(); }
 
