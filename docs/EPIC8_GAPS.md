@@ -502,6 +502,15 @@ caches (`Session::peekTrackMeter` / `peekMasterMeter`).
 This makes metering independent of the mixer's state (expanded / manually collapsed / auto-hidden /
 `ui.mixerCollapsed=true` at startup) — collapsing the mixer no longer freezes the meters.
 
+**What a strip shows (owner clarification 2026-12-12).** An **input** strip is a channel
+**voltmeter**: it paints the live hardware input only (`Session::peekInputMeter`, channel trim already
+applied by the raw input tap — what is actually recorded), never the track's playback output; playback is
+metered by the output strips. A normal track, or an input track with no mapping (`layout == None`), paints
+its output (`peekTrackMeter`). The **master** reading is measured **pre-fader** (the master
+`LevelMeterPlugin` renders before `getMasterVolumePlugin()`), so the strip, the right-hand `MASTER` panel
+and the compact `OUT L/R` bars add `getMasterGainDb()` (mute floors it) — lowering the master fader now
+moves the VU, and both stereo channels stay live (`MixerStripMeter::masterReading`).
+
 **Hotkeys:** **Space** (play/stop), **R** (toggle record), **A** (arm/disarm the track under the
 cursor). They only act when `MainComponent` itself owns the keyboard focus (never when a
 `juce::Button` is focused — the button already reacts to Space itself) and never while the piano-roll

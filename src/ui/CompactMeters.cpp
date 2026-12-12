@@ -4,6 +4,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "MixerStripMeter.h"
 
 #include "studio/Session.h"
 
@@ -101,7 +102,10 @@ namespace rrs
             }
         }
 
-        const auto master = session.peekMasterMeter();
+        // OUT L/R follow the master fader: the engine meter is pre-volume (see
+        // MixerStripMeter.h), so the helper applies the current master gain. Both
+        // channels come from the same reading, so a stereo master keeps OUT R live.
+        const auto master = mixer_meter::masterReading (session);
 
         for (int ch = 0; ch < 2; ++ch)
         {

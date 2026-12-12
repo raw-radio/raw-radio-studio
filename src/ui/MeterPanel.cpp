@@ -5,6 +5,7 @@
 #include "BrandColours.h"
 #include "BrandFonts.h"
 #include "MeterBallistics.h"
+#include "MixerStripMeter.h"
 
 #include "studio/Session.h"
 
@@ -119,7 +120,9 @@ namespace rrs
         }
 
         limiterGrDb = session.peekMonitorLimiterGainReductionDb();
-        const auto master = session.peekMasterMeter();
+        // Pre-fader engine peak + the master fader applied (see MixerStripMeter.h):
+        // the MASTER bars must follow the master fader, not a raw pre-volume level.
+        const auto master = mixer_meter::masterReading (session);
         const auto masterPeak = juce::Decibels::decibelsToGain (master.peakDb[0], silentDb);
         const auto masterPeakR = juce::Decibels::decibelsToGain (master.peakDb[1], silentDb);
 

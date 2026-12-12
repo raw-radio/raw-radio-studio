@@ -7,6 +7,7 @@
 #include "FaderTaper.h"
 #include "InputMenu.h"
 #include "MixerLayout.h"
+#include "MixerStripMeter.h"
 
 namespace rrs
 {
@@ -212,8 +213,13 @@ namespace rrs
             // (independent of the mixer's visibility) and publishes per-track /
             // master readings. The mixer only peeks them, so collapsing or
             // hiding the mixer can never freeze the meters.
-            const auto reading = strip.isMaster ? session.peekMasterMeter()
-                                                : session.peekTrackMeter (strip.trackIndex);
+            //
+            // An INPUT strip is a channel voltmeter: it shows the live signal
+            // coming INTO the channel (trim included), never the track's playback
+            // output — playback is metered by its own output strips. A track with
+            // no clips thus keeps a live input strip moving (the old output-only
+            // read made it look dead). Unassigned input tracks show their output.
+            const auto reading = mixer_meter::readStrip (session, strip.trackIndex, strip.isInput);
             auto& visual = meters[i];
 
             // R4: real stereo metering (the strip used to collapse to max(L,R)).

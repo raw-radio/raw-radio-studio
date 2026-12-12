@@ -8412,6 +8412,256 @@ TEST_CASE ("compact meters: the master meter publishes BOTH OUT channels through
 #endif
 }
 
+//==============================================================================
+// Epic 8/M (owner report): the MIXER STRIP meters. An input strip is a channel
+// VOLTMETER: it shows the live INPUT (trim included), not the track's playback
+// output — playback has its own output meters, and a record track with no clips
+// has a silent output (the old output-only read made every input strip look dead
+// while the hardware input was live). An unassigned track (`layout == None`)
+// keeps showing its OUTPUT, so a live hardware meter never leaks into it.
+TEST_CASE ("mixer strips: an input strip meters the LIVE INPUT, not the track output")
+{
+    auto dir = scratchDirectory ("mixer-strip-input");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StripInput.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.getNumAudioTracks() >= 1);
+    REQUIRE (session.getInputTrackIndices().contains (0));
+
+    // Track 0 → hardware channel 1 (index 0), mono.
+    InputMapping mono;
+    mono.layout = InputLayout::Mono;
+    mono.firstChannel = 0;
+    REQUIRE (session.setTrackInputMapping (0, mono));
+    CHECK (session.getTrackInputProblem (0).isEmpty());
+
+    // Pump the track meter once, exactly like MainComponent's 30 Hz pump. The
+    // track has no clips, so its OUTPUT is silence — the old strip read this and
+    // stayed dark while the input was hot.
+    session.readTrackMeter (0);
+    CHECK (session.peekTrackMeter (0).peakDb[0] < -60.0f);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+
+    // A hot block on hardware channel 1: peak 0.5 → -6.02 dBFS.
+    static float monoBlock[256];
+    for (auto& sample : monoBlock)
+        sample = 0.5f;
+
+    float* const monoChannels[1] = { monoBlock };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
+
+    const auto inputStripDb = mixer_meter::mixerMeterDbForTest (session, 0);
+    INFO ("mono input strip " << inputStripDb << " dB, track output "
+          << juce::jmax (session.peekTrackMeter (0).peakDb[0], session.peekTrackMeter (0).peakDb[1]) << " dB");
+
+    CHECK (inputStripDb > -60.0f);
+    CHECK (inputStripDb == doctest::Approx (-6.02f).epsilon (0.02));
+
+    // The level came from the INPUT: the track output is still silent.
+    CHECK (session.peekTrackMeter (0).peakDb[0] < -60.0f);
+
+    // The strip meters what is RECORDED: a -6 dB channel trim scales the same
+    // 0.5 block to 0.25 -> -12.04 dBFS (the trim is applied by the input tap, so
+    // the strip must not apply it a second time).
+    REQUIRE (session.setInputTrimDb (1, -6.0f, /*confirmPositive*/ false,
+                                     /*persist*/ false));
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
+    {
+        const auto trimmedDb = mixer_meter::mixerMeterDbForTest (session, 0);
+        INFO ("trimmed input strip " << trimmedDb << " dB");
+        CHECK (trimmedDb == doctest::Approx (-12.04f).epsilon (0.02));
+    }
+    REQUIRE (session.setInputTrimDb (1, 0.0f, false, /*persist*/ false));
+
+    // A stereo mapping meters the MAX of the pair (a loud right side alone).
+    InputMapping stereo;
+    stereo.layout = InputLayout::Stereo;
+    stereo.firstChannel = 0;
+    REQUIRE (session.setTrackInputMapping (0, stereo));
+
+    static float pairLeft[256], pairRight[256];
+
+    for (int i = 0; i < 256; ++i)
+    {
+        pairLeft[i]  = 0.01f;
+        pairRight[i] = 0.5f;
+    }
+
+    float* const pairChannels[2] = { pairLeft, pairRight };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (pairChannels, 2, 256));
+
+    const auto stereoStripDb = mixer_meter::mixerMeterDbForTest (session, 0);
+    INFO ("stereo input strip " << stereoStripDb << " dB");
+    CHECK (stereoStripDb == doctest::Approx (-6.02f).epsilon (0.02));
+
+    // Unassigned (layout None, a valid RT-4 state): the strip falls back to the
+    // track OUTPUT only — the still-live hardware meter must not leak into it.
+    InputMapping unassigned;
+    unassigned.layout = InputLayout::None;
+    REQUIRE (session.setTrackInputMapping (0, unassigned));
+    session.readTrackMeter (0);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+    CHECK (session.peekInputMeter (1).peak > 0.4f); // the input itself is still hot
+
+    session.close();
+}
+
+//==============================================================================
+// Epic 8/M (owner report): the MASTER strip. This proves the whole app chain:
+// the pump reads-and-clears the engine master meter into the peek cache
+// (`MainComponent::pumpMeters`), and the master strip shows it. The strip can
+// only be silent while the master chain itself is silent — nothing plays, master
+// muted, or the transport is stopped.
+TEST_CASE ("mixer strips: the master strip follows the master output through the peek cache")
+{
+    auto dir = scratchDirectory ("mixer-strip-master");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StripMaster.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    // Let the Session timer attach the meter clients (the open-session path).
+    for (int i = 0; i < 20; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    CHECK (session.setTrackGainDb (1, 0.0f));
+    CHECK (session.setMasterGainDb (0.0f));
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    session.play();
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    // One 30 Hz pump tick: read-and-clear BOTH engine meters (exactly
+    // MainComponent::pumpMeters), so the strips' peeks see fresh values.
+    auto pump = [&] (int blocks)
+    {
+        for (int block = 0; block < blocks; ++block)
+        {
+            player->process (silence);
+
+            for (int t = 0; t < session.getNumAudioTracks(); ++t)
+                session.readTrackMeter (t);
+
+            session.readMasterMeter();
+        }
+    };
+
+    pump (8); // unmute/start ramp settle
+
+    float masterStripDb = -100.0f, trackStripDb = -100.0f;
+
+    for (int tick = 0; tick < 30; ++tick)
+    {
+        pump (1);
+        masterStripDb = juce::jmax (masterStripDb, mixer_meter::mixerMeterDbForTest (session, -1));
+        trackStripDb = juce::jmax (trackStripDb, mixer_meter::mixerMeterDbForTest (session, 1));
+    }
+
+    INFO ("master strip " << masterStripDb << " dB, track strip " << trackStripDb << " dB");
+    CHECK (trackStripDb > -60.0f);
+    CHECK (masterStripDb > -60.0f);
+    CHECK (masterStripDb == doctest::Approx (-6.02f).epsilon (0.05f));
+
+    // OUT L / OUT R are both live on stereo material (one shared reading, so a
+    // change to the max must never zero the right bar).
+    {
+        const auto stereo = mixer_meter::masterReading (session);
+        INFO ("OUT L " << stereo.peakDb[0] << " dB, OUT R " << stereo.peakDb[1] << " dB");
+        CHECK (stereo.peakDb[0] > -60.0f);
+        CHECK (stereo.peakDb[1] > -60.0f);
+    }
+
+    // The engine master meter is measured PRE-fader (master plugin list renders
+    // before getMasterVolumePlugin()), so the strip applies the fader itself: a
+    // -12 dB fader must drop the reading by 12 dB even though the raw peak (and
+    // therefore the engine meter) does not move.
+    {
+        const auto before = mixer_meter::mixerMeterDbForTest (session, -1);
+        const auto rawBefore = session.peekMasterMeter().peakDb[0];
+        REQUIRE (session.setMasterGainDb (-12.0f));
+        pump (1);
+        const auto after = mixer_meter::mixerMeterDbForTest (session, -1);
+        const auto rawAfter = session.peekMasterMeter().peakDb[0];
+        INFO ("master fader -12: " << before << " -> " << after << " dB (raw "
+              << rawBefore << " -> " << rawAfter << ")");
+        CHECK (after <= before - 10.0f);
+        CHECK (after >= before - 14.0f);
+        REQUIRE (session.setMasterGainDb (0.0f));
+        pump (1);
+    }
+
+    // Stopped transport: the master chain renders silence, so the strip is
+    // legitimately dark. This is the ONLY condition in which the master strip
+    // does not move in a healthy session.
+    session.stop();
+    pump (2);
+    INFO ("attached: master=" << session.masterMeterAttachedForTest()
+          << " tracks=" << session.attachedTrackMeterCountForTest()
+          << " readMaster=" << session.readMasterMeter().peakDb[0]
+          << " peekMaster=" << session.peekMasterMeter().peakDb[0]);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, -1) < -60.0f);
+
+    // Master mute silences the master chain; unmuting restores the level.
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.setMasterMute (true));
+    session.play();
+    pump (12);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, -1) < -60.0f);
+
+    REQUIRE (session.setMasterMute (false));
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    pump (12);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, -1) > -60.0f);
+
+    session.stop();
+    session.close();
+}
 
 //==============================================================================
 // Transport (owner request): Stop holds the playhead where it stopped (it does
