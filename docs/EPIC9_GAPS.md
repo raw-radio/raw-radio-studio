@@ -326,8 +326,11 @@ of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait fo
 
 - Two independently scrolling lists: **«Inputs (what we record)»** (number, `On` checkbox, editable
   role, per-channel meter, `Arm`, trim slider + `CLIP`) and **«Tracks (where we record)»** (name,
-  input selector «None + enabled inputs», volume, pan, `Arm`, `dupe` badge, `New` =
-  «New track from this input»). `+ Input` / `+ Track` are the last row of each list.
+  input selector «None + EVERY physical device channel» — occupied channels stay listed and are
+  marked `used by TRK N`; a pick enables an unmodelled channel first — volume, pan, `Arm`, `dupe`
+  badge, `New` = «New track from this input»). `+ Input` / `+ Track` are the last row of each list
+  and both open the same channel picker (`IN 01 … IN N`, plus `None (no input)` for a track); a
+  concert session's picker offers only the plan-fixed rows.
 - Header carries `Monitor` (`Console` / `Studio`) and the per-session `Gate` toggle.
 - Layout is a pure helper (`src/studio/InputTrackLayout.h`): minimum column widths with a horizontal
   scrollbar instead of squeezing rows.
