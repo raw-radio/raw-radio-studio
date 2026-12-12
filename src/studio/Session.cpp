@@ -10485,7 +10485,10 @@ namespace rrs
             const auto iterator = buffer.getIterator ((choc::buffer::ChannelCount) ch);
             const float* pointer = iterator.sample;
             const int stride = (int) iterator.stride;
-            inputLevels.push (ch, &pointer, &stride, 1, (int) buffer.getNumFrames());
+            // Same channel trim the device tap applies, so this hook meters what
+            // is actually recorded (and the mixer strip test can prove it).
+            const auto gain = inputTrimGain[ch].load (std::memory_order_relaxed);
+            inputLevels.pushScaled (ch, pointer, stride, (int) buffer.getNumFrames(), gain);
         }
     }
 
@@ -10558,6 +10561,8 @@ namespace rrs
             masterMeter->measurer->removeClient (masterMeter->client);
 
         masterMeter.reset();
+        masterMeterPlugin = nullptr;
+        masterMeterRetryAtMs = 0.0;
 
         // Drop the peek caches too, so a stale frame from the previous session /
         // track set can never be read by peekTrackMeter/peekMasterMeter.
@@ -10595,35 +10600,121 @@ namespace rrs
             trackMeters.push_back (std::move (meter));
         }
 
-        // Master: reuse an existing master meter plugin if present (it may have
-        // been saved into the project), otherwise add one pass-through meter.
-        te::LevelMeterPlugin* masterPlugin = nullptr;
-
-        for (auto* plugin : edit->getMasterPluginList().getPlugins())
-            if (auto* lm = dynamic_cast<te::LevelMeterPlugin*> (plugin))
-            {
-                masterPlugin = lm;
-                break;
-            }
-
-        if (masterPlugin == nullptr)
-        {
-            auto created = edit->getMasterPluginList().insertPlugin (te::LevelMeterPlugin::create(), -1);
-            masterPlugin = dynamic_cast<te::LevelMeterPlugin*> (created.get());
-            edit->restartPlayback();
-        }
-
-        if (masterPlugin != nullptr)
-        {
-            masterMeter = std::make_unique<MeterClient>();
-            masterMeter->measurer = &masterPlugin->measurer;
-            masterPlugin->measurer.setMode (te::LevelMeasurer::peakMode);
-            masterMeter->client.setNumChannelsUsed (2);
-            masterPlugin->measurer.addClient (masterMeter->client);
-            masterMeterPlugin = masterPlugin;
-        }
+        // Master: the client is created even with ZERO audio tracks — playback of
+        // an empty arrangement must still read -inf, not "no meter at all".
+        ensureMasterMeterClient();
 
         metersTrackCount = tracks.size();
+    }
+
+    bool Session::ensureMasterMeterPlugin()
+    {
+        if (edit == nullptr)
+        {
+            masterMeterPlugin = nullptr;
+            return false;
+        }
+
+        auto& list = edit->getMasterPluginList();
+
+        // The pointer must belong to the CURRENT Edit: after Open/New it can be
+        // stale (the Edit, and with it the plugin, was destroyed).
+        if (masterMeterPlugin != nullptr)
+        {
+            bool present = false;
+
+            for (auto p : list.getPlugins())
+                if (p == masterMeterPlugin)
+                {
+                    present = true;
+                    break;
+                }
+
+            if (! present)
+                masterMeterPlugin = nullptr;
+        }
+
+        // Reuse a meter saved into the project.
+        if (masterMeterPlugin == nullptr)
+            masterMeterPlugin = list.findFirstPluginOfType<te::LevelMeterPlugin>();
+
+        if (masterMeterPlugin != nullptr)
+            return true;
+
+        // Insert one pass-through meter. `insertPlugin` can reject silently (master
+        // plugin limit / canBeAddedToMaster), so the result is verified against the
+        // list — the same two-step the monitor limiter uses (B7). A rejected insert
+        // used to leave `masterMeter` null FOREVER (the track-count guard then never
+        // re-attached) and the OUT bars dead for the whole session.
+        auto created = list.insertPlugin (te::LevelMeterPlugin::create(), -1);
+        masterMeterPlugin = dynamic_cast<te::LevelMeterPlugin*> (created.get());
+
+        if (masterMeterPlugin == nullptr)
+            masterMeterPlugin = list.findFirstPluginOfType<te::LevelMeterPlugin>();
+
+        if (masterMeterPlugin == nullptr)
+        {
+            // Second attempt through the plugin cache (the path the limiter uses).
+            if (auto plugin = edit->getPluginCache().createNewPlugin (te::LevelMeterPlugin::create()))
+            {
+                list.insertPlugin (plugin, -1, nullptr);
+                masterMeterPlugin = list.findFirstPluginOfType<te::LevelMeterPlugin>();
+            }
+        }
+
+        if (masterMeterPlugin != nullptr)
+        {
+            edit->restartPlayback();
+            return true;
+        }
+
+        return false;
+    }
+
+    bool Session::ensureMasterMeterClient()
+    {
+        if (masterMeter != nullptr)
+            return true;
+
+        if (edit == nullptr)
+            return false;
+
+        // Retry throttle: the session tick calls this at 10 Hz. A permanent failure
+        // must not rebuild the master chain ten times a second.
+        const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+        if (masterMeterRetryAtMs > 0.0 && nowMs < masterMeterRetryAtMs)
+            return false;
+
+        if (! ensureMasterMeterPlugin())
+        {
+            masterMeterRetryAtMs = nowMs + 2000.0;
+
+            if (! masterMeterFailureReported)
+            {
+                masterMeterFailureReported = true;
+                // stderr only: `lastError` carries the session's own failure and
+                // must not be clobbered by a (non-fatal) metering degradation.
+                std::cerr << "[device] could not add the master meter to the master chain; "
+                             "the OUT L/R meters stay idle (retrying every 2 s)" << std::endl;
+            }
+
+            return false;
+        }
+
+        auto meter = std::make_unique<MeterClient>();
+        meter->measurer = &masterMeterPlugin->measurer;
+        masterMeterPlugin->measurer.setMode (te::LevelMeasurer::peakMode);
+        meter->client.setNumChannelsUsed (2);
+        masterMeterPlugin->measurer.addClient (meter->client);
+        masterMeter = std::move (meter);
+        masterMeterRetryAtMs = 0.0;
+        masterMeterFailureReported = false;
+
+        // A fresh client has no history: drop a frame from an earlier client so the
+        // OUT bars cannot keep showing a level that is no longer measured.
+        masterMeterCache.clear();
+        return true;
     }
 
     void Session::refreshMetersIfNeeded()
@@ -10638,6 +10729,11 @@ namespace rrs
 
         if ((int) te::getAudioTracks (*edit).size() != metersTrackCount)
             attachMeters();
+        else
+            // Self-heal: the master client is (re)created on the session tick, so a
+            // failed insert at attach time can never leave OUT L/R dead for the rest
+            // of the session. No-op when the client already exists.
+            ensureMasterMeterClient();
 
         // Two meter sources: the raw tap (registered for the Session lifetime) and
         // the per-device measurers (re-attached whenever Tracktion recreates its
@@ -10680,13 +10776,24 @@ namespace rrs
         MeterReading reading;
 
         if (masterMeter == nullptr)
+        {
+            // Publish the silence: a peek consumer must never keep showing a frame
+            // from a session whose meter client is gone.
+            masterMeterCache.store (0, reading);
             return reading;
+        }
 
-        const auto channels = masterMeter->client.getNumChannelsUsed();
+        const auto channels = juce::jlimit (0, 2, masterMeter->client.getNumChannelsUsed());
 
-        for (int ch = 0; ch < 2; ++ch)
-            if (ch < channels)
-                reading.peakDb[ch] = masterMeter->client.getAndClearAudioLevel (ch).dB;
+        for (int ch = 0; ch < channels; ++ch)
+            reading.peakDb[ch] = masterMeter->client.getAndClearAudioLevel (ch).dB;
+
+        // A MONO master buffer feeds channel 0 only. The operator still hears it on
+        // both sides, so mirror it instead of leaving OUT R pinned to the floor —
+        // the "OUT R never moves" bug (the engine rewrites `getNumChannelsUsed`
+        // with the channel count of the buffer it measured, whatever we pre-set).
+        if (channels == 1)
+            reading.peakDb[1] = reading.peakDb[0];
 
         reading.clipped = masterMeter->client.getAndClearOverload();
 
@@ -10714,6 +10821,14 @@ namespace rrs
             return;
 
         refreshMetersIfNeeded();
+
+        // OWNER of the master-bus read-and-clear meter. The compact top meters and
+        // the mixer's master strip only PEEK it, so publishing it here (on the
+        // session's own 10 Hz tick, which always runs while a session is open)
+        // means OUT L/R can never depend on whether a particular UI component is
+        // visible or its timer is running. The measurer accumulates the peak until
+        // it is cleared, so 10 Hz loses no peaks.
+        readMasterMeter();
 
         // Track the device/MIDI-list signature: a stable window is part of the
         // concert-take readiness gate (a reload mid-take discards the recording).

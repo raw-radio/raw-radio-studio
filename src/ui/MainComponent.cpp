@@ -473,7 +473,7 @@ namespace rrs
 
                 if (problem.isNotEmpty())
                     showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
-                                    + "\" \u2014 " + problem, true);
+                                    + "\" - " + problem, true);
                 else
                     showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
                                 + "\" (" + juce::String (session.getNumAudioTracks())
@@ -2745,7 +2745,7 @@ namespace rrs
              << numTracks << (numTracks == 1 ? " track" : " tracks");
 
         if (track_lane::needsScroll (trackLaneArea.getHeight(), numTracks, laneHeight))
-            text << " \u00b7 scroll";
+            text << " - scroll";
 
         return text;
     }
@@ -2754,8 +2754,8 @@ namespace rrs
     {
         juce::String text;
         text << "Tracks: " << session.getNumAudioTracks()
-             << " \u00b7 Active inputs: " << audio.getNumActiveInputChannels() << "\n"
-             << "Buffer " << audio.getCurrentBufferSize() << " \u00b7 "
+             << " - Active inputs: " << audio.getNumActiveInputChannels() << "\n"
+             << "Buffer " << audio.getCurrentBufferSize() << " - "
              << juce::String ((int) audio.getCurrentSampleRate()) << " Hz\n"
              << "Latency ~" << juce::String (audio.getEstimatedRoundTripLatencyMs(), 1) << " ms";
         return text;
@@ -3148,7 +3148,7 @@ namespace rrs
                             {
                                 g.setColour (brand::textPrimary);
                                 g.setFont (brand::uiRegular (10.0f));
-                                g.drawText ((clip.isLooping ? juce::String ("\u21bb ") : juce::String())
+                                g.drawText ((clip.isLooping ? juce::String ("[loop] ") : juce::String())
                                                 + clip.name,
                                             r.reduced (6, 0), juce::Justification::centredLeft);
                             }
@@ -3603,7 +3603,7 @@ namespace rrs
         if (! session.isRecording() && timelineView.followPlayhead)
         {
             timelineView.followPlayhead = false;
-            showStatus ("Timeline follow: OFF \u2014 press F to re-enable.");
+            showStatus ("Timeline follow: OFF - press F to re-enable.");
         }
 
         // Persist ONCE per discrete action: this is the single place every manual view
@@ -4884,9 +4884,9 @@ namespace rrs
             auto label = juce::String ("Remove track (Cmd/Ctrl+Delete)");
 
             if (lastTrack)
-                label += "  \u2014 the last track cannot be removed";
+                label += "  - the last track cannot be removed";
             else if (recording)
-                label += "  \u2014 it is recording";
+                label += "  - it is recording";
 
             menu.addItem (1, label, canRemove);
         }
@@ -4949,8 +4949,10 @@ namespace rrs
                 --laneMeterClipHold[(size_t) i];
         }
 
-        // Publish the master reading too (consumed by the mixer's master strip).
-        session.readMasterMeter();
+        // The master reading is published by Session::timerCallback (the single
+        // read-and-clear owner), so the mixer's master strip and the compact top
+        // meters peek it without a second clear. Do NOT read it here: two consumers
+        // would split the peak between them.
 
         // Diagnostic hook (silent unless RRS_METER_PUMP_DEBUG is set): proves the
         // metering pump runs regardless of the mixer's collapsed/visible state.
@@ -5111,7 +5113,7 @@ namespace rrs
             {
                 // Dimmed em-dash: channel off the device (invalid).
                 g.setColour (brand::textDisabled);
-                g.drawText ("\u2014", r.input, juce::Justification::centred);
+                g.drawText ("-", r.input, juce::Justification::centred);
             }
         }
         else

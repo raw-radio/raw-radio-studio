@@ -6566,7 +6566,31 @@ TEST_CASE ("compact INPUT meter resolves armed then selected then none")
     CHECK (selected.trackIndex == 2);
     CHECK (selected.barCount == 2);
     CHECK (selected.stereo);
-    CHECK (inputSourceCaption (selected) == juce::String::fromUTF8 ("IN 15/16 \xc2\xb7 stereo"));
+    CHECK (inputSourceCaption (selected) == "IN 15/16 stereo");
+
+    // The caption is painted in the app's MONO font, which has no U+00B7 / U+2014
+    // glyphs: a non-ASCII separator renders as a garbage box in the top-bar meter
+    // (owner report). Every caption must be pure ASCII, and the guard in
+    // tools/check_ui_ascii.py now also catches \\uXXXX escapes (that is how the old
+    // dot sneaked past the byte scan).
+    {
+        auto none0 = resolveInputSource (tracks, -1, 32);
+        const juce::String captions[] { inputSourceCaption (armed),
+                                        inputSourceCaption (selected),
+                                        inputSourceCaption (none0) };
+
+        for (const auto& caption : captions)
+        {
+            CHECK (caption.isNotEmpty());
+
+            for (auto c : caption)
+                CHECK (c < 128);
+
+            CHECK (caption.containsOnly ("IN 0123456789/-monoster"));
+        }
+
+        CHECK (inputSourceCaption (none0) == "IN -");
+    }
 
     // No armed, nothing selected -> unavailable (no fake bars).
     auto none = resolveInputSource (tracks, -1, 32);

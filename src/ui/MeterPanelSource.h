@@ -145,17 +145,22 @@ namespace rrs::meterpanel
         return info;
     }
 
-    /** Compact caption: "IN 14 · mono", "IN 15/16 · stereo", or "IN —". */
+    /** Compact caption, ASCII only: "IN 14 mono", "IN 15/16 stereo", or "IN -".
+
+        The app's mono font has no U+00B7 / U+2014 glyphs, so the old separator and
+        dash rendered as a garbage box in the top-bar meter. Unicode ESCAPES also
+        hid from tools/check_ui_ascii.py (it only looked at raw bytes), which is why
+        the guard stayed green — that hole is closed now too. Keep this ASCII. */
     inline juce::String inputSourceCaption (const InputSourceInfo& info)
     {
         if (! info.available || info.firstChannel < 0)
-            return "IN \u2014";
+            return "IN -";
 
         const auto first = info.firstChannel + 1;
 
         if (info.barCount > 1)
-            return "IN " + juce::String (first) + "/" + juce::String (first + 1) + " \u00b7 stereo";
+            return "IN " + juce::String (first) + "/" + juce::String (first + 1) + " stereo";
 
-        return "IN " + juce::String (first) + " \u00b7 mono";
+        return "IN " + juce::String (first) + " mono";
     }
 }

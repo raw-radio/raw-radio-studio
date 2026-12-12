@@ -194,7 +194,7 @@ namespace rrs
 
         parts.add (juce::String ((int) channels.size()) + " ch");
         parts.add (juce::String (sampleRate) + " Hz");
-        return parts.joinIntoString ("  \xc2\xb7  ");
+        return parts.joinIntoString ("  -  ");
     }
 
     //==============================================================================

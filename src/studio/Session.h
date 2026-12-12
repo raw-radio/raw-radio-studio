@@ -1272,11 +1272,11 @@ namespace rrs
         InputMeterReading peekInputMeter (int channel) const noexcept;
 
         /** Pushes one captured input block into the SAME accumulator the raw device
-            tap (`InputTap`) writes (RT-safe: atomics only, no allocation). NOT a
-            production path — the live feed is `InputTap` — but it lets the meter
-            path's allocation-free guarantee and the peak/RMS maths be exercised
-            without hardware, and it is how the meters are driven in a hosted-device
-            test. */
+            tap (`InputTap`) writes, applying each channel's model TRIM exactly like
+            the tap (RT-safe: atomics only, no allocation). NOT a production path —
+            the live feed is `InputTap` — but it lets the meter path's
+            allocation-free guarantee and the peak/RMS maths be exercised without
+            hardware, and it is how the meters are driven in a hosted-device test. */
         void acceptInputBuffer (choc::buffer::ChannelArrayView<float>);
 
         /** Peak level (dBFS, one value per channel) + clip/overload flag for a
@@ -1301,6 +1301,23 @@ namespace rrs
 
         /** Master-bus counterpart of `peekTrackMeter` (no clear). */
         MeterReading peekMasterMeter() const;
+
+#if RRS_STUDIO_TEST_HOOKS
+        /** Test hooks: how many track meter clients are attached to the engine and
+            whether the master meter client exists. The pump must never publish a
+            stale level when one of them is missing (see readTrackMeter). */
+        bool masterMeterAttachedForTest() const noexcept  { return masterMeter != nullptr; }
+        int attachedTrackMeterCountForTest() const noexcept { return (int) trackMeters.size(); }
+
+        /** Channels the master meter client is opened with (0 = no client). The
+            engine rewrites this with the channel count of the master buffer it
+            actually processed, so 1 means a MONO master bus (readMasterMeter
+            mirrors channel 0 into OUT R in that case). */
+        int masterMeterChannelsForTest() const noexcept
+        {
+            return masterMeter != nullptr ? masterMeter->client.getNumChannelsUsed() : 0;
+        }
+#endif
 
         //==============================================================================
         // Gain staging (R4): pre-FX / post-FX / post-fader + track makeup.
@@ -1663,6 +1680,17 @@ namespace rrs
         void detachMeters();
         void refreshMetersIfNeeded();
 
+        /** Finds (or inserts) the master LevelMeterPlugin and keeps the pointer
+            valid against the LIVE master list. Returns false when the plugin could
+            not be created (a rejected insert), never a dangling pointer. */
+        bool ensureMasterMeterPlugin();
+
+        /** Creates the master meter client on the current master plugin if it is
+            missing. Cheap when it already exists; called from attachMeters() and
+            from the session tick, so a failed insert self-heals instead of leaving
+            OUT L/R dead for the rest of the session. */
+        bool ensureMasterMeterClient();
+
         struct MeterClient
         {
             tracktion::LevelMeasurer::Client client;
@@ -1673,6 +1701,14 @@ namespace rrs
         std::unique_ptr<MeterClient> masterMeter;
         tracktion::LevelMeterPlugin* masterMeterPlugin = nullptr;
         int metersTrackCount = -1;
+
+        /** Earliest time a FAILED master-meter creation may be retried (ms; the
+            session tick calls ensureMasterMeterClient() at 10 Hz — without this a
+            permanent failure would churn the master chain ten times a second). */
+        double masterMeterRetryAtMs = 0.0;
+
+        /** One-shot flag so a broken master meter is reported once, not 10x/s. */
+        bool masterMeterFailureReported = false;
 
         /** Cache of the last read-and-clear track-meter reading, so the lane
             mini-meters and the mixer strips can peek the same level (see

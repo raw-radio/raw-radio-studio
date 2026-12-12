@@ -8165,6 +8165,132 @@ TEST_CASE ("mixer: gain and mute change the measured master level (measured)")
 }
 
 //==============================================================================
+// Owner report ("the top-right voltmeter died; OUT L/R were NEVER alive"): the
+// master bus meter fed by Session::readMasterMeter()/peekMasterMeter(). Three
+// things had to be provable without a GUI:
+//   * the master client EXISTS for a session with tracks (and is not re-created
+//     per tick) — a failed plugin insert used to leave it null forever;
+//   * BOTH channels carry the level of a centred tone (a mono master buffer used
+//     to pin OUT R to the floor);
+//   * the channels stay independent: a hard-left pan leaves OUT R at the floor
+//     while OUT L keeps the level — a real stereo read, not max(L,R) drawn twice.
+// The UI only PEEKS, so the assertions go through the peek cache the app pulses.
+TEST_CASE ("compact meters: the master meter publishes BOTH OUT channels through the peek path")
+{
+#if RRS_STUDIO_TEST_HOOKS
+    auto dir = scratchDirectory ("compact-master-meter");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("CompactMaster.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 3.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+
+    const int toneTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (toneTrack >= 0);
+
+    // The session tick attaches the meter clients (master included). Before this
+    // it may legitimately have been null; after it the OUT bars must be measurable.
+    for (int i = 0; i < 40; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    CHECK (session.masterMeterAttachedForTest());
+    REQUIRE (session.masterMeterChannelsForTest() >= 1);
+    CHECK (session.peekMasterMeter().peakDb[0] <= -99.0f);   // nothing played yet
+    CHECK (session.peekMasterMeter().peakDb[1] <= -99.0f);
+
+    REQUIRE (session.setTrackGainDb (toneTrack, 0.0f));
+    REQUIRE (session.setMasterGainDb (0.0f));
+
+    // The monitor limiter is ON by default and clamps the master to its ceiling
+    // (-1 dBFS), which would flatten a hard-panned channel's level: measure the
+    // METER path, not the limiter (the limiter has its own tests).
+    session.setMonitorLimiterEnabled (false);
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    auto measure = [&] (float pan) -> std::pair<float, float>
+    {
+        REQUIRE (session.setTrackPan (toneTrack, pan));
+        session.setPositionSeconds (0.0);
+        session.play();
+
+        float left = -100.0f;
+        float right = -100.0f;
+
+        for (int i = 0; i < 90; ++i)
+        {
+            for (int block = 0; block < 2; ++block)
+            {
+                juce::AudioBuffer<float> blockBuffer (silence);
+                player->process (blockBuffer);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            // Discard the transition: the pan is smoothed, and the published frame
+            // is up to 100 ms old, so the opening windows of a run still carry the
+            // PREVIOUS pan (this is what made the first version of the test read
+            // 'live' OUT R under ASan, where everything is slower).
+            if (i < 45)
+                continue;
+
+            // Exactly what the UI does: PEEK the published frame.
+            const auto peeked = session.peekMasterMeter();
+            left = juce::jmax (left, peeked.peakDb[0]);
+            right = juce::jmax (right, peeked.peakDb[1]);
+        }
+
+        session.stop();
+        return std::pair<float, float> { left, right };
+    };
+
+    // Centred stereo tone: BOTH OUT bars must move (this is the owner's symptom).
+    const auto centred = measure (0.0f);
+    INFO ("centred master L " << centred.first << " dB, R " << centred.second << " dB, channels "
+                              << session.masterMeterChannelsForTest());
+    CHECK (centred.first > -40.0f);
+    CHECK (centred.second > -40.0f);
+
+    // ...and they are independent channels, not one number drawn twice: a
+    // hard-left pan leaves OUT R at the floor while OUT L keeps the level.
+    const auto leftOnly = measure (-1.0f);
+    INFO ("hard left master L " << leftOnly.first << " dB, R " << leftOnly.second << " dB, channels "
+                                << session.masterMeterChannelsForTest());
+    CHECK (leftOnly.first > -40.0f);
+    CHECK (leftOnly.second <= -60.0f);
+
+    // After close the published frame is dropped, never a stale level.
+    session.close();
+    CHECK (session.peekMasterMeter().peakDb[0] <= -99.0f);
+    CHECK (session.peekMasterMeter().peakDb[1] <= -99.0f);
+#endif
+}
+
+
+//==============================================================================
 // Transport (owner request): Stop holds the playhead where it stopped (it does
 // NOT rewind); Pause must stop in place (unchanged Play/Pause semantics), and
 // "Go to start" moves the playhead to 0. Returning to the start is the job of

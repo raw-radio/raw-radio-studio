@@ -494,8 +494,11 @@ with the same popup as `MixerPanel`.
 
 **Metering (pump ownership, 1b follow-up).** The engine's level meters are **read-and-clear**, so a
 single owner pumps them: **`MainComponent::pumpMeters()`** runs on the always-on ~30 Hz tick and calls
-`Session::readTrackMeter(i)` / `readMasterMeter()`, publishing per-track + master readings. The mixer
-strips and the lane mini-meters only **peek** them (`Session::peekTrackMeter` / `peekMasterMeter`).
+`Session::readTrackMeter(i)`, publishing per-track readings. The **master** reading is published by
+**`Session::timerCallback`** (its own always-on 10 Hz tick): a GUI component must never gate a bus
+meter, and a failed master-client attach is retried on that tick instead of leaving `OUT L/R` dead for
+the session. The mixer strips, the lane mini-meters and the compact top meters only **peek** the
+caches (`Session::peekTrackMeter` / `peekMasterMeter`).
 This makes metering independent of the mixer's state (expanded / manually collapsed / auto-hidden /
 `ui.mixerCollapsed=true` at startup) — collapsing the mixer no longer freezes the meters.
 

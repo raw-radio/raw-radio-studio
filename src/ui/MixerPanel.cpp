@@ -283,9 +283,9 @@ namespace rrs
         juce::String title = "Mixer";
 
         if (hasChannels)
-            title << " \u00b7 " << numTracks << (numTracks == 1 ? " channel" : " channels");
+            title << " - " << numTracks << (numTracks == 1 ? " channel" : " channels");
         else
-            title << " \u00b7 no channels";
+            title << " - no channels";
 
         auto titleArea = header.reduced (12, 0);
         auto toggleArea = titleArea.removeFromRight (18);
@@ -400,7 +400,7 @@ namespace rrs
             {
                 // Off the device: concrete degradation, not a raw channel code.
                 g.setColour (brand::textDisabled);
-                g.drawText ("\u2014", i, juce::Justification::centred);
+                g.drawText ("-", i, juce::Justification::centred);
             }
         }
 

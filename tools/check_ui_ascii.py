@@ -11,7 +11,16 @@ Exit code 0 = clean, 1 = offenders (printed as `path:line: U+XXXX 'char'`).
 """
 
 import os
+import re
 import sys
+
+# Non-ASCII hidden in an ESCAPE is still non-ASCII on screen. `\u2014` is pure
+# ASCII in the file, so the raw-byte scan below could never see it — that is
+# exactly how the compact meter's "IN 14 · mono" caption shipped with a glyph the
+# UI font cannot draw. Flag the escape itself.
+ESCAPE_NON_ASCII = re.compile (r'\\u([0-9a-fA-F]{4})'
+                               r'|\\u\{([0-9a-fA-F]{1,6})\}'
+                               r'|\\x([0-9a-fA-F]{2})')
 
 
 def strip_block_comments(line: str) -> str:
@@ -98,6 +107,16 @@ def string_literals(line: str):
         i += 1
 
 
+def escaped_non_ascii(literal: str):
+    """Code points > 0x7F written as \\uXXXX / \\u{XXXX} / \\xNN inside a literal."""
+    for match in ESCAPE_NON_ASCII.finditer (literal):
+        hex_digits = match.group (1) or match.group (2) or match.group (3)
+        code = int (hex_digits, 16)
+
+        if code > 0x7F:
+            yield code
+
+
 def scan(root: str):
     offenders = []
 
@@ -129,7 +148,10 @@ def scan(root: str):
                     for _, literal in string_literals(line):
                         for char in literal:
                             if ord(char) > 127:
-                                offenders.append((path, number, char))
+                                offenders.append((path, number, ord(char), False))
+
+                        for code in escaped_non_ascii(literal):
+                            offenders.append((path, number, code, True))
 
     return offenders
 
@@ -146,14 +168,15 @@ def main() -> int:
 
     current = None
 
-    for path, number, char in offenders:
+    for path, number, code, escaped in offenders:
         key = (path, number)
 
         if key != current:
             current = key
             print(f"{os.path.relpath(path, root)}:{number}:")
 
-        print(f"    U+{ord(char):04X} {char!r}")
+        where = " (escape: ASCII in the file, not on screen)" if escaped else ""
+        print(f"    U+{code:04X} {chr(code)!r}{where}")
 
     print(f"\nui-ascii: {len(offenders)} non-ASCII character(s) in UI strings; "
           f"use ASCII (e.g. '...' instead of U+2026).")

@@ -52,11 +52,11 @@ namespace rrs::input_menu
 
                 case ChannelAvailability::Shared:
                     // RT-4: an identical span may be shared — selectable.
-                    label += "  \u2014 shared with \"" + ownerName + "\"";
+                    label += "  - shared with \"" + ownerName + "\"";
                     break;
 
                 case ChannelAvailability::Used:
-                    label += "  \u2014 used by \"" + ownerName + "\"";
+                    label += "  - used by \"" + ownerName + "\"";
                     enabled = false;
                     break;
 
@@ -64,7 +64,7 @@ namespace rrs::input_menu
                     // RT-2b keeps an off-device channel selectable so it becomes a
                     // visible "invalid" state with a concrete reason — never
                     // disabled, only hinted.
-                    label += "  \u2014 needs more channels";
+                    label += "  - needs more channels";
                     break;
             }
 
@@ -86,7 +86,7 @@ namespace rrs::input_menu
             auto label = name;
 
             if (! enabled && blockedHint.isNotEmpty())
-                label += "  \u2014 " + blockedHint;
+                label += "  - " + blockedHint;
 
             menu.addItem (id, label, enabled, ticked);
         };
