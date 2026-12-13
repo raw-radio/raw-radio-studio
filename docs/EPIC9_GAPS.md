@@ -774,11 +774,15 @@ writing markers back are not implemented.**
 |------|-------------|--------|
 | Marker/region **rendering** (`ui/MarkerLayout.h`, ruler + lanes, 5 px flag hit) | FR-CM-2 (import half) | **delivered** (`87aa730`) |
 | Marker/region **scope** (focus, solo, next/prev, zoom-to-region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
-| Marker/region **authoring** in the studio (create/drag/rename/delete) and writing it back | *needs an owner decision*: the cm project would then be **derived from the studio process** instead of being read-only input | open — **no requirement ID yet** |
+| Marker/region **authoring** in the studio (create / rename / time-edit / delete from a list) and writing it back | **FR-CM-2** (import half); the authoring half still has **no requirement ID** — assign it with the spec text, do not invent one | open — **direction decided 2026-12-13**: a **list panel** modelled on the concert-master web UI (`~/projects/raw_radio/concert-master/web` + `src/concert_master/server/store.py` marker API); ruler gestures (seek/scrub, `Shift`+drag `FR-EXP-2`, 5 px flag click) do **not** change — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §5 |
 | Persisting studio-authored markers | would land in `<cm-project>/studio/` (D27/D33), never in `raw/` | open |
 
-Authoring is not part of the post-concert backlog until the owner decides the direction (studio as the
-source of the process, `cm` derived from it), because it changes the read-only import contract of D27.
+**Authoring is allowed inside a concert session** (owner decision 2026-12-13): the concert session *is* a
+studio session, and the studio is the source of the authored marker set. The earlier objection — that the
+cm project would then be **derived from the studio process** instead of a read-only input — is settled by
+D27/D33 as they already stand: `record.json` / `journal.jsonl` / `audiofiles/` stay read-only (`FR-CM-3`)
+and authored markers are persisted in `studio/` (`FR-CM-4`), never written back into `raw/`. The next stage
+is the `Markup` panel of HANDOFF §5; the gesture question there is closed, not open.
 
 ### 5.4i Inputs/Tracks panel — P0 package **`approve`d** (`8ed2175`), P1/P2 open
 

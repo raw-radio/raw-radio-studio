@@ -111,41 +111,64 @@
   уже существует у концертной записи). Второй правды нет: копия никогда не читается обратно.
 - **Запись read-only**: `record.json`, `journal.jsonl`, `audiofiles/` **не трогаются** (`FR-CM-3`).
 - **Концертная сессия = сессия студии**: авторство в ней **разрешено** (решение владельца;
-  `EPIC9_GAPS.md` §5.4h всё ещё пишет «needs an owner decision» и «no requirement ID yet» — пакет
-  обязан это переписать и завести ID требования).
+  `EPIC9_GAPS.md` §5.4h уже это отражает). ID требования на авторскую разметку всё ещё нет —
+  завести его вместе со спекой, ID не выдумывать.
 - Только message thread, никаких аллокаций в аудио-колбэке. Undo — **одна транзакция
   `UndoManager`** на действие (образец — clip-edit, `Session.h:679`).
 
-### 5.2 Поведение (что должно работать)
+### 5.2 Поведение — панель `Markup` (решение владельца 2026-12-13)
 
-| # | Действие | Ожидание |
-|---|----------|----------|
-| A1 | клик по линейке вне флажка | новый point-маркер в позиции клика, имя по умолчанию, маркер выделен |
-| A2 | drag флажка | перемещение по времени; 5 px hit-зона сохраняется; регион тянется целиком |
-| A3 | двойной клик по флажку/подписи | inline-переименование: **Enter** — сохранить, **Esc**/потеря фокуса — отмена (образец — `src/ui/RenameModel.h`) |
-| A4 | `Delete` при выделенном маркере/регионе | удаление; при пустом выделении `Delete` не перехватывается у клиповых операций |
-| A5 | `Shift`+drag по линейке | создать **регион** от нажатия до отпускания, сразу запросить имя |
-| A6 | drag края региона | изменить начало/конец; вырожденный регион (< 1 тик) не создаётся / схлопывается в маркер |
-| A7 | undo / redo | **A1–A6 = по одному шагу**; redo возвращает |
-| A8 | save → quit → open | набор переживает `.tracktionedit` и повторное открытие (в т.ч. `openConcertSession`) |
+**Решение (не переоткрывать).** UX авторской разметки берём **как в concert-master**: отдельная
+**панель-список**, а не клики по линейке. Конфликт жестов из прежней версии этого раздела решён
+именно так: жесты линейки **не меняются** — клик/драг по линейке остаются seek/scrub, `Shift`+drag
+остаётся выбором диапазона для экспорта (`FR-EXP-2`), клик в 5 px от флажка двигает плейхед
+(`87aa730`). Разметка создаётся и правится в панели, на таймлайне она **только отображается**.
 
-**Конфликт жестов — решить до кода (проверено в `src/ui/Timeline.cpp`):**
+Состав панели:
 
-- Клик/драг по линейке **уже** = seek/scrub (`scrubbing` → `seekFromX`), клик по флажку = переход
-  плейхеда к маркеру. «Клик → маркер» (A1) в лоб ломает scrubbing.
-- `Shift`+drag по линейке **уже занят**: выбор диапазона для экспорта (`selecting` →
-  `session.setSelectionSeconds`, `FR-EXP-2`). A5 в текущей формулировке с ним конфликтует.
-- Поэтому нужен один явный выбор владельца: модификатор (`Alt`/`Ctrl`+клик), инструмент-режим
-  «разметка» в тулбаре, контекстное меню линейки («Добавить маркер / Сделать регион…») или
-  переиспользование существующего selection → «Сделать регион» командой. Зафиксировать в спеке
-  **до** реализации; seek/scrub и `FR-EXP-2` не ломать.
+- список маркеров и регионов: **время / имя / длительность**;
+- **«Добавить маркер»** — point-маркер на позиции плейхеда;
+- **«Сделать регион»** — регион из текущего выделения (тот самый `Shift`+drag, `FR-EXP-2`; пустое
+  выделение — кнопка недоступна);
+- правка **имени** и **времени** в строке, удаление из строки;
+- клик по строке → плейхед переходит на это время;
+- на таймлайне маркеры/регионы только отображаются (уже реализовано в `87aa730`).
+
+Эталон для сверки: `~/projects/raw_radio/concert-master/web` (панель списка маркеров и её строки) +
+`src/concert_master/server/store.py` (marker API: create/replace/delete с проверкой ревизии).
+
+| # | Действие (панель `Markup`) | Ожидание |
+|---|----------------------------|----------|
+| P1 | список маркеров и регионов | строки по времени: время / имя / длительность (у маркера длительность пустая) |
+| P2 | «Добавить маркер» | point-маркер на позиции плейхеда, имя по умолчанию, новая строка выделена |
+| P3 | «Сделать регион» | регион из текущего выделения, сразу запрос имени; вырожденное выделение (< 1 тик) не создаётся |
+| P4 | правка в строке: имя и время | **Enter** — применить, **Esc**/потеря фокуса — отмена (образец — `src/ui/RenameModel.h`); правка времени меняет и начало региона |
+| P5 | удаление из строки | удаление маркера/региона; `Delete` при выбранной строке списка; при пустом выделении `Delete` не перехватывается у клиповых операций |
+| P6 | клик по строке | плейхед переходит на время строки (для региона — на его начало) |
+| P7 | undo / redo | **P2–P5 = по одному шагу**, redo возвращает |
+| P8 | save → quit → open | набор переживает `.tracktionedit` и повторное открытие (в т.ч. `openConcertSession`) |
+
+**Что этим решением заменено (старая версия §5, до 2026-12-13):**
+
+- **A1** «клик по линейке вне флажка → новый маркер» — **заменено** на **P2** («Добавить маркер» на
+  плейхеде); клик по линейке остаётся seek/scrub.
+- **A5** «`Shift`+drag по линейке → регион» — **заменено** на **P3** («Сделать регион» из готового
+  выделения); сам `Shift`+drag не переопределяется.
+- Заодно снимаются с линейки: **A2** (drag флажка), **A3** (двойной клик по флажку/подписи), **A6**
+  (drag краёв региона) — всё это теперь правка **времени в строке** (**P4**); **A4** (`Delete`)
+  переносится в строку списка (**P5**). A7/A8 сохраняются как P7/P8.
 
 ### 5.3 Где писать (проверено в дереве)
 
-- `src/ui/MarkerLayout.h` — чистая геометрия/хит-тест (уже покрыта юнит-тестами); обновить шапку
-  `Scope: RENDERING ONLY`.
-- `src/ui/Timeline.cpp` + `MainComponent::mouseDown/mouseDrag/mouseUp` — жест; сейчас клик в 5 px от
-  флажка двигает плейхед (`87aa730`), это поведение надо сохранить для уже размеченных маркеров.
+- **Панель `Markup` — новый компонент** (`src/ui/MarkerListPanel.{h,cpp}` по образцу
+  `src/ui/InputsTracksPanel`; чистая логика строк/форматирования времени — отдельный заголовок,
+  чтобы юнит-тесты шли без GUI). Размещение (третья кнопка нижней панели рядом с `Mixer`/`Inputs`
+  или отдельная панель) — решать при реализации, спеке это не противоречит.
+- `src/ui/MarkerLayout.h` — чистая геометрия/хит-тест (уже покрыта юнит-тестами); шапку
+  `Scope: RENDERING ONLY` **оставляем верной**: панель меняет состояние, линейка по-прежнему только
+  рисует.
+- `src/ui/Timeline.cpp` + `MainComponent::mouseDown/mouseDrag/mouseUp` — **не трогаем**: seek/scrub,
+  `Shift`+drag (`FR-EXP-2`) и клик в 5 px от флажка (`87aa730`) остаются как есть.
 - `Session` — новые операции (`addMarker` / `removeMarker` / `renameMarker` / `moveMarker` /
   `setRegionBounds`) в стиле clip-edit: `bool` + `lastError`, своя транзакция. `Session::getMarkers()`
   уже читает `edit->getMarkerManager()`; регион отличается свойством `rrsStudioRegion`
@@ -162,7 +185,7 @@
 
 1. На `~/concerts/concert-2026-12-12` размечены песни **обеих команд** (≥ 2 региона, оба набора),
    маркеры/регионы переживают save → quit → open.
-2. Undo откатывает каждое из A1–A6 **одним** шагом; redo возвращает.
+2. Undo откатывает каждое из P2–P5 **одним** шагом; redo возвращает.
 3. Read-only доказан: `stat -f '%m %z' record.json journal.jsonl audiofiles/*` до и после авторства
    не меняется.
 4. Тесты — **в существующих бинарях** (`tests/test_studio.cpp` — логика/хит-тест, undo;
@@ -237,8 +260,8 @@ L/R (`MixerPanel.cpp:225`), а большая правая панель свод
 
 ### 7.3 Разметка и эпики
 
-- `EPIC9_GAPS.md` §5.4h/§4.1 всё ещё называют авторство «needs an owner decision» — обновить вместе
-  с пакетом §5 и завести ID требования (сейчас его нет).
+- `EPIC9_GAPS.md` §5.4h направление уже фиксирует (решение 2026-12-13), но **ID требования на
+  авторскую разметку всё ещё нет** — завести его вместе со спекой §5 (сам ID не выдумывать).
 - `hi-res` волна и глубина зума — `docs/EPIC8_GAPS.md`; снап/сетка — Epic 8 фаза 4.
 
 ### 7.4 Надёжность, экспорт, упаковка
@@ -347,10 +370,11 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 Repo: raw-radio-studio, branch feat/mix-mastering, HEAD cda2405 (tree clean, pushed).
 Read first: docs/HANDOFF_MIX_MASTERING.md (§3 concert facts, §5 authoring), docs/EPIC9_GAPS.md §5.4h,
 docs/STUDIO_SPEC.md §3.9.2 (FR-CM-2/3/4) and §12 (D27/D33), docs/DEVELOPMENT.md §1.
-Task: marker & region authoring per HANDOFF §5.2 (A1–A8): create on ruler click, drag flag, dbl-click
-rename, Delete, Shift-drag region with name, drag region edges, ONE undo step per action.
-FIRST resolve the gesture conflict (HANDOFF §5.2): ruler click = seek/scrub, Shift-drag = FR-EXP-2 export
-selection — pick a non-breaking gesture/modifier with the owner before coding.
+Task: marker & region authoring per HANDOFF §5.2 (P1–P8) — a LIST PANEL (`Markup`), not ruler gestures:
+"Добавить маркер" at the playhead, "Сделать регион" from the current selection, inline edit of name/time,
+delete from the row, click on a row moves the playhead, ONE undo step per action.
+Gesture question is CLOSED (owner decision 2026-12-13): ruler click = seek/scrub, Shift-drag = FR-EXP-2
+export selection — do NOT re-open it, do NOT add modifiers or a markup tool-mode.
 Source of truth = Edit state (edit->getMarkerManager(), .tracktionedit); audit copy in studio/notes.json
 (mind Session.cpp:2540 reads the import, not the engine); record.json/journal.jsonl/audiofiles are read-only.
 Concert sessions are studio sessions — authoring allowed (update EPIC9_GAPS §5.4h + add a requirement ID).
