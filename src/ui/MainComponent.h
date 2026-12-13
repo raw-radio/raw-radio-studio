@@ -586,9 +586,10 @@ namespace rrs
         rrs::timeline_view::Window timelineWindow { 0.0, 1.0 };
 
         /** cm markers/regions, cached from the session (rebuilt only when the session
-            identity changes — never per frame) and mirrored to the ruler. */
+            or the marker revision changes — never per frame) and mirrored to the ruler. */
         std::vector<rrs::markers::MarkerSpan> markerSpans;
         int markerCacheSerial = -1;
+        int markerCacheRevision = -1;
         void refreshMarkerCache();
 
         /** True when a zoom/pan came from the user: during a take the frozen window

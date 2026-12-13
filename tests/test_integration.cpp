@@ -14076,6 +14076,10 @@ TEST_CASE ("markup: markers and regions survive save, close and reopen (P8)")
         CHECK (markers[0].name == "Song intro");
         CHECK_FALSE (markers[0].isRegion);
         CHECK (markers[0].startSeconds == doctest::Approx (3.5));
+        // T3: the point is still a POINT in the file — exactly one sample long, not a
+        // bar-long clip that happens to have lost the region property.
+        CHECK (std::abs ((markers[0].endSeconds - markers[0].startSeconds) - 1.0 / 48000.0)
+               < 1.0e-9);
 
         CHECK (markers[1].markerId == regionId);
         CHECK (markers[1].name == "Song 1");
@@ -14087,6 +14091,73 @@ TEST_CASE ("markup: markers and regions survive save, close and reopen (P8)")
     }
 }
 
+TEST_CASE ("markup: marker authoring has its own revision and leaves the session identity alone")
+{
+    // B1: the session serial is the IDENTITY of the open session (it resets the UI's
+    // "already displayed" warning bookkeeping). Marker authoring — and undo — must not
+    // move it; a separate, monotonic marker revision is what the marker cache keys on.
+    auto dir = scratchDirectory ("markup-revision");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupRevision.tracktionedit")));
+
+    const auto serialBefore = session.getSessionSerial();
+    const auto revisionBefore = session.getMarkerRevision();
+
+    REQUIRE (session.addMarker (10.0));
+    CHECK (session.getSessionSerial() == serialBefore);      // not a new session
+    CHECK (session.getMarkerRevision() != revisionBefore);   // but a marker change
+
+    const auto revisionAfterAdd = session.getMarkerRevision();
+
+    REQUIRE (session.addRegion (20.0, 30.0));
+    CHECK (session.getMarkerRevision() > revisionAfterAdd);
+
+    const auto revisionAfterRegion = session.getMarkerRevision();
+
+    REQUIRE (session.setMarkerName (session.getMarkers().front().markerId, "Intro"));
+    CHECK (session.getMarkerRevision() > revisionAfterRegion);
+
+    const auto revisionAfterRename = session.getMarkerRevision();
+
+    REQUIRE (session.setMarkerTime (session.getMarkers().front().markerId, 12.0));
+    CHECK (session.getMarkerRevision() > revisionAfterRename);
+
+    const auto revisionAfterMove = session.getMarkerRevision();
+
+    REQUIRE (session.removeMarker (session.getMarkers().back().markerId));
+    CHECK (session.getMarkerRevision() > revisionAfterMove);
+    CHECK (session.getSessionSerial() == serialBefore);
+
+    const auto revisionAfterDelete = session.getMarkerRevision();
+
+    // Undo/redo move the marker revision (a marker may come back or go away) and still
+    // leave the session identity untouched — the regression the review found.
+    REQUIRE (session.undo());
+    CHECK (session.getMarkerRevision() > revisionAfterDelete);
+    CHECK (session.getSessionSerial() == serialBefore);
+
+    const auto revisionAfterUndo = session.getMarkerRevision();
+    REQUIRE (session.redo());
+    CHECK (session.getMarkerRevision() > revisionAfterUndo);
+    CHECK (session.getSessionSerial() == serialBefore);
+
+    // An open() bumps the SESSION serial and never rewinds the marker revision, so a
+    // cache keyed by the revision can never mistake stale markers for current ones.
+    const auto editFile = dir.getChildFile ("MarkupRevision.tracktionedit");
+    REQUIRE (session.save());
+
+    const auto revisionBeforeReopen = session.getMarkerRevision();
+    session.close();
+    REQUIRE (session.open (editFile));
+
+    CHECK (session.getSessionSerial() > serialBefore);
+    CHECK (session.getMarkerRevision() >= revisionBeforeReopen);
+
+    session.close();
+}
+
 TEST_CASE ("markup: a degenerate region and bad edits are refused with a reason and change nothing")
 {
     auto dir = scratchDirectory ("markup-refused");
@@ -14096,12 +14167,38 @@ TEST_CASE ("markup: a degenerate region and bad edits are refused with a reason 
     REQUIRE (session.createNew (dir.getChildFile ("MarkupRefused.tracktionedit")));
 
     // P3: an empty selection creates nothing and leaves the undo stack alone.
+    // T1: not just "no marker" — the undo STATE itself is identical (no empty step,
+    // no retitled transaction).
+    const auto canUndoBefore = session.canUndo();
+    const auto undoDescriptionBefore = session.getUndoDescription();
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
     CHECK_FALSE (session.addRegion (10.0, 10.0));
     CHECK (session.getLastError().isNotEmpty());
     CHECK (session.getMarkers().empty());
+    CHECK (session.canUndo() == canUndoBefore);
+    CHECK (session.getUndoDescription() == undoDescriptionBefore);
+    CHECK (session.getMarkerRevision() == revisionBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
 
     // A span below one sample is degenerate too (rounds to zero frames).
     CHECK_FALSE (session.addRegion (5.0, 5.0 + 0.1 / 48000.0));
+    CHECK (session.getMarkers().empty());
+
+    // M1: the panel helper and the Session must agree on the boundary — 0.4 samples
+    // rounds to a zero-frame region (refused), 0.6 rounds to one sample (created).
+    CHECK_FALSE (session.addRegion (7.0, 7.0 + 0.4 / 48000.0));
+    CHECK (session.getMarkers().empty());
+    REQUIRE (session.addRegion (7.0, 7.0 + 0.6 / 48000.0));
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 1);
+        CHECK (markers[0].isRegion);
+        CHECK (std::abs ((markers[0].endSeconds - markers[0].startSeconds) - 1.0 / 48000.0)
+               < 1.0e-9);
+    }
+    REQUIRE (session.undo());
     CHECK (session.getMarkers().empty());
 
     // Unknown IDs and an empty name are refused; nothing is created.
@@ -14118,6 +14215,23 @@ TEST_CASE ("markup: a degenerate region and bad edits are refused with a reason 
     CHECK_FALSE (session.setMarkerName (id, "   "));
     CHECK (session.getLastError().isNotEmpty());
     CHECK (session.getMarkers().front().name == "Marker " + juce::String (id));
+
+    // T2: setting the SAME time is a no-op — no transaction, no revision bump, no save.
+    const auto undoBeforeNoOp = session.getUndoDescription();
+    const auto revisionBeforeNoOp = session.getMarkerRevision();
+    const auto savesBeforeNoOp = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.setMarkerTime (id, 2.0));
+    CHECK (session.getUndoDescription() == undoBeforeNoOp);
+    CHECK (session.getMarkerRevision() == revisionBeforeNoOp);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoOp);
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (2.0));
+
+    // ...and so is re-applying the same name.
+    REQUIRE (session.setMarkerName (id, "  Marker " + juce::String (id) + "  "));
+    CHECK (session.getUndoDescription() == undoBeforeNoOp);
+    CHECK (session.getMarkerRevision() == revisionBeforeNoOp);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoOp);
 
     session.close();
 }

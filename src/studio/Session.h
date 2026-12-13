@@ -220,8 +220,16 @@ namespace rrs
         juce::String peekPendingSaveError() const noexcept { return pendingSaveError; }
 
         /** Identity of the open session: bumps on every create/open, so the UI can reset
-            its "already displayed" bookkeeping. */
+            its "already displayed" bookkeeping. Marker authoring does NOT move it (see
+            `getMarkerRevision()`). */
         int getSessionSerial() const noexcept { return sessionSerial; }
+
+        /** Revision of the marker/region set: bumps on every marker authoring call and
+            on undo/redo (an undone edit can add, move or remove a marker). Monotonic and
+            never reset — an open does not rewind it, so a cache keyed by it can never
+            believe stale markers are current. The timeline rebuilds its marker cache off
+            this, NOT off the session identity. */
+        int getMarkerRevision() const noexcept { return markerRevision; }
 
         /** True when the current session came from a concert-master session. */
         bool isConcertSession() const noexcept              { return studioProject != nullptr; }
@@ -289,6 +297,10 @@ namespace rrs
         // Failures return false with `getLastError()` set and change nothing; the
         // name/time validation the panel shows lives in `ui/MarkerListModel.h`
         // (trim/empty here as a backstop — this layer stays engine-only).
+        //
+        // A call that has nothing to do — the same name, the same time — returns true
+        // as a NO-OP: it opens no transaction, does not `save()` and does not move the
+        // marker revision, so it cannot push an empty undo step or a redundant write.
 
         /** Adds a point marker at `atSeconds` (clamped to >= 0), named
             "Marker N" from the engine's unique marker ID. */
@@ -308,6 +320,9 @@ namespace rrs
             moves both edges). A point keeps its one-sample length. */
         bool setMarkerTime (int markerId, double startSeconds);
 
+        /** Removes the marker/region `markerId` in one undo step ("Delete marker").
+            A marker that is not on the open edit is refused with `getLastError()`.
+            Undo brings the marker back with its name, kind and bounds. */
         bool removeMarker (int markerId);
 
         //==============================================================================
@@ -1786,19 +1801,27 @@ namespace rrs
             here reads back as a point there, independent of the live device. */
         double getMarkerSampleRate() const;
 
-        /** The engine marker with this ID on the open edit (nullptr when absent). */
+        /** The engine marker with this ID on the open edit, or nullptr. BORROWED: it is
+            owned by the Edit's marker track and dies at `removeFromParent()`, at an
+            undo/redo that deletes it, or when the Edit is replaced — never keep it
+            across any of those. */
         tracktion::MarkerClip* findMarkerClip (int markerId) const;
 
-        /** Shared tail of every marker authoring call: bump the session serial (the
-            timeline redraws markers off it — `MainComponent::refreshMarkerCache`),
+        /** Shared tail of every marker authoring call: bump the marker revision (the
+            timeline rebuilds its marker cache off it — `MainComponent::refreshMarkerCache`),
             persist, notify. NOT `afterClipEdit()`: a marker is not part of the audio
             graph, so rebuilding the playback context (`restartPlayback()`) would stop
             and click the output for nothing. */
         void afterMarkerEdit();
 
-        /** Bumped by a successful create/open AND by every marker authoring call (the
-            markers themselves are drawn off it). */
+        /** Identity of the open session — create/open only (the UI's "already
+            displayed" bookkeeping and every per-session cache reset key off this). */
         int sessionSerial = 0;
+
+        /** Bumps on every marker authoring call and on undo/redo (see
+            `getMarkerRevision()`). Separate from `sessionSerial` on purpose: marker
+            edits must not look like a new session. */
+        int markerRevision = 0;
 
         /** `save()` without Tracktion's own failure alert: the routing paths report
             through `pendingSaveError`/`studioWarnings` and must not raise a second (modal,

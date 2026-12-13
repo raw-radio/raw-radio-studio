@@ -8033,17 +8033,32 @@ TEST_CASE ("marker list: rows are sorted by time, a point shows no duration and 
     CHECK (rows[2].lengthText == "00:34.750");
 }
 
-TEST_CASE ("marker list: sorting is stable, so equal start times keep the engine order")
+TEST_CASE ("marker list: rows are ordered by (time, marker id), not by input order")
 {
     using namespace rrs::markers;
 
-    const std::vector<Entry> markers {
+    // Equal start times: the marker ID breaks the tie, so the order is total and does
+    // not depend on what `getMarkers()` (position-only ordering) handed in.
+    const std::vector<Entry> sameTime {
+        markerEntry (13, "Third in", 30.0),
         markerEntry (11, "First in", 30.0),
-        markerEntry (12, "Second in", 30.0),
-        markerEntry (13, "Third in", 30.0)
+        markerEntry (12, "Second in", 30.0)
     };
 
-    const auto rows = buildRows (markers);
+    const auto tied = buildRows (sameTime);
+    REQUIRE (tied.size() == 3u);
+    CHECK (tied[0].markerId == 11);
+    CHECK (tied[1].markerId == 12);
+    CHECK (tied[2].markerId == 13);
+
+    // Mixed: time wins, and only the tie inside 30.0 falls back to the ID.
+    const std::vector<Entry> mixed {
+        markerEntry (13, "Late A", 30.0),
+        markerEntry (11, "Early", 10.0),
+        markerEntry (12, "Late B", 30.0)
+    };
+
+    const auto rows = buildRows (mixed);
     REQUIRE (rows.size() == 3u);
     CHECK (rows[0].markerId == 11);
     CHECK (rows[1].markerId == 12);
@@ -8131,6 +8146,21 @@ TEST_CASE ("marker list: a name is trimmed, may not be empty and has a length li
     const auto overLimit = checkName (juce::String::repeatedString ("a", maxNameLength + 1));
     CHECK_FALSE (overLimit.ok);
     CHECK (overLimit.error.isNotEmpty());
+
+    // M3: an UNCHANGED name is always accepted — a cm label longer than the panel's
+    // limit must be re-savable as-is (renaming is not required to edit its time).
+    const auto imported = "  " + juce::String::repeatedString ("b", maxNameLength + 10) + "  ";
+    const auto keptLong = checkName (imported, imported.trim());
+    REQUIRE (keptLong.ok);
+    CHECK (keptLong.value == imported.trim());
+
+    // ...but a NEW long name is still refused (the exemption is for the same name).
+    CHECK_FALSE (checkName (juce::String::repeatedString ("b", maxNameLength + 1),
+                            "Some other name")
+                     .ok);
+
+    // A long name that is only changed in whitespace counts as unchanged.
+    CHECK (checkName (imported.trim(), imported).ok);
 }
 
 TEST_CASE ("marker list: a region needs at least one sample of span (P3)")
@@ -8140,6 +8170,11 @@ TEST_CASE ("marker list: a region needs at least one sample of span (P3)")
     const double sr = 48000.0;
     CHECK_FALSE (isUsableRegionSpan (10.0, 10.0, sr));          // empty selection
     CHECK_FALSE (isUsableRegionSpan (10.0, 10.0 + 1.0e-9, sr)); // below one sample
+    // M1: the gate is "rounds to >= 1 sample", the same arithmetic Session::addRegion
+    // uses — 0.6 samples rounds to 1 (usable in BOTH places), 0.4 rounds to 0 (neither).
+    CHECK_FALSE (isUsableRegionSpan (10.0, 10.0 + 0.4 / sr, sr));
+    CHECK (isUsableRegionSpan (10.0, 10.0 + 0.6 / sr, sr));
     CHECK (isUsableRegionSpan (10.0, 10.0 + 1.0 / sr, sr));     // exactly one sample
     CHECK (isUsableRegionSpan (12.0, 10.0, sr));                // reversed bounds are still a span
+    CHECK_FALSE (isUsableRegionSpan (10.0, 11.0, 0.0));         // no rate, no span
 }

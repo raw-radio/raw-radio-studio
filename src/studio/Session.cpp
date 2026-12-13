@@ -2464,8 +2464,7 @@ namespace rrs
         // A tick of the session rate's worth of samples marks a point marker; the
         // kind is authoritative for imported regions (see idStudioRegion), the
         // length is only the fallback for markers created before this property.
-        const auto sampleRate = studioProject != nullptr ? (double) studioProject->getSampleRate()
-                                                         : 48000.0;
+        const auto sampleRate = getMarkerSampleRate();
 
         for (auto* marker : edit->getMarkerManager().getMarkers())
         {
@@ -2515,12 +2514,12 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        // The ruler/timeline rebuild their marker cache off the session serial
-        // (MainComponent::refreshMarkerCache), and the serial otherwise only moves on
-        // create/open — without this bump the new marker would exist but never be
-        // drawn. `save()` persists it into the .tracktionedit (FR-CM-4); the change
-        // message lets every listener refresh.
-        ++sessionSerial;
+        // The ruler/timeline rebuild their marker cache off the marker revision
+        // (MainComponent::refreshMarkerCache); the session identity deliberately does
+        // NOT move here — an edit is not a new session, and the UI resets its warning
+        // bookkeeping on a new serial. `save()` persists the marker into the
+        // .tracktionedit (FR-CM-4); the change message lets every listener refresh.
+        ++markerRevision;
         save();
         sendChangeMessage();
     }
@@ -2592,7 +2591,10 @@ namespace rrs
             std::swap (start, end);
 
         const auto sampleRate = getMarkerSampleRate();
-        const auto frames = (juce::int64) std::llround ((end - start) * sampleRate);
+        // ONE gate, shared with the panel (`markers::isUsableRegionSpan`): the span
+        // rounds to a whole number of samples and must be at least one. A sub-sample
+        // selection is degenerate — it would round to a zero-length clip.
+        const auto frames = (juce::int64) std::llround (std::abs (end - start) * sampleRate);
 
         if (frames < 1)
         {
@@ -5117,8 +5119,10 @@ namespace rrs
         edit->undo();
         edit->restartPlayback();
         // An undone action may have added, moved or removed a marker, and the timeline
-        // rebuilds its marker cache only when the serial moves (P7 must repaint).
-        ++sessionSerial;
+        // rebuilds its marker cache only when the marker revision moves (P7). The
+        // SESSION serial stays untouched: undoing a clip edit must not look like a new
+        // session (that is what used to reset the UI's warning bookkeeping).
+        ++markerRevision;
         save();
         sendChangeMessage();
         return true;
@@ -5132,7 +5136,7 @@ namespace rrs
         edit->redo();
         edit->restartPlayback();
         // See undo(): a redone marker edit has to reach the timeline's marker cache.
-        ++sessionSerial;
+        ++markerRevision;
         save();
         sendChangeMessage();
         return true;

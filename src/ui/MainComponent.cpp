@@ -3643,12 +3643,20 @@ namespace rrs
 
     void MainComponent::refreshMarkerCache()
     {
+        // Two independent reasons to rebuild, never a frame: a different SESSION
+        // (open/close, `sessionSerial`) and a MARKER EDIT (`markerRevision` —
+        // authoring, undo/redo). Keying on the revision alone would show the previous
+        // session's markers after an open, and keying on the serial alone is what used
+        // to make a marker edit look like a new session (and reset the warning
+        // bookkeeping) — so both are keyed.
         const auto serial = session.getSessionSerial();
+        const auto revision = session.getMarkerRevision();
 
-        if (serial == markerCacheSerial)
+        if (serial == markerCacheSerial && revision == markerCacheRevision)
             return;
 
         markerCacheSerial = serial;
+        markerCacheRevision = revision;
         markerSpans.clear();
 
         for (auto& marker : session.getMarkers())
@@ -3656,7 +3664,7 @@ namespace rrs
                                      marker.isRegion, marker.name });
 
         // The ruler keeps its own copy so its paint path does no session I/O (and no
-        // per-frame allocation). Pushed only when the session identity changes.
+        // per-frame allocation). Pushed only when the session or the marker set changes.
         timeline.setMarkers (markerSpans);
     }
 

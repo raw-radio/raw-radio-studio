@@ -12,8 +12,8 @@
 // one line per field — so there is no cycle and no engine dependency here.
 //
 // Conventions this file fixes (P1/P4):
-//   * rows are sorted by start time, stably, so equal times keep the engine's
-//     order (marker IDs ascend) instead of shuffling between rebuilds;
+//   * rows are sorted by start time and, for equal starts, by marker ID — a total
+//     order, so rows do not shuffle between rebuilds;
 //   * a point marker shows no duration at all; a region shows its length;
 //   * the time format is the playhead's (`MM:SS.mmm`, `HH:MM:SS.mmm` from an
 //     hour up) — one format for the row, the editor and the typed value, so a
@@ -153,12 +153,6 @@ namespace rrs::markers
 
             const auto value = part.getDoubleValue();
 
-            if (value < 0.0)
-            {
-                result.error = "A time cannot be negative.";
-                return result;
-            }
-
             if (! isLast && value >= 60.0)
             {
                 result.error = "Minutes and seconds must be below 60.";
@@ -202,7 +196,7 @@ namespace rrs::markers
         juce::String error;
     };
 
-    inline NameResult checkName (const juce::String& raw)
+    inline NameResult checkName (const juce::String& raw, const juce::String& originalName = {})
     {
         NameResult result;
 
@@ -211,6 +205,16 @@ namespace rrs::markers
         if (trimmed.isEmpty())
         {
             result.error = "A marker needs a name.";
+            return result;
+        }
+
+        // An UNCHANGED name always passes: a cm-imported label may be longer than the
+        // panel's own limit, and re-saving the row must not refuse to keep the name it
+        // already had (the operator would be unable to edit a time without renaming).
+        if (originalName.isNotEmpty() && trimmed == originalName.trim())
+        {
+            result.ok = true;
+            result.value = trimmed;
             return result;
         }
 
@@ -225,17 +229,23 @@ namespace rrs::markers
         return result;
     }
 
-    /** A region needs a span of at least one sample — the same gate `Session::addRegion`
-        applies, so the panel can grey "Make region" out before the call. */
+    /** A region needs a span of at least one sample — the SAME gate `Session::addRegion`
+        applies (both round `|end - start| * sampleRate` to whole samples and require
+        >= 1), so the panel can grey "Make region" out on exactly what the session would
+        refuse. */
     inline bool isUsableRegionSpan (double startSeconds, double endSeconds, double sampleRate)
     {
-        return std::abs (endSeconds - startSeconds) * sampleRate >= 1.0 - 1.0e-9;
+        if (sampleRate <= 0.0)
+            return false;
+
+        return std::llround (std::abs (endSeconds - startSeconds) * sampleRate) >= 1;
     }
 
     //==============================================================================
-    /** The panel's rows: sorted by start time, stable (equal starts keep the input
-        order — `getMarkers()` is already ordered by position, so ties end up by ID),
-        each carrying its formatted columns. */
+    /** The panel's rows: sorted by start time and, for equal starts, by marker ID
+        (`getMarkers()` only orders by position, so a stable sort over it would still be
+        input-order dependent — the ID is the engine's own identity and makes the order
+        total and reproducible). Each row carries its formatted columns. */
     inline std::vector<Row> buildRows (const std::vector<Entry>& markers)
     {
         std::vector<Row> rows;
@@ -258,9 +268,14 @@ namespace rrs::markers
             rows.push_back (std::move (row));
         }
 
-        std::stable_sort (rows.begin(), rows.end(),
-                          [] (const Row& a, const Row& b)
-                          { return a.startSeconds < b.startSeconds; });
+        std::sort (rows.begin(), rows.end(),
+                   [] (const Row& a, const Row& b)
+                   {
+                       if (a.startSeconds != b.startSeconds)
+                           return a.startSeconds < b.startSeconds;
+
+                       return a.markerId < b.markerId;
+                   });
 
         return rows;
     }
