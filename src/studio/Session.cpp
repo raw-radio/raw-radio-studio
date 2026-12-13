@@ -2611,7 +2611,22 @@ namespace rrs
         // ONE gate, shared with the panel (`markers::isUsableRegionSpan`): the span
         // rounds to a whole number of samples and must be at least one. A sub-sample
         // selection is degenerate — it would round to a zero-length clip.
-        const auto frames = (juce::int64) std::llround (std::abs (end - start) * sampleRate);
+        //
+        // F1 (review C2): the ARGUMENTS are finite here, but their PRODUCT need not
+        // be — two huge (yet finite) bounds make `span * sampleRate` overflow to
+        // +inf, and `std::llround (inf)` is undefined behaviour. So the frame count
+        // is checked BEFORE the rounding: non-finite, or beyond int64, is refused
+        // with nothing changed (no transaction, no save, no revision bump).
+        const auto spanFrames = std::abs (end - start) * sampleRate;
+
+        if (! std::isfinite (spanFrames)
+            || spanFrames >= (double) std::numeric_limits<juce::int64>::max())
+        {
+            lastError = "The region is too long.";
+            return false;
+        }
+
+        const auto frames = (juce::int64) std::llround (spanFrames);
 
         if (frames < 1)
         {

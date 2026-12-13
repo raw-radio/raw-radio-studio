@@ -79,9 +79,11 @@ namespace rrs
         void deleteRow (int markerId);
         bool isRowSelected (int markerId) const noexcept { return markerId != 0 && markerId == selectedId; }
 
+        /** Overlay size requested by the panel; `MainComponent::resized()` reads these
+            (narrower/shorter than the plugin/routing overlays, so less of the
+            arrangement is covered). */
         static constexpr int preferredWidth = 560;
         static constexpr int preferredHeight = 420;
-
     private:
         class Row;
 
@@ -99,6 +101,10 @@ namespace rrs
         /** True while a row's inline editor has the keyboard focus. */
         bool inlineEditActive() const;
         int indexOfRow (int markerId) const;
+        /** F2 (review C2): scrolls the row into view, but ONLY when it is outside the
+            visible window (an edit elsewhere must not make the list jump). Clamped so
+            the view never goes negative or past the content. */
+        void ensureRowVisible (int rowIndex);
         /** The marker ID the last authoring action added (0 when none is new). */
         int newestMarkerSince (const std::vector<int>& before) const;
 

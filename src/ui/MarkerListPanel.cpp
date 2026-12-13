@@ -23,6 +23,20 @@ namespace rrs
         constexpr int lengthWidth = 110;
         constexpr int deleteWidth = 28;
 
+        /** Maps a key press to the GUI-free P5 enum (see `markers::shouldTakeDelete`). */
+        rrs::markers::DeleteKeyKind deleteKindFor (const juce::KeyPress& key)
+        {
+            const auto code = key.getKeyCode();
+
+            if (code == juce::KeyPress::deleteKey)
+                return rrs::markers::DeleteKeyKind::deleteForward;
+
+            if (code == juce::KeyPress::backspaceKey)
+                return rrs::markers::DeleteKeyKind::backspace;
+
+            return rrs::markers::DeleteKeyKind::none;
+        }
+
         /** A label that reports a click (JUCE's `Label` has no click callback). */
         struct ClickLabel final : juce::Label
         {
@@ -112,7 +126,9 @@ namespace rrs
             nameLabel.setFont (brand::uiRegular (12.0f));
             nameLabel.setColour (juce::Label::textColourId, brand::textPrimary);
             nameLabel.setJustificationType (juce::Justification::centredLeft);
-            nameLabel.setTooltip ("Click to rename. Enter applies, Esc cancels.");
+            nameLabel.setTooltip ("Click to rename (a new name is at most 64 characters; "
+                                  "an unchanged longer cm label is kept as-is). "
+                                  "Enter applies, Esc cancels.");
             nameLabel.onClick = [this]
             {
                 grabKeyboardFocus();
@@ -410,24 +426,14 @@ namespace rrs
 
     bool MarkerListPanel::keyPressed (const juce::KeyPress& key)
     {
-        // P5: Delete removes the SELECTED row — and only then. A modified Delete
-        // (Cmd/Ctrl+Delete = remove track) belongs to the arrangement, and with no
-        // selection / no focus here the key must reach the clip shortcuts unchanged.
-        if (key.getModifiers().isAnyModifierKeyDown())
-            return false;
-
-        const auto code = key.getKeyCode();
-
-        if (code != juce::KeyPress::deleteKey && code != juce::KeyPress::backspaceKey)
-            return false;
-
-        if (! hasKeyboardFocus (true))
-            return false;
-
-        if (inlineEditActive())
-            return false; // the text editor owns Delete while a value is being typed
-
-        if (selectedId == 0)
+        // P5: the decision is the pure `markers::shouldTakeDelete` (unit-tested): a
+        // modified Delete (Cmd/Ctrl+Delete = remove track) is never taken, and with no
+        // focus here or no selected row the key must reach the clip shortcuts unchanged.
+        if (! rrs::markers::shouldTakeDelete (deleteKindFor (key),
+                                              hasKeyboardFocus (true),
+                                              selectedId != 0,
+                                              inlineEditActive(),
+                                              key.getModifiers().isAnyModifierKeyDown()))
             return false;
 
         removeMarkerById (selectedId);
@@ -624,6 +630,31 @@ namespace rrs
         // Safe from a row's own button: `Button::mouseUp` keeps a deletion watcher, so
         // rebuilding (and destroying) the row inside its onClick is supported.
         rebuildRows();
+
+        // The neighbour that took the removed row's place is selected; keep it in view
+        // (only if the rebuilt list pushed it outside the window).
+        if (selectedId != 0)
+            ensureRowVisible (indexOfRow (selectedId));
+    }
+
+    void MarkerListPanel::ensureRowVisible (int rowIndex)
+    {
+        if (rowIndex < 0 || rowIndex >= (int) rowComponents.size())
+            return;
+
+        const auto rowTop = rowIndex * rowHeight;
+        const auto rowBottom = rowTop + rowHeight;
+        const auto viewTop = viewport.getViewPositionY();
+        const auto viewHeight = viewport.getViewHeight();
+
+        // F2: only when the row is OUTSIDE the window — otherwise every rebuild (a
+        // rename, a time edit, a delete elsewhere) would scroll the list under the
+        // operator.
+        if (rowTop >= viewTop && rowBottom <= viewTop + viewHeight)
+            return;
+
+        const auto maxY = juce::jmax (0, content.getHeight() - viewHeight);
+        viewport.setViewPosition (0, juce::jlimit (0, maxY, rowTop));
     }
 
     int MarkerListPanel::newestMarkerSince (const std::vector<int>& before) const
@@ -658,7 +689,12 @@ namespace rrs
         rebuildRows();
 
         if (const auto newId = newestMarkerSince (before); newId != 0)
+        {
             selectRow (newId); // the new row is selected (P2)
+            // F2: on a 3:30 concert the new marker is usually below the fold — scroll
+            // it in, without moving the list when it is already visible.
+            ensureRowVisible (indexOfRow (newId));
+        }
     }
 
     void MarkerListPanel::addRegionFromSelection()
@@ -685,6 +721,9 @@ namespace rrs
         rebuildRows();
 
         if (const auto newId = newestMarkerSince (before); newId != 0)
+        {
             selectRow (newId); // the new row is selected (P3)
+            ensureRowVisible (indexOfRow (newId)); // F2: see addMarkerAtPlayhead
+        }
     }
 }

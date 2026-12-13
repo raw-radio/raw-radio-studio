@@ -3566,7 +3566,14 @@ namespace rrs
             auto r = juce::Rectangle<int> (w, h).withCentre (overlay.getCentre());
             pluginBrowser.setBounds (r);
             routingPanel.setBounds (r);
-            markerListPanel.setBounds (r);
+
+            // F3 (review C2): the Markup list has its own PREFERRED size (narrower and
+            // shorter than the browser/routing panels — it covers less of the
+            // arrangement). The constants are read HERE, not left as documentation.
+            markerListPanel.setBounds (juce::Rectangle<int> (
+                juce::jmin (MarkerListPanel::preferredWidth, overlay.getWidth()),
+                juce::jmin (MarkerListPanel::preferredHeight, overlay.getHeight()))
+                                           .withCentre (overlay.getCentre()));
         }
 
         // Epic 5: the piano roll uses almost the whole window (it needs room for

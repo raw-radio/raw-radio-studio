@@ -242,6 +242,40 @@ namespace rrs::markers
     }
 
     //==============================================================================
+    /** The "delete" keys the Markup panel's P5 gate accepts. A GUI-free enum on
+        purpose: the panel maps `juce::KeyPress` to it, so the gate stays unit-testable
+        without linking the gui module (whose delete-key code is platform specific). */
+    enum class DeleteKeyKind
+    {
+        none,
+        deleteForward,
+        backspace
+    };
+
+    /** P5 gate, pure and in the SAME order the panel applies it: a modified key is
+        never taken (Cmd/Ctrl+Delete is "remove track"), a non-delete key is not ours,
+        and the key is consumed only while the panel OWNS the focus, no inline editor is
+        open and a row is selected. Otherwise the key must reach the clip shortcuts
+        unchanged. */
+    inline bool shouldTakeDelete (DeleteKeyKind key, bool hasFocus, bool hasSelection,
+                                  bool inlineEditActive, bool anyModifierDown) noexcept
+    {
+        if (anyModifierDown)
+            return false;
+
+        if (key == DeleteKeyKind::none)
+            return false;
+
+        if (! hasFocus)
+            return false;
+
+        if (inlineEditActive)
+            return false;
+
+        return hasSelection;
+    }
+
+    //==============================================================================
     /** The panel's rows: sorted by start time and, for equal starts, by marker ID
         (`getMarkers()` only orders by position, so a stable sort over it would still be
         input-order dependent — the ID is the engine's own identity and makes the order

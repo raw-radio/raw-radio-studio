@@ -14590,6 +14590,16 @@ TEST_CASE ("markup: negative bounds, a clamped move and an over-long region")
 
     CHECK (foundWide);
 
+    // F1 (review C2): two FINITE but huge bounds make span*rate overflow to +inf;
+    // llround(inf) would be UB, so the call is refused before the rounding and
+    // nothing changes (no marker, no revision bump).
+    session.clearLastError();
+    const auto revisionBeforeHuge = session.getMarkerRevision();
+    CHECK_FALSE (session.addRegion (1.0e300, 1.0e308));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().size() == 2);
+    CHECK (session.getMarkerRevision() == revisionBeforeHuge);
+
     session.close();
 }
 
@@ -14732,6 +14742,11 @@ TEST_CASE ("markup: closing the session invalidates the marker cache (F1)")
 // focus and a row is selected. Without that (the normal state while the arrangement
 // is being edited) `keyPressed` must decline the key, so MainComponent's clip Delete
 // keeps working. A modified Delete (remove track) is never taken by the panel.
+//
+// NOTE: this headless check covers the NEGATIVE branch only (a component that is not
+// on the desktop can never hold the focus). The positive branch and the gate ORDER
+// are covered by the pure predicate matrix in tests/test_studio.cpp
+// ("marker list: the Delete gate is a pure predicate over every condition").
 TEST_CASE ("markup: the panel declines Delete unless it owns focus and a row (P5)")
 {
     juce::ScopedJuceInitialiser_GUI juceInit;

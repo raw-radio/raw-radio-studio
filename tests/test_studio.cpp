@@ -8178,3 +8178,34 @@ TEST_CASE ("marker list: a region needs at least one sample of span (P3)")
     CHECK (isUsableRegionSpan (12.0, 10.0, sr));                // reversed bounds are still a span
     CHECK_FALSE (isUsableRegionSpan (10.0, 11.0, 0.0));         // no rate, no span
 }
+
+// F4 (review C2): the P5 decision is a pure predicate, so every branch is testable
+// without a keyboard/focus (the integration test can only reach the negative branch).
+TEST_CASE ("marker list: the Delete gate is a pure predicate over every condition")
+{
+    using namespace rrs::markers;
+
+    // All conditions satisfied: both accepted keys are taken.
+    CHECK (shouldTakeDelete (DeleteKeyKind::deleteForward, true, true, false, false));
+    CHECK (shouldTakeDelete (DeleteKeyKind::backspace, true, true, false, false));
+
+    // A modified key is never ours (Cmd/Ctrl+Delete is "remove track"), even when
+    // everything else would allow it.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, true, true, false, true));
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::backspace, true, true, false, true));
+
+    // Any other key is declined.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::none, true, true, false, false));
+
+    // The panel must OWN the focus (otherwise the key reaches the clip shortcuts).
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, false, true, false, false));
+
+    // The text editor owns Delete while a value is being typed.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, true, true, true, false));
+
+    // Nothing selected: not ours either.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, true, false, false, false));
+
+    // Every single unmet condition blocks on its own (the gate is a conjunction).
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::none, false, false, true, true));
+}
