@@ -207,13 +207,14 @@ namespace rrs
         }
 
         /** UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) for the audit copy's marker stamp.
-            JUCE has no UTC field accessor, so the instant is shifted by the local UTC
-            offset and formatted: localtime (t + offset) == gmtime (t). */
+            JUCE has no UTC field accessor, so the epoch instant is shifted by the
+            NEGATIVE local UTC offset and formatted: localtime (t - offset) == gmtime (t)
+            (the shift must be t - offset; t + offset would add the offset twice). */
         juce::String utcNowIso8601()
         {
             const auto now = juce::Time::getCurrentTime();
             const juce::Time shifted (now.toMilliseconds()
-                                      + juce::int64 (now.getUTCOffsetSeconds()) * 1000);
+                                      - juce::int64 (now.getUTCOffsetSeconds()) * 1000);
             return shifted.formatted ("%Y-%m-%dT%H:%M:%SZ");
         }
     }
@@ -2823,6 +2824,15 @@ namespace rrs
 
     void Session::writeMarkerAuditCopy()
     {
+        // M5: `undo`/`redo` move the marker revision for ANY edit, including a clip
+        // edit that leaves the marker set identical — and this write is a synchronous
+        // ~11 KB file rewrite on the message thread (on SMB, a visible stall). The
+        // signature says whether the SET changed, so an unrelated undo is a no-op.
+        const auto signature = markerAuditSignature();
+
+        if (signature == lastMarkerAuditSignature)
+            return;
+
         // An IMPORTED concert/recording session: the full notes writer owns the file
         // and now takes `markers` from the Edit, so the copy follows authoring.
         if (studioProject != nullptr)
@@ -2836,6 +2846,25 @@ namespace rrs
         // session has no cm sidecar (its take-sidecar shape is another writer's) and
         // this call is a no-op there.
         writeConcertRecordingNotes();
+    }
+
+    juce::String Session::markerAuditSignature() const
+    {
+        juce::String signature;
+        const auto sampleRate = getMarkerSampleRate();
+
+        for (auto& marker : getMarkers())
+        {
+            const auto startFrame = (juce::int64) std::llround (marker.startSeconds * sampleRate);
+            const auto endFrame = marker.isRegion
+                                      ? (juce::int64) std::llround (marker.endSeconds * sampleRate)
+                                      : startFrame + 1;
+
+            signature << marker.markerId << ':' << (marker.isRegion ? 'R' : 'P') << ':'
+                      << startFrame << ':' << endFrame << ':' << marker.name << '\n';
+        }
+
+        return signature;
     }
 
     bool Session::writeStudioNotes()
@@ -2940,6 +2969,8 @@ namespace rrs
             return false;
         }
 
+        // M5: remember which marker set this file now audits (see writeMarkerAuditCopy).
+        lastMarkerAuditSignature = markerAuditSignature();
         return true;
     }
 
@@ -3920,6 +3951,8 @@ namespace rrs
             return false;
         }
 
+        // M5: remember which marker set this file now audits (see writeMarkerAuditCopy).
+        lastMarkerAuditSignature = markerAuditSignature();
         return true;
     }
 
@@ -7570,6 +7603,7 @@ namespace rrs
         // ruler) on the next paint, and the paint path only reads `markerSpans`. No
         // second "clear" flag is needed — and `getMarkers()` is empty from here on.
         ++markerRevision;
+        lastMarkerAuditSignature.clear();
 
         stopTimer();
         detachMeters();

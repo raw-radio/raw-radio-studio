@@ -14878,7 +14878,17 @@ TEST_CASE ("markup: studio/notes.json audits the EDIT's markers, not the import 
     const auto* imported = notes.getDynamicObject()->getProperty ("importMarkers").getArray();
     REQUIRE (imported != nullptr);
     CHECK (imported->isEmpty());
-    CHECK (notes.getDynamicObject()->getProperty ("markersWrittenAt").toString().isNotEmpty());
+
+    // B1: the stamp is REAL UTC. The shift must be `t - offset`; with `t + offset`
+    // the file would carry a local-looking instant labelled `Z` (on MSK, +2 h — this
+    // assertion fails there). Parsing it back must land on the current instant.
+    const auto stamp = notes.getDynamicObject()->getProperty ("markersWrittenAt").toString();
+    CHECK (stamp.endsWith ("Z"));
+    CHECK (stamp.length() == 20); // YYYY-MM-DDTHH:MM:SSZ
+    const auto parsedStamp = juce::Time::fromISO8601 (stamp);
+    CHECK (std::llabs (parsedStamp.toMilliseconds()
+                       - juce::Time::getCurrentTime().toMilliseconds())
+           <= 60000);
 
     // FR-CM-3: authoring never touches the recording.
     CHECK (snapshot.unchanged (dir));
@@ -14951,6 +14961,76 @@ TEST_CASE ("markup: notes.json keeps the import snapshot beside the edited marke
     // D33: the copy is written, never read back — the engine is the source of truth.
     CHECK (notes.getDynamicObject()->getProperty ("markersWrittenAt").toString().isNotEmpty());
     CHECK (snapshot.unchanged (dir));
+
+    // M4: the audit copy follows UNDO/REDO too. Undo removes the authored point from
+    // the engine AND from `notes.json`; redo brings it back to both.
+    auto auditMarkerCount = [&notesFile]
+    {
+        const auto current = juce::JSON::parse (notesFile.loadFileAsString());
+        const auto* list = current.getDynamicObject()->getProperty ("markers").getArray();
+        return list != nullptr ? (int) list->size() : -1;
+    };
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().size() == 2);
+    CHECK (auditMarkerCount() == 2);
+
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().size() == 3);
+    CHECK (auditMarkerCount() == 3);
+
+    session.close();
+}
+
+// M5: a clip undo leaves the marker SET identical, so `notes.json` must not be
+// rewritten (that write is ~11 KB of synchronous I/O on the message thread, and the
+// marker revision grows on ANY undo, so it cannot be the trigger); a marker undo
+// changes the set and must reach the file.
+TEST_CASE ("markup: a clip undo does not rewrite the audit copy, a marker undo does (M5)")
+{
+    auto dir = scratchDirectory ("markup-audit-dedupe");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    auto snapshot = [&notesFile]
+    {
+        return notesFile.loadFileAsString()
+               + "|" + juce::String (notesFile.getLastModificationTime().toMilliseconds())
+               + "|" + juce::String (notesFile.getSize());
+    };
+
+    const auto afterOpen = snapshot();
+
+    // A clip edit + undo: the marker set never changes (content, mtime and size).
+    const auto clips = session.getClips (0);
+    REQUIRE (clips.size() == 1);
+    REQUIRE (session.moveClip (0, clips[0].clipIndex, 0.05));
+
+    // If the undo wrote at all, the mtime would move: give it room to differ.
+    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    REQUIRE (session.undo());
+
+    CHECK (snapshot() == afterOpen);
+
+    // A marker edit + undo DOES change the set, so the copy follows.
+    REQUIRE (session.addMarker (0.2));
+    const auto afterAdd = snapshot();
+    CHECK (afterAdd != afterOpen);
+
+    REQUIRE (session.undo());
+    CHECK (snapshot() != afterAdd);
+    CHECK (session.getMarkers().empty());
 
     session.close();
 }

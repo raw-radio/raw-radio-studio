@@ -335,7 +335,7 @@ namespace rrs
 
         /** Writes/refreshes the cm audit copy (`<root>/studio/notes.json`) from the
             current session: `markers` is the EDIT's set, `importMarkers` the import
-            snapshot, `markersWrittenAt` an UTC stamp. Concert/recording sessions only
+            snapshot, `markersWrittenAt` a UTC stamp. Concert/recording sessions only
             (a no-op otherwise — an ordinary session's sidecar belongs to another
             writer). The authoring calls refresh it themselves; the headless
             `--add-marker`/`--add-region` path calls it once after its flags. */
@@ -1839,6 +1839,14 @@ namespace rrs
             `getMarkerRevision()`). Separate from `sessionSerial` on purpose: marker
             edits must not look like a new session. */
         int markerRevision = 0;
+
+        /** Identity of the marker set the audit copy was last written for
+            (`id:kind:startFrame:endFrame:name`, one line per marker). `undo`/`redo`
+            bump `markerRevision` for ANY edit, so the revision cannot say whether the
+            marker SET changed — this signature can, and it keeps a clip undo from
+            rewriting `<studio>/notes.json`. */
+        juce::String lastMarkerAuditSignature;
+        juce::String markerAuditSignature() const;
 
         /** `save()` without Tracktion's own failure alert: the routing paths report
             through `pendingSaveError`/`studioWarnings` and must not raise a second (modal,

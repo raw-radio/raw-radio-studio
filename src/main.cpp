@@ -13,6 +13,8 @@
 #include <atomic>
 #include <iostream>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "studio/AudioEngine.h"
 #include "studio/PluginHost.h"
@@ -722,6 +724,40 @@ namespace
         return 0;
     }
 
+    /** Strict `<seconds>` for the headless authoring flags: digits with at most one
+        decimal point, no sign and no exponent, the WHOLE string consumed. `getDoubleValue`
+        alone accepts "1:2" (-> 1), "1.2.3" (-> 1.2), "+" (-> 0) and empty text, i.e. a
+        typo would silently author a marker at an unexpected time. `markers::parseTime`
+        (the panel's grammar) also accepts `MM:SS`, so it is deliberately not the CLI
+        grammar: `--add-marker` is documented as seconds. */
+    bool parseNonNegativeSeconds (const juce::String& text, double& out)
+    {
+        const auto trimmed = text.trim();
+
+        if (trimmed.isEmpty() || trimmed.startsWithChar ('.') || trimmed.endsWithChar ('.'))
+            return false;
+
+        bool seenDot = false;
+
+        for (auto character : trimmed)
+        {
+            if (character == '.')
+            {
+                if (seenDot)
+                    return false;
+
+                seenDot = true;
+            }
+            else if (character < '0' || character > '9')
+            {
+                return false;
+            }
+        }
+
+        out = trimmed.getDoubleValue();
+        return std::isfinite (out) && out >= 0.0;
+    }
+
     // Epic 9 (stage R1) headless acceptance hook: open a concert-master session
     // (or a bare recording root) exactly as "Open concert session" does, print
     // what was imported, and (with `--verify`) fail on a structural mismatch.
@@ -740,8 +776,8 @@ namespace
           authoring operation through the Session API), then print a human summary -
           the same path the UI action takes. */
     int runOpenConcertProject (const juce::String& path, bool verify,
-                               const juce::StringArray& addMarkers,
-                               const juce::StringArray& addRegions)
+                               const std::vector<double>& addMarkers,
+                               const std::vector<std::pair<double, double>>& addRegions)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -765,37 +801,17 @@ namespace
         }
 
         // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
-        // call per flag (each is one undo step and persists itself). `--verify` never
-        // reaches here: the argument parser refuses that combination, so verification
-        // stays strictly read-only.
+        // call per flag (each is one undo step and persists itself). The values were
+        // validated BEFORE anything was opened or written (see `main()`), so a typo
+        // can neither open nor modify a project. `--verify` never reaches here: the
+        // argument parser refuses that combination, so verification stays read-only.
         int addedMarkers = 0;
         int addedRegions = 0;
 
-        if (! verify && (! addMarkers.isEmpty() || ! addRegions.isEmpty()))
+        if (! verify && (! addMarkers.empty() || ! addRegions.empty()))
         {
-            auto parseSeconds = [] (const juce::String& text, double& out)
+            for (auto seconds : addMarkers)
             {
-                const auto trimmed = text.trim();
-
-                if (trimmed.isEmpty() || ! trimmed.containsOnly ("0123456789.:+-eE"))
-                    return false;
-
-                out = trimmed.getDoubleValue();
-                return std::isfinite (out);
-            };
-
-            for (auto& value : addMarkers)
-            {
-                double seconds = 0.0;
-
-                if (! parseSeconds (value, seconds))
-                {
-                    std::cerr << "error: --add-marker needs a time in seconds, got \""
-                              << value << "\"\n"
-                              << "usage: --add-marker <seconds>  (repeatable)\n";
-                    return 2;
-                }
-
                 if (! session.addMarker (seconds))
                 {
                     std::cerr << "error: " << session.getLastError() << std::endl;
@@ -805,23 +821,9 @@ namespace
                 ++addedMarkers;
             }
 
-            for (auto& value : addRegions)
+            for (auto& span : addRegions)
             {
-                juce::StringArray bounds;
-                bounds.addTokens (value, ":", "");
-                double start = 0.0;
-                double end = 0.0;
-
-                if (bounds.size() != 2 || ! parseSeconds (bounds[0], start)
-                    || ! parseSeconds (bounds[1], end))
-                {
-                    std::cerr << "error: --add-region needs <start:end> in seconds, got \""
-                              << value << "\"\n"
-                              << "usage: --add-region <start:end>  (repeatable)\n";
-                    return 2;
-                }
-
-                if (! session.addRegion (start, end))
+                if (! session.addRegion (span.first, span.second))
                 {
                     std::cerr << "error: " << session.getLastError() << std::endl;
                     return 1;
@@ -923,7 +925,8 @@ namespace
         }
 
         // C3: every IMPORT marker must be represented in the engine by the same KIND
-        // and a start within one frame (the 48 kHz authoring grid). The label is NOT
+        // and the same BOUNDS within one frame (the 48 kHz authoring grid): a region's
+        // end is compared too, so a corrupted `endFrame` cannot pass. The label is NOT
         // compared (renaming an imported marker is legitimate authoring), and extra
         // authored markers are fine — so a marked-up session verifies instead of
         // failing on "counts differ".
@@ -942,11 +945,20 @@ namespace
                 const auto engineFrame = (juce::int64) std::llround (engineMarker.startSeconds
                                                                      * markerRate);
 
-                if (std::llabs (engineFrame - source.startFrame) <= 1)
+                if (std::llabs (engineFrame - source.startFrame) > 1)
+                    continue;
+
+                if (source.isRegion())
                 {
-                    found = true;
-                    break;
+                    const auto engineEnd = (juce::int64) std::llround (engineMarker.endSeconds
+                                                                       * markerRate);
+
+                    if (std::llabs (engineEnd - source.endFrame) > 1)
+                        continue;
                 }
+
+                found = true;
+                break;
             }
 
             if (! found)
@@ -2395,16 +2407,19 @@ int main (int argc, char* argv[])
             "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
             "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
-            "  --add-marker/--add-region:   author markers after opening (not with --verify)\n";
+            "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
+            "                               seconds only (e.g. 12.5 or 0.5:3.25)\n";
 
-        if (index + 1 >= args.size())
+        // The path must be a value, not the next flag (`--open-project --verify` used to
+        // be treated as the path "--verify" and failed deeper with exit 1).
+        if (index + 1 >= args.size() || args[index + 1].startsWith ("--"))
         {
             std::cerr << usage;
             return 2;
         }
 
-        juce::StringArray addMarkers;
-        juce::StringArray addRegions;
+        juce::StringArray markerTexts;
+        juce::StringArray regionTexts;
 
         for (int i = 0; i < args.size(); ++i)
         {
@@ -2420,7 +2435,7 @@ int main (int argc, char* argv[])
                 return 2;
             }
 
-            (isMarker ? addMarkers : addRegions).add (args[i + 1]);
+            (isMarker ? markerTexts : regionTexts).add (args[i + 1]);
             ++i; // the value does not parse as a flag
         }
 
@@ -2428,14 +2443,52 @@ int main (int argc, char* argv[])
 
         // C3: authoring flags WRITE into the project; `--verify` is strictly
         // read-only, so the combination is a usage error (exit 2), not a write.
-        if (verify && (! addMarkers.isEmpty() || ! addRegions.isEmpty()))
+        if (verify && (! markerTexts.isEmpty() || ! regionTexts.isEmpty()))
         {
             std::cerr << "error: --verify cannot be combined with --add-marker/--add-region\n"
                       << usage;
             return 2;
         }
 
-        return runOpenConcertProject (args[index + 1], verify, addMarkers, addRegions);
+        // M1: STRICT validation BEFORE any open/write. A typo is exit 2 and the project
+        // is not touched at all (the old `getDoubleValue` path silently accepted "e",
+        // "1:2", "1.2.3", "+" and "-" and wrote a marker anyway).
+        std::vector<double> markerTimes;
+        std::vector<std::pair<double, double>> regions;
+
+        for (auto& text : markerTexts)
+        {
+            double seconds = 0.0;
+
+            if (! parseNonNegativeSeconds (text, seconds))
+            {
+                std::cerr << "error: --add-marker needs a time in seconds, got \"" << text
+                          << "\"\n" << usage;
+                return 2;
+            }
+
+            markerTimes.push_back (seconds);
+        }
+
+        for (auto& text : regionTexts)
+        {
+            juce::StringArray bounds;
+            bounds.addTokens (text, ":", "");
+            double start = 0.0;
+            double end = 0.0;
+
+            if (bounds.size() != 2 || ! parseNonNegativeSeconds (bounds[0], start)
+                || ! parseNonNegativeSeconds (bounds[1], end))
+            {
+                std::cerr << "error: --add-region needs <start:end> in seconds, got \""
+                          << text << "\"\n" << usage;
+                return 2;
+            }
+
+            regions.emplace_back (start, end);
+        }
+
+        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions);
     }
 
     if (args.contains ("--selftest-concert-session"))

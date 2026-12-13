@@ -9,8 +9,11 @@ then asserts:
   * `--verify` writes NOTHING into the project (no `studio/`, no sidecar),
   * C3: `--add-marker`/`--add-region` author through the Session API and the
     next `--verify` accepts the authored session without changing a byte of
-    `studio/`; `--verify --add-marker` is a usage error (exit 2); the raw cm
-    side (`raw/`) stays bit-identical.
+    `studio/`; `--verify --add-marker` is a usage error (exit 2); malformed
+    authoring values (`e`, `1:2`, `1.2.3`, `+`, `-`, `abc`, empty) are exit 2
+    with the project untouched; a region whose manifest `endFrame` disagrees
+    with the engine fails verification; the raw cm side (`raw/`) stays
+    bit-identical.
 
 Exit code 0 = all checks passed (or the application binary was not built — an
 explicit SKIP); 1 = a check failed. Used by CTest on the build machines;
@@ -328,9 +331,122 @@ def check_headless_authoring(binary: str, tmp: str) -> int:
         print("--verify --add-marker wrote into studio/", file=sys.stderr)
         return 1
 
+    # M1: malformed values are a usage error (exit 2) BEFORE anything is opened or
+    # written — the old parser silently accepted these via getDoubleValue().
+    garbage_markers = ["e", "1:2", "1.2.3", "+", "-", "abc", "", "1e3", "0.1.2", " "]
+    garbage_regions = ["0.1:e", "0.2:0.1.2", "abc:def", ":", "0.1", "0.1:", "-0.1:0.2"]
+
+    state_before = (
+        stat_pair(notes_path),
+        stat_pair(edit_path),
+        sha256_tree(os.path.join(root, "raw")),
+    )
+
+    for value in garbage_markers:
+        bad = subprocess.run(
+            [binary, "--open-project", root, "--add-marker", value],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if bad.returncode != 2:
+            print(f"--add-marker {value!r}: expected exit 2, got {bad.returncode}", file=sys.stderr)
+            print(bad.stdout, bad.stderr, file=sys.stderr)
+            return 1
+
+    for value in garbage_regions:
+        bad = subprocess.run(
+            [binary, "--open-project", root, "--add-region", value],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if bad.returncode != 2:
+            print(f"--add-region {value!r}: expected exit 2, got {bad.returncode}", file=sys.stderr)
+            print(bad.stdout, bad.stderr, file=sys.stderr)
+            return 1
+
+    # `--open-project --verify` (no path) is a usage error, not a weird file name.
+    no_path = subprocess.run(
+        [binary, "--open-project", "--verify"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if no_path.returncode != 2:
+        print(f"--open-project --verify: expected exit 2, got {no_path.returncode}", file=sys.stderr)
+        return 1
+
+    state_after = (
+        stat_pair(notes_path),
+        stat_pair(edit_path),
+        sha256_tree(os.path.join(root, "raw")),
+    )
+
+    if state_before != state_after:
+        print("a malformed authoring argument changed the project", file=sys.stderr)
+        return 1
+
     # FR-CM-3: the cm side never changes during authoring or verification.
     if sha256_tree(os.path.join(root, "raw")) != raw_before:
         print("authoring changed the raw cm project", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+def check_region_end_verify(binary: str, tmp: str) -> int:
+    """M2: a region whose manifest `endFrame` disagrees with the engine must FAIL.
+
+    The start is untouched, so only the (new) end comparison can catch it.
+    """
+    root = os.path.join(tmp, "bad-region-end")
+    manifest = write_project(root, ["mic_1", "room_l"])
+
+    # Import once for real, so the studio edit (and its regions) is built from the
+    # ORIGINAL manifest. Only then corrupt the manifest's region end: the engine keeps
+    # the old end and the comparison is the thing under test.
+    imported = subprocess.run(
+        [binary, "--open-project", root],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if imported.returncode != 0:
+        print(f"region-end fixture: open failed ({imported.returncode})", file=sys.stderr)
+        print(imported.stdout, imported.stderr, file=sys.stderr)
+        return 1
+
+    studio_edit = os.path.join(root, "studio", "session.tracktionedit")
+    if not os.path.isfile(studio_edit):
+        print("region-end fixture: no studio edit was written", file=sys.stderr)
+        return 1
+
+    with open(manifest, encoding="utf-8") as handle:
+        data = json.load(handle)
+
+    for marker in data["edits"]["markers"]:
+        if marker.get("kind") == "region":
+            marker["endFrame"] = int(marker.get("endFrame", 0)) + 4800
+
+    with open(manifest, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False)
+
+    run = subprocess.run(
+        [binary, "--open-project", root, "--verify"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if run.returncode == 0:
+        print("corrupted region end: expected a non-zero exit", file=sys.stderr)
+        print(run.stdout, run.stderr, file=sys.stderr)
+        return 1
+
+    report = parse_json_report(run.stdout)
+
+    if report.get("checks", {}).get("markersMatch") is not False:
+        print(f"corrupted region end was not reported: {report}", file=sys.stderr)
         return 1
 
     return 0
@@ -390,6 +506,12 @@ def main() -> int:
 
         # C3: headless authoring flags, then a read-only verify of the result.
         status = check_headless_authoring(binary, tmp)
+
+        if status != 0:
+            return status
+
+        # M2: a region whose end does not match the engine fails verification.
+        status = check_region_end_verify(binary, tmp)
 
         if status != 0:
             return status
