@@ -273,6 +273,44 @@ namespace rrs
         std::vector<MarkerInfo> getMarkers() const;
 
         //==============================================================================
+        // Marker & region authoring (Epic 9 markup — the panel's P2–P5)
+        //
+        // Message-thread only: every operation mutates the Edit's ValueTree and
+        // persists the session. Each call is exactly ONE `UndoManager` transaction
+        // (one undo step, like the clip edits above) followed by one `save()`, so
+        // undo/redo treats marker authoring exactly like any other edit.
+        //
+        // A point marker is a marker whose length is exactly one sample: the engine
+        // substitutes a whole bar for a zero-length marker, which would turn it into
+        // a region. A region additionally carries the `rrsStudioRegion` property, so
+        // a region authored here and a region imported from a cm session are the same
+        // kind (see `getMarkers()`).
+        //
+        // Failures return false with `getLastError()` set and change nothing; the
+        // name/time validation the panel shows lives in `ui/MarkerListModel.h`
+        // (trim/empty here as a backstop — this layer stays engine-only).
+
+        /** Adds a point marker at `atSeconds` (clamped to >= 0), named
+            "Marker N" from the engine's unique marker ID. */
+        bool addMarker (double atSeconds);
+
+        /** Turns the current selection into a region: the bounds are
+            order-independent and clamped to >= 0. A degenerate span (shorter than
+            one sample) is refused with `getLastError()` and no transaction. */
+        bool addRegion (double startSeconds, double endSeconds);
+
+        /** Renames a marker/region (trimmed; an empty name is refused). */
+        bool setMarkerName (int markerId, const juce::String& name);
+
+        /** Moves a marker/region so it starts at `startSeconds` (clamped to >= 0).
+            P4: editing the time of a REGION shifts the whole region — the start
+            follows and the length is unchanged (`setStart(preserveSync, keepLength)`
+            moves both edges). A point keeps its one-sample length. */
+        bool setMarkerTime (int markerId, double startSeconds);
+
+        bool removeMarker (int markerId);
+
+        //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
         // the Epic 1 API)
         bool setTrackArmed (int trackIndex, bool shouldBeArmed);
@@ -1741,7 +1779,25 @@ namespace rrs
 
         /** Sticky reason of a deferred save that failed while a session was replaced. */
         juce::String pendingSaveError;
-        /** Bumped on every successful create/open (session identity for the UI). */
+
+        /** The sample rate marker lengths are expressed in — the imported concert
+            rate when there is one, else 48 kHz (the project default). Deliberately
+            the SAME choice `getMarkers()` classifies a point by, so a point created
+            here reads back as a point there, independent of the live device. */
+        double getMarkerSampleRate() const;
+
+        /** The engine marker with this ID on the open edit (nullptr when absent). */
+        tracktion::MarkerClip* findMarkerClip (int markerId) const;
+
+        /** Shared tail of every marker authoring call: bump the session serial (the
+            timeline redraws markers off it — `MainComponent::refreshMarkerCache`),
+            persist, notify. NOT `afterClipEdit()`: a marker is not part of the audio
+            graph, so rebuilding the playback context (`restartPlayback()`) would stop
+            and click the output for nothing. */
+        void afterMarkerEdit();
+
+        /** Bumped by a successful create/open AND by every marker authoring call (the
+            markers themselves are drawn off it). */
         int sessionSerial = 0;
 
         /** `save()` without Tracktion's own failure alert: the routing paths report

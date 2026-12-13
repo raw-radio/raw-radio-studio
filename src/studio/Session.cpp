@@ -2488,6 +2488,252 @@ namespace rrs
         return result;
     }
 
+    //==============================================================================
+    // Marker & region authoring (Epic 9 markup). Message-thread only; one undo
+    // transaction + one save() per call, so P2–P5 undo exactly like a clip edit.
+    double Session::getMarkerSampleRate() const
+    {
+        if (studioProject != nullptr)
+            return (double) studioProject->getSampleRate();
+
+        // The project default (FR-A-2). getMarkers() classifies a point with the same
+        // rate (either the imported one or this constant), so "one sample long" means
+        // the same thing on both sides — and it does not drift with the live device.
+        return 48000.0;
+    }
+
+    te::MarkerClip* Session::findMarkerClip (int markerId) const
+    {
+        if (edit == nullptr)
+            return nullptr;
+
+        return edit->getMarkerManager().getMarkerByID (markerId);
+    }
+
+    void Session::afterMarkerEdit()
+    {
+        if (edit == nullptr)
+            return;
+
+        // The ruler/timeline rebuild their marker cache off the session serial
+        // (MainComponent::refreshMarkerCache), and the serial otherwise only moves on
+        // create/open — without this bump the new marker would exist but never be
+        // drawn. `save()` persists it into the .tracktionedit (FR-CM-4); the change
+        // message lets every listener refresh.
+        ++sessionSerial;
+        save();
+        sendChangeMessage();
+    }
+
+    bool Session::addMarker (double atSeconds)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        if (edit->getMarkerTrack() == nullptr)
+        {
+            lastError = "This session has no marker track.";
+            return false;
+        }
+
+        const auto position = te::TimePosition::fromSeconds (juce::jmax (0.0, atSeconds));
+        // Exactly one sample: a zero length would make the engine substitute a bar
+        // (MarkerManager::createMarker), i.e. silently create a region instead.
+        const auto length = te::TimeDuration::fromSamples (1, getMarkerSampleRate());
+
+        edit->getUndoManager().beginNewTransaction ("Add marker");
+
+        // The marker ID is taken explicitly so the default name can use it; it is the
+        // same free ID the engine's own initialise would have picked.
+        const auto markerId = edit->getMarkerManager().getNextUniqueID();
+
+        auto marker = edit->getMarkerManager().createMarker (markerId, position, length,
+                                                             te::Clip::syncAbsolute, nullptr);
+
+        if (marker == nullptr)
+        {
+            lastError = "Could not create the marker.";
+            return false;
+        }
+
+        // The engine's own default is "Marker <id>"; naming it here keeps the label
+        // ours and puts the name in the SAME transaction as the creation.
+        marker->setName ("Marker " + juce::String (markerId));
+
+        // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
+        // must stay visible (a successful save clears it itself).
+        afterMarkerEdit();
+        return true;
+    }
+
+    bool Session::addRegion (double startSeconds, double endSeconds)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        if (edit->getMarkerTrack() == nullptr)
+        {
+            lastError = "This session has no marker track.";
+            return false;
+        }
+
+        // The selection is order-independent (FR-EXP-2 semantics) and cannot start
+        // before zero.
+        auto start = juce::jmax (0.0, startSeconds);
+        auto end = juce::jmax (0.0, endSeconds);
+
+        if (end < start)
+            std::swap (start, end);
+
+        const auto sampleRate = getMarkerSampleRate();
+        const auto frames = (juce::int64) std::llround ((end - start) * sampleRate);
+
+        if (frames < 1)
+        {
+            // P3: a degenerate selection creates nothing — and does not open a
+            // transaction, so the undo stack stays untouched.
+            lastError = "Select a range first: a region needs at least one sample.";
+            return false;
+        }
+
+        const auto position = te::TimePosition::fromSeconds (start);
+        const auto length = te::TimeDuration::fromSamples (juce::int64 (frames), sampleRate);
+
+        edit->getUndoManager().beginNewTransaction ("Add region");
+
+        const auto markerId = edit->getMarkerManager().getNextUniqueID();
+
+        auto marker = edit->getMarkerManager().createMarker (markerId, position, length,
+                                                             te::Clip::syncAbsolute, nullptr);
+
+        if (marker == nullptr)
+        {
+            lastError = "Could not create the region.";
+            return false;
+        }
+
+        marker->setName ("Region " + juce::String (markerId));
+        // The property is what makes an authored region indistinguishable from an
+        // imported cm one (idStudioRegion, FR-CM-2/F); undoable like the rest.
+        marker->state.setProperty (idStudioRegion, true, &edit->getUndoManager());
+
+        // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
+        // must stay visible (a successful save clears it itself).
+        afterMarkerEdit();
+        return true;
+    }
+
+    bool Session::setMarkerName (int markerId, const juce::String& name)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        auto* marker = findMarkerClip (markerId);
+
+        if (marker == nullptr)
+        {
+            lastError = "No such marker.";
+            return false;
+        }
+
+        const auto trimmed = name.trim();
+
+        if (trimmed.isEmpty())
+        {
+            // Refused with nothing changed: no transaction, no save.
+            lastError = "A marker name cannot be empty.";
+            return false;
+        }
+
+        if (marker->getName() == trimmed)
+        {
+            clearLastError(); // already so: no transaction, no save
+            return true;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Rename marker");
+        marker->setName (trimmed);
+
+        // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
+        // must stay visible (a successful save clears it itself).
+        afterMarkerEdit();
+        return true;
+    }
+
+    bool Session::setMarkerTime (int markerId, double startSeconds)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        auto* marker = findMarkerClip (markerId);
+
+        if (marker == nullptr)
+        {
+            lastError = "No such marker.";
+            return false;
+        }
+
+        const auto target = juce::jmax (0.0, startSeconds);
+
+        if (std::abs (target - marker->getPosition().getStart().inSeconds()) < 1.0e-9)
+        {
+            clearLastError(); // no move, no transaction
+            return true;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Move marker");
+        // P4: a region moves AS A WHOLE — keepLength=true shifts both edges, so the
+        // start follows and the length never changes; a point keeps its one sample.
+        // preserveSync=true matches how the import places markers (positions are
+        // absolute, not bar/beat relative).
+        marker->setStart (te::TimePosition::fromSeconds (target), true, true);
+
+        // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
+        // must stay visible (a successful save clears it itself).
+        afterMarkerEdit();
+        return true;
+    }
+
+    bool Session::removeMarker (int markerId)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        auto* marker = findMarkerClip (markerId);
+
+        if (marker == nullptr)
+        {
+            lastError = "No such marker.";
+            return false;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Delete marker");
+        // Undo-aware: `removeFromParent()` removes the marker's ValueTree through the
+        // Edit's UndoManager, which is exactly why this is one step. The `marker`
+        // pointer is dead after this call — never touch it again.
+        marker->removeFromParent();
+
+        // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
+        // must stay visible (a successful save clears it itself).
+        afterMarkerEdit();
+        return true;
+    }
+
     bool Session::writeStudioNotes()
     {
         if (studioProject == nullptr)
@@ -4870,6 +5116,9 @@ namespace rrs
 
         edit->undo();
         edit->restartPlayback();
+        // An undone action may have added, moved or removed a marker, and the timeline
+        // rebuilds its marker cache only when the serial moves (P7 must repaint).
+        ++sessionSerial;
         save();
         sendChangeMessage();
         return true;
@@ -4882,6 +5131,8 @@ namespace rrs
 
         edit->redo();
         edit->restartPlayback();
+        // See undo(): a redone marker edit has to reach the timeline's marker cache.
+        ++sessionSerial;
         save();
         sendChangeMessage();
         return true;

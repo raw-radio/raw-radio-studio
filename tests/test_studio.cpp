@@ -19,6 +19,7 @@
 #include "studio/InputLevels.h"
 #include "ui/StemSelection.h"
 #include "ui/MarkerLayout.h"
+#include "ui/MarkerListModel.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineViewState.h"
 #include "studio/InputTrackLayout.h"
@@ -7969,4 +7970,176 @@ TEST_CASE ("stem selection: checked tracks map to export indices")
     CHECK (selectedIndices (toggles).size() == 3u);
 
     CHECK (selectedIndices ({}).empty());
+}
+
+//==============================================================================
+// Epic 9 markup: the Markup panel's list logic (P1/P4) as pure functions. The GUI
+// panel and the engine-side authoring are covered elsewhere; here only what can be
+// checked without a session — ordering, the time format/parse round trip and the
+// validation the inline editors use.
+namespace
+{
+    rrs::markers::Entry markerEntry (int id, const juce::String& name, double start)
+    {
+        rrs::markers::Entry entry;
+        entry.markerId = id;
+        entry.name = name;
+        entry.startSeconds = start;
+        entry.endSeconds = start;
+        return entry;
+    }
+
+    rrs::markers::Entry regionEntry (int id, const juce::String& name, double start, double end)
+    {
+        rrs::markers::Entry entry = markerEntry (id, name, start);
+        entry.isRegion = true;
+        entry.endSeconds = end;
+        return entry;
+    }
+}
+
+TEST_CASE ("marker list: rows are sorted by time, a point shows no duration and a region does")
+{
+    using namespace rrs::markers;
+
+    const std::vector<Entry> markers {
+        regionEntry (7, "Song B", 120.5, 155.25),
+        markerEntry (3, "Intro", 5.0),
+        markerEntry (9, "Break", 60.0)
+    };
+
+    const auto rows = buildRows (markers);
+
+    REQUIRE (rows.size() == 3u);
+    CHECK (rows[0].markerId == 3);
+    CHECK (rows[1].markerId == 9);
+    CHECK (rows[2].markerId == 7);
+
+    // P1: the time column is the formatted start, in the playhead's format.
+    CHECK (rows[0].timeText == "00:05.000");
+    CHECK (rows[1].timeText == "01:00.000");
+    CHECK (rows[2].timeText == "02:00.500");
+
+    // A point marker has no duration to show; the engine's one-sample end is not
+    // turned into a "00:00.020" row.
+    CHECK_FALSE (rows[0].isRegion);
+    CHECK (rows[0].lengthSeconds == doctest::Approx (0.0));
+    CHECK (rows[0].lengthText.isEmpty());
+
+    // A region reports its span, both as a number and as a formatted column.
+    CHECK (rows[2].isRegion);
+    CHECK (rows[2].endSeconds == doctest::Approx (155.25));
+    CHECK (rows[2].lengthSeconds == doctest::Approx (34.75));
+    CHECK (rows[2].lengthText == "00:34.750");
+}
+
+TEST_CASE ("marker list: sorting is stable, so equal start times keep the engine order")
+{
+    using namespace rrs::markers;
+
+    const std::vector<Entry> markers {
+        markerEntry (11, "First in", 30.0),
+        markerEntry (12, "Second in", 30.0),
+        markerEntry (13, "Third in", 30.0)
+    };
+
+    const auto rows = buildRows (markers);
+    REQUIRE (rows.size() == 3u);
+    CHECK (rows[0].markerId == 11);
+    CHECK (rows[1].markerId == 12);
+    CHECK (rows[2].markerId == 13);
+}
+
+TEST_CASE ("marker list: negative times are clamped and an empty list stays empty")
+{
+    using namespace rrs::markers;
+
+    CHECK (buildRows ({}).empty());
+
+    const auto rows = buildRows ({ markerEntry (1, "Below zero", -3.5) });
+    REQUIRE (rows.size() == 1u);
+    CHECK (rows[0].startSeconds == doctest::Approx (0.0));
+    CHECK (rows[0].timeText == "00:00.000");
+}
+
+TEST_CASE ("marker list: the time format is the playhead's, and parsing it back round-trips")
+{
+    using namespace rrs::markers;
+
+    // The playhead label is `%02d:%02d.%03d` (MainComponent::formatTime): MM:SS.mmm,
+    // and an H:MM:SS.mmm form once the value passes an hour (the concert is 3.5 h).
+    CHECK (format (0.0) == "00:00.000");
+    CHECK (format (5.25) == "00:05.250");
+    CHECK (format (65.4) == "01:05.400");
+    CHECK (format (3599.999) == "59:59.999");
+    CHECK (format (3600.0) == "1:00:00.000");
+    CHECK (format (3725.5) == "1:02:05.500");
+    CHECK (format (-4.0) == "00:00.000"); // clamped, never "-00:00.000"
+
+    // The real concert length (12 649.788 s, §3 of the handoff) keeps its milliseconds.
+    CHECK (format (12649.788) == "3:30:49.788");
+
+    for (const double seconds : { 0.0, 1.0, 5.25, 65.4, 599.999, 3599.999, 3600.0, 3725.5, 12649.788 })
+    {
+        const auto parsed = parseTime (format (seconds));
+        INFO ("input " << seconds << " -> \"" << format (seconds) << "\"");
+        REQUIRE (parsed.ok);
+        CHECK (parsed.seconds == doctest::Approx (seconds).epsilon (1.0e-9));
+    }
+}
+
+TEST_CASE ("marker list: parsing accepts seconds and both colon forms, and refuses garbage")
+{
+    using namespace rrs::markers;
+
+    // Bare seconds.
+    CHECK (parseTime ("0").seconds == doctest::Approx (0.0));
+    CHECK (parseTime ("125").seconds == doctest::Approx (125.0));
+    CHECK (parseTime ("  12.25  ").seconds == doctest::Approx (12.25));
+
+    // MM:SS[.mmm] and HH:MM:SS[.mmm], with and without the fraction.
+    CHECK (parseTime ("01:05").seconds == doctest::Approx (65.0));
+    CHECK (parseTime ("01:05.4").seconds == doctest::Approx (65.4));
+    CHECK (parseTime ("1:02:05.5").seconds == doctest::Approx (3725.5));
+
+    // Everything else is an error with a reason, never a silent 0.
+    for (const auto* text : { "", "   ", "abc", "1:2:3:4", "-5", "-1:00", "01:75", "01:05.",
+                              ".5", "1..2", "1:2.", "5m", "1,5", ":30", "30:" })
+    {
+        const auto parsed = parseTime (juce::String (text));
+        INFO ("input \"" << text << "\"");
+        CHECK_FALSE (parsed.ok);
+        CHECK (parsed.error.isNotEmpty());
+    }
+}
+
+TEST_CASE ("marker list: a name is trimmed, may not be empty and has a length limit")
+{
+    using namespace rrs::markers;
+
+    const auto empty = checkName ("   ");
+    CHECK_FALSE (empty.ok);
+    CHECK (empty.error.isNotEmpty());
+
+    const auto ok = checkName ("  Song 1  ");
+    REQUIRE (ok.ok);
+    CHECK (ok.value == "Song 1");
+
+    const auto atLimit = checkName (juce::String::repeatedString ("a", maxNameLength));
+    CHECK (atLimit.ok);
+
+    const auto overLimit = checkName (juce::String::repeatedString ("a", maxNameLength + 1));
+    CHECK_FALSE (overLimit.ok);
+    CHECK (overLimit.error.isNotEmpty());
+}
+
+TEST_CASE ("marker list: a region needs at least one sample of span (P3)")
+{
+    using namespace rrs::markers;
+
+    const double sr = 48000.0;
+    CHECK_FALSE (isUsableRegionSpan (10.0, 10.0, sr));          // empty selection
+    CHECK_FALSE (isUsableRegionSpan (10.0, 10.0 + 1.0e-9, sr)); // below one sample
+    CHECK (isUsableRegionSpan (10.0, 10.0 + 1.0 / sr, sr));     // exactly one sample
+    CHECK (isUsableRegionSpan (12.0, 10.0, sr));                // reversed bounds are still a span
 }

@@ -13886,6 +13886,322 @@ TEST_CASE ("concert session: re-opening the studio project does not re-import or
 }
 
 //==============================================================================
+// Epic 9 markup: authoring markers and regions on the Session (P2-P5, P7, P8).
+//
+// The Markup panel is only a view over these calls: "Add marker" is `addMarker`,
+// "Make region" is `addRegion` on the current selection, the row edits are
+// `setMarkerName`/`setMarkerTime`, the row delete is `removeMarker`. Each one is
+// ONE UndoManager transaction and one save(), which is what P7 ("one step") and
+// P8 ("survives reopen") are checked against here.
+TEST_CASE ("markup: addMarker and addRegion land in the Edit with the right kind and bounds")
+{
+    auto dir = scratchDirectory ("markup-authoring");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Markup.tracktionedit")));
+
+    REQUIRE (session.getMarkers().empty());
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    // P2: a point marker at an absolute time. It must be a POINT — one sample long —
+    // not a bar-long clip (the engine substitutes a bar for a zero length).
+    REQUIRE (session.addMarker (12.5));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1); // persisted once
+
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 1);
+        CHECK_FALSE (markers[0].isRegion);
+        CHECK (markers[0].startSeconds == doctest::Approx (12.5));
+        CHECK (std::abs ((markers[0].endSeconds - markers[0].startSeconds) - 1.0 / 48000.0)
+               < 1.0e-9);
+        CHECK (markers[0].name == "Marker " + juce::String (markers[0].markerId));
+    }
+
+    // P3: a region from the selection bounds, tagged with the same property an
+    // imported cm region carries (`isRegion` must read true from the engine state).
+    REQUIRE (session.addRegion (20.0, 35.5));
+
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        CHECK (markers[0].startSeconds == doctest::Approx (12.5));
+        CHECK (markers[1].isRegion);
+        CHECK (markers[1].startSeconds == doctest::Approx (20.0));
+        CHECK (markers[1].endSeconds == doctest::Approx (35.5));
+        CHECK (markers[1].name == "Region " + juce::String (markers[1].markerId));
+    }
+
+    // The selection's bounds are order-independent, and a negative start clamps to 0.
+    REQUIRE (session.addRegion (40.0, 30.0));
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 3);
+        CHECK (markers[2].startSeconds == doctest::Approx (30.0));
+        CHECK (markers[2].endSeconds == doctest::Approx (40.0));
+    }
+
+    REQUIRE (session.addMarker (-5.0));
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (0.0));
+
+    session.close();
+}
+
+TEST_CASE ("markup: every authoring action is exactly one undo step and redo returns it")
+{
+    auto dir = scratchDirectory ("markup-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupUndo.tracktionedit")));
+
+    // --- add: one step, named, and undo/redo round-trip the whole marker ---
+    REQUIRE (session.addMarker (10.0));
+    REQUIRE (session.canUndo());
+    CHECK (session.getUndoDescription() == "Add marker");
+
+    const auto added = session.getMarkers().front();
+    const auto markerId = added.markerId;
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().empty());
+    REQUIRE (session.redo());
+
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 1);
+        CHECK (markers[0].markerId == markerId);
+        CHECK (markers[0].startSeconds == doctest::Approx (10.0));
+    }
+
+    // --- rename: one step ---
+    REQUIRE (session.setMarkerName (markerId, "  Intro  ")); // trimmed
+    CHECK (session.getUndoDescription() == "Rename marker");
+    CHECK (session.getMarkers().front().name == "Intro");
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().front().name == "Marker " + juce::String (markerId));
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().front().name == "Intro");
+
+    // --- move: one step ---
+    REQUIRE (session.setMarkerTime (markerId, 25.0));
+    CHECK (session.getUndoDescription() == "Move marker");
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (25.0));
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (10.0));
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (25.0));
+
+    // --- deleting the newest step reverts only that action, nothing else ---
+    REQUIRE (session.addRegion (30.0, 42.5));
+    CHECK (session.getUndoDescription() == "Add region");
+
+    const auto region = session.getMarkers().back();
+    REQUIRE (region.isRegion);
+
+    // P4 on a region: the time edit shifts the WHOLE region (start follows, length
+    // is unchanged) - it is not a trim of one edge.
+    const auto regionLength = region.endSeconds - region.startSeconds;
+    REQUIRE (session.setMarkerTime (region.markerId, 31.0));
+    {
+        const auto moved = session.getMarkers().back();
+        CHECK (moved.startSeconds == doctest::Approx (31.0));
+        CHECK (moved.endSeconds == doctest::Approx (31.0 + regionLength));
+        CHECK (moved.endSeconds - moved.startSeconds == doctest::Approx (regionLength));
+    }
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().back().startSeconds == doctest::Approx (30.0));
+
+    // --- delete: one step, and the marker comes back intact ---
+    REQUIRE (session.removeMarker (region.markerId));
+    CHECK (session.getUndoDescription() == "Delete marker");
+    CHECK (session.getMarkers().size() == 1);
+
+    REQUIRE (session.undo());
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        CHECK (markers.back().isRegion);
+        CHECK (markers.back().startSeconds == doctest::Approx (30.0));
+        CHECK (markers.back().endSeconds == doctest::Approx (42.5));
+    }
+
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().size() == 1);
+
+    session.close();
+}
+
+TEST_CASE ("markup: markers and regions survive save, close and reopen (P8)")
+{
+    auto dir = scratchDirectory ("markup-reopen");
+    const auto editFile = dir.getChildFile ("MarkupReopen.tracktionedit");
+
+    int pointId = 0;
+    int regionId = 0;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        REQUIRE (session.addMarker (3.5));
+        REQUIRE (session.addRegion (8.0, 14.25));
+
+        pointId = session.getMarkers()[0].markerId;
+        regionId = session.getMarkers()[1].markerId;
+
+        REQUIRE (session.setMarkerName (pointId, "Song intro"));
+        REQUIRE (session.setMarkerName (regionId, "Song 1"));
+        REQUIRE (session.save());
+
+        session.close();
+    }
+
+    REQUIRE (editFile.existsAsFile());
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+
+        CHECK (markers[0].markerId == pointId);
+        CHECK (markers[0].name == "Song intro");
+        CHECK_FALSE (markers[0].isRegion);
+        CHECK (markers[0].startSeconds == doctest::Approx (3.5));
+
+        CHECK (markers[1].markerId == regionId);
+        CHECK (markers[1].name == "Song 1");
+        CHECK (markers[1].isRegion);
+        CHECK (markers[1].startSeconds == doctest::Approx (8.0));
+        CHECK (markers[1].endSeconds == doctest::Approx (14.25));
+
+        session.close();
+    }
+}
+
+TEST_CASE ("markup: a degenerate region and bad edits are refused with a reason and change nothing")
+{
+    auto dir = scratchDirectory ("markup-refused");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupRefused.tracktionedit")));
+
+    // P3: an empty selection creates nothing and leaves the undo stack alone.
+    CHECK_FALSE (session.addRegion (10.0, 10.0));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().empty());
+
+    // A span below one sample is degenerate too (rounds to zero frames).
+    CHECK_FALSE (session.addRegion (5.0, 5.0 + 0.1 / 48000.0));
+    CHECK (session.getMarkers().empty());
+
+    // Unknown IDs and an empty name are refused; nothing is created.
+    CHECK_FALSE (session.setMarkerName (9999, "x"));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK_FALSE (session.setMarkerTime (9999, 1.0));
+    CHECK_FALSE (session.removeMarker (9999));
+    CHECK (session.getMarkers().empty());
+
+    REQUIRE (session.addMarker (2.0));
+    const auto id = session.getMarkers().front().markerId;
+
+    session.clearLastError();
+    CHECK_FALSE (session.setMarkerName (id, "   "));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().front().name == "Marker " + juce::String (id));
+
+    session.close();
+}
+
+TEST_CASE ("markup: authoring in a concert session never touches record.json or audiofiles (read-only)")
+{
+    // A bare cm recording root: `record.json` + `audiofiles/*.wav` exist, plus a
+    // journal, and all of them are OUTSIDE `studio/` — the only directory the studio
+    // may write. `SourceSnapshot` fingerprints every such file (content hash + size,
+    // a stricter check than mtime: a rewritten file with the same timestamp is
+    // caught too), so "no marker authoring touched the recording" is proven on the
+    // real layout, not on a mock.
+    auto dir = scratchDirectory ("markup-readonly");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+    dir.getChildFile ("journal.jsonl")
+        .replaceWithText ("{\"kind\":\"header\"}\n{\"kind\":\"frames\",\"frames\":1}\n"
+                          "{\"kind\":\"stop\"}\n");
+
+    REQUIRE (dir.getChildFile ("record.json").existsAsFile());
+    REQUIRE (dir.getChildFile ("audiofiles").getNumberOfChildFiles (juce::File::findFiles) == 2);
+    REQUIRE (dir.getChildFile ("journal.jsonl").existsAsFile());
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    const SourceSnapshot snapshot (dir);
+
+    // The literal acceptance check (§5.4: `stat -f '%m %z'`): the size AND the
+    // modification time of the recording files. `SourceSnapshot` above catches a
+    // rewritten file even with a preserved timestamp; this catches a file rewritten
+    // to the same bytes (its mtime would move) — together they are "read-only".
+    auto recordingState = [&dir]
+    {
+        juce::StringArray state;
+
+        auto addFile = [&state] (const juce::File& file)
+        {
+            state.add (file.getFileName()
+                       + "|" + juce::String (file.getLastModificationTime().toMilliseconds())
+                       + "|" + juce::String (file.getSize()));
+        };
+
+        addFile (dir.getChildFile ("record.json"));
+        addFile (dir.getChildFile ("journal.jsonl"));
+
+        juce::Array<juce::File> audio;
+        dir.getChildFile ("audiofiles").findChildFiles (audio, juce::File::findFiles, false);
+        audio.sort();
+        for (auto& file : audio)
+            addFile (file);
+
+        return state.joinIntoString ("\n");
+    };
+
+    const auto before = recordingState();
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto originalMarkers = session.getMarkers();
+    REQUIRE (originalMarkers.empty());
+
+    REQUIRE (session.addMarker (4.0));
+    REQUIRE (session.addRegion (6.0, 12.0));
+    REQUIRE (session.setMarkerName (session.getMarkers().front().markerId, "Take 1"));
+    REQUIRE (session.setMarkerTime (session.getMarkers().front().markerId, 5.0));
+    REQUIRE (session.removeMarker (session.getMarkers().back().markerId));
+    REQUIRE (session.undo());
+
+    // The authored set lives in the Edit (and in `studio/`), never in the recording.
+    CHECK (session.getMarkers().size() == 2);
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+
+    session.close();
+
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+}
+
+//==============================================================================
 // Review R1: startup restore and stable track identity.
 //
 // The startup "last session" path calls `Session::open(<edit>)`, so a concert
