@@ -161,7 +161,18 @@ namespace rrs
             int channelCount = 0;
 
             juce::Array<juce::var> tracks;      ///< { trackIndex, channelIndex, role, name, file }
-            juce::Array<juce::var> markers;     ///< { id, kind, label, startFrame, endFrame, startSeconds, endSeconds }
+            /** The MARKER SET OF THE EDIT (the source of truth, D33) as of
+                `markersWrittenAt`: `{ id, kind, label, startFrame, endFrame,
+                startSeconds, endSeconds, source: "editor" }`. Refreshed by every
+                marker authoring call (and on open), so the copy follows the session. */
+            juce::Array<juce::var> markers;
+            /** The import SNAPSHOT (`raw/recording.json`'s `edits.markers`), kept as
+                the pre-authoring record: `{ id, kind, label, startFrame, endFrame,
+                startSeconds, endSeconds }`. Written only; never read back (D33). */
+            juce::Array<juce::var> importMarkers;
+            /** UTC ISO-8601 stamp of the last marker-set write (empty in files
+                written before this field existed). */
+            juce::String markersWrittenAt;
             juce::Array<juce::var> linkGroups;  ///< { id, kind, leadRole, roles[], trackIndices[] }
             /** R2b-1: the Inputs/Tracks model (enabled inputs, bindings, arm) as
                 JSON; empty when the studio has not adopted the model yet. */

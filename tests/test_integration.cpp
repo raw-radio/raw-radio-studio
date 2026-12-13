@@ -13524,22 +13524,23 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
         CHECK (live.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
     }
 
-    // A block this writer does not own (a marker list, as an import would write it) must
-    // survive a routing change: the copy is merged, never clobbered. The same holds for an
-    // UNKNOWN top-level key (e.g. a take sidecar's `session`), which a typed round-trip
-    // used to drop — the merge now starts from the raw JSON.
+    // A block this writer cannot reproduce (an IMPORT snapshot, as an import writes
+    // it) must survive a routing change: the copy is merged, never clobbered. The same
+    // holds for an UNKNOWN top-level key (e.g. a take sidecar's `session`), which a
+    // typed round-trip used to drop — the merge now starts from the raw JSON. Since C3
+    // the `markers` block itself belongs to the writer (it follows the Edit).
     {
         auto notes = readNotes();
         auto* object = notes.getDynamicObject();
         REQUIRE (object != nullptr);
 
-        juce::Array<juce::var> markers;
+        juce::Array<juce::var> imported;
         auto* marker = new juce::DynamicObject();
         marker->setProperty ("id", "m-1");
         marker->setProperty ("kind", "point");
         marker->setProperty ("label", "Start");
-        markers.add (juce::var (marker));
-        object->setProperty ("markers", juce::var (markers));
+        imported.add (juce::var (marker));
+        object->setProperty ("importMarkers", juce::var (imported));
         object->setProperty ("session", "foreign-take-sidecar-token");
         REQUIRE (notesFile.replaceWithText (juce::JSON::toString (notes, false)));
     }
@@ -13569,8 +13570,11 @@ TEST_CASE ("concert recording: the routing audit copy is written for a LIVE sess
         REQUIRE (audit->getProperty ("sends").getArray() != nullptr);
         CHECK (audit->getProperty ("sends").getArray()->size() == 1);
 
-        CHECK (object->getProperty ("markers").getArray() != nullptr);        // merged
-        CHECK (object->getProperty ("markers").getArray()->size() == 1);
+        CHECK (object->getProperty ("importMarkers").getArray() != nullptr);  // carried over
+        CHECK (object->getProperty ("importMarkers").getArray()->size() == 1);
+        CHECK (object->getProperty ("markers").getArray() != nullptr);        // C3: engine set
+        CHECK (object->getProperty ("markers").getArray()->size() == 0);
+        CHECK (object->getProperty ("markersWrittenAt").toString().isNotEmpty());
         CHECK (object->getProperty ("tracks").getArray() != nullptr);        // kept
         CHECK (object->getProperty ("tracks").getArray()->size() == 2);
         // an unknown top-level key survives the schema merge
@@ -14773,6 +14777,180 @@ TEST_CASE ("markup: the panel declines Delete unless it owns focus and a row (P5
         CHECK_FALSE (panel.keyPressed (commandDelete)); // Cmd/Ctrl+Delete stays "remove track"
         CHECK (session.getMarkers().size() == 1);
     }
+
+    session.close();
+}
+
+//==============================================================================
+// C3 (audit copy): `studio/notes.json` must carry the marker set OF THE EDIT (the
+// source of truth, D33) — previously it wrote the IMPORT snapshot, so authored
+// markers were invisible to the audit trail.
+TEST_CASE ("markup: studio/notes.json audits the EDIT's markers, not the import snapshot (C3)")
+{
+    auto dir = scratchDirectory ("markup-notes-audit");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    // The recording side (everything outside `studio/`) must not change: content
+    // fingerprint AND the literal stat check (§5.4: size + modification time).
+    const SourceSnapshot snapshot (dir);
+
+    auto recordingState = [&dir]
+    {
+        juce::StringArray state;
+
+        auto addFile = [&state] (const juce::File& file)
+        {
+            state.add (file.getFileName()
+                       + "|" + juce::String (file.getLastModificationTime().toMilliseconds())
+                       + "|" + juce::String (file.getSize()));
+        };
+
+        addFile (dir.getChildFile ("record.json"));
+
+        juce::Array<juce::File> audio;
+        dir.getChildFile ("audiofiles").findChildFiles (audio, juce::File::findFiles, false);
+        audio.sort();
+        for (auto& file : audio)
+            addFile (file);
+
+        return state.joinIntoString ("\n");
+    };
+
+    const auto before = recordingState();
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    REQUIRE (session.addRegion (0.1, 0.2));
+    REQUIRE (session.addMarker (0.3));
+
+    auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    REQUIRE (session.setMarkerName (markers[1].markerId, "Intro"));
+    markers = session.getMarkers();
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    REQUIRE (notes.getDynamicObject() != nullptr);
+
+    const auto* audit = notes.getDynamicObject()->getProperty ("markers").getArray();
+    REQUIRE (audit != nullptr);
+    REQUIRE (audit->size() == (int) markers.size());
+
+    const auto rate = session.getMarkerSampleRate();
+    REQUIRE (rate > 0.0);
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    for (int i = 0; i < (int) markers.size(); ++i)
+    {
+        const auto& entry = audit->getReference (i);
+        const auto& marker = markers[(size_t) i];
+
+        CHECK ((int) prop (entry, "id") == marker.markerId);
+        CHECK (prop (entry, "kind").toString() == (marker.isRegion ? "region" : "point"));
+        CHECK (prop (entry, "label").toString() == marker.name);
+        CHECK (prop (entry, "source").toString() == "editor");
+
+        const auto startFrame = (juce::int64) std::llround (marker.startSeconds * rate);
+        CHECK ((juce::int64) prop (entry, "startFrame") == startFrame);
+        // A point is one frame long (the engine's one-sample length); a region has
+        // its real end.
+        const auto endFrame = marker.isRegion
+                                  ? (juce::int64) std::llround (marker.endSeconds * rate)
+                                  : startFrame + 1;
+        CHECK ((juce::int64) prop (entry, "endFrame") == endFrame);
+    }
+
+    // This fixture has no import markers: the snapshot is present but empty, and the
+    // stamp of the marker write is set.
+    const auto* imported = notes.getDynamicObject()->getProperty ("importMarkers").getArray();
+    REQUIRE (imported != nullptr);
+    CHECK (imported->isEmpty());
+    CHECK (notes.getDynamicObject()->getProperty ("markersWrittenAt").toString().isNotEmpty());
+
+    // FR-CM-3: authoring never touches the recording.
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+
+    session.close();
+
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+}
+
+// C3: a session WITH import markers keeps them as `importMarkers` (the pre-authoring
+// record) while `markers` follows the engine after an authored addition.
+TEST_CASE ("markup: notes.json keeps the import snapshot beside the edited marker set (C3)")
+{
+    auto dir = scratchDirectory ("markup-notes-import");
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, \"endFrame\": 19200, "
+        "\"label\": \"Song A\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, markersJson, true);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    SourceSnapshot snapshot (dir);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    REQUIRE (session.getMarkers().size() == 2);
+    REQUIRE (session.addMarker (0.35)); // authored ON TOP of the imported pair
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 3);
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    REQUIRE (notes.getDynamicObject() != nullptr);
+
+    // `markers` = the engine set (imported pair + the authored point).
+    const auto* audit = notes.getDynamicObject()->getProperty ("markers").getArray();
+    REQUIRE (audit != nullptr);
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    CHECK (audit->size() == 3);
+    CHECK (prop (audit->getReference (2), "kind").toString() == "point");
+
+    // `importMarkers` = the manifest's snapshot, untouched by authoring.
+    const auto* imported = notes.getDynamicObject()->getProperty ("importMarkers").getArray();
+    REQUIRE (imported != nullptr);
+    REQUIRE (imported->size() == 2);
+    CHECK (prop (imported->getReference (0), "id").toString() == "m-1");
+    CHECK (prop (imported->getReference (0), "kind").toString() == "point");
+    CHECK ((juce::int64) prop (imported->getReference (0), "startFrame") == 4800);
+    CHECK (prop (imported->getReference (1), "id").toString() == "m-2");
+    CHECK (prop (imported->getReference (1), "kind").toString() == "region");
+    CHECK ((juce::int64) prop (imported->getReference (1), "startFrame") == 9600);
+    CHECK ((juce::int64) prop (imported->getReference (1), "endFrame") == 19200);
+
+    // D33: the copy is written, never read back — the engine is the source of truth.
+    CHECK (notes.getDynamicObject()->getProperty ("markersWrittenAt").toString().isNotEmpty());
+    CHECK (snapshot.unchanged (dir));
 
     session.close();
 }

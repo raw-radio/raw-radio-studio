@@ -6,13 +6,18 @@ Builds a synthetic concert-master project (4 mono 24-bit/48 kHz WAVs +
 then asserts:
   * the valid project exits 0 and prints a parseable JSON report (`ok: true`),
   * a broken manifest (schemaVersion 2) exits non-zero,
-  * `--verify` writes NOTHING into the project (no `studio/`, no sidecar).
+  * `--verify` writes NOTHING into the project (no `studio/`, no sidecar),
+  * C3: `--add-marker`/`--add-region` author through the Session API and the
+    next `--verify` accepts the authored session without changing a byte of
+    `studio/`; `--verify --add-marker` is a usage error (exit 2); the raw cm
+    side (`raw/`) stays bit-identical.
 
 Exit code 0 = all checks passed (or the application binary was not built — an
 explicit SKIP); 1 = a check failed. Used by CTest on the build machines;
 requires only the pinned Python 3 standard library.
 """
 
+import hashlib
 import json
 import os
 import struct
@@ -200,6 +205,137 @@ def check_recorded_session(binary: str, tmp: str) -> int:
     return 0
 
 
+def sha256_tree(root: str) -> str:
+    """Order-independent digest of every file under `root` (relative path + bytes)."""
+    digest = hashlib.sha256()
+
+    for base, _dirs, files in os.walk(root):
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            digest.update(os.path.relpath(path, root).encode("utf-8"))
+            with open(path, "rb") as handle:
+                digest.update(handle.read())
+
+    return digest.hexdigest()
+
+
+def stat_pair(path: str):
+    """mtime + size: enough to catch a rewrite, not just a changed filename."""
+    stat = os.stat(path)
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def check_headless_authoring(binary: str, tmp: str) -> int:
+    """C3: headless authoring flags + a read-only `--verify` on the result."""
+    root = os.path.join(tmp, "authored-project")
+    write_project(root, ["mic_1", "room_l"])
+
+    raw_before = sha256_tree(os.path.join(root, "raw"))
+
+    authored = subprocess.run(
+        [binary, "--open-project", root, "--add-marker", "0.2",
+         "--add-region", "0.05:0.15"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if authored.returncode != 0:
+        print(f"authoring: expected exit 0, got {authored.returncode}", file=sys.stderr)
+        print(authored.stdout, authored.stderr, file=sys.stderr)
+        return 1
+    if "authored:" not in authored.stdout:
+        print("authoring: no 'authored:' counters in the summary", file=sys.stderr)
+        print(authored.stdout, file=sys.stderr)
+        return 1
+
+    studio = os.path.join(root, "studio")
+    notes_path = os.path.join(studio, "notes.json")
+    edit_path = os.path.join(studio, "session.tracktionedit")
+
+    for path in (notes_path, edit_path):
+        if not os.path.isfile(path):
+            print(f"authoring: missing {path}", file=sys.stderr)
+            return 1
+
+    with open(notes_path, encoding="utf-8") as handle:
+        notes = json.load(handle)
+
+    markers = notes.get("markers") or []
+    imported = notes.get("importMarkers") or []
+
+    # 2 imported (1 point + 1 region) + 1 authored point + 1 authored region.
+    if len(markers) != 4 or len(imported) != 2:
+        print(f"authoring: unexpected marker sets {markers} / {imported}", file=sys.stderr)
+        return 1
+
+    kinds = sorted(entry.get("kind") for entry in markers)
+
+    if kinds != ["point", "point", "region", "region"]:
+        print(f"authoring: unexpected marker kinds {kinds}", file=sys.stderr)
+        return 1
+
+    if not notes.get("markersWrittenAt"):
+        print("authoring: markersWrittenAt is empty", file=sys.stderr)
+        return 1
+
+    # `--verify` on the AUTHORED session: ok, and nothing in studio/ is touched.
+    before = (stat_pair(notes_path), stat_pair(edit_path))
+
+    verified = subprocess.run(
+        [binary, "--open-project", root, "--verify"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if verified.returncode != 0:
+        print(f"authored verify: expected exit 0, got {verified.returncode}", file=sys.stderr)
+        print(verified.stdout, verified.stderr, file=sys.stderr)
+        return 1
+
+    report = parse_json_report(verified.stdout)
+
+    if report.get("ok") is not True:
+        print(f"authored verify: ok is false: {report}", file=sys.stderr)
+        return 1
+    if report.get("checks", {}).get("markersMatch") is not True:
+        print(f"authored verify: markersMatch is false: {report}", file=sys.stderr)
+        return 1
+    if report.get("importedMarkers") != 2:
+        print(f"authored verify: importedMarkers != 2: {report}", file=sys.stderr)
+        return 1
+    if report.get("markers") != 2 or report.get("regions") != 2:
+        print(f"authored verify: unexpected counts: {report}", file=sys.stderr)
+        return 1
+
+    after = (stat_pair(notes_path), stat_pair(edit_path))
+
+    if before != after:
+        print("--verify rewrote studio/ on an authored session", file=sys.stderr)
+        return 1
+
+    # `--verify` + authoring is refused as a usage error (exit 2), no writes.
+    clash = subprocess.run(
+        [binary, "--open-project", root, "--verify", "--add-marker", "0.1"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if clash.returncode != 2:
+        print(f"--verify --add-marker: expected exit 2, got {clash.returncode}", file=sys.stderr)
+        print(clash.stdout, clash.stderr, file=sys.stderr)
+        return 1
+    if (stat_pair(notes_path), stat_pair(edit_path)) != after:
+        print("--verify --add-marker wrote into studio/", file=sys.stderr)
+        return 1
+
+    # FR-CM-3: the cm side never changes during authoring or verification.
+    if sha256_tree(os.path.join(root, "raw")) != raw_before:
+        print("authoring changed the raw cm project", file=sys.stderr)
+        return 1
+
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check_open_project_verify.py <raw-radio-studio binary>", file=sys.stderr)
@@ -251,6 +387,12 @@ def main() -> int:
         if os.path.exists(os.path.join(project, "studio")):
             print("--verify wrote <root>/studio/", file=sys.stderr)
             return 1
+
+        # C3: headless authoring flags, then a read-only verify of the result.
+        status = check_headless_authoring(binary, tmp)
+
+        if status != 0:
+            return status
 
         # A broken manifest (v2 is out of scope) must fail with a non-zero exit.
         with open(manifest, encoding="utf-8") as handle:

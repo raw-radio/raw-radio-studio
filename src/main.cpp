@@ -75,6 +75,13 @@ namespace
     //                                         the real input device and stop after
     //                                         `--seconds` (Epic 9 R2-A1 hardware
     //                                         acceptance).
+    //   * `--open-project <dir> [--verify] [--add-marker <s>]... [--add-region <a:b>]...`
+    //                                         open a cm session/recording headlessly;
+    //                                         `--verify` is read-only and prints a
+    //                                         JSON report (exit 0/1), while the
+    //                                         authoring flags add markers/regions
+    //                                         through the Session API (C3; never with
+    //                                         `--verify`, that is exit 2).
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -724,9 +731,17 @@ namespace
           `studio/`, no lock, no sidecar), print one JSON object and exit 0/1 on a
           structural mismatch. Tracktion's own engine diagnostics (settings/device
           lines) may precede it on stdout; the JSON object is the final output.
-        * without `--verify`: open for real (persisting `<root>/studio/`) and print
-          a human summary - the same path the UI action takes. */
-    int runOpenConcertProject (const juce::String& path, bool verify)
+          Marker check (C3): every IMPORT marker must be represented in the engine
+          by the same kind and a start within one frame; the label is not compared
+          (renaming an imported marker is legitimate authoring), and authored extra
+          markers are fine — so a marked-up session still verifies.
+        * without `--verify`: open for real (persisting `<root>/studio/`), apply the
+          `--add-marker <seconds>` / `--add-region <start:end>` flags (each one
+          authoring operation through the Session API), then print a human summary -
+          the same path the UI action takes. */
+    int runOpenConcertProject (const juce::String& path, bool verify,
+                               const juce::StringArray& addMarkers,
+                               const juce::StringArray& addRegions)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -747,6 +762,78 @@ namespace
         {
             std::cerr << "error: " << session.getLastError() << std::endl;
             return 1;
+        }
+
+        // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
+        // call per flag (each is one undo step and persists itself). `--verify` never
+        // reaches here: the argument parser refuses that combination, so verification
+        // stays strictly read-only.
+        int addedMarkers = 0;
+        int addedRegions = 0;
+
+        if (! verify && (! addMarkers.isEmpty() || ! addRegions.isEmpty()))
+        {
+            auto parseSeconds = [] (const juce::String& text, double& out)
+            {
+                const auto trimmed = text.trim();
+
+                if (trimmed.isEmpty() || ! trimmed.containsOnly ("0123456789.:+-eE"))
+                    return false;
+
+                out = trimmed.getDoubleValue();
+                return std::isfinite (out);
+            };
+
+            for (auto& value : addMarkers)
+            {
+                double seconds = 0.0;
+
+                if (! parseSeconds (value, seconds))
+                {
+                    std::cerr << "error: --add-marker needs a time in seconds, got \""
+                              << value << "\"\n"
+                              << "usage: --add-marker <seconds>  (repeatable)\n";
+                    return 2;
+                }
+
+                if (! session.addMarker (seconds))
+                {
+                    std::cerr << "error: " << session.getLastError() << std::endl;
+                    return 1;
+                }
+
+                ++addedMarkers;
+            }
+
+            for (auto& value : addRegions)
+            {
+                juce::StringArray bounds;
+                bounds.addTokens (value, ":", "");
+                double start = 0.0;
+                double end = 0.0;
+
+                if (bounds.size() != 2 || ! parseSeconds (bounds[0], start)
+                    || ! parseSeconds (bounds[1], end))
+                {
+                    std::cerr << "error: --add-region needs <start:end> in seconds, got \""
+                              << value << "\"\n"
+                              << "usage: --add-region <start:end>  (repeatable)\n";
+                    return 2;
+                }
+
+                if (! session.addRegion (start, end))
+                {
+                    std::cerr << "error: " << session.getLastError() << std::endl;
+                    return 1;
+                }
+
+                ++addedRegions;
+            }
+
+            // Each authoring call already saved the edit and refreshed the audit copy;
+            // one explicit pass keeps the flag contract ("save + notes") literal.
+            session.save();
+            session.writeMarkerAuditCopy();
         }
 
         const auto markers = session.getMarkers();
@@ -791,6 +878,10 @@ namespace
                       << "\n  edit:          " << session.getEditFile().getFullPathName()
                       << std::endl;
 
+            if (addedMarkers > 0 || addedRegions > 0)
+                std::cout << "  authored:      " << addedMarkers << " marker(s), "
+                          << addedRegions << " region(s)" << std::endl;
+
             for (int i = 0; i < session.getNumAudioTracks(); ++i)
             {
                 const auto clips = session.getClips (i);
@@ -831,7 +922,36 @@ namespace
                 nothingArmed = false;
         }
 
-        const bool markersMatch = markers.size() == project.getMarkers().size();
+        // C3: every IMPORT marker must be represented in the engine by the same KIND
+        // and a start within one frame (the 48 kHz authoring grid). The label is NOT
+        // compared (renaming an imported marker is legitimate authoring), and extra
+        // authored markers are fine — so a marked-up session verifies instead of
+        // failing on "counts differ".
+        bool markersMatch = true;
+        const auto markerRate = session.getMarkerSampleRate();
+
+        for (auto& source : project.getMarkers())
+        {
+            bool found = false;
+
+            for (auto& engineMarker : markers)
+            {
+                if (engineMarker.isRegion != source.isRegion())
+                    continue;
+
+                const auto engineFrame = (juce::int64) std::llround (engineMarker.startSeconds
+                                                                     * markerRate);
+
+                if (std::llabs (engineFrame - source.startFrame) <= 1)
+                {
+                    found = true;
+                    break;
+                }
+            }
+
+            if (! found)
+                markersMatch = false;
+        }
         bool linkGroupsValid = true;
 
         for (auto& group : groups)
@@ -857,6 +977,7 @@ namespace
         root->setProperty ("tracks", session.getNumAudioTracks());
         root->setProperty ("markers", (int) markers.size() - regions);
         root->setProperty ("regions", regions);
+        root->setProperty ("importedMarkers", (int) project.getMarkers().size());
         root->setProperty ("linkGroups", (int) groups.size());
         root->setProperty ("studioDir", session.getStudioDirectory().getFullPathName());
         root->setProperty ("editFile", session.getEditFile().getFullPathName());
@@ -2270,14 +2391,51 @@ int main (int argc, char* argv[])
     {
         const auto index = args.indexOf ("--open-project");
 
+        const juce::String usage =
+            "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
+            "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
+            "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
+            "  --add-marker/--add-region:   author markers after opening (not with --verify)\n";
+
         if (index + 1 >= args.size())
         {
-            std::cerr << "error: usage: --open-project <project-or-recording-dir> [--verify]  "
-                         "(--verify: read-only, prints a JSON report and exits 0/1)\n";
+            std::cerr << usage;
             return 2;
         }
 
-        return runOpenConcertProject (args[index + 1], args.contains ("--verify"));
+        juce::StringArray addMarkers;
+        juce::StringArray addRegions;
+
+        for (int i = 0; i < args.size(); ++i)
+        {
+            const bool isMarker = args[i] == "--add-marker";
+            const bool isRegion = args[i] == "--add-region";
+
+            if (! isMarker && ! isRegion)
+                continue;
+
+            if (i + 1 >= args.size())
+            {
+                std::cerr << usage;
+                return 2;
+            }
+
+            (isMarker ? addMarkers : addRegions).add (args[i + 1]);
+            ++i; // the value does not parse as a flag
+        }
+
+        const auto verify = args.contains ("--verify");
+
+        // C3: authoring flags WRITE into the project; `--verify` is strictly
+        // read-only, so the combination is a usage error (exit 2), not a write.
+        if (verify && (! addMarkers.isEmpty() || ! addRegions.isEmpty()))
+        {
+            std::cerr << "error: --verify cannot be combined with --add-marker/--add-region\n"
+                      << usage;
+            return 2;
+        }
+
+        return runOpenConcertProject (args[index + 1], verify, addMarkers, addRegions);
     }
 
     if (args.contains ("--selftest-concert-session"))

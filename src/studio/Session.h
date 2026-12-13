@@ -333,6 +333,14 @@ namespace rrs
             Undo brings the marker back with its name, kind and bounds. */
         bool removeMarker (int markerId);
 
+        /** Writes/refreshes the cm audit copy (`<root>/studio/notes.json`) from the
+            current session: `markers` is the EDIT's set, `importMarkers` the import
+            snapshot, `markersWrittenAt` an UTC stamp. Concert/recording sessions only
+            (a no-op otherwise — an ordinary session's sidecar belongs to another
+            writer). The authoring calls refresh it themselves; the headless
+            `--add-marker`/`--add-region` path calls it once after its flags. */
+        void writeMarkerAuditCopy();
+
         //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
         // the Epic 1 API)
@@ -1571,8 +1579,15 @@ namespace rrs
 
         /** Writes `<studio>/notes.json` (provenance, role→track map, markers,
             link groups). Best-effort: a failure sets the status error, it never
-            aborts an otherwise valid open. */
+            aborts an otherwise valid open. `markers` is the marker set of the EDIT
+            (the source of truth, D33) and `importMarkers` the import snapshot. */
         bool writeStudioNotes();
+
+        /** The marker set of the edit as the audit copy stores it:
+            `{ id, kind, label, startFrame, endFrame, startSeconds, endSeconds,
+            source: "editor" }` at `getMarkerSampleRate()`. A point's `endFrame` is
+            one frame after its start (the engine's one-sample length). */
+        juce::Array<juce::var> markerAuditVar() const;
 
 
         /** True when the track is a MIDI/instrument track (Epic 5 marker). */

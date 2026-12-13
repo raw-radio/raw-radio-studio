@@ -615,6 +615,13 @@ namespace rrs
         juce::Array<juce::var> markersCopy (markers);
         object->setProperty ("markers", markersCopy);
 
+        juce::Array<juce::var> importMarkersCopy (importMarkers);
+        object->setProperty ("importMarkers", importMarkersCopy);
+
+        // Empty in an older file: still written (as an empty string), so a reader
+        // can tell "no marker write yet" from "this build never knew the field".
+        object->setProperty ("markersWrittenAt", markersWrittenAt);
+
         juce::Array<juce::var> linkGroupsCopy (linkGroups);
         object->setProperty ("linkGroups", linkGroupsCopy);
 
@@ -683,7 +690,13 @@ namespace rrs
 
         copyArray (value, "tracks", notes.tracks);
         copyArray (value, "markers", notes.markers);
+        copyArray (value, "importMarkers", notes.importMarkers);
         copyArray (value, "linkGroups", notes.linkGroups);
+
+        // Backwards compatible: a notes.json written before `markersWrittenAt`
+        // existed simply has no such key (empty stays empty), and a file without
+        // `importMarkers` reads as an empty snapshot.
+        readString (value, "markersWrittenAt", notes.markersWrittenAt);
 
         if (auto* warnings = arrayMember (value, "warnings"))
             for (auto& warning : *warnings->getArray())

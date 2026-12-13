@@ -8209,3 +8209,32 @@ TEST_CASE ("marker list: the Delete gate is a pure predicate over every conditio
     // Every single unmet condition blocks on its own (the gate is a conjunction).
     CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::none, false, false, true, true));
 }
+
+// C3 (audit copy): `notes.json` gained `importMarkers` + `markersWrittenAt`. A file
+// written before those existed must still read (missing keys -> empty), and the new
+// fields must round-trip.
+TEST_CASE ("studio notes: an older notes.json without the marker fields still reads (C3)")
+{
+    using rrs::StudioProject;
+
+    const auto old = juce::JSON::parse (juce::String (
+        "{ \"version\": 1, \"sourceKind\": \"concert-project\", \"slug\": \"old\", "
+        "\"markers\": [ { \"id\": \"m-1\", \"kind\": \"point\", \"label\": \"A\" } ] }"));
+
+    StudioProject::Notes notes;
+    juce::String error;
+    REQUIRE (StudioProject::Notes::fromVar (old, notes, error));
+    CHECK (error.isEmpty());
+    REQUIRE (notes.markers.size() == 1);
+    CHECK (notes.importMarkers.isEmpty());
+    CHECK (notes.markersWrittenAt.isEmpty());
+
+    notes.importMarkers.add (juce::var (new juce::DynamicObject()));
+    notes.markersWrittenAt = "2026-12-13T10:00:00Z";
+
+    StudioProject::Notes reread;
+    REQUIRE (StudioProject::Notes::fromVar (notes.toVar(), reread, error));
+    CHECK (reread.markers.size() == 1);
+    CHECK (reread.importMarkers.size() == 1);
+    CHECK (reread.markersWrittenAt == "2026-12-13T10:00:00Z");
+}

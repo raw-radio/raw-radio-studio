@@ -205,6 +205,17 @@ namespace rrs
                 if (auto* value = dynamic->getProperties().getVarPointer (juce::Identifier (name)))
                     out = value->toString();
         }
+
+        /** UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) for the audit copy's marker stamp.
+            JUCE has no UTC field accessor, so the instant is shifted by the local UTC
+            offset and formatted: localtime (t + offset) == gmtime (t). */
+        juce::String utcNowIso8601()
+        {
+            const auto now = juce::Time::getCurrentTime();
+            const juce::Time shifted (now.toMilliseconds()
+                                      + juce::int64 (now.getUTCOffsetSeconds()) * 1000);
+            return shifted.formatted ("%Y-%m-%dT%H:%M:%SZ");
+        }
     }
 
     //==============================================================================
@@ -2521,6 +2532,12 @@ namespace rrs
         // .tracktionedit (FR-CM-4); the change message lets every listener refresh.
         ++markerRevision;
         save();
+
+        // C3: the audit copy must show the CURRENT set — `studio/notes.json` takes
+        // `markers` from the Edit, so an authoring action refreshes it here (concert
+        // and recording sessions only; an ordinary session has no cm sidecar).
+        writeMarkerAuditCopy();
+
         sendChangeMessage();
     }
 
@@ -2775,6 +2792,52 @@ namespace rrs
         return true;
     }
 
+    juce::Array<juce::var> Session::markerAuditVar() const
+    {
+        juce::Array<juce::var> result;
+        const auto sampleRate = getMarkerSampleRate();
+
+        for (auto& marker : getMarkers())
+        {
+            const auto startFrame = (juce::int64) std::llround (marker.startSeconds * sampleRate);
+
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+            object->setProperty ("id", marker.markerId);
+            object->setProperty ("kind", marker.isRegion ? "region" : "point");
+            object->setProperty ("label", marker.name);
+            object->setProperty ("startFrame", startFrame);
+            // A point's length is exactly one sample (Session::addMarker), so its end
+            // is one frame past the start; a region carries its real end.
+            object->setProperty ("endFrame", marker.isRegion
+                                                 ? (juce::int64) std::llround (marker.endSeconds * sampleRate)
+                                                 : startFrame + 1);
+            object->setProperty ("startSeconds", marker.startSeconds);
+            object->setProperty ("endSeconds", marker.isRegion ? marker.endSeconds
+                                                               : marker.startSeconds);
+            object->setProperty ("source", "editor");
+            result.add (juce::var (object.get()));
+        }
+
+        return result;
+    }
+
+    void Session::writeMarkerAuditCopy()
+    {
+        // An IMPORTED concert/recording session: the full notes writer owns the file
+        // and now takes `markers` from the Edit, so the copy follows authoring.
+        if (studioProject != nullptr)
+        {
+            writeStudioNotes();
+            return;
+        }
+
+        // A LIVE concert recording (`studioProject` is null on that path): its own
+        // writer merges the marker block into `<root>/studio/notes.json`. An ordinary
+        // session has no cm sidecar (its take-sidecar shape is another writer's) and
+        // this call is a no-op there.
+        writeConcertRecordingNotes();
+    }
+
     bool Session::writeStudioNotes()
     {
         if (studioProject == nullptr)
@@ -2822,6 +2885,14 @@ namespace rrs
         // the Edit stays the source of truth and the copy is never read back (D33).
         notes.routing = routingAuditVar();
 
+        // C3: `markers` is the marker set OF THE EDIT (the source of truth, D33),
+        // refreshed by every authoring action — not the import snapshot, which used
+        // to make authored markup invisible to the audit copy. `importMarkers` keeps
+        // the manifest's `edits.markers` as the pre-authoring record in its original
+        // shape; the copy is written, never read back.
+        notes.markers = markerAuditVar();
+        notes.markersWrittenAt = utcNowIso8601();
+
         for (auto& marker : project.getMarkers())
         {
             juce::DynamicObject::Ptr object (new juce::DynamicObject());
@@ -2834,7 +2905,7 @@ namespace rrs
             object->setProperty ("endSeconds", marker.isRegion()
                                                    ? marker.endSeconds (project.getSampleRate())
                                                    : marker.startSeconds (project.getSampleRate()));
-            notes.markers.add (juce::var (object.get()));
+            notes.importMarkers.add (juce::var (object.get()));
         }
 
         for (auto& group : linkGroups)
@@ -3718,6 +3789,13 @@ namespace rrs
         // sessions) never ran and the routing vanished with the session.
         notes.routing = routingAuditVar();
 
+        // C3: `markers` is the marker set OF THE EDIT (authored markup included) —
+        // this writer owns it now. An `importMarkers` snapshot on disk belongs to the
+        // import and is carried over untouched (a live session has no import snapshot
+        // to reproduce); see the merge below.
+        notes.markers = markerAuditVar();
+        notes.markersWrittenAt = utcNowIso8601();
+
         // An EMPTY model means "this session has not adopted one yet", so an existing
         // `inputTrackModel` in the file (written by an earlier import / an earlier state)
         // is deliberately LEFT ALONE: the audit copy must never lose a block because a
@@ -3825,7 +3903,7 @@ namespace rrs
                 for (auto& property : source->getProperties())
                 {
                     const auto name = property.name.toString();
-                    const bool isDataBlock = name == "tracks" || name == "markers"
+                    const bool isDataBlock = name == "tracks" || name == "importMarkers"
                                           || name == "linkGroups";
 
                     if (keepUnreadDataBlocks && isDataBlock && isEmptyArray (property.value))
@@ -5163,6 +5241,11 @@ namespace rrs
         // session (that is what used to reset the UI's warning bookkeeping).
         ++markerRevision;
         save();
+
+        // C3: an undone/redone marker edit changes the SET, so the audit copy follows
+        // (no-op outside concert/recording sessions).
+        writeMarkerAuditCopy();
+
         sendChangeMessage();
         return true;
     }
@@ -5177,6 +5260,7 @@ namespace rrs
         // See undo(): a redone marker edit has to reach the timeline's marker cache.
         ++markerRevision;
         save();
+        writeMarkerAuditCopy();
         sendChangeMessage();
         return true;
     }
