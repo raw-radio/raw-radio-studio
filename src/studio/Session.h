@@ -59,7 +59,8 @@ namespace rrs
             session"), deletes any autosave temp version and clears the startup
             sentinel so a deliberately-closed project leaves no stale recovery
             state. The caller is responsible for warning about unsaved changes
-            first. */
+            first. Also bumps `getMarkerRevision()`: the closed marker set is gone,
+            so a cache keyed by the revision must rebuild (and draw nothing). */
         void close();
 
         /** True when the current edit has edits not yet written to the session
@@ -224,11 +225,11 @@ namespace rrs
             `getMarkerRevision()`). */
         int getSessionSerial() const noexcept { return sessionSerial; }
 
-        /** Revision of the marker/region set: bumps on every marker authoring call and
-            on undo/redo (an undone edit can add, move or remove a marker). Monotonic and
-            never reset — an open does not rewind it, so a cache keyed by it can never
-            believe stale markers are current. The timeline rebuilds its marker cache off
-            this, NOT off the session identity. */
+        /** Revision of the marker/region set: bumps on every marker authoring call, on
+            undo/redo (an undone edit can add, move or remove a marker) and on close (the
+            closed session's set is gone). Monotonic and never reset — an open does not
+            rewind it, so a cache keyed by it can never believe stale markers are current.
+            The timeline rebuilds its marker cache off this, NOT off the session identity. */
         int getMarkerRevision() const noexcept { return markerRevision; }
 
         /** True when the current session came from a concert-master session. */
@@ -279,6 +280,13 @@ namespace rrs
 
         /** All engine markers on the open edit, ordered by position. */
         std::vector<MarkerInfo> getMarkers() const;
+
+        /** The sample rate markers/regions are authored and classified at: the cm
+            project's rate, else 48000; never the device rate. Exposed because the
+            panel's "Make region" gate (`markers::isUsableRegionSpan`) must use the
+            SAME rate the authoring call does — gating on the live device would grey
+            the button out on exactly what `addRegion` would accept (and vice versa). */
+        double getMarkerSampleRate() const;
 
         //==============================================================================
         // Marker & region authoring (Epic 9 markup — the panel's P2–P5)
@@ -1794,12 +1802,6 @@ namespace rrs
 
         /** Sticky reason of a deferred save that failed while a session was replaced. */
         juce::String pendingSaveError;
-
-        /** The sample rate marker lengths are expressed in — the imported concert
-            rate when there is one, else 48 kHz (the project default). Deliberately
-            the SAME choice `getMarkers()` classifies a point by, so a point created
-            here reads back as a point there, independent of the live device. */
-        double getMarkerSampleRate() const;
 
         /** The engine marker with this ID on the open edit, or nullptr. BORROWED: it is
             owned by the Edit's marker track and dies at `removeFromParent()`, at an

@@ -33,6 +33,7 @@
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/MarkerLayout.h"
+#include "ui/MarkerListPanel.h"
 #include "ui/MeterPanel.h"
 #include "ui/CompactMeters.h"
 #include "ui/PluginBrowser.h"
@@ -352,6 +353,10 @@ namespace rrs
         PluginBrowser pluginBrowser { pluginHost, session };
         RoutingPanel routingPanel { session };
 
+        /** Epic 9 markup: the marker/region list. It AUTHORS through the Session;
+            the ruler only keeps drawing them (gestures unchanged). */
+        MarkerListPanel markerListPanel { session };
+
         /** Epic 5: piano-roll MIDI editor overlay. */
         PianoRollPanel pianoRoll { session };
 
@@ -381,6 +386,7 @@ namespace rrs
         BrandButton stemsButton { "Export stems" };
         BrandButton pluginsButton { "Plugins" };
         BrandButton routingButton { "Routing" };
+        BrandButton markupButton { "Markup" };
         BrandButton addTrackButton { "Add track" }, removeTrackButton { "Remove track" };
         BrandButton midiTrackButton { "MIDI track" };
         BrandButton pianoRollButton { "Piano roll" };

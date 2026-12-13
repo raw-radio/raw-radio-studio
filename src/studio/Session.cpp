@@ -2532,6 +2532,15 @@ namespace rrs
             return false;
         }
 
+        // T9: a non-finite time (NaN/Inf) would poison the clip's ValueTree and the
+        // saved file, so it is refused here - before any transaction, save or
+        // revision bump (nothing changes at all).
+        if (! std::isfinite (atSeconds))
+        {
+            lastError = "The marker position is not a finite number.";
+            return false;
+        }
+
         if (edit->getMarkerTrack() == nullptr)
         {
             lastError = "This session has no marker track.";
@@ -2573,6 +2582,14 @@ namespace rrs
         if (edit == nullptr)
         {
             lastError = "No open session.";
+            return false;
+        }
+
+        // T9: see addMarker - both bounds are checked BEFORE the clamp/swap, where a
+        // NaN would make `end < start` and `jmax` behave unpredictably.
+        if (! std::isfinite (startSeconds) || ! std::isfinite (endSeconds))
+        {
+            lastError = "The region bounds are not finite numbers.";
             return false;
         }
 
@@ -2684,6 +2701,13 @@ namespace rrs
         if (marker == nullptr)
         {
             lastError = "No such marker.";
+            return false;
+        }
+
+        // T9: a non-finite target is refused like in addMarker (no transaction, no save).
+        if (! std::isfinite (startSeconds))
+        {
+            lastError = "The marker position is not a finite number.";
             return false;
         }
 
@@ -7438,6 +7462,15 @@ namespace rrs
 
         if (edit == nullptr)
             return;
+
+        // F1: the marker set of the closed session is gone, so a cache keyed by
+        // `(sessionSerial, markerRevision)` must not keep drawing it. The serial stays
+        // (a close is not a new session) and the revision is monotonic, so bumping it
+        // here is the ONE signal every marker consumer already listens to:
+        // `MainComponent::refreshMarkerCache` rebuilds (and pushes an empty set to the
+        // ruler) on the next paint, and the paint path only reads `markerSpans`. No
+        // second "clear" flag is needed — and `getMarkers()` is empty from here on.
+        ++markerRevision;
 
         stopTimer();
         detachMeters();

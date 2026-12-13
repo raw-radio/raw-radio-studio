@@ -151,7 +151,7 @@ namespace rrs
                               &saveAsButton,
                               &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &routingButton,
+                              &stemsButton, &pluginsButton, &routingButton, &markupButton,
                               &addTrackButton, &removeTrackButton,
                               &midiTrackButton, &pianoRollButton,
                               &settingsButton, &aboutButton,
@@ -168,6 +168,7 @@ namespace rrs
         // Epic 3 overlays (hidden until their action button is pressed).
         addChildComponent (pluginBrowser);
         addChildComponent (routingPanel);
+        addChildComponent (markerListPanel);
         pluginBrowser.onClose = [this] { pluginBrowser.setVisible (false); };
 
         // The plugin browser's Track combo follows the timeline selection (never
@@ -183,6 +184,12 @@ namespace rrs
                         + "\" for the instrument - your input track and its monitoring are untouched.");
         };
         routingPanel.onClose = [this] { routingPanel.setVisible (false); };
+
+        // Epic 9 markup: the overlay authors markers/regions; refusals and invalid
+        // inline edits go to the status line (the same channel the Inputs panel uses).
+        markerListPanel.onClose = [this] { markerListPanel.setVisible (false); };
+        markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
+                                          { showStatus (message, isError); });
 
         // Epic 5 piano-roll editor overlay.
         addChildComponent (pianoRoll);
@@ -272,6 +279,11 @@ namespace rrs
         routingButton.setIconName ("headphones");
         routingButton.setIconOnly (true);
         routingButton.setTooltip ("Routing & software cue mixes (outputs, sends, submixes)");
+        // Epic 9 markup: the marker/region list. The ruler keeps seek/scrub and
+        // Shift+drag selection; this is where markup is authored and edited.
+        markupButton.setIconName ("bookmark-simple");
+        markupButton.setIconOnly (true);
+        markupButton.setTooltip ("Markers & regions (markup)");
         stemsButton.setIconName ("download-simple");
         stemsButton.setTooltip ("Export stems: one 24-bit WAV per track plus the master mix, "
                                 "written into a folder you choose");
@@ -451,6 +463,16 @@ namespace rrs
                 routingPanel.refresh();
 
             toggleOverlay (routingPanel);
+        };
+        markupButton.onClick = [this]
+        {
+            if (session.getEdit() == nullptr)
+                return;
+
+            if (! markerListPanel.isVisible())
+                markerListPanel.refresh();
+
+            toggleOverlay (markerListPanel);
         };
         addTrackButton.onClick  = [this]
         {
@@ -823,7 +845,7 @@ namespace rrs
 
         for (auto* button : { &saveButton, &saveAsButton, &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &routingButton,
+                              &stemsButton, &pluginsButton, &routingButton, &markupButton,
                               &armButton, &recordButton, &playButton, &stopButton, &goToStartButton,
                               &monitorButton, &metronomeButton })
             button->setEnabled (hasEdit && ! busy);
@@ -838,6 +860,7 @@ namespace rrs
             pluginBrowser.setVisible (false);
             routingPanel.setVisible (false);
             pianoRoll.setVisible (false);
+            markerListPanel.setVisible (false);
         }
 
         // Epic 5: MIDI track + piano-roll actions and the MIDI input selector.
@@ -1067,6 +1090,7 @@ namespace rrs
         pianoRoll.open (track, clip);
         pluginBrowser.setVisible (false);
         routingPanel.setVisible (false);
+        markerListPanel.setVisible (false);
         pianoRoll.toFront (false);
         resized();
         showStatus ("Piano roll open. Click to add notes; add a synth via Plugins > Instrument to hear them.");
@@ -1606,6 +1630,12 @@ namespace rrs
 
             self->inputsTracksPanel.setVisible (false);
 
+            // The markup panel describes the session that is now gone: hide it and drop
+            // its rows (the ruler's cache is invalidated by the revision bump in
+            // `Session::close()`).
+            self->markerListPanel.setVisible (false);
+            self->markerListPanel.clear();
+
             // The closed session's rows must not survive into the next one (they would
             // be stale shells until the next open rebuild) — review P0 #1.
             self->inputsTracksPanel.refreshStructure();
@@ -2144,6 +2174,7 @@ namespace rrs
         pluginBrowser.setVisible (false);
         routingPanel.setVisible (false);
         pianoRoll.setVisible (false);
+        markerListPanel.setVisible (false);
 
         panel.setVisible (true);
         panel.toFront (false);
@@ -3527,7 +3558,7 @@ namespace rrs
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
-        if (pluginBrowser.isVisible() || routingPanel.isVisible())
+        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible())
         {
             auto overlay = getLocalBounds().reduced (20);
             const auto w = juce::jmin (780, overlay.getWidth());
@@ -3535,6 +3566,7 @@ namespace rrs
             auto r = juce::Rectangle<int> (w, h).withCentre (overlay.getCentre());
             pluginBrowser.setBounds (r);
             routingPanel.setBounds (r);
+            markerListPanel.setBounds (r);
         }
 
         // Epic 5: the piano roll uses almost the whole window (it needs room for
@@ -5635,7 +5667,7 @@ namespace rrs
         };
 
         // Groups: [New][Open][Concert][Save][Save As] · [Close][Import][Normalize]
-        // [Export][Export region][Clear region][Stems][Plugins][Routing]
+        // [Export][Export region][Clear region][Stems][Plugins][Routing][Markup]
         // [Add track][Remove track][MIDI track][Piano roll] · [Settings][About]
         // - all icon-only now. ONE array carries the group of each button: two
         // parallel arrays previously drifted (20 buttons vs 19 groups) and read
@@ -5652,6 +5684,7 @@ namespace rrs
             { &closeButton, 1 }, { &importButton, 1 }, { &normaliseButton, 1 },
             { &exportButton, 1 }, { &exportRegionButton, 1 }, { &clearRegionButton, 1 },
             { &stemsButton, 1 }, { &pluginsButton, 1 }, { &routingButton, 1 },
+            { &markupButton, 1 },
             { &addTrackButton, 1 }, { &removeTrackButton, 1 },
             { &midiTrackButton, 1 }, { &pianoRollButton, 1 },
             { &settingsButton, 2 }, { &aboutButton, 2 } };

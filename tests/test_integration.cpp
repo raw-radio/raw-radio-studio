@@ -64,6 +64,8 @@ int main (int argc, char** argv)
 #include "ui/ClipWaveformDraw.h"
 #include "ui/LiveTakeThumbnails.h"
 #include "ui/MarkerLayout.h"
+#include "ui/MarkerListModel.h"
+#include "ui/MarkerListPanel.h"
 #include "ui/MixerStripMeter.h"
 #include "ui/Timeline.h"
 #include "ui/TimelineMapping.h"
@@ -80,6 +82,7 @@ int main (int argc, char** argv)
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <new>
@@ -14313,6 +14316,450 @@ TEST_CASE ("markup: authoring in a concert session never touches record.json or 
 
     CHECK (snapshot.unchanged (dir));
     CHECK (recordingState() == before);
+}
+
+//==============================================================================
+// C2 markup tests (the panel is a view over these Session calls).
+//
+// P8 on the CONCERT path: the authored set must survive close + a second
+// `openConcertSession` (the studio edit is reopened, not re-imported), with no
+// duplicates, while the recording stays read-only.
+TEST_CASE ("markup: authored markers in a concert session survive close and reopen (P8)")
+{
+    auto dir = scratchDirectory ("markup-concert-reopen");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    SourceSnapshot snapshot (dir);
+
+    AudioEngine audio (false);
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getMarkers().empty());
+
+        REQUIRE (session.addRegion (0.1, 0.3));
+        REQUIRE (session.addMarker (0.35));
+
+        auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        REQUIRE (session.setMarkerName (markers[0].markerId, "Song 1"));
+        REQUIRE (session.setMarkerName (markers[1].markerId, "Song 2 start"));
+        REQUIRE (session.save());
+
+        session.close();
+        CHECK (session.getMarkers().empty());
+    }
+
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2); // reopened, not re-imported: no duplicates
+    CHECK (markers[0].name == "Song 1");
+    CHECK (markers[0].isRegion);
+    CHECK (markers[0].startSeconds == doctest::Approx (0.1));
+    CHECK (markers[0].endSeconds == doctest::Approx (0.3));
+    CHECK (markers[1].name == "Song 2 start");
+    CHECK_FALSE (markers[1].isRegion);
+    CHECK (markers[1].startSeconds == doctest::Approx (0.35));
+
+    CHECK (snapshot.unchanged (dir)); // record.json / audiofiles untouched
+
+    session.close();
+}
+
+// T2: undoing a CLIP edit is not a new session (the warning bookkeeping keys off
+// the serial) but it can add/move/remove markers in the engine's undo state, so the
+// marker revision must move — that is what rebuilds the timeline cache.
+TEST_CASE ("markup: undoing a clip edit keeps the session serial and bumps the marker revision")
+{
+    auto dir = scratchDirectory ("markup-clip-undo");
+    const auto wavFile = writeSineWav (dir.getChildFile ("take.wav"), 48000.0, 1.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupClipUndo.tracktionedit")));
+    REQUIRE (session.importAudioFile (wavFile));
+
+    const int track = 1;
+    const auto clips = session.getClips (track);
+    REQUIRE (clips.size() == 1);
+
+    const auto serialBefore = session.getSessionSerial();
+    const auto revisionBefore = session.getMarkerRevision();
+
+    REQUIRE (session.moveClip (track, clips[0].clipIndex, 0.5));
+    REQUIRE (session.undo());
+
+    CHECK (session.getSessionSerial() == serialBefore);
+    CHECK (session.getMarkerRevision() > revisionBefore);
+
+    session.close();
+}
+
+// T3: a chain of authoring actions undoes to nothing and redoes to the SAME set.
+TEST_CASE ("markup: three adds undo to empty and redo restores the same markers")
+{
+    auto dir = scratchDirectory ("markup-undo-chain");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupChain.tracktionedit")));
+
+    REQUIRE (session.addMarker (4.0));
+    REQUIRE (session.addMarker (8.0));
+    REQUIRE (session.addRegion (12.0, 16.0));
+
+    struct Authored
+    {
+        int markerId = 0;
+        juce::String name;
+        bool isRegion = false;
+        double startSeconds = 0.0;
+        double endSeconds = 0.0;
+    };
+
+    std::vector<Authored> authored;
+
+    for (auto& marker : session.getMarkers())
+        authored.push_back ({ marker.markerId, marker.name, marker.isRegion,
+                              marker.startSeconds, marker.endSeconds });
+
+    REQUIRE (authored.size() == 3);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.undo());
+
+    CHECK (session.getMarkers().empty());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.redo());
+
+    const auto restored = session.getMarkers();
+    REQUIRE (restored.size() == authored.size());
+
+    for (size_t i = 0; i < restored.size(); ++i)
+    {
+        CHECK (restored[i].markerId == authored[i].markerId);
+        CHECK (restored[i].name == authored[i].name);
+        CHECK (restored[i].isRegion == authored[i].isRegion);
+        CHECK (restored[i].startSeconds == doctest::Approx (authored[i].startSeconds));
+        CHECK (restored[i].endSeconds == doctest::Approx (authored[i].endSeconds));
+    }
+
+    session.close();
+}
+
+// T4: a Cyrillic marker name survives save -> close -> open byte for byte (it is
+// operator data, never rewritten).
+TEST_CASE ("markup: a Cyrillic marker name survives save and reopen unchanged")
+{
+    auto dir = scratchDirectory ("markup-cyrillic");
+    const auto editFile = dir.getChildFile ("MarkupCyrillic.tracktionedit");
+
+    const auto name = juce::String::fromUTF8 ("\xd0\x9d\xd0\xb8\xd0\xba\xd0\xbe - "
+                                              "\xd1\x82\xd1\x80\xd0\xb5\xd0\xba 1");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.addMarker (1.0));
+        REQUIRE (session.setMarkerName (session.getMarkers().front().markerId, name));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.open (editFile));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 1);
+    CHECK (markers[0].name == name);
+    CHECK (std::string (markers[0].name.toRawUTF8()) == std::string (name.toRawUTF8()));
+
+    session.close();
+}
+
+// T5: two markers on the SAME time both survive the file, and the panel's row order
+// after a reopen is the total order (startSeconds, markerId) — not input order.
+TEST_CASE ("markup: two markers on one time survive save/open and order by time then id")
+{
+    auto dir = scratchDirectory ("markup-same-time");
+    const auto editFile = dir.getChildFile ("MarkupSameTime.tracktionedit");
+
+    int firstId = 0;
+    int secondId = 0;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.addMarker (5.0));
+        REQUIRE (session.addMarker (5.0));
+
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        firstId = markers[0].markerId;
+        secondId = markers[1].markerId;
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.open (editFile));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    CHECK (markers[0].startSeconds == doctest::Approx (5.0));
+    CHECK (markers[1].startSeconds == doctest::Approx (5.0));
+
+    std::vector<rrs::markers::Entry> entries;
+
+    for (auto& marker : markers)
+        entries.push_back ({ marker.markerId, marker.name, marker.isRegion,
+                             marker.startSeconds, marker.endSeconds });
+
+    const auto rows = rrs::markers::buildRows (entries);
+    REQUIRE (rows.size() == 2);
+    CHECK (rows[0].markerId == juce::jmin (firstId, secondId));
+    CHECK (rows[1].markerId == juce::jmax (firstId, secondId));
+
+    session.close();
+}
+
+// T6: the bounds rules on the real session — a fully negative span degrades to
+// nothing (refused), a negative move start clamps to 0 while a region keeps its
+// length, and a region may be WIDER than the content.
+TEST_CASE ("markup: negative bounds, a clamped move and an over-long region")
+{
+    auto dir = scratchDirectory ("markup-bounds");
+    const auto wavFile = writeSineWav (dir.getChildFile ("take.wav"), 48000.0, 2.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupBounds.tracktionedit")));
+    REQUIRE (session.importAudioFile (wavFile));
+
+    // Both bounds clamp to 0, so the span is degenerate: refused with a reason.
+    session.clearLastError();
+    CHECK_FALSE (session.addRegion (-5.0, -1.0));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().empty());
+
+    // A negative move start clamps to 0; a region's length is preserved.
+    REQUIRE (session.addRegion (2.0, 5.0));
+    const auto regionId = session.getMarkers().front().markerId;
+    REQUIRE (session.setMarkerTime (regionId, -3.0));
+    {
+        const auto moved = session.getMarkers().front();
+        CHECK (moved.markerId == regionId);
+        CHECK (moved.startSeconds == doctest::Approx (0.0));
+        CHECK (moved.endSeconds - moved.startSeconds == doctest::Approx (3.0));
+    }
+
+    // The selection may extend past the content end: accepted as wide as it is.
+    const auto sessionLength = session.getTimelineLengthSeconds();
+    REQUIRE (sessionLength > 0.0);
+    REQUIRE (session.addRegion (0.0, 2.0 * sessionLength));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+
+    bool foundWide = false;
+
+    for (auto& marker : markers)
+        if (marker.markerId != regionId)
+        {
+            foundWide = true;
+            CHECK (marker.isRegion);
+            CHECK (marker.startSeconds == doctest::Approx (0.0));
+            CHECK (marker.endSeconds == doctest::Approx (2.0 * sessionLength));
+        }
+
+    CHECK (foundWide);
+
+    session.close();
+}
+
+// T7: a point marker moved by the row's time edit is STILL a point (one sample),
+// not a bar-long clip nor a region.
+TEST_CASE ("markup: moving a point marker keeps it exactly one sample long")
+{
+    auto dir = scratchDirectory ("markup-point-move");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupPointMove.tracktionedit")));
+
+    REQUIRE (session.addMarker (1.0));
+    const auto markerId = session.getMarkers().front().markerId;
+
+    const auto sampleRate = session.getMarkerSampleRate();
+    REQUIRE (sampleRate > 0.0);
+
+    REQUIRE (session.setMarkerTime (markerId, 3.0));
+    {
+        const auto moved = session.getMarkers().front();
+        CHECK (moved.startSeconds == doctest::Approx (3.0));
+        CHECK_FALSE (moved.isRegion);
+        CHECK (std::abs ((moved.endSeconds - moved.startSeconds) - 1.0 / sampleRate) < 1.0e-9);
+    }
+
+    session.close();
+}
+
+// T8: removing the same marker twice is refused with a reason (the second call has
+// nothing to remove and must not open a transaction).
+TEST_CASE ("markup: removing the same marker twice is refused with a reason")
+{
+    auto dir = scratchDirectory ("markup-remove-twice");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupRemoveTwice.tracktionedit")));
+
+    REQUIRE (session.addMarker (2.0));
+    const auto markerId = session.getMarkers().front().markerId;
+
+    REQUIRE (session.removeMarker (markerId));
+    CHECK (session.getMarkers().empty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.removeMarker (markerId));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.close();
+}
+
+// T9: a non-finite authoring argument is refused before anything happens — no
+// marker, no transaction, no save, no revision bump (the value would poison the
+// edit state and the saved file).
+TEST_CASE ("markup: non-finite authoring arguments are refused without touching the session")
+{
+    auto dir = scratchDirectory ("markup-non-finite");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupNonFinite.tracktionedit")));
+
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto undoBefore = session.getUndoDescription();
+
+    session.clearLastError();
+    CHECK_FALSE (session.addMarker (nan));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.addMarker (inf));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.addRegion (nan, 2.0));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.addRegion (1.0, inf));
+    CHECK (session.getLastError().isNotEmpty());
+
+    CHECK (session.getMarkers().empty());
+    CHECK (session.getMarkerRevision() == revisionBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getUndoDescription() == undoBefore);
+
+    // The same gate on a move: the stored point is untouched.
+    REQUIRE (session.addMarker (1.0));
+    const auto markerId = session.getMarkers().front().markerId;
+
+    const auto revisionAfterAdd = session.getMarkerRevision();
+    const auto savesAfterAdd = session.getSaveInvocationCountForTest();
+
+    session.clearLastError();
+    CHECK_FALSE (session.setMarkerTime (markerId, nan));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.setMarkerTime (markerId, inf));
+    CHECK (session.getLastError().isNotEmpty());
+
+    const auto stored = session.getMarkers().front();
+    CHECK (stored.markerId == markerId);
+    CHECK (stored.startSeconds == doctest::Approx (1.0));
+    CHECK (session.getMarkerRevision() == revisionAfterAdd);
+    CHECK (session.getSaveInvocationCountForTest() == savesAfterAdd);
+
+    session.close();
+}
+
+// T10 / F1: after close() the marker revision moves and the set is empty, so a cache
+// keyed on (sessionSerial, markerRevision) can never keep drawing the closed session's
+// markers (the close is not a new identity, so the serial must NOT move).
+TEST_CASE ("markup: closing the session invalidates the marker cache (F1)")
+{
+    auto dir = scratchDirectory ("markup-close-revision");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupCloseRevision.tracktionedit")));
+    REQUIRE (session.addMarker (2.0));
+
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto serialBefore = session.getSessionSerial();
+
+    session.close();
+
+    CHECK (session.getMarkers().empty());
+    CHECK (session.getMarkerRevision() > revisionBefore);
+    CHECK (session.getSessionSerial() == serialBefore);
+}
+
+// P5 at the panel level: Delete is consumed ONLY when this panel owns the keyboard
+// focus and a row is selected. Without that (the normal state while the arrangement
+// is being edited) `keyPressed` must decline the key, so MainComponent's clip Delete
+// keeps working. A modified Delete (remove track) is never taken by the panel.
+TEST_CASE ("markup: the panel declines Delete unless it owns focus and a row (P5)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("markup-panel-delete");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupPanelDelete.tracktionedit")));
+    REQUIRE (session.addMarker (2.0));
+
+    {
+        MarkerListPanel panel (session);
+        panel.refresh();
+        panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+
+        const juce::KeyPress deleteKey (juce::KeyPress::deleteKey);
+        const juce::KeyPress backspaceKey (juce::KeyPress::backspaceKey);
+        const juce::KeyPress commandDelete (juce::KeyPress::deleteKey,
+                                            juce::ModifierKeys::commandModifier, 0);
+
+        CHECK_FALSE (panel.keyPressed (deleteKey));      // no focus, no selection
+        CHECK_FALSE (panel.keyPressed (backspaceKey));
+        CHECK_FALSE (panel.keyPressed (commandDelete)); // Cmd/Ctrl+Delete stays "remove track"
+        CHECK (session.getMarkers().size() == 1);
+    }
+
+    session.close();
 }
 
 //==============================================================================

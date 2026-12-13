@@ -228,6 +228,7 @@ target_sources(raw_radio_studio PRIVATE
     src/ui/MixerStripMeter.cpp
     src/ui/PianoRollPanel.cpp
     src/ui/PluginBrowser.cpp
+    src/ui/MarkerListPanel.cpp
     src/ui/RoutingPanel.cpp
     src/ui/Timeline.cpp
     src/ui/BrandButton.cpp
@@ -418,7 +419,10 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/MixerStripMeter.cpp
     # The ruler is rendered offscreen by the marker test (a cm import must actually
     # light its markers up — a pixel assertion, not just the pure placement maths).
-    src/ui/Timeline.cpp)
+    src/ui/Timeline.cpp
+    # The Markup panel is constructed by the P5 test (Delete is declined without
+    # focus — a real component, not a pure helper).
+    src/ui/MarkerListPanel.cpp)
 
 target_include_directories(raw_radio_studio_integration_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
