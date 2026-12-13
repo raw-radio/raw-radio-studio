@@ -434,8 +434,11 @@ survive the rename.
 > planned.** Opening a cm project or a bare recording root **read-only** works in the current
 > build: toolbar action **Open concert session** (or headless
 > `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
-> regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. **Not yet
-> implemented:** drawing/hit-testing markers, the link-pair mixer UI, automation, the master plugin
+> regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. Markers and regions are
+> **drawn and authored** (the `Markup` panel, §14); the cm project's `.tracktionedit`/audio are never
+> edited, the markup audit is `studio/notes.json` only. **Not yet
+> implemented:** region-as-scope (focus/solo/zoom-to-region/render by region), the link-pair mixer UI,
+> automation, the master plugin
 > chain and the LUFS/true-peak render — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > `docs/STUDIO_SPEC.md` §3.9 and [`adr/0002`](adr/0002-cm-session-import.md). This section pins the
 > intended workflow so it is not reinvented during implementation.
@@ -494,10 +497,18 @@ on orange).
 **`+` (toolbar and Inputs panel).** Adds a track **and declares it to the model**, so the new track
 appears in the **Inputs** panel right away; the status line reports `Added Input N (N tracks)`.
 
-**Markers and regions.** Imported concert-master markers/regions are **drawn** (display only): a region
+**Markers and regions.** Imported concert-master markers/regions are **drawn**: a region
 band or a flag with its label on the ruler, a line (a light underlay for a region) on the lanes. A click
-within **5 px** of a flag moves the playhead there. **Creating, dragging, renaming, deleting and writing
-markers back are not implemented yet** — that is the next stage.
+within **5 px** of a flag moves the playhead there.
+
+**Authoring — the `Markup` panel** (bookmark icon in the toolbar, next to `Plugins`/`Routing`). It lists
+rows as **time / name / length**: `Add marker` places a point marker at the playhead, `Make region` turns
+the current selection into a region (disabled on an empty selection), **Enter** applies an inline name/time
+edit and **Esc** (or focus loss) cancels it, a row deletes its marker (`Delete` fires only while the panel
+owns focus and a row is selected), and a click on a row moves the playhead there. Every action is **one
+undo step**. Ruler gestures are unchanged: click/drag = seek/scrub, `Shift`+drag = the export selection.
+State lives in the Edit (`.tracktionedit`); `studio/notes.json` is the audit copy (`markers` from the
+Edit, `importMarkers` the import snapshot) and `record.json`/`audiofiles/` are never touched.
 
 **During a recording the view is a ribbon.** The playhead is held at ~**85 %** of the viewport and the
 window **pans left continuously** — no page jumps, the scale does not change. A manual zoom or scroll

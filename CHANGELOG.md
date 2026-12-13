@@ -11,6 +11,41 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [Unreleased]
+
+Epic 9 markup stage — the studio now **authors** markers and regions (requirement FR-CM-8,
+`docs/STUDIO_SPEC.md` §3.9.2, spec 1.14.2). Owner acceptance on a packaged build is still pending.
+
+### Added
+
+- **`Markup` panel** (`src/ui/MarkerListPanel.{h,cpp}` over the pure `src/ui/MarkerListModel.h`):
+  a list of markers/regions as **time / name / length** rows, opened from the toolbar. *Add marker*
+  places a point at the playhead, *Make region* turns the current selection into a region, a row edits
+  its name and time inline (**Enter** applies, **Esc**/focus loss cancels), a row deletes its marker
+  (`Delete` only while the panel owns focus and a row is selected), and a click on a row moves the
+  playhead. Ruler gestures are unchanged — click/drag stay seek/scrub, `Shift`+drag stays the
+  `FR-EXP-2` export selection, and a click within 5 px of a flag still moves the playhead.
+- **Session authoring API**: `addMarker` / `addRegion` / `setMarkerName` / `setMarkerTime` /
+  `removeMarker` — one `UndoManager` transaction per action, a refused edit sets `getLastError()` and
+  changes nothing, a point marker is exactly one sample long, and a region needs at least one sample
+  (one gate shared by the API and the panel).
+- **Headless authoring flags**: `--open-project <dir> --add-marker <seconds>` and `--add-region
+  <start:end>` author through the same API (seconds only). Each flag is one undo step; they are
+  refused together with `--verify` (exit 2), and a malformed value exits 2 **before** the project is
+  opened or written.
+
+### Changed
+
+- **`studio/notes.json` now audits the marker set of the Edit**, not the import: `markers` follows
+  every authoring action, the manifest's `edits.markers` is kept as the `importMarkers` snapshot, and
+  `markersWrittenAt` is a real UTC stamp.
+- `Session::getMarkerRevision()` is separate from the session identity (`sessionSerial` no longer moves
+  on authoring): the timeline's marker cache is keyed on the revision, which also bumps on undo/redo
+  and on close.
+- `--verify` accepts a marked-up session: every *import* marker must still be present with the same
+  kind and start **and end** within one frame (the label is not compared), and extra authored markers
+  are fine.
+
 ## [0.1.3-alpha] - 2026-10-15
 
 Fourth alpha — makes the first take crash-safe, seeds the `CHANGELOG.md`, and adds

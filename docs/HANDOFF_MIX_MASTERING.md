@@ -1,7 +1,7 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
 > Снимок на **2026-12-13**, ветка `feat/mix-mastering`. Источник истины по **требованиям** —
-> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.1), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.2), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > по **процессу** — [`DEVELOPMENT.md`](DEVELOPMENT.md) §1. Этот файл — оперативный снимок «где мы
 > сейчас»; он устаревает быстрее обоих и не пересказывает спеку.
 >
@@ -13,22 +13,24 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | `feat/mix-mastering` / **`cda2405`** — `fix(meters,arrange): keep a mono take's right channel; make Shift+wheel pan again` [git] |
-| HEAD-5 (до доков) | `cda2405`, `1950aaf` (волна клипа привязана к окну), `af3a319` (docs Inputs-панели), `f538f5d` (input-метры = вход, мастер post-fader), `3c6cd03` (выбор канала для `+`, весь девайс в `Input ▾`) [git] |
-| Дерево / пуш | чисто; `origin/feat/mix-mastering` = локальная ветка, неотправленных коммитов нет. Поверх `cda2405` — **только доки** (этот файл) [git] |
-| Ревью | **`approve with comments` на `cda2405`** — блокеров и мажоров нет, остались MINOR/UX (§7.1) [отчёт] |
-| Гейт 2 (Linux-бокс) | Release **12/12** + ASan **12/12** на `cda2405`, `rsync --no-times`; unit ≈ **156** кейсов, integration ≈ **186** [прогон] |
-| CI (гейт 4) | на `cda2405` **не запускался** — политика «один прогон на финальном кандидате»; обязателен до мержа и до приёмки (§2) [файл: `DEVELOPMENT.md` §1] |
-| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) [файл] |
+| Ветка / HEAD кода | `feat/mix-mastering` / **`7d2bf2a`** — `fix(markup): stamp the audit copy in real UTC; reject malformed CLI times; verify region ends` [git] |
+| HEAD-6 (стадия разметки) | `7d2bf2a`, `c255fa5` (аудит из Edit, verify принимает размеченные сессии, headless-флаги), `b4fd30a` (скролл к новой строке, харденинг, Delete-гейт), `03fb4dd` (панель `Markup`), `43af003` (ревизия маркеров отдельно от serial, единый регион-гейт, порядок строк), `9a11826` (API авторства в `Session`) [git] |
+| До них | `d7adf78` (docs: решение по UX разметки), `3660db1` (docs: перепись handoff), `cda2405` (правый канал моно-тейка; `Shift`+wheel) [git] |
+| Дерево / пуш | чисто; **не отправлено**: `origin/feat/mix-mastering` отстаёт на 6 коммитов стадии разметки (плюс этот docs-пакет) — push не делался [git] |
+| Ревью | **`approve` на `7d2bf2a`** — блокеров 0; открытые follow-up: **N1** (TZ-независимый ассерт штампа) и **N2** (headless-флаги в документации — закрыт этим пакетом) [отчёт] |
+| Гейт 2 (Linux-бокс) | **пройден на `7d2bf2a`** (Release + ASan `ctest`); точные счётчики кейсов здесь не перепроверялись [прогон] |
+| CI (гейт 4) | на `7d2bf2a` **не запускался** — политика «один прогон на финальном кандидате»; обязателен до мержа и до приёмки (§2) [файл: `DEVELOPMENT.md` §1] |
+| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — стадия разметки новых не добавляла [файл + прогон] |
+| Кейсы (локальный прогон, macOS Release) | unit **165**, integration **208**, 0 skipped; из них `-tc="marker list:*"` — 8 кейсов / 115 ассертов, `-tc="markup:*"` — 20 кейсов / 375 ассертов [прогон] |
 | Версия | **0.1.3** (`CMakeLists.txt:23`), имя артефакта `raw-radio-studio-0.1.3-macos` [файл] |
-| Спека | `STUDIO_SPEC.md` **1.14.1**; решения D26–D33 (§12 спеки) [файл] |
-| Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 323 687 B**, sha256 `4a61d322b92125cb8af87bae9cbc5153c47c4dbd9efe9d207decc7210369bcb3`; бинарь в бандле и в `/Applications/raw-radio-studio.app` — sha256 `b5a0a711c04b89a8c51bfd2aca26ca6b7f0bcee503133d40e7df0eaadd8f6392`; версия 0.1.3, ad-hoc (без notarization), quarantine снят [файл] |
+| Спека | `STUDIO_SPEC.md` **1.14.2** (FR-CM-8 присвоен 2026-12-13); решения D26–D33 (§12 спеки) [файл] |
+| Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — 14 323 687 B, mtime **2026-12-12 13:54**, т.е. собран с кода **до** стадии разметки (`cda2405` 13:51); прежние sha256 (`4a61d322…69bcb3` dmg, `b5a0a711…add8f6392` бинарь) относятся к нему. dmg из `7d2bf2a` для приёмки владельцем **ещё не собран** — `sha256` фиксируется при сборке/приёмке, не выдумывать [файл] |
 | Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — ранее установленная сборка `0142bac`, 13.6M [файл] |
 | Данные пользователя | `~/Library/raw-radio-studio`, `~/concerts` установкой не тронуты [отчёт] |
 
 Чего **нет** в дереве: `MonitorPanel`, `RoutingTab` (UI-часть R4b), `studio/Renders/` (первый
-потребитель — R6), авторства маркеров (разметка только рисуется) [файл: `ls src/ui`;
-`EPIC9_GAPS.md` §5.4h].
+потребитель — R6), region-as-scope (фокус/соло/зум-по-региону/рендер по региону — R4-5,
+`FR-MM-4`/`FR-MX-7`) [файл: `ls src/ui`; `EPIC9_GAPS.md` §4.1, §5.4].
 
 ## 2. Процесс — обязателен, без исключений
 
@@ -95,12 +97,18 @@
 | **Классификация записи** | стартовый gap в окне **5.0 с** → `completed` + warning (не деградация), позже окна → `degraded`; `xrun` — телеметрия (HUD/журнал), потеря устройства — один модальный алерт |
 | **Метры и пульт** | input-строки метрят **вход**, мастер — post-fader (`OUT L/R`); моно-тейк больше не теряет правый канал (`cda2405`, `getNumOutputChannelsGivenInputs`); `+` объявляет MODEL-трек и спрашивает канал (`3c6cd03`) |
 | **Арранжмент** | бин волны клипа привязан к окну (`1950aaf`), Shift+wheel пан по **обеим** осям с видимым шагом и выключением follow (`cda2405`) |
-| **Разметка** | **только отрисовка** (`87aa730`): флажок/подпись на линейке, линия/подложка на дорожках, клик в 5 px от флажка двигает плейхед. Авторства нет — `MarkerLayout.h` прямо пишет `Scope: RENDERING ONLY` |
+| **Разметка** | отрисовка (`87aa730`: флажок/подпись на линейке, линия/подложка на дорожках, клик в 5 px от флажка двигает плейхед) + **авторство** (стадия разметки, FR-CM-8): панель-список `Markup` (`src/ui/MarkerListPanel.{h,cpp}` над чистым `src/ui/MarkerListModel.h`), API в `Session`, аудит-копия из Edit в `studio/notes.json`. `MarkerLayout.h` по-прежнему `RENDERING ONLY` — линейка не менялась |
 
-## 5. NEXT STAGE: marker & region authoring (главный шаг)
+## 5. СТАДИЯ РАЗМЕТКИ — доставлена (`7d2bf2a`)
 
-**Зачем:** `concert-2026-12-12` приходит с `markers: 0`; без разметки нет регионов, а регион — это
-единица фокуса/сведения/рендера (`FR-MM-4`). Разметка — предусловие мастеринга, а не «украшение».
+**Статус:** доставлена серией `9a11826` → `7d2bf2a`, ревью **`approve` на `7d2bf2a`** (блокеров 0),
+требование — **FR-CM-8** (`STUDIO_SPEC.md` §3.9.2, версия спеки 1.14.2). Остаётся **приёмка
+владельцем** на dmg из `7d2bf2a` (§5.4, §2 гейт 5) и region-as-scope (R4-5). Разделы 5.1–5.3 ниже
+оставлены как зафиксированный контракт стадии и как запись того, что именно реализовано.
+
+**Зачем (было):** `concert-2026-12-12` приходит с `markers: 0`; без разметки нет регионов, а регион —
+единица фокуса/сведения/рендера (`FR-MM-4`). Разметка — предусловие мастеринга. Сессия §3 всё ещё
+не размечена: авторство теперь **возможно**, но прогон на боевой сессии — часть приёмки (§5.4 п.1).
 
 ### 5.1 Контракт (нарушать нельзя)
 
@@ -111,18 +119,24 @@
   уже существует у концертной записи). Второй правды нет: копия никогда не читается обратно.
 - **Запись read-only**: `record.json`, `journal.jsonl`, `audiofiles/` **не трогаются** (`FR-CM-3`).
 - **Концертная сессия = сессия студии**: авторство в ней **разрешено** (решение владельца;
-  `EPIC9_GAPS.md` §5.4h уже это отражает). ID требования на авторскую разметку всё ещё нет —
-  завести его вместе со спекой, ID не выдумывать.
+  `EPIC9_GAPS.md` §5.4h уже это отражает). Требование — **FR-CM-8** (присвоено 2026-12-13,
+  `STUDIO_SPEC.md` §3.9.2).
 - Только message thread, никаких аллокаций в аудио-колбэке. Undo — **одна транзакция
   `UndoManager`** на действие (образец — clip-edit, `Session.h:679`).
 
-### 5.2 Поведение — панель `Markup` (решение владельца 2026-12-13)
+### 5.2 Поведение — панель `Markup` (решение владельца 2026-12-13; реализовано)
 
 **Решение (не переоткрывать).** UX авторской разметки берём **как в concert-master**: отдельная
 **панель-список**, а не клики по линейке. Конфликт жестов из прежней версии этого раздела решён
 именно так: жесты линейки **не меняются** — клик/драг по линейке остаются seek/scrub, `Shift`+drag
 остаётся выбором диапазона для экспорта (`FR-EXP-2`), клик в 5 px от флажка двигает плейхед
 (`87aa730`). Разметка создаётся и правится в панели, на таймлайне она **только отображается**.
+
+**Реализовано** в `src/ui/MarkerListPanel.{h,cpp}` (немодальный оверлей 560×420; в тулбаре —
+icon-only кнопка `bookmark-simple` с тултипом «Markers & regions (markup)» рядом с
+`Plugins`/`Routing`; подписи кнопок в панели — `Add marker` / `Make region`). Чистая часть
+(строки, формат/парсинг времени, валидация, предикат Delete) — `src/ui/MarkerListModel.h`, покрыта
+юнит-тестами.
 
 Состав панели:
 
@@ -158,46 +172,69 @@
   (drag краёв региона) — всё это теперь правка **времени в строке** (**P4**); **A4** (`Delete`)
   переносится в строку списка (**P5**). A7/A8 сохраняются как P7/P8.
 
-### 5.3 Где писать (проверено в дереве)
+### 5.3 Где писать (как сделано)
 
-- **Панель `Markup` — новый компонент** (`src/ui/MarkerListPanel.{h,cpp}` по образцу
-  `src/ui/InputsTracksPanel`; чистая логика строк/форматирования времени — отдельный заголовок,
-  чтобы юнит-тесты шли без GUI). Размещение (третья кнопка нижней панели рядом с `Mixer`/`Inputs`
-  или отдельная панель) — решать при реализации, спеке это не противоречит.
-- `src/ui/MarkerLayout.h` — чистая геометрия/хит-тест (уже покрыта юнит-тестами); шапку
-  `Scope: RENDERING ONLY` **оставляем верной**: панель меняет состояние, линейка по-прежнему только
-  рисует.
-- `src/ui/Timeline.cpp` + `MainComponent::mouseDown/mouseDrag/mouseUp` — **не трогаем**: seek/scrub,
-  `Shift`+drag (`FR-EXP-2`) и клик в 5 px от флажка (`87aa730`) остаются как есть.
-- `Session` — новые операции (`addMarker` / `removeMarker` / `renameMarker` / `moveMarker` /
-  `setRegionBounds`) в стиле clip-edit: `bool` + `lastError`, своя транзакция. `Session::getMarkers()`
-  уже читает `edit->getMarkerManager()`; регион отличается свойством `rrsStudioRegion`
-  (`idStudioRegion`, `Session.cpp:70`/`2480`) или длиной — при создании ставить/снимать его
-  согласованно, иначе `cm`-импортированный регион и созданный в студии будут разного вида.
-- **Ловушка аудит-копии:** `Session.cpp:2550` пишет `notes.markers` из `StudioProject::getMarkers()`
-  (т.е. из **импортированного** `record.json`), а не из движка → авторская разметка в копии не
-  появится, пока writer не переключить на `Session::getMarkers()` (сохранив пометку «import
-  snapshot» или добавив timestamp). Решить и зафиксировать в спеке.
-- Если дешевле — расширить headless `--open-project --verify`, чтобы авторские маркеры проверялись
-  без GUI; иначе интеграционный save/open (см. 5.4).
+- **Панель `Markup`** — `src/ui/MarkerListPanel.{h,cpp}` (немодальный оверлей внутри окна, по образцу
+  `PluginBrowser`/`RoutingPanel`; `preferredWidth/Height` 560×420), чистая логика — отдельный
+  заголовок `src/ui/MarkerListModel.h`, чтобы юнит-тесты шли без GUI. Кнопка — icon-only
+  `bookmark-simple` в тулбаре.
+- `src/ui/MarkerLayout.h` — чистая геометрия/хит-тест; шапка `Scope: RENDERING ONLY` **осталась
+  верной**: панель меняет состояние, линейка по-прежнему только рисует.
+- `src/ui/Timeline.cpp` + `MainComponent::mouseDown/mouseDrag/mouseUp` — **не тронуты** в части
+  жестов: seek/scrub, `Shift`+drag (`FR-EXP-2`) и клик в 5 px от флажка (`87aa730`) остались как были.
+- `Session` — операции `addMarker` / `addRegion` / `setMarkerName` / `setMarkerTime` / `removeMarker`
+  (не `renameMarker`/`moveMarker` из наброска): `bool` + `getLastError()`, **своя транзакция
+  `UndoManager`** на вызов, no-op на «то же имя / то же время» без транзакции и без `save()`.
+  Point-маркер — ровно 1 сэмпл; регион несёт свойство `rrsStudioRegion`, гейт «регион ≥ 1 сэмпла»
+  один для API и для панели (`markers::isUsableRegionSpan` + `Session::getMarkerSampleRate()`);
+  `setMarkerTime` у региона двигает обе границы с сохранением длины. `getMarkerRevision()` —
+  отдельно от `sessionSerial` (см. §5.4h в `EPIC9_GAPS.md`).
+- ~~**Ловушка аудит-копии**~~ — **закрыта** (`c255fa5`): писатель берёт `markers` из **движка**
+  (`Session::getMarkers()`), а снимок импорта (`raw/recording.json` → `edits.markers`) уезжает в
+  отдельное поле `importMarkers`; `markersWrittenAt` — настоящий UTC-штамп (`7d2bf2a`), лишняя запись
+  при неизменном наборе пропускается (`markerAuditSignature`). Копия по-прежнему только пишется и
+  никогда не читается обратно (D27/D33).
+- Headless расширен вместо отдельного GUI-теста: `--open-project <dir> --add-marker <seconds>` /
+  `--add-region <start:end>`, `--verify` принимает размеченные сессии (§7.3, N2); save/open —
+  интеграционные кейсы `markup:*`.
 
 ### 5.4 Acceptance
 
+Статус построчно (2026-12-13): **1–4 выполнены на уровне API/GUI/тестов**, **5 — только в части
+гейтов**; приёмка владельцем (п.5, последний шаг) **не поставлена** — её ставит владелец на dmg,
+собранном из `7d2bf2a`.
+
 1. На `~/concerts/concert-2026-12-12` размечены песни **обеих команд** (≥ 2 региона, оба набора),
-   маркеры/регионы переживают save → quit → open.
-2. Undo откатывает каждое из P2–P5 **одним** шагом; redo возвращает.
+   маркеры/регионы переживают save → quit → open. — **не выполнено**: боевая сессия в этом
+   пакете не размечалась (док-пакет правил только `docs/`). Механизм готов и проверен на фикстурах
+   (`markup:*`: save/close/reopen, кириллица, `(time, id)`-порядок), сам прогон на
+   `concert-2026-12-12` — первый шаг приёмки владельцем.
+2. Undo откатывает каждое из P2–P5 **одним** шагом; redo возвращает. — **выполнено**: интеграционный
+   кейс «every authoring action is exactly one undo step and redo returns it» + «three adds undo to
+   empty and redo restores the same markers» (тот же набор — и для `setMarkerName`/`setMarkerTime`/
+   `removeMarker`).
 3. Read-only доказан: `stat -f '%m %z' record.json journal.jsonl audiofiles/*` до и после авторства
-   не меняется.
+   не меняется. — **выполнено** тестом «authoring in a concert session never touches record.json or
+   audiofiles (read-only)» (снимок байтов файлов до/после).
 4. Тесты — **в существующих бинарях** (`tests/test_studio.cpp` — логика/хит-тест, undo;
    `tests/test_integration.cpp` — save/open + read-only). `grep -c add_test CMakeLists.txt` остаётся
-   **12**: новый CTest не добавляем.
-5. Гейты §2: Release + ASan 12/12 → `approve` → один CI на кандидате → приёмка владельцем.
+   **12**: новый CTest не добавляем. — **выполнено**: `grep -c add_test` = 12, кейсы `marker list:*`
+   (unit) и `markup:*` (integration); собственный headless-чек `--verify` расширен, а не добавлен.
+5. Гейты §2: Release + ASan 12/12 → `approve` → один CI на кандидате → приёмка владельцем. —
+   **частично**: гейт 2 пройден на `7d2bf2a`, `approve` на `7d2bf2a` есть; **CI на кандидате не
+   запускался**, **приёмка владельцем не поставлена**.
 
 **Вне scope этой стадии:** region-as-scope (focus/solo/zoom-to-region/рендер по региону — R4-5,
 `FR-MM-4`/`FR-MX-7`), снап/сетка (Epic 8 фаза 4), tempo map (`FR-ED-7`), запись разметки в
 `record.json`, MIDI/маркеры в piano roll.
 
-## 6. После разметки: сведение и мастеринг
+## 6. СЛЕДУЮЩАЯ СТАДИЯ: сведение и мастеринг
+
+Разметка больше не блокер: маркеры/регионы авторятся (FR-CM-8), боевую сессию можно размечать и
+сводить. Что осталось до настоящего сведения: **region-as-scope** (§5 «вне scope», R4-5) — он нужен
+для сведения **по регионам** (`FR-MM-4`), но не мешает сводить всю сессию; и остаток R4/R4b (мастер-
+цепочка для пользовательских плагинов, списки маршрутизации). Мастеринг (R6) — **не начат**: ни
+LUFS/true-peak, ни нормализации рендера в коде нет, `cm master` остаётся только эталоном A/B.
 
 **Уже есть:** фейдеры/пан/mute/solo, хостинг плагинов in-process (VST3 по умолчанию, LV2 opt-in,
 AU на macOS), мастер-лимитер плагином, экспорт сессии / региона / стемов — 24-бит WAV на частоте
@@ -260,8 +297,17 @@ L/R (`MixerPanel.cpp:225`), а большая правая панель свод
 
 ### 7.3 Разметка и эпики
 
-- `EPIC9_GAPS.md` §5.4h направление уже фиксирует (решение 2026-12-13), но **ID требования на
-  авторскую разметку всё ещё нет** — завести его вместе со спекой §5 (сам ID не выдумывать).
+- **ID требования присвоен: FR-CM-8** (`STUDIO_SPEC.md` §3.9.2, документ 1.14.2) — «ID ещё нет»
+  снято. Статус стадии — `EPIC9_GAPS.md` §5.4h.
+- **N2 (docs) — закрыт этим пакетом:** headless-флаги авторства задокументированы (§5.3 и §11):
+  `--open-project <dir> --add-marker <seconds>` / `--add-region <start:end>` — **только секунды**
+  (грамматика панели `MM:SS` намеренно не используется), каждая — один вызов Session API и один
+  undo-шаг, с `--verify` несовместимы (**exit 2**), мусорное значение — exit 2 **без открытия и
+  записи** проекта; `--verify` размеченную сессию принимает (все *импортные* маркеры на месте, kind +
+  границы ±1 кадр, подпись не сравнивается).
+- **N1 (код, открыт):** ассерт `markersWrittenAt` должен быть независим от TZ — штамп пишется в
+  настоящем UTC (`t − offset`, `7d2bf2a`), но тест, сверяющий его с локальным временем, на машине в
+  другом поясе даст ложный красный. Не доки-правка.
 - `hi-res` волна и глубина зума — `docs/EPIC8_GAPS.md`; снап/сетка — Epic 8 фаза 4.
 
 ### 7.4 Надёжность, экспорт, упаковка
@@ -335,52 +381,65 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 18-канальной 56-минутной фикстуры на диске нет: генерировать харнесом (~8.6 ГБ 24/48) прежде чем
 принимать любые числа SLA.
 
-## 10. Чем проверено (2026-12-13)
+## 10. Чем проверено (2026-12-13, docs-пакет стадии разметки)
 
-- `git log --oneline -10` → `cda2405` — последний **код**-коммит, поверх него только доки;
-  `git status --porcelain` — пусто до этой правки; `git rev-parse @{u}` →
-  `origin/feat/mix-mastering`, `git log @{u}..HEAD` — пусто [git].
+- `git log --oneline -12` → `7d2bf2a` — последний **код**-коммит (стадия разметки, 6 коммитов поверх
+  `d7adf78`); `git status --porcelain` — пусто до этой правки; `git log @{u}..HEAD` — **6 коммитов**
+  не отправлено (push не делался) [git].
 - `grep -c add_test CMakeLists.txt` → **12**; `CMakeLists.txt:23` → `VERSION 0.1.3` [файл].
-- `shasum -a 256 dist/raw-radio-studio-0.1.3-macos-arm64.dmg` → `4a61d322…69bcb3`,
-  `ls -l` → 14 323 687 B; `shasum -a 256 /Applications/raw-radio-studio.app/Contents/MacOS/…` →
-  `b5a0a711…add8f6392`; `CFBundleShortVersionString` → `0.1.3`; откатные dmg в `$TMPDIR` —
-  `0aea96b8…`, `bd25b240…` [файл].
+- `scripts/local-macos-build.sh --test --jobs 4` → fast-набор **3/3** (unit +
+  `concert_check_helpers` + `ui_ascii`), 4 с; это **смоук, не гейт 2** [прогон].
+- Полные бинари этого дерева (Release, macOS): unit **165** кейсов / 26 415 ассертов, integration
+  **208** / 4 081, 0 failed, 0 skipped; `-tc="marker list:*"` → 8 кейсов / 115 ассертов;
+  `-tc="markup:*"` → 20 кейсов / 375 ассертов [прогон].
+- `stat -f '%N %Sm %z' dist/raw-radio-studio-0.1.3-macos-arm64.dmg` → 14 323 687 B,
+  **2026-12-12 13:54** (позже `cda2405` 13:51 и раньше коммитов разметки) — dmg стадию разметки не
+  содержит; sha256 старых артефактов — `4a61d322…69bcb3` (dmg), `b5a0a711…add8f6392` (бинарь) [файл].
 - `~/concerts/concert-2026-12-12/record.json` — `status`, `summary`, `format`, `channels`, `files`,
   `clips`, `edits`, `journal`, `repair`, `telemetry`; `report/record-check.json` — `ok: true`,
   `findings: []`; `studio/notes.json` — `linkGroups`, `markers`, `routing`, `inputTrackModel` [файл].
 - `du -sh`, `stat -f '%z %b'`, питон-подсчёт по `journal.jsonl` (типы событий) — §3; те же подсчёты
   по `rap-061226-nik-7` и `projects/lissa-day-041226/raw/recording.json` — `frames` и наличие
   `sha256` [файл].
-- `grep`/чтение: `src/ui/MarkerLayout.h` (шапка «RENDERING ONLY»), `Session::getMarkers()`
-  (`edit->getMarkerManager()`), `Session.cpp:2550` (аудит-копия из импорта), `Session.h:679`
-  (одна транзакция на правку клипа), `MainComponent::commitClipDrag()`/`mouseWheelMove()`,
-  `TimelineViewState.h:145` (`wheelPanSeconds`), `TrackGainStagePlugin.cpp:124`,
-  `ConcertRecording.cpp:2046`/`1359`, `CompactMeters.cpp:218` (LUFS — R6),
-  `WavExport.h`/`StemsExport.h` (прогресс/cancel, 24-бит WAV), `MeterPanel.cpp:133`,
+- `grep`/чтение кода стадии: `Session.h` (`addMarker`/`addRegion`/`setMarkerName`/`setMarkerTime`/
+  `removeMarker`, `getMarkerRevision()` vs `getSessionSerial()`, `writeMarkerAuditCopy()`),
+  `Session.cpp` (`markerAuditVar()` → `notes.markers`, `importMarkers` в merge, `lastMarkerAuditSignature`),
+  `src/ui/MarkerListModel.h` (формат/парсинг/валидация/порядок строк/`isUsableRegionSpan`),
+  `src/ui/MarkerListPanel.h` (P1–P6, `preferredWidth/Height` 560×420, Delete только при фокусе панели),
+  `src/main.cpp` (`parseNonNegativeSeconds`, `--add-marker`/`--add-region`, exit 2 с `--verify`,
+  verify сравнивает kind + границы ±1 кадр), `src/studio/StudioProject.h` (`markers`/`importMarkers`/
+  `markersWrittenAt`), `tests/check_open_project_verify.py` (авторство → verify) [файл].
+- `grep`/чтение прежнего контекста: `src/ui/MarkerLayout.h` (шапка «RENDERING ONLY»),
+  `MainComponent::commitClipDrag()`/`mouseWheelMove()`, `TimelineViewState.h:145` (`wheelPanSeconds`),
+  `TrackGainStagePlugin.cpp:124`, `ConcertRecording.cpp:2046`/`1359`, `CompactMeters.cpp:218`
+  (LUFS — R6), `WavExport.h`/`StemsExport.h` (прогресс/cancel, 24-бит WAV), `MeterPanel.cpp:133`,
   `MixerPanel.cpp:225` (метры) [файл].
-- `EPIC9_GAPS.md` §5.4h (авторство open, «no requirement ID yet»), §4.1 п.1 (только отрисовка),
-  §5.4i/§5.4b (P1/P2, NEW/N/D); `STUDIO_SPEC.md` §3.9.2–3.9.4 (FR-CM-2/3/4, FR-MM-4/7/8/9/10/11/12/13)
-  [файл].
-- **Не выполнялось здесь:** сборки, `ctest`, ASan, установка dmg, приёмка на железе, экспорт
-  сессии. Числа гейта 2 и вердикт ревью — из отчётов агента/ревьюера, не из этого документа.
+- `EPIC9_GAPS.md` §5.4h (переписано под «delivered»), §4.1 п.1, §1.5, §5.4 (R4-5);
+  `STUDIO_SPEC.md` §3.9.2 (FR-CM-2…8) + §13 changelog 1.14.2 [файл].
+- **Не выполнялось здесь:** гейт 2 (Linux Release/ASan), CI-прогон, сборка dmg из `7d2bf2a`,
+  установка, приёмка на железе, экспорт сессии. Числа гейта 2 и вердикт ревью — из отчётов
+  координатора/ревьюера, не из этого документа; локальные прогоны §10 — смоук.
 
-## 11. Стартовый промпт для следующей сессии (разметка)
+## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
 
 ```text
-Repo: raw-radio-studio, branch feat/mix-mastering, HEAD cda2405 (tree clean, pushed).
-Read first: docs/HANDOFF_MIX_MASTERING.md (§3 concert facts, §5 authoring), docs/EPIC9_GAPS.md §5.4h,
-docs/STUDIO_SPEC.md §3.9.2 (FR-CM-2/3/4) and §12 (D27/D33), docs/DEVELOPMENT.md §1.
-Task: marker & region authoring per HANDOFF §5.2 (P1–P8) — a LIST PANEL (`Markup`), not ruler gestures:
-"Добавить маркер" at the playhead, "Сделать регион" from the current selection, inline edit of name/time,
-delete from the row, click on a row moves the playhead, ONE undo step per action.
-Gesture question is CLOSED (owner decision 2026-12-13): ruler click = seek/scrub, Shift-drag = FR-EXP-2
-export selection — do NOT re-open it, do NOT add modifiers or a markup tool-mode.
-Source of truth = Edit state (edit->getMarkerManager(), .tracktionedit); audit copy in studio/notes.json
-(mind Session.cpp:2540 reads the import, not the engine); record.json/journal.jsonl/audiofiles are read-only.
-Concert sessions are studio sessions — authoring allowed (update EPIC9_GAPS §5.4h + add a requirement ID).
-Acceptance: author §5.4 — mark both bands on ~/concerts/concert-2026-12-12, survive save/open, undo per
-action, stat of record.json unchanged, tests in existing binaries only (add_test stays 12).
+Repo: raw-radio-studio, branch feat/mix-mastering, HEAD 7d2bf2a (markup stage delivered; tree clean,
+NOT pushed — 6 commits ahead of origin).
+Read first: docs/HANDOFF_MIX_MASTERING.md (§5 status, §6 next stage, §7.3 open items),
+docs/EPIC9_GAPS.md §4.1 and §5.4/§5.4h, docs/STUDIO_SPEC.md §3.9 (FR-CM-8, FR-MM-4/7/8/9/10/11/12/13),
+§3.11–3.13, §12 (D26–D33), docs/DEVELOPMENT.md §1.
+State: marker/region authoring is DELIVERED (FR-CM-8) — do NOT re-open the gesture question, do NOT
+rework the Markup panel; the only stage leftovers are the owner's acceptance on a dmg from 7d2bf2a
+(mark both bands on ~/concerts/concert-2026-12-12, stat of record.json unchanged) and region-as-scope.
+Task: the next stage is mixing/mastering. Either region-as-scope (FR-MM-4 / FR-MX-7: focus, solo by
+region, next/prev marker, zoom-to-region — the gap that unblocks mixing BY region) or R6 directly
+(FR-MM-9 LUFS integrated/short-term + true peak, FR-MM-10 normalisation via Renderer::Parameters,
+default −13.5 LUFS / −1.0 dBTP). None of R6 exists in the tree today — do not present it as done.
+Invariants: record.json / journal.jsonl / audiofiles stay read-only (FR-CM-3); the Edit is the source of
+truth and studio/notes.json only an audit copy (D27/D33); no own DSP (NG9); cm mix/master is an A/B
+reference object only (D26). No allocations in the audio callback.
 Gates: scripts/local-macos-build.sh --test (smoke) → Release+ASan 12/12 on the Linux box (rsync -a
 --no-times, isolated dir) → code-reviewer approve on the exact commit → one CI run on the final candidate
-→ owner acceptance. Commit with -s (DCO). Do NOT run gates in a shared worktree.
+→ owner acceptance. Commit with -s (DCO). Keep add_test at 12 unless the stage deliberately adds a
+headless helper. Do NOT run gates in a shared worktree.
 ```

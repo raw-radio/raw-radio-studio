@@ -5,8 +5,11 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.1
-> **Last updated:** 2026-12-11 (Epic 9 R4b Inputs panel — **FR-RTM-10 revised, a requirement change**:
+> **Document version:** 1.14.2
+> **Last updated:** 2026-12-13 (Epic 9 markup stage — **FR-CM-8 added, a requirement change**: the
+> studio authors markers/regions from a `Markup` **list panel**, the Edit state is the source of truth
+> and `<cm-project>/studio/notes.json` the audit copy (D27/D33), ruler gestures unchanged; changelog
+> 1.14.2.) Previously, 2026-12-11 (Epic 9 R4b Inputs panel — **FR-RTM-10 revised, a requirement change**:
 > the duplicate `→ Track ▾` selector is **gone** from the Inputs row, which now shows a read-only
 > `IN NN`; the `IN → TRK` relation is edited in **one place** — the track row's `Input ▾` (owner
 > decision 2026-12-11); changelog 1.14.1.) Previously, 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
@@ -433,6 +436,21 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-CM-5 | Detect a changed source session (marker set / `record.json` mtime) and offer a **markers-only re-import**; never silently rewrite the mix. | [target] | open (R1 follow-up) |
 | FR-CM-6 | A stereo pair of channel roles (`room_l` + `room_r`, `board_l` + `board_r`) imports as a **linked mono pair** (FR-MM-5) with one fader/pan/automation set. The name convention is the *import default only* — the pairing itself is explicit metadata. | [hard] | delivered (R1 model; pair UI in R4) |
 | FR-CM-7 | Show the source provenance read-only in the UI (slug, concert title, sample rate, channel count, recording start). Never editable. | [target] | delivered (R1) |
+| FR-CM-8 | **Authoring markup in the studio.** Markers and regions are authored from a **`Markup` list panel**, not from ruler gestures: *Add marker* places a point at the playhead, *Make region* turns the current selection into a region, a row edits its name/time inline (Enter applies, Esc/focus loss cancels), a row deletes its marker, a click on a row moves the playhead. The **Edit state is the source of truth** (`edit->getMarkerManager()`); the audit copy is `<cm-project>/studio/notes.json` — `markers` is the Edit's set, `importMarkers` the import snapshot, `markersWrittenAt` a UTC stamp (D27/D33) — and `record.json`/`journal.jsonl`/`audiofiles/` stay read-only (FR-CM-3). One `UndoManager` transaction per action. The **ruler gestures do not change**: click/drag = seek/scrub, `Shift`+drag = `FR-EXP-2` selection, a click within 5 px of a flag moves the playhead. | [hard] | delivered (Epic 9 markup stage; owner acceptance pending) |
+
+> **FR-CM-8 — delivered in the Epic 9 markup stage; owner acceptance pending.** `Session` gains
+> `addMarker`/`addRegion`/`setMarkerName`/`setMarkerTime`/`removeMarker` (one undo step each, refused
+> edits set `getLastError()` and change nothing; a point stays exactly one sample long, a region owns
+> the `rrsStudioRegion` property, and "region ≥ 1 sample" is one gate for the API and the panel), the
+> panel is `src/ui/MarkerListPanel.{h,cpp}` over the pure `src/ui/MarkerListModel.h`, and the audit
+> copy is written from the Edit. `getMarkerRevision()` is separate from the session identity
+> (`sessionSerial` no longer moves on authoring). Headless: `--open-project <dir> --add-marker
+> <seconds>` / `--add-region <start:end>` (seconds only; refused together with `--verify`, exit 2), and
+> `--verify` accepts a marked-up session — every *import* marker must still be present with the same
+> kind and bounds ±1 frame (label not compared), so shifting or deleting an imported marker makes
+> `--verify` legitimately red. Commits `9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`,
+> `7d2bf2a`; review `approve` on `7d2bf2a`; tests in the existing binaries
+> (`grep -c add_test CMakeLists.txt` stays **12**); [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h.
 
 > **FR-CM-1…4 / FR-CM-6 / FR-CM-7 — delivered in Epic 9 stage R1 and accepted on the real session.**
 > `StudioProject` parses the
@@ -444,7 +462,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 > evidence»): 4 channels → 4 tracks, region «Нико - трек 1», link pair `room_l`+`room_r`,
 > `--open-project --verify` → JSON `ok: true`, exit 0, and **no `studio/` created** (read-only path
 > proven). Gaps of that stage — markers were not drawn/clickable then (**rendering delivered in
-> `87aa730`, editing/authoring still open**, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h), no link-pair UI,
+> `87aa730`, authoring in FR-CM-8 above**, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h), no link-pair UI,
 > no `Renders/`, `notes.json` rewritten on every open, stereo sources accepted as a stereo clip,
 > relocation untested — are tracked in
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2; FR-CM-5 (markers-only re-import) is still open.
@@ -1790,7 +1808,8 @@ R4/R5/R6 and **R4b** carry a written implementation contract
 [§3.12](#312-automation--fader-and-pan-stage-r5-planned),
 [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned),
 [§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned); spec **1.14.0**);
-the R2 soak gate is not passed.**
+the R2 soak gate is not passed; the **markup stage** — authoring markers/regions, **FR-CM-8** — is
+**delivered** (`9a11826` … `7d2bf2a`, review `approve` on `7d2bf2a`, owner acceptance pending).**
 Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
 into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)) and mixing/mastering
@@ -1811,6 +1830,7 @@ recording second.
 | Stage | Scope | Requirements |
 |-------|-------|--------------|
 | **R1 — Import** | read-only `record.json` v3 → mono tracks + markers/named regions; `<cm-project>/studio/` persistence; linked `*_l`/`*_r` pairs. **Delivered & accepted** on `lissa-day-041226` ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6). | FR-CM-1…7 |
+| **Markup — authoring** | markers/regions authored in a `Markup` **list panel** (add at the playhead, make a region from the selection, inline name/time edit, delete, row click → playhead); the **Edit is the source of truth**, `studio/notes.json` the audit copy (D27/D33); one undo step per action; ruler gestures unchanged. **Delivered** — `9a11826` … `7d2bf2a`, `approve` on `7d2bf2a`, owner acceptance pending ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h). | **FR-CM-8** |
 | **R2 — Record** | native 18–32 channel capture into a cm-compatible session: `record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation/disk-guard/fsync, channel-length equality, device-loss auto-stop, RF64 repair, per-channel meters/arming, role presets, record UI. **R2-A delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2); open: runtime recovery from the journal, `cm-record verify\|repair` wrapper, `xrun` UI counter, schema check in CI and the soak gate ([§4.9](#49-recording-soak-parity--gate)). | FR-CAP-1…27, NFR-CAP-1…5 |
 | **R2b — Overdub (owner stage)** | Inputs/Tracks model (enabled inputs, unbounded tracks, track→input, duplicate takes), two panels, takes recorded from the cursor with unique names, Monitor `Console`/`Studio` + input gate, digital input trim, always-live meters, monitoring safety. **Delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3). | FR-CAP-19, FR-CAP-23…27, FR-MM-5 (model) |
 | **R3 — Performance & zoom (SLA)** | session sizes of stage-R2/R1 material open and stay responsive: open ≤ 10 s, first audio ≤ 2 s, 60 fps zoom/scroll, non-blocking peak scan with progress. **In progress** — user zoom/follow view (`TimelineViewState`, persisted, never re-fitted on growth) and `--bench-project` delivered 2026-12-08; peak cache, scan progress and the 56-minute SLA numbers open. | NFR-MM-1…4, FR-MM-14, FR-EXP reuse |
@@ -1864,8 +1884,11 @@ only (D31).
 > `915bb86`/`94d5906` — **`approve` on `94d5906`**). Still absent: region scope,
 > automation, loudness metering, a **master-chain UI for user plugins** (`PluginBrowser` targets
 > tracks only), the routing **lists / Monitor panel / Routing tab**, `TRK→MON` audio. Markers and regions
-> are **drawn** since `87aa730` (ruler band/flag/label, lane line/underlay, flag click → playhead) —
-> **display only**: creating, dragging, renaming, deleting and writing them back are open
+> are **drawn** since `87aa730` (ruler band/flag/label, lane line/underlay, flag click → playhead) and
+> **authored** since the markup stage (`9a11826` … `7d2bf2a`, **FR-CM-8** — the `Markup` list panel, one
+> undo step per action, the Edit as the source of truth and `studio/notes.json` as the audit copy;
+> review `approve` on `7d2bf2a`, owner acceptance pending), while
+> region **scope** is open
 > ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h). What *does* not exist yet has its written
 > contract —
 > [§3.11](#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned) (R4),
@@ -2220,6 +2243,29 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.2] — 2026-12-13 — Epic 9 markup stage: FR-CM-8, marker/region authoring in the studio
+
+- **Added [FR-CM-8](#392-concert-master-session-import-contract) — a new requirement, not a wording
+  fix.** Authoring moves into the studio: a **`Markup` list panel** (`src/ui/MarkerListPanel.{h,cpp}`
+  over the pure `src/ui/MarkerListModel.h`) creates a point marker at the playhead, makes a region of
+  the current selection, edits a row's name/time inline (Enter applies, Esc/focus loss cancels),
+  deletes from a row, and a click on a row moves the playhead. The **Edit state is the source of
+  truth** and `studio/notes.json` is the audit copy (D27/D33, same rule as the routing sends); the
+  recording root stays read-only (FR-CM-3). **Ruler gestures are unchanged** — the panel replaced the
+  earlier "click the ruler to create a marker" sketch.
+- **Delivery note (markup stage).** `9a11826` (Session authoring API, one undo step per action, pure
+  row model), `43af003` (`getMarkerRevision()` split off the session identity, one region gate, total
+  row order), `03fb4dd` (`Markup` panel), `b4fd30a` (scroll to the new row, `std::isfinite` hardening,
+  Delete gate as a pure predicate), `c255fa5` (audit copy written from the **Edit**, `importMarkers`
+  snapshot + `markersWrittenAt`, `--verify` accepts authored sessions, headless `--add-marker` /
+  `--add-region`), `7d2bf2a` (real UTC stamp, strict CLI time validation before opening, region end
+  compared by `--verify`). Review `approve` on `7d2bf2a`; **owner acceptance on a packaged build is
+  pending**. No new CTest (`grep -c add_test CMakeLists.txt` stays 12).
+- **Still open, deliberately not covered by FR-CM-8:** region-as-scope (FR-MM-4, FR-MX-7), the
+  markers-only re-import offer (FR-CM-5), snap/grid (Epic 8 phase 4).
+- **No code, dependency or licensing change in this document update; no other requirement amended.**
+  Bumped document version to **1.14.2**.
 
 ### [1.14.1] — 2026-12-11 — R4b Inputs panel: one selector for `IN→TRK` (FR-RTM-10 rewritten)
 

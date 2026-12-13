@@ -19,7 +19,11 @@
 > package is **`approve`d on `8ed2175`**, §5.4i); the night fixes (`0a3d9ee`, §5.4i) and the
 > hotkey-gate fix (`0142bac`) are installed but **not yet `approve`d**; and **`REC` does not
 > feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code and S1 are accepted, six
-> post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; spec **1.14.1** states the v1
+> post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; **the
+> Epic 9 markup stage is delivered** — markers/regions are authored in the studio (`9a11826` …
+> `7d2bf2a`, **`approve` on `7d2bf2a`**, owner acceptance pending; §5.4h, FR-CM-8); spec **1.14.2**
+> adds **FR-CM-8** (authoring in a `Markup` list panel, the Edit as the source of truth, the audit copy
+> in `studio/notes.json`) and, since **1.14.1**, states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
 > the R4b Inputs-panel requirement (FR-RTM-10: the `IN→TRK` relation is edited in one place) on top of
 > **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
@@ -151,7 +155,7 @@ The fixtures are **synthetic** (generated in the test into a scratch directory):
 | One track per `channels[]`, names = `role`/`name`, order = `index` | delivered |
 | One clip per track from `raw/tracks/`, length = file (±1 sample); `edits.clips` not re-applied | delivered (tested at ±1 % of a 0.4 s fixture) |
 | Stereo: 2 channels, L≠R | **partial** — a stereo source is imported as a stereo clip and is not downmixed, but the test only asserts a *warning* on a stereo source; no rendering assertion yet |
-| All `point` markers visible; `region` named and clickable; Cyrillic OK | **partial** — markers/regions exist in the engine with correct times and labels (tested), but they are **not drawn** in the timeline and **not clickable** (§4.1); deferred to R4-5, R1 is accepted with this limitation |
+| All `point` markers visible; `region` named and clickable; Cyrillic OK | **resolved (was partial at R1 acceptance)** — markers/regions exist in the engine with correct times and labels, and they are **drawn and clickable since `87aa730`**; authored in the markup stage (FR-CM-8, §5.4h). Region **scope** stays R4-5 (§4.1 п.1) |
 | Link pairs `room_*`/`board_*`; lead fader → both, gain once, undo = 1 step | **partial** — model + `setLinkGroupGainDb/Pan` + default pan delivered; no UI, no undo grouping, no render assertion (R4-2) |
 | `raw/recording.json`, `raw/tracks/*`, `session.json` sha256 unchanged | delivered (integration snapshot) |
 | `studio/session.tracktionedit` + `notes.json`; re-open without re-import; relocation OK | **partial** — file + sidecar + re-open tested; **relocation (moved directory) is not covered by any test** |
@@ -178,7 +182,8 @@ link pair `room_l` + `room_r`; no point markers.
 
 **R1 is accepted for what it contracts** — read-only open, one playback track per channel, markers
 and regions in the model, link pairs in the model, `<root>/studio/` persistence, JSON `--verify`.
-The limitations of §4 stay open on their own schedule (markers not drawn → R4-5; zoom/peaks → R3;
+The limitations of §4 stay open on their own schedule (markers: drawn since `87aa730`, authored since the
+markup stage — FR-CM-8 — while region **scope** remains R4-5; zoom/peaks → R3;
 meters → R4-1; link-group UI → R4-2; `Renders/` → R6-7; relocation test → R1 follow-up/R3); they are
 deferred scope, not re-opened R1 defects.
 
@@ -467,12 +472,13 @@ These are deliberate/deferred, not defects to be re-discovered.
 
 ### 4.1 R1 (unchanged)
 
-1. **Markers and regions are drawn, but not editable.** Since `87aa730` the timeline **paints** what the
-   engine holds (`Session::getMarkers()`): a region band / flag with its label on the ruler, a line or an
-   underlay on the lanes, and a click within 5 px of a flag moves the playhead. **Creating, dragging,
-   renaming, deleting and writing them back are not implemented** — region-as-scope stays R4-5; authoring
-   markers in the studio (with the cm project derived from the process — owner decision) is the open
-   item tracked in §5.4h.
+1. **Markers and regions are drawn (`87aa730`) and authored (markup stage); region-as-scope is not.**
+   The timeline **paints** what the engine holds (`Session::getMarkers()`): a region band / flag with its
+   label on the ruler, a line or an underlay on the lanes, and a click within 5 px of a flag moves the
+   playhead. Authoring (create / rename / time-edit / delete) is delivered through the `Markup` panel and
+   the `Session` API — **FR-CM-8**, §5.4h — and the ruler gestures are unchanged. Still open: region as
+   **scope** (focus/solo/metering/A-B/render — R4-5, `FR-MM-4`/`FR-MX-7`), zoom-to-region wired to a UI
+   action, and snap/grid (Epic 8 phase 4).
 2. **Meters** are two-channel per track/master, drawn as one `max(L,R)` bar. Per-track stereo meters
    are R4-1; the **per-input** meters of R2/R2b are a separate, delivered subsystem.
 3. **No UI for link groups** (`getLinkGroups()` / `setLinkGroupGainDb()` exist; R4-2).
@@ -678,7 +684,7 @@ a real scroll are unmeasured.
 | R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | open — model only (§4.1 п. 3) |
 | R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | **open** — the master-chain UI/API for **user** plugins is absent: `Session::insertPlugin` takes a `trackIndex` only (`Session.h`), `PluginBrowser` targets audio tracks and has no «Master» entry, and there are no master slots / order / bypass UI. The built-in limiter in the Edit master list belongs to **R4-8 / FR-LIM-1 / FR-CAP-27**, not to this task |
 | R4-4 — per-track chain ordering, bypass, failed-plugin indication | FR-MM-2 | open |
-| R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — markers/regions are **drawn** since `87aa730` (§4.1 п. 1), region-as-scope is not; `TimelineViewState::zoomToRange` exists, no action |
+| R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — markers/regions are **drawn** since `87aa730` and **authored** since the markup stage (FR-CM-8, §5.4h), region-as-scope is not; `TimelineViewState::zoomToRange` exists, no action |
 | R4-6 — curated plugin set + mixing guide | FR-MM-15, NFR-L-5 | open — **scheduled in R5** by §9 (plan task numbering only) |
 | R4-7 — R4 tests + review | — | open |
 | **R4-8 — master limiter (master plugin)** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (off = 0 dBFS, on = ceiling, bypass in render) | **partial** — delivered: the protection is a real master-plugin in the Edit graph (last in the chain), `LIM on` = user ceiling (default **−1.0 dBFS**, 0…−6), `LIM off` = hard **0 dBFS** limit, **bypassed in every offline render** (`2e05e6c`, `07d6bcf`; tests `master limiter plugin clamps the real output`, `limiter is bypassed during offline render`, `limiter plugin is recreated for every Open/New`). **Open (FR-LIM-3/4/6):** the GR read-out is a single text value with a 0.5 s max-hold decay (`MonitorLimiter.h`), there is **no «active» lamp** and no separate «current vs max-hold», the «heavily limited» warning (GR > 6 dB for 2 s) is not implemented, and the state lives in the **Edit state**, not in `studio/notes.json` as FR-LIM-6 words it |
@@ -764,25 +770,64 @@ the install. None of them is fixed here; a **small package is in progress**.
 | **NEW-5** | `saveAs()` does not clear `routingSavePending` (one redundant rewrite) | **FR-RTM-14** |
 | **NEW-6** | The "five rows" wording in a test disagrees with `InputTrackLayout.h` | tests |
 
-### 5.4h Markers and regions — authoring (open)
+### 5.4h Markers and regions — rendering and authoring **delivered**, region scope open
 
-**Rendering delivered, editing open.** `87aa730` paints imported cm markers/regions on the ruler and the
-lanes (display only, click on a flag moves the playhead). **Creating, dragging, renaming, deleting and
-writing markers back are not implemented.**
+**Delivered.** `87aa730` paints imported cm markers/regions on the ruler and the lanes (the timeline only
+displays them; a flag click moves the playhead); the **markup stage** (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`,
+`c255fa5`, `7d2bf2a`) adds **authoring** — FR-CM-8 — through the `Markup` list panel and the `Session`
+API, with the audit copy in `<cm-project>/studio/notes.json`.
 
 | Item | Requirement | Status |
 |------|-------------|--------|
 | Marker/region **rendering** (`ui/MarkerLayout.h`, ruler + lanes, 5 px flag hit) | FR-CM-2 (import half) | **delivered** (`87aa730`) |
-| Marker/region **scope** (focus, solo, next/prev, zoom-to-region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
-| Marker/region **authoring** in the studio (create / rename / time-edit / delete from a list) and writing it back | **FR-CM-2** (import half); the authoring half still has **no requirement ID** — assign it with the spec text, do not invent one | open — **direction decided 2026-12-13**: a **list panel** modelled on the concert-master web UI (`~/projects/raw_radio/concert-master/web` + `src/concert_master/server/store.py` marker API); ruler gestures (seek/scrub, `Shift`+drag `FR-EXP-2`, 5 px flag click) do **not** change — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §5 |
-| Persisting studio-authored markers | would land in `<cm-project>/studio/` (D27/D33), never in `raw/` | open |
+| Marker/region **authoring** — create at the playhead / from the selection, inline name+time edit, delete from a row, click a row → playhead (`src/ui/MarkerListPanel.{h,cpp}`, pure `src/ui/MarkerListModel.h`) | **FR-CM-8** (`STUDIO_SPEC.md` §3.9.2) | **delivered** (`9a11826` … `7d2bf2a`; **`approve` on `7d2bf2a`**, owner acceptance pending) |
+| Marker set **persisted** in the Edit (`.tracktionedit`) and **audited** in `studio/notes.json` — `markers` from the **Edit**, `importMarkers` the import snapshot, `markersWrittenAt` UTC | FR-CM-4, FR-CM-8 (D27/D33) | **delivered** (`c255fa5`, `7d2bf2a`) |
+| Marker/region **scope** (focus, solo, next/prev, zoom-to-region, render by region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
+
+**What was fixed along the way:** the audit copy used to be written from the *import* (`StudioProject::
+getMarkers()`), so authored markup never reached it — `c255fa5` writes it from `Session::getMarkers()`
+and keeps the manifest's `edits.markers` as `importMarkers`; `lastError`-carrying refusals leave the
+session untouched; a region needs **≥ 1 sample** and the API gate and the panel's disabled button use
+the same predicate; rows are ordered by `(startSeconds, markerId)`; `setMarkerTime` moves a region
+keeping its length (`keepLength`) and a point stays exactly one sample; `getMarkerRevision()` is split
+from `sessionSerial` (authoring no longer moves the session identity, and undo/redo/close do move the
+revision, so the timeline's marker cache cannot keep stale rows); `7d2bf2a` stamps `markersWrittenAt`
+in real UTC (`t − offset`) and validates the CLI times **before** opening anything.
+
+**Headless (layer H).** `--open-project <dir> --add-marker <seconds>` / `--add-region <start:end>`:
+**seconds only** (the panel's `MM:SS` grammar is deliberately not the CLI grammar), each flag is one
+Session API call and one undo step, and the combination with `--verify` is a usage error (**exit 2**);
+a malformed value is exit 2 **without opening or writing** the project. `--verify` stays read-only and
+**accepts a marked-up session**: every *import* marker must still be represented in the engine with the
+same kind and start **and end** within ±1 frame, the label is not compared, and extra authored markers
+are fine (`tests/check_open_project_verify.py` covers authoring + the subsequent verify).
+
+**Limitations (verified in the code).**
+- `--verify` on a session where an imported marker was **moved or deleted** is *legitimately red* —
+  it re-checks the import against the engine, not the authored set.
+- No drag-on-the-ruler authoring and no drag of a flag/region edge: those gestures stay seek/scrub,
+  `Shift`+drag (`FR-EXP-2`) and the 5 px flag click; a time change is typed into the row.
+- The undo contract is per **action**, not a batch: eight `--add-*` flags are eight undo
+  steps.
+- `markersWrittenAt` is a write stamp, not a schema version: files written before it existed read as an
+  empty stamp (backwards compatible).
+- Region-as-scope is untouched by this stage (§4.1 п.1): focusing, soloing, metering and rendering
+  **over** a region remain R4-5 / R6.
+
+**Tests (no new CTest — `grep -c add_test CMakeLists.txt` stays 12).** Unit `-tc="marker list:*"` →
+**8 cases / 115 assertions**; integration `-tc="markup:*"` → **20 cases / 375 assertions** (authoring
+lands in the Edit with the right kind/bounds, one undo step + redo per action, save/close/reopen P8,
+Cyrillic names, `(time, id)` order, non-finite/negative/over-long refusals, a clip undo bumps only the
+marker revision, a concert session stays read-only, `notes.json` audits the Edit and keeps the import
+snapshot); both green in the local macOS Release run on `7d2bf2a`. Gate 2 passed on `7d2bf2a`.
 
 **Authoring is allowed inside a concert session** (owner decision 2026-12-13): the concert session *is* a
 studio session, and the studio is the source of the authored marker set. The earlier objection — that the
 cm project would then be **derived from the studio process** instead of a read-only input — is settled by
 D27/D33 as they already stand: `record.json` / `journal.jsonl` / `audiofiles/` stay read-only (`FR-CM-3`)
-and authored markers are persisted in `studio/` (`FR-CM-4`), never written back into `raw/`. The next stage
-is the `Markup` panel of HANDOFF §5; the gesture question there is closed, not open.
+and authored markers are persisted in `studio/` (`FR-CM-4`), never written back into `raw/`. What remains
+of the stage is the **owner's acceptance** on a packaged build (§5.4 of
+[`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)) and the region-as-scope work of R4-5.
 
 ### 5.4i Inputs/Tracks panel — P0 package **`approve`d** (`8ed2175`), P1/P2 open
 

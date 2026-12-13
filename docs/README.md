@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.13.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.14.2). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -53,7 +53,9 @@ licensing/corresponding-source section).
   master) live status; **stage R1 (read-only concert-master session import)
   delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
   **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
-  delivered (2026-12-06 … 2026-12-08)**, **R3 in progress** (user zoom/follow +
+  delivered (2026-12-06 … 2026-12-08)**, **the markup stage — authoring markers/regions
+  (FR-CM-8) — delivered** (`9a11826` … `7d2bf2a`, `approve` on `7d2bf2a`, owner acceptance
+  pending), **R3 in progress** (user zoom/follow +
   `--bench-project` in, the SLA unmeasured), **R4 partly delivered** and **R4b's
   model half delivered** (routing model, persistence, presets, input `MON` bus;
   review chain `660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve`**) → cleanup
