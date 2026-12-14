@@ -318,6 +318,18 @@ namespace rrs::mixrecipe
             }
         }
 
+        // Volume automation is validated here too: the parser refuses a malformed JSON,
+        // but a hand-built Recipe can still name a bad point, and nothing may be written
+        // in that case either.
+        for (int i = 0; i < (int) recipe.automation.size(); ++i)
+        {
+            const auto problem = automationEntryError (recipe.automation[(size_t) i],
+                                                       numTracks);
+
+            if (problem.isNotEmpty())
+                outcome.errors.add ("error: automation[" + juce::String (i) + "]: " + problem);
+        }
+
         if (! outcome.errors.isEmpty())
         {
             // A required plugin (or an impossible track) is missing: nothing has been
@@ -551,6 +563,30 @@ namespace rrs::mixrecipe
 
             (plan.reference.optional ? outcome.warnings : outcome.errors)
                 .add ((plan.reference.optional ? "warning: " : "error: ") + message);
+        }
+
+        // --- volume automation (last: a curve rides on the track's volume plugin) ---
+        for (int i = 0; i < (int) recipe.automation.size(); ++i)
+        {
+            const auto& entry = recipe.automation[(size_t) i];
+            const auto where = "automation[" + juce::String (i) + "]";
+
+            std::vector<Session::VolumeAutomationPoint> points;
+
+            for (auto& point : entry.points)
+                points.push_back ({ point.timeSeconds, (float) point.gainDb,
+                                    (float) point.curve });
+
+            juce::String error;
+
+            if (! session.setTrackVolumeAutomation (entry.trackIndex - 1, points, error))
+            {
+                outcome.errors.add ("error: " + where + ": " + error);
+                continue;
+            }
+
+            // Replaced, never appended: re-applying the same recipe converges.
+            ++outcome.automation;
         }
 
         outcome.ok = outcome.errors.isEmpty();

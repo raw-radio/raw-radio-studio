@@ -1104,6 +1104,39 @@ namespace rrs
         void setSoloBypassForRender (bool bypass);
         bool isTrackSolo (int trackIndex) const;
 
+
+        // --- Track volume automation (a curve of points on the volume parameter) ---
+        //
+        // The curve drives the track's Volume & Pan plugin (`volParam`, paramID
+        // "volume"). Its VALUE is the FADER POSITION 0..1 - neither linear gain nor dB -
+        // so this API talks dB and converts with the engine's own
+        // `decibelsToVolumeFaderPosition` / `volumeFaderPositionToDB`, the same pair
+        // `setTrackGainDb` / `getTrackGainDb` already use. `curve` is Tracktion's
+        // segment shape (-1..+1, 0 = linear).
+        struct VolumeAutomationPoint
+        {
+            double timeSeconds = 0.0;
+            float gainDb = 0.0f;   ///< -60 .. +12 dB
+            float curve = 0.0f;    ///< -1 .. +1
+        };
+
+        /** Replaces the track's volume automation with `points` (timeline order). Every
+            point is validated BEFORE anything changes: a bad point, an empty list or an
+            unknown track is refused with `error` (and `lastError`) and the curve is left
+            untouched. ONE undo step ("Track volume automation"), then save +
+            restartPlayback + change message. Re-applying the same curve REPLACES it
+            (clear + add), so it never duplicates points. */
+        bool setTrackVolumeAutomation (int trackIndex,
+                                       const std::vector<VolumeAutomationPoint>& points,
+                                       juce::String& error);
+
+        /** Removes the track's volume automation curve (one undo step). */
+        bool clearTrackVolumeAutomation (int trackIndex, juce::String& error);
+
+        /** The curve as points in seconds with dB back from the fader position. Empty
+            when the track has no automation. Read-only. */
+        std::vector<VolumeAutomationPoint> getTrackVolumeAutomation (int trackIndex) const;
+
         bool setMasterGainDb (float db);
         float getMasterGainDb() const;
         bool setMasterPan (float pan);                     ///< -1 (L) .. 0 (centre) .. 1 (R)

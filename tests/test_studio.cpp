@@ -2541,6 +2541,60 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects (R"({ "version": 1, "tracks": [ { "index": 1, "solo": "yes" } ] })", "solo");
     rejects (R"({ "version": 1, "buses": "Reverb" })", "must be an array");
 
+    // --- automation: track volume curves (v1 is volume only) --------------------
+    {
+        const auto json = R"({ "version": 1,
+            "automation": [
+                { "trackIndex": 2, "points": [ { "time": 0.0, "db": 3.0 },
+                                               { "time": 1.5, "db": -6.0, "curve": -0.5 } ] }
+            ] })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        REQUIRE (recipe.automation.size() == 1);
+        CHECK (recipe.automation[0].trackIndex == 2);
+        REQUIRE (recipe.automation[0].points.size() == 2);
+        CHECK (recipe.automation[0].points[0].timeSeconds == doctest::Approx (0.0));
+        CHECK (recipe.automation[0].points[0].gainDb == doctest::Approx (3.0));
+        CHECK (recipe.automation[0].points[0].curve == doctest::Approx (0.0));   // default
+        CHECK (recipe.automation[0].points[1].curve == doctest::Approx (-0.5));
+
+        // The pure entry check agrees with the parser (used before any mutation).
+        CHECK (automationEntryError (recipe.automation[0], numTracks).isEmpty());
+        CHECK (automationEntryError (recipe.automation[0], 1).contains ("outside 1 .. 1"));
+    }
+
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 1.0, "db": 0.0 }, { "time": 0.5, "db": 0.0 } ] } ] })",
+             "must not go backwards");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": -1.0, "db": 0.0 } ] } ] })", "must be >= 0");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": -61.0 } ] } ] })", "outside");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": 13.0 } ] } ] })", "outside");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": 0.0, "curve": 1.5 } ] } ] })", "outside");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": 0.0, "curve": -1.5 } ] } ] })", "outside");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": "loud" } ] } ] })", "not a number");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": true, "db": 0.0 } ] } ] })", "not a number");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": 0.0, "gain": 1 } ] } ] })", "unknown key");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
+                 { "time": 0.0, "db": 0.0 } ], "param": "volume" } ] })", "unknown key");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [] } ] })",
+             "must not be empty");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1 } ] })", "missing");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": {} } ] })",
+             "must be an array");
+    rejects (R"({ "version": 1, "automation": {} })", "must be an array");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 0, "points": [
+                 { "time": 0.0, "db": 0.0 } ] } ] })", "1-based");
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 4, "points": [
+                 { "time": 0.0, "db": 0.0 } ] } ] })", "outside 1 .. 3");
+
     // --- built-in effects: `builtin` XOR vendor/name, params only for built-ins ---
     {
         const auto json = R"({ "version": 1,

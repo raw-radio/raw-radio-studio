@@ -44,6 +44,7 @@ namespace rrs
             int buses = 0;     ///< `buses[]` entries created OR reused.
             int sends = 0;     ///< `sends[]` entries applied.
             int plugins = 0;   ///< plugins actually inserted (skipped ones are not counted).
+            int automation = 0;///< volume automation curves applied.
             juce::StringArray warnings;
             juce::StringArray errors;
         };
