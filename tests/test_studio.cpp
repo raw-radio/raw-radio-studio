@@ -2543,6 +2543,25 @@ TEST_CASE ("edit lock: any render - including a region render - locks the Edit")
     }
 }
 
+// The lock is only as good as its LIST: `MainComponent::refreshTransportUi` disables
+// exactly these child panels while a render runs (each one writes to the Edit through
+// the Session and saves it itself). The list is data so dropping an entry - and thereby
+// silently re-opening authoring during a render - cannot pass unnoticed.
+TEST_CASE ("edit lock: every panel that writes to the Edit is on the lock list")
+{
+    using namespace rrs::editlock;
+
+    juce::StringArray listed;
+
+    for (auto* panel : lockedPanels)
+        listed.add (panel);
+
+    CHECK (listed.size() == 3);
+    CHECK (listed.contains ("inputs-tracks"));   // input/track model + save
+    CHECK (listed.contains ("markup"));          // marker/region authoring + save
+    CHECK (listed.contains ("piano-roll"));      // MIDI edits + save
+}
+
 //==============================================================================
 // Owner bug (Mac + XR18): the device was opened with JUCE's DEFAULT input count
 // (2), so inputs 14/15/16 never reached the callback — dead meters and the wrong

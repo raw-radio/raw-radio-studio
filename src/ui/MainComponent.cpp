@@ -918,6 +918,14 @@ namespace rrs
         mixerPanel.setEnabled (! busy);
         timeline.setEnabled (hasEdit && ! busy);
 
+        // The panels that write to the Edit THEMSELVES (each one calls Session
+        // authoring/save paths) are disabled as a WHOLE: they keep painting and
+        // reading their models, but no click reaches a mutation while a render reads
+        // the same Edit. `editlock::lockedPanels` is the same list, unit-tested.
+        inputsTracksPanel.setEnabled (! busy);
+        markerListPanel.setEnabled (! busy);
+        pianoRoll.setEnabled (! busy);
+
         // Epic 4: keep the arrangement edit actions in step with undo state and
         // the selected clip.
         refreshEditButtons();
@@ -2190,6 +2198,13 @@ namespace rrs
 
         panel.setVisible (true);
         panel.toFront (false);
+
+        // Re-apply the export lock on show: a panel opened (or carried) through a
+        // render must not come back clickable mid-render. `refreshTransportUi` clears
+        // it again the moment the render ends (the timer plus every export completion
+        // calls it).
+        panel.setEnabled (! anyExportBusy());
+
         resized();
     }
 

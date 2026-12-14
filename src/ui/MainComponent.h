@@ -477,9 +477,11 @@ namespace rrs
             batch or the Markup panel's region render). Two `EditRenderer`s on one Edit
             share the in-process plugins: serialising them is not optional.
 
-            The decision itself is the pure `editlock::editActionsLocked` (unit-tested);
-            EVERY path that mutates or replaces the Edit - buttons, shortcuts, menu
-            actions, the Markup panel asking permission - gates on this. */
+            The decision itself is the pure `editlock::editActionsLocked` (unit-tested).
+            Gating on it: MainComponent's buttons, menu items, shortcuts and transport,
+            plus - through `setEnabled` in `refreshTransportUi` - the three child panels
+            that write to the Edit themselves (`editlock::lockedPanels`: Inputs/Tracks,
+            Markup, piano-roll). Anything new that can write must join both lists. */
         bool anyExportBusy() const noexcept
         {
             return editlock::editActionsLocked (exportInProgress, stemsInProgress,

@@ -1,23 +1,38 @@
 // raw-radio-studio — "the Edit is owned by an offline render" lock (pure, testable).
 //
 // An offline render (`EditRenderer`) reads the Edit AND its in-process plugins, so
-// while one runs NOTHING may mutate the Edit: not a button, not a shortcut, not a
-// menu item. That rule used to be spelled per call site (`exportInProgress` here,
-// `stemsInProgress` there) and the Markup panel's region render slipped through
-// (review B1: Undo/Redo/Split/Delete/Duplicate/Loop/Crossfade/Stretch stayed live
-// during a region export).
+// while one runs the session is LOCKED FOR EDITING. Concretely - and nothing stronger
+// is claimed than what is listed here:
 //
-// The decision lives here, as a pure function, so it is unit-tested (the GUI component
-// is not part of any test binary) and every call site shares ONE definition:
+//   * MainComponent's own actions refuse: buttons, menu items, shortcuts and the
+//     transport, all through `anyExportBusy()`;
+//   * the panels that mutate the Edit THEMSELVES are disabled as a whole in
+//     `refreshTransportUi`: the Inputs/Tracks panel (input/track model + save), the
+//     Markup overlay (marker/region authoring + save) and the piano-roll overlay
+//     (MIDI edits) - see `lockedPanels`;
+//   * the timeline, mixer, device panel and the transport controls are disabled too.
+//
+// The decision is a pure function so it is unit-tested (the GUI components are not
+// part of any test binary) and every call site shares ONE definition:
 //
 //     MainComponent::anyExportBusy() == editlock::editActionsLocked (a, b, c)
 //
-// Anything that mutates or replaces the Edit must gate on it.
+// A child component added later that can write to the Edit must be added to
+// `lockedPanels` AND disabled in `refreshTransportUi`; the list is data so a unit test
+// catches an entry that disappears.
 
 #pragma once
 
+#include <array>
+
 namespace rrs::editlock
 {
+    /** The child panels disabled as a WHOLE while a render owns the Edit. They keep
+        painting and reading their models - only clicks stop. Kept as data so a unit
+        test can assert none of them silently drops out of the lock. */
+    inline constexpr std::array<const char*, 3> lockedPanels { "inputs-tracks", "markup",
+                                                              "piano-roll" };
+
     /** True while ANY offline render owns the Edit: a full/session export, a stems
         batch, or the Markup panel's single-region render. */
     inline bool editActionsLocked (bool sessionExport, bool stemsExport,
