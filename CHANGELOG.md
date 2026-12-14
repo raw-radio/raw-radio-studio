@@ -19,6 +19,14 @@ ruler. Owner acceptance on a packaged build is still pending.
 
 ### Added
 
+- **A plain horizontal trackpad swipe pans the timeline** (`46f2549`, `src/ui/TimelineViewState.h`
+  `timeline_view::wheelIntent` + `src/ui/MainComponent.cpp`): a two-finger horizontal gesture over the
+  time axis (ruler or lanes) moves the view in time **without a modifier** — the trackpad's `deltaX`
+  used to be ignored unless `Shift` was held. Vertical gestures keep scrolling the lanes, `Cmd`/`Ctrl`
+  +wheel still zooms, `Shift`+wheel still pans on either axis, and nothing is intercepted outside the
+  time axis (mixer, panels, scrollbar). The dominant axis wins and a **tie stays vertical**; a plain
+  swipe must clear `1e-4`, so sub-pixel drift and a momentum tail do not pan; the pan reuses
+  `panByWheel` (momentum included) and turns follow OFF with one status line note, not during a take.
 - **Ruler drag for markers and regions** (`src/ui/Timeline.cpp` over `Session::beginMarkerDrag` /
   `updateMarkerDrag` / `endMarkerDrag`, hit-test in `src/ui/MarkerLayout.h`): a point marker's **flag**
   moves it, a **region's edges** resize it (the opposite edge stays put) and a **region's body** moves

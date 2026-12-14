@@ -503,10 +503,21 @@ view to its length (fit is the widest zoom), so `+`/`-`, `Cmd/Ctrl+wheel` and Ho
 visible change. Transport and time-zoom keys work with any non-text control focused (a toolbar button,
 a combo, an Inputs row); a text field keeps its own keys.
 
-**Time pan.** `Shift+wheel` moves the view **without changing the zoom** (one notch is a visible
-slice of the window, not a sub-pixel nudge — and the horizontal wheel axis works too, because macOS
-reports a Shift+wheel gesture there). Panning takes the view **off the playhead**: the follow is
-switched OFF with a status line reminder (`F` turns it back on), so the view stays where you put it.
+**Time pan.** The time axis moves **without changing the zoom** like this:
+
+- **`Shift+wheel`** — one notch is a visible slice of the window, not a sub-pixel nudge — and the
+  horizontal wheel axis works too, because macOS reports a Shift+wheel gesture there.
+- **A plain horizontal two-finger swipe** over the time axis (the ruler or the lanes, **no modifier**):
+  swiping right moves the view to later material. Trackpad momentum goes through the same maths as
+  `Shift+wheel`, and sub-pixel drift or a momentum tail below the threshold does not move the view.
+- **A vertical swipe** over the lanes still **scrolls the tracks**; over the ruler it does nothing.
+
+Outside the time axis (the mixer, the panels, the scrollbar) the gesture is **not intercepted** — those
+areas handle the wheel themselves. Panning takes the view **off the playhead**: the follow is switched
+OFF with a status line reminder, shown once — "Timeline follow: OFF (manual pan) - press F to
+re-enable." — and not during a take (`F` turns it back on), so the view stays where you put it. The
+swipe direction follows the system scrolling setting (natural scrolling); the sign is still being
+verified on hardware — [`EPIC8_GAPS.md`](EPIC8_GAPS.md), phase 1a.
 
 **Tabs.** The active `Mixer` / `Inputs` tab is **white** on the brand background (it used to be orange
 on orange).
