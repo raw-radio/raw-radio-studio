@@ -5967,6 +5967,178 @@ namespace rrs
         return track != nullptr && track->isSolo (true);
     }
 
+    //==============================================================================
+    // Track volume automation. The parameter is `VolumeAndPanPlugin::volParam` (paramID
+    // "volume"), a FADER POSITION in 0..1: dB <-> position goes through the engine's own
+    // `decibelsToVolumeFaderPosition` / `volumeFaderPositionToDB` (the pair
+    // `setTrackGainDb` / `getTrackGainDb` already use).
+    namespace
+    {
+        constexpr float minAutomationGainDb = -60.0f;
+        constexpr float maxAutomationGainDb = 12.0f;
+        constexpr float minAutomationCurve = -1.0f;
+        constexpr float maxAutomationCurve = 1.0f;
+
+        te::AutomatableParameter* trackVolumeParameter (te::AudioTrack& track)
+        {
+            auto* volume = track.getVolumePlugin();
+
+            return volume != nullptr ? volume->volParam.get() : nullptr;
+        }
+
+        bool setVolumeAutomationError (juce::String& error, juce::String& lastError,
+                                       const juce::String& message)
+        {
+            error = message;
+            lastError = message;
+            return false;
+        }
+    }
+
+    bool Session::setTrackVolumeAutomation (int trackIndex,
+                                            const std::vector<VolumeAutomationPoint>& points,
+                                            juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setVolumeAutomationError (error, lastError, "No open session.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setVolumeAutomationError (error, lastError, "No such track.");
+
+        if (points.empty())
+            return setVolumeAutomationError (error, lastError,
+                                             "A volume automation curve needs at least one point.");
+
+        // --- validate EVERYTHING before touching the curve -----------------------
+        double previousTime = 0.0;
+
+        for (int i = 0; i < (int) points.size(); ++i)
+        {
+            const auto& point = points[(size_t) i];
+            const auto where = "points[" + juce::String (i) + "]";
+
+            if (! std::isfinite (point.timeSeconds) || ! std::isfinite (point.gainDb)
+                || ! std::isfinite (point.curve))
+                return setVolumeAutomationError (error, lastError,
+                                                 where + ": not a finite number");
+
+            if (point.timeSeconds < 0.0)
+                return setVolumeAutomationError (error, lastError,
+                                                 where + ": time must be >= 0");
+
+            if (i > 0 && point.timeSeconds < previousTime)
+                return setVolumeAutomationError (error, lastError,
+                                                 where + ": time must not go backwards");
+
+            if (point.gainDb < minAutomationGainDb || point.gainDb > maxAutomationGainDb)
+                return setVolumeAutomationError (
+                    error, lastError,
+                    where + ": gainDb " + juce::String (point.gainDb, 3) + " is outside "
+                        + juce::String (minAutomationGainDb, 1) + " .. "
+                        + juce::String (maxAutomationGainDb, 1));
+
+            if (point.curve < minAutomationCurve || point.curve > maxAutomationCurve)
+                return setVolumeAutomationError (
+                    error, lastError,
+                    where + ": curve " + juce::String (point.curve, 3) + " is outside -1 .. 1");
+
+            previousTime = point.timeSeconds;
+        }
+
+        auto* parameter = trackVolumeParameter (*track);
+
+        if (parameter == nullptr)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume parameter.");
+
+        auto& curve = parameter->getCurve();
+        auto* um = &edit->getUndoManager();
+
+        // ONE undo step for the whole curve: clear + add share the transaction.
+        um->beginNewTransaction ("Track volume automation");
+        curve.clear (um);
+
+        for (auto& point : points)
+            curve.addPoint (te::TimePosition::fromSeconds (point.timeSeconds),
+                            te::decibelsToVolumeFaderPosition (point.gainDb), point.curve, um);
+
+        // A bypassed curve would keep driving nothing; the flag is reset to "active".
+        // (It is not bound to the undo manager — harmless: it defaults to false.)
+        curve.bypass = false;
+
+        // Make the fader follow the curve at the playhead RIGHT NOW (otherwise the
+        // value stays where it was until playback crosses a point).
+        parameter->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setVolumeAutomationError (error, lastError, "No open session.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setVolumeAutomationError (error, lastError, "No such track.");
+
+        auto* parameter = trackVolumeParameter (*track);
+
+        if (parameter == nullptr)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume parameter.");
+
+        edit->getUndoManager().beginNewTransaction ("Clear track volume automation");
+        parameter->getCurve().clear (&edit->getUndoManager());
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
+    std::vector<Session::VolumeAutomationPoint> Session::getTrackVolumeAutomation (
+        int trackIndex) const
+    {
+        std::vector<VolumeAutomationPoint> points;
+        auto* track = getTrack (trackIndex);
+
+        if (edit == nullptr || track == nullptr)
+            return points;
+
+        auto* parameter = trackVolumeParameter (*track);
+
+        if (parameter == nullptr)
+            return points;
+
+        auto& curve = parameter->getCurve();
+
+        for (int i = 0; i < curve.getNumPoints(); ++i)
+        {
+            const auto stored = curve.getPoint (i);
+
+            VolumeAutomationPoint point;
+            point.timeSeconds = te::toTime (stored.time, edit->tempoSequence).inSeconds();
+            point.gainDb = te::volumeFaderPositionToDB (stored.value);
+            point.curve = stored.curve;
+            points.push_back (point);
+        }
+
+        return points;
+    }
+
     bool Session::setMasterGainDb (float db)
     {
         if (edit == nullptr)

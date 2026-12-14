@@ -16225,6 +16225,192 @@ TEST_CASE ("built-in effects: a recipe inserts, configures and never duplicates 
     }
 }
 
+// Owner request 2026-12-14: a track's VOLUME can be automated by a curve of points
+// (`Session::setTrackVolumeAutomation`), so a vocal or an instrument is levelled over
+// time from a headless mix recipe. The curve drives VolumeAndPanPlugin::volParam - a
+// FADER POSITION in 0..1, so dB goes through the engine's own conversion pair.
+TEST_CASE ("mix recipe: track volume automation applies, repeats and survives a reopen")
+{
+    auto dir = scratchDirectory ("mix-automation");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Automation.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.8);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    // --- a direct curve: points stored, the fader follows at the playhead -------
+    {
+        const std::vector<Session::VolumeAutomationPoint> points {
+            { 0.0, 3.0f, 0.0f }, { 1.5, -6.0f, -0.5f }, { 3.0, 0.0f, 0.25f } };
+
+        juce::String error;
+        REQUIRE (session.setTrackVolumeAutomation (0, points, error));
+        INFO (error.toStdString());
+
+        const auto stored = session.getTrackVolumeAutomation (0);
+        REQUIRE (stored.size() == 3);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            CHECK (stored[(size_t) i].timeSeconds == doctest::Approx (points[(size_t) i].timeSeconds));
+            CHECK (stored[(size_t) i].gainDb == doctest::Approx (points[(size_t) i].gainDb).epsilon (0.01));
+            CHECK (stored[(size_t) i].curve == doctest::Approx (points[(size_t) i].curve));
+        }
+
+        // The curve's VALUE is the fader position: at the first point it equals the
+        // engine's dB <-> position conversion, and the fader already reads that dB
+        // (the apply refreshes the parameter to follow the curve at the playhead).
+        auto* track = session.getTrack (0);
+        REQUIRE (track != nullptr);
+        auto* volume = track->getVolumePlugin();
+        REQUIRE (volume != nullptr);
+        REQUIRE (volume->volParam != nullptr);
+
+        const auto curveValue = volume->volParam->getCurve().getValueAt (
+            te::TimePosition::fromSeconds (0.0), 0.0f);
+
+        CHECK (curveValue == doctest::Approx (te::decibelsToVolumeFaderPosition (3.0f)).epsilon (0.0001));
+        CHECK (session.getTrackGainDb (0) == doctest::Approx (3.0).epsilon (0.01));
+    }
+
+    // --- validation refuses BEFORE anything changes, and sets lastError ---------
+    {
+        const auto editFile = session.getEditFile();
+        const auto before = editFile.loadFileAsString();
+        const auto beforeMs = editFile.getLastModificationTime().toMilliseconds();
+
+        juce::String error;
+
+        // Time goes backwards.
+        CHECK_FALSE (session.setTrackVolumeAutomation (0, { { 1.0, 0.0f, 0.0f },
+                                                            { 0.5, 0.0f, 0.0f } }, error));
+        CHECK (error.contains ("backwards"));
+        CHECK (session.getLastError() == error);
+
+        // Out of range gain / curve, empty list, unknown track.
+        CHECK_FALSE (session.setTrackVolumeAutomation (0, { { 0.0, -61.0f, 0.0f } }, error));
+        CHECK (error.contains ("outside"));
+        CHECK_FALSE (session.setTrackVolumeAutomation (0, { { 0.0, 0.0f, 1.5f } }, error));
+        CHECK_FALSE (session.setTrackVolumeAutomation (0, {}, error));
+        CHECK_FALSE (session.setTrackVolumeAutomation (7, { { 0.0, 0.0f, 0.0f } }, error));
+        CHECK (error.contains ("No such track"));
+
+        // The stored curve and the project on disk are untouched.
+        CHECK (session.getTrackVolumeAutomation (0).size() == 3);
+        CHECK (editFile.loadFileAsString() == before);
+        CHECK (editFile.getLastModificationTime().toMilliseconds() == beforeMs);
+    }
+
+    // --- ONE undo step: a single undo removes the curve ------------------------
+    {
+        const auto description = session.getUndoDescription();
+        CHECK (description == "Track volume automation");
+
+        // The curve was written as ONE transaction: clearing it is one step too, so
+        // rebuilding and undoing once brings the previous curve back intact.
+        juce::String error;
+        REQUIRE (session.setTrackVolumeAutomation (0, { { 0.0, 1.0f, 0.0f } }, error));
+        CHECK (session.getTrackVolumeAutomation (0).size() == 1);
+        CHECK (session.getUndoDescription() == "Track volume automation");
+
+        REQUIRE (session.undo());
+        const auto restored = session.getTrackVolumeAutomation (0);
+        REQUIRE (restored.size() == 3);
+        CHECK (restored[0].gainDb == doctest::Approx (3.0).epsilon (0.01));
+        CHECK (restored[2].timeSeconds == doctest::Approx (3.0));
+        REQUIRE (session.redo());
+        CHECK (session.getTrackVolumeAutomation (0).size() == 1);
+        REQUIRE (session.undo());   // back to the three-point curve
+    }
+
+    // --- the recipe: same points, applied twice, never duplicated --------------
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+
+    rrs::mixrecipe::AutomationEntry entry;
+    entry.trackIndex = 1;
+    entry.points = { { 0.0, 0.0, 0.0 }, { 2.0, -4.0, 0.5 } };
+    recipe.automation.push_back (entry);
+
+    rrs::PluginHost host (audio.engine());
+
+    const auto first = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : first.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (first.ok);
+    CHECK (first.automation == 1);
+
+    auto curve = session.getTrackVolumeAutomation (0);
+    REQUIRE (curve.size() == 2);
+    CHECK (curve[0].gainDb == doctest::Approx (0.0).epsilon (0.01));
+    CHECK (curve[1].timeSeconds == doctest::Approx (2.0));
+    CHECK (curve[1].gainDb == doctest::Approx (-4.0).epsilon (0.01));
+    CHECK (curve[1].curve == doctest::Approx (0.5));
+
+    const auto second = rrs::mixrecipe::apply (session, recipe, host);
+    CHECK (second.ok);
+    CHECK (second.automation == 1);
+    CHECK (session.getTrackVolumeAutomation (0).size() == 2);   // replaced, not appended
+
+    // A bad point in a hand-built recipe is refused BEFORE any mutation: the curve and
+    // the project on disk stay as they are.
+    {
+        const auto editFile = session.getEditFile();
+        const auto before = editFile.loadFileAsString();
+        const auto beforeMs = editFile.getLastModificationTime().toMilliseconds();
+
+        rrs::mixrecipe::Recipe bad;
+        bad.version = 1;
+        bad.masterGainDb = -1.0;          // a mutation that must NOT land either
+        rrs::mixrecipe::AutomationEntry broken;
+        broken.trackIndex = 1;
+        broken.points = { { 1.0, 0.0, 0.0 }, { 0.5, 0.0, 0.0 } };
+        bad.automation.push_back (broken);
+
+        const auto outcome = rrs::mixrecipe::apply (session, bad, host);
+
+        CHECK_FALSE (outcome.ok);
+        REQUIRE_FALSE (outcome.errors.isEmpty());
+        CHECK (outcome.errors[0].contains ("automation[0]"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));   // nothing ran
+        CHECK (editFile.loadFileAsString() == before);
+        CHECK (editFile.getLastModificationTime().toMilliseconds() == beforeMs);
+    }
+
+    // --- clear removes the curve; save -> close -> open keeps it ----------------
+    {
+        juce::String error;
+
+        // Persist the recipe's curve first, then reopen.
+        const auto saved = rrs::mixrecipe::apply (session, recipe, host);
+        REQUIRE (saved.ok);
+
+        session.close();
+        REQUIRE (session.open (dir.getChildFile ("Automation.tracktionedit")));
+
+        const auto reopened = session.getTrackVolumeAutomation (0);
+        REQUIRE (reopened.size() == 2);
+        CHECK (reopened[0].timeSeconds == doctest::Approx (0.0));
+        CHECK (reopened[1].timeSeconds == doctest::Approx (2.0));
+        CHECK (reopened[1].gainDb == doctest::Approx (-4.0).epsilon (0.01));
+        CHECK (reopened[1].curve == doctest::Approx (0.5));
+
+        REQUIRE (session.clearTrackVolumeAutomation (0, error));
+        INFO (error.toStdString());
+        CHECK (session.getTrackVolumeAutomation (0).empty());
+
+        // ... and the clear survives a reopen too.
+        session.close();
+        REQUIRE (session.open (dir.getChildFile ("Automation.tracktionedit")));
+        CHECK (session.getTrackVolumeAutomation (0).empty());
+    }
+}
+
 // Review M1: `createCueMix`/`insertPlugin`/`setTrackOutputToDefault` SAVE on their own,
 // so "a failed apply writes nothing" only holds if every plugin is resolved BEFORE the
 // first mutation. A required plugin that is missing must leave the edit byte-identical.

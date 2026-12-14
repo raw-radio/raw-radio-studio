@@ -50,6 +50,10 @@ namespace rrs::mixrecipe
     inline constexpr double maxSendLevelDb = 12.0;
     inline constexpr double minPan = -1.0;
     inline constexpr double maxPan = 1.0;
+    inline constexpr double minAutomationDb = -60.0;
+    inline constexpr double maxAutomationDb = 12.0;
+    inline constexpr double minAutomationCurve = -1.0;
+    inline constexpr double maxAutomationCurve = 1.0;
 
     /** One plugin: either an EXTERNAL plugin by exact identity (`manufacturerName` +
         `name` in JUCE's terms) or a BUILT-IN effect by its studio type id. The two are
@@ -106,6 +110,21 @@ namespace rrs::mixrecipe
         PluginRef plugin;
     };
 
+    /** One point of a track's volume automation curve. */
+    struct AutomationPoint
+    {
+        double timeSeconds = 0.0;
+        double gainDb = 0.0;
+        double curve = 0.0;   ///< Tracktion's segment shape, -1 .. +1 (0 = linear)
+    };
+
+    /** One `automation[]` entry: a track's whole volume curve (replaces it). */
+    struct AutomationEntry
+    {
+        int trackIndex = 0;
+        std::vector<AutomationPoint> points;
+    };
+
     /** The parsed recipe. */
     struct Recipe
     {
@@ -115,7 +134,51 @@ namespace rrs::mixrecipe
         std::vector<BusEntry> buses;
         std::vector<SendEntry> sends;
         std::vector<TrackPluginEntry> plugins;
+        std::vector<AutomationEntry> automation;
     };
+
+    /** Empty when `entry` is usable on a session with `numAudioTracks` tracks, else
+        "<where>: <what>". The parser refuses malformed JSON already; this re-checks a
+        hand-built Recipe BEFORE the first mutation (the same rule as a missing plugin). */
+    inline juce::String automationEntryError (const AutomationEntry& entry, int numAudioTracks)
+    {
+        if (entry.trackIndex < 1 || entry.trackIndex > numAudioTracks)
+            return "trackIndex " + juce::String (entry.trackIndex) + " is outside 1 .. "
+                   + juce::String (numAudioTracks);
+
+        if (entry.points.empty())
+            return "points must not be empty (clear the curve through the API instead)";
+
+        double previousTime = 0.0;
+
+        for (int i = 0; i < (int) entry.points.size(); ++i)
+        {
+            const auto& point = entry.points[(size_t) i];
+            const auto where = "points[" + juce::String (i) + "]";
+
+            if (! std::isfinite (point.timeSeconds) || ! std::isfinite (point.gainDb)
+                || ! std::isfinite (point.curve))
+                return where + ": not a number";
+
+            if (point.timeSeconds < 0.0)
+                return where + ".time: must be >= 0";
+
+            if (i > 0 && point.timeSeconds < previousTime)
+                return where + ".time: must not go backwards";
+
+            if (point.gainDb < minAutomationDb || point.gainDb > maxAutomationDb)
+                return where + ".db: " + juce::String (point.gainDb, 4) + " is outside "
+                       + juce::String (minAutomationDb, 4) + " .. "
+                       + juce::String (maxAutomationDb, 4);
+
+            if (point.curve < minAutomationCurve || point.curve > maxAutomationCurve)
+                return where + ".curve: " + juce::String (point.curve, 4) + " is outside -1 .. 1";
+
+            previousTime = point.timeSeconds;
+        }
+
+        return {};
+    }
 
     /** True when the recipe NAMES at least one plugin (a track insert or a bus), i.e.
         resolving it needs the scanned plugin list. The headless path scans only then —
@@ -350,7 +413,8 @@ namespace rrs::mixrecipe
 
         if (auto unknown = detail::firstUnknownKey (*root,
                                                     { "version", "masterGainDb", "tracks",
-                                                      "buses", "sends", "plugins" });
+                                                      "buses", "sends", "plugins",
+                                                      "automation" });
             unknown.isNotEmpty())
             return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
 
@@ -625,6 +689,118 @@ namespace rrs::mixrecipe
             else
             {
                 return detail::setError (error, "plugins", "must be an array");
+            }
+        }
+
+        // --- automation (track volume curves) -------------------------------------
+        if (root->hasProperty ("automation"))
+        {
+            const auto automation = root->getProperty ("automation");
+
+            if (const auto* array = automation.getArray())
+            {
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("automation", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object, { "trackIndex",
+                                                                          "points" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    AutomationEntry entry;
+
+                    if (! detail::readInteger (object->getProperty ("trackIndex"),
+                                               entry.trackIndex))
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "missing or not an integer");
+
+                    if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
+                        return false;
+
+                    if (! object->hasProperty ("points"))
+                        return detail::setError (error, where + ".points",
+                                                 "missing (a curve needs at least one point)");
+
+                    const auto* points = object->getProperty ("points").getArray();
+
+                    if (points == nullptr)
+                        return detail::setError (error, where + ".points", "must be an array");
+
+                    if (points->isEmpty())
+                        return detail::setError (error, where + ".points",
+                                                 "must not be empty (clear the curve through "
+                                                 "the API instead)");
+
+                    double previousTime = 0.0;
+
+                    for (int p = 0; p < points->size(); ++p)
+                    {
+                        const auto pointWhere = where + ".points[" + juce::String (p) + "]";
+                        auto* pointObject = points->getReference (p).getDynamicObject();
+
+                        if (pointObject == nullptr)
+                            return detail::setError (error, pointWhere, "must be an object");
+
+                        if (auto unknown = detail::firstUnknownKey (*pointObject,
+                                                                    { "time", "db", "curve" });
+                            unknown.isNotEmpty())
+                            return detail::setError (error, pointWhere,
+                                                     "unknown key \"" + unknown + "\"");
+
+                        AutomationPoint point;
+
+                        if (! detail::readNumber (pointObject->getProperty ("time"),
+                                                  point.timeSeconds))
+                            return detail::setError (error, pointWhere + ".time",
+                                                     "missing or not a number");
+
+                        if (! detail::readNumber (pointObject->getProperty ("db"), point.gainDb))
+                            return detail::setError (error, pointWhere + ".db",
+                                                     "missing or not a number");
+
+                        if (pointObject->hasProperty ("curve")
+                            && ! detail::readNumber (pointObject->getProperty ("curve"),
+                                                     point.curve))
+                            return detail::setError (error, pointWhere + ".curve",
+                                                     "not a number");
+
+                        if (point.timeSeconds < 0.0)
+                            return detail::setError (error, pointWhere + ".time",
+                                                     "must be >= 0");
+
+                        if (p > 0 && point.timeSeconds < previousTime)
+                            return detail::setError (error, pointWhere + ".time",
+                                                     "must not go backwards");
+
+                        if (point.gainDb < minAutomationDb || point.gainDb > maxAutomationDb)
+                            return detail::setError (error, pointWhere + ".db",
+                                                     detail::outsideRange (point.gainDb,
+                                                                           minAutomationDb,
+                                                                           maxAutomationDb));
+
+                        if (point.curve < minAutomationCurve
+                            || point.curve > maxAutomationCurve)
+                            return detail::setError (error, pointWhere + ".curve",
+                                                     detail::outsideRange (point.curve,
+                                                                           minAutomationCurve,
+                                                                           maxAutomationCurve));
+
+                        previousTime = point.timeSeconds;
+                        entry.points.push_back (point);
+                    }
+
+                    out.automation.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "automation", "must be an array");
             }
         }
 
