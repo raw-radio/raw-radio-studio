@@ -12,6 +12,7 @@
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 
+#include "studio/RegionExport.h"
 #include "studio/Session.h"
 
 namespace rrs
@@ -22,6 +23,7 @@ namespace rrs
         constexpr int timeWidth = 120;
         constexpr int lengthWidth = 110;
         constexpr int deleteWidth = 28;
+        constexpr int exportWidth = 26;
 
         /** Maps a key press to the GUI-free P5 enum (see `markers::shouldTakeDelete`). */
         rrs::markers::DeleteKeyKind deleteKindFor (const juce::KeyPress& key)
@@ -154,6 +156,17 @@ namespace rrs
             deleteButton.onClick = [this] { panel.deleteRow (markerId); };
             addAndMakeVisible (deleteButton);
 
+            // Owner request 2026-12-14: a marked REGION exports straight from its row
+            // (one click, no dialog, no re-selecting the span). Point markers have no
+            // range to render, so the button is hidden for them.
+            exportButton.setIconName ("download-simple");
+            exportButton.setIconSize (14);
+            exportButton.setIconOnly (true, 22);
+            exportButton.setTooltip ("Export this region to 24-bit WAV");
+            exportButton.onClick = [this] { panel.exportRegion (markerId); };
+            exportButton.setVisible (false);
+            addAndMakeVisible (exportButton);
+
             nameEditor = std::make_unique<InlineEditor> (brand::uiRegular (12.0f));
             nameEditor->onCommit = [this] (const juce::String& text) { panel.commitName (markerId, text); };
             addChildComponent (*nameEditor);
@@ -181,12 +194,23 @@ namespace rrs
         {
             startSeconds = data.startSeconds;
             name = data.name;
+            isRegion = data.isRegion;
 
             timeLabel.setText (data.timeText, juce::dontSendNotification);
             nameLabel.setText (data.name, juce::dontSendNotification);
             lengthLabel.setText (data.lengthText, juce::dontSendNotification);
 
+            // Only a region has a span to render.
+            exportButton.setVisible (isRegion);
+            exportButton.setEnabled (isRegion);
+
             setSelected (shouldBeSelected);
+        }
+
+        /** Renders are serialised: every export button is disabled while one runs. */
+        void setExportEnabled (bool enabled)
+        {
+            exportButton.setEnabled (isRegion && enabled);
         }
 
         void setSelected (bool shouldBeSelected)
@@ -232,6 +256,7 @@ namespace rrs
         {
             auto area = getLocalBounds().reduced (4, 2);
             deleteButton.setBounds (area.removeFromRight (deleteWidth));
+            exportButton.setBounds (area.removeFromRight (exportWidth).reduced (2, 0));
             lengthLabel.setBounds (area.removeFromRight (lengthWidth));
             timeLabel.setBounds (area.removeFromLeft (timeWidth));
             nameLabel.setBounds (area);
@@ -250,8 +275,10 @@ namespace rrs
         bool selected = false;
         double startSeconds = 0.0;
         juce::String name;
+        bool isRegion = false;
 
         ClickLabel timeLabel, nameLabel, lengthLabel;
+        BrandButton exportButton { {}, BrandButton::Style::Chip };
         juce::TextButton deleteButton;
         std::unique_ptr<InlineEditor> nameEditor;
         std::unique_ptr<InlineEditor> timeEditor;
@@ -503,6 +530,7 @@ namespace rrs
         {
             auto component = std::make_unique<Row> (*this, row.markerId);
             component->setData (row, isRowSelected (row.markerId));
+            component->setExportEnabled (! renderingRegion);
             content.addAndMakeVisible (*component);
             rowComponents.push_back (std::move (component));
         }
@@ -527,14 +555,110 @@ namespace rrs
     void MarkerListPanel::updateRegionButton()
     {
         const auto hasEdit = session.getEdit() != nullptr;
+        const auto idle = ! renderingRegion;
 
-        addMarkerButton.setEnabled (hasEdit);
-        makeRegionButton.setEnabled (hasEdit
+        addMarkerButton.setEnabled (idle && hasEdit);
+        makeRegionButton.setEnabled (idle && hasEdit
                                      && session.hasSelection()
                                      && rrs::markers::isUsableRegionSpan (
                                             session.getSelectionStartSeconds(),
                                             session.getSelectionEndSeconds(),
                                             session.getMarkerSampleRate()));
+    }
+
+    void MarkerListPanel::setRenderBusy (bool busy)
+    {
+        renderingRegion = busy;
+
+        for (auto& row : rowComponents)
+            if (row != nullptr)
+                row->setExportEnabled (! busy);
+
+        updateRegionButton();
+
+        // The render reads the Edit on the message thread; the owner locks the session
+        // around it (New/Open and the other export paths must not free it underneath).
+        if (onRenderBusy != nullptr)
+            onRenderBusy (busy);
+    }
+
+    void MarkerListPanel::exportRegion (int markerId)
+    {
+        if (renderingRegion)
+            return;
+
+        // Ask the owner BEFORE anything is planned (planning creates the folder): a
+        // running export owns the Edit and its plugins.
+        if (canStartRender != nullptr && ! canStartRender())
+        {
+            report ("Another export is running.", true);
+            return;
+        }
+
+        if (session.getEdit() == nullptr)
+        {
+            report ("Open a session before exporting.", true);
+            return;
+        }
+
+        // The exporter SKIPS a degenerate region (end <= start); the panel must say so
+        // instead of claiming the row is a point marker, and the number it shows is the
+        // position among the EXPORTABLE regions - exactly the `NN` in the file name.
+        juce::StringArray warnings;
+        const auto regions = rrs::regionexport::regionsFromSession (session, &warnings);
+        int index = 0;
+
+        for (int i = 0; i < (int) regions.size(); ++i)
+            if (regions[(size_t) i].markerId == markerId)
+                index = i + 1;
+
+        if (index == 0)
+        {
+            bool isRegionRow = false;
+
+            for (auto& marker : session.getMarkers())
+                if (marker.markerId == markerId && marker.isRegion)
+                    isRegionRow = true;
+
+            if (isRegionRow)
+            {
+                // It exists as a region but has no span: report the exporter's own
+                // warning when one was produced, else the plain reason.
+                if (! warnings.isEmpty())
+                    report (warnings[0], true);
+                else
+                    report ("This region is empty and cannot be exported.", true);
+            }
+            else
+            {
+                report ("Only a region can be exported (a point marker has no range).", true);
+            }
+
+            return;
+        }
+
+        // Same naming rule and same renderer as `--export-regions`: one code path.
+        const auto outDir = rrs::regionexport::defaultOutDirectory (session);
+        const auto plan = rrs::regionexport::planOne (regions[(size_t) (index - 1)], index,
+                                                      outDir);
+
+        setRenderBusy (true);
+        report ("Exporting region " + juce::String (index) + " (24-bit WAV): "
+                + plan.destination.getFileName());
+
+        const auto outcome = rrs::regionexport::exportPlanned (session, { plan });
+
+        setRenderBusy (false);
+
+        if (! outcome.errors.isEmpty())
+        {
+            report (outcome.errors[0], true);
+            return;
+        }
+
+        if (! outcome.written.empty())
+            report ("Exported 24-bit WAV: "
+                    + outcome.written.front().plan.destination.getFullPathName());
     }
 
     void MarkerListPanel::report (const juce::String& message, bool isError)

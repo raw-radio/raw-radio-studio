@@ -1,0 +1,85 @@
+// raw-radio-studio — apply a parsed JSON mix recipe through the Session (engine side).
+//
+// Owner request 2026-12-14: the mix must be repeatable headlessly, so this is the ONE
+// place that turns a `mixrecipe::Recipe` into Session calls. It adds no engine: every
+// step uses an existing API (fader/pan/mute/solo, master gain, cue mixes and their
+// sends, `insertPlugin`) and the plugin identity list (`Session::getTrackPlugins`).
+//
+// Idempotency (a recipe is re-applied after every tweak, so it must converge):
+//   * a bus is a cue mix found BY NAME — an existing one is reused, never duplicated;
+//   * the return track is always routed back to the MASTER mix (`createCueMix`
+//     prefers a free hardware pair for monitoring, which is not part of a mix);
+//   * a plugin whose (vendor, name) is already in a track's chain is SKIPPED, so
+//     re-running the same recipe does not stack duplicates.
+//
+// Failures are collected (one `error: …` line each). Every PLUGIN is resolved in a
+// read-only pass BEFORE the first mutation, so a required plugin that is not installed
+// aborts the run with NOTHING written (a partially applied mix on disk is the bug this
+// ordering exists to prevent). A failure that still happens after a STRUCTURAL step
+// (creating a bus, routing a return, inserting a plugin — those Session calls save the
+// project themselves) honestly reports `warning: the project was saved before the
+// failure`; the recipe's own final save (faders/pans/sends) does not run then. On
+// success the caller's one `save()` + audit copy is done here.
+//
+// Message thread only. Nothing here touches the audio thread or the cm `raw/`.
+
+#pragma once
+
+#include <JuceHeader.h>
+
+#include "studio/MixRecipe.h"
+
+namespace rrs
+{
+    class PluginHost;
+    class Session;
+
+    namespace mixrecipe
+    {
+        /** What one application did. `ok` == no errors. */
+        struct Outcome
+        {
+            bool ok = false;
+            int tracks = 0;    ///< `tracks[]` entries applied.
+            int buses = 0;     ///< `buses[]` entries created OR reused.
+            int sends = 0;     ///< `sends[]` entries applied.
+            int plugins = 0;   ///< plugins actually inserted (skipped ones are not counted).
+            juce::StringArray warnings;
+            juce::StringArray errors;
+        };
+
+        /** How the pre-apply plugin scan went. */
+        enum class ScanResult
+        {
+            notNeeded,   ///< the recipe names no plugin: NOTHING was started.
+            completed,   ///< a scan ran to the end (it may legitimately find nothing).
+            timedOut     ///< the budget ran out (or there was none): lookups may miss.
+        };
+
+        struct ScanOutcome
+        {
+            ScanResult result = ScanResult::notNeeded;
+            int found = 0;        ///< known plugins after the attempt (0 when unknown).
+            int timeoutMs = 0;    ///< the budget this attempt used.
+            juce::StringArray warnings;   ///< e.g. a cancellation that did not settle.
+        };
+
+        /** Guarantees the plugin list is populated before a recipe is resolved.
+
+            A fresh headless engine has an EMPTY known-plugin list (only the GUI fills
+            it by scanning), so without this every name lookup misses and an
+            `optional` plugin is silently skipped. Scans ONLY when `needed` (see
+            `mixrecipe::needsPluginScan`), waits by pumping the message loop (the
+            scanner reports through it) for at most `timeoutMs`, and cancels a scan it
+            could not wait for. `timeoutMs <= 0` reports `timedOut` WITHOUT starting a
+            scan: a budget that cannot cover the wait must not leave a probe thread
+            behind (and keeps the timeout path deterministic in tests). Never fails the
+            run by itself — a miss is the caller's `optional`/required decision. */
+        ScanOutcome ensurePluginsScanned (PluginHost& host, bool needed,
+                                          int timeoutMs = 30000);
+
+        /** Applies `recipe` to `session`, looking plugins up in `host`'s scanned list.
+            Persists once (save + audit copy) on success only. */
+        Outcome apply (Session& session, const Recipe& recipe, PluginHost& host);
+    }
+}

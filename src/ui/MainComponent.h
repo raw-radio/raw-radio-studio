@@ -32,6 +32,7 @@
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
+#include "ui/EditActionLock.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/MeterPanel.h"
@@ -311,13 +312,13 @@ namespace rrs
         double snapThresholdSeconds() const;
 
         void splitSelectedAtPlayhead();
-        void deleteSelectedClip();
+        bool deleteSelectedClip();
         void duplicateSelectedClip();
         void loopSelectedClip();
         void crossfadeSelectedClip();
         void stretchSelectedClip();
-        void undoEdit();
-        void redoEdit();
+        bool undoEdit();
+        bool redoEdit();
 
         static juce::String formatTime (double seconds);
 
@@ -466,6 +467,26 @@ namespace rrs
         bool exportInProgress = false;
         std::shared_ptr<StemsExport::Handle> stemsHandle;
         bool stemsInProgress = false;
+
+        /** True while the Markup panel renders ONE region. Kept SEPARATE from
+            `exportInProgress` on purpose: the panel only ever owns its own flag, so it
+            can never clear (or be fooled by) somebody else's render. */
+        bool regionExportInProgress = false;
+
+        /** True while ANY offline render owns the Edit (a full/session export, a stems
+            batch or the Markup panel's region render). Two `EditRenderer`s on one Edit
+            share the in-process plugins: serialising them is not optional.
+
+            The decision itself is the pure `editlock::editActionsLocked` (unit-tested).
+            Gating on it: MainComponent's buttons, menu items, shortcuts and transport,
+            plus - through `setEnabled` in `refreshTransportUi` - the three child panels
+            that write to the Edit themselves (`editlock::lockedPanels`: Inputs/Tracks,
+            Markup, piano-roll). Anything new that can write must join both lists. */
+        bool anyExportBusy() const noexcept
+        {
+            return editlock::editActionsLocked (exportInProgress, stemsInProgress,
+                                                regionExportInProgress);
+        }
 
         /** True while the quit confirmation dialog is open, so a second Cmd+Q /
             window-close event cannot stack a second prompt. */

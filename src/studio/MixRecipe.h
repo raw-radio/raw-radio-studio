@@ -1,0 +1,553 @@
+// raw-radio-studio — JSON mix recipe (v1): schema + STRICT parser (pure, header-only).
+//
+// Owner request 2026-12-14: a mix must apply and REPEAT headlessly, without the GUI,
+// so the whole "session tweaking" stage can be scripted. The recipe is a small JSON
+// document; this header is the only place that knows its shape, and it is
+// deliberately pure (juce_core only, no engine, no GUI) so the unit-test binary can
+// cover every validation rule without a session:
+//
+//   {
+//     "version": 1,
+//     "masterGainDb": 0.0,
+//     "tracks":  [ { "index": 1, "gainDb": 0.0, "pan": -0.3, "mute": false, "solo": false } ],
+//     "buses":   [ { "name": "Reverb", "returnGainDb": -8.0,
+//                    "plugins": [ { "vendor": "Vendor", "name": "Plugin", "optional": false } ] } ],
+//     "sends":   [ { "trackIndex": 6, "bus": "Reverb", "levelDb": -10.0, "enabled": true } ],
+//     "plugins": [ { "trackIndex": 1, "vendor": "Vendor", "name": "Plugin", "optional": false } ]
+//   }
+//
+// Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
+//   * every field except `version` is optional; `version` must be exactly 1;
+//   * track numbers (`index`, `trackIndex`) are 1-BASED, like the mixer's TRK 1.., and
+//     must fall in 1..<numAudioTracks> — the caller passes the count in;
+//   * `pan` is -1..+1, `gainDb`/`masterGainDb`/`returnGainDb` -60..+12 dB,
+//     `levelDb` -100..+12 dB; a value outside is an error naming the field;
+//   * an UNKNOWN key anywhere is an error (a typo like "gain" instead of "gainDb"
+//     must not be silently ignored);
+//   * `optional` defaults to false (a missing plugin is then a hard failure).
+//
+// Numbers must be real numbers: `true`, `"0"` and `null` are refused rather than
+// coerced. Applying the parsed recipe is `studio/MixRecipeApply.h` (engine side).
+
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+#include <cmath>
+#include <initializer_list>
+#include <optional>
+#include <vector>
+
+namespace rrs::mixrecipe
+{
+    inline constexpr int schemaVersion = 1;
+
+    inline constexpr double minGainDb = -60.0;
+    inline constexpr double maxGainDb = 12.0;
+    inline constexpr double minSendLevelDb = -100.0;
+    inline constexpr double maxSendLevelDb = 12.0;
+    inline constexpr double minPan = -1.0;
+    inline constexpr double maxPan = 1.0;
+
+    /** A plugin by exact identity (`manufacturerName` + `name` in JUCE's terms). */
+    struct PluginRef
+    {
+        juce::String vendor;
+        juce::String name;
+        /** `true`: a missing plugin is a warning; `false` (the default): a failure. */
+        bool optional = false;
+    };
+
+    /** One `tracks[]` entry: the 1-based track plus whichever fields it sets. */
+    struct TrackEntry
+    {
+        int index = 0;
+        std::optional<double> gainDb;
+        std::optional<double> pan;
+        std::optional<bool> mute;
+        std::optional<bool> solo;
+    };
+
+    /** One `buses[]` entry: a cue bus (aux return) with its plugins. */
+    struct BusEntry
+    {
+        juce::String name;
+        std::optional<double> returnGainDb;
+        std::vector<PluginRef> plugins;
+    };
+
+    /** One `sends[]` entry: a track's send into a named bus. */
+    struct SendEntry
+    {
+        int trackIndex = 0;
+        juce::String bus;
+        std::optional<double> levelDb;
+        std::optional<bool> enabled;
+    };
+
+    /** One `plugins[]` entry: a plugin on a track's insert chain. */
+    struct TrackPluginEntry
+    {
+        int trackIndex = 0;
+        PluginRef plugin;
+    };
+
+    /** The parsed recipe. */
+    struct Recipe
+    {
+        int version = 0;
+        std::optional<double> masterGainDb;
+        std::vector<TrackEntry> tracks;
+        std::vector<BusEntry> buses;
+        std::vector<SendEntry> sends;
+        std::vector<TrackPluginEntry> plugins;
+    };
+
+    /** True when the recipe NAMES at least one plugin (a track insert or a bus), i.e.
+        resolving it needs the scanned plugin list. The headless path scans only then —
+        a mix that touches no plugin must not pay for (or wait on) a scan. */
+    inline bool needsPluginScan (const Recipe& recipe) noexcept
+    {
+        if (! recipe.plugins.empty())
+            return true;
+
+        for (auto& bus : recipe.buses)
+            if (! bus.plugins.empty())
+                return true;
+
+        return false;
+    }
+
+    namespace detail
+    {
+        inline bool setError (juce::String& error, const juce::String& where,
+                              const juce::String& what)
+        {
+            error = (where.isNotEmpty() ? where + ": " : juce::String()) + what;
+            return false;
+        }
+
+        /** `where` for an array element, e.g. "tracks[2]". */
+        inline juce::String at (const char* array, int index)
+        {
+            return juce::String (array) + "[" + juce::String (index) + "]";
+        }
+
+        /** The first property of `object` that is not in `allowed`, or empty. */
+        inline juce::String firstUnknownKey (const juce::DynamicObject& object,
+                                             std::initializer_list<const char*> allowed)
+        {
+            const auto& properties = object.getProperties();
+
+            for (int i = 0; i < properties.size(); ++i)
+            {
+                const auto name = properties.getName (i).toString();
+                bool known = false;
+
+                for (auto* candidate : allowed)
+                    if (name == candidate)
+                    {
+                        known = true;
+                        break;
+                    }
+
+                if (! known)
+                    return name;
+            }
+
+            return {};
+        }
+
+        /** A JSON number (never a bool/string/null), finite. */
+        inline bool readNumber (const juce::var& value, double& out)
+        {
+            if (value.isBool() || ! (value.isInt() || value.isInt64() || value.isDouble()))
+                return false;
+
+            out = (double) value;
+            return std::isfinite (out);
+        }
+
+        /** An integral JSON number (no `1.5`): track numbers are indices. */
+        inline bool readInteger (const juce::var& value, int& out)
+        {
+            double number = 0.0;
+
+            if (! readNumber (value, number) || std::floor (number) != number
+                || std::abs (number) > 1.0e9)
+                return false;
+
+            out = (int) number;
+            return true;
+        }
+
+        inline juce::String outsideRange (double value, double low, double high)
+        {
+            return juce::String (value, 4) + " is outside " + juce::String (low, 4) + " .. "
+                   + juce::String (high, 4);
+        }
+    }
+
+    /** Reads one plugin object (`vendor` + `name` [+ `optional`]). `extraKeys` names the
+        keys the CALLER owns on the same object (a track plugin also carries
+        `trackIndex`), so they are not reported as unknown. */
+    inline bool parsePlugin (const juce::var& value, const juce::String& where,
+                             PluginRef& out, juce::String& error,
+                             const juce::StringArray& extraKeys = {})
+    {
+        auto* object = value.getDynamicObject();
+
+        if (object == nullptr)
+            return detail::setError (error, where, "must be an object");
+
+        const auto unknown = [&] () -> juce::String
+        {
+            const auto& properties = object->getProperties();
+
+            for (int i = 0; i < properties.size(); ++i)
+            {
+                const auto key = properties.getName (i).toString();
+
+                if (key == "vendor" || key == "name" || key == "optional"
+                    || extraKeys.contains (key))
+                    continue;
+
+                return key;
+            }
+
+            return {};
+        }();
+
+        if (unknown.isNotEmpty())
+            return detail::setError (error, where, "unknown key \"" + unknown + "\"");
+
+        const auto vendor = object->getProperty ("vendor").toString().trim();
+
+        if (vendor.isEmpty())
+            return detail::setError (error, where + ".vendor", "missing or empty");
+
+        const auto name = object->getProperty ("name").toString().trim();
+
+        if (name.isEmpty())
+            return detail::setError (error, where + ".name", "missing or empty");
+
+        bool optional = false;
+
+        if (object->hasProperty ("optional"))
+        {
+            const auto flag = object->getProperty ("optional");
+
+            if (! flag.isBool())
+                return detail::setError (error, where + ".optional", "must be true or false");
+
+            optional = (bool) flag;
+        }
+
+        // `.toString()` on a NUMBER would accept it; an empty check above rejects it,
+        // but a number that stringifies to "1" would pass — so require a string.
+        if (! object->getProperty ("vendor").isString() || ! object->getProperty ("name").isString())
+            return detail::setError (error, where, "vendor/name must be strings");
+
+        out.vendor = vendor;
+        out.name = name;
+        out.optional = optional;
+        return true;
+    }
+
+    /** Strictly parses a v1 recipe. `numAudioTracks` is the session's track count the
+        1-based indices are checked against. Returns false with `error` set to
+        "<field>: <what>" (never partially applied — the caller parses first). */
+    inline bool parse (const juce::String& json, int numAudioTracks, Recipe& out,
+                       juce::String& error)
+    {
+        out = Recipe {};
+        error.clear();
+
+        const auto parsed = juce::JSON::parse (json);
+        auto* root = parsed.getDynamicObject();
+
+        if (root == nullptr)
+            return detail::setError (error, {}, "the recipe must be a JSON object");
+
+        if (auto unknown = detail::firstUnknownKey (*root,
+                                                    { "version", "masterGainDb", "tracks",
+                                                      "buses", "sends", "plugins" });
+            unknown.isNotEmpty())
+            return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
+
+        int version = 0;
+
+        if (! root->hasProperty ("version"))
+            return detail::setError (error, "version", "missing (expected 1)");
+
+        if (! detail::readInteger (root->getProperty ("version"), version))
+            return detail::setError (error, "version", "not an integer");
+
+        if (version != schemaVersion)
+            return detail::setError (error, "version",
+                                     juce::String (version) + " is unsupported (expected "
+                                         + juce::String (schemaVersion) + ")");
+
+        out.version = version;
+
+        auto parseOptionalGain = [&error] (const juce::DynamicObject& object,
+                                           const char* key, const juce::String& where,
+                                           std::optional<double>& target, double low,
+                                           double high)
+        {
+            if (! object.hasProperty (key))
+                return true;
+
+            double value = 0.0;
+
+            if (! detail::readNumber (object.getProperty (key), value))
+                return detail::setError (error, where + "." + key, "not a number");
+
+            if (value < low || value > high)
+                return detail::setError (error, where + "." + key,
+                                         detail::outsideRange (value, low, high));
+
+            target = value;
+            return true;
+        };
+
+        auto parseOptionalBool = [&error] (const juce::DynamicObject& object, const char* key,
+                                          const juce::String& where,
+                                          std::optional<bool>& target)
+        {
+            if (! object.hasProperty (key))
+                return true;
+
+            const auto value = object.getProperty (key);
+
+            if (! value.isBool())
+                return detail::setError (error, where + "." + key, "must be true or false");
+
+            target = (bool) value;
+            return true;
+        };
+
+        auto checkTrackNumber = [&error, numAudioTracks] (int index, const juce::String& where)
+        {
+            if (index < 1 || index > numAudioTracks)
+                return detail::setError (error, where,
+                                         juce::String (index) + " is outside 1 .. "
+                                             + juce::String (numAudioTracks)
+                                             + " (track numbers are 1-based)");
+            return true;
+        };
+
+        if (! parseOptionalGain (*root, "masterGainDb", {}, out.masterGainDb,
+                                 minGainDb, maxGainDb))
+            return false;
+
+        // --- tracks ---------------------------------------------------------------
+        if (root->hasProperty ("tracks"))
+        {
+            const auto tracks = root->getProperty ("tracks");
+
+            if (const auto* array = tracks.getArray())
+            {
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("tracks", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object,
+                                                                { "index", "gainDb", "pan",
+                                                                  "mute", "solo" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    TrackEntry entry;
+
+                    if (! detail::readInteger (object->getProperty ("index"), entry.index))
+                        return detail::setError (error, where + ".index",
+                                                 "missing or not an integer");
+
+                    if (! checkTrackNumber (entry.index, where + ".index"))
+                        return false;
+
+                    if (! parseOptionalGain (*object, "gainDb", where, entry.gainDb,
+                                             minGainDb, maxGainDb)
+                        || ! parseOptionalGain (*object, "pan", where, entry.pan,
+                                                minPan, maxPan)
+                        || ! parseOptionalBool (*object, "mute", where, entry.mute)
+                        || ! parseOptionalBool (*object, "solo", where, entry.solo))
+                        return false;
+
+                    out.tracks.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "tracks", "must be an array");
+            }
+        }
+
+        // --- buses ----------------------------------------------------------------
+        if (root->hasProperty ("buses"))
+        {
+            const auto buses = root->getProperty ("buses");
+
+            if (const auto* array = buses.getArray())
+            {
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("buses", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object,
+                                                                { "name", "returnGainDb",
+                                                                  "plugins" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    BusEntry entry;
+                    entry.name = object->getProperty ("name").toString().trim();
+
+                    if (entry.name.isEmpty())
+                        return detail::setError (error, where + ".name", "missing or empty");
+
+                    if (! parseOptionalGain (*object, "returnGainDb", where, entry.returnGainDb,
+                                             minGainDb, maxGainDb))
+                        return false;
+
+                    if (object->hasProperty ("plugins"))
+                    {
+                        if (const auto* plugins = object->getProperty ("plugins").getArray())
+                        {
+                            for (int p = 0; p < plugins->size(); ++p)
+                            {
+                                PluginRef reference;
+
+                                if (! parsePlugin (plugins->getReference (p),
+                                                   where + ".plugins[" + juce::String (p) + "]",
+                                                   reference, error))
+                                    return false;
+
+                                entry.plugins.push_back (std::move (reference));
+                            }
+                        }
+                        else
+                        {
+                            return detail::setError (error, where + ".plugins", "must be an array");
+                        }
+                    }
+
+                    out.buses.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "buses", "must be an array");
+            }
+        }
+
+        // --- sends ----------------------------------------------------------------
+        if (root->hasProperty ("sends"))
+        {
+            const auto sends = root->getProperty ("sends");
+
+            if (const auto* array = sends.getArray())
+            {
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("sends", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object,
+                                                                { "trackIndex", "bus",
+                                                                  "levelDb", "enabled" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    SendEntry entry;
+
+                    if (! detail::readInteger (object->getProperty ("trackIndex"),
+                                               entry.trackIndex))
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "missing or not an integer");
+
+                    if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
+                        return false;
+
+                    entry.bus = object->getProperty ("bus").toString().trim();
+
+                    if (entry.bus.isEmpty())
+                        return detail::setError (error, where + ".bus", "missing or empty");
+
+                    if (! parseOptionalGain (*object, "levelDb", where, entry.levelDb,
+                                             minSendLevelDb, maxSendLevelDb)
+                        || ! parseOptionalBool (*object, "enabled", where, entry.enabled))
+                        return false;
+
+                    out.sends.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "sends", "must be an array");
+            }
+        }
+
+        // --- plugins --------------------------------------------------------------
+        if (root->hasProperty ("plugins"))
+        {
+            const auto plugins = root->getProperty ("plugins");
+
+            if (const auto* array = plugins.getArray())
+            {
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("plugins", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object,
+                                                                { "trackIndex", "vendor",
+                                                                  "name", "optional" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    TrackPluginEntry entry;
+
+                    if (! detail::readInteger (object->getProperty ("trackIndex"),
+                                               entry.trackIndex))
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "missing or not an integer");
+
+                    if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
+                        return false;
+
+                    if (! parsePlugin (array->getReference (i), where, entry.plugin, error,
+                                       { "trackIndex" }))
+                        return false;
+
+                    out.plugins.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "plugins", "must be an array");
+            }
+        }
+
+        return true;
+    }
+}

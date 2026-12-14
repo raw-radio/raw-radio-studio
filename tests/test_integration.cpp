@@ -53,6 +53,8 @@ int main (int argc, char** argv)
 #include "studio/InputChannelPlan.h"
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
+#include "studio/MixRecipeApply.h"
+#include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
 #include "studio/RoutingModel.h"
@@ -15835,6 +15837,526 @@ TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
 }
 
 //==============================================================================
+// Review B1: two `EditRenderer`s on one Edit share the in-process plugins, so the
+// Markup panel asks the owner first and refuses (loudly) while another export owns it.
+// It also owns only ITS busy flag: a stale one can never clear somebody else's render.
+TEST_CASE ("region export: the Markup panel refuses while another export owns the Edit")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("export-region-busy");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Busy.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.6);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+    REQUIRE (session.addRegion (0.02, 0.12));
+
+    const auto markerId = session.getMarkers().front().markerId;
+    const auto outDir = rrs::regionexport::defaultOutDirectory (session);
+
+    MarkerListPanel panel (session);
+    panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+
+    juce::String lastNotice;
+    bool lastWasError = false;
+    panel.setNoticeCallback ([&] (const juce::String& text, bool isError)
+                             {
+                                 lastNotice = text;
+                                 lastWasError = isError;
+                             });
+
+    // --- another export owns the Edit: no plan, no folder, no save ------------
+    panel.canStartRender = [] { return false; };
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    panel.exportRegion (markerId);
+
+    CHECK (lastNotice == "Another export is running.");
+    CHECK (lastWasError);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK_FALSE (outDir.isDirectory());
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (0.02));
+
+    // --- as soon as the owner says yes, exactly one file is rendered ----------
+    panel.canStartRender = [] { return true; };
+
+    int busyEvents = 0;
+    bool busySeen = false;
+    panel.onRenderBusy = [&] (bool busy)
+    {
+        ++busyEvents;
+        busySeen = busy;
+    };
+
+    panel.exportRegion (markerId);
+
+    CHECK (busyEvents == 2);      // busy on, then off
+    CHECK_FALSE (busySeen);       // ... and the LAST event cleared it
+    CHECK (lastNotice.contains ("Exported 24-bit WAV"));
+    REQUIRE (outDir.isDirectory());
+
+    juce::Array<juce::File> rendered;
+    outDir.findChildFiles (rendered, juce::File::findFiles, false, "*.wav");
+    CHECK (rendered.size() == 1);
+}
+
+// Review B2: the render callback can arrive AFTER `renderOne` returned (WavExport
+// restores the metronome with `callAsync`). Reference captures were a use-after-free;
+// the shared state makes a timed-out region fail ALONE - no stray error on the next.
+TEST_CASE ("region export: a timed-out render fails alone and writes nothing")
+{
+    auto dir = scratchDirectory ("export-region-timeout");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Timeout.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.8);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+    REQUIRE (session.addRegion (0.02, 0.12));
+    REQUIRE (session.addRegion (0.30, 0.42));
+
+    const auto outDir = dir.getChildFile ("Renders");
+
+    // A zero budget gives up before the first poll, for EVERY region.
+    const auto outcome = rrs::regionexport::exportMarkedRegions (session, outDir, {}, 0);
+
+    REQUIRE (outcome.written.empty());
+    REQUIRE (outcome.errors.size() == 2);
+    CHECK (outcome.errors[0].startsWith ("error: 01_"));
+    CHECK (outcome.errors[0].contains ("timed out"));
+    CHECK (outcome.errors[1].startsWith ("error: 02_"));
+    CHECK (outcome.errors[1].contains ("timed out"));
+}
+
+// Review M1: `createCueMix`/`insertPlugin`/`setTrackOutputToDefault` SAVE on their own,
+// so "a failed apply writes nothing" only holds if every plugin is resolved BEFORE the
+// first mutation. A required plugin that is missing must leave the edit byte-identical.
+TEST_CASE ("mix recipe: a required plugin that is missing writes NOTHING")
+{
+    auto dir = scratchDirectory ("mix-recipe-atomic");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto editFile = session.getEditFile();
+    REQUIRE (editFile.existsAsFile());
+
+    const auto before = editFile.loadFileAsString();
+    const auto beforeMs = editFile.getLastModificationTime().toMilliseconds();
+
+    rrs::PluginHost host (audio.engine());
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+    recipe.masterGainDb = -3.0;
+    recipe.tracks.push_back ({ 1, -31.7, -0.4, std::nullopt, std::nullopt });
+    recipe.plugins.push_back ({ 1, { "NoSuchVendor", "NoSuchComp", false } });
+
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host);
+
+    CHECK_FALSE (outcome.ok);
+    REQUIRE_FALSE (outcome.errors.isEmpty());
+    CHECK (outcome.errors[0].contains ("not in the scanned list"));
+    // The faders were not even touched in memory (nothing ran before the miss).
+    CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+
+    // ... and the project on disk was not rewritten.
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == beforeMs);
+    CHECK (editFile.loadFileAsString() == before);
+
+    // A recipe that only MISSES an optional plugin still applies (warning), so the
+    // atomicity above is not "nothing ever works".
+    rrs::mixrecipe::Recipe optional = recipe;
+    optional.plugins[0].plugin.optional = true;
+
+    const auto applied = rrs::mixrecipe::apply (session, optional, host);
+
+    CHECK (applied.ok);
+    CHECK (applied.tracks == 1);
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-31.7f));
+}
+
+// Headless `--apply-mix` used to resolve plugins against an EMPTY list (the GUI scans,
+// a headless run does not), so an installed VST3 was reported as "not in the scanned
+// list". The scan is now run before resolving - but only when the recipe names a
+// plugin, which this checks on the host's counter (not on time), and a scan that
+// cannot run still leaves the `optional` decision to the recipe.
+TEST_CASE ("mix recipe: the scan runs only when the recipe names a plugin")
+{
+    auto dir = scratchDirectory ("mix-scan");
+
+    AudioEngine audio (false);
+    rrs::PluginHost host (audio.engine());
+
+    const auto startedBefore = host.getScanInvocationCount();
+
+    // --- a recipe WITHOUT plugins must not start a scan at all ------------------
+    {
+        rrs::mixrecipe::Recipe plain;
+        plain.version = 1;
+        plain.masterGainDb = -3.0;
+        plain.tracks.push_back ({ 1, -6.0, std::nullopt, std::nullopt, std::nullopt });
+
+        REQUIRE_FALSE (rrs::mixrecipe::needsPluginScan (plain));
+
+        const auto skipped = rrs::mixrecipe::ensurePluginsScanned (
+            host, rrs::mixrecipe::needsPluginScan (plain));
+
+        CHECK (skipped.result == rrs::mixrecipe::ScanResult::notNeeded);
+        CHECK (host.getScanInvocationCount() == startedBefore);   // nothing was started
+    }
+
+    // --- a plugin recipe with NO budget reports a timeout, without a probe ------
+    rrs::mixrecipe::Recipe optionalPlugin;
+    optionalPlugin.version = 1;
+    optionalPlugin.plugins.push_back ({ 1, { "NoSuchVendor", "NoSuchComp", true } });
+    REQUIRE (rrs::mixrecipe::needsPluginScan (optionalPlugin));
+
+    const auto timedOut = rrs::mixrecipe::ensurePluginsScanned (
+        host, rrs::mixrecipe::needsPluginScan (optionalPlugin), /*timeoutMs*/ 0);
+
+    CHECK (timedOut.result == rrs::mixrecipe::ScanResult::timedOut);
+    CHECK (host.getScanInvocationCount() == startedBefore);   // no scan was started
+    CHECK (timedOut.found == host.getNumKnownPlugins());
+
+    // --- a missed OPTIONAL plugin is a warning, the run continues --------------
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Scan.tracktionedit")));
+
+    const auto optionalOutcome = rrs::mixrecipe::apply (session, optionalPlugin, host);
+
+    for (auto& error : optionalOutcome.errors)
+        INFO (error.toStdString());
+
+    CHECK (optionalOutcome.ok);
+    CHECK (optionalOutcome.warnings.size() == 1);
+    CHECK (optionalOutcome.warnings[0].startsWith ("warning: "));
+    CHECK (optionalOutcome.plugins == 0);
+    CHECK (session.getTrackPlugins (0).empty());
+
+    // --- the same miss on a REQUIRED plugin fails the run ----------------------
+    rrs::mixrecipe::Recipe requiredPlugin = optionalPlugin;
+    requiredPlugin.plugins[0].plugin.optional = false;
+
+    const auto requiredOutcome = rrs::mixrecipe::apply (session, requiredPlugin, host);
+
+    CHECK_FALSE (requiredOutcome.ok);
+    REQUIRE_FALSE (requiredOutcome.errors.isEmpty());
+    CHECK (requiredOutcome.errors[0].startsWith ("error: "));
+    CHECK (requiredOutcome.errors[0].contains ("not in the scanned list"));
+    CHECK (requiredOutcome.warnings.isEmpty());
+    CHECK (session.getTrackPlugins (0).empty());
+}
+
+// Owner request 2026-12-14: the mix applies from a JSON recipe, headlessly and
+// REPEATABLY - the same file run twice must converge (no second bus, no duplicated
+// plugin), and the cm recording stays read-only.
+TEST_CASE ("mix recipe: a JSON recipe applies, repeats without duplicates and spares raw/")
+{
+    auto dir = scratchDirectory ("mix-recipe");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    // The recording side (everything outside `studio/`) must not change.
+    auto rawState = [&dir]
+    {
+        juce::StringArray state;
+        juce::Array<juce::File> files;
+        dir.findChildFiles (files, juce::File::findFiles, true);
+
+        for (auto& file : files)
+        {
+            const auto relative = file.getRelativePathFrom (dir);
+
+            if (relative == "studio" || relative.startsWith ("studio/"))
+                continue;
+
+            state.add (relative + "|" + juce::String (file.getSize()) + "|"
+                       + juce::String (file.getLastModificationTime().toMilliseconds()));
+        }
+
+        state.sort (true);
+        return state;
+    };
+
+    const auto rawBefore = rawState();
+
+    rrs::PluginHost host (audio.engine());
+
+    // --- a recipe that converges: two tracks, one bus, one send ---------------
+    const juce::String json = R"({
+        "version": 1,
+        "masterGainDb": -3.0,
+        "tracks": [
+            { "index": 1, "gainDb": -6.0, "pan": -0.5 },
+            { "index": 2, "gainDb": -12.0, "mute": true }
+        ],
+        "buses": [ { "name": "Reverb", "returnGainDb": -8.0,
+                     "plugins": [ { "vendor": "NoSuchVendor", "name": "NoSuchHall",
+                                    "optional": true } ] } ],
+        "sends": [ { "trackIndex": 2, "bus": "Reverb", "levelDb": -10.0, "enabled": true } ],
+        "plugins": [ { "trackIndex": 1, "vendor": "NoSuchVendor", "name": "NoSuchComp",
+                       "optional": true } ]
+    })";
+
+    rrs::mixrecipe::Recipe recipe;
+    juce::String parseError;
+    REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
+    INFO (parseError.toStdString());
+
+    const auto first = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& error : first.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (first.ok);
+    CHECK (first.tracks == 2);
+    CHECK (first.buses == 1);
+    CHECK (first.sends == 1);
+    CHECK (first.plugins == 0);                 // nothing scanned in a headless run
+    // Two `optional: true` misses: warnings, never failures.
+    CHECK (first.warnings.size() == 2);
+    CHECK (first.warnings[0].startsWith ("warning: "));
+
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f));
+    CHECK (session.getTrackPan (0) == doctest::Approx (-0.5f));
+    CHECK (session.getTrackGainDb (1) == doctest::Approx (-12.0f));
+    CHECK (session.isTrackMuted (1));
+
+    REQUIRE (session.getNumCueMixes() == 1);
+    const auto bus = session.getCueMix (0);
+    CHECK (bus.name == "Reverb");
+    REQUIRE (bus.returnTrackIndex >= 0);
+    CHECK (session.getTrackGainDb (bus.returnTrackIndex) == doctest::Approx (-8.0f));
+    // A mix bus returns to the MASTER, not to a monitoring output pair.
+    CHECK_FALSE (session.trackHasDedicatedOutput (bus.returnTrackIndex));
+
+    CHECK (session.isCueSendEnabled (1, 0));
+    CHECK (session.getCueSendLevelDb (1, 0) == doctest::Approx (-10.0f));
+
+    // --- the SAME recipe again: idempotent -------------------------------------
+    const auto second = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& error : second.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (second.ok);
+    CHECK (session.getNumCueMixes() == 1);          // reused, not duplicated
+    CHECK (second.buses == 1);
+    CHECK (second.tracks == 2);
+    CHECK (second.sends == 1);
+    CHECK (second.plugins == 0);
+    CHECK (session.getTrackPlugins (0).empty());    // nothing was inserted twice either
+    // M3: the two plugin misses again, PLUS the note that the bus already existed
+    // (its output is left alone rather than silently re-routed).
+    CHECK (second.warnings.size() == 3);
+    CHECK (second.warnings[2].contains ("existed"));
+
+    // --- a NON-optional miss fails the run (exit 1 in the CLI) -----------------
+    {
+        rrs::mixrecipe::Recipe strict;
+        strict.version = 1;
+        rrs::mixrecipe::TrackPluginEntry entry;
+        entry.trackIndex = 1;
+        entry.plugin.vendor = "NoSuchVendor";
+        entry.plugin.name = "NoSuchComp";
+        strict.plugins.push_back (entry);
+
+        const auto failed = rrs::mixrecipe::apply (session, strict, host);
+
+        CHECK_FALSE (failed.ok);
+        REQUIRE_FALSE (failed.errors.isEmpty());
+        CHECK (failed.errors[0].startsWith ("error: "));
+        CHECK (failed.errors[0].contains ("not in the scanned list"));
+    }
+
+    // --- unknown track / unknown bus are refusals with a reason ----------------
+    {
+        // Past the CURRENT count: the bus return track is an audio track too.
+        const auto missing = session.getNumAudioTracks() + 1;
+
+        rrs::mixrecipe::Recipe unknownTrack;
+        unknownTrack.version = 1;
+        unknownTrack.tracks.push_back ({ missing, -1.0, std::nullopt, std::nullopt,
+                                         std::nullopt });
+
+        const auto failed = rrs::mixrecipe::apply (session, unknownTrack, host);
+
+        CHECK_FALSE (failed.ok);
+        REQUIRE_FALSE (failed.errors.isEmpty());
+        CHECK (failed.errors[0].contains ("there is no track " + juce::String (missing)));
+    }
+
+    {
+        rrs::mixrecipe::Recipe unknownBus;
+        unknownBus.version = 1;
+        rrs::mixrecipe::SendEntry send;
+        send.trackIndex = 1;
+        send.bus = "Nowhere";
+        unknownBus.sends.push_back (send);
+
+        const auto failed = rrs::mixrecipe::apply (session, unknownBus, host);
+
+        CHECK_FALSE (failed.ok);
+        REQUIRE_FALSE (failed.errors.isEmpty());
+        CHECK (failed.errors[0].contains ("unknown bus"));
+    }
+
+    // FR-CM-3: applying a mix never touches the recording.
+    CHECK (rawState() == rawBefore);
+
+    // --- the mix persisted (apply saves once) ---------------------------------
+    session.close();
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f));
+    CHECK (session.getTrackPan (0) == doctest::Approx (-0.5f));
+    CHECK (session.getTrackGainDb (1) == doctest::Approx (-12.0f));
+    CHECK (session.isTrackMuted (1));
+    REQUIRE (session.getNumCueMixes() == 1);
+    CHECK (session.getCueMix (0).name == "Reverb");
+    CHECK (session.getCueSendLevelDb (1, 0) == doctest::Approx (-10.0f));
+
+    CHECK (rawState() == rawBefore);
+}
+
+// Owner request 2026-12-14: a marked region exports directly. `--export-regions` and
+// the Markup row action share `rrs::regionexport`, so this covers both: two regions
+// in, two 24-bit WAVs out, in the requested folder and NOWHERE else.
+TEST_CASE ("region export: the marked regions render into the output folder only")
+{
+    auto dir = scratchDirectory ("export-marked-regions");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Marked Regions.tracktionedit")));
+
+    // Zero regions is NOT an error, and it does not even create the folder.
+    {
+        const auto emptyOut = dir.getChildFile ("Nothing");
+        const auto none = rrs::regionexport::exportMarkedRegions (session, emptyOut);
+
+        CHECK (none.errors.isEmpty());
+        CHECK (none.written.empty());
+        CHECK_FALSE (emptyOut.isDirectory());
+    }
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    REQUIRE (session.addRegion (0.02, 0.12));   // 0.10 s
+    REQUIRE (session.addRegion (0.40, 0.65));   // 0.25 s
+
+    // The default folder is the session's sidecar one (a concert session reads its cm
+    // `studio/`, an ordinary session the `<session dir>/studio` sibling).
+    CHECK (rrs::regionexport::defaultOutDirectory (session)
+               == dir.getChildFile ("studio").getChildFile ("Renders"));
+
+    const auto regions = rrs::regionexport::regionsFromSession (session);
+    REQUIRE ((int) regions.size() == 2);
+    CHECK (regions[0].startSeconds == doctest::Approx (0.02));
+    CHECK (regions[0].markerId != 0);
+    CHECK (regions[1].endSeconds == doctest::Approx (0.65));
+
+    auto listing = [&dir]
+    {
+        juce::Array<juce::File> files;
+        dir.findChildFiles (files, juce::File::findFiles, true);
+
+        juce::StringArray names;
+
+        for (auto& file : files)
+            names.add (file.getRelativePathFrom (dir));
+
+        names.sort (true);
+        return names;
+    };
+
+    const auto before = listing();
+    const auto outDir = dir.getChildFile ("Renders");
+
+    int progressCount = 0;
+    const auto outcome = rrs::regionexport::exportMarkedRegions (
+        session, outDir,
+        [&progressCount] (const rrs::regionexport::CompletedRegion&) { ++progressCount; });
+
+    for (auto& error : outcome.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (outcome.errors.isEmpty());
+    REQUIRE ((int) outcome.written.size() == 2);
+    CHECK (progressCount == 2);
+
+    // Names: `NN_<label>.wav`, the numbering in timeline order.
+    CHECK (outcome.written[0].plan.destination.getFileName().startsWith ("01_"));
+    CHECK (outcome.written[1].plan.destination.getFileName().startsWith ("02_"));
+    CHECK (outcome.written[0].plan.destination.getFileName().endsWith (".wav"));
+    CHECK (outcome.written[0].plan.destination.isAChildOf (outDir));
+    // An authored region is named "Region <id>": the label is sanitised, not dropped.
+    CHECK (outcome.written[0].plan.destination.getFileName().contains ("Region"));
+
+    // 24 bit, session rate, and the REGION's length (not the session's).
+    const double expectedSeconds[2] = { 0.10, 0.25 };
+
+    for (int i = 0; i < (int) outcome.written.size(); ++i)
+    {
+        const auto& done = outcome.written[(size_t) i];
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (done.plan.destination), true));
+        REQUIRE (reader != nullptr);
+
+        const auto seconds = (double) reader->lengthInSamples / reader->sampleRate;
+
+        CHECK ((int) reader->bitsPerSample == rrs::WavExport::bitDepth);
+        CHECK (reader->sampleRate == doctest::Approx (AudioEngine::defaultSampleRate));
+        CHECK (std::abs (seconds - expectedSeconds[i]) <= 0.05);
+        CHECK (done.seconds == doctest::Approx (expectedSeconds[i]).epsilon (0.2));
+    }
+
+    // Exactly the two WAVs appeared, INSIDE the requested folder: the exporter wrote
+    // nothing next to the project (a cm `raw/` stays read-only for it).
+    const auto after = listing();
+    CHECK ((int) after.size() == (int) before.size() + 2);
+
+    for (int i = 0; i < after.size(); ++i)
+        if (! before.contains (after[i]))
+            CHECK (after[i].startsWith ("Renders/"));
+
+    // The default folder was never created by this run (the caller passed its own).
+    CHECK_FALSE (dir.getChildFile ("studio").getChildFile ("Renders").isDirectory());
+}
+
 // Review R1: startup restore and stable track identity.
 //
 // The startup "last session" path calls `Session::open(<edit>)`, so a concert

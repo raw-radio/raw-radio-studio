@@ -18,6 +18,7 @@
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
 #include "ui/StemSelection.h"
+#include "ui/EditActionLock.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
 #include "ui/TimelineMapping.h"
@@ -35,6 +36,8 @@
 #include "studio/LastDirectoryStore.h"
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
+#include "studio/RegionExportNaming.h"
+#include "studio/MixRecipe.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
@@ -2278,6 +2281,285 @@ TEST_CASE ("markers: a drag keeps the grab offset, so a flag never jumps")
     // A press on the flag carries (almost) no offset: the flag's x is a ROUNDED
     // pixel, so "within one pixel of time" is the honest bound.
     CHECK (std::abs (grabOffsetSeconds (5.0, window, area, xFlag)) < secondsPerPx);
+}
+
+// Owner request 2026-12-14: marked regions export directly, and the headless run and
+// the Markup row action must agree on the file name - so the rule is pure
+// (`studio/RegionExportNaming.h`) and covered here without a session or a GUI.
+TEST_CASE ("region export: names are numbered, sanitised and collision-free")
+{
+    using namespace rrs::regionexport;
+
+    // Numbering: one-based, padded to two digits (wider past 99).
+    CHECK (baseFileName (1, "Intro") == "01_Intro");
+    CHECK (baseFileName (10, "Intro") == "10_Intro");
+    CHECK (baseFileName (100, "Intro") == "100_Intro");
+
+    // A space, an illegal file-name character and a control code all become ONE
+    // underscore; runs collapse and the separator is trimmed off the ends.
+    CHECK (sanitizeLabel ("  Intro  ") == "Intro");
+    CHECK (sanitizeLabel ("Song A / B") == "Song_A_B");
+    CHECK (sanitizeLabel ("a // b") == "a_b");
+    CHECK (sanitizeLabel ("12:30 live") == "12_30_live");
+    CHECK (sanitizeLabel ("a\\b:c*d?e\"f<g>h|i") == "a_b_c_d_e_f_g_h_i");
+    CHECK (sanitizeLabel ("a\tb") == "a_b");
+    CHECK (sanitizeLabel ("a\nb") == "a_b");
+
+    // Unicode is PRESERVED: a Cyrillic title stays readable (and its separators work).
+    const auto cyrillic = juce::String::fromUTF8 ("\xd0\x92\xd1\x81\xd1\x82\xd1\x83\xd0\xbf\xd0\xbb\xd0\xb5\xd0\xbd\xd0\xb8\xd0\xb5");
+    CHECK (sanitizeLabel (cyrillic) == cyrillic);
+    CHECK (sanitizeLabel (cyrillic + " / " + cyrillic) == cyrillic + "_" + cyrillic);
+
+    // Nothing usable falls back to "region".
+    CHECK (sanitizeLabel ("") == juce::String (fallbackRegionLabel));
+    CHECK (sanitizeLabel ("   ") == juce::String (fallbackRegionLabel));
+    CHECK (sanitizeLabel ("///") == juce::String (fallbackRegionLabel));
+
+    // A runaway cm title is capped and never keeps a dangling separator.
+    const auto longLabel = sanitizeLabel (juce::String::repeatedString ("Chorus ", 40));
+    CHECK (longLabel.length() <= maxLabelLength);
+    CHECK_FALSE (longLabel.endsWithChar ('_'));
+
+    // Collisions inside ONE export run get -2, -3, ... before the extension.
+    juce::StringArray used;
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel ("Chorus")), used) == "01_Chorus.wav");
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel ("Chorus")), used) == "01_Chorus-2.wav");
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel ("Chorus")), used) == "01_Chorus-3.wav");
+    // A different index is a different name, not a collision.
+    CHECK (uniqueFileName (baseFileName (2, sanitizeLabel ("Chorus")), used) == "02_Chorus.wav");
+
+    // The full rule, end to end: `NN_<label>.wav`.
+    juce::StringArray fresh;
+    CHECK (uniqueFileName (baseFileName (3, sanitizeLabel ("Song A/B")), fresh)
+           == "03_Song_A_B.wav");
+
+    // Review C2: a degenerate region must never reach the renderer - `WavExportRange`
+    // reads `end <= start` as "the WHOLE session", i.e. hours into one file.
+    CHECK (isExportableRegion ({ 1.0, 2.0, "A", 0 }));
+    CHECK_FALSE (isExportableRegion ({ 1.0, 1.0, "A", 0 }));
+    CHECK_FALSE (isExportableRegion ({ 2.0, 1.0, "A", 0 }));
+    CHECK_FALSE (isExportableRegion ({ 1.0, 1.0 + 1.0e-12, "A", 0 }));   // sub-tolerance
+}
+
+// Review N1: the skipped-region line must CARRY the region name (the string used to be
+// two adjacent literals, so it printed "+ span.label +" instead of the label).
+TEST_CASE ("region export: the skipped-region warning names the region")
+{
+    using namespace rrs::regionexport;
+
+    const auto warning = emptyRegionWarning ("Chorus");
+
+    CHECK (warning.startsWith ("warning: skipped (empty region)"));
+    CHECK (warning.contains ("Chorus"));
+    CHECK (warning.endsWith ("\""));
+    CHECK_FALSE (warning.contains ("span.label"));
+}
+
+// Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is
+// STRICT on purpose (a silently misapplied mix is worse than a refusal): wrong schema
+// version, a coerced number, an out-of-range value, a typo in a key and a 0-based track
+// number are all errors that name the field.
+TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    // --- a valid, full recipe parses field by field ---------------------------
+    {
+        const auto json = R"({
+            "version": 1,
+            "masterGainDb": -3.0,
+            "tracks": [ { "index": 1, "gainDb": -6.5, "pan": -0.25, "mute": true, "solo": true } ],
+            "buses":  [ { "name": "Reverb", "returnGainDb": -8.0,
+                          "plugins": [ { "vendor": "Vendor", "name": "Hall", "optional": true } ] } ],
+            "sends":  [ { "trackIndex": 2, "bus": "Reverb", "levelDb": -10.0, "enabled": true } ],
+            "plugins": [ { "trackIndex": 3, "vendor": "Vendor", "name": "Comp" } ]
+        })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        INFO (error.toStdString());
+        CHECK (recipe.version == 1);
+        REQUIRE (recipe.masterGainDb.has_value());
+        CHECK (*recipe.masterGainDb == doctest::Approx (-3.0));
+        REQUIRE (recipe.tracks.size() == 1);
+        CHECK (recipe.tracks[0].index == 1);
+        REQUIRE (recipe.tracks[0].gainDb.has_value());
+        CHECK (*recipe.tracks[0].gainDb == doctest::Approx (-6.5));
+        REQUIRE (recipe.tracks[0].pan.has_value());
+        CHECK (*recipe.tracks[0].pan == doctest::Approx (-0.25));
+        REQUIRE (recipe.tracks[0].mute.has_value());
+        CHECK (*recipe.tracks[0].mute);
+        REQUIRE (recipe.tracks[0].solo.has_value());
+        CHECK (*recipe.tracks[0].solo);
+        REQUIRE (recipe.buses.size() == 1);
+        CHECK (recipe.buses[0].name == "Reverb");
+        REQUIRE (recipe.buses[0].returnGainDb.has_value());
+        CHECK (*recipe.buses[0].returnGainDb == doctest::Approx (-8.0));
+        REQUIRE (recipe.buses[0].plugins.size() == 1);
+        CHECK (recipe.buses[0].plugins[0].optional == true);
+        REQUIRE (recipe.sends.size() == 1);
+        CHECK (recipe.sends[0].trackIndex == 2);
+        CHECK (recipe.sends[0].bus == "Reverb");
+        REQUIRE (recipe.sends[0].levelDb.has_value());
+        CHECK (*recipe.sends[0].levelDb == doctest::Approx (-10.0));
+        REQUIRE (recipe.sends[0].enabled.has_value());
+        CHECK (*recipe.sends[0].enabled);
+        REQUIRE (recipe.plugins.size() == 1);
+        CHECK (recipe.plugins[0].trackIndex == 3);
+        CHECK (recipe.plugins[0].plugin.vendor == "Vendor");
+        CHECK (recipe.plugins[0].plugin.name == "Comp");
+        // `optional` defaults to FALSE: a missing plugin then fails the run.
+        CHECK (recipe.plugins[0].plugin.optional == false);
+    }
+
+    // Everything except `version` is optional: the smallest valid recipe is empty.
+    {
+        REQUIRE (parse (R"({ "version": 1 })", numTracks, recipe, error));
+        CHECK_FALSE (recipe.masterGainDb.has_value());
+        CHECK (recipe.tracks.empty());
+        CHECK (recipe.buses.empty());
+        CHECK (recipe.sends.empty());
+        CHECK (recipe.plugins.empty());
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+
+        const auto accepted = parse (json, numTracks, ignored, message);
+
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // Broken JSON / not an object / missing or wrong version.
+    rejects ("{ ", "must be a JSON object");
+    rejects ("[]", "must be a JSON object");
+    rejects (R"({ "masterGainDb": 0.0 })", "version");
+    rejects (R"({ "version": 2 })", "unsupported");
+    rejects (R"({ "version": "1" })", "not an integer");
+    rejects (R"({ "version": 1.5 })", "not an integer");
+
+    // Numbers are never coerced from a bool or a string.
+    rejects (R"({ "version": 1, "masterGainDb": true })", "masterGainDb");
+    rejects (R"({ "version": 1, "masterGainDb": "-3" })", "masterGainDb");
+
+    // Ranges.
+    rejects (R"({ "version": 1, "masterGainDb": 12.5 })", "masterGainDb");
+    rejects (R"({ "version": 1, "masterGainDb": -60.5 })", "masterGainDb");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": -61 } ] })", "gainDb");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "pan": 1.01 } ] })", "pan");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 1, "bus": "R", "levelDb": 13 } ] })", "levelDb");
+    rejects (R"({ "version": 1, "buses": [ { "name": "R", "returnGainDb": -70 } ] })", "returnGainDb");
+
+    // Unknown keys: a typo must not be swallowed (`gain` instead of `gainDb`).
+    rejects (R"({ "version": 1, "gainDb": 0 })", "unknown key");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "gain": 0 } ] })", "unknown key");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 1, "bus": "R", "lvl": 0 } ] })", "unknown key");
+    rejects (R"({ "version": 1, "buses": [ { "name": "R", "return": 0 } ] })", "unknown key");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N", "opt": true } ] })", "unknown key");
+
+    // 1-BASED track numbers: 0 and numTracks + 1 are both refused.
+    rejects (R"({ "version": 1, "tracks": [ { "index": 0 } ] })", "1-based");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 4 } ] })", "outside 1 .. 3");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 0, "bus": "R" } ] })", "1-based");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 4, "vendor": "V", "name": "N" } ] })", "outside 1 .. 3");
+
+    // Required strings may not be empty; booleans must be booleans.
+    rejects (R"({ "version": 1, "buses": [ { "name": "" } ] })", "name");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 1, "bus": "" } ] })", "bus");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "", "name": "N" } ] })", "vendor");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "mute": 1 } ] })", "mute");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "solo": "yes" } ] })", "solo");
+    rejects (R"({ "version": 1, "buses": "Reverb" })", "must be an array");
+}
+
+// Headless apply-mix must scan the plugin list first, but ONLY when the recipe names a
+// plugin (a scan walks every plugin directory). The decision is pure and covered here.
+TEST_CASE ("mix recipe: only a recipe that names a plugin needs the scan")
+{
+    using namespace rrs::mixrecipe;
+
+    CHECK_FALSE (needsPluginScan (Recipe {}));
+
+    // Faders, pans, mute, a bus and a send: still no plugin anywhere.
+    Recipe plain;
+    plain.version = 1;
+    plain.masterGainDb = -3.0;
+    plain.tracks.push_back ({ 1, -6.0, std::nullopt, std::nullopt, std::nullopt });
+    plain.buses.push_back ({ "Reverb", -8.0, {} });
+    plain.sends.push_back ({ 2, "Reverb", -10.0, true });
+    CHECK_FALSE (needsPluginScan (plain));
+
+    // A plugin on a BUS needs it just as much as one on a track.
+    auto busWithPlugin = plain;
+    busWithPlugin.buses[0].plugins.push_back ({ "Vendor", "Hall", true });
+    CHECK (needsPluginScan (busWithPlugin));
+
+    Recipe trackPlugin;
+    trackPlugin.version = 1;
+    trackPlugin.plugins.push_back ({ 1, { "Vendor", "Comp", false } });
+    CHECK (needsPluginScan (trackPlugin));
+
+    // ... and an empty `plugins` array is still nothing to resolve.
+    Recipe emptyList;
+    emptyList.version = 1;
+    emptyList.buses.push_back ({ "Reverb", std::nullopt, {} });
+    CHECK_FALSE (needsPluginScan (emptyList));
+}
+
+// Review B1: ONE definition of "an offline render owns the Edit" is shared by every
+// guard (buttons, shortcuts, menu actions, the Markup panel asking permission). The
+// predicate is pure, so the truth table - especially the region render, which used to
+// slip through - is checked without a GUI.
+TEST_CASE ("edit lock: any render - including a region render - locks the Edit")
+{
+    using namespace rrs::editlock;
+
+    CHECK_FALSE (editActionsLocked (false, false, false));
+
+    // A full session export, a stems batch, and the Markup panel's region render each
+    // lock on their own: the region case is what review B1 was about.
+    CHECK (editActionsLocked (true, false, false));
+    CHECK (editActionsLocked (false, true, false));
+    CHECK (editActionsLocked (false, false, true));
+    CHECK (editActionsLocked (true, true, true));
+    CHECK (editActionsLocked (false, true, true));
+
+    // The enable states derive straight from it: no Edit actions while locked.
+    for (int mask = 0; mask < 8; ++mask)
+    {
+        const bool locked = editActionsLocked ((mask & 1) != 0, (mask & 2) != 0,
+                                               (mask & 4) != 0);
+        const bool editActionsEnabled = /* session */ true && ! locked;
+
+        CHECK (editActionsEnabled == (mask == 0));
+    }
+}
+
+// The lock is only as good as its LIST: `MainComponent::refreshTransportUi` disables
+// exactly these child panels while a render runs (each one writes to the Edit through
+// the Session and saves it itself). The list is data so dropping an entry - and thereby
+// silently re-opening authoring during a render - cannot pass unnoticed.
+TEST_CASE ("edit lock: every panel that writes to the Edit is on the lock list")
+{
+    using namespace rrs::editlock;
+
+    juce::StringArray listed;
+
+    for (auto* panel : lockedPanels)
+        listed.add (panel);
+
+    CHECK (listed.size() == 3);
+    CHECK (listed.contains ("inputs-tracks"));   // input/track model + save
+    CHECK (listed.contains ("markup"));          // marker/region authoring + save
+    CHECK (listed.contains ("piano-roll"));      // MIDI edits + save
 }
 
 //==============================================================================

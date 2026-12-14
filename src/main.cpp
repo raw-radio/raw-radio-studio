@@ -17,8 +17,11 @@
 #include <vector>
 
 #include "studio/AudioEngine.h"
+#include "studio/MixRecipe.h"
+#include "studio/MixRecipeApply.h"
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
+#include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "ui/TimelineViewState.h"
 #include "studio/WavExport.h"
@@ -84,6 +87,22 @@ namespace
     //                                         authoring flags add markers/regions
     //                                         through the Session API (C3; never with
     //                                         `--verify`, that is exit 2).
+    //     `--list-plugins`                    scan and print the plugin identity list
+    //                                         (`<vendor> | <name> | <format>`, sorted)
+    //                                         so a mix recipe can be authored by hand;
+    //                                         no session is needed.
+    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1 mix
+    //                                         recipe (faders, pans, mute/solo, cue
+    //                                         buses + sends, plugin inserts, master
+    //                                         gain) through the Session API; prints
+    //                                         `mix applied: N tracks, M buses, ...`
+    //                                         (exit 1 on a refusal, 2 on a bad JSON).
+    //     `--export-regions [<dir>]`          with `--open-project`: render every
+    //                                         MARKED region to a 24-bit WAV in <dir>
+    //                                         (default `<root>/studio/Renders`), one
+    //                                         `exported: n/N <path> <s>s` line each,
+    //                                         then `regions exported: N` (exit 1 if a
+    //                                         region failed; never with `--verify`).
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -777,7 +796,9 @@ namespace
           the same path the UI action takes. */
     int runOpenConcertProject (const juce::String& path, bool verify,
                                const std::vector<double>& addMarkers,
-                               const std::vector<std::pair<double, double>>& addRegions)
+                               const std::vector<std::pair<double, double>>& addRegions,
+                               bool exportRegions, const juce::File& exportRegionsDir,
+                               const juce::String& applyMixPath)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -838,6 +859,36 @@ namespace
             session.writeMarkerAuditCopy();
         }
 
+        // Owner request 2026-12-14: apply a v1 JSON mix recipe through the Session API
+        // so a mix is reproducible headlessly. Read/validate FIRST (a bad recipe is
+        // exit 2 and touches nothing); applying continues on `optional` plugin misses
+        // as warnings and returns 1 on a real refusal. Order: mix, then export.
+        rrs::mixrecipe::Recipe mixRecipe;
+        bool applyMix = applyMixPath.isNotEmpty();
+
+        if (applyMix)
+        {
+            const auto mixFile = juce::File::getCurrentWorkingDirectory()
+                                     .getChildFile (applyMixPath);
+
+            if (! mixFile.existsAsFile())
+            {
+                std::cerr << "error: mix recipe not found: " << mixFile.getFullPathName()
+                          << std::endl;
+                return 2;
+            }
+
+            juce::String parseError;
+
+            if (! rrs::mixrecipe::parse (mixFile.loadFileAsString(),
+                                         session.getNumAudioTracks(), mixRecipe, parseError))
+            {
+                std::cerr << "error: " << mixFile.getFileName() << ": " << parseError
+                          << std::endl;
+                return 2;
+            }
+        }
+
         const auto markers = session.getMarkers();
         int regions = 0;
 
@@ -863,6 +914,46 @@ namespace
                 ++regions;
 
         const auto groups = session.getLinkGroups();
+
+        if (! verify && applyMix)
+        {
+            rrs::PluginHost pluginHost (audio.engine());
+
+            // A fresh headless engine has an EMPTY known-plugin list (only the GUI
+            // fills it by scanning), so a recipe that names plugins would resolve
+            // nothing and an `optional` plugin would silently vanish. Scan FIRST, and
+            // only when the recipe actually names one: a mix without plugins must not
+            // pay for (or wait on) a scan. `--verify` never reaches here.
+            const auto scan = rrs::mixrecipe::ensurePluginsScanned (
+                pluginHost, rrs::mixrecipe::needsPluginScan (mixRecipe));
+
+            for (auto& warning : scan.warnings)
+                std::cout << "  " << warning << std::endl;
+
+            if (scan.result != rrs::mixrecipe::ScanResult::notNeeded)
+                std::cout << "plugins scanned: " << scan.found << std::endl;
+
+            if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
+                std::cout << "  warning: the plugin scan did not finish within "
+                          << scan.timeoutMs << " ms; plugin lookups may miss" << std::endl;
+
+            const auto mixOutcome = rrs::mixrecipe::apply (session, mixRecipe, pluginHost);
+
+            for (auto& warning : mixOutcome.warnings)
+                std::cout << "  " << warning << std::endl;
+
+            if (! mixOutcome.ok)
+            {
+                for (auto& error : mixOutcome.errors)
+                    std::cerr << error << std::endl;
+
+                return 1;
+            }
+
+            std::cout << "mix applied: " << mixOutcome.tracks << " tracks, "
+                      << mixOutcome.buses << " buses, " << mixOutcome.sends << " sends, "
+                      << mixOutcome.plugins << " plugins" << std::endl;
+        }
 
         if (! verify)
         {
@@ -906,6 +997,43 @@ namespace
 
             for (auto& warning : session.getStudioWarnings())
                 std::cout << "  warning: " << warning << std::endl;
+
+            // Owner request 2026-12-14: render every MARKED region straight from the
+            // open session (`--export-regions`). Same code as the Markup panel's row
+            // action, so the names and the render agree by construction. A region's
+            // failure is reported and the batch continues; the exit code still says
+            // something went wrong.
+            if (exportRegions)
+            {
+                // A corrupted marker is skipped (and said so), never rendered: the span
+                // would otherwise be read as "the whole session".
+                juce::StringArray regionWarnings;
+                const auto regions = rrs::regionexport::regionsFromSession (session,
+                                                                            &regionWarnings);
+                const auto total = (int) regions.size();
+                const auto outDir = exportRegionsDir != juce::File()
+                                        ? exportRegionsDir
+                                        : rrs::regionexport::defaultOutDirectory (session);
+
+                for (auto& warning : regionWarnings)
+                    std::cout << "  " << warning << std::endl;
+
+                const auto outcome = rrs::regionexport::exportMarkedRegions (
+                    session, outDir,
+                    [total] (const rrs::regionexport::CompletedRegion& done)
+                    {
+                        std::cout << "exported: " << done.plan.index << "/" << total << " "
+                                  << done.plan.destination.getFullPathName() << " "
+                                  << juce::String (done.seconds, 3) << "s" << std::endl;
+                    });
+
+                for (auto& error : outcome.errors)
+                    std::cerr << error << std::endl;
+
+                std::cout << "regions exported: " << (int) outcome.written.size() << std::endl;
+
+                return outcome.errors.isEmpty() ? 0 : 1;
+            }
 
             return 0;
         }
@@ -2399,6 +2527,59 @@ int main (int argc, char* argv[])
         return runSelfTestRecord (secondsText, outputPath, deviceSubstring, multitrack);
     }
 
+    // `--export-regions` renders the marked regions of an OPENED session, so without
+    // `--open-project` there is nothing to export: a usage error, not a silent no-op.
+    if (args.contains ("--export-regions") && ! args.contains ("--open-project"))
+    {
+        std::cerr << "error: --export-regions needs --open-project <project-or-recording-dir>\n";
+        return 2;
+    }
+
+    // Same rule for the mix recipe: it is applied TO an open session.
+    if (args.contains ("--apply-mix") && ! args.contains ("--open-project"))
+    {
+        std::cerr << "error: --apply-mix needs --open-project <project-or-recording-dir>\n";
+        return 2;
+    }
+
+    // Coordinator helper (owner request): the identity list a mix recipe is written
+    // against. No session and no project - the (out-of-process) scan is the whole job.
+    if (args.contains ("--list-plugins"))
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+        rrs::AudioEngine audio (false);
+        rrs::PluginHost host (audio.engine());
+
+        const auto scan = rrs::mixrecipe::ensurePluginsScanned (host, /*needed*/ true);
+
+        for (auto& warning : scan.warnings)
+            std::cerr << warning << std::endl;
+
+        if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
+            std::cerr << "warning: the plugin scan did not finish within " << scan.timeoutMs
+                      << " ms; the list may be incomplete" << std::endl;
+
+        auto plugins = host.getKnownPlugins ({}, rrs::PluginHost::PluginFilter::all);
+
+        std::sort (plugins.begin(), plugins.end(),
+                   [] (const juce::PluginDescription& a, const juce::PluginDescription& b)
+                   {
+                       const auto keyA = a.manufacturerName + " | " + a.name + " | "
+                                         + a.pluginFormatName;
+                       const auto keyB = b.manufacturerName + " | " + b.name + " | "
+                                         + b.pluginFormatName;
+
+                       return keyA.compareIgnoreCase (keyB) < 0;
+                   });
+
+        for (auto& plugin : plugins)
+            std::cout << plugin.manufacturerName << " | " << plugin.name << " | "
+                      << plugin.pluginFormatName << std::endl;
+
+        std::cout << "plugins listed: " << plugins.size() << std::endl;
+        return 0;
+    }
+
     if (args.contains ("--open-project"))
     {
         const auto index = args.indexOf ("--open-project");
@@ -2406,9 +2587,14 @@ int main (int argc, char* argv[])
         const juce::String usage =
             "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
             "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
+            "                [--apply-mix <file.json>] [--export-regions [<dir>]]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
-            "                               seconds only (e.g. 12.5 or 0.5:3.25)\n";
+            "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
+            "  --apply-mix <file.json>:     apply a v1 mix recipe (faders, pans, mute/solo,\n"
+            "                               buses+sends, plugins, master gain) after opening\n"
+            "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
+            "                               (default <root>/studio/Renders; needs --open-project)\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).
@@ -2440,6 +2626,61 @@ int main (int argc, char* argv[])
         }
 
         const auto verify = args.contains ("--verify");
+
+        // Owner request 2026-12-14: `--export-regions [<dir>]` renders every marked
+        // region of the opened session. It WRITES, so `--verify` (strictly read-only)
+        // refuses it with a usage error before anything is opened.
+        const bool exportRegions = args.contains ("--export-regions");
+        juce::File exportRegionsDir;
+        juce::String applyMixPath;
+
+        // Both flags take an OPTIONAL-OR-REQUIRED value with the SAME rule: the value
+        // is the token IMMEDIATELY after the flag and only when it is not another flag.
+        // Anything else is the default (regions) / a usage error (mix needs a file) -
+        // never a token borrowed from a later flag.
+        auto valueAfter = [&args] (const juce::String& flag) -> juce::String
+        {
+            const auto index = args.indexOf (flag);
+
+            if (index < 0 || index + 1 >= args.size())
+                return {};
+
+            const auto next = args[index + 1];
+            return next.startsWith ("--") ? juce::String() : next;
+        };
+
+        if (args.contains ("--apply-mix"))
+        {
+            if (verify)
+            {
+                std::cerr << "error: --verify cannot be combined with --apply-mix\n"
+                          << usage;
+                return 2;
+            }
+
+            applyMixPath = valueAfter ("--apply-mix");
+
+            if (applyMixPath.isEmpty())
+            {
+                std::cerr << "error: --apply-mix needs a JSON file\n" << usage;
+                return 2;
+            }
+        }
+
+        if (exportRegions)
+        {
+            if (verify)
+            {
+                std::cerr << "error: --verify cannot be combined with --export-regions\n"
+                          << usage;
+                return 2;
+            }
+
+            const auto dir = valueAfter ("--export-regions");
+
+            if (dir.isNotEmpty())
+                exportRegionsDir = juce::File::getCurrentWorkingDirectory().getChildFile (dir);
+        }
 
         // C3: authoring flags WRITE into the project; `--verify` is strictly
         // read-only, so the combination is a usage error (exit 2), not a write.
@@ -2488,7 +2729,8 @@ int main (int argc, char* argv[])
             regions.emplace_back (start, end);
         }
 
-        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions);
+        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions,
+                                     exportRegions, exportRegionsDir, applyMixPath);
     }
 
     if (args.contains ("--selftest-concert-session"))

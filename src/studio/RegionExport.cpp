@@ -1,0 +1,244 @@
+// raw-radio-studio — export the marked regions (see RegionExport.h).
+
+#include "RegionExport.h"
+
+#include <atomic>
+
+#include "studio/Session.h"
+#include "studio/WavExport.h"
+
+namespace rrs::regionexport
+{
+    namespace
+    {
+        /** State shared with the render callback. The callback can arrive through a
+            DEFERRED message (`WavExport` restores the metronome with `callAsync`), i.e.
+            AFTER `renderOne` returned and its stack frame died. Reference captures here
+            were a use-after-free, so the lambda takes the shared pointer BY VALUE: the
+            state outlives whichever comes last. */
+        struct RenderState
+        {
+            std::atomic<bool> finished { false };
+            bool succeeded = false;
+            juce::String message;
+        };
+
+        /** Wait budget for one region (ms): generous by default — a region renders in a
+            fraction of its own duration — and overridable so the timeout path is
+            testable. `0` gives up before the first poll. */
+        int waitBudgetMs (double durationSeconds, int timeoutMs)
+        {
+            if (timeoutMs >= 0)
+                return timeoutMs;
+
+            return (int) (30000.0 + durationSeconds * 3000.0);
+        }
+
+        /** Renders one planned region through the shared `WavExport` and waits for it
+            while pumping the message loop (the renderer's callback arrives there). */
+        bool renderOne (tracktion::Edit& edit, const PlannedRegion& planned,
+                        CompletedRegion& completed, juce::String& error, int timeoutMs)
+        {
+            const auto state = std::make_shared<RenderState>();
+
+            auto handle = WavExport::start (edit, planned.destination,
+                                            [state] (bool success, juce::File, juce::String text)
+                                            {
+                                                state->succeeded = success;
+                                                state->message = text;
+                                                state->finished.store (true);
+                                            },
+                                            /*suppressMetronome*/ true,
+                                            { planned.region.startSeconds,
+                                              planned.region.endSeconds });
+
+            if (handle == nullptr)
+            {
+                error = "could not start the offline render";
+                return false;
+            }
+
+            const auto duration = juce::jmax (0.0, planned.region.endSeconds
+                                                       - planned.region.startSeconds);
+            const auto deadline = juce::Time::getMillisecondCounterHiRes()
+                                  + (double) waitBudgetMs (duration, timeoutMs);
+
+            while (! state->finished.load()
+                   && juce::Time::getMillisecondCounterHiRes() < deadline)
+            {
+                // A quit request makes the loop return FALSE and stop dispatching: a
+                // hot spin to the deadline would then look like a render timeout on a
+                // perfectly normal exit.
+                if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (20))
+                {
+                    handle.reset();   // cancels the render
+                    error = "the app is quitting";
+                    return false;
+                }
+            }
+
+            handle.reset();
+
+            if (! state->finished.load() || ! state->succeeded)
+            {
+                error = state->message.isNotEmpty() ? state->message
+                                                    : juce::String ("the render timed out");
+                return false;
+            }
+
+            completed.plan = planned;
+            completed.seconds = duration;
+            return true;
+        }
+    }
+
+    std::vector<RegionSpan> regionsFromSession (const Session& session,
+                                                juce::StringArray* warnings)
+    {
+        std::vector<RegionSpan> regions;
+
+        // `getMarkers()` is already ordered by time; only real ranges are regions.
+        for (auto& marker : session.getMarkers())
+        {
+            if (! marker.isRegion)
+                continue;
+
+            const RegionSpan span { marker.startSeconds, marker.endSeconds, marker.name,
+                                    marker.markerId };
+
+            // A corrupted marker (end <= start) would be read by `WavExportRange` as
+            // "the whole session": skip it loudly instead of rendering hours into one
+            // file.
+            if (! isExportableRegion (span))
+            {
+                if (warnings != nullptr)
+                    warnings->add (emptyRegionWarning (span.label));
+
+                continue;
+            }
+
+            regions.push_back (span);
+        }
+
+        return regions;
+    }
+
+    juce::File defaultOutDirectory (const Session& session)
+    {
+        const auto studio = session.getStudioDirectory();
+
+        if (studio != juce::File())
+            return studio.getChildFile ("Renders");
+
+        // An ordinary session has no cm root: keep the sidecar shape the app already
+        // uses (`<session dir>/studio/...`) instead of inventing a folder elsewhere.
+        return session.getEditFile().getParentDirectory()
+                     .getChildFile ("studio")
+                     .getChildFile ("Renders");
+    }
+
+    PlannedRegion planOne (const RegionSpan& region, int index, const juce::File& outDir)
+    {
+        outDir.createDirectory();
+
+        juce::StringArray usedNames;
+        const auto base = baseFileName (index, sanitizeLabel (region.label));
+
+        PlannedRegion planned;
+        planned.index = index;
+        planned.region = region;
+        planned.destination = outDir.getChildFile (uniqueFileName (base, usedNames));
+        return planned;
+    }
+
+    std::vector<PlannedRegion> planAll (const std::vector<RegionSpan>& regions,
+                                        const juce::File& outDir)
+    {
+        std::vector<PlannedRegion> plans;
+
+        if (regions.empty())
+            return plans;   // nothing to write: do not create the folder either
+
+        outDir.createDirectory();
+
+        juce::StringArray usedNames;
+        int index = 0;
+
+        for (auto& region : regions)
+        {
+            ++index;
+
+            PlannedRegion planned;
+            planned.index = index;
+            planned.region = region;
+            planned.destination = outDir.getChildFile (
+                uniqueFileName (baseFileName (index, sanitizeLabel (region.label)), usedNames));
+            plans.push_back (std::move (planned));
+        }
+
+        return plans;
+    }
+
+    Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
+                           const Progress& onWritten, int timeoutMs)
+    {
+        Outcome outcome;
+
+        if (session.getEdit() == nullptr)
+        {
+            outcome.errors.add ("error: no session is open");
+            return outcome;
+        }
+
+        if (session.isRecording())
+        {
+            outcome.errors.add ("error: a take is recording - stop it before exporting");
+            return outcome;
+        }
+
+        if (plans.empty())
+            return outcome;
+
+        // The offline renderer frees the live playback context (and with it input
+        // monitoring) and never rebuilds it; capture once for the whole batch and
+        // restore it at the end. Solo is a LISTENING aid, so it is bypassed for the
+        // render and reinstated afterwards — an export contains every track.
+        const auto transportState = session.captureTransportForOfflineRender();
+
+        session.setSoloBypassForRender (true);
+
+        for (auto& planned : plans)
+        {
+            CompletedRegion completed;
+            juce::String error;
+
+            if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs))
+            {
+                outcome.errors.add ("error: " + planned.destination.getFileName() + ": " + error);
+                continue;
+            }
+
+            outcome.written.push_back (completed);
+
+            if (onWritten)
+                onWritten (completed);
+        }
+
+        session.setSoloBypassForRender (false);
+
+        // A headless open (or a session that never played) has no live context to
+        // rebuild, so restoring would allocate one for nothing.
+        if (transportState.contextWasAllocated || transportState.wasPlaying
+            || transportState.wasRecording)
+            session.restoreTransportAfterOfflineRender (transportState);
+
+        return outcome;
+    }
+
+    Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
+                                 const Progress& onWritten, int timeoutMs)
+    {
+        return exportPlanned (session, planAll (regionsFromSession (session), outDir),
+                              onWritten, timeoutMs);
+    }
+}
