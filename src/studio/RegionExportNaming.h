@@ -50,6 +50,13 @@ namespace rrs::regionexport
         return region.endSeconds > region.startSeconds + 1.0e-9;
     }
 
+    /** The line a SKIPPED (degenerate) region reports. One definition, so the CLI and
+        the Markup panel say exactly the same thing - with the label really in it. */
+    inline juce::String emptyRegionWarning (const juce::String& label)
+    {
+        return juce::String ("warning: skipped (empty region) \"") + label + "\"";
+    }
+
     /** Name used when the marker has nothing usable to say. */
     inline constexpr char fallbackRegionLabel[] = "region";
 

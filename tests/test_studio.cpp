@@ -18,6 +18,7 @@
 #include "studio/ConcertRecordSetup.h"
 #include "studio/InputLevels.h"
 #include "ui/StemSelection.h"
+#include "ui/EditActionLock.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
 #include "ui/TimelineMapping.h"
@@ -2340,6 +2341,20 @@ TEST_CASE ("region export: names are numbered, sanitised and collision-free")
     CHECK_FALSE (isExportableRegion ({ 1.0, 1.0 + 1.0e-12, "A", 0 }));   // sub-tolerance
 }
 
+// Review N1: the skipped-region line must CARRY the region name (the string used to be
+// two adjacent literals, so it printed "+ span.label +" instead of the label).
+TEST_CASE ("region export: the skipped-region warning names the region")
+{
+    using namespace rrs::regionexport;
+
+    const auto warning = emptyRegionWarning ("Chorus");
+
+    CHECK (warning.startsWith ("warning: skipped (empty region)"));
+    CHECK (warning.contains ("Chorus"));
+    CHECK (warning.endsWith ("\""));
+    CHECK_FALSE (warning.contains ("span.label"));
+}
+
 // Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is
 // STRICT on purpose (a silently misapplied mix is worse than a refusal): wrong schema
 // version, a coerced number, an out-of-range value, a typo in a key and a 0-based track
@@ -2497,6 +2512,35 @@ TEST_CASE ("mix recipe: only a recipe that names a plugin needs the scan")
     emptyList.version = 1;
     emptyList.buses.push_back ({ "Reverb", std::nullopt, {} });
     CHECK_FALSE (needsPluginScan (emptyList));
+}
+
+// Review B1: ONE definition of "an offline render owns the Edit" is shared by every
+// guard (buttons, shortcuts, menu actions, the Markup panel asking permission). The
+// predicate is pure, so the truth table - especially the region render, which used to
+// slip through - is checked without a GUI.
+TEST_CASE ("edit lock: any render - including a region render - locks the Edit")
+{
+    using namespace rrs::editlock;
+
+    CHECK_FALSE (editActionsLocked (false, false, false));
+
+    // A full session export, a stems batch, and the Markup panel's region render each
+    // lock on their own: the region case is what review B1 was about.
+    CHECK (editActionsLocked (true, false, false));
+    CHECK (editActionsLocked (false, true, false));
+    CHECK (editActionsLocked (false, false, true));
+    CHECK (editActionsLocked (true, true, true));
+    CHECK (editActionsLocked (false, true, true));
+
+    // The enable states derive straight from it: no Edit actions while locked.
+    for (int mask = 0; mask < 8; ++mask)
+    {
+        const bool locked = editActionsLocked ((mask & 1) != 0, (mask & 2) != 0,
+                                               (mask & 4) != 0);
+        const bool editActionsEnabled = /* session */ true && ! locked;
+
+        CHECK (editActionsEnabled == (mask == 0));
+    }
 }
 
 //==============================================================================

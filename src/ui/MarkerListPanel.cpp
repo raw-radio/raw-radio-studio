@@ -601,7 +601,11 @@ namespace rrs
             return;
         }
 
-        const auto regions = rrs::regionexport::regionsFromSession (session);
+        // The exporter SKIPS a degenerate region (end <= start); the panel must say so
+        // instead of claiming the row is a point marker, and the number it shows is the
+        // position among the EXPORTABLE regions - exactly the `NN` in the file name.
+        juce::StringArray warnings;
+        const auto regions = rrs::regionexport::regionsFromSession (session, &warnings);
         int index = 0;
 
         for (int i = 0; i < (int) regions.size(); ++i)
@@ -610,7 +614,26 @@ namespace rrs
 
         if (index == 0)
         {
-            report ("Only a region can be exported (a point marker has no range).", true);
+            bool isRegionRow = false;
+
+            for (auto& marker : session.getMarkers())
+                if (marker.markerId == markerId && marker.isRegion)
+                    isRegionRow = true;
+
+            if (isRegionRow)
+            {
+                // It exists as a region but has no span: report the exporter's own
+                // warning when one was produced, else the plain reason.
+                if (! warnings.isEmpty())
+                    report (warnings[0], true);
+                else
+                    report ("This region is empty and cannot be exported.", true);
+            }
+            else
+            {
+                report ("Only a region can be exported (a point marker has no range).", true);
+            }
+
             return;
         }
 

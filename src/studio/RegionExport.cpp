@@ -112,7 +112,7 @@ namespace rrs::regionexport
             if (! isExportableRegion (span))
             {
                 if (warnings != nullptr)
-                    warnings->add ("warning: skipped (empty region) "" + span.label + """);
+                    warnings->add (emptyRegionWarning (span.label));
 
                 continue;
             }

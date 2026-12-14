@@ -32,6 +32,7 @@
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
+#include "ui/EditActionLock.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/MeterPanel.h"
@@ -311,13 +312,13 @@ namespace rrs
         double snapThresholdSeconds() const;
 
         void splitSelectedAtPlayhead();
-        void deleteSelectedClip();
+        bool deleteSelectedClip();
         void duplicateSelectedClip();
         void loopSelectedClip();
         void crossfadeSelectedClip();
         void stretchSelectedClip();
-        void undoEdit();
-        void redoEdit();
+        bool undoEdit();
+        bool redoEdit();
 
         static juce::String formatTime (double seconds);
 
@@ -474,10 +475,15 @@ namespace rrs
 
         /** True while ANY offline render owns the Edit (a full/session export, a stems
             batch or the Markup panel's region render). Two `EditRenderer`s on one Edit
-            share the in-process plugins: serialising them is not optional. */
+            share the in-process plugins: serialising them is not optional.
+
+            The decision itself is the pure `editlock::editActionsLocked` (unit-tested);
+            EVERY path that mutates or replaces the Edit - buttons, shortcuts, menu
+            actions, the Markup panel asking permission - gates on this. */
         bool anyExportBusy() const noexcept
         {
-            return exportInProgress || stemsInProgress || regionExportInProgress;
+            return editlock::editActionsLocked (exportInProgress, stemsInProgress,
+                                                regionExportInProgress);
         }
 
         /** True while the quit confirmation dialog is open, so a second Cmd+Q /

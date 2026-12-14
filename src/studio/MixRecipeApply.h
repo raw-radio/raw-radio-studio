@@ -59,8 +59,9 @@ namespace rrs
         struct ScanOutcome
         {
             ScanResult result = ScanResult::notNeeded;
-            int found = 0;        ///< known plugins after the attempt.
+            int found = 0;        ///< known plugins after the attempt (0 when unknown).
             int timeoutMs = 0;    ///< the budget this attempt used.
+            juce::StringArray warnings;   ///< e.g. a cancellation that did not settle.
         };
 
         /** Guarantees the plugin list is populated before a recipe is resolved.

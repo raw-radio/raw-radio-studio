@@ -89,14 +89,34 @@ namespace rrs::mixrecipe
 
             // `cancelScan` is COOPERATIVE — the worker can still be appending to the
             // known list while we read it. Give it a bounded grace period (pumping the
-            // same loop) before the list is consulted.
+            // same loop) before the list is consulted. A quit request ends the wait at
+            // once (the loop returns false and stops dispatching).
             const auto grace = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+            bool quitting = false;
 
             while (host.isScanning() && juce::Time::getMillisecondCounterHiRes() < grace)
-                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+                if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (20))
+                {
+                    quitting = true;
+                    break;
+                }
+
+            outcome.result = ScanResult::timedOut;
+
+            if (quitting || host.isScanning())
+            {
+                // Still writing (or shutting down): do NOT read the list while the
+                // scanner may be mutating it. Report "unknown" and let the recipe's
+                // `optional` decision speak.
+                outcome.found = 0;
+                outcome.warnings.add (quitting
+                                          ? "warning: the plugin scan was cancelled by a quit"
+                                          : "warning: the plugin scan could not be stopped; "
+                                            "the plugin list is unknown");
+                return outcome;
+            }
 
             outcome.found = host.getNumKnownPlugins();
-            outcome.result = ScanResult::timedOut;
             return outcome;
         }
 

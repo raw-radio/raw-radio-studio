@@ -927,6 +927,9 @@ namespace
             const auto scan = rrs::mixrecipe::ensurePluginsScanned (
                 pluginHost, rrs::mixrecipe::needsPluginScan (mixRecipe));
 
+            for (auto& warning : scan.warnings)
+                std::cout << "  " << warning << std::endl;
+
             if (scan.result != rrs::mixrecipe::ScanResult::notNeeded)
                 std::cout << "plugins scanned: " << scan.found << std::endl;
 
@@ -2548,6 +2551,9 @@ int main (int argc, char* argv[])
         rrs::PluginHost host (audio.engine());
 
         const auto scan = rrs::mixrecipe::ensurePluginsScanned (host, /*needed*/ true);
+
+        for (auto& warning : scan.warnings)
+            std::cerr << warning << std::endl;
 
         if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
             std::cerr << "warning: the plugin scan did not finish within " << scan.timeoutMs

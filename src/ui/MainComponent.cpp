@@ -4582,6 +4582,18 @@ namespace rrs
         const bool transportHotkeysAllowed = hotkeyGates.transport;
         const bool clipEditHotkeysAllowed  = hotkeyGates.clipEdit;
 
+        // Review B1 (blocker): while ANY offline render owns the Edit, NO shortcut may
+        // touch it. This is deliberately the FIRST thing after the focus bookkeeping and
+        // it consumes nothing (`false` = "not handled", so the key cannot fall through to
+        // another handler either): Undo/Redo, Cmd+Delete (remove track), R (record),
+        // A (arm) and the clip edits all mutate the Edit or the transport, and the render
+        // thread reads both. Transport and zoom are already gated per handler, so nothing
+        // the engineer legitimately needs during a render is lost — a render is a
+        // modal-ish operation on the session, and Space/R would be refused a few lines
+        // below anyway.
+        if (anyExportBusy())
+            return false;
+
         // Auto-repeat guard: JUCE has no repeat flag, so a hotkey that is still
         // held is ignored until keyStateChanged() sees it released.
         auto isRepeat = [this] (int keyCode)
@@ -4704,7 +4716,7 @@ namespace rrs
             if (isRepeat (code))
                 return true;
 
-            if (! exportInProgress)
+            if (! anyExportBusy())
             {
                 const int target = juce::isPositiveAndBelow (hoverTrackIndex, session.getNumAudioTracks())
                                        ? hoverTrackIndex
@@ -4772,7 +4784,7 @@ namespace rrs
                 if (isRepeat (code))
                     return true;
 
-                if (! exportInProgress)
+                if (! anyExportBusy())
                 {
                     if (session.isRecording())
                         session.stop();
@@ -4794,7 +4806,7 @@ namespace rrs
                 if (isRepeat (code))
                     return true;
 
-                if (! exportInProgress)
+                if (! anyExportBusy())
                     toggleHoveredTrackArm();
 
                 return true;
@@ -4855,7 +4867,7 @@ namespace rrs
 
     void MainComponent::handleLaneControl (int trackIndex, track_lane::LaneControl control)
     {
-        if (exportInProgress || ! juce::isPositiveAndBelow (trackIndex, session.getNumAudioTracks()))
+        if (anyExportBusy() || ! juce::isPositiveAndBelow (trackIndex, session.getNumAudioTracks()))
             return;
 
         const bool isInput = inputTrackIndexCache.contains (trackIndex);
@@ -4995,7 +5007,7 @@ namespace rrs
 
     void MainComponent::deleteTrackAt (int index)
     {
-        if (exportInProgress || ! juce::isPositiveAndBelow (index, session.getNumAudioTracks()))
+        if (anyExportBusy() || ! juce::isPositiveAndBelow (index, session.getNumAudioTracks()))
             return;
 
         // RT-9: a track whose take is rolling must not be dropped mid-record.
@@ -5028,7 +5040,7 @@ namespace rrs
 
     void MainComponent::showTrackContextMenu (int trackIndex)
     {
-        if (exportInProgress || ! juce::isPositiveAndBelow (trackIndex, session.getNumAudioTracks()))
+        if (anyExportBusy() || ! juce::isPositiveAndBelow (trackIndex, session.getNumAudioTracks()))
             return;
 
         selectTrack (trackIndex);
@@ -5533,6 +5545,12 @@ namespace rrs
 
     void MainComponent::splitSelectedAtPlayhead()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return;
+
         if (! selectedClipExists())
             return;
 
@@ -5549,10 +5567,16 @@ namespace rrs
         refreshTransportUi();
     }
 
-    void MainComponent::deleteSelectedClip()
+    bool MainComponent::deleteSelectedClip()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return false;
+
         if (! selectedClipExists())
-            return;
+            return false;
 
         const auto track = selectedTrackIndex;
 
@@ -5573,10 +5597,17 @@ namespace rrs
         }
 
         refreshTransportUi();
+        return true;
     }
 
     void MainComponent::duplicateSelectedClip()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return;
+
         if (! selectedClipExists())
             return;
 
@@ -5597,6 +5628,12 @@ namespace rrs
 
     void MainComponent::loopSelectedClip()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return;
+
         if (! selectedClipExists())
             return;
 
@@ -5613,6 +5650,12 @@ namespace rrs
 
     void MainComponent::crossfadeSelectedClip()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return;
+
         if (! selectedClipExists())
             return;
 
@@ -5628,6 +5671,12 @@ namespace rrs
 
     void MainComponent::stretchSelectedClip()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return;
+
         if (! selectedClipExists())
             return;
 
@@ -5648,30 +5697,43 @@ namespace rrs
         refreshTransportUi();
     }
 
-    void MainComponent::undoEdit()
+    bool MainComponent::undoEdit()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return false;
+
         if (! session.undo())
-            return;
+            return false;
 
         showStatus ("Undo.");
         selectClip (-1, -1);
         refreshTransportUi();
+        return true;
     }
 
-    void MainComponent::redoEdit()
+    bool MainComponent::redoEdit()
     {
+        // Review B1: an offline render owns the Edit (and its in-process plugins).
+        // Every edit action refuses while it does - buttons, shortcuts and menus all
+        // funnel through here, so one guard per action closes the whole class.
+        if (anyExportBusy())
+            return false;
+
         if (! session.redo())
-            return;
+            return false;
 
         showStatus ("Redo.");
         selectClip (-1, -1);
         refreshTransportUi();
+        return true;
     }
 
     void MainComponent::refreshEditButtons()
     {
-        const bool hasEdit = session.getEdit() != nullptr
-                             && ! exportInProgress && ! stemsInProgress;
+        const bool hasEdit = session.getEdit() != nullptr && ! anyExportBusy();
         const bool hasSelection = hasEdit && selectedClipExists();
 
         undoButton.setEnabled (hasEdit && session.canUndo());
