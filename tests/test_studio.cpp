@@ -8035,6 +8035,60 @@ TEST_CASE ("Timeline view: Shift+wheel pans on EITHER axis, a visible step, and 
                                                      + wheelPanSeconds (1.0, 0.0f, 0.039f, false)));
 }
 
+// Owner request 2026-12-14: the time axis used to move only with Shift+wheel, so a
+// plain two-finger horizontal trackpad swipe (`deltaX`, no modifier) did nothing.
+// The decision is pure (`wheelIntent`), and it must not change any other gesture.
+TEST_CASE ("Timeline view: a plain horizontal swipe pans time, vertical keeps the lanes")
+{
+    using namespace rrs::timeline_view;
+
+    constexpr bool cmd = true;
+    constexpr bool shift = true;
+    constexpr bool axis = true;
+    constexpr bool lanes = true;
+    constexpr bool off = false;
+
+    // NEW: no modifier, horizontal swipe over the time axis (ruler or lane area).
+    CHECK (wheelIntent (0.35f, 0.0f, off, off, axis, lanes) == WheelIntent::pan);
+    CHECK (wheelIntent (0.35f, 0.02f, off, off, axis, lanes) == WheelIntent::pan);   // dx dominates
+    CHECK (wheelIntent (-0.35f, 0.0f, off, off, axis, off) == WheelIntent::pan);     // over the ruler
+    // The SAME swipe over the lanes is a time pan, NOT a vertical lane scroll.
+    CHECK (wheelIntent (0.35f, 0.0f, off, off, axis, lanes) != WheelIntent::laneScroll);
+
+    // A vertical swipe keeps scrolling the lanes, and over the RULER it does nothing.
+    CHECK (wheelIntent (0.0f, 0.4f, off, off, axis, lanes) == WheelIntent::laneScroll);
+    CHECK (wheelIntent (0.02f, 0.4f, off, off, axis, lanes) == WheelIntent::laneScroll);
+    CHECK (wheelIntent (0.0f, 0.4f, off, off, axis, off) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.0f, 0.4f, off, off, off, off) == WheelIntent::ignore);     // outside
+
+    // Unchanged modifiers: Cmd/Ctrl zooms, Shift pans on EITHER axis.
+    CHECK (wheelIntent (0.0f, 0.4f, cmd, off, axis, lanes) == WheelIntent::zoom);
+    CHECK (wheelIntent (0.35f, 0.0f, cmd, off, axis, lanes) == WheelIntent::zoom);
+    CHECK (wheelIntent (0.0f, 0.4f, off, shift, axis, lanes) == WheelIntent::pan);
+    CHECK (wheelIntent (0.35f, 0.0f, off, shift, axis, lanes) == WheelIntent::pan);
+
+    // The dominant axis wins by absolute value; a TIE stays vertical (as before), so
+    // an ambiguous gesture scrolls lanes instead of panning time by accident.
+    CHECK (wheelIntent (0.3f, 0.3f, off, off, axis, lanes) == WheelIntent::laneScroll);
+    CHECK (wheelIntent (0.3f, 0.3f, off, off, axis, off) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.31f, 0.3f, off, off, axis, lanes) == WheelIntent::pan);
+
+    // No drift: a trackpad's sub-threshold `deltaX` (and an empty gesture) is not a pan.
+    CHECK (wheelIntent (0.00005f, 0.0f, off, off, axis, lanes) == WheelIntent::ignore);
+    CHECK (wheelIntent (-0.00005f, 0.0f, off, off, axis, lanes) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.0f, 0.0f, off, off, axis, lanes) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.0f, 0.0f, cmd, shift, axis, lanes) == WheelIntent::zoom); // modifiers keep their meaning
+
+    // The pan itself is the EXISTING maths: a horizontal swipe pans by `deltaX` and
+    // turns follow off — no second implementation to drift from Shift+wheel.
+    auto view = ViewState { .originSeconds = 300.0, .spanSeconds = 60.0, .followPlayhead = true };
+    const auto panned = panByWheel (view, 0.35f, 0.0f, true, 600.0);
+
+    CHECK_FALSE (panned.followPlayhead);
+    CHECK (panned.spanSeconds == doctest::Approx (view.spanSeconds));
+    CHECK (panned.originSeconds > view.originSeconds);   // swipe right = later material
+}
+
 TEST_CASE ("Timeline view: the recording frame update keeps the span while the session grows")
 {
     using namespace rrs::timeline_view;

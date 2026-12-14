@@ -4061,8 +4061,11 @@ namespace rrs
 
     void MainComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
-        // R3: Cmd/Ctrl + wheel = time zoom at the pointer, Shift + wheel = time pan.
-        // The plain wheel keeps the vertical lane scroll below.
+        // R3: Cmd/Ctrl + wheel = time zoom at the pointer, Shift + wheel = time pan,
+        // and (owner request 2026-12-14) a PLAIN horizontal trackpad swipe = time pan
+        // too: `deltaX` used to be ignored without a modifier. The plain VERTICAL
+        // wheel keeps the lane scroll below. The decision itself is pure
+        // (`timeline_view::wheelIntent`), so this handler only applies it.
         const bool zoomMod = e.mods.isCommandDown() || e.mods.isCtrlDown();
         const bool panMod = e.mods.isShiftDown();
 
@@ -4071,14 +4074,21 @@ namespace rrs
         // the wheel to a handler that ignored it.
         const auto overTimeAxis = trackTimelineArea.contains (e.getPosition())
                                   || timeline.getBounds().contains (e.getPosition());
+        const auto overLanes = trackLaneArea.contains (e.getPosition());
 
-        if ((zoomMod || panMod) && session.getEdit() != nullptr && overTimeAxis)
+        const auto intent = timeline_view::wheelIntent (wheel.deltaX, wheel.deltaY,
+                                                        zoomMod, panMod, overTimeAxis,
+                                                        overLanes);
+
+        if ((intent == timeline_view::WheelIntent::zoom
+             || intent == timeline_view::WheelIntent::pan)
+            && session.getEdit() != nullptr)
         {
             const auto length = session.getTimelineLengthSeconds();
             const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
             const bool wasFollowing = timelineView.followPlayhead;
 
-            if (zoomMod)
+            if (intent == timeline_view::WheelIntent::zoom)
             {
                 const auto factor = std::pow (1.3, (double) wheel.deltaY * 4.0);
                 timelineView = timeline_view::zoomAt (timelineView, factor, anchor, length);
@@ -4100,21 +4110,25 @@ namespace rrs
             noteUserTimelineViewChange();
 
             // `panByWheel` cleared the flag already, so `noteUserTimelineViewChange`
-            // could not report it: say it here, once, or the operator keeps pressing
-            // Shift+wheel against a view that is (legitimately) following the head.
-            if (! zoomMod && wasFollowing && ! session.isRecording())
+            // could not report it: say it here, once, or the operator keeps panning
+            // (Shift+wheel or a plain horizontal swipe) against a view that is
+            // (legitimately) following the head.
+            if (intent == timeline_view::WheelIntent::pan && wasFollowing
+                && ! session.isRecording())
                 showStatus ("Timeline follow: OFF (manual pan) - press F to re-enable.");
 
             repaint();
             return;
         }
 
-        // Epic 8 phase 1a: the wheel scrolls the track lanes vertically. The
-        // ruler / header never scroll (only the pointer over `trackLaneArea`
-        // scrolls); other locations fall through so child components (mixer,
-        // scrollbar, sidebar) keep their own handling.
-        if (laneScrollBar != nullptr && laneScrollBar->isVisible()
-            && trackLaneArea.contains (e.getPosition()))
+        // Epic 8 phase 1a: a VERTICAL gesture scrolls the track lanes. The
+        // ruler / header never scroll (only the pointer over the lanes scrolls, and
+        // `wheelIntent` already rejected a horizontal swipe there, so it cannot
+        // drift-scroll on a trackpad's sub-pixel `deltaY`); other locations fall
+        // through so child components (mixer, scrollbar, sidebar) keep their own
+        // handling.
+        if (intent == timeline_view::WheelIntent::laneScroll
+            && laneScrollBar != nullptr && laneScrollBar->isVisible())
         {
             const int numTracks = session.getNumAudioTracks();
             const int laneHeight = track_lane::uniformLaneHeight (trackLaneArea.getHeight(), numTracks,

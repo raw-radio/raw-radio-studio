@@ -10,6 +10,9 @@
 //   * `scrollBy()` pans without changing the zoom, clamped to the session,
 //   * `wheelPanSeconds()` / `panByWheel()` turn a Shift+wheel gesture (either axis,
 //     platform-dependent delta scale) into a pan and take the view off the head,
+//   * `wheelIntent()` decides, purely, what one wheel/trackpad gesture means (zoom,
+//     time pan — including a plain horizontal swipe — vertical lane scroll, or
+//     nothing at all), so the mouse handler stays a switch,
 //   * `followPlayhead()` pans only when the head leaves the visible window,
 //   * `clamp()` enforces sane bounds (min span, no negative origin, a little
 //     empty space past the end so the last clip is not glued to the edge).
@@ -177,6 +180,63 @@ namespace rrs::timeline_view
         view.followPlayhead = false;
         return scrollBy (view, wheelPanSeconds (view.spanSeconds, deltaX, deltaY, isSmooth),
                          sessionLengthSeconds);
+    }
+
+    // --- What a wheel/trackpad gesture MEANS (pure; the handler is a switch) --------
+
+    /** Smallest delta that counts as a gesture. A trackpad emits sub-pixel drift (and
+        momentum tails) that must neither pan the time axis nor scroll the lanes. */
+    inline constexpr double minWheelDelta = 1.0e-4;
+
+    /** One gesture, one intent:
+          * `zoom`       — Cmd/Ctrl+wheel over the time axis (unchanged);
+          * `pan`        — Shift+wheel on EITHER axis over the time axis (unchanged),
+                           and the plain two-finger HORIZONTAL swipe there (owner
+                           request 2026-12-14: the trackpad's `deltaX` used to do
+                           nothing without a modifier);
+          * `laneScroll`— a VERTICAL gesture over the track lanes (unchanged);
+          * `ignore`    — everything else. Outside the time axis/lanes (mixer,
+                           panels, the scrollbar) the child component keeps the event,
+                           and a vertical gesture over the RULER is not a lane scroll.
+
+        The dominant axis wins by ABSOLUTE VALUE and a TIE counts as VERTICAL (the
+        old behaviour), so an ambiguous gesture keeps scrolling lanes instead of
+        panning time by accident. A plain horizontal swipe must clear
+        `minWheelDelta`; a sub-threshold `deltaX` is drift, not a pan. */
+    enum class WheelIntent
+    {
+        ignore,
+        zoom,
+        pan,
+        laneScroll
+    };
+
+    inline WheelIntent wheelIntent (float deltaX, float deltaY, bool cmdMod, bool shiftMod,
+                                    bool overTimeAxis, bool overLanes) noexcept
+    {
+        const auto dx = std::abs ((double) deltaX);
+        const auto dy = std::abs ((double) deltaY);
+        const bool horizontal = dx > dy;   // a tie is vertical, as before
+        const bool hasHorizontal = dx >= minWheelDelta;
+        const bool hasVertical = dy >= minWheelDelta;
+
+        if (cmdMod || shiftMod)
+        {
+            // The modifier gestures belong to the time axis only (they always did);
+            // over the lanes they fall through to the vertical lane scroll below.
+            if (overTimeAxis)
+                return cmdMod ? WheelIntent::zoom : WheelIntent::pan;
+        }
+        else if (overTimeAxis && horizontal && hasHorizontal)
+        {
+            // NEW: a plain horizontal swipe pans time — no modifier, no lane scroll.
+            return WheelIntent::pan;
+        }
+
+        if (overLanes && ! horizontal && hasVertical)
+            return WheelIntent::laneScroll;
+
+        return WheelIntent::ignore;
     }
 
     /** Follow: pans only when the playhead leaves the visible window. */
