@@ -1,9 +1,11 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
-> Снимок на **2026-12-14**, ветка `feat/mix-mastering`. Источник истины по **требованиям** —
-> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.3), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> Снимок на **2026-12-14** (после сведения `concert-2026-12-12`), ветка **`main`** (`5f1b25f`).
+> Источник истины по **требованиям** —
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.4), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > по **процессу** — [`DEVELOPMENT.md`](DEVELOPMENT.md) §1. Этот файл — оперативный снимок «где мы
 > сейчас»; он устаревает быстрее обоих и не пересказывает спеку.
+> **План следующей стадии** (GUI-инструменты, R6, агент) — [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
 >
 > **Пометки источника у чисел:** `[файл]` — прочитано в репозитории/на диске, `[git]` — `git log`/
 > `git show`, `[прогон]` — отчёт агента о прогоне гейтов (здесь не перепроверялся), `[отчёт]` —
@@ -13,25 +15,29 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | `feat/mix-mastering` / **`a1e4077`** — `fix(markup): a drag repaints through the revision, not a mixer rebuild; keep the grab offset; no phantom errors`; док-HEAD — **`7a4789e`** (docs-пакет 2026-12-14) [git] |
-| HEAD-4 (после стадии разметки) | `a1e4077` (перерисовка драга через ревизию, grab-offset, без фантомных ошибок), `a90782e` (драг маркеров/регионов на линейке), `3c981de` (комментарий микшера под правило метра), `110747d` (метр плейбека = выход трека, честный arm, аппаратные номера входов) [git] |
-| HEAD-6 (стадия разметки) | `7d2bf2a`, `c255fa5` (аудит из Edit, verify принимает размеченные сессии, headless-флаги), `b4fd30a` (скролл к новой строке, харденинг, Delete-гейт), `03fb4dd` (панель `Markup`), `43af003` (ревизия маркеров отдельно от serial, единый регион-гейт, порядок строк), `9a11826` (API авторства в `Session`) [git] |
-| До них | `d7adf78` (docs: решение по UX разметки), `3660db1` (docs: перепись handoff), `cda2405` (правый канал моно-тейка; `Shift`+wheel) [git] |
-| Дерево / пуш | дерево чисто до этого docs-пакета; **не отправлено**: `origin/feat/mix-mastering` отстаёт на **5** коммитов (`110747d`, `3c981de`, `a90782e`, `a1e4077`, `7a4789e`) плюс этот docs-пакет — push не делался [git] |
-| Ревью (гейт 3) | **пройден на `a1e4077`**: `110747d` — `approve with comments` (устаревший комментарий `MixerPanel.cpp` закрыт `3c981de`; дрейф `EPIC8_GAPS` — `7a4789e`; `repair` не трогает routing-матрицу и окно смены карты — follow-up, `EPIC9_GAPS.md` §5.4i), `3c981de` — `approve`, `a90782e` — `approve with comments` (⚠1/⚠3/⚠4 закрыты `a1e4077`; ⚠2 `Esc` оставляет шаг в redo-стеке — принято как известное поведение), `a1e4077` — `approve`. Ранее: `approve` на `7d2bf2a` (стадия разметки), открытые follow-up N1 (TZ-независимый ассерт штампа) и N2 (закрыт док-пакетом) [отчёт] |
-| Гейт 2 (Linux-бокс) | **пройден на `a1e4077`** (код идентичен док-HEAD `7a4789e`; дерево скопировано `rsync -a --no-times` в изолированный каталог, HEAD сверен по sha256): **Release 12/12**, **ASan 12/12**, 10 целевых TU перекомпилированы в обеих конфигурациях, Release **270 с** / ASan **281 с**. Ранее — прогон на `7d2bf2a` [прогон] |
-| CI (гейт 4) | на `a1e4077`/`7a4789e` **не запускался** — политика «один прогон на финальном кандидате»; обязателен до мержа и до приёмки (§2) [файл: `DEVELOPMENT.md` §1] |
-| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — ни стадия разметки, ни драг новых не добавляли [файл] |
-| Кейсы (замер 2026-12-14, macOS Release — локальный смоук) | unit **167 кейсов / 26 462 ассерта**, integration **215 / 4 410**, 0 failed, 0 skipped в обоих; фильтры: `-tc="marker list:*"` → **8 / 115**, `-tc="markers:*"` → **3 / 79** (unit), `-tc="markup:*"` → **23 / 612** (integration; было 20 / 375 до драга). **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** [прогон] |
+| Ветка / HEAD кода | **`main`** / **`5f1b25f`** — `merge: track volume automation points in the mix recipe`; ветки `feat/mix-mastering`, `feat/builtin-effects`, `feat/automation` смержены (merge-коммиты `ed89b39`, `d6f8781`, `5f1b25f`); `main` совпадает с `origin/main`. Не смержены: `feat/arrange-zoom-wave`, `fix/input-delete-reconcile`, `fix/wave-zoom-window` [git] |
+| Стадия разметки + драг | `7d2bf2a` … `a1e4077` (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`, `a90782e`, `a1e4077`; `approve` на `7d2bf2a`, драг — `approve` на `a1e4077`) [git] |
+| Пакет инструментов C8–C12 | `0f59bf9` (экспорт регионов), `0663c9a` (рецепт микса), `d42eeee` (автоскан), `eadf6fb` (сериализация экспортов, `--list-plugins`), `bd8bb3b`/`bfb5648` (локи рендера), `d79427d`/`a982e20` (встроенные эффекты), `75c4bae` (автоматизация громкости) — §6.1 [git] |
+| Стадия R3/R4/R4b (история) | `d91b3b2`, `0a3d9ee`, `0142bac` (R3/R4b), `5a5a04c`/`52dc88a`/`97ecc83`/`d46fa2c`/`cb97db9`/`8ed2175` (S1/P0 Inputs), `7691d63`/`660b3fa`/`915bb86`/`94d5906`/`3c2e925` (R4b) [git] |
+| Дерево / пуш | дерево чисто; этот docs-пакет — ветка **`docs/mix-stage-and-plan`** от `main`, не запушена [git] |
+| Ревью (гейт 3) | последний **записанный** вердикт — `approve` на `a1e4077` (пакет метра/драга: `110747d`/`a90782e` — `approve with comments`, `3c981de`/`a1e4077` — `approve`; `EPIC9_GAPS.md` §5.4h) и `approve with comments` на `46f2549` (свайп таймлайна, `EPIC8_GAPS.md` фаза 1a). **Вердикты по пакету C8–C12 (`0f59bf9`…`75c4bae`) в этом документе не записаны — уточнить у владельца/ревьюера** [отчёт/файл] |
+| Гейт 2 (Linux-бокс) | последний записанный — **12/12** (Release + ASan) на `a1e4077` и на `46f2549`; для пакета C8–C12 в этом документе прогон **не записан** — перед приёмкой прогнать [прогон/файл] |
+| CI (гейт 4) | на `5f1b25f` **не запускался** — политика «один прогон на финальном кандидате»; обязателен до приёмки (§2) [файл: `DEVELOPMENT.md` §1] |
+| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — пакет инструментов новых не добавлял [файл] |
+| Кейсы | последний замер (macOS Release, `a1e4077`-эпоха): unit **167 кейсов / 26 462 ассерта**, integration **215 / 4 410**, 0 failed, 0 skipped [прогон]. После пакета C8–C12 и `46f2549` **не перемерялось** — требует прогона; **канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
 | Версия | **0.1.3** (`CMakeLists.txt:23`), имя артефакта `raw-radio-studio-0.1.3-macos` [файл] |
-| Спека | `STUDIO_SPEC.md` **1.14.3** (FR-CM-8 присвоен 2026-12-13 и пересмотрен 2026-12-14: авторство включает драг на линейке); решения D26–D33 (§12 спеки) [файл] |
+| Спека | `STUDIO_SPEC.md` **1.14.4** (с 1.14.3 — delivery note о headless-инструментах; FR-CM-8 — 1.14.3); решения D26–D33 (§12 спеки) [файл] |
+| Сведение концерта | `~/concerts/concert-2026-12-12` — размечен (8 регионов), нарезан (`studio/songs`), сведён и отрендерен в `studio/Renders/listen` — **§6.2** |
 | Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 365 622 B**, mtime **2026-12-13 12:58**, sha256 `f377f72a32cb986c68b061e7c5a72ca7e6b852d3c85635abf34abb5cca774aea`; mtime позже коммита `7d2bf2a` (12:40) — вероятно, собран с него, но привязка к коммиту **не записана**. Для приёмки драга нужен dmg из `a1e4077` — `sha256` фиксируется при сборке/приёмке, не выдумывать [файл] |
 | Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — ранее установленная сборка `0142bac`, 13.6M [файл] |
 | Данные пользователя | `~/Library/raw-radio-studio`, `~/concerts` установкой не тронуты [отчёт] |
 
-Чего **нет** в дереве: `MonitorPanel`, `RoutingTab` (UI-часть R4b), `studio/Renders/` (первый
-потребитель — R6), region-as-scope (фокус/соло/зум-по-региону/рендер по региону — R4-5,
-`FR-MM-4`/`FR-MX-7`) [файл: `ls src/ui`; `EPIC9_GAPS.md` §4.1, §5.4].
+Чего **нет** в дереве: `MonitorPanel`, `RoutingTab` (UI-часть R4b), region-as-scope
+(фокус/соло/зум-по-региону/рендер по региону — R4-5, `FR-MM-4`/`FR-MX-7`), R6 (LUFS/TP-метр,
+нормализация рендера, лимитер в офлайн-рендере, sidecar-отчёт), GUI-редактора FX/посылов/кривой
+и агента — план [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) [файл: `ls src/ui`; `EPIC9_GAPS.md`
+§4.1, §5.4j, §5.5–5.7]. `studio/Renders/` больше не «чего нет»: его создаёт `RegionExport`
+(`--export-regions` без каталога и кнопка в `Markup`).
 
 ## 2. Процесс — обязателен, без исключений
 
@@ -74,16 +80,16 @@
 | Каналы | `1 bd · 2 dro · 3 tom1 · 4 tom2 · 5 hat · 6 mic · 7 git · 8 bass · 9 aux_l · 10 aux_r · 11 efir_mic` [файл] |
 | Раскладка (от владельца) | **1–8 — первый бэнд** (мультитрек), **9–10 — второй бэнд** (стереопара: `studio/notes.json` → `linkGroups[0] = {id: pair_aux, kind: stereo_pair, roles: [aux_l, aux_r], trackIndices: [8, 9]}`, одна группа), **11 — `efir_mic`** (эфирный микрофон) [файл + отчёт] |
 | Длины | 607 189 840 кадров на каждом канале (равны), 1 821 569 520 B на канал [файл] |
-| Клипы / разметка | `clips` 11 (по одному на канал, `lengthFrames` = 607 189 840), `edits.markers: []`, `studio/notes.json.markers: []` [файл] |
+| Клипы / разметка | `clips` 11 (по одному на канал, `lengthFrames` = 607 189 840); `record.json` → `edits.markers: []` (импорта нет) — **разметка авторская**: в `studio/notes.json` **8 регионов** (`kind=region`, `importMarkers: []`, `markersWrittenAt 2026-12-14T20:20:05Z`): «Группа 1 — песня 1…3» (3) и «Aftershock — песня 2…6» (5); метки в файле без префикса, полные — `Группа 1 - песня 1` … `Aftershock - песня 6` [файл: `notes.json`] |
 | Журнал | `header 1 · frames 24 581 · xrun 23 · stop 1` (24 606 строк) [файл] |
 | Телеметрия | `audioXrunCount` 23, `diskWriteErrorCount` 0, `droppedFrames` 1 127 904 (≈ 23.5 с при 48k) [файл] — это **оценка** дефицита payload против стенных часов (`ConcertRecording.cpp:1359`); файлы равной длины, `verify` ok → за доказанную потерю **не выдавать** |
 | `cm-record verify` | `ok: true`, `findings: []`, warnings/errors 0 (`report/record-check.json`) [файл] |
 | `sha256` файлов | в `record.json` **нет**: `files[]` = `channelIndex/path/format/dataOffset/frames/bytes`. В `rap-061226-nik-7` и `projects/lissa-day-041226/raw/recording.json` ключ `sha256` есть → GUI-путь записи хэши не считает (`buildDocument(..., withHashes)`), открытый пункт [файл] |
 | Диск | логически **20.0 GB** (11 × 1.82 GB), фактически **`du -sh` = 163 GiB**; `stat` — распределено 17.1–18.5 GB на канал у 10 из 11 (ch 10 — 1.82 GB) [файл] — причина видна в коде: `ConcertRecording.cpp:2046` обрезает файл только если `targetFrames < frames` **или** `dataOffset + dataBytes != size`; здесь оба условия ложны → prealloc-хвост не освобождён (в коде комментарий ссылается на `FR-FILE-08`, в спеке такого ID нет — завести/уточнить при пакете). Долг, §7.4 |
-| Что видит студия | **11 треков, 11/11 клипов разрешены, `markers: 0`, `regions: 0`** [отчёт] |
+| Что видит студия | **11 треков, 11/11 клипов разрешены**, 8 регионов (авторская разметка) [файл: `studio/notes.json`]; состояние микса — в `studio/session.tracktionedit` (§6.2) |
 
-Следствие: песен не размечено **ни одной** — сведение по регионам (`FR-MM-4`: регион = единица
-фокуса/сведения/рендера) начать нельзя, пока не сделана разметка (§5).
+Следствие: песен размечено **8**; сведение выполнено **не по регионам как scope** (R4-5 открыт), а
+рендером размеченных регионов в папку прослушивания (`--export-regions`, §6.2).
 
 ## 4. Что уже доставлено (контекст, не задачи)
 
@@ -290,20 +296,179 @@ save/аудит, wiring линейки), а его **плавность и ощ�
 `FR-MM-4`/`FR-MX-7`), снап/сетка (Epic 8 фаза 4), tempo map (`FR-ED-7`), запись разметки в
 `record.json`, MIDI/маркеры в piano roll, автоскролл при драге за край окна.
 
-## 6. СЛЕДУЮЩАЯ СТАДИЯ: сведение и мастеринг
+## 6. Сведение `concert-2026-12-12` выполнено; следующая стадия — GUI, R6, агент
 
-Разметка больше не блокер: маркеры/регионы авторятся (FR-CM-8) — и в панели, и драгом на линейке —
-боевую сессию можно размечать и сводить. Что осталось до настоящего сведения: **region-as-scope**
-(§5 «вне scope», R4-5) — он нужен
-для сведения **по регионам** (`FR-MM-4`), но не мешает сводить всю сессию; и остаток R4/R4b (мастер-
-цепочка для пользовательских плагинов, списки маршрутизации). Мастеринг (R6) — **не начат**: ни
-LUFS/true-peak, ни нормализации рендера в коде нет, `cm master` остаётся только эталоном A/B.
+Разметка (FR-CM-8) и пакет headless-инструментов C8–C12 закрыли путь «разметить → нарезать → свести
+→ замерить» **без GUI**. Руками, через CLI, сведён боевой концерт (§6.2). Дальше — GUI-инструменты
+обработки, R6 и агент; план с пакетами и критериями готовности —
+[`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
 
-**Уже есть:** фейдеры/пан/mute/solo, хостинг плагинов in-process (VST3 по умолчанию, LV2 opt-in,
-AU на macOS), мастер-лимитер плагином, экспорт сессии / региона / стемов — 24-бит WAV на частоте
-сессии.
+### 6.1 Инструменты пакета C8–C12 (доставлены 2026-12-14)
 
-**Чего нет (не выдавать за готовое):**
+Задача-метки C8–C12 — из этого handoff; **ID требований в спеке не присвоены** (`EPIC9_GAPS.md`
+§5.4j). Все идут через `Session` и JSON-рецепт (`src/studio/MixRecipe.h` + `MixRecipeApply.cpp`) —
+тот же слой обязаны использовать GUI и агент.
+
+| # | Флаг / файл | Что делает | Коммиты |
+|---|-------------|------------|---------|
+| **C8** | `--export-regions [<dir>]` (нужен `--open-project`, несовместим с `--verify`; каталог по умолчанию `<root>/studio/Renders`) + кнопка на строке региона в `Markup` | рендерит **каждый размеченный регион** в 24-бит WAV частоты сессии через существующий `WavExport`; имена — `RegionExportNaming` (`NN_<label>.wav`, кириллица/NFC сохраняется, коллизии `-2`…, пустой регион пропускается с предупреждением); один путь `RegionExport` для CLI и панели; `raw/` не трогает | `0f59bf9` |
+| **C9** | `--apply-mix <file.json>` (нужен `--open-project`, несовместим с `--verify`) | применяет рецепт микса v1: фейдеры/пан/mute/solo, шины (cue-микс + return в мастер), посылы, плагины (внешние — по vendor+name, встроенные — `builtin`+`params`), `masterGainDb`, `automation` | `0663c9a` |
+| **C9** | автоскан + `--list-plugins` | скан запускается **только** если рецепт называет внешний плагин; `--list-plugins` печатает список identity (`vendor \| name \| format`) без сессии | `d42eeee`, `eadf6fb` |
+| **C10** | встроенные эффекты Tracktion (`BuiltinEffects.h`) | 8 типов со стабильными id: `reverb`, `delay`, `chorus`, `phaser`, `eq` (4 полосы), `compressor`, `lowpass`, `pitchshift`; `ir` выкинут (не зарегистрирован в пине); каждый id проверяется тестом на вставку | `d79427d`, `a982e20` |
+| **C11** | `automation[]` + `Session::setTrackVolumeAutomation` / `clearTrackVolumeAutomation` / `getTrackVolumeAutomation` | кривая громкости трека: одна транзакция undo на кривую, точки через `decibelsToVolumeFaderPosition`; повторная запись для того же `trackIndex` заменяет кривую | `75c4bae` |
+| **C12** | `EditActionLock.h` (`editlock::lockedPanels`, `anyExportBusy()`) | пока любой офлайн-рендер владеет Edit — действия/хоткеи/транспорт отказывают, 5 панелей (Inputs/Tracks, Markup, piano-roll, routing, plugins) блокируются; второй рендер не стартует; таймаут одного региона не роняет остальные и ничего не пишет | `bd8bb3b`, `bfb5648`, `eadf6fb` |
+
+**Схема рецепта v1** (строгий парсер: неизвестный ключ — ошибка; `version` = 1; номера треков
+**1-based**, в диапазоне `1..getNumAudioTracks()`; `gainDb`/`masterGainDb`/`returnGainDb` −60…+12,
+`levelDb` −100…+12, `pan` −1…+1, automation `db` −60…+12, `curve` −1…+1; `true`/`"0"`/`null` не
+числа; валидация **до** первой мутации; идемпотентность — шина ищется по имени, уже вставленный
+плагин не дублируется; отсутствующий обязательный плагин → не записано ничего):
+
+```json
+{
+  "version": 1,
+  "masterGainDb": -9.4,
+  "tracks":  [ { "index": 6, "gainDb": 0.5, "pan": 0.0, "mute": false, "solo": false } ],
+  "buses":   [ { "name": "Reverb", "returnGainDb": -6.0,
+                 "plugins": [ { "vendor": "Michael Willis and Rob vd Berg",
+                                "name": "Dragonfly Hall Reverb", "optional": false } ] } ],
+  "sends":   [ { "trackIndex": 6, "bus": "Reverb", "levelDb": -6.0, "enabled": true } ],
+  "plugins": [ { "trackIndex": 6, "builtin": "eq",
+                 "params": { "Low-pass freq": 100.0, "Low-pass gain": -4.0 } } ],
+  "automation": [ { "trackIndex": 6,
+                    "points": [ { "time": 2282.046, "db": 6.5, "curve": 0.0 } ] } ]
+}
+```
+
+> ⚠️ Пример **иллюстративный** (не сохранённый файл): `builtin` — один из восьми id, `params` —
+> объект `{ "id-или-имя": число }` в единицах параметра (у `4bandEq` усиление — в дБ; id полок
+> названы `Low-pass …`/`High-pass …`, отображаемые имена — `Low-shelf …`/`High-shelf …`);
+> `vendor`/`name` внешнего плагина — ровно из `--list-plugins`. Рецепты самого `concert-2026-12-12`
+> — во временном каталоге `$TMPDIR/mix-analysis/` (см. §6.2), не в сессии; итог живёт в
+> `studio/session.tracktionedit`.
+
+**Тесты** — в существующих бинарях: `mix recipe: the v1 parser is strict about versions, ranges and
+typos`, `mix recipe: only a recipe that names a plugin needs the scan`, `mix recipe: a JSON recipe
+applies, repeats without duplicates and spares raw/`, `mix recipe: a required plugin that is missing
+writes NOTHING`, `mix recipe: the scan runs only when the recipe names a plugin`, `built-in effects: a
+recipe inserts, configures and never duplicates them`, `mix recipe: track volume automation applies,
+repeats and survives a reopen`, `region export: the marked regions render into the output folder only`,
+`region export: a timed-out render fails alone and writes nothing`, `region export: the Markup panel
+refuses while another export owns the Edit`, `edit lock: any render — including a region render — locks
+the Edit`, `edit lock: every panel that writes to the Edit is on the lock list` [файл]. Новых CTest нет
+(`grep -c add_test CMakeLists.txt` = 12).
+
+**Ограничения (проверено в коде):**
+- `solo` в офлайн-рендере **намеренно отключается** (`soloBypassForRender`) — для замеров только `mute`.
+- Автоматизация выше **+6 дБ** звучит как +6 дБ: схема принимает до +12, но кривая ведёт параметр
+  фейдера `0…1`, а `volumeFaderPositionToDB(1.0) == +6 дБ`.
+- Дубли `trackIndex` в `automation[]` — **последняя запись побеждает**.
+- Мастер-лимитер в офлайн-рендер **не попадает** (by design, FR-LIM): потолок задаёт `masterGainDb`.
+- Headless-экспорта стемов и стемов по регионам **нет** (`StemsExport` — только GUI).
+- В Tracktion `4bandEq` — это low shelf + 2 пика + high shelf (**HPF нет**; в id параметров полки
+  названы `Low-pass …`/`High-pass …`), а `compressor` хранит `threshold` **линейным усилением**
+  (`0.01…1`) и `ratio` **обратной величиной** (`0…0.95`, показывается `1/value : 1`) — сырые значения
+  в UI/агенте не читать как дБ/«N:1».
+
+### 6.2 `concert-2026-12-12` — что сделано (2026-12-14)
+
+Боевая сессия `~/concerts/concert-2026-12-12` (11 каналов, 3:30:49 — §3). Сводка по диску:
+
+| Артефакт | Что там | Файл |
+|----------|---------|------|
+| Разметка | `studio/notes.json` — **8 регионов** (`Группа 1 - песня 1…3`, `Aftershock - песня 2…6`), `importMarkers: []`, `markersWrittenAt 2026-12-14T20:20:05Z`; файл 13.1 K, mtime 23:20 | [файл] |
+| Сессия | `studio/session.tracktionedit` (39.0 K, mtime 23:20): 11 входных треков + шина `Reverb` (`rrsCueReturn`, `rrsCueBus=0`); `rrsMasterGainDb = -9.4`; на мастере `rrsMonitorLimiter` (вкл, потолок −1.0) — в рендер не идёт | [файл] |
+| Нарезка | `studio/songs/` — **8 папок** (`01_Группа_1_-_песня_1` … `08_Aftershock_-_песня_6`), **64 стема** (8 каналов × 8 песен), моно **24 бит / 48 кГц**, **2.6 ГБ**, `index.csv` (`song, source, file, seconds`) | [файл] |
+| Прослушивание | `studio/Renders/listen/` — **8 WAV** (стерео 24/48), перезаписываются каждым раундом (в папке только последние 8, промежуточных версий нет); рабочие файлы сведения — в `$TMPDIR/mix-analysis/` (временный каталог ОС: 147 файлов рецептов/замеров; при необходимости сохранить — скопировать в `studio/`) | [файл] |
+| Рецепты финала | `$TMPDIR/mix-analysis/`: `v4-01..03` (+ `tmp4-v4fin-*`) — Группа 1; `v6-04..08` (+ `tmp6-v6fin-*`) — Aftershock; калибровки `tmp*-cal-*--12.0`; скрипты `gen_recipes.py`, `measure.py`, `measure_dir.py`; `levels.csv`, `final-report.csv` | [файл] |
+| Бэкап | `studio.bak-20261214-154338/` — копия `studio/` (`notes.json` + `session.tracktionedit`, 56 K). `studio/` целиком — 3.3 ГБ | [файл] |
+
+**Как сводилось** (по отчёту сведения + сверка с сохранённой сессией):
+
+- Значимые каналы для микса — **1–8** (`bd, dro, tom1, tom2, hat, mic, git, bass`); каналы 9–11
+  (`aux_l`, `aux_r`, `efir_mic`) в миксе **замьючены** (`mute="1"` в сессии — подтверждено; см. ниже
+  про «цифровую тишину»). `studio/songs` содержит только 1–8.
+- Панорама (в сессии точно): `tom1` −0.30, `tom2` +0.30, `hat` +0.20, `git` −0.40; `bd, dro, mic,
+  bass` — центр [файл].
+- **Реверб** — шина `Reverb` на `Dragonfly Hall Reverb` VST3 (`/Library/Audio/Plug-Ins/VST3/
+  DragonflyHallReverb.vst3`, издатель «Michael Willis and Rob vd Berg»; версия v3.2.10 и GPLv3 — по
+  отчёту, в бандле не проверялись), return **−6 дБ**; посылы (в сессии): `mic` −6, `dro` −14,
+  `git` −14, `tom1`/`tom2` −20 дБ; у `bd`, `hat`, `bass` посыла нет [файл].
+- На треках — встроенные `4bandEq` + `compressor` (у `hat` только EQ), значения лежат в сессии
+  сырыми параметрами Tracktion (напр. `mic`: EQ 100 Гц −4 дБ, 320 Гц −2 дБ, 3 кГц +1.5 дБ; комп
+  порог `0.22` = −13.1 дБ, ratio `0.33` ≈ 3:1, attack 15 мс, release 150 мс) [файл].
+- **Правки по замечаниям владельца** [отчёт; сверено с рецептами]: Aftershock — бочка −2 дБ и
+  «жирнее» (полка +5 дБ @ 80 Гц, −1 дБ @ 4 кГц, комп 2:1 / 25 мс), гитара −2 дБ, бас −2 дБ;
+  Группа 1 — вокал −3 дБ относительно первой версии, реверб больше (посыл −4, return −4 — так в
+  `v4-*`; у Aftershock в `v6-*` return −6).
+- **Финал по песням** — рецепты в `$TMPDIR/mix-analysis/` (калибровочный проход `tmp*-cal-*--12.0`
+  с мастером −12.0 дБ, затем финальный `tmp*-fin-*--<master>`; последний применённый —
+  `tmp6-v6fin-08_aft_p6--9.4.json`, мастер −9.4 совпадает с `rrsMasterGainDb` в сессии):
+
+  | Песня | Рецепт | Мастер, дБ | return / посыл вокала, дБ | Вокал (трек 6) |
+  |-------|--------|-----------|-----------------------------|----------------|
+  | 01 Группа 1 — песня 1 | `v4-01` | −7.3 | −4 / −4 | фейдер +0.3 |
+  | 02 Группа 1 — песня 2 | `v4-02` | −8.4 | −4 / −4 | фейдер +0.3 |
+  | 03 Группа 1 — песня 3 | `v4-03` | −8.6 | −4 / −4 | фейдер +0.3 |
+  | 04 Aftershock — песня 2 | `v6-04` | −8.8 | −6 / −6 | фейдер +0.5, кривая: одна точка `+0.5` |
+  | 05 Aftershock — песня 3 | `v6-05` | −9.3 | −6 / −6 | то же |
+  | 06 Aftershock — песня 4 | `v6-06` | −8.4 | −6 / −6 | то же |
+  | 07 Aftershock — песня 5 | `v6-07` | −9.6 | −6 / −6 | **рейд**: 2282.046 → +6.5, 2302.046 → +6.5, 2317.046 → +10.5, 2340.046 → +10.5, 2352.046 → +7.5, 2370.046 → +6.5, 2375.046 → +0.5, 2684.056 → +0.5 (все `curve=0`) |
+  | 08 Aftershock — песня 6 | `v6-08` | −9.4 | −6 / −6 | одна точка `+0.5` |
+
+  Гейны треков (финал): Aftershock (v6) — `bd` +6.9, `dro` +1.1, `tom1` +2.0, `tom2` −2.0, `hat`
+  −3.2, `mic` +0.5, `git` −0.2, `bass` −5.0; Группа 1 (v4) — `bd` +1.5, `dro` +3.7, `tom1` +0.5,
+  `tom2` −4.6, `hat` −2.8, `mic` +0.3, `git` −0.9, `bass` −12.4 (песня 1) / −3.4 (песни 2, 3); 9–11 —
+  `mute: true`. EQ/комп — в `plugins` каждого рецепта (`eq`/`compressor`; напр. `mic` — 100 Гц −4 дБ,
+  320 Гц −2 дБ, 3 кГц +1.5 дБ; комп `threshold` 0.22, `ratio` 0.33, attack 15 мс, release 150 мс)
+  [файл]. Ранние итерации — там же: `mix-g1.json`, `mix-aft.json`, `v2-*`, `v3-*`, `v5-07.json`.
+- **Кривая вокала Aftershock №5** — в `v6-07.json` (8 точек выше); в `v6-04..06`/`v6-08` — одна точка
+  `+0.5 дБ` (`t=0`). Поэтому **в сохранённой сессии сейчас одна точка** (`t=0`, v=0.7596 → +0.5 дБ):
+  последним применён рецепт песни 08. Для повтора №5 брать кривую из `v6-07.json`, не из `.tracktionedit`.
+
+**Замеры финальных файлов** (`ffmpeg -filter_complex ebur128=peak=true`, локально, macOS):
+
+| Файл (`studio/Renders/listen/`) | I, LUFS | TP, dBFS |
+|----------------------------------|---------|----------|
+| `01_g1_p1_Группа_1_-_песня_1.wav` | −20.3 | −1.0 |
+| `02_g1_p2_Группа_1_-_песня_2.wav` | −18.9 | −1.0 |
+| `03_g1_p3_Группа_1_-_песня_3.wav` | −20.2 | −1.0 |
+| `04_aft_p2_Aftershock_-_песня_2.wav` | −21.5 | −1.0 |
+| `05_aft_p3_Aftershock_-_песня_3.wav` | −22.1 | −1.0 |
+| `06_aft_p4_Aftershock_-_песня_4.wav` | −22.2 | −1.0 |
+| `07_aft_p5_Aftershock_-_песня_5.wav` | −22.9 | −1.0 |
+| `08_aft_p6_Aftershock_-_песня_6.wav` | −22.6 | −1.0 |
+
+Все — TP **−1.0 dBTP**; громкость **−18.9…−22.9 LUFS** (до цели R6 −13.5 LUFS не дожата — это и есть
+задача R6-2). В отчёте сведения по 02/03 стояли −19.0/−20.3 (расхождение ≤0.1 LU — метры/округление).
+Имена файлов содержат префиксы `g1_p1_`/`aft_p2_`, которых нет в текущих метках (`Группа 1 - песня 1`);
+похоже, метки были с префиксом на момент рендера (правило `NN_<label>.wav`), при повторе проверить.
+
+**Замеры исходников** (`audiofiles/*.wav`, `ebur128=peak=true`, полный файл):
+
+- True peak **> 0 dBFS** — клиппинг в исходниках: `hat` **+1.1**, `tom1` **+0.8**, `bass` **+0.7**,
+  `dro` +0.5, `bd` +0.4, `tom2` +0.4 dBTP (у `mic` −1.1, `git` −5.3). Из-за клиппинга бас «похрипывает»
+  [отчёт + замер]. В отчёте сведения были указаны 5 каналов без `dro` и `tom2` +0.2 — мелкое
+  расхождение метра.
+- Каналы **9–11 не тишина**: RMS −26.3 (`aux_l`), −22.0 (`aux_r`), −38.6 (`efir_mic`) дБ, sample peak
+  0.0 dBFS (`volumedetect`/`astats`). Отчёт сведения называл их «цифровая тишина / −inf» — **на диске
+  это не подтверждается**; в миксе они именно замьючены.
+- Integrated по каналам 1–8 (для ориентира): `bass` −20.4, `dro` −22.4, `tom2` −22.7, `git` −23.5,
+  `mic` −23.7, `hat` −25.1, `tom1` −26.3, `bd` −31.3 LUFS [замер].
+
+### 6.3 Что осталось из «звука» и что дальше
+
+- **Звук:** **declip** баса/хэта/томов; **HPF** (у встроенного EQ нет); **гейт** томов/барабанов
+  (в Tracktion нет); авто-подрезка итераций — вручную.
+- **R6 (громкость/мастер):** LUFS/TP-метр, **лимитер в офлайн-рендере** (сейчас bypass by design),
+  нормализация **−13.5 LUFS / −1.0 dBTP** (сейчас −19…−23 при TP −1.0), sidecar-отчёт, A/B против `cm`.
+- **GUI:** FX-цепочка и редактор параметров в дБ/«N:1», подсказки-«нормы» (`EffectGuidance`), посылы/
+  шины/return в микшере, мастер-секция, Export/Import `mix.json`, кривая автоматизации.
+- **Агент:** раннер (панель «Assistant» + `--agent`), инструменты-allowlist, `docs/MIXING_GUIDE.md`,
+  `approve` человека перед рендером.
+- **Headless:** экспорт стемов (и по регионам).
+
+### 6.4 Чего нет (не выдавать за готовое)
 
 | ID | Не реализовано |
 |----|----------------|
@@ -311,12 +476,13 @@ AU на macOS), мастер-лимитер плагином, экспорт с�
 | `FR-MM-10` | нормализация рендера: `shouldNormaliseByLUFS`, **−13.5 LUFS / −1.0 dBTP** (дефолт), override на сессию/рендер |
 | `FR-MM-11` | A/B с эталоном (`cm`-мастер как референс-трек, переключение на согласованной громкости) |
 | `FR-MM-8` | UI мастер-цепочки: `PluginBrowser` целится **только в треки** (`getNumAudioTracks`, цели «Master» нет) |
-| `FR-MM-6` | автоматизация фейдера/пана (R5) |
+| `FR-MM-6` | автоматизация фейдера/пана (R5): **частично** — только громкость трека, API + рецепт (`75c4bae`), без пана, режимов и UI |
 | `FR-MM-4` | регион как scope (R4-5) — см. §5 «вне scope» |
 
 Открытая неясность по `FR-MM-12`: прогресс и Cancel **есть у стемов** (`MainComponent.cpp:2117`,
 `2126`), у одиночного экспорта сессии/региона — только `getProgress()`/`cancel()` в API и `cancel()`
-на закрытии; полную поверхность (прогресс + отмена) проверить и закрыть при R6.
+на закрытии; регион-экспорт (`--export-regions`) идёт синхронно и от прогресса/Cancel отказался; полную
+поверхность (прогресс + отмена) проверить и закрыть при R6.
 
 Уточнение по метрам (`FR-MM-7`) — **два разных места**, не путать: стрипы микшера дают реальные
 L/R (`MixerPanel.cpp:225`), а большая правая панель сводит мастер в один бар `max(L, R)`
@@ -331,6 +497,14 @@ L/R (`MixerPanel.cpp:225`), а большая правая панель свод
 - **Диск:** 163 GiB уже занято prealloc-хвостами (§3). Оценка объёма (арифметика, не замер):
   стерео-микс 24/48 ≈ 1.04 GB/ч → ~3.6 GB на 3:30; стемы моно 24/48 ≈ 0.52 GB/ч на трек → ~20 GB
   на 11 треков. Место проверять **до** запуска рендера.
+
+### 6.5 План: [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md)
+
+Пакеты A (GUI: FX-цепочка, `EffectGuidance`, посылы/шины/return, мастер-секция, рецепт в GUI,
+автоматизация, доп. DSP), B (R6: метр → нормализация → лимитер → отчёт/доставка), C (агент: внешняя
+OpenAI-совместимая LLM / Ollama на Linux-боксе, раннер, allowlist инструментов, `MIXING_GUIDE.md`,
+гарантии, риски). **ID требований не присвоены** — отдельный пакет в `STUDIO_SPEC.md` вместе с
+текстом требований.
 
 ## 7. Открытые пункты и долги
 
@@ -530,28 +704,73 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 - **Не выполнялось здесь:** гейт 2 (Linux Release/ASan), CI-прогон, сборка dmg из `a1e4077`,
   установка, приёмка владельцем. Числа гейтов — из отчётов; локальные прогоны — смоук.
 
+## 10b. Чем проверено (2026-12-14, docs-пакет «сведение концерта + план GUI/R6/агент»)
+
+- `git log --oneline -6`, `git branch --merged main` → `main` = **`5f1b25f`**, `origin/main`
+  совпадает; смержены `feat/mix-mastering`, `feat/builtin-effects`, `feat/automation` (не смержены
+  `feat/arrange-zoom-wave`, `fix/input-delete-reconcile`, `fix/wave-zoom-window`); `git show --stat`
+  по `0f59bf9`, `0663c9a`, `d42eeee`, `eadf6fb`, `bd8bb3b`, `bfb5648`, `d79427d`, `a982e20`, `75c4bae`
+  [git].
+- Чтение кода: `src/studio/MixRecipe.h` (строгая схема v1, диапазоны, `params` — объект,
+  `automation[]`), `src/studio/BuiltinEffects.h` (8 id, `ir` выкинут), `src/studio/Session.h`
+  (`set/clear/getTrackVolumeAutomation`), `src/ui/EditActionLock.h` (`lockedPanels` = 5,
+  `editActionsLocked`), `src/ui/MainComponent.h` (`anyExportBusy`, `regionExportInProgress`),
+  `src/studio/RegionExport{.h,.cpp}` + `RegionExportNaming.h`, `src/main.cpp` (`--export-regions`,
+  `--apply-mix`, `--list-plugins`, отказы с `--verify`), `tracktion_Equaliser.cpp` (low shelf + 2 пика
+  + high shelf, параметры `Low-pass …`/`High-pass …`), `tracktion_Compressor.cpp` (`threshold` —
+  линейный гейн 0.01…1, `ratio` — обратная величина 0…0.95), `tracktion_AudioUtilities.cpp`
+  (`volumeFaderPositionToDB(1.0) = +6 дБ`) [файл].
+- Диск `~/concerts/concert-2026-12-12/`: `studio/notes.json` (8 регионов `kind=region`,
+  `importMarkers: []`, `markersWrittenAt 2026-12-14T20:20:05Z`), `studio/songs/` (8 папок, 64 WAV,
+  `du -sh` = 2.6G, `index.csv`), `studio/Renders/listen/` (8 WAV; `afinfo` — 2 ch, 48 000 Hz, 24-bit),
+  `studio/session.tracktionedit` (`rrsMasterGainDb = -9.4`; pan `tom1` −0.30 / `tom2` +0.30 / `hat`
+  +0.20 / `git` −0.40; `aux_l`, `aux_r`, `efir_mic` — `mute="1"`; шина `Reverb` с `Dragonfly Hall
+  Reverb` VST3 и return −6 дБ; посылы `mic` −6, `dro` −14, `git` −14, `tom1`/`tom2` −20; одна точка
+  автоматизации на `mic`), `studio.bak-20261214-154338/` (56 K) [файл].
+- Замеры (локально, macOS, `ffmpeg`): финальные 8 рендеров — `-filter_complex ebur128=peak=true` →
+  I −20.3 / −18.9 / −20.2 / −21.5 / −22.1 / −22.2 / −22.9 / −22.6 LUFS, TP **−1.0 dBFS** у всех;
+  исходные `audiofiles/*.wav` (полный файл) — TP `hat` +1.1, `tom1` +0.8, `bass` +0.7, `dro` +0.5,
+  `bd` +0.4, `tom2` +0.4, `mic` −1.1, `git` −5.3 dBFS; `09_aux_l`/`10_aux_r`/`11_efir_mic` —
+  `volumedetect`/`astats`: RMS −26.3 / −22.0 / −38.6 дБ, sample peak 0.0 dBFS, т.е. **не тишина** [замер].
+- Рецепты и замеры сведения — `$TMPDIR/mix-analysis/` (147 файлов): `v4-01..03`, `v6-04..08`,
+  `tmp*-cal-*` / `tmp*-fin-*` (мастер-гейн), `v2-*`, `v3-*`, `v5-07.json`, `mix-g1.json`,
+  `mix-aft.json`, `gen_recipes.py`, `measure.py`, `measure_dir.py`, `levels.csv`, `final-report.csv`;
+  `tmp6-v6fin-08_aft_p6--9.4.json` — мастер −9.4 (совпадает с `rrsMasterGainDb`), `v6-07_aft_p5.json`
+  несёт кривую вокала (8 точек 2282.046…2684.056), в `v6-04..06`/`v6-08` — одна точка `+0.5 дБ` [файл].
+- **Не проверялось здесь:** версия Dragonfly (в бандле нет `Info.plist`; v3.2.10 — из отчёта),
+  вердикты ревью и гейт 2 для пакета C8–C12 (в доках не записаны),
+  счётчики кейсов после C8–C12 (`grep -c add_test` = 12, бинари не пересобирались).
+
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
 
 ```text
-Repo: raw-radio-studio, branch feat/mix-mastering, HEAD a1e4077 (markup stage + ruler drag delivered;
-tree clean, NOT pushed — 4 code commits ahead of origin).
-Read first: docs/HANDOFF_MIX_MASTERING.md (§5 status, §6 next stage, §7.3 open items),
-docs/EPIC9_GAPS.md §4.1 and §5.4/§5.4h, docs/STUDIO_SPEC.md §3.9 (FR-CM-8, FR-MM-4/7/8/9/10/11/12/13),
-§3.11–3.13, §12 (D26–D33), docs/DEVELOPMENT.md §1.
-State: marker/region authoring is DELIVERED (FR-CM-8), including the ruler drag (a90782e/a1e4077) —
-do NOT re-open the gesture question (panel AND drag coexist), do NOT rework the Markup panel; the only
-stage leftovers are the owner's acceptance on a dmg from a1e4077 (mark both bands on
-~/concerts/concert-2026-12-12, stat of record.json unchanged, plus the manual drag checklist in §5.4)
-and region-as-scope.
-Task: the next stage is mixing/mastering. Either region-as-scope (FR-MM-4 / FR-MX-7: focus, solo by
-region, next/prev marker, zoom-to-region — the gap that unblocks mixing BY region) or R6 directly
-(FR-MM-9 LUFS integrated/short-term + true peak, FR-MM-10 normalisation via Renderer::Parameters,
-default −13.5 LUFS / −1.0 dBTP). None of R6 exists in the tree today — do not present it as done.
-Invariants: record.json / journal.jsonl / audiofiles stay read-only (FR-CM-3); the Edit is the source of
-truth and studio/notes.json only an audit copy (D27/D33); no own DSP (NG9); cm mix/master is an A/B
-reference object only (D26). No allocations in the audio callback.
-Gates: scripts/local-macos-build.sh --test (smoke) → Release+ASan 12/12 on the Linux box (rsync -a
---no-times, isolated dir) → code-reviewer approve on the exact commit → one CI run on the final candidate
-→ owner acceptance. Commit with -s (DCO). Keep add_test at 12 unless the stage deliberately adds a
-headless helper. Do NOT run gates in a shared worktree.
+Repo: raw-radio-studio, branch main, HEAD 5f1b25f (markup stage, ruler drag, trackpad swipe, headless
+mixing tools C8-C12 and track volume automation all merged; tree clean; feat/mix-mastering,
+feat/builtin-effects, feat/automation are merged).
+Read first: docs/HANDOFF_MIX_MASTERING.md (§6.1 tools C8-C12, §6.2 what was done on
+concert-2026-12-12, §6.4 what is missing), docs/PLAN_MIX_GUI_AGENT.md (the plan: GUI / R6 / agent),
+docs/EPIC9_GAPS.md §5.4j (tools) and §5.5-5.7 (R5/R6/R7 open), docs/STUDIO_SPEC.md §3.9 and
+§3.11-3.13, §12 (D26-D33), docs/DEVELOPMENT.md §1.
+State: ~/concerts/concert-2026-12-12 is marked up (8 regions), sliced (studio/songs, 64 stems) and
+mixed headlessly; the eight renders are in studio/Renders/listen (-18.9...-22.9 LUFS, TP -1.0 dBTP).
+The mix state lives in studio/session.tracktionedit; the final per-song recipes are in the volatile
+temp dir $TMPDIR/mix-analysis/ (v4-01..03, v6-04..08 + tmp*-fin-*; v6-07 holds the vocal ride) - copy
+them out if they matter. R6 (LUFS/TP
+meter, render normalisation to -13.5 LUFS / -1.0 dBTP, limiter in the offline render, sidecar report),
+the GUI mixing tools and the assistant agent do NOT exist - see docs/PLAN_MIX_GUI_AGENT.md for the
+packages and their acceptance criteria. No spec requirement IDs are assigned to them yet: the spec
+package with the requirement text comes first.
+Task: pick from docs/PLAN_MIX_GUI_AGENT.md §5 (order): A1 FX chain + A2 EffectGuidance -> A3 sends ->
+A5 recipe in GUI -> B R6 ...; or write the first spec package for the new IDs.
+Invariants: every mutation goes through Session / MixRecipe (no second mixer); raw/ is read-only
+(FR-CM-3); the Edit is the source of truth and studio/notes.json an audit copy (D27/D33); no own DSP
+(NG9); solo is bypassed in every offline render (use mute for measurements); automation above +6 dB
+sounds as +6 dB (fader ceiling); the master limiter is bypassed in every offline render; no
+allocations in the audio callback.
+Gates: scripts/local-macos-build.sh --test (smoke) -> Release+ASan 12/12 on the Linux box (rsync -a
+--no-times, isolated dir) -> code-reviewer approve on the exact commit -> one CI run on the final
+candidate -> owner acceptance. Commit with -s (DCO). Keep add_test at 12 unless the stage deliberately
+adds a headless helper. Do NOT run gates in a shared worktree. The Linux box runs Ollama with
+qwen2.5vl:7b only (vision, no tool-calling) - a tool-calling model is needed for the agent; the box
+address is in the private note (do not commit it).
 ```

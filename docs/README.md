@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.14.3). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.14.4). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -61,7 +61,9 @@ licensing/corresponding-source section).
   review chain `660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve`**) → cleanup
   `55de332`/`3c2e925` (**`approve` on `3c2e925`**),
   `EPIC9_GAPS.md` §7.2), the rest of R4/R4b and R5–R7
-  open — **R4/R5/R6 and R4b (routing matrix) have a written contract**
+  open (R5/R6 have a first slice only — track volume automation, region render + export lock; and the
+  headless mixing tools C8–C12 made the first real mix — `EPIC9_GAPS.md` §5.4j) — **R4/R5/R6 and R4b
+  (routing matrix) have a written contract**
   (§3.11–§3.13, §3.15 + §4.10 of the spec) — the
   **soak gate not passed**; with the known limitations of every delivered stage
   (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
@@ -69,6 +71,14 @@ licensing/corresponding-source section).
   discrepancy (§6).
 - [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
   (stages R1…R7 + R2b/R4b, acceptance checklists, gates G0–G14 (+ G11a/G11b), risks).
+- [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) — **the next stage's plan (not started)**:
+  GUI mixing tools (FX chain, `EffectGuidance` hints, sends/buses, master section, `mix.json` in the
+  GUI, automation editing), R6 (LUFS/TP meter, render normalisation, limiter in the offline render,
+  delivery) and an in-app assistant agent with an external OpenAI-compatible LLM — packages,
+  dependencies, acceptance criteria. **No requirement IDs yet** (a separate spec package).
+- [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
+  (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
+  C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`
   stays the deterministic reference); **0002** concert-master session import

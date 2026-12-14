@@ -26,7 +26,11 @@
 > in `studio/notes.json`) and **reaches the ruler** on 2026-12-14 (`a90782e`/`a1e4077`: a point flag, a
 > region's edges and its body are dragged; seek/scrub, `Shift`+drag and the 5 px flag click unchanged;
 > **gate 3: `approve` on `a1e4077`** — `a90782e` came back as `approve with comments`, its ⚠1/⚠3/⚠4 are
-> closed in `a1e4077`, ⚠2 accepted as known behaviour; **gate 2: Release/ASan 12/12 on `a1e4077`**), and,
+> closed in `a1e4077`, ⚠2 accepted as known behaviour; **gate 2: Release/ASan 12/12 on `a1e4077`**),
+> **spec 1.14.4** is a delivery note for the **headless mixing tooling** (§5.4j — region export, mix
+> recipe, 8 built-in effects, track volume automation, export lock; no requirement change; the real
+> `concert-2026-12-12` was mixed with it, `HANDOFF_MIX_MASTERING.md` §6.2; the GUI / R6 / agent plan is
+> [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md), no requirement IDs yet), and,
 > since **1.14.1**, states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
 > the R4b Inputs-panel requirement (FR-RTM-10: the `IN→TRK` relation is edited in one place) on top of
@@ -492,7 +496,8 @@ These are deliberate/deferred, not defects to be re-discovered.
    `getNumInputChannels() > 0`, `getTrackInputProblem(i)` empty) — an unarmed, unmapped or off-device
    input paints its output instead.
 3. **No UI for link groups** (`getLinkGroups()` / `setLinkGroupGainDb()` exist; R4-2).
-4. **`studio/Renders/` is not created** (first use is R6-7).
+4. **`studio/Renders/` is now created** by the region exporter (`RegionExport` on `--export-regions`
+   and the `Markup` row action, §5.4j C8); what R6 still owes is the **sidecar report** (R6-7).
 5. **`notes.json` is rewritten on every open** — it is an audit sidecar, not mix state.
 6. **A stereo source is accepted as a stereo clip on a single track** (warning, no downmix).
 7. **Relocating a cm project is claimed but untested.**
@@ -1041,6 +1046,49 @@ quarantine removed; previous installation (`0a3d9ee`) kept above.
 | P1 — **volume/pan of the model row reach the engine track** (today the row's fader/pan update the model and are persisted, the engine track is not driven) | FR-MM-5, R2b | open |
 | P2 — **`InputSource::armed`**: the input row's `Arm` is persisted in the model, while recording arms **tracks** (`Session::startModelTake` checks an armed track); one arm notion or two — undecided. Since `110747d` an arm the engine refuses is **rolled back in the model with the reason**, so the two notions no longer disagree silently | FR-RTM-10, R2b | open — needs an owner decision |
 
+### 5.4j Headless mixing tools — region export, mix recipe, built-in effects, export locks, track volume automation **delivered**
+
+> **Commits** `0f59bf9`, `0663c9a`, `d42eeee`, `eadf6fb`, `bd8bb3b`, `bfb5648`, `d79427d`, `a982e20`,
+> `75c4bae`, merged in `main` by `ed89b39` (tools, region export, locks), `d6f8781` (built-in effects)
+> and `5f1b25f` (automation). Task labels **C8–C12** — the handoff's numbering; **no spec requirement ID
+> is assigned** (the GUI/R6/agent package is a separate spec change, see
+> [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md)).
+
+Owner request 2026-12-14: a marked-up region must be renderable and a mix must apply and repeat
+**without the GUI** — the whole "session tweaking" stage scripted. Everything goes through the existing
+`Session` / `WavExport` and a pure, strict JSON recipe so CLI, GUI and (later) an agent share one
+mutation layer.
+
+| Task | What landed | Commits |
+|------|-------------|---------|
+| **C8** — region export | `--export-regions [<dir>]` (needs `--open-project`; refused with `--verify`; default `<root>/studio/Renders`) and a per-row render action in the `Markup` panel; **one** shared path `RegionExport` + `RegionExportNaming` (`NN_<label>.wav`, Cyrillic/NFC kept, collisions `-2`…, empty region skipped with a warning); renders through the existing `WavExport` (24-bit WAV at the session rate), never touches `raw/` | `0f59bf9` |
+| **C9** — JSON mix recipe | `--apply-mix <file.json>` (`version: 1`): `masterGainDb`, `tracks[{index, gainDb, pan, mute, solo}]`, `buses[{name, returnGainDb, plugins}]` (cue mix + return into master), `sends[{trackIndex, bus, levelDb, enabled}]`, `plugins[{trackIndex, vendor, name, optional}]`, `automation[{trackIndex, points[{time, db, curve}]}]`. **Strict parser** (`MixRecipe.h`): unknown key = error, 1-based track numbers range-checked, ranges (`gainDb`/`masterGainDb`/`returnGainDb` −60…+12, `levelDb` −100…+12, `pan` ±1, automation `db` −60…+12, `curve` −1…+1), `true`/`"0"`/`null` refused as numbers; **validation before the first mutation**; idempotent re-apply (bus found by name, a plugin already hosted is not duplicated); a required missing plugin writes **nothing** | `0663c9a` |
+| **C9** — plugin scan / identity | auto-scan **only** when the recipe names an external plugin (`needsPluginScan`); `--list-plugins` prints the identity list (`vendor \| name \| format`) a recipe is written against, no session needed | `d42eeee`, `eadf6fb` |
+| **C10** — built-in Tracktion effects | 8 types with stable ids: `reverb`, `delay`, `chorus`, `phaser`, `eq` (4-band), `compressor`, `lowpass`, `pitchshift`; `builtin` + `params` (by id or exact name, the parameter's own units) in the recipe; browser lists them; `ir` **dropped** — not registered in the pinned engine, and every catalogued id is verified to insert (`BuiltinEffects.h`) | `d79427d`, `a982e20` |
+| **C11** — track volume automation | `automation[]` → `Session::setTrackVolumeAutomation` / `clearTrackVolumeAutomation` / `getTrackVolumeAutomation`: **one undo transaction per curve**, points mapped through `decibelsToVolumeFaderPosition`, curve bypass reset; a later entry for the same `trackIndex` replaces the curve (**last wins**) | `75c4bae` |
+| **C12** — export locks & serialisation | modes shared through `EditActionLock.h`: while **any** offline render owns the Edit (session export, stems batch, a Markup region render) `MainComponent::anyExportBusy()` refuses actions/shortcut/transport and `editlock::lockedPanels` disables the five panels that write to the Edit themselves (Inputs/Tracks, Markup, piano-roll, routing, plugins); a second render does not start while one runs; a timed-out region render fails alone and writes nothing; plugins resolve before anything is written | `bd8bb3b`, `bfb5648`, `eadf6fb` |
+
+**Known limits (verified in the code):**
+- `solo` is **bypassed in every offline render** (`soloBypassForRender` — an export must contain every
+  track) — use `mute` for measurements.
+- Automation above **+6 dB** sounds as +6 dB: the schema accepts up to +12 dB, but the curve drives the
+  fader parameter (`0…1`), and `volumeFaderPositionToDB(1.0) == +6 dB`.
+- Duplicate `trackIndex` in `automation[]` — the last entry wins (each replaces the whole curve).
+- The master **limiter plugin is bypassed in every offline render** (by design, FR-LIM): the only ceiling
+  is `masterGainDb` plus a true-peak measurement.
+- No headless stems export (`StemsExport` is GUI-only) and no region-scoped stems — open.
+- In the engine's own parameter ids the `4bandEq` shelves are called `Low-pass …`/`High-pass …`
+  (filters are low shelf + 2 peaks + high shelf — **no HPF**), and the `compressor` stores `threshold` as
+  **linear gain** (0.01…1) and `ratio` as its **inverse** (0…0.95, shown `1/value : 1`) — a GUI reading
+  raw values would lie (see the guidance work, `PLAN_MIX_GUI_AGENT.md` §2 A1/A2).
+
+**What it produced on the real session** (`~/concerts/concert-2026-12-12`): the eight region renders and
+the whole mix state — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.2.
+
+**Open after this package:** R6 (LUFS/TP meter, render normalisation, limiter in render, report),
+GUI mixing tools, the assistant agent, HPF/gate/declip, headless stems — the plan with packages and
+acceptance criteria is [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -1051,10 +1099,16 @@ quarantine removed; previous installation (`0a3d9ee`) kept above.
 > R3 zoom/snap; curves only in `.tracktionedit` (orphan curves open, never fatal); no
 > plugin-parameter automation, no trim mode, no MIDI-learn. **Status: planned — no code**; the engine
 > API is present upstream, nothing is wired.
+>
+> **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
+> and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /
+> `getTrackVolumeAutomation`, one undo transaction per curve, `automation[]` in the mix recipe. It is
+> **not** stage R5: no pan automation, no `read/touch/latch/write`, no write-on-move, no automation
+> lane UI, no master/pair curves — tasks below stay open (R5-1 is partial).
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | open |
+| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | open — **partial**: track volume curve API + recipe (`75c4bae`, `0f59bf9`…), no pan, no modes |
 | R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | open |
 | R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | open |
 | R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | open — orphan-curve behaviour (open must survive a removed track/plugin) is part of the acceptance |
@@ -1070,15 +1124,18 @@ quarantine removed; previous installation (`0a3d9ee`) kept above.
 > sidecar report; WAV 24/48 only) and **FR-AB-1…5** (reference `<cm-project>/master/*.wav`, fallback
 > `mix/`, read-only, provenance shown, in-sync click-free switch at matched loudness, ΔLUFS/ΔTP,
 > reference excluded from every render, comparison not auto-matching). Accuracy: **NFR-MST-1…2**
-> (§4.10), A/B acceptance stays **NFR-MM-5**. **Status: planned — no code.**
+> (§4.10), A/B acceptance stays **NFR-MM-5**. **Status: planned — no code** (the only slice in the
+> tree is the region-render/export-lock part of R6-4/R6-5, §5.4j C8/C12; the LUFS/TP meter, render
+> normalisation and the report do not exist — the real `concert-2026-12-12` mix sits at −20.3…−22.9
+> LUFS with TP −1.0 dBTP, `HANDOFF_MIX_MASTERING.md` §6.2).
 
 | Task | Requirement | Status |
 |------|-------------|--------|
 | R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | open |
 | R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | open — `WavExport` sets `usePlugins`/`useMasterPlugins` only; no normalisation flags |
 | R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | open — `Renderer::Parameters::tracksToDo` exists, unused |
-| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | open — `WavExportRange` exists |
-| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | open — `Handle::getProgress()`/`cancel()` exist, not surfaced |
+| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | open — **partial**: `RegionExport` renders every marked region (`--export-regions`, the Markup row action; `0f59bf9`) and `RegionExportNaming` keeps NFC/Cyrillic; the R6 acceptance (±1 ms test, sidecar report) is not done |
+| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | open — **partial**: one render owns the Edit, a second start is refused and a timed-out region render fails alone (`eadf6fb`, `bd8bb3b`); no progress bar / Cancel for a single render (`Handle::getProgress()`/`cancel()` still not surfaced) |
 | R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | open |
 | R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | open — also completes FR-CM-4's `Renders/`; report must carry the targets, dither flag and chain versions |
 | R6-8 — R6 tests + review | —, NFR-MST-2 | open |

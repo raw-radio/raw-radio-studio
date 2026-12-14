@@ -14,11 +14,42 @@ the "what is delivered / still open" status live in
 ## [Unreleased]
 
 Epic 9 markup stage — the studio now **authors** markers and regions (requirement FR-CM-8,
-`docs/STUDIO_SPEC.md` §3.9.2, spec **1.14.3**): in the `Markup` list panel **and** by a drag on the
-ruler. Owner acceptance on a packaged build is still pending.
+`docs/STUDIO_SPEC.md` §3.9.2, spec **1.14.4**): in the `Markup` list panel **and** by a drag on the
+ruler. The headless mixing tooling is in as well (region export, JSON mix recipe, built-in effects,
+track volume automation, export lock), and the first real concert was mixed with it. Owner acceptance
+on a packaged build is still pending.
 
 ### Added
 
+- **Render the marked regions** (`0f59bf9`): `--export-regions [<dir>]` (needs `--open-project`,
+  refused together with `--verify`; default `<root>/studio/Renders`) and a per-row render action in the
+  `Markup` panel — one shared path (`src/studio/RegionExport*`) over the existing `WavExport`, 24-bit
+  WAV at the session rate. Names follow `RegionExportNaming` (`NN_<label>.wav`, Cyrillic/NFC kept,
+  collisions `-2`…, an empty region is skipped with a warning); `raw/` is never touched.
+- **JSON mix recipe, applied headlessly** (`0663c9a`): `--apply-mix <file.json>` — `version: 1`,
+  `masterGainDb`, `tracks[{index, gainDb, pan, mute, solo}]`, `buses[{name, returnGainDb, plugins}]`
+  (cue mix + return into master), `sends[{trackIndex, bus, levelDb, enabled}]`,
+  `plugins[{trackIndex, vendor, name, optional}]`, `automation[{trackIndex, points[{time, db, curve}]}]`.
+  Strict parser (`MixRecipe.h`): an unknown key is an error, 1-based track numbers are range-checked,
+  every range is enforced, numbers must be real numbers; validation happens **before** the first
+  mutation; re-applying a recipe is idempotent (bus by name, already-hosted plugin not duplicated); a
+  required plugin that is missing writes nothing. The scan runs only when the recipe names an external
+  plugin (`d42eeee`), and `--list-plugins` prints the plugin identities (`vendor | name | format`) a
+  recipe is written against (`eadf6fb`).
+- **8 built-in Tracktion effects** (`d79427d`, `a982e20`): `reverb`, `delay`, `chorus`, `phaser`,
+  `eq` (4-band), `compressor`, `lowpass`, `pitchshift` — listed in the plugin browser and usable from
+  the recipe as `builtin` + `params` (by id or exact name, the parameter's own units). `ir` is dropped
+  — the pinned engine does not register it — and every catalogued id is verified to insert.
+- **Track volume automation** (`75c4bae`): `automation[]` in the recipe and
+  `Session::setTrackVolumeAutomation` / `clearTrackVolumeAutomation` / `getTrackVolumeAutomation` —
+  one undo transaction per curve, points mapped through `decibelsToVolumeFaderPosition`, a later entry
+  for the same track replaces the curve. Above +6 dB the fader ceiling applies (the schema accepts up
+  to +12 dB).
+- **Export lock** (`bd8bb3b`, `bfb5648`, `eadf6fb`): while any offline render owns the Edit (session
+  export, stems batch, a Markup region render) the actions, shortcuts and transport refuse, the five
+  panels that write to the Edit themselves are disabled (`EditActionLock.h` → `lockedPanels`: Inputs/
+  Tracks, Markup, piano-roll, routing, plugins), a second render does not start, and a timed-out
+  region render fails alone without writing anything.
 - **A plain horizontal trackpad swipe pans the timeline** (`46f2549`, `src/ui/TimelineViewState.h`
   `timeline_view::wheelIntent` + `src/ui/MainComponent.cpp`): a two-finger horizontal gesture over the
   time axis (ruler or lanes) moves the view in time **without a modifier** — the trackpad's `deltaX`

@@ -5,8 +5,14 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.3
-> **Last updated:** 2026-12-14 (Epic 9 markup stage — **FR-CM-8 revised, a requirement change**: the
+> **Document version:** 1.14.4
+> **Last updated:** 2026-12-14 (Epic 9 — **delivery note, no requirement change**: the headless mixing
+> tooling is in `main` — region export `--export-regions`, strict JSON mix recipe `--apply-mix`
+> (`MixRecipe` v1), the 8 built-in Tracktion effects, track volume automation and the export lock
+> `EditActionLock`; the real `concert-2026-12-12` was mixed with them; the plan for the GUI tools, R6
+> and an assistant agent is [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) and carries **no
+> requirement IDs yet** — a separate spec package comes with the text. changelog 1.14.4.) Previously,
+> 2026-12-14 (Epic 9 markup stage — **FR-CM-8 revised, a requirement change**: the
 > authoring set now includes a **drag on the ruler** (a point flag, a region's edges and a region's
 > body) next to the `Markup` list panel; seek/scrub, `Shift`+drag and the 5 px flag click are
 > unchanged, one drag is one undo step and one write, `Esc` cancels it; owner decision 2026-12-14.
@@ -1828,7 +1834,11 @@ R4/R5/R6 and **R4b** carry a written implementation contract
 [§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned); spec **1.14.0**);
 the R2 soak gate is not passed; the **markup stage** — authoring markers/regions, **FR-CM-8** — is
 **delivered** (`9a11826` … `7d2bf2a`, review `approve` on `7d2bf2a`, owner acceptance pending), and
-since 2026-12-14 it includes a **drag on the ruler** (`a90782e`, `a1e4077`).**
+since 2026-12-14 it includes a **drag on the ruler** (`a90782e`, `a1e4077`); the **headless mixing
+tooling** is in `main` as well — region export, the JSON mix recipe, 8 built-in Tracktion effects,
+track volume automation and the export lock (delivery note, no new requirement; see
+[`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) for the unstarted GUI / R6 / agent plan, whose
+requirement IDs are a separate package).**
 Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
 into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)) and mixing/mastering
@@ -2264,6 +2274,22 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.4] — 2026-12-14 — Epic 9: headless mixing tooling delivered (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** The studio can now **render the marked
+  regions** (`--export-regions [<dir>]` and a per-row action in the `Markup` panel) and **apply a JSON
+  mix recipe headlessly** (`--apply-mix <file.json>`, `MixRecipe` v1: `tracks`, `buses`, `sends`,
+  `plugins`, `masterGainDb`, `automation`, strict parser, validation before any mutation, idempotent
+  re-apply), with **8 built-in Tracktion effects** (`BuiltinEffects.h`), **track volume automation**
+  (`Session::setTrackVolumeAutomation` and friends) and an **export lock** (`EditActionLock.h`).
+  `--list-plugins` prints the plugin identities a recipe is written against. Status and limits —
+  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4j; what it produced on the real session —
+  [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.1–6.2.
+- **No requirement IDs for the next stage.** GUI mixing tools, R6 and an in-app assistant agent are
+  planned in [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md); their requirements (with IDs) are a
+  **separate spec package** and are deliberately not invented here.
+- Bumped document version to **1.14.4**.
 
 ### [1.14.3] — 2026-12-14 — FR-CM-8 revised: markup is also authored by a drag on the ruler
 
