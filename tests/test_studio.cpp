@@ -36,6 +36,7 @@
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
 #include "studio/RegionExportNaming.h"
+#include "studio/MixRecipe.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
@@ -2330,6 +2331,131 @@ TEST_CASE ("region export: names are numbered, sanitised and collision-free")
     juce::StringArray fresh;
     CHECK (uniqueFileName (baseFileName (3, sanitizeLabel ("Song A/B")), fresh)
            == "03_Song_A_B.wav");
+}
+
+// Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is
+// STRICT on purpose (a silently misapplied mix is worse than a refusal): wrong schema
+// version, a coerced number, an out-of-range value, a typo in a key and a 0-based track
+// number are all errors that name the field.
+TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    // --- a valid, full recipe parses field by field ---------------------------
+    {
+        const auto json = R"({
+            "version": 1,
+            "masterGainDb": -3.0,
+            "tracks": [ { "index": 1, "gainDb": -6.5, "pan": -0.25, "mute": true, "solo": true } ],
+            "buses":  [ { "name": "Reverb", "returnGainDb": -8.0,
+                          "plugins": [ { "vendor": "Vendor", "name": "Hall", "optional": true } ] } ],
+            "sends":  [ { "trackIndex": 2, "bus": "Reverb", "levelDb": -10.0, "enabled": true } ],
+            "plugins": [ { "trackIndex": 3, "vendor": "Vendor", "name": "Comp" } ]
+        })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        INFO (error.toStdString());
+        CHECK (recipe.version == 1);
+        REQUIRE (recipe.masterGainDb.has_value());
+        CHECK (*recipe.masterGainDb == doctest::Approx (-3.0));
+        REQUIRE (recipe.tracks.size() == 1);
+        CHECK (recipe.tracks[0].index == 1);
+        REQUIRE (recipe.tracks[0].gainDb.has_value());
+        CHECK (*recipe.tracks[0].gainDb == doctest::Approx (-6.5));
+        REQUIRE (recipe.tracks[0].pan.has_value());
+        CHECK (*recipe.tracks[0].pan == doctest::Approx (-0.25));
+        REQUIRE (recipe.tracks[0].mute.has_value());
+        CHECK (*recipe.tracks[0].mute);
+        REQUIRE (recipe.tracks[0].solo.has_value());
+        CHECK (*recipe.tracks[0].solo);
+        REQUIRE (recipe.buses.size() == 1);
+        CHECK (recipe.buses[0].name == "Reverb");
+        REQUIRE (recipe.buses[0].returnGainDb.has_value());
+        CHECK (*recipe.buses[0].returnGainDb == doctest::Approx (-8.0));
+        REQUIRE (recipe.buses[0].plugins.size() == 1);
+        CHECK (recipe.buses[0].plugins[0].optional == true);
+        REQUIRE (recipe.sends.size() == 1);
+        CHECK (recipe.sends[0].trackIndex == 2);
+        CHECK (recipe.sends[0].bus == "Reverb");
+        REQUIRE (recipe.sends[0].levelDb.has_value());
+        CHECK (*recipe.sends[0].levelDb == doctest::Approx (-10.0));
+        REQUIRE (recipe.sends[0].enabled.has_value());
+        CHECK (*recipe.sends[0].enabled);
+        REQUIRE (recipe.plugins.size() == 1);
+        CHECK (recipe.plugins[0].trackIndex == 3);
+        CHECK (recipe.plugins[0].plugin.vendor == "Vendor");
+        CHECK (recipe.plugins[0].plugin.name == "Comp");
+        // `optional` defaults to FALSE: a missing plugin then fails the run.
+        CHECK (recipe.plugins[0].plugin.optional == false);
+    }
+
+    // Everything except `version` is optional: the smallest valid recipe is empty.
+    {
+        REQUIRE (parse (R"({ "version": 1 })", numTracks, recipe, error));
+        CHECK_FALSE (recipe.masterGainDb.has_value());
+        CHECK (recipe.tracks.empty());
+        CHECK (recipe.buses.empty());
+        CHECK (recipe.sends.empty());
+        CHECK (recipe.plugins.empty());
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+
+        const auto accepted = parse (json, numTracks, ignored, message);
+
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // Broken JSON / not an object / missing or wrong version.
+    rejects ("{ ", "must be a JSON object");
+    rejects ("[]", "must be a JSON object");
+    rejects (R"({ "masterGainDb": 0.0 })", "version");
+    rejects (R"({ "version": 2 })", "unsupported");
+    rejects (R"({ "version": "1" })", "not an integer");
+    rejects (R"({ "version": 1.5 })", "not an integer");
+
+    // Numbers are never coerced from a bool or a string.
+    rejects (R"({ "version": 1, "masterGainDb": true })", "masterGainDb");
+    rejects (R"({ "version": 1, "masterGainDb": "-3" })", "masterGainDb");
+
+    // Ranges.
+    rejects (R"({ "version": 1, "masterGainDb": 12.5 })", "masterGainDb");
+    rejects (R"({ "version": 1, "masterGainDb": -60.5 })", "masterGainDb");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": -61 } ] })", "gainDb");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "pan": 1.01 } ] })", "pan");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 1, "bus": "R", "levelDb": 13 } ] })", "levelDb");
+    rejects (R"({ "version": 1, "buses": [ { "name": "R", "returnGainDb": -70 } ] })", "returnGainDb");
+
+    // Unknown keys: a typo must not be swallowed (`gain` instead of `gainDb`).
+    rejects (R"({ "version": 1, "gainDb": 0 })", "unknown key");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "gain": 0 } ] })", "unknown key");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 1, "bus": "R", "lvl": 0 } ] })", "unknown key");
+    rejects (R"({ "version": 1, "buses": [ { "name": "R", "return": 0 } ] })", "unknown key");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N", "opt": true } ] })", "unknown key");
+
+    // 1-BASED track numbers: 0 and numTracks + 1 are both refused.
+    rejects (R"({ "version": 1, "tracks": [ { "index": 0 } ] })", "1-based");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 4 } ] })", "outside 1 .. 3");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 0, "bus": "R" } ] })", "1-based");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 4, "vendor": "V", "name": "N" } ] })", "outside 1 .. 3");
+
+    // Required strings may not be empty; booleans must be booleans.
+    rejects (R"({ "version": 1, "buses": [ { "name": "" } ] })", "name");
+    rejects (R"({ "version": 1, "sends": [ { "trackIndex": 1, "bus": "" } ] })", "bus");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "", "name": "N" } ] })", "vendor");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "mute": 1 } ] })", "mute");
+    rejects (R"({ "version": 1, "tracks": [ { "index": 1, "solo": "yes" } ] })", "solo");
+    rejects (R"({ "version": 1, "buses": "Reverb" })", "must be an array");
 }
 
 //==============================================================================

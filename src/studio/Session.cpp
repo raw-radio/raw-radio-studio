@@ -6103,9 +6103,25 @@ namespace rrs
         return info;
     }
 
-    bool Session::insertPlugin (int trackIndex, const juce::PluginDescription& description, int pluginIndex)
+    std::vector<Session::PluginIdentity> Session::getTrackPlugins (int trackIndex) const
     {
+        std::vector<PluginIdentity> plugins;
         auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return plugins;
+
+        // HOSTED plugins only: the engine's own volume/pan, level-meter and gain-stage
+        // nodes are not "plugins" to the operator (see getNumPlugins).
+        for (auto* plugin : track->pluginList)
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                plugins.push_back ({ external->desc.manufacturerName, external->desc.name });
+
+        return plugins;
+    }
+
+    bool Session::insertPlugin (int trackIndex, const juce::PluginDescription& description, int pluginIndex)
+    {        auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
         {

@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "studio/AudioEngine.h"
+#include "studio/MixRecipe.h"
+#include "studio/MixRecipeApply.h"
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
 #include "studio/RegionExport.h"
@@ -85,6 +87,12 @@ namespace
     //                                         authoring flags add markers/regions
     //                                         through the Session API (C3; never with
     //                                         `--verify`, that is exit 2).
+    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1 mix
+    //                                         recipe (faders, pans, mute/solo, cue
+    //                                         buses + sends, plugin inserts, master
+    //                                         gain) through the Session API; prints
+    //                                         `mix applied: N tracks, M buses, ...`
+    //                                         (exit 1 on a refusal, 2 on a bad JSON).
     //     `--export-regions [<dir>]`          with `--open-project`: render every
     //                                         MARKED region to a 24-bit WAV in <dir>
     //                                         (default `<root>/studio/Renders`), one
@@ -785,7 +793,8 @@ namespace
     int runOpenConcertProject (const juce::String& path, bool verify,
                                const std::vector<double>& addMarkers,
                                const std::vector<std::pair<double, double>>& addRegions,
-                               bool exportRegions, const juce::File& exportRegionsDir)
+                               bool exportRegions, const juce::File& exportRegionsDir,
+                               const juce::String& applyMixPath)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -846,6 +855,36 @@ namespace
             session.writeMarkerAuditCopy();
         }
 
+        // Owner request 2026-12-14: apply a v1 JSON mix recipe through the Session API
+        // so a mix is reproducible headlessly. Read/validate FIRST (a bad recipe is
+        // exit 2 and touches nothing); applying continues on `optional` plugin misses
+        // as warnings and returns 1 on a real refusal. Order: mix, then export.
+        rrs::mixrecipe::Recipe mixRecipe;
+        bool applyMix = applyMixPath.isNotEmpty();
+
+        if (applyMix)
+        {
+            const auto mixFile = juce::File::getCurrentWorkingDirectory()
+                                     .getChildFile (applyMixPath);
+
+            if (! mixFile.existsAsFile())
+            {
+                std::cerr << "error: mix recipe not found: " << mixFile.getFullPathName()
+                          << std::endl;
+                return 2;
+            }
+
+            juce::String parseError;
+
+            if (! rrs::mixrecipe::parse (mixFile.loadFileAsString(),
+                                         session.getNumAudioTracks(), mixRecipe, parseError))
+            {
+                std::cerr << "error: " << mixFile.getFileName() << ": " << parseError
+                          << std::endl;
+                return 2;
+            }
+        }
+
         const auto markers = session.getMarkers();
         int regions = 0;
 
@@ -871,6 +910,27 @@ namespace
                 ++regions;
 
         const auto groups = session.getLinkGroups();
+
+        if (! verify && applyMix)
+        {
+            rrs::PluginHost pluginHost (audio.engine());
+            const auto mixOutcome = rrs::mixrecipe::apply (session, mixRecipe, pluginHost);
+
+            for (auto& warning : mixOutcome.warnings)
+                std::cout << "  " << warning << std::endl;
+
+            if (! mixOutcome.ok)
+            {
+                for (auto& error : mixOutcome.errors)
+                    std::cerr << error << std::endl;
+
+                return 1;
+            }
+
+            std::cout << "mix applied: " << mixOutcome.tracks << " tracks, "
+                      << mixOutcome.buses << " buses, " << mixOutcome.sends << " sends, "
+                      << mixOutcome.plugins << " plugins" << std::endl;
+        }
 
         if (! verify)
         {
@@ -2444,6 +2504,13 @@ int main (int argc, char* argv[])
         return 2;
     }
 
+    // Same rule for the mix recipe: it is applied TO an open session.
+    if (args.contains ("--apply-mix") && ! args.contains ("--open-project"))
+    {
+        std::cerr << "error: --apply-mix needs --open-project <project-or-recording-dir>\n";
+        return 2;
+    }
+
     if (args.contains ("--open-project"))
     {
         const auto index = args.indexOf ("--open-project");
@@ -2451,10 +2518,12 @@ int main (int argc, char* argv[])
         const juce::String usage =
             "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
             "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
-            "                [--export-regions [<dir>]]\n"
+            "                [--apply-mix <file.json>] [--export-regions [<dir>]]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
+            "  --apply-mix <file.json>:     apply a v1 mix recipe (faders, pans, mute/solo,\n"
+            "                               buses+sends, plugins, master gain) after opening\n"
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
             "                               (default <root>/studio/Renders; needs --open-project)\n";
 
@@ -2494,6 +2563,27 @@ int main (int argc, char* argv[])
         // refuses it with a usage error before anything is opened.
         const bool exportRegions = args.contains ("--export-regions");
         juce::File exportRegionsDir;
+        juce::String applyMixPath;
+
+        if (args.contains ("--apply-mix"))
+        {
+            if (verify)
+            {
+                std::cerr << "error: --verify cannot be combined with --apply-mix\n"
+                          << usage;
+                return 2;
+            }
+
+            const auto mixIndex = args.indexOf ("--apply-mix");
+
+            if (mixIndex + 1 >= args.size() || args[mixIndex + 1].startsWith ("--"))
+            {
+                std::cerr << "error: --apply-mix needs a JSON file\n" << usage;
+                return 2;
+            }
+
+            applyMixPath = args[mixIndex + 1];
+        }
 
         if (exportRegions)
         {
@@ -2559,7 +2649,7 @@ int main (int argc, char* argv[])
         }
 
         return runOpenConcertProject (args[index + 1], verify, markerTimes, regions,
-                                     exportRegions, exportRegionsDir);
+                                     exportRegions, exportRegionsDir, applyMixPath);
     }
 
     if (args.contains ("--selftest-concert-session"))

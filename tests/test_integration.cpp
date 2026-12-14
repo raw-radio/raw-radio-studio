@@ -53,6 +53,7 @@ int main (int argc, char** argv)
 #include "studio/InputChannelPlan.h"
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
+#include "studio/MixRecipeApply.h"
 #include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
@@ -15836,6 +15837,185 @@ TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
 }
 
 //==============================================================================
+// Owner request 2026-12-14: the mix applies from a JSON recipe, headlessly and
+// REPEATABLY - the same file run twice must converge (no second bus, no duplicated
+// plugin), and the cm recording stays read-only.
+TEST_CASE ("mix recipe: a JSON recipe applies, repeats without duplicates and spares raw/")
+{
+    auto dir = scratchDirectory ("mix-recipe");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    // The recording side (everything outside `studio/`) must not change.
+    auto rawState = [&dir]
+    {
+        juce::StringArray state;
+        juce::Array<juce::File> files;
+        dir.findChildFiles (files, juce::File::findFiles, true);
+
+        for (auto& file : files)
+        {
+            const auto relative = file.getRelativePathFrom (dir);
+
+            if (relative == "studio" || relative.startsWith ("studio/"))
+                continue;
+
+            state.add (relative + "|" + juce::String (file.getSize()) + "|"
+                       + juce::String (file.getLastModificationTime().toMilliseconds()));
+        }
+
+        state.sort (true);
+        return state;
+    };
+
+    const auto rawBefore = rawState();
+
+    rrs::PluginHost host (audio.engine());
+
+    // --- a recipe that converges: two tracks, one bus, one send ---------------
+    const juce::String json = R"({
+        "version": 1,
+        "masterGainDb": -3.0,
+        "tracks": [
+            { "index": 1, "gainDb": -6.0, "pan": -0.5 },
+            { "index": 2, "gainDb": -12.0, "mute": true }
+        ],
+        "buses": [ { "name": "Reverb", "returnGainDb": -8.0,
+                     "plugins": [ { "vendor": "NoSuchVendor", "name": "NoSuchHall",
+                                    "optional": true } ] } ],
+        "sends": [ { "trackIndex": 2, "bus": "Reverb", "levelDb": -10.0, "enabled": true } ],
+        "plugins": [ { "trackIndex": 1, "vendor": "NoSuchVendor", "name": "NoSuchComp",
+                       "optional": true } ]
+    })";
+
+    rrs::mixrecipe::Recipe recipe;
+    juce::String parseError;
+    REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
+    INFO (parseError.toStdString());
+
+    const auto first = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& error : first.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (first.ok);
+    CHECK (first.tracks == 2);
+    CHECK (first.buses == 1);
+    CHECK (first.sends == 1);
+    CHECK (first.plugins == 0);                 // nothing scanned in a headless run
+    // Two `optional: true` misses: warnings, never failures.
+    CHECK (first.warnings.size() == 2);
+    CHECK (first.warnings[0].startsWith ("warning: "));
+
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f));
+    CHECK (session.getTrackPan (0) == doctest::Approx (-0.5f));
+    CHECK (session.getTrackGainDb (1) == doctest::Approx (-12.0f));
+    CHECK (session.isTrackMuted (1));
+
+    REQUIRE (session.getNumCueMixes() == 1);
+    const auto bus = session.getCueMix (0);
+    CHECK (bus.name == "Reverb");
+    REQUIRE (bus.returnTrackIndex >= 0);
+    CHECK (session.getTrackGainDb (bus.returnTrackIndex) == doctest::Approx (-8.0f));
+    // A mix bus returns to the MASTER, not to a monitoring output pair.
+    CHECK_FALSE (session.trackHasDedicatedOutput (bus.returnTrackIndex));
+
+    CHECK (session.isCueSendEnabled (1, 0));
+    CHECK (session.getCueSendLevelDb (1, 0) == doctest::Approx (-10.0f));
+
+    // --- the SAME recipe again: idempotent -------------------------------------
+    const auto second = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& error : second.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (second.ok);
+    CHECK (session.getNumCueMixes() == 1);          // reused, not duplicated
+    CHECK (second.buses == 1);
+    CHECK (second.tracks == 2);
+    CHECK (second.sends == 1);
+    CHECK (second.plugins == 0);
+    CHECK (session.getTrackPlugins (0).empty());    // nothing was inserted twice either
+
+    // --- a NON-optional miss fails the run (exit 1 in the CLI) -----------------
+    {
+        rrs::mixrecipe::Recipe strict;
+        strict.version = 1;
+        rrs::mixrecipe::TrackPluginEntry entry;
+        entry.trackIndex = 1;
+        entry.plugin.vendor = "NoSuchVendor";
+        entry.plugin.name = "NoSuchComp";
+        strict.plugins.push_back (entry);
+
+        const auto failed = rrs::mixrecipe::apply (session, strict, host);
+
+        CHECK_FALSE (failed.ok);
+        REQUIRE_FALSE (failed.errors.isEmpty());
+        CHECK (failed.errors[0].startsWith ("error: "));
+        CHECK (failed.errors[0].contains ("not in the scanned list"));
+    }
+
+    // --- unknown track / unknown bus are refusals with a reason ----------------
+    {
+        // Past the CURRENT count: the bus return track is an audio track too.
+        const auto missing = session.getNumAudioTracks() + 1;
+
+        rrs::mixrecipe::Recipe unknownTrack;
+        unknownTrack.version = 1;
+        unknownTrack.tracks.push_back ({ missing, -1.0, std::nullopt, std::nullopt,
+                                         std::nullopt });
+
+        const auto failed = rrs::mixrecipe::apply (session, unknownTrack, host);
+
+        CHECK_FALSE (failed.ok);
+        REQUIRE_FALSE (failed.errors.isEmpty());
+        CHECK (failed.errors[0].contains ("there is no track " + juce::String (missing)));
+    }
+
+    {
+        rrs::mixrecipe::Recipe unknownBus;
+        unknownBus.version = 1;
+        rrs::mixrecipe::SendEntry send;
+        send.trackIndex = 1;
+        send.bus = "Nowhere";
+        unknownBus.sends.push_back (send);
+
+        const auto failed = rrs::mixrecipe::apply (session, unknownBus, host);
+
+        CHECK_FALSE (failed.ok);
+        REQUIRE_FALSE (failed.errors.isEmpty());
+        CHECK (failed.errors[0].contains ("unknown bus"));
+    }
+
+    // FR-CM-3: applying a mix never touches the recording.
+    CHECK (rawState() == rawBefore);
+
+    // --- the mix persisted (apply saves once) ---------------------------------
+    session.close();
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f));
+    CHECK (session.getTrackPan (0) == doctest::Approx (-0.5f));
+    CHECK (session.getTrackGainDb (1) == doctest::Approx (-12.0f));
+    CHECK (session.isTrackMuted (1));
+    REQUIRE (session.getNumCueMixes() == 1);
+    CHECK (session.getCueMix (0).name == "Reverb");
+    CHECK (session.getCueSendLevelDb (1, 0) == doctest::Approx (-10.0f));
+
+    CHECK (rawState() == rawBefore);
+}
+
 // Owner request 2026-12-14: a marked region exports directly. `--export-regions` and
 // the Markup row action share `rrs::regionexport`, so this covers both: two regions
 // in, two 24-bit WAVs out, in the requested folder and NOWHERE else.

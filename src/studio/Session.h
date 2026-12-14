@@ -1130,6 +1130,18 @@ namespace rrs
         int getNumPlugins (int trackIndex) const;
         PluginInfo getPluginInfo (int trackIndex, int pluginIndex) const;
 
+        /** Vendor + name of every hosted (external) plugin on a track, in chain
+            order. Read-only identity list: a JSON mix recipe uses it to stay
+            IDEMPOTENT (a plugin already in the chain is recognised and never
+            inserted twice), and it carries the vendor, which `PluginInfo` does not. */
+        struct PluginIdentity
+        {
+            juce::String vendor;
+            juce::String name;
+        };
+
+        std::vector<PluginIdentity> getTrackPlugins (int trackIndex) const;
+
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
             getLastError() set when the plugin cannot be created. */
