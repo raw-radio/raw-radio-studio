@@ -14,6 +14,22 @@ namespace rrs::wavrepair
                                    | ((juce::uint32) (juce::uint8) p[3] << 24));
         }
 
+        juce::uint64 readU64LE (const char* p) noexcept
+        {
+            juce::uint64 v = 0;
+
+            for (int i = 7; i >= 0; --i)
+                v = (v << 8) | (juce::uint8) p[i];
+
+            return v;
+        }
+
+        void writeU64LE (char* p, juce::uint64 v) noexcept
+        {
+            for (int i = 0; i < 8; ++i)
+                p[i] = (char) ((v >> (8 * i)) & 0xff);
+        }
+
         juce::uint16 readU16LE (const char* p) noexcept
         {
             return (juce::uint16) ((juce::uint8) p[0] | ((juce::uint16) (juce::uint8) p[1] << 8));
@@ -81,16 +97,136 @@ namespace rrs::wavrepair
             return r;
         }
 
+        const auto riffDeclared = readU32LE (riff + 4);
+
+        // RF64 (FR-CAP-8): the size fields live in the `ds64` chunk (first chunk,
+        // right after the 12-byte header). A crash before the writer's flush
+        // leaves them zero, exactly like the RIFF case, so recompute them from the
+        // real file length. The `data` chunk keeps 0xFFFFFFFF (that IS the RF64
+        // marker); a zeroed one is patched when it fits 32 bits.
         if (isRf64)
         {
-            // RF64 (>= 4 GB) uses 64-bit size fields; a take never reaches it, and
-            // rewriting it here would risk corrupting a valid file.
-            r.status = Result::Status::consistent;
-            r.detail = "RF64 not handled";
+            if (fileSize < 12 + 8 + 28)
+            {
+                r.status = Result::Status::failed;
+                r.detail = "RF64 file too small for a ds64 chunk";
+                return r;
+            }
+
+            char ds64[8 + 28] = {};
+
+            if (! in.setPosition (12) || in.read (ds64, (int) sizeof (ds64)) != (int) sizeof (ds64)
+                || ! isId (ds64, "ds64"))
+            {
+                r.status = Result::Status::failed;
+                r.detail = "RF64 without a leading ds64 chunk";
+                return r;
+            }
+
+            juce::int64 pos = 12 + 8 + readU32LE (ds64 + 4);
+            juce::int64 blockAlign = 0;
+            juce::int64 dataBodyPos = -1;
+            juce::int64 dataDeclared = 0;
+
+            while (pos + 8 <= fileSize)
+            {
+                char ch[8];
+
+                if (! in.setPosition (pos) || in.read (ch, 8) != 8)
+                {
+                    r.status = Result::Status::failed;
+                    r.detail = "truncated chunk header before data (RF64)";
+                    return r;
+                }
+
+                const auto chunkSize = (juce::int64) readU32LE (ch + 4);
+                const auto bodyPos = pos + 8;
+
+                if (isId (ch, "fmt "))
+                {
+                    char fmtBody[16] = {};
+
+                    if (in.read (fmtBody, (int) juce::jmin ((juce::int64) sizeof (fmtBody), chunkSize)) >= 16)
+                        blockAlign = (juce::int64) readU16LE (fmtBody + 12);
+                }
+                else if (isId (ch, "data"))
+                {
+                    dataBodyPos = bodyPos;
+                    dataDeclared = chunkSize;
+                    break;
+                }
+
+                pos = bodyPos + chunkSize + (chunkSize & 1);
+            }
+
+            if (dataBodyPos < 0)
+            {
+                r.status = Result::Status::failed;
+                r.detail = "no data chunk found (RF64)";
+                return r;
+            }
+
+            const auto payload = fileSize - dataBodyPos;
+            r.dataBytes = payload;
+            r.sampleFrames = blockAlign > 0 ? payload / blockAlign : 0;
+
+            const auto trueData = blockAlign > 0 ? (payload / blockAlign) * blockAlign : payload;
+            const auto expectedRiff = (juce::uint64) (fileSize - 8);
+            const auto expectedSamples = blockAlign > 0 ? (juce::uint64) (trueData / blockAlign) : 0;
+
+            const auto storedRiff = readU64LE (ds64 + 8);
+            const auto storedData = readU64LE (ds64 + 16);
+            const auto storedSamples = readU64LE (ds64 + 24);
+
+            const bool needsDataPatch = dataDeclared == 0 && trueData <= (juce::int64) 0xffffffffu;
+
+            if (storedRiff == expectedRiff && storedData == (juce::uint64) trueData
+                && storedSamples == expectedSamples && ! needsDataPatch)
+            {
+                r.status = Result::Status::consistent;
+                r.detail = "RF64 header already matches payload (" + juce::String (trueData) + " bytes)";
+                return r;
+            }
+
+            juce::FileOutputStream out (file, 8);
+
+            if (! out.openedOk())
+            {
+                r.status = Result::Status::failed;
+                r.detail = "could not open RF64 file for writing";
+                return r;
+            }
+
+            char fields[24] = {};
+            writeU64LE (fields, expectedRiff);
+            writeU64LE (fields + 8, (juce::uint64) trueData);
+            writeU64LE (fields + 16, expectedSamples);
+
+            // ds64 body starts right after its 8-byte header (offset 12 + 8 =
+            // 20): riffSize, dataSize, sampleCount, then the (untouched) table.
+            bool ok = out.setPosition (12 + 8) && out.write (fields, 24);
+
+            if (ok && needsDataPatch)
+            {
+                char dataSizeField[4] = {};
+                writeU32LE (dataSizeField, (juce::uint32) trueData);
+                ok = out.setPosition (dataBodyPos - 4) && out.write (dataSizeField, 4);
+            }
+
+            if (! ok)
+            {
+                r.status = Result::Status::failed;
+                r.detail = "write failed (RF64)";
+                return r;
+            }
+
+            out.flush();
+
+            r.status = Result::Status::repaired;
+            r.detail = "repaired RF64 header: " + juce::String (trueData) + " data bytes / "
+                     + juce::String (r.sampleFrames) + " frames";
             return r;
         }
-
-        const auto riffDeclared = readU32LE (riff + 4);
 
         juce::int64 pos = 12;
         juce::int64 blockAlign = 0;

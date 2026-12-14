@@ -75,6 +75,8 @@ namespace rrs
             juce::Rectangle<int> pan;
             juce::Rectangle<int> mute;
             juce::Rectangle<int> solo;
+            juce::Rectangle<int> limiterToggle;   ///< Master: monitor limiter on/off.
+            juce::Rectangle<int> limiterCeiling;  ///< Master: ceiling readout (click cycles).
             bool isMaster = false;
             bool isInput = false; ///< Track: record/input track (arm + input chips shown).
             int trackIndex = -1;
@@ -82,7 +84,8 @@ namespace rrs
 
         struct MeterVisual
         {
-            MeterBallistics ballistics; ///< smoothed dBFS level + peak hold.
+            MeterBallistics left;      ///< smoothed dBFS L + peak hold.
+            MeterBallistics right;     ///< smoothed dBFS R + peak hold.
             bool clipped = false;
             int clipHold = 0;
         };

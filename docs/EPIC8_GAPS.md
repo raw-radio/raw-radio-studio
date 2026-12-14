@@ -446,6 +446,34 @@ behaviour is retained as the fallback/priority). The device panel now reclaims t
 a global **lane-height preset** (compact **56** / normal **72** / large **96**, switcher at the right
 edge of the edit row per **R-B**).
 
+**Wheel/trackpad navigation on the time axis (`46f2549`, owner request 2026-12-14).** A **plain
+horizontal two-finger swipe** over the time axis — the ruler or the lanes, **no modifier** — now
+**pans the timeline**: the trackpad's `deltaX` used to be ignored without a modifier, so the time axis
+only moved with `Shift`+wheel. The decision is one pure function (`timeline_view::wheelIntent` in
+`src/ui/TimelineViewState.h`) and `MainComponent::mouseWheelMove` is a switch on its result:
+
+- `Cmd`/`Ctrl`+wheel → zoom (unchanged); `Shift`+wheel → pan on **either** axis (unchanged);
+- a **vertical** gesture over the lanes → lane scroll (unchanged); over the ruler → nothing;
+- a plain horizontal swipe over the time axis → pan (new);
+- everything else — the mixer, the panels, the scrollbar, outside both areas — → `ignore`, so the child
+  component keeps the event.
+
+Details: the dominant axis wins by **absolute value**, and a **tie counts as vertical** (the old
+behaviour), so an ambiguous gesture scrolls lanes instead of panning time by accident; a plain swipe must
+clear `minWheelDelta = 1.0e-4`, so trackpad sub-pixel drift and a momentum tail do not pan; the pan itself
+is the existing `panByWheel` (a smooth/momentum gesture is the same maths, no second implementation), and
+it turns follow **OFF** — the handler then says so **once** and **not during a take**: `Timeline follow:
+OFF (manual pan) - press F to re-enable.` Unit case `Timeline view: a plain horizontal swipe pans time,
+vertical keeps the lanes` covers the swipe, the axis tie, the drift threshold, the unchanged modifiers and
+the direction (`swipe right = later`). Review — **`approve with comments`**; gate 2 on the Linux box —
+Release **12/12**, ASan **12/12**.
+
+**Follow-ups of that change (open):** (1) `minWheelDelta` is **not** applied to the modifier gestures
+**over the time axis** — `Cmd`/`Shift` still act on any delta, as before; (2) the sign of `deltaX` /
+`isReversed` (**natural scrolling**) is **not verified on hardware**: the code maps `deltaX > 0` to later
+material and only the unit test pins that direction; (3) there is **no lane-scroll fallback** for a small
+but above-threshold `deltaX` over the lanes — that gesture pans time instead of scrolling the tracks.
+
 **Open / deferred (1a):**
 
 - **Sidebar content scroll** (UX spec §3.3, wheel over the sidebar) is **not** implemented: the
@@ -494,10 +522,26 @@ with the same popup as `MixerPanel`.
 
 **Metering (pump ownership, 1b follow-up).** The engine's level meters are **read-and-clear**, so a
 single owner pumps them: **`MainComponent::pumpMeters()`** runs on the always-on ~30 Hz tick and calls
-`Session::readTrackMeter(i)` / `readMasterMeter()`, publishing per-track + master readings. The mixer
-strips and the lane mini-meters only **peek** them (`Session::peekTrackMeter` / `peekMasterMeter`).
+`Session::readTrackMeter(i)`, publishing per-track readings. The **master** reading is published by
+**`Session::timerCallback`** (its own always-on 10 Hz tick): a GUI component must never gate a bus
+meter, and a failed master-client attach is retried on that tick instead of leaving `OUT L/R` dead for
+the session. The mixer strips, the lane mini-meters and the compact top meters only **peek** the
+caches (`Session::peekTrackMeter` / `peekMasterMeter`).
 This makes metering independent of the mixer's state (expanded / manually collapsed / auto-hidden /
 `ui.mixerCollapsed=true` at startup) — collapsing the mixer no longer freezes the meters.
+
+**What a strip shows (owner decision 2026-12-14, supersedes the 2026-12-12 clarification — `110747d`).**
+A strip in **playback** paints the **track's output** (`Session::peekTrackMeter`) — that is what the
+engineer hears, and folding it into an input strip was what made a concert session's record tracks look
+dead and hid a muted track's silence. The live hardware input (`Session::peekInputMeter`, channel trim
+already applied by the raw input tap — what is actually recorded) is painted **only** for an input strip
+that is **armed on a mapping the device really covers**: `layout != InputLayout::None`,
+`getNumInputChannels() > 0`, `getTrackInputProblem(trackIndex)` empty and `isTrackArmed(trackIndex)`
+(`MixerStripMeter::metersLiveInput`); an unarmed, unmapped or off-device input shows its output. The
+**master** reading is measured **pre-fader** (the master `LevelMeterPlugin` renders before
+`getMasterVolumePlugin()`), so the strip, the right-hand `MASTER` panel
+and the compact `OUT L/R` bars add `getMasterGainDb()` (mute floors it) — lowering the master fader now
+moves the VU, and both stereo channels stay live (`MixerStripMeter::masterReading`).
 
 **Hotkeys:** **Space** (play/stop), **R** (toggle record), **A** (arm/disarm the track under the
 cursor). They only act when `MainComponent` itself owns the keyboard focus (never when a

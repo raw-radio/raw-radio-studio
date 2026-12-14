@@ -4,9 +4,9 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.7.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.14.3). It
 defines the product vision, functional and non-functional requirements,
-architecture, licensing, build/CI/release plan, and the Epic 0–8 roadmap with
+architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
 
 It is a living document, versioned in git and changed via PR only. It lives in
@@ -18,12 +18,18 @@ licensing/corresponding-source section).
 
 - [`../README.md`](../README.md) — project overview, build, run, and license.
 - [`USAGE.md`](USAGE.md) — step-by-step usage guide (plugins, presets, routing,
-  cue mixes, stems export, region export) using the actual UI names.
+  cue mixes, stems/region export, concert recording, overdub takes, Monitor/trim/meters)
+  using the actual UI names.
 - [`USAGE_RU.md`](USAGE_RU.md) — Russian translation of the usage guide (the
   English [`USAGE.md`](USAGE.md) is authoritative if they diverge).
 - [`../DEPENDENCIES.md`](../DEPENDENCIES.md) — pinned submodules, exact SHAs, and
   the JUCE 9 ↔ Tracktion Engine compatibility verdict.
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — DCO sign-off and PR flow.
+- [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package (local
+  Release + ASan `ctest` → CI → **mandatory code review `approve`** → owner
+  acceptance on the Mac/hardware → commit/merge) and the definition-of-done
+  checklist. Review is mandatory for code, tests and build/CI configuration;
+  documentation is reviewed selectively.
 - [`../NOTICE`](../NOTICE) — third-party inventory and licensing composition.
 - [`EPIC2_GAPS.md`](EPIC2_GAPS.md) — Epic 2 deferrals and rationale, kept as
   history. The hard gap (**software cue mixes**, FR-MON-3/4) is marked
@@ -43,6 +49,44 @@ licensing/corresponding-source section).
   ASan-before-release gate and the integration-suite flake.
 - [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — Epic 8 (Arrangement UX) phase plan and live
   status; **phase 1a delivered**, phases 1b/2/3/4/5 open.
+- [`EPIC9_GAPS.md`](EPIC9_GAPS.md) — Epic 9 (concert pipeline: record → mix →
+  master) live status; **stage R1 (read-only concert-master session import)
+  delivered and accepted on the real `lissa-day-041226` (macOS, 2026-12-06)**,
+  **stage R2-A (native cm-compatible recorder) and the owner's R2b overdub stage
+  delivered (2026-12-06 … 2026-12-08)**, **the markup stage — authoring markers/regions
+  (FR-CM-8) — delivered** (`9a11826` … `7d2bf2a`, `approve` on `7d2bf2a`, owner acceptance
+  pending; **plus the ruler drag `a90782e`/`a1e4077`** on 2026-12-14), **R3 in progress** (user zoom/follow +
+  `--bench-project` in, the SLA unmeasured), **R4 partly delivered** and **R4b's
+  model half delivered** (routing model, persistence, presets, input `MON` bus;
+  review chain `660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve`**) → cleanup
+  `55de332`/`3c2e925` (**`approve` on `3c2e925`**),
+  `EPIC9_GAPS.md` §7.2), the rest of R4/R4b and R5–R7
+  open — **R4/R5/R6 and R4b (routing matrix) have a written contract**
+  (§3.11–§3.13, §3.15 + §4.10 of the spec) — the
+  **soak gate not passed**; with the known limitations of every delivered stage
+  (§4), the R1 acceptance evidence (§1.6), the R2/R2b test evidence (§2.5/§3.5),
+  the monitoring incident (§3.6) and the resolved acceptance-fixture (G0)
+  discrepancy (§6).
+- [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — Epic 9 task decomposition
+  (stages R1…R7 + R2b/R4b, acceptance checklists, gates G0–G14 (+ G11a/G11b), risks).
+- [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
+  mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`
+  stays the deterministic reference); **0002** concert-master session import
+  (read-only, file-based, markers → named regions, `<cm-project>/studio/`);
+  **0003** native recorder instead of a supervisor over `cm-record`; **0004**
+  cm-compatible recording format (RF64 from JUCE, `verify`/`repair` delegated);
+  **0005** the recorder switch gate (soak parity before live concerts). They
+  expand decisions D26–D31 in `STUDIO_SPEC.md` §12 (D32 fixes the routing matrix);
+  requirements are FR-CM-*, FR-MM-*, FR-CAP-*, FR-MX-*, FR-MET-*, FR-LIM-*, FR-AUT-*,
+  FR-MST-*, FR-AB-*, FR-RTM-*, NFR-MM-*, NFR-CAP-*, NFR-MX-* and NFR-MST-* in
+  §3.9 / §3.10 / §3.11–§3.13 / §3.15 / §4.8–§4.10.
+- [`RECORDING_CONCERT_RUNBOOK.md`](RECORDING_CONCERT_RUNBOOK.md) — **operator runbook (Russian)**: recording
+  a live concert with the studio's native recorder through the GUI — disk space, input checks, the `Record`
+  5–8 s before the first bar (start gap ~1.8 s), HUD/status reading, device loss, `cm-record verify`, backup.
+- [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — concert-recorder soak protocol and
+  gate: 2 h × 18 ch and 3 h × 32 ch runs, metrics (xruns, lost frames, channel
+  lengths, size, `cm-record verify`), the `kill -9` recovery drill, the separate
+  ≥ 9 h RF64 drill, and the sign-off table. **Not yet run.**
 
 Build runbook, compatibility notes, and CI/release notes will be expanded as
 later epics land.

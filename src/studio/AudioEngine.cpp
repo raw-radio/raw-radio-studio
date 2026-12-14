@@ -4,6 +4,9 @@
 
 #include "DeviceError.h"
 #include "DeviceSelection.h"
+#include "InputChannelPlan.h"
+#include "MonitorLimiterPlugin.h"
+#include "TrackGainStagePlugin.h"
 #include "ui/BrandColours.h"
 
 #include <iostream>
@@ -133,9 +136,21 @@ namespace rrs
         recordingsDirectory = std::move (newDirectory);
     }
 
+    void StudioEngineBehaviour::setRecordingNamer (RecordingNamer namer)
+    {
+        recordingNamer = std::move (namer);
+    }
+
     juce::File StudioEngineBehaviour::getFileForNewAudioRecording (te::Track& track,
                                                                    const juce::String& fileExtension)
     {
+        // A concert session (Epic 9, R2-A1) installs its own namer: the cm
+        // contract fixes the take files to `audiofiles/NN_<role>.wav`. An empty
+        // result means "not mine" and falls through to the ordinary path below.
+        if (recordingNamer != nullptr)
+            if (const auto file = recordingNamer (track, fileExtension); file != juce::File())
+                return file;
+
         // Returning an empty file lets the engine fall back to its default
         // pattern; we always provide one so takes land in the session's
         // Recordings/ folder, which is what the crash-recovery scan looks at.
@@ -163,6 +178,7 @@ namespace rrs
 
     //==============================================================================
     AudioEngine::AudioEngine (bool useAudioDevices)
+        : useAudioDevices (useAudioDevices)
     {
         // A custom EngineBehaviour directs recordings into the session folder;
         // the default UIBehaviour (nullptr -> default) shows JUCE alert windows
@@ -185,6 +201,12 @@ namespace rrs
         }
 
         enforceDirectAlsaOnStartup();
+
+        // Only a real device manager can open devices: the headless test engine
+        // must never touch the (inert) device manager.
+        if (useAudioDevices)
+            applyPersistedDeviceSetup();
+
         ensureDefaultSampleRateOnFirstRun();
 
         std::cout << "Audio device: in=\""
@@ -201,6 +223,19 @@ namespace rrs
     StudioEngineBehaviour& AudioEngine::behaviour() noexcept
     {
         return static_cast<StudioEngineBehaviour&> (enginePtr->getEngineBehaviour());
+    }
+
+    te::Plugin::Ptr StudioEngineBehaviour::createCustomPlugin (te::PluginCreationInfo info)
+    {
+        const auto type = info.state[te::IDs::type].toString();
+
+        if (type == MonitorLimiterPlugin::xmlTypeName)
+            return new MonitorLimiterPlugin (info);
+
+        if (type == TrackGainStagePlugin::xmlTypeName)
+            return new TrackGainStagePlugin (info);
+
+        return {};
     }
 
     //==============================================================================
@@ -427,6 +462,78 @@ namespace rrs
         return applyDeviceSetup (deviceName, {}, 0.0, 0);
     }
 
+    int AudioEngine::getAvailableInputChannels() const
+    {
+        auto& dm = enginePtr->getDeviceManager().deviceManager;
+
+        if (auto* device = dm.getCurrentAudioDevice())
+            return device->getInputChannelNames().size();
+
+        return 0;
+    }
+
+    juce::String AudioEngine::openInputChannels (int requestedChannels)
+    {
+        if (! useAudioDevices)
+            return {};
+
+        auto& dm = enginePtr->getDeviceManager().deviceManager;
+        auto* device = dm.getCurrentAudioDevice();
+
+        if (device == nullptr)
+            return {};
+
+        const auto available = device->getInputChannelNames().size();
+
+        if (available <= 0)
+            return {};
+
+        auto setup = dm.getAudioDeviceSetup();
+
+        // No input side selected: nothing to widen (the device is output-only).
+        if (setup.inputDeviceName.isEmpty())
+            return {};
+
+        const auto target = juce::jlimit (0, available, requestedChannels);
+
+        if (target <= 0)
+            return {};
+
+        const auto mask = input_device::inputChannelMask (target);
+
+        // Already exactly this explicit set: do not re-open (avoids a device
+        // stop/start storm every timer tick).
+        if (! setup.useDefaultInputChannels && setup.inputChannels == mask)
+            return {};
+
+        const auto previous = setup;
+        setup.useDefaultInputChannels = false;
+        setup.inputChannels = mask;
+
+        const auto error = dm.setAudioDeviceSetup (setup, true);
+
+        if (error.isNotEmpty())
+        {
+            lastError = classifyDeviceError (error).userMessage;
+
+            // An explicit wider set can fail on hardware that cannot open that many
+            // channels. JUCE deleted the current device before validating, so put
+            // the working setup back instead of leaving the app silent.
+            if (dm.getCurrentAudioDevice() == nullptr)
+                dm.setAudioDeviceSetup (previous, false);
+
+            std::cerr << "[device] could not open " << target << " input channels: "
+                      << lastError.toStdString() << std::endl;
+            return lastError;
+        }
+
+        std::cerr << "[device] active input channels: " << getNumActiveInputChannels()
+                  << " of " << available << " (requested " << target << ")" << std::endl;
+
+        lastError.clear();
+        return {};
+    }
+
     bool AudioEngine::hasActiveDevice() const
     {
         auto& dm = enginePtr->getDeviceManager().deviceManager;
@@ -435,6 +542,11 @@ namespace rrs
             return device->isOpen();
 
         return false;
+    }
+
+    bool AudioEngine::isBuiltInSpeakersOutput() const
+    {
+        return rrs::device_setup::looksLikeBuiltInSpeakers (getCurrentOutputDeviceName());
     }
 
     double AudioEngine::getEstimatedRoundTripLatencyMs() const
@@ -454,6 +566,83 @@ namespace rrs
     }
 
     //==============================================================================
+    void AudioEngine::applyPersistedDeviceSetup()
+    {
+        const auto persisted = rrs::device_setup::parse (
+            enginePtr->getPropertyStorage().getXmlProperty (te::SettingID::audio_device_setup).get());
+
+        if (! persisted.valid)
+            return;
+
+        std::cerr << "[device] persisted: " << rrs::device_setup::describe (persisted).toStdString()
+                  << " (" << persisted.typeName.toStdString() << ")" << std::endl;
+
+        const auto currentInput = getCurrentInputDeviceName();
+        const auto currentOutput = getCurrentOutputDeviceName();
+
+        if (! rrs::device_setup::needsReopen (persisted, currentInput, currentOutput))
+        {
+            std::cerr << "[device] opened: " << currentInput.toStdString() << "/"
+                      << currentOutput.toStdString() << " (matches persisted)" << std::endl;
+            return;
+        }
+
+        // Validate BEFORE calling setAudioDeviceSetup: JUCE deletes the current
+        // device while validating, so a stale name would otherwise kill the only
+        // working device and leave the app silent.
+        const auto inputs = getInputDeviceNames();
+        const auto outputs = getOutputDeviceNames();
+
+        const bool inputOk = persisted.inputName.isEmpty() || inputs.contains (persisted.inputName);
+        const bool outputOk = persisted.outputName.isEmpty() || outputs.contains (persisted.outputName);
+
+        if (! inputOk || ! outputOk)
+        {
+            const auto missing = ! inputOk ? persisted.inputName : persisted.outputName;
+            lastError = "Saved audio device \"" + missing
+                      + "\" is not available. Choose a device in the Device panel.";
+            std::cerr << "[device] fallback: keeping " << currentInput.toStdString() << "/"
+                      << currentOutput.toStdString() << " - " << lastError.toStdString()
+                      << std::endl;
+            return;
+        }
+
+        if (restorePersistedDeviceIfNeeded())
+            std::cerr << "[device] opened: " << getCurrentInputDeviceName().toStdString() << "/"
+                      << getCurrentOutputDeviceName().toStdString() << " @"
+                      << (int) getCurrentSampleRate() << std::endl;
+        else
+            std::cerr << "[device] fallback: keeping " << currentInput.toStdString() << "/"
+                      << currentOutput.toStdString() << " (" << lastError.toStdString() << ")"
+                      << std::endl;
+    }
+
+    bool AudioEngine::restorePersistedDeviceIfNeeded()
+    {
+        const auto persisted = rrs::device_setup::parse (
+            enginePtr->getPropertyStorage().getXmlProperty (te::SettingID::audio_device_setup).get());
+
+        if (! persisted.valid)
+            return false;
+
+        if (! rrs::device_setup::needsReopen (persisted, getCurrentInputDeviceName(),
+                                              getCurrentOutputDeviceName()))
+            return false;
+
+        const auto error = applyDeviceSetup (persisted.inputName, persisted.outputName,
+                                             persisted.sampleRate > 0.0 ? persisted.sampleRate
+                                                                        : defaultSampleRate,
+                                             persisted.bufferSize);
+
+        if (error.isNotEmpty())
+        {
+            lastError = "Saved audio device is unavailable: " + error;
+            return false;
+        }
+
+        return true;
+    }
+
     void AudioEngine::ensureDefaultSampleRateOnFirstRun()
     {
         // The spec default is 48 kHz (NFR-A-4). Only enforce it before the user

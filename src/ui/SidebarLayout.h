@@ -67,6 +67,16 @@ namespace rrs::sidebar
         so the timecode gets a few visible pixels rather than the bare minimum. */
     inline constexpr int reservedRightSlack = 8;
 
+    /** Width the compact top meters need (236) + an 8 px gap. When the transport
+        row is narrower than `transportRowMinWidth + compactMetersReserve` the meters
+        are hidden instead of overlapping the MIDI/count-in controls. */
+    inline constexpr int compactMetersReserve = 244;
+
+    inline bool showCompactMeters (int rightWidth) noexcept
+    {
+        return rightWidth >= transportRowMinWidth + compactMetersReserve;
+    }
+
     /** Clamp an expanded width to the legal range. */
     inline int clampWidth (int w) noexcept
     {

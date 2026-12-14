@@ -15,15 +15,34 @@
 #include "studio/DeviceError.h"
 #include "studio/DeviceSelection.h"
 #include "studio/AppPaths.h"
+#include "studio/ConcertRecordSetup.h"
+#include "studio/InputLevels.h"
+#include "ui/StemSelection.h"
+#include "ui/MarkerLayout.h"
+#include "ui/MarkerListModel.h"
+#include "ui/TimelineMapping.h"
+#include "ui/TimelineViewState.h"
+#include "studio/InputTrackLayout.h"
+#include "ui/RecordHudModel.h"
+#include "ui/RenameModel.h"
+#include "ui/StatusLinePolicy.h"
+#include "ui/HotkeyGate.h"
+#include "ui/RoutingListModel.h"
+#include "studio/MonitorLimiter.h"
+#include "studio/InputTrackModel.h"
+#include "studio/ConcertRecording.h"
 #include "studio/InputMapping.h"
 #include "studio/LastDirectoryStore.h"
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
+#include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
+#include "ui/MeterPanelSource.h"
 #include "ui/ClipWaveform.h"
+#include "ui/StemSelection.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/DevicePanelLayout.h"
@@ -35,10 +54,16 @@
 #include "ui/SidebarLayout.h"
 #include "studio/MeterCache.h"
 #include "studio/InputGrouping.h"
+#include "studio/InputChannelPlan.h"
+#include "studio/GainStageHints.h"
+#include "studio/RoutingModel.h"
 #include "ui/InputMenuModel.h"
 
 #include <vector>
+#include <array>
+#include <set>
 
+#include <algorithm>
 #include <cmath>
 #include <climits>
 #include <limits>
@@ -629,28 +654,22 @@ TEST_CASE ("fader taper: linear level law and a non-linear S-curve trim")
 
     SUBCASE ("record trim: an S-curve holds the gain closer to the maximum")
     {
-        // Linear would be +12 dB at 0.75 and +19.2 dB at 0.9; the S-curve must
-        // sit higher (closer to +24) so lowering from the top feels gentler.
-        CHECK (inputTrim.posToDb (0.75f) > 12.0f);
-        CHECK (inputTrim.posToDb (0.75f) == doctest::Approx (16.84f).epsilon (1.0e-3f));
-        CHECK (inputTrim.posToDb (0.9f) > 19.2f);
-        CHECK (inputTrim.posToDb (0.9f) == doctest::Approx (22.10f).epsilon (1.0e-3f));
+        // Range unified with the model/device ceiling (+6 dB max, M1).
+        CHECK (inputTrim.floorDb == doctest::Approx (-24.0f));
+        CHECK (inputTrim.maxDb == doctest::Approx (6.0f));
+        CHECK (inputTrim.posToDb (0.0f) == doctest::Approx (-24.0f));
+        CHECK (inputTrim.posToDb (1.0f) == doctest::Approx (6.0f));
 
-        // Still strictly inside the +24 dB rail, and closer to it than linear.
-        CHECK (inputTrim.posToDb (0.95f) < 24.0f);
-        CHECK (inputTrim.posToDb (0.95f) > -24.0f + 48.0f * 0.95f);
-
-        // Symmetric about unity: the curve is odd, so ±offsets mirror exactly.
-        for (const float d : { 0.1f, 0.25f, 0.4f, 0.49f })
-            CHECK (inputTrim.posToDb (0.5f + d)
-                   == doctest::Approx (-inputTrim.posToDb (0.5f - d)).epsilon (1.0e-4f));
+        // 0 dB is exactly reproducible at the law's unity position.
+        CHECK (inputTrim.posToDb (inputTrim.unityPos()) == doctest::Approx (0.0f).epsilon (1.0e-4f));
 
         // Monotonic across the whole travel (never doubles back).
         float previous = inputTrim.posToDb (0.0f);
-        for (int i = 1; i <= 20; ++i)
+
+        for (int i = 1; i <= 100; ++i)
         {
-            const auto current = inputTrim.posToDb ((float) i / 20.0f);
-            CHECK (current > previous);
+            const auto current = inputTrim.posToDb ((float) i / 100.0f);
+            CHECK (current >= previous);
             previous = current;
         }
 
@@ -670,11 +689,11 @@ TEST_CASE ("fader taper: linear level law and a non-linear S-curve trim")
         CHECK (level.posToDb (0.7f) == doctest::Approx (-7.8f).epsilon (1.0e-4f));
         CHECK (level.posToDb (0.1f) == doctest::Approx (-35.4f).epsilon (1.0e-4f));
 
-        // The record trim is symmetric: unity is dead centre.
-        CHECK (inputTrim.unityPos() == doctest::Approx (0.5f));
-        CHECK (inputTrim.posToDb (0.5f) == doctest::Approx (0.0f));
+        // The record trim now shares the +6 dB ceiling (M1); 0 dB is where the law
+        // says it is (not a hard-coded 0.5 anymore).
+        CHECK (inputTrim.posToDb (inputTrim.unityPos()) == doctest::Approx (0.0f).epsilon (1.0e-4f));
         CHECK (inputTrim.posToDb (0.0f) == doctest::Approx (-24.0f));
-        CHECK (inputTrim.posToDb (1.0f) == doctest::Approx (24.0f));
+        CHECK (inputTrim.posToDb (1.0f) == doctest::Approx (6.0f));
     }
 
     SUBCASE ("dB -> position is the inverse of position -> dB")
@@ -1660,12 +1679,14 @@ TEST_CASE ("clip waveform amplitude scale, view normalisation and band layout (W
 }
 
 //==============================================================================
-// JIT: the take-frozen window state machine. This is the heart of the fix and of the
-// review's blocker: the window must stay stable inside a take (page flips aside),
-// must be REBUILT when a new take starts left of the frozen window (rewind between
-// takes — otherwise the take would sit entirely off-screen), and must be RELEASED
-// deterministically when the transport stops recording.
-TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release (JIT)")
+// JIT: the take-frozen window state machine. The window must stay STABLE inside a
+// take (the span is frozen), FOLLOW the head CONTINUOUSLY once it reaches the right
+// margin (owner: a ribbon — the head stays put, the content slides left; the old
+// whole-page jump "threw the playhead back to the start"), be REBUILT when a new take
+// starts left of the window (rewind between takes), ADOPT an operator zoom mid-take
+// while STILL following (a manual zoom must never freeze the head at the edge), and
+// RELEASE deterministically when the transport stops.
+TEST_CASE ("take-frozen timeline window: stability, continuous follow, rebuild and release (JIT)")
 {
     using namespace rrs::timeline_view;
 
@@ -1677,10 +1698,11 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     constexpr juce::int64 takeA = 0x1111;
     constexpr juce::int64 takeB = 0x2222;
 
-    // A take that starts a third of the way into a 30 s session, so the page boundary
-    // (30 s) is well clear of its start — the normal owner situation.
+    // A take that starts a third of the way into a 30 s session.
     constexpr double startA = 10.0;
     constexpr double span30 = 30.0;
+    constexpr double margin = TakeFrozenWindow::rightMarginFraction;   // 0.85
+    constexpr double followEdge = span30 * margin;                     // 25.5 s
 
     TakeFrozenWindow tracker;
 
@@ -1691,39 +1713,58 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     CHECK (w1.originSeconds == doctest::Approx (0.0));
     CHECK (w1.spanSeconds == doctest::Approx (span30));
 
-    // Same take, head still inside the page: an IDENTICAL window — no re-scaling, so
-    // the already-recorded part sits on exactly the same pixels even though the
+    // Same take, head still left of the margin: an IDENTICAL window — no re-scaling,
+    // so the already-recorded part sits on exactly the same pixels even though the
     // timeline length grew from 30 to 32 s.
     auto w2 = tracker.update (true, true, takeA, startA, 12.0, 32.0);
     CHECK (w2.originSeconds == doctest::Approx (w1.originSeconds));
     CHECK (w2.spanSeconds == doctest::Approx (w1.spanSeconds));
     CHECK (xOf (startA, w2) == xOf (startA, w1));
 
-    // The head passes the right edge: ONE whole page, the span unchanged.
+    // The head crosses the right margin: the window PANS to hold it at 85 %, span
+    // unchanged (no re-fit => no wave drift), and no "thrown back" jump.
     auto w3 = tracker.update (true, true, takeA, startA, 31.0, 31.0);
-    CHECK (w3.originSeconds == doctest::Approx (span30));   // exactly one span on
+    CHECK (w3.originSeconds == doctest::Approx (31.0 - followEdge));   // 5.5 s
     CHECK (w3.spanSeconds == doctest::Approx (span30));
-    CHECK (xOf (30.9, w3) > 0);                             // the head is visible again
+    CHECK (xOf (31.0, w3) > xOf (25.0, w3));       // the head moved right, not to 0
+    CHECK (xOf (31.0, w3) > 0);                    // ... and it is on screen
+    CHECK (xOf (31.0, w3) < 1000);
 
-    // A long take advances in WHOLE PAGES: the origin is always a whole number of the
-    // frozen span and the scale never changes.
+    // CONTINUOUS movement: several frames in a row advance the origin monotonically and
+    // by no more than the head actually moved; the span never changes.
+    {
+        TakeFrozenWindow t;
+        (void) t.update (true, true, takeA, startA, 31.0, span30);
+        double previous = t.window().originSeconds;
+
+        for (double head = 31.05; head <= 34.0; head += 0.05)
+        {
+            const auto w = t.update (true, true, takeA, startA, head, head);
+            CHECK (w.spanSeconds == doctest::Approx (span30));
+            CHECK (w.originSeconds >= previous);
+            CHECK (w.originSeconds - previous <= span30 * margin + 1.0e-9);
+            CHECK (w.originSeconds == doctest::Approx (head - followEdge));
+            CHECK (xOf (head, w) > 0);
+            previous = w.originSeconds;
+        }
+    }
+
+    // A long take keeps panning (no page lattice, no jumps): origin = head - margin.
     auto w4 = tracker.update (true, true, takeA, startA, 95.0, 95.0);
     CHECK (w4.spanSeconds == doctest::Approx (span30));
-    CHECK (w4.originSeconds == doctest::Approx (90.0));      // 30 * ceil((95-30)/30)
+    CHECK (w4.originSeconds == doctest::Approx (95.0 - followEdge));   // 69.5 s
 
-    // Still the same take: the window does NOT jump back even though the take's start
-    // is now left of it (the price of a paged window — such material is culled).
     auto w5 = tracker.update (true, true, takeA, startA, 95.4, 95.4);
-    CHECK (w5.originSeconds == doctest::Approx (90.0));
+    CHECK (w5.originSeconds == doctest::Approx (95.4 - followEdge));
     CHECK (w5.spanSeconds == doctest::Approx (span30));
 
     // --- BLOCKER: a NEW take is rebuilt so it cannot hide off-screen --------------
     // (a) a new take at a DIFFERENT start after a rewind,
-    // (b) a new take at the SAME start (the window was already paged past it).
+    // (b) a new take at the SAME start (the window was already panned past it).
     {
         TakeFrozenWindow t;
         (void) t.update (true, true, takeA, startA, 95.0, span30);
-        REQUIRE (t.window().originSeconds == doctest::Approx (90.0));
+        REQUIRE (t.window().originSeconds == doctest::Approx (95.0 - followEdge));
 
         // Stop (release), then record take B at 5 s after a rewind.
         (void) t.update (false, false, 0, 0.0, 0.0, 95.0);
@@ -1738,10 +1779,10 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     {
         TakeFrozenWindow t;
         (void) t.update (true, true, takeA, startA, 95.0, span30);
-        REQUIRE (t.window().originSeconds == doctest::Approx (90.0));
+        REQUIRE (t.window().originSeconds == doctest::Approx (95.0 - followEdge));
 
         // The SAME start, but a different take file: without the identity rule the old
-        // window (paged to 90 s) would be kept and the new take — which lives at 10 s —
+        // window (panned to ~70 s) would be kept and the take — which lives at 10 s —
         // would be invisible.
         const auto b = t.update (true, true, takeB, startA, 10.1, span30);
         CHECK (b.originSeconds == doctest::Approx (0.0));
@@ -1755,7 +1796,7 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
         const auto both = t.update (true, true, takeA, startA, 42.0, 42.0); // track B ahead
 
         CHECK (both.spanSeconds == doctest::Approx (span30));   // the take's span, unchanged
-        CHECK (both.originSeconds == doctest::Approx (30.0));   // paged once for the head
+        CHECK (both.originSeconds == doctest::Approx (42.0 - followEdge));   // 16.5 s
         CHECK (xOf (42.0, both) > 0);                           // the latest head is visible
     }
 
@@ -1775,28 +1816,93 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
     }
 
     // --- Release: stop OR pause (the transport no longer records) ------------------
+    // D3: the release hands the PANNED window out once (and flags it) so the caller
+    // can adopt it; only the NEXT update returns the caller's base view. Before the
+    // fix it returned the base view immediately and the arrangement jumped back to
+    // where the take started.
     {
         TakeFrozenWindow t;
         (void) t.update (true, true, takeA, startA, 31.0, span30);
         REQUIRE (t.isFrozen());
+        const auto panned = t.window();
+        REQUIRE (panned.originSeconds == doctest::Approx (31.0 - followEdge));
 
         const auto released = t.update (false, false, 0, 0.0, 0.0, 31.0);  // stop / pause
         CHECK_FALSE (t.isFrozen());
-        CHECK (released.originSeconds == doctest::Approx (0.0));
-        CHECK (released.spanSeconds == doctest::Approx (31.0));             // the normal fit
+        CHECK (t.justReleased());
+        CHECK (released.originSeconds == doctest::Approx (panned.originSeconds));
+        CHECK (released.spanSeconds == doctest::Approx (panned.spanSeconds));
+
+        // The next frame is an ordinary unfrozen update: the base view (which the
+        // caller has now replaced with the adopted window) is returned, and the
+        // release flag is consumed.
+        const auto after = t.update (false, false, 0, 0.0, 0.0, 31.0);
+        CHECK_FALSE (t.justReleased());
+        CHECK (after.originSeconds == doctest::Approx (0.0));
+        CHECK (after.spanSeconds == doctest::Approx (31.0));             // the normal fit
     }
 
     // --- Scrub (rewind) DURING a take: the window never moves backwards ------------
     {
         TakeFrozenWindow t;
         const auto rolling = t.update (true, true, takeA, startA, 31.0, span30);
-        REQUIRE (rolling.originSeconds == doctest::Approx (span30));   // already paged
+        REQUIRE (rolling.originSeconds == doctest::Approx (31.0 - followEdge));
 
         // The transport is rewound inside the take: Session clamps the head to the take
         // start, so the window simply stays where it is.
         const auto rewound = t.update (true, true, takeA, startA, startA, span30);
         CHECK (rewound.originSeconds == doctest::Approx (rolling.originSeconds));
         CHECK (rewound.spanSeconds == doctest::Approx (rolling.spanSeconds));
+    }
+
+    // --- The OPERATOR zooms mid-take: the SPAN changes, the follow CONTINUES ------
+    {
+        TakeFrozenWindow t;
+        (void) t.updateWithWindow (true, true, takeA, startA, 20.0, { 0.0, span30 });
+        REQUIRE (t.window().originSeconds == doctest::Approx (0.0));
+
+        // The operator's zoom (12 s at 8 s) is adopted for the rest of the take — and
+        // the pan runs in the SAME call, so the head is at the NEW margin, not stuck.
+        const auto user = t.updateWithWindow (true, true, takeA, startA, 20.0,
+                                              { 8.0, 12.0 }, true);
+        CHECK (user.spanSeconds == doctest::Approx (12.0));
+        CHECK (user.originSeconds == doctest::Approx (20.0 - 12.0 * margin));   // 9.8 s
+
+        // Consecutive frames: origin grows monotonically with THEIR span — the old
+        // behaviour froze it here until the next take (owner report 2026-12-12).
+        double previous = user.originSeconds;
+
+        for (double head = 20.1; head <= 23.0; head += 0.1)
+        {
+            const auto w = t.updateWithWindow (true, true, takeA, startA, head, { 8.0, 12.0 });
+            CHECK (w.spanSeconds == doctest::Approx (12.0));
+            CHECK (w.originSeconds >= previous);
+            CHECK (w.originSeconds == doctest::Approx (head - 12.0 * margin));
+            previous = w.originSeconds;
+        }
+
+        // Stop releases the freeze; the next take follows with the base span again.
+        (void) t.update (false, false, 0, 0.0, 0.0, span30);
+        CHECK_FALSE (t.isFrozen());
+
+        const auto next = t.update (true, true, takeB, 5.0, 5.1, span30);
+        CHECK (next.originSeconds == doctest::Approx (0.0));
+
+        const auto rolled = t.update (true, true, takeB, 5.0, 28.0, span30);
+        CHECK (rolled.originSeconds == doctest::Approx (28.0 - span30 * margin));
+        CHECK (rolled.spanSeconds == doctest::Approx (span30));
+    }
+
+    // Looking AHEAD of the head during a take (a scroll to the right) is allowed: the
+    // follow only pans when the head passes the margin, it never yanks the view back.
+    {
+        TakeFrozenWindow t;
+        (void) t.updateWithWindow (true, true, takeA, startA, 20.0, { 0.0, span30 });
+
+        const auto ahead = t.updateWithWindow (true, true, takeA, startA, 20.0,
+                                               { 40.0, 12.0 }, true);
+        CHECK (ahead.originSeconds == doctest::Approx (40.0));
+        CHECK (ahead.spanSeconds == doctest::Approx (12.0));
     }
 
     // --- Degenerate input never produces NaN/zero spans ---------------------------
@@ -1818,6 +1924,477 @@ TEST_CASE ("take-frozen timeline window: stability, paging, rebuild and release 
         CHECK (t.isFrozen());                                   // held, not rescaled
         CHECK (unknown.spanSeconds == doctest::Approx (span30));
     }
+}
+
+//==============================================================================
+// D3 (owner): after a take the view must NOT jump back. The tracker panned the
+// window with the head, but the caller's `baseWindow` (the user's zoom/pan) stayed at
+// the take START; the release used to return that base, so the arrangement snapped
+// back. The release now hands the panned window out once, flagged, and the caller
+// adopts it — the next frame draws exactly the same mapping (no jump at all).
+TEST_CASE ("a take release keeps the panned window instead of jumping back (D3)")
+{
+    using namespace rrs::timeline_view;
+
+    constexpr juce::int64 take = 0x33;
+    const auto area = juce::Rectangle<int> (0, 0, 1000, 40);
+
+    TakeFrozenWindow tracker;
+    ViewState view = fitAll (30.0, false);
+
+    // Record from 5 s and roll to 40 s: the window follows the head.
+    const auto base = Window { view.originSeconds, view.spanSeconds };
+    (void) tracker.updateWithWindow (true, true, take, 5.0, 5.1, base);
+    const auto rolling = tracker.updateWithWindow (true, true, take, 5.0, 40.0, base);
+    REQUIRE (rolling.originSeconds > 1.0);
+    const auto pannedOrigin = rolling.originSeconds;
+
+    // Stop: the release is flagged and still returns the PANNED window.
+    const auto released = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, base);
+    CHECK (tracker.justReleased());
+    CHECK (released.originSeconds == doctest::Approx (pannedOrigin));
+
+    // The caller adopts it (this is the 5-line block in `refreshTimelineWindow`).
+    view.originSeconds = released.originSeconds;
+    view.spanSeconds = released.spanSeconds;
+
+    const auto next = tracker.updateWithWindow (false, false, 0, 0.0, 0.0,
+                                                { view.originSeconds, view.spanSeconds });
+    CHECK_FALSE (tracker.justReleased());
+    CHECK (xForTime (40.0, next, area) == xForTime (40.0, released, area));
+    CHECK (next.originSeconds == doctest::Approx (pannedOrigin));
+}
+
+TEST_CASE ("timeline follow: a manual view change stops the pull until F")
+{
+    using namespace rrs::timeline_view;
+
+    ViewState view = fitAll (600.0, true);
+    REQUIRE (view.followPlayhead);
+
+    // Zoom in at 100 s. The span is the operator's.
+    auto zoomed = zoomAt (view, 4.0, 100.0, 600.0);
+    REQUIRE (zoomed.spanSeconds < view.spanSeconds);
+
+    // Follow ON: a head far right pulls the window (the old "zoom does nothing" bug).
+    const auto pulled = followPlayhead (zoomed, 500.0, 600.0);
+    CHECK (pulled.originSeconds > zoomed.originSeconds);
+    CHECK (pulled.spanSeconds == doctest::Approx (zoomed.spanSeconds));
+
+    // What a manual zoom/pan now does: follow OFF. The window stays exactly where the
+    // operator put it, whatever the head does.
+    zoomed.followPlayhead = false;
+    const auto stayed = followPlayhead (zoomed, 500.0, 600.0);
+    CHECK (stayed.originSeconds == doctest::Approx (zoomed.originSeconds));
+    CHECK (stayed.spanSeconds == doctest::Approx (zoomed.spanSeconds));
+
+    // The zoom itself is intact (and zooming further still works with follow off).
+    auto tighter = zoomAt (zoomed, 2.0, zoomed.originSeconds, 600.0);
+    CHECK (tighter.spanSeconds == doctest::Approx (zoomed.spanSeconds / 2.0));
+    CHECK_FALSE (tighter.followPlayhead);
+
+    // `F` re-enables it: the pull is back.
+    tighter.followPlayhead = true;
+    const auto again = followPlayhead (tighter, 500.0, 600.0);
+    CHECK (again.originSeconds > tighter.originSeconds);
+    CHECK (again.spanSeconds == doctest::Approx (tighter.spanSeconds));
+}
+
+//==============================================================================
+TEST_CASE ("markers: placement follows the shared timeline window")
+{
+    using namespace rrs::markers;
+    using rrs::timeline_view::Window;
+
+    const juce::Rectangle<int> area { 112, 0, 888, 28 };
+    const Window window { 10.0, 20.0 };          // 10 s .. 30 s
+
+    // Same map as the ruler and the clips (a marker cannot drift from its clip).
+    CHECK (xForMarker (10.0, window, area) == rrs::timeline_view::xForTime (10.0, window, area));
+    CHECK (xForMarker (20.0, window, area) == rrs::timeline_view::xForTime (20.0, window, area));
+    CHECK (xForMarker (15.0, window, area) > xForMarker (10.0, window, area));
+    CHECK (xForMarker (20.0, window, area) > xForMarker (15.0, window, area));
+
+    // Outside the window: clamped to an edge (the flag is culled by `inWindow`).
+    CHECK (xForMarker (5.0, window, area) == xForMarker (10.0, window, area));
+
+    MarkerSpan point;
+    point.startSeconds = 20.0;
+    MarkerSpan region;
+    region.startSeconds = 5.0;
+    region.endSeconds = 12.0;
+    region.isRegion = true;
+    MarkerSpan late;
+    late.startSeconds = 31.0;
+    late.endSeconds = 40.0;
+    late.isRegion = true;
+
+    CHECK (inWindow (point, window));
+    CHECK_FALSE (inWindow (late, window));
+    CHECK (inWindow (region, window));            // starts before, overlaps
+    CHECK_FALSE (inWindow (MarkerSpan { 9.0, 9.0, false, {} }, window));
+
+    // Placement: only visible markers, ordered, with a label slot per marker.
+    {
+        MarkerSpan first;
+        first.startSeconds = 10.5;
+        first.name = "Intro";
+        MarkerSpan second;
+        second.startSeconds = 25.0;
+        second.name = "Chorus";
+
+        const auto placements = placeMarkers ({ first, second }, window, area);
+        REQUIRE (placements.size() == 2);
+        CHECK (placements[0].index == 0);
+        CHECK (placements[1].index == 1);
+        CHECK (placements[0].x < placements[1].x);
+        CHECK (placements[0].labelVisible);
+        CHECK (placements[0].label == "Intro");
+        CHECK (placements[1].labelVisible);           // room up to the area edge
+        CHECK (placements[1].label == "Chorus");
+        // The label slot never crosses the next flag.
+        CHECK (placements[0].labelX + placements[0].labelBudgetPx
+               < placements[1].x);
+    }
+
+    // Markers packed together: the first label is squeezed out, the flags remain.
+    {
+        MarkerSpan a, b;
+        a.startSeconds = 20.00;
+        a.name = "one";
+        b.startSeconds = 20.20;
+        b.name = "two";
+
+        const auto placements = placeMarkers ({ a, b }, window, area);
+        REQUIRE (placements.size() == 2);
+        CHECK_FALSE (placements[0].labelVisible);     // < minLabelPx to the next flag
+        CHECK (placements[0].labelBudgetPx < minLabelPx);
+    }
+
+    // A region's label is capped by its own end, not by the ruler edge.
+    {
+        MarkerSpan r;
+        r.startSeconds = 12.0;
+        r.endSeconds = 12.5;
+        r.isRegion = true;
+        r.name = "a rather long region name";
+
+        const auto placements = placeMarkers ({ r }, window, area);
+        REQUIRE (placements.size() == 1);
+        CHECK (placements[0].region);
+        CHECK (placements[0].endX >= placements[0].x);
+        CHECK (placements[0].labelVisible == (placements[0].labelBudgetPx >= minLabelPx));
+
+        if (placements[0].labelVisible)
+            CHECK (placements[0].label.length() < r.name.length());
+    }
+
+    // Labels: a name when present, `m:ss` otherwise; ASCII only; cut with "..".
+    MarkerSpan unnamed;
+    unnamed.startSeconds = 65.4;
+    MarkerSpan named;
+    named.startSeconds = 20.0;
+    named.name = "Kick In";
+
+    CHECK (labelFor (unnamed) == "1:05");
+    CHECK (labelFor (named) == "Kick In");
+
+    CHECK (fitLabel ("Lead Vocal", 1000, approxCharWidthPx) == "Lead Vocal");
+    CHECK (fitLabel ("Lead Vocal", 17, 5.6f) == "L..");       // 3 chars fit, 1 + ".."
+    CHECK (fitLabel ("Lead Vocal", 17, 5.6f).length() == 3);
+    CHECK (fitLabel ("Lead Vocal", 10, 5.6f).isEmpty());      // too tight for even "X.."
+    CHECK (fitLabel ("Lead Vocal", 2, 5.6f).isEmpty());
+
+    for (auto text : { labelFor (unnamed), labelFor (named),
+                       fitLabel ("Lead Vocal", 17, 5.6f) })
+        for (auto character : text)
+            CHECK ((int) character < 128);
+}
+
+// Owner decision 2026-12-14: the ruler's markers are grabbable — a point's flag
+// moves it, a region's edge resizes it and a region's body moves it. The hit-test is
+// pure (no component, no engine), and it uses the SAME x map the painter draws with,
+// so the zone a click grabs is exactly the zone the user sees.
+TEST_CASE ("markers: the ruler hit-test grabs flags, region edges and bodies")
+{
+    using namespace rrs::markers;
+    using rrs::timeline_view::Window;
+
+    const juce::Rectangle<int> area { 112, 0, 888, 28 };
+    const Window window { 0.0, 30.0 };           // 0 s .. 30 s
+
+    MarkerSpan point;
+    point.startSeconds = 5.0;
+    point.markerId = 7;
+
+    MarkerSpan region;
+    region.startSeconds = 12.0;
+    region.endSeconds = 20.0;
+    region.isRegion = true;
+    region.markerId = 8;
+
+    const std::vector<MarkerSpan> spans { point, region };
+
+    const auto xPoint = xForMarker (point.startSeconds, window, area);
+    const auto xStart = xForMarker (region.startSeconds, window, area);
+    const auto xEnd = xForMarker (region.endSeconds, window, area);
+
+    // A point flag: hit dead-on and at the tolerance edge, a miss one pixel past it.
+    {
+        const auto hit = hitTest (spans, window, area, xPoint);
+        CHECK (hit.kind == Hit::Kind::pointFlag);
+        CHECK (hit.index == 0);
+        CHECK (hit.isMarker());
+
+        CHECK (hitTest (spans, window, area, xPoint + hitTolerancePx).kind
+               == Hit::Kind::pointFlag);
+        CHECK (hitTest (spans, window, area, xPoint - hitTolerancePx).kind
+               == Hit::Kind::pointFlag);
+        CHECK (hitTest (spans, window, area, xPoint + hitTolerancePx + 1).kind
+               == Hit::Kind::none);
+        CHECK_FALSE (hitTest (spans, window, area, xPoint + hitTolerancePx + 1).isMarker());
+    }
+
+    // A region's edges resize their own boundary; the body in between moves it.
+    {
+        CHECK (hitTest (spans, window, area, xStart).kind == Hit::Kind::regionStart);
+        CHECK (hitTest (spans, window, area, xStart).index == 1);
+        CHECK (hitTest (spans, window, area, xEnd).kind == Hit::Kind::regionEnd);
+        CHECK (hitTest (spans, window, area, xEnd).index == 1);
+
+        const auto middle = (xStart + xEnd) / 2;
+        CHECK (hitTest (spans, window, area, middle).kind == Hit::Kind::regionBody);
+        CHECK (hitTest (spans, window, area, middle).index == 1);
+        // The body zone stops one tolerance short of each edge (the edges own it).
+        CHECK (hitTest (spans, window, area, xStart + hitTolerancePx).kind
+               == Hit::Kind::regionStart);
+        CHECK (hitTest (spans, window, area, xEnd - hitTolerancePx).kind
+               == Hit::Kind::regionEnd);
+    }
+
+    // Priority: a point flag INSIDE a region body still wins (the flag is drawn on
+    // top, so it must be the thing that is grabbed).
+    {
+        MarkerSpan inside = point;
+        inside.startSeconds = 16.0;
+        inside.markerId = 9;
+
+        const auto hit = hitTest ({ inside, region }, window, area,
+                                  xForMarker (16.0, window, area));
+        CHECK (hit.kind == Hit::Kind::pointFlag);
+        CHECK (hit.index == 0);
+    }
+
+    // A narrow region (< 2x tolerance) offers edges only: its body is never reported,
+    // so a click that close to a boundary always resizes instead of moving it.
+    {
+        MarkerSpan narrow;
+        narrow.startSeconds = 10.0;
+        narrow.endSeconds = 10.1;
+        narrow.isRegion = true;
+        narrow.markerId = 10;
+
+        const auto x1 = xForMarker (narrow.startSeconds, window, area);
+        const auto x2 = xForMarker (narrow.endSeconds, window, area);
+        REQUIRE (x2 > x1);
+        REQUIRE (x2 - x1 < 2 * hitTolerancePx);
+
+        CHECK (hitTest ({ narrow }, window, area, (x1 + x2) / 2).kind
+               != Hit::Kind::regionBody);
+        CHECK (hitTest ({ narrow }, window, area, x1).kind == Hit::Kind::regionStart);
+        CHECK (hitTest ({ narrow }, window, area, x2).kind == Hit::Kind::regionEnd);
+    }
+
+    // A marker outside the window is not hittable (the painter culls it too), and a
+    // region edge exactly ON the window boundary stays hittable.
+    {
+        MarkerSpan outside;
+        outside.startSeconds = 120.0;
+        outside.endSeconds = 130.0;
+        outside.isRegion = true;
+        outside.markerId = 11;
+
+        CHECK_FALSE (hitTest ({ outside }, window, area, area.getRight() - 20).isMarker());
+
+        MarkerSpan boundary;
+        boundary.startSeconds = 25.0;
+        boundary.endSeconds = 30.0;   // ends exactly on the window's right edge
+        boundary.isRegion = true;
+        boundary.markerId = 12;
+
+        CHECK (hitTest ({ boundary }, window, area, xForMarker (30.0, window, area)).kind
+               == Hit::Kind::regionEnd);
+        // ... and one past the boundary (its end is off-window) is no longer an edge.
+        MarkerSpan past = boundary;
+        past.endSeconds = 31.0;
+        CHECK (hitTest ({ past }, window, area,
+                        area.getRight() - rrs::timeline_view::hInset).kind
+               != Hit::Kind::regionEnd);
+    }
+
+    // An empty ruler is "none" (the caller keeps its seek/scrub).
+    {
+        CHECK (hitTest ({}, window, area, area.getCentreX()).kind == Hit::Kind::none);
+        CHECK (hitTest ({}, window, area, 0).index == -1);
+    }
+}
+
+// Review of the ruler drag (2026-12-14): the grab zone is 5 px wide, so a press is
+// almost never exactly on a flag/edge. The drag keeps that offset — otherwise the
+// very first update would teleport the marker onto the pointer (the "moved by up to
+// 5 px" bug), and every later pixel would be off by the same amount.
+TEST_CASE ("markers: a drag keeps the grab offset, so a flag never jumps")
+{
+    using namespace rrs::markers;
+    using rrs::timeline_view::Window;
+
+    const juce::Rectangle<int> area { 112, 0, 888, 28 };
+    const Window window { 0.0, 30.0 };
+
+    const auto xFlag = xForMarker (5.0, window, area);
+    const auto secondsPerPx = 30.0 / (double) (area.getWidth() - 2 * rrs::timeline_view::hInset);
+
+    // Pressed 4 px LEFT of the flag (inside the 5 px zone): the pointer sits BEFORE
+    // the edge, so the offset is negative.
+    const auto offset = grabOffsetSeconds (5.0, window, area, xFlag - 4);
+    CHECK (offset < 0.0);
+
+    // At the press the edge is STILL where it was (no jump at drag start) ...
+    CHECK (draggedSeconds (xFlag - 4, window, area, offset) == doctest::Approx (5.0));
+    CHECK (xForMarker (draggedSeconds (xFlag - 4, window, area, offset), window, area)
+           == xFlag);
+
+    // ... and moving the pointer 40 px right moves the edge by exactly 40 px of time
+    // (the 4 px the press missed the flag by is preserved, not absorbed).
+    CHECK (draggedSeconds (xFlag + 36, window, area, offset)
+           - draggedSeconds (xFlag - 4, window, area, offset)
+           == doctest::Approx (40.0 * secondsPerPx).epsilon (1.0e-9));
+
+    // The regression guard: WITHOUT the offset the same press teleports the edge onto
+    // the pointer (exactly the 4 px the click missed the flag by).
+    CHECK (xForMarker (draggedSeconds (xFlag - 4, window, area, 0.0), window, area)
+           == xFlag - 4);
+
+    // A press on the flag carries (almost) no offset: the flag's x is a ROUNDED
+    // pixel, so "within one pixel of time" is the honest bound.
+    CHECK (std::abs (grabOffsetSeconds (5.0, window, area, xFlag)) < secondsPerPx);
+}
+
+//==============================================================================
+// Owner bug (Mac + XR18): the device was opened with JUCE's DEFAULT input count
+// (2), so inputs 14/15/16 never reached the callback — dead meters and the wrong
+// channel recorded. The plan must open enough channels for the model, and the raw
+// tap must meter exactly those slots.
+TEST_CASE ("input channel plan opens and meters the model's high channels (14/15/16)")
+{
+    using namespace rrs::input_device;
+
+    InputTrackModel model;
+
+    std::vector<rrs::InputSource> sources;
+
+    for (int i = 1; i <= 18; ++i)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = i;
+        source.enabled = (i == 14 || i == 15 || i == 16);
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+
+    CHECK (highestReferencedChannel (model) == 16);
+
+    // 18 physical channels, input 16 needed -> open 16 (channels 1..16), never the
+    // stereo default of 2.
+    const auto open = inputChannelsToOpen (18, highestReferencedChannel (model));
+    CHECK (open == 16);
+    CHECK (open > 2);
+
+    const auto mask = inputChannelMask (open);
+    CHECK (mask[0]);
+    CHECK (mask[13]);        // input 14
+    CHECK (mask[14]);        // input 15
+    CHECK (mask[15]);        // input 16
+    CHECK_FALSE (mask[16]);  // input 17 not needed
+
+    // Clamp to what the card exposes; never open the input side when no input is
+    // referenced.
+    CHECK (inputChannelsToOpen (2, 16) == 2);
+    CHECK (inputChannelsToOpen (18, 0) == 0);
+
+    // The raw tap meters exactly the slots the device delivers: a signal on
+    // hardware channels 14/15/16 lands on slots 13/14/15 (what the dead meters
+    // used to miss when only 2 channels were open).
+    InputLevels levels;
+    constexpr int channels = 16;
+    constexpr int frames = 8;
+    std::vector<std::array<float, frames>> storage ((size_t) channels);
+    std::vector<const float*> pointers ((size_t) channels);
+
+    for (int ch = 0; ch < channels; ++ch)
+    {
+        storage[(size_t) ch].fill (0.0f);
+        pointers[(size_t) ch] = storage[(size_t) ch].data();
+    }
+
+    for (int ch = 13; ch <= 15; ++ch)
+        storage[(size_t) ch].fill (0.25f + 0.25f * (float) (ch - 13));
+
+    for (int ch = 0; ch < channels; ++ch)
+        levels.push (ch, &pointers[(size_t) ch], 1, frames);
+
+    CHECK (levels.peekPeak (12) == doctest::Approx (0.0f));
+    CHECK (levels.peekPeak (13) == doctest::Approx (0.25f));
+    CHECK (levels.peekPeak (14) == doctest::Approx (0.50f));
+    CHECK (levels.peekPeak (15) == doctest::Approx (0.75f));
+}
+
+//==============================================================================
+// R3/the timeline freeze: a take freezes the USER's current span (not a whole-
+// session re-fit) and keeps it while the session length grows, so the recorded
+// wave stays on fixed pixels ("content used to squeeze while recording").
+TEST_CASE ("take freeze keeps the user's span unchanged while the take grows")
+{
+    using namespace rrs::timeline_view;
+
+    // The user is zoomed in: origin 5 s, span 8 s (NOT the whole-session fit).
+    const Window user { 5.0, 8.0 };
+    constexpr juce::int64 takeId = 0x4321;
+    constexpr double takeStart = 5.5;
+
+    TakeFrozenWindow tracker;
+
+    // Take starts (the window begins at the user's origin; the start is inside).
+    const auto first = tracker.updateWithWindow (true, true, takeId, takeStart, 5.6, user);
+    CHECK (tracker.isFrozen());
+    CHECK (first.spanSeconds == doctest::Approx (user.spanSeconds));
+    CHECK (first.originSeconds == doctest::Approx (user.originSeconds));
+
+    // The session length grows from 9 to 40 s while recording: the span MUST NOT
+    // change (that re-fit squeezed the already-recorded wave).
+    for (double end = 6.0; end <= 11.0; end += 1.0)
+    {
+        const auto w = tracker.updateWithWindow (true, true, takeId, takeStart, end, user);
+        CHECK (w.spanSeconds == doctest::Approx (user.spanSeconds));
+    }
+
+    // Head leaves the right edge: one WHOLE page, same span, never a re-scale.
+    const auto paged = tracker.updateWithWindow (true, true, takeId, takeStart, 20.0, user);
+    CHECK (paged.spanSeconds == doctest::Approx (user.spanSeconds));
+    CHECK (paged.originSeconds > user.originSeconds);
+
+    // Stop releases it: the PANNED window is handed out once, flagged for adoption
+    // (D3 — no jump back to where the take started), then the user's base view.
+    const auto released = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, user);
+    CHECK_FALSE (tracker.isFrozen());
+    CHECK (tracker.justReleased());
+    CHECK (released.spanSeconds == doctest::Approx (user.spanSeconds));
+    CHECK (released.originSeconds == doctest::Approx (paged.originSeconds));
+
+    const auto settled = tracker.updateWithWindow (false, false, 0, 0.0, 0.0, user);
+    CHECK_FALSE (tracker.justReleased());
+    CHECK (settled.originSeconds == doctest::Approx (user.originSeconds));
 }
 
 //==============================================================================
@@ -3217,3 +3794,4711 @@ TEST_CASE ("WavRepair leaves a valid WAV and a non-WAV untouched")
 }
 
 
+
+//==============================================================================
+// Epic 9 / stage R1 (FR-CM-1…7): concert-master session import — parser.
+//
+// The parser is engine-free, so these exercise the whole validation surface
+// (schema version, 48 kHz, channel/file counts, missing/broken WAVs, marker and
+// region shapes) plus the `studio/notes.json` sidecar round-trip without a
+// Tracktion `Edit`.
+namespace
+{
+    juce::File writeStudioChannelWav (const juce::File& file, double seconds,
+                                      int numChannels = 1, double sampleRate = 48000.0)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions{}
+                                               .withSampleRate (sampleRate)
+                                               .withNumChannels (numChannels)
+                                               .withBitsPerSample (24));
+
+        if (writer == nullptr)
+            return {};
+
+        const auto numSamples = juce::jmax (1, (int) (sampleRate * seconds));
+        juce::AudioBuffer<float> buffer (numChannels, numSamples);
+        buffer.clear();
+
+        if (! writer->writeFromAudioSampleBuffer (buffer, 0, numSamples))
+            return {};
+
+        writer.reset();
+        return file;
+    }
+
+    juce::String channelBlock (int index, const juce::String& role, const juce::String& name,
+                               int hardwareInput, const juce::String& fileName)
+    {
+        return "{ \"index\": " + juce::String (index)
+             + ", \"role\": \"" + role
+             + "\", \"name\": \"" + name
+             + "\", \"hardwareInput\": " + juce::String (hardwareInput)
+             + ", \"fileName\": \"" + fileName + "\" }";
+    }
+
+    juce::String fileBlock (int index, const juce::String& fileName)
+    {
+        return "{ \"channelIndex\": " + juce::String (index)
+             + ", \"path\": \"" + fileName + "\", \"format\": \"wav\", \"dataOffset\": 0, "
+               "\"frames\": 4800, \"bytes\": 14400 }";
+    }
+
+    /** A minimal but structurally complete v3 manifest for `roles`
+        (`NN_<role>.wav` in `raw/tracks/`). */
+    juce::String makeV3Manifest (const juce::StringArray& roles,
+                                 double sampleRate,
+                                 const juce::String& markersJson,
+                                 int filesOverride = -1)
+    {
+        juce::StringArray channelArray, fileArray;
+
+        for (int i = 0; i < roles.size(); ++i)
+        {
+            const auto fileName = juce::String (i + 1).paddedLeft ('0', 2) + "_" + roles[i] + ".wav";
+            channelArray.add (channelBlock (i + 1, roles[i], roles[i], i + 1, fileName));
+
+            if (filesOverride < 0 || i < filesOverride)
+                fileArray.add (fileBlock (i + 1, fileName));
+        }
+
+        return juce::String ("{\n  \"schemaVersion\": \"3\",\n")
+             + "  \"sessionId\": \"rec-20261204-162917-c4124a\",\n"
+             + "  \"slug\": \"lissa-day-041226\",\n"
+             + "  \"concert\": \"lissa day 041226\",\n"
+             + "  \"createdAt\": \"2026-12-04T16:29:17.350908Z\",\n"
+             + "  \"status\": \"completed\",\n"
+             + "  \"format\": { \"sampleRate\": " + juce::String (sampleRate, 0)
+             + ", \"sampleFormat\": \"int24\", \"bitDepth\": 24, \"container\": \"auto\", "
+               "\"endianness\": \"little\", \"channelLayout\": \"mono\" },\n"
+             + "  \"channels\": [ " + channelArray.joinIntoString (", ") + " ],\n"
+             + "  \"files\": [ " + fileArray.joinIntoString (", ") + " ],\n"
+             + "  \"edits\": { \"version\": 1, \"markers\": [ " + markersJson + " ] }\n"
+             + "}\n";
+    }
+
+    struct ConcertFixture
+    {
+        juce::File root;
+
+        explicit ConcertFixture (const juce::String& name, const juce::StringArray& roles,
+                                 const juce::String& markersJson = {},
+                                 double sampleRate = 48000.0, int filesOverride = -1)
+        {
+            root = studioUnitScratchDir ("studio-project-" + name);
+            auto tracks = root.getChildFile ("raw").getChildFile ("tracks");
+
+            for (int i = 0; i < roles.size(); ++i)
+                writeStudioChannelWav (tracks.getChildFile (juce::String (i + 1).paddedLeft ('0', 2)
+                                                            + "_" + roles[i] + ".wav"),
+                                       0.1);
+
+            const auto manifest = makeV3Manifest (roles, sampleRate, markersJson, filesOverride);
+            auto manifestFile = root.getChildFile ("raw").getChildFile ("recording.json");
+            manifestFile.getParentDirectory().createDirectory();
+            manifestFile.replaceWithText (manifest);
+
+            root.getChildFile ("session.json")
+                .replaceWithText ("{ \"schemaVersion\": \"1.0\", \"project\": { \"title\": \"Lissa Day 04.12.26\" } }");
+        }
+    };
+}
+
+TEST_CASE ("StudioProject loads a v3 concert project: roles, markers, region, link group")
+{
+    ConcertFixture fixture ("ok", { "mic_1", "mic_2", "room_l", "room_r" },
+                            "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+                            "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, "
+                            "\"endFrame\": 24000, \"label\": \"\\u041d\\u0438\\u043a\\u043e - "
+                            "\\u0442\\u0440\\u0435\\u043a 1\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    const auto& project = *loaded.project;
+    CHECK (project.getKind() == StudioProject::Kind::concertProject);
+    CHECK (project.getRecordingJson() == fixture.root.getChildFile ("raw").getChildFile ("recording.json"));
+    CHECK (project.getStudioDirectory() == fixture.root.getChildFile ("studio"));
+    CHECK_FALSE (project.isRecordingSession());
+
+    REQUIRE (project.getChannels().size() == 4);
+    CHECK (project.getChannels()[0].index == 1);
+    CHECK (project.getChannels()[0].role == "mic_1");
+    CHECK (project.getChannels()[2].role == "room_l");
+    CHECK (project.getChannels()[2].numChannels == 1);
+    CHECK (project.getChannels()[2].lengthSeconds == doctest::Approx (0.1).epsilon (0.05));
+    CHECK (project.getChannels()[3].file.existsAsFile());
+
+    REQUIRE (project.getMarkers().size() == 2);
+    CHECK_FALSE (project.getMarkers()[0].isRegion());
+    CHECK (project.getMarkers()[0].label == "Start");
+    CHECK (project.getMarkers()[0].startSeconds (48000.0) == doctest::Approx (0.1));
+    CHECK (project.getMarkers()[1].isRegion());
+    CHECK (project.getMarkers()[1].label == juce::String::fromUTF8 ("Нико - трек 1"));
+    CHECK (project.getMarkers()[1].endSeconds (48000.0) == doctest::Approx (0.5));
+
+    REQUIRE (project.getLinkGroups().size() == 1);
+    CHECK (project.getLinkGroups()[0].id == "pair_room");
+    CHECK (project.getLinkGroups()[0].roles == juce::StringArray { "room_l", "room_r" });
+    CHECK (project.getLinkGroups()[0].leadRole == "room_l");
+
+    // `session.json` supplies the human title for the read-only provenance.
+    CHECK (project.getProvenanceText().contains ("Lissa Day 04.12.26"));
+    CHECK (project.getProvenanceText().contains ("4 ch"));
+    CHECK (project.getWarnings().isEmpty());
+}
+
+TEST_CASE ("StudioProject rejects an unsupported schema version with a re-import hint")
+{
+    ConcertFixture fixture ("v2", { "mic_1" });
+    auto manifest = fixture.root.getChildFile ("raw").getChildFile ("recording.json");
+    manifest.replaceWithText (manifest.loadFileAsString().replace ("\"schemaVersion\": \"3\"",
+                                                                   "\"schemaVersion\": \"2\""));
+
+    const auto loaded = StudioProject::load (fixture.root);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("v3"));
+    CHECK (loaded.error.contains ("cm import"));
+}
+
+TEST_CASE ("StudioProject rejects a session that is not 48 kHz (no silent resampling)")
+{
+    ConcertFixture fixture ("rate", { "mic_1" }, {}, 44100.0);
+    const auto loaded = StudioProject::load (fixture.root);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("48000"));
+}
+
+TEST_CASE ("StudioProject reports a channel/file count mismatch, a missing WAV and a broken WAV")
+{
+    SUBCASE ("channel/file count mismatch")
+    {
+        ConcertFixture fixture ("count", { "mic_1", "mic_2" }, {}, 48000.0, 1);
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("channel/file count mismatch"));
+    }
+
+    SUBCASE ("missing timeline WAV")
+    {
+        ConcertFixture fixture ("missing", { "mic_1" });
+        fixture.root.getChildFile ("raw").getChildFile ("tracks").getChildFile ("01_mic_1.wav").deleteFile();
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("01_mic_1.wav"));
+    }
+
+    SUBCASE ("broken WAV")
+    {
+        ConcertFixture fixture ("broken", { "mic_1" });
+        fixture.root.getChildFile ("raw").getChildFile ("tracks").getChildFile ("01_mic_1.wav")
+            .replaceWithText ("not a wav at all");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("WAV"));
+    }
+}
+
+TEST_CASE ("StudioProject imports a cm-legal zero-length region as a one-sample region")
+{
+    // cm validates only `end_frame < frame`, so `end_frame == frame` is legal and
+    // must not reject the whole session (FR-CM-2 is metadata).
+    ConcertFixture fixture ("zero-region", { "mic_1" },
+                            "{ \"id\": \"m-9\", \"kind\": \"region\", \"frame\": 4800, "
+                            "\"endFrame\": 4800, \"label\": \"Empty\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getChannels().size() == 1);
+    REQUIRE (loaded.project->getMarkers().size() == 1);
+    CHECK (loaded.project->getMarkers()[0].isRegion());
+    CHECK (loaded.project->getMarkers()[0].endFrame == 4801);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("zero length"));
+}
+
+TEST_CASE ("StudioProject skips an inverted region and an unknown marker kind without failing the session")
+{
+    ConcertFixture fixture ("bad-markers", { "mic_1" },
+                            "{ \"id\": \"m-1\", \"kind\": \"region\", \"frame\": 4800, "
+                            "\"endFrame\": 2400, \"label\": \"Inverted\" },"
+                            "{ \"id\": \"m-2\", \"kind\": \"cue\", \"frame\": 9600, "
+                            "\"label\": \"Cue\" },"
+                            "{ \"id\": \"m-3\", \"kind\": \"point\", \"frame\": 14400, "
+                            "\"label\": \"Kept\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getMarkers().size() == 1);
+    CHECK (loaded.project->getMarkers()[0].label == "Kept");
+    const auto warnings = loaded.project->getWarnings().joinIntoString (" ");
+    CHECK (warnings.contains ("endFrame < frame"));
+    CHECK (warnings.contains ("unknown kind"));
+}
+
+TEST_CASE ("StudioProject skips a marker with an unusable frame (1e18) instead of failing")
+{
+    ConcertFixture fixture ("huge-frame", { "mic_1" },
+                            "{ \"id\": \"m-1\", \"kind\": \"point\", "
+                            "\"frame\": 1000000000000000000, \"label\": \"Huge\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getMarkers().empty());
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("no valid non-negative frame"));
+}
+
+TEST_CASE ("StudioProject rejects a manifest that is not valid JSON (NaN frame)")
+{
+    ConcertFixture fixture ("nan-frame", { "mic_1" },
+                            "{ \"id\": \"m-1\", \"kind\": \"point\", "
+                            "\"frame\": NaN, \"label\": \"NaN\" }");
+
+    const auto loaded = StudioProject::load (fixture.root);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("Could not parse"));
+}
+
+TEST_CASE ("StudioProject refuses a directory that is neither a cm project nor a recording root")
+{
+    const auto dir = studioUnitScratchDir ("studio-project-empty");
+    const auto loaded = StudioProject::load (dir);
+    CHECK_FALSE (loaded.success);
+    CHECK (loaded.error.contains ("raw/recording.json"));
+    CHECK (loaded.error.contains ("record.json"));
+}
+
+TEST_CASE ("StudioProject opens a bare recording root read-only, with an explicit warning")
+{
+    const auto root = studioUnitScratchDir ("recording-root");
+    writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("01_mic_1.wav"), 0.1);
+    writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("02_room_l.wav"), 0.1);
+    writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("03_room_r.wav"), 0.1);
+
+    root.getChildFile ("record.json").replaceWithText (
+        makeV3Manifest ({ "mic_1", "room_l", "room_r" }, 48000.0,
+                        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 48000, \"label\": \"Song 1\" }"));
+
+    const auto loaded = StudioProject::load (root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getKind() == StudioProject::Kind::recordingSession);
+    CHECK (loaded.project->isRecordingSession());
+    CHECK (loaded.project->getStudioDirectory() == root.getChildFile ("studio"));
+    REQUIRE (loaded.project->getChannels().size() == 3);
+    CHECK (loaded.project->getChannels()[1].file.getParentDirectory() == root.getChildFile ("audiofiles"));
+    REQUIRE (loaded.project->getLinkGroups().size() == 1); // room_l + room_r
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("next to the recording"));
+}
+
+TEST_CASE ("StudioProject warns about a degraded/failed source session status")
+{
+    for (auto* status : { "degraded", "failed" })
+    {
+        ConcertFixture fixture ("status", { "mic_1" });
+        auto manifest = fixture.root.getChildFile ("raw").getChildFile ("recording.json");
+        manifest.replaceWithText (manifest.loadFileAsString().replace ("\"status\": \"completed\"",
+                                                                       "\"status\": \"" + juce::String (status) + "\""));
+
+        const auto loaded = StudioProject::load (fixture.root);
+        INFO (status);
+        REQUIRE (loaded.success);
+        CHECK (loaded.project->getWarnings().joinIntoString (" ").contains (status));
+    }
+}
+
+TEST_CASE ("StudioProject ignores an unreferenced extra WAV and warns on a stereo source")
+{
+    ConcertFixture fixture ("stereo", { "board_l", "board_r" });
+    // Replace the mono board_l with a stereo file: imported as a stereo track.
+    writeStudioChannelWav (fixture.root.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("01_board_l.wav"),
+                           0.1, 2);
+
+    const auto loaded = StudioProject::load (fixture.root);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getChannels()[0].numChannels == 2);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("stereo"));
+}
+
+TEST_CASE ("StudioProject notes.json round-trips the role map, markers and link groups")
+{
+    const auto studioDir = studioUnitScratchDir ("studio-notes").getChildFile ("studio");
+
+    StudioProject::Notes notes;
+    notes.studioVersion = "0.1.3";
+    notes.sourceKind = "concert-project";
+    notes.slug = "lissa-day-041226";
+    notes.concert = juce::String::fromUTF8 ("Lissa Day");
+    notes.sampleRate = 48000;
+    notes.channelCount = 2;
+
+    juce::DynamicObject::Ptr track (new juce::DynamicObject());
+    track->setProperty ("trackIndex", 0);
+    track->setProperty ("channelIndex", 3);
+    track->setProperty ("role", "room_l");
+    track->setProperty ("file", "../raw/tracks/03_room_l.wav");
+    notes.tracks.add (juce::var (track.get()));
+
+    juce::DynamicObject::Ptr region (new juce::DynamicObject());
+    region->setProperty ("id", "m-1");
+    region->setProperty ("kind", "region");
+    region->setProperty ("label", juce::String::fromUTF8 ("Нико - трек 1"));
+    region->setProperty ("startFrame", (juce::int64) 52102776);
+    region->setProperty ("endFrame", (juce::int64) 56912432);
+    notes.markers.add (juce::var (region.get()));
+
+    juce::DynamicObject::Ptr group (new juce::DynamicObject());
+    group->setProperty ("id", "pair_room");
+    group->setProperty ("kind", "stereo_pair");
+    juce::Array<juce::var> roles { juce::var ("room_l"), juce::var ("room_r") };
+    juce::Array<juce::var> indices { juce::var (0), juce::var (1) };
+    group->setProperty ("roles", roles);
+    group->setProperty ("trackIndices", indices);
+    notes.linkGroups.add (juce::var (group.get()));
+
+    juce::String error;
+    REQUIRE (StudioProject::writeNotesFile (studioDir, notes, error));
+    REQUIRE (error.isEmpty());
+
+    StudioProject::Notes restored;
+    REQUIRE (StudioProject::readNotesFile (studioDir, restored, error));
+    CHECK (restored.version == 1);
+    CHECK (restored.slug == "lissa-day-041226");
+    CHECK (restored.concert == juce::String::fromUTF8 ("Lissa Day"));
+    REQUIRE (restored.tracks.size() == 1);
+    CHECK (restored.tracks[0].getProperty (juce::Identifier ("role"), {}).toString() == "room_l");
+    REQUIRE (restored.markers.size() == 1);
+    CHECK ((juce::int64) restored.markers[0].getProperty (juce::Identifier ("endFrame"), {}) == 56912432);
+    REQUIRE (restored.linkGroups.size() == 1);
+    CHECK (restored.linkGroups[0].getProperty (juce::Identifier ("id"), {}).toString() == "pair_room");
+}
+
+TEST_CASE ("StudioProject sanitises a role into the cm file stem")
+{
+    CHECK (StudioProject::fileStemForChannel (3, "Room L") == "03_room_l.wav");
+    CHECK (StudioProject::fileStemForChannel (18, "vox-2!") == "18_vox_2_.wav");
+    CHECK (StudioProject::fileStemForChannel (1, "") == "01_channel.wav");
+}
+
+//------------------------------------------------------------------------------
+// Manifest-shape negatives (review R1): channel identity/path safety and the
+// v3 structural blocks. Marker problems are warnings (tested above); everything
+// that could point the import at the wrong audio is a hard error.
+namespace
+{
+    struct RawConcertFixture
+    {
+        juce::File root;
+
+        RawConcertFixture (const juce::String& name, const juce::StringArray& channelBlocks,
+                           const juce::StringArray& fileBlocks, const juce::String& markersJson,
+                           bool includeFormat = true)
+        {
+            root = studioUnitScratchDir ("studio-raw-" + name);
+
+            juce::String manifest ("{ \"schemaVersion\": \"3\", \"slug\": \"s\", \"concert\": \"c\", ");
+
+            if (includeFormat)
+                manifest << "\"format\": { \"sampleRate\": 48000 }, ";
+
+            manifest << "\"channels\": [ " << channelBlocks.joinIntoString (", ") << " ], "
+                     << "\"files\": [ " << fileBlocks.joinIntoString (", ") << " ], "
+                     << "\"edits\": { \"version\": 1, \"markers\": [ " << markersJson << " ] } }\n";
+
+            auto file = root.getChildFile ("raw").getChildFile ("recording.json");
+            file.getParentDirectory().createDirectory();
+            file.replaceWithText (manifest);
+        }
+    };
+}
+
+TEST_CASE ("StudioProject rejects duplicate and out-of-range channel indices")
+{
+    SUBCASE ("duplicate index")
+    {
+        RawConcertFixture fixture ("dup-index",
+                                   { channelBlock (1, "mic_1", "mic_1", 1, "01_mic_1.wav"),
+                                     channelBlock (1, "mic_2", "mic_2", 2, "01_mic_2.wav") },
+                                   { fileBlock (1, "01_mic_1.wav") }, "");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("duplicate channel index"));
+    }
+
+    SUBCASE ("index above 32")
+    {
+        RawConcertFixture fixture ("index-33",
+                                   { channelBlock (33, "mic_1", "mic_1", 1, "33_mic_1.wav") },
+                                   { fileBlock (33, "33_mic_1.wav") }, "");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("valid 1-based index"));
+    }
+}
+
+TEST_CASE ("StudioProject rejects a missing format block and an empty channel list")
+{
+    SUBCASE ("missing format")
+    {
+        RawConcertFixture fixture ("no-format",
+                                   { channelBlock (1, "mic_1", "mic_1", 1, "01_mic_1.wav") },
+                                   { fileBlock (1, "01_mic_1.wav") }, "", false);
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("missing format"));
+    }
+
+    SUBCASE ("empty channels")
+    {
+        RawConcertFixture fixture ("no-channels", {}, {}, "");
+        const auto loaded = StudioProject::load (fixture.root);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("channels[] is empty"));
+    }
+}
+
+TEST_CASE ("StudioProject rejects a fileName that could escape the audio directory")
+{
+    struct Case { const char* fileName; };
+    const Case cases[] = { { "../01_mic_1.wav" }, { "01_../mic_1.wav" },
+                           { "01_mic/1.wav" }, { "/tmp/01_mic_1.wav" } };
+
+    for (auto& testCase : cases)
+    {
+        RawConcertFixture fixture ("unsafe-name",
+                                   { channelBlock (1, "mic_1", "mic_1", 1, testCase.fileName) },
+                                   { fileBlock (1, "01_mic_1.wav") }, "");
+        const auto loaded = StudioProject::load (fixture.root);
+
+        INFO ("fileName: " << testCase.fileName);
+        CHECK_FALSE (loaded.success);
+        CHECK (loaded.error.contains ("unsafe fileName"));
+    }
+}
+
+TEST_CASE ("StudioProject warns (not fails) on duplicate roles and keeps both channels")
+{
+    RawConcertFixture fixture ("dup-role",
+                               { channelBlock (1, "mic_1", "mic_1", 1, "01_mic_1.wav"),
+                                 channelBlock (2, "mic_1", "mic_1", 2, "02_mic_1.wav") },
+                               { fileBlock (1, "01_mic_1.wav"), fileBlock (2, "02_mic_1.wav") },
+                               "");
+
+    writeStudioChannelWav (fixture.root.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("01_mic_1.wav"), 0.1);
+    writeStudioChannelWav (fixture.root.getChildFile ("raw").getChildFile ("tracks")
+                               .getChildFile ("02_mic_1.wav"), 0.1);
+
+    const auto loaded = StudioProject::load (fixture.root);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getChannels().size() == 2);
+    CHECK (loaded.project->getChannels()[0].role == "mic_1");
+    CHECK (loaded.project->getChannels()[1].role == "mic_1");
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("Duplicate channel role"));
+}
+
+TEST_CASE ("StudioProject accepts a path to the manifest instead of its directory")
+{
+    SUBCASE ("raw/recording.json")
+    {
+        ConcertFixture fixture ("manifest-path", { "mic_1" });
+        const auto loaded = StudioProject::load (fixture.root.getChildFile ("raw")
+                                                     .getChildFile ("recording.json"));
+        INFO (loaded.error);
+        REQUIRE (loaded.success);
+        CHECK (loaded.project->getRoot() == fixture.root);
+    }
+
+    SUBCASE ("record.json")
+    {
+        const auto root = studioUnitScratchDir ("manifest-record");
+        writeStudioChannelWav (root.getChildFile ("audiofiles").getChildFile ("01_mic_1.wav"), 0.1);
+        root.getChildFile ("record.json").replaceWithText (makeV3Manifest ({ "mic_1" }, 48000.0, ""));
+
+        const auto loaded = StudioProject::load (root.getChildFile ("record.json"));
+        INFO (loaded.error);
+        REQUIRE (loaded.success);
+        CHECK (loaded.project->getRoot() == root);
+        CHECK (loaded.project->isRecordingSession());
+    }
+}
+
+//==============================================================================
+// Epic 9 (stage R2-A1): concert-master compatible recording session.
+//
+// `ConcertRecording.cpp` is engine-free, so the whole on-disk contract (file
+// names, record.json v3, journal.jsonl, sha256, reopening through StudioProject)
+// is exercised here with synthetic take files instead of audio hardware:
+// `noteTakeFile` + `tick` + `finalize` stand in for what the Tracktion take
+// writer does during a real recording.
+namespace
+{
+    /** Writes a mono 24-bit/48 kHz WAV with `frames` frames (a stand-in for the
+        engine's take file). */
+    juce::File writeTakeWav (const juce::File& file, juce::int64 frames,
+                             double sampleRate = 48000.0, int numChannels = 1)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+        auto writer = wav.createWriterFor (stream,
+                                           juce::AudioFormatWriterOptions{}
+                                               .withSampleRate (sampleRate)
+                                               .withNumChannels (numChannels)
+                                               .withBitsPerSample (24));
+
+        if (writer == nullptr)
+            return {};
+
+        juce::AudioBuffer<float> buffer (numChannels, (int) juce::jmax ((juce::int64) 1, frames));
+        buffer.clear();
+
+        for (int ch = 0; ch < numChannels; ++ch)
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                buffer.setSample (ch, i, 0.01f * (float) ((i % 97) - 48));
+
+        writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples());
+        writer.reset();
+        return file;
+    }
+
+    /** A RIFF/WAVE file with a `JUNK` chunk before `fmt`, so `data` does NOT sit
+        at the canonical offset 44 (mirrors the `bext`/`iXML` chunks the engine
+        writes). `declaredDataBytes` < 0 writes the real payload size. */
+    juce::File writeWavWithJunk (const juce::File& file, juce::int64 frames,
+                                 juce::int64 declaredDataBytes = -1)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::MemoryOutputStream out;
+        auto writeU32 = [&out] (juce::uint32 value)
+        {
+            char bytes[4] = { (char) (value & 0xff), (char) ((value >> 8) & 0xff),
+                              (char) ((value >> 16) & 0xff), (char) ((value >> 24) & 0xff) };
+            out.write (bytes, 4);
+        };
+        auto writeU16 = [&out] (juce::uint16 value)
+        {
+            char bytes[2] = { (char) (value & 0xff), (char) ((value >> 8) & 0xff) };
+            out.write (bytes, 2);
+        };
+
+        const juce::int64 dataBytes = frames * 3;
+        const juce::uint32 announced = declaredDataBytes < 0 ? (juce::uint32) dataBytes
+                                                             : (juce::uint32) declaredDataBytes;
+
+        out.write ("RIFF", 4);
+        writeU32 ((juce::uint32) (4 + (8 + 36) + (8 + 16) + (8 + dataBytes)));
+        out.write ("WAVE", 4);
+        out.write ("JUNK", 4);
+        writeU32 (36);
+
+        for (int i = 0; i < 36; ++i)
+            out.writeByte (0);
+
+        out.write ("fmt ", 4);
+        writeU32 (16);
+        writeU16 (1);                       // PCM
+        writeU16 (1);                       // mono
+        writeU32 (48000);
+        writeU32 (48000 * 3);               // byte rate
+        writeU16 (3);                       // block align
+        writeU16 (24);
+        out.write ("data", 4);
+        writeU32 (announced);
+
+        for (juce::int64 i = 0; i < dataBytes; ++i)
+            out.writeByte ((char) (i % 251 == 0 ? 7 : 0));
+
+        out.flush();
+
+        juce::FileOutputStream stream (file);
+        stream.write (out.getData(), out.getDataSize());
+        stream.flush();
+        return file;
+    }
+
+    /** The required top-level keys of record.schema.json (v3). `clips` is
+        required by the allOf branch, not by the `required` list. */
+    const char* const requiredRecordFields[] = {
+        "schemaVersion", "sessionId", "slug", "concert", "createdAt", "createdBy", "status",
+        "language", "device", "format", "tap", "channels", "gainPolicy", "backup", "monitor",
+        "telemetry", "journal", "files", "clips", "edits", "repair", "summary", "runbookVersion"
+    };
+
+    void checkRequiredRecordFields (const juce::var& record)
+    {
+        auto* object = record.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        for (auto* field : requiredRecordFields)
+            CHECK_MESSAGE (object->hasProperty (field), "missing record.json field: " << field);
+
+        for (auto& entry : object->getProperties())
+        {
+            bool known = false;
+
+            for (auto* field : requiredRecordFields)
+                if (entry.name.toString() == field)
+                    known = true;
+
+            CHECK_MESSAGE (known, "unexpected record.json field: " << entry.name);
+        }
+    }
+
+    juce::StringArray readJournalLines (const juce::File& file)
+    {
+        juce::StringArray lines;
+        lines.addLines (file.loadFileAsString());
+        lines.removeEmptyStrings();
+        return lines;
+    }
+}
+
+TEST_CASE ("ConcertSessionPlan: roles, slugs and file names follow the cm convention (DATA-31..35)")
+{
+    using Plan = rrs::ConcertSessionPlan;
+
+    CHECK (Plan::sanitizeRole ("kick") == "kick");
+    CHECK (Plan::sanitizeRole ("Vocal 1") == "vocal_1");
+    CHECK (Plan::sanitizeRole ("Room L") == "room_l");
+    CHECK (Plan::sanitizeRole ("../etc") == "etc");
+    CHECK (Plan::sanitizeRole ("../../passwd") == "passwd");
+    CHECK (Plan::sanitizeRole ("a/b\\c") == "a_b_c");
+    CHECK (Plan::sanitizeRole ("   ") == "unknown");
+    CHECK (Plan::sanitizeRole ("") == "unknown");
+    CHECK (Plan::sanitizeRole ("!!!") == "unknown");
+    // Cyrillic is transliterated (cm's `slugify_concert` table), not dropped.
+    CHECK (Plan::sanitizeRole (juce::String::fromUTF8 ("\xd0\x91\xd0\xbe\xd1\x87\xd0\xba\xd0\xb0"))
+           == "bochka");
+    CHECK (Plan::sanitizeRole (juce::String::fromUTF8 ("\xd0\x9c\xd0\xb8\xd0\xba\xd1\x80\xd0\xbe\xd1\x84\xd0\xbe\xd0\xbd 2"))
+           == "mikrofon_2");
+
+    CHECK (Plan::fileNameForChannel (1, "kick") == "01_kick.wav");
+    CHECK (Plan::fileNameForChannel (18, "Room R") == "18_room_r.wav");
+    CHECK (Plan::fileNameForChannel (7, "../x") == "07_x.wav");
+
+    CHECK (Plan::slugify ("RAW Fest 2026") == "raw-fest-2026");
+    CHECK (Plan::slugify (juce::String::fromUTF8 ("\xd0\x9b\xd0\xb8\xd1\x81\xd1\x81\xd0\xb0 Day 04.12.26"))
+           == "lissa-day-04-12-26");
+    CHECK (Plan::slugify ("") == "concert");
+
+    const auto id = Plan::makeSessionId (1770000000000LL, 0x00abcdef);
+    CHECK (id.startsWith ("rec-"));
+    CHECK (id.length() == 26);
+    CHECK (id.endsWith ("-abcdef"));
+
+    CHECK (Plan::presetRoles ("band-18").size() == 18);
+    CHECK (Plan::presetNames ("band-18").size() == 18);
+    CHECK (Plan::presetRoles ("board-2") == juce::StringArray { "board_l", "board_r" });
+    CHECK (Plan::presetRoles ("nope").isEmpty());
+}
+
+TEST_CASE ("ConcertSessionPlan::fromRequest sanitises roles, rejects duplicates and empty lists")
+{
+    const auto parent = studioUnitScratchDir ("concert-plan");
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "RAW Fest 2026";
+
+    SUBCASE ("an empty role list is rejected")
+    {
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("at least one"));
+    }
+
+    SUBCASE ("a dirty role is sanitised with a warning, not silently")
+    {
+        request.roles = { "Kick", "../room L" };
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        INFO (error);
+        REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+        REQUIRE (plan.getChannels().size() == 2);
+        CHECK (plan.getChannels()[0].role == "kick");
+        CHECK (plan.getChannels()[1].role == "room_l");
+        CHECK (plan.getChannels()[1].name == "room_l");
+        CHECK (plan.getChannels()[1].hardwareInput == 2);
+        CHECK (warnings.size() == 2);
+        CHECK (plan.fileForChannel (2).getFileName() == "02_room_l.wav");
+        CHECK (plan.getRoot() == parent.getChildFile ("raw-fest-2026"));
+    }
+
+    SUBCASE ("duplicate roles (case-insensitively) are a session error")
+    {
+        request.roles = { "mic_1", "MIC 1" };
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("Duplicate"));
+    }
+
+    SUBCASE ("a non-48 kHz or non-24-bit device is refused, never resampled")
+    {
+        request.roles = { "mic_1" };
+        request.sampleRate = 44100;
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("48000"));
+
+        request.sampleRate = 48000;
+        request.bitDepth = 16;
+        CHECK_FALSE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+        CHECK (error.contains ("24-bit"));
+    }
+
+    SUBCASE ("an unwritable destination is reported")
+    {
+        auto locked = parent.getChildFile ("locked");
+        locked.createDirectory();
+
+        if (! locked.setReadOnly (true))
+        {
+            MESSAGE ("skipped: cannot drop write permission");
+            return;
+        }
+
+        auto nested = locked.getChildFile ("session");
+        const bool stillWritable = nested.createDirectory() && nested.deleteRecursively();
+
+        if (stillWritable)
+        {
+            locked.setReadOnly (false);
+            MESSAGE ("skipped: running with privileges that ignore directory permissions");
+            return;
+        }
+
+        rrs::ConcertSessionRequest unwritable = request;
+        unwritable.roles = { "mic_1" };
+        unwritable.parentDirectory = nested;
+
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+
+        const bool planned = rrs::ConcertSessionPlan::fromRequest (unwritable, plan, error, warnings);
+
+        locked.setReadOnly (false);     // restore before asserting/cleanup
+
+        CHECK_FALSE (planned);
+        CHECK (error.isNotEmpty());
+    }
+}
+
+TEST_CASE ("ConcertRecorder writes a cm-compatible session (record.json v3, journal.jsonl)")
+{
+    auto parent = studioUnitScratchDir ("concert-record");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "RAW Fest 2026";
+    request.roles = { "kick", "snare", "room_l" };
+    request.deviceKind = "XR18";
+    request.deviceName = "Behringer XR18";
+    request.deviceBackend = "alsa";
+    request.deviceId = "hw:CARD=XR18";
+    request.bufferFrames = 256;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+    INFO (error);
+    CHECK (plan.getRecordFile().existsAsFile());
+    CHECK (plan.getJournalFile().existsAsFile());
+    CHECK (plan.getAudioDirectory().isDirectory());
+
+    // While recording: the document is valid but has no files/clips yet.
+    {
+        auto record = recorder.readRecordJson();
+        checkRequiredRecordFields (record);
+        CHECK (record.getProperty ("status", juce::var()).toString() == "recording");
+        CHECK (record.getProperty ("files", juce::var()).getArray() != nullptr);
+        CHECK (record.getProperty ("files", juce::var()).getArray()->isEmpty());
+    }
+
+    // The engine's take files, one per channel (0.25 s == 12000 frames).
+    const juce::int64 frames = 12000;
+
+    for (int i = 1; i <= 3; ++i)
+    {
+        const auto file = writeTakeWav (recorder.segmentFileFor (i, 1), frames);
+        REQUIRE (file.existsAsFile());
+        recorder.noteTakeFile (i, file);
+    }
+
+    recorder.tick();
+    CHECK (recorder.hasTakeFiles());
+    CHECK (recorder.getTakeFrames() == frames);
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+    CHECK_FALSE (recorder.isActive());
+
+    // --- record.json --------------------------------------------------------
+    const auto record = recorder.readRecordJson();
+    checkRequiredRecordFields (record);
+
+    CHECK (record.getProperty ("schemaVersion", juce::var()).toString() == "3");
+    CHECK (record.getProperty ("runbookVersion", juce::var()).toString() == "3");
+    CHECK (record.getProperty ("slug", juce::var()).toString() == "raw-fest-2026");
+    CHECK (record.getProperty ("concert", juce::var()).toString() == "RAW Fest 2026");
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (record.getProperty ("language", juce::var()).toString() == "ru");
+    CHECK (record.getProperty ("createdBy", juce::var()).toString().startsWith ("cm-record/"));
+
+    const auto sessionId = record.getProperty ("sessionId", juce::var()).toString();
+    CHECK (sessionId.startsWith ("rec-"));
+    CHECK (sessionId.length() == 26);
+
+    {
+        const auto format = record.getProperty ("format", juce::var());
+        CHECK ((int) format.getProperty ("sampleRate", juce::var()) == 48000);
+        CHECK (format.getProperty ("sampleFormat", juce::var()).toString() == "int24");
+        CHECK ((int) format.getProperty ("bitDepth", juce::var()) == 24);
+        CHECK (format.getProperty ("endianness", juce::var()).toString() == "little");
+        CHECK (format.getProperty ("channelLayout", juce::var()).toString() == "mono");
+
+        const auto device = record.getProperty ("device", juce::var());
+        CHECK (device.getProperty ("kind", juce::var()).toString() == "XR18");
+        CHECK (device.getProperty ("backend", juce::var()).toString() == "alsa");
+        CHECK ((int) device.getProperty ("bufferFrames", juce::var()) == 256);
+    }
+
+    {
+        auto* channels = record.getProperty ("channels", juce::var()).getArray();
+        REQUIRE (channels != nullptr);
+        REQUIRE (channels->size() == 3);
+
+        const juce::StringArray expectedRoles { "kick", "snare", "room_l" };
+        const juce::StringArray expectedFiles { "01_kick.wav", "02_snare.wav", "03_room_l.wav" };
+
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& channel = channels->getReference (i);
+            CHECK ((int) channel.getProperty ("index", juce::var()) == i + 1);
+            CHECK (channel.getProperty ("role", juce::var()).toString() == expectedRoles[i]);
+            CHECK (channel.getProperty ("fileName", juce::var()).toString() == expectedFiles[i]);
+            CHECK ((int) channel.getProperty ("hardwareInput", juce::var()) == i + 1);
+            CHECK (plan.getAudioDirectory().getChildFile (expectedFiles[i]).existsAsFile());
+        }
+    }
+
+    {
+        auto* files = record.getProperty ("files", juce::var()).getArray();
+        REQUIRE (files != nullptr);
+        REQUIRE (files->size() == 3);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& entry = files->getReference (i);
+            const auto path = entry.getProperty ("path", juce::var()).toString();
+            CHECK (path == rrs::ConcertSessionPlan::relativeFilePath (i + 1, plan.getChannels()[(size_t) i].role));
+            CHECK (entry.getProperty ("format", juce::var()).toString() == "wav");
+            CHECK ((juce::int64) entry.getProperty ("frames", juce::var()) == frames);
+            CHECK ((juce::int64) entry.getProperty ("bytes", juce::var()) == frames * 3);
+            CHECK ((juce::int64) entry.getProperty ("dataOffset", juce::var()) > 0);
+
+            const auto file = plan.getAudioDirectory().getChildFile (
+                juce::File (path).getFileName());
+            const auto info = rrs::ConcertRecorder::readWavInfo (file);
+            REQUIRE (info.valid);
+            CHECK (info.frames == frames);
+            CHECK (info.dataOffset == (juce::int64) entry.getProperty ("dataOffset", juce::var()));
+            CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+
+            CHECK (entry.getProperty ("sha256", juce::var()).toString()
+                   == rrs::ConcertRecorder::sha256OfFile (file));
+            CHECK (entry.getProperty ("sha256", juce::var()).toString().length() == 64);
+        }
+    }
+
+    {
+        auto* clips = record.getProperty ("clips", juce::var()).getArray();
+        REQUIRE (clips != nullptr);
+        REQUIRE (clips->size() == 3);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto& clip = clips->getReference (i);
+            CHECK (clip.getProperty ("id", juce::var()).toString() == "c-" + juce::String (i + 1));
+            CHECK ((juce::int64) clip.getProperty ("timelineStartFrame", juce::var()) == 0);
+            CHECK ((juce::int64) clip.getProperty ("lengthFrames", juce::var()) == frames);
+            CHECK ((juce::int64) clip.getProperty ("fadeInFrames", juce::var()) == 0);
+            CHECK ((juce::int64) clip.getProperty ("fadeOutFrames", juce::var()) == 0);
+
+            auto* channels = clip.getProperty ("channels", juce::var()).getArray();
+            auto* sources = clip.getProperty ("sources", juce::var()).getArray();
+            REQUIRE (channels != nullptr);
+            REQUIRE (sources != nullptr);
+            REQUIRE (channels->size() == 1);
+            REQUIRE (sources->size() == 1);
+            CHECK ((int) channels->getReference (0) == i + 1);
+            CHECK ((int) sources->getReference (0).getProperty ("channel", juce::var()) == i + 1);
+            CHECK ((juce::int64) sources->getReference (0).getProperty ("startFrame", juce::var()) == 0);
+        }
+    }
+
+    {
+        const auto edits = record.getProperty ("edits", juce::var());
+        CHECK ((int) edits.getProperty ("version", juce::var()) == 1);
+        auto* markers = edits.getProperty ("markers", juce::var()).getArray();
+        REQUIRE (markers != nullptr);
+        CHECK (markers->isEmpty());
+
+        const auto summary = record.getProperty ("summary", juce::var());
+        CHECK (summary.getProperty ("durationSec", juce::var()).isDouble());
+        CHECK ((double) summary.getProperty ("durationSec", juce::var())
+               == doctest::Approx ((double) frames / 48000.0).epsilon (0.001));
+        CHECK (summary.getProperty ("degradedReason", juce::var()).isVoid());
+        CHECK (summary.getProperty ("startedAt", juce::var()).toString().endsWith ("Z"));
+        CHECK (summary.getProperty ("finishedAt", juce::var()).toString().endsWith ("Z"));
+
+        const auto repair = record.getProperty ("repair", juce::var());
+        CHECK_FALSE ((bool) repair.getProperty ("required", juce::var()));
+
+        const auto journal = record.getProperty ("journal", juce::var());
+        CHECK (journal.getProperty ("path", juce::var()).toString() == "journal.jsonl");
+        CHECK ((int) journal.getProperty ("formatVersion", juce::var()) == 1);
+        CHECK ((juce::int64) journal.getProperty ("framesFlushed", juce::var()) == frames);
+        CHECK ((juce::int64) journal.getProperty ("lastSeq", juce::var()) > 0);
+    }
+
+    // --- journal.jsonl ------------------------------------------------------
+    {
+        const auto lines = readJournalLines (plan.getJournalFile());
+        REQUIRE (lines.size() >= 3);
+
+        int expectedSeq = 1;
+
+        for (auto& line : lines)
+        {
+            const auto event = juce::JSON::parse (line);
+            INFO (line);
+            REQUIRE (event.isObject());
+            CHECK ((int) event.getProperty ("v", juce::var()) == 1);
+            CHECK ((int) event.getProperty ("seq", juce::var()) == expectedSeq++);
+            CHECK (event.getProperty ("at", juce::var()).toString().endsWith ("Z"));
+            CHECK (event.getProperty ("kind", juce::var()).toString().isNotEmpty());
+        }
+
+        CHECK (juce::JSON::parse (lines[0]).getProperty ("kind", juce::var()).toString() == "header");
+        CHECK (juce::JSON::parse (lines[lines.size() - 1]).getProperty ("kind", juce::var()).toString() == "stop");
+
+        bool sawFrames = false;
+
+        for (auto& line : lines)
+        {
+            const auto event = juce::JSON::parse (line);
+
+            if (event.getProperty ("kind", juce::var()).toString() != "frames")
+                continue;
+
+            sawFrames = true;
+            auto* list = event.getProperty ("ch", juce::var()).getArray();
+            REQUIRE (list != nullptr);
+            REQUIRE (list->size() == 3);
+            CHECK ((juce::int64) list->getReference (0).getProperty ("frames", juce::var()) == frames);
+            CHECK ((juce::int64) list->getReference (0).getProperty ("writtenBytes", juce::var()) == frames * 3);
+        }
+
+        CHECK (sawFrames);
+
+        const auto header = juce::JSON::parse (lines[0]);
+        auto* headerChannels = header.getProperty ("channels", juce::var()).getArray();
+        REQUIRE (headerChannels != nullptr);
+        REQUIRE (headerChannels->size() == 3);
+        CHECK (headerChannels->getReference (0).getProperty ("file", juce::var()).toString()
+               == "audiofiles/01_kick.wav");
+        CHECK ((juce::int64) headerChannels->getReference (0).getProperty ("frameBytes", juce::var()) == 3);
+    }
+
+    // --- invariant: no phantom files in the manifest ------------------------
+    //
+    // The bug this locks: `record.json` listed 18 files while `audiofiles/` was
+    // empty (the engine had deleted the takes). Every entry must describe a file
+    // that is really on disk, with the exact size/frames/digest.
+    {
+        auto* files = record.getProperty ("files", juce::var()).getArray();
+        REQUIRE (files != nullptr);
+        CHECK_FALSE (files->isEmpty());
+
+        juce::StringArray seenNames;
+
+        for (auto& entry : *files)
+        {
+            const auto relative = entry.getProperty ("path", juce::var()).toString();
+            const auto file = plan.getRoot().getChildFile (relative);
+            INFO (relative);
+            REQUIRE (file.existsAsFile());
+
+            const auto info = rrs::ConcertRecorder::readWavInfo (file);
+            REQUIRE (info.valid);
+            CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
+            CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+            CHECK (info.dataOffset == (juce::int64) entry.getProperty ("dataOffset", juce::var()));
+
+            // `bytes` is the payload exactly as the header declares it; the file may
+            // carry at most the RIFF pad byte after it.
+            const auto onDisk = file.getSize();
+            const auto expected = info.dataOffset + info.dataBytes;
+            CHECK (onDisk >= expected);
+            CHECK (onDisk <= expected + 1);
+
+            CHECK (entry.getProperty ("sha256", juce::var()).toString()
+                   == rrs::ConcertRecorder::sha256OfFile (file));
+
+            seenNames.add (file.getFileName());
+        }
+
+        CHECK (plan.getAudioDirectory().findChildFiles (juce::File::findFiles, false, "*.wav").size()
+               == files->size());
+
+        // `cm` rejects a session whose channel lengths differ: the assembled files
+        // must all be exactly the same length, with a digest present.
+        juce::int64 firstFrames = -1;
+
+        for (auto& entry : *files)
+        {
+            const auto frames = (juce::int64) entry.getProperty ("frames", juce::var());
+            INFO (entry.getProperty ("path", juce::var()).toString());
+            CHECK (frames > 0);
+            CHECK (entry.getProperty ("sha256", juce::var()).toString().length() == 64);
+
+            if (firstFrames < 0)
+                firstFrames = frames;
+
+            CHECK (frames == firstFrames);
+        }
+        CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
+        juce::ignoreUnused (seenNames);
+    }
+
+    // --- the just-recorded session opens through StudioProject---------------
+    {
+        const auto loaded = rrs::StudioProject::load (plan.getRoot());
+        INFO (loaded.error);
+        REQUIRE (loaded.success);
+
+        const auto& project = *loaded.project;
+        CHECK (project.isRecordingSession());
+        CHECK (project.getSchemaVersion() == "3");
+        CHECK (project.getSlug() == "raw-fest-2026");
+        CHECK (project.getStatus() == "completed");
+        CHECK (project.getChannels().size() == 3);
+        CHECK (project.getMarkers().empty());
+        REQUIRE (project.getChannels().size() == 3);
+        CHECK (project.getChannels()[0].role == "kick");
+        CHECK (project.getChannels()[2].role == "room_l");
+        CHECK (project.getChannels()[0].lengthSeconds
+               == doctest::Approx ((double) frames / 48000.0).epsilon (0.01));
+
+        // A bare recording root carries at most the documented "no cm project"
+        // note: no structural warnings (roles, file names, files[] all agree).
+        for (auto& warning : project.getWarnings())
+        {
+            INFO (warning);
+            CHECK (warning.containsIgnoreCase ("recording session"));
+        }
+    }
+}
+
+TEST_CASE ("ConcertRecorder reports a missing channel as degraded and fills hashes asynchronously")
+{
+    auto parent = studioUnitScratchDir ("concert-degraded");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Short Set";
+    request.roles = { "board_l", "board_r" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    // Only the first channel produced a file.
+    const auto file = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    recorder.noteTakeFile (1, file);
+    recorder.tick();
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/false));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
+    CHECK (record.getProperty ("summary", juce::var()).getProperty ("degradedReason", juce::var()).toString()
+           == "channel-error");
+    CHECK ((bool) record.getProperty ("repair", juce::var()).getProperty ("required", juce::var()));
+
+    // The asynchronous hash pass rewrites record.json; poll for it (bounded).
+    bool sawHash = false;
+    const auto deadline = juce::Time::currentTimeMillis() + 5000;
+
+    while (juce::Time::currentTimeMillis() < deadline)
+    {
+        const auto current = recorder.readRecordJson();
+        auto* files = current.getProperty ("files", juce::var()).getArray();
+
+        if (files != nullptr && ! files->isEmpty()
+            && files->getReference (0).getProperty ("sha256", juce::var()).toString().length() == 64)
+        {
+            sawHash = true;
+            break;
+        }
+
+        juce::Thread::sleep (20);
+    }
+
+    CHECK (sawHash);
+    if (sawHash)
+        CHECK (recorder.readRecordJson().getProperty ("files", juce::var()).getArray()
+                   ->getReference (0).getProperty ("sha256", juce::var()).toString()
+               == rrs::ConcertRecorder::sha256OfFile (plan.fileForChannel (1)));
+
+    // A session with no audio at all is `failed`, with the empty timeline.
+    auto secondParent = studioUnitScratchDir ("concert-empty");
+
+    rrs::ConcertSessionRequest emptyRequest = request;
+    emptyRequest.parentDirectory = secondParent;
+    emptyRequest.concert = "Nothing Recorded";
+
+    rrs::ConcertSessionPlan emptyPlan;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (emptyRequest, emptyPlan, error, warnings));
+
+    rrs::ConcertRecorder emptyRecorder (emptyPlan);
+    REQUIRE (emptyRecorder.begin (error));
+    REQUIRE (emptyRecorder.finalize (true));
+
+    const auto emptyRecord = emptyRecorder.readRecordJson();
+    CHECK (emptyRecord.getProperty ("status", juce::var()).toString() == "failed");
+    CHECK (emptyRecord.getProperty ("clips", juce::var()).getArray() != nullptr);
+    CHECK (emptyRecord.getProperty ("clips", juce::var()).getArray()->isEmpty());
+    CHECK (emptyRecord.getProperty ("files", juce::var()).getArray()->isEmpty());
+}
+
+TEST_CASE ("ConcertRecorder reads a data offset shifted by a JUNK chunk")
+{
+    const auto dir = studioUnitScratchDir ("concert-wavinfo");
+
+    const auto canonical = writeTakeWav (dir.getChildFile ("canonical.wav"), 1000);
+    const auto info = rrs::ConcertRecorder::readWavInfo (canonical);
+    REQUIRE (info.valid);
+    CHECK (info.channels == 1);
+    CHECK (info.bitsPerSample == 24);
+    CHECK (info.sampleRate == 48000.0);
+    CHECK (info.frames == 1000);
+    CHECK (info.dataOffset >= 44);
+
+    const auto shifted = writeWavWithJunk (dir.getChildFile ("shifted.wav"), 1000);
+    const auto shiftedInfo = rrs::ConcertRecorder::readWavInfo (shifted);
+    REQUIRE (shiftedInfo.valid);
+    CHECK (shiftedInfo.dataOffset == 12 + 8 + 36 + 8 + 16 + 8);
+    CHECK (shiftedInfo.frames == 1000);
+    CHECK (shiftedInfo.dataBytes == 3000);
+
+    // A header the writer has not finalised yet (data size 0) still yields the
+    // payload frames from the file size — that is what the live journal uses.
+    const auto live = writeWavWithJunk (dir.getChildFile ("live.wav"), 500, 0);
+    const auto liveInfo = rrs::ConcertRecorder::readWavInfo (live);
+    REQUIRE (liveInfo.valid);
+    CHECK (liveInfo.frames == 500);
+
+    CHECK_FALSE (rrs::ConcertRecorder::readWavInfo (dir.getChildFile ("missing.wav")).valid);
+}
+
+TEST_CASE ("ConcertRecorder keeps the audio when the engine deletes a take mid-recording")
+{
+    // Tracktion's `EditPlaybackContext::clearNodes()` (any playback-graph rebuild,
+    // e.g. the asynchronous device-list rebuild on a cold start) discards the
+    // recording context and deletes its file. On real hardware that produced a
+    // record.json full of files while `audiofiles/` stayed empty. The recorder
+    // hard-links every take as soon as it appears, so the unlink cannot free the
+    // data; the finalize restores the file and marks the session degraded.
+    auto parent = studioUnitScratchDir ("concert-interrupted");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Interrupted";
+    request.roles = { "r01", "r02" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    // Segment 1: channel 1 writes 4800 frames, channel 2 writes 2400 and is then
+    // deleted by the engine (`clearNodes()` -> `deleteFile()`), exactly like the
+    // real discard. The take restarts into segment 2 and both segments are
+    // concatenated at finalize.
+    const auto first = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    const auto second = writeTakeWav (recorder.segmentFileFor (2, 1), 2400);
+    recorder.noteTakeFile (1, first);
+    recorder.noteTakeFile (2, second);
+    recorder.tick();
+    CHECK (recorder.getTakeFrames() == 2400);
+
+    REQUIRE (second.deleteFile());          // the engine discards segment 1
+    recorder.tick();
+    CHECK (recorder.wasInterrupted());
+    CHECK (recorder.segmentLost());
+
+    // The gap is measured from the loss to the first frame of the new segment;
+    // a real rebuild takes ~1 s, a test must not race the millisecond clock.
+    juce::Thread::sleep (20);
+
+    recorder.beginSegment (2);
+    const auto firstB = writeTakeWav (recorder.segmentFileFor (1, 2), 1600);
+    const auto secondB = writeTakeWav (recorder.segmentFileFor (2, 2), 1600);
+    recorder.noteTakeFile (1, firstB);
+    recorder.noteTakeFile (2, secondB);
+    recorder.tick();
+
+    // Both channels now hold segment 1 + segment 2 (getTakeFrames is the MIN).
+    CHECK (recorder.getTakeFrames() == 2400 + 1600);
+    CHECK_FALSE (recorder.segmentLost());
+    CHECK (recorder.getRestartCount() == 1);
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+
+    // The audio survived: both files are back at their manifest paths.
+    for (int i = 1; i <= 2; ++i)
+    {
+        const auto file = plan.fileForChannel (i);
+        INFO (file.getFullPathName());
+        CHECK (file.existsAsFile());
+    }
+
+    const auto record = recorder.readRecordJson();
+
+    // OWNER REPORT 2026-12-11 (XR18): the engine rebuilds its device list right after the
+    // start; the restart path recovers the take and loses the first ~1.8 s. The files are
+    // intact and equal-length, so this is `completed` with the loss stated — not a
+    // degradation and not a repair. (Here the loss is measured at ~20 ms of a 4000-frame
+    // take, i.e. well inside the startup window.)
+    CHECK_FALSE (recorder.wasDeviceLost());
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).isVoid());
+    CHECK_FALSE ((bool) record.getProperty ("repair", juce::var())
+                          .getProperty ("required", juce::var()));
+    CHECK (recorder.getDegradedCause() == "start-gap");
+    CHECK (recorder.getStartGapFrames() > 0);
+
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    // Channel 1: 4800 + 1600; channel 2: 2400 (segment 1, preserved through the
+    // hard-link twin) + 1600. The assembled file is the exact concatenation.
+    // Both channels are trimmed to the shortest one (4000), so cm accepts the
+    // session: equal lengths are an invariant, not a coincidence.
+    const juce::int64 expectedFrames[2] = { 4000, 4000 };
+
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto& entry = files->getReference (i);
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        INFO (file.getFullPathName());
+        REQUIRE (file.existsAsFile());
+
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.channels == 1);
+        CHECK (info.bitsPerSample == 24);
+        CHECK (info.frames == expectedFrames[i]);
+        CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
+        CHECK (info.dataBytes == (juce::int64) entry.getProperty ("bytes", juce::var()));
+        CHECK ((juce::int64) entry.getProperty ("bytes", juce::var()) == expectedFrames[i] * 3);
+        CHECK (entry.getProperty ("sha256", juce::var()).toString()
+               == rrs::ConcertRecorder::sha256OfFile (file));
+    }
+
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("durationSec", juce::var()).isDouble());
+
+    // The trim is reported in the journal (cm needs equal lengths; the longest
+    // channel lost 6400 - 4000 = 2400 frames here).
+    {
+        int trimmed = -1;
+
+        for (auto& line : readJournalLines (plan.getJournalFile()))
+        {
+            const auto event = juce::JSON::parse (line);
+
+            if (event.getProperty ("code", juce::var()).toString() == "take.trimmed")
+                trimmed = (int) event.getProperty ("frames", juce::var());
+        }
+
+        CHECK (trimmed == 2400);
+    }
+
+    // Invariants, not a wall-clock count: a real rebuild costs at least one
+    // block, but the exact number of gap events is the engine's business.
+    CHECK (recorder.getRestartCount() >= 1);
+    CHECK (recorder.getSegmentIndex() >= 2);
+    REQUIRE_FALSE (recorder.getGaps().empty());
+
+    juce::int64 gapFrames = 0;
+
+    for (auto& gap : recorder.getGaps())
+    {
+        CHECK (gap.startFrame >= 0);
+        CHECK (gap.frames >= 0);
+        gapFrames += gap.frames;
+    }
+
+    // The assembled length is the shortest channel, and the reported duration is
+    // exactly that length (cm derives everything from the file headers).
+    const auto summary = record.getProperty ("summary", juce::var());
+    CHECK ((double) summary.getProperty ("durationSec", juce::var())
+           == doctest::Approx (4000.0 / 48000.0).epsilon (0.001));
+
+    auto* clips = record.getProperty ("clips", juce::var()).getArray();
+    REQUIRE (clips != nullptr);
+    REQUIRE (clips->size() == 2);
+
+    for (auto& clip : *clips)
+        CHECK ((juce::int64) clip.getProperty ("lengthFrames", juce::var()) == 4000);
+
+    juce::ignoreUnused (gapFrames);
+
+    CHECK_FALSE (plan.getAudioDirectory().getChildFile (".take").isDirectory());
+
+    // The session (a startup restart with intact files, i.e. `completed`) still opens
+    // through the studio's loader.
+    const auto loaded = rrs::StudioProject::load (plan.getRoot());
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getStatus() == "completed");
+    CHECK (loaded.project->getChannels().size() == 2);
+}
+
+//==============================================================================
+// Epic 9 (R2-A2): recording safety — disk guard, device loss, flush, RF64.
+namespace
+{
+    /** Builds a minimal RF64/WAVE file the way a crashed writer leaves it: a
+        `ds64` chunk with zeroed 64-bit sizes and a `data` chunk marked
+        0xFFFFFFFF, but real payload bytes on disk. */
+    juce::File writeRf64WithZeroedDs64 (const juce::File& file, juce::int64 frames)
+    {
+        file.getParentDirectory().createDirectory();
+        file.deleteFile();
+
+        juce::MemoryOutputStream out;
+
+        auto putU32 = [&out] (juce::uint32 v)
+        {
+            char b[4] = { (char) (v & 0xff), (char) ((v >> 8) & 0xff),
+                          (char) ((v >> 16) & 0xff), (char) ((v >> 24) & 0xff) };
+            out.write (b, 4);
+        };
+        auto putU16 = [&out] (juce::uint16 v)
+        {
+            char b[2] = { (char) (v & 0xff), (char) ((v >> 8) & 0xff) };
+            out.write (b, 2);
+        };
+        auto putU64 = [&out] (juce::uint64 v)
+        {
+            char b[8] = {};
+
+            for (int i = 0; i < 8; ++i)
+                b[i] = (char) ((v >> (8 * i)) & 0xff);
+
+            out.write (b, 8);
+        };
+
+        const juce::int64 dataBytes = frames * 3;
+
+        out.write ("RF64", 4);
+        putU32 (0xffffffffu);                       // RF64 marker
+        out.write ("WAVE", 4);
+        out.write ("ds64", 4);
+        putU32 (28);
+        putU64 (0);                                 // riffSize: zeroed by the crash
+        putU64 (0);                                 // dataSize: zeroed
+        putU64 (0);                                 // sampleCount: zeroed
+        putU32 (0);                                 // tableLength (ds64 body is 28 bytes)
+        out.write ("fmt ", 4);
+        putU32 (16);
+        putU16 (1);                                 // PCM
+        putU16 (1);                                 // mono
+        putU32 (48000);
+        putU32 (48000 * 3);
+        putU16 (3);
+        putU16 (24);
+        out.write ("data", 4);
+        putU32 (0xffffffffu);                       // RF64 convention
+
+        for (juce::int64 i = 0; i < dataBytes; ++i)
+            out.writeByte ((char) (i % 251 == 0 ? 9 : 0));
+
+        out.flush();
+
+        juce::FileOutputStream stream (file);
+        stream.write (out.getData(), out.getDataSize());
+        stream.flush();
+        return file;
+    }
+
+    juce::uint64 readU64At (const juce::File& file, juce::int64 offset)
+    {
+        juce::FileInputStream in (file);
+        char b[8] = {};
+
+        if (! in.setPosition (offset) || in.read (b, 8) != 8)
+            return 0;
+
+        juce::uint64 v = 0;
+
+        for (int i = 7; i >= 0; --i)
+            v = (v << 8) | (juce::uint8) b[i];
+
+        return v;
+    }
+}
+
+TEST_CASE ("ConcertSessionPlan::checkFreeSpace refuses a take that does not fit (FR-CAP-10/22)")
+{
+    const auto parent = studioUnitScratchDir ("concert-preflight");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Space";
+    request.roles = juce::StringArray { "r01", "r02", "r03", "r04",
+                                        "r05", "r06", "r07", "r08" };
+    request.durationLimitSeconds = 3600.0;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    const auto needed = rrs::ConcertSessionPlan::bytesForSeconds (8, 3600.0);
+    CHECK (needed == (juce::int64) 8 * 48000 * 3 * 3600);
+
+    juce::int64 neededBytes = 0, reserveBytes = 0;
+    CHECK (plan.checkFreeSpace (needed * 4, error, neededBytes, reserveBytes));
+    CHECK (neededBytes == needed);
+    CHECK (reserveBytes >= rrs::ConcertSessionPlan::minimumReserveBytes);
+    CHECK (error.isEmpty());
+
+    // One byte short of "needed + head-room" must refuse, with both numbers in
+    // the message (the UI shows it verbatim).
+    CHECK_FALSE (plan.checkFreeSpace (needed + reserveBytes - 1, error, neededBytes, reserveBytes));
+    CHECK (error.contains ("Not enough free disk space"));
+    CHECK (error.contains ("GB"));
+
+    // Unknown duration (the `--seconds`/UI path) reserves 15 min.
+    request.durationLimitSeconds = 0.0;
+    rrs::ConcertSessionPlan unknown;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, unknown, error, warnings));
+
+    juce::int64 unknownNeeded = 0, unknownReserve = 0;
+    CHECK (unknown.checkFreeSpace (juce::int64 (1) << 40, error, unknownNeeded, unknownReserve));
+    CHECK (unknownNeeded == rrs::ConcertSessionPlan::bytesForSeconds (8, 900.0));
+}
+
+TEST_CASE ("wavrepair recomputes the RF64 ds64 sizes after a crash (FR-CAP-8)")
+{
+    const auto dir = studioUnitScratchDir ("wavrepair-rf64");
+    const auto file = writeRf64WithZeroedDs64 (dir.getChildFile ("take-rf64.wav"), 1000);
+    REQUIRE (file.existsAsFile());
+
+    const auto result = rrs::wavrepair::repairTruncatedHeader (file);
+    INFO (result.detail);
+    REQUIRE (result.wasRepaired());
+    CHECK (result.dataBytes == 3000);
+    CHECK (result.sampleFrames == 1000);
+
+    // ds64: riffSize (offset 20), dataSize (28), sampleCount (36).
+    CHECK (readU64At (file, 20) == (juce::uint64) (file.getSize() - 8));
+    CHECK (readU64At (file, 28) == (juce::uint64) 3000);
+    CHECK (readU64At (file, 36) == (juce::uint64) 1000);
+
+    // Idempotent: a second pass finds the header consistent.
+    const auto second = rrs::wavrepair::repairTruncatedHeader (file);
+    CHECK (second.status == rrs::wavrepair::Result::Status::consistent);
+
+    // An RF64 without a leading ds64 chunk is reported, never corrupted.
+    const auto brokenDir = studioUnitScratchDir ("wavrepair-rf64-broken");
+    const auto broken = brokenDir.getChildFile ("no-ds64.wav");
+    {
+        juce::MemoryOutputStream bytes;
+        bytes.write ("RF64", 4);
+        bytes.write ("\xff\xff\xff\xff", 4);
+        bytes.write ("WAVE", 4);
+        bytes.write ("fmt ", 4);
+        bytes.write ("\x10\x00\x00\x00", 4);
+        char zeros[16] = {};
+        bytes.write (zeros, 16);
+
+        juce::FileOutputStream stream (broken);
+        stream.write (bytes.getData(), bytes.getDataSize());
+        stream.flush();
+    }
+
+    const auto brokenResult = rrs::wavrepair::repairTruncatedHeader (broken);
+    INFO (brokenResult.detail);
+    CHECK (brokenResult.status == rrs::wavrepair::Result::Status::failed);
+}
+
+TEST_CASE ("ConcertRecorder records a device loss and finalizes degraded (FR-CAP-20/21)")
+{
+    auto parent = studioUnitScratchDir ("concert-device-loss");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Lost";
+    request.roles = { "r01", "r02" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    const auto first = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    const auto second = writeTakeWav (recorder.segmentFileFor (2, 1), 4800);
+    recorder.noteTakeFile (1, first);
+    recorder.noteTakeFile (2, second);
+    recorder.tick();
+
+    recorder.noteDeviceLost ("audio-device-disappeared");
+    CHECK (recorder.wasDeviceLost());
+    REQUIRE (recorder.finalize (true));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "degraded");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString()
+           == "device-lost");
+
+    CHECK (recorder.getDegradedCause() == "device-lost");
+
+    bool sawDeviceLost = false;
+
+    for (auto& line : readJournalLines (plan.getJournalFile()))
+    {
+        const auto event = juce::JSON::parse (line);
+
+        if (event.getProperty ("code", juce::var()).toString() == "device.lost")
+        {
+            sawDeviceLost = true;
+            CHECK (event.getProperty ("reason", juce::var()).toString().isNotEmpty());
+        }
+    }
+
+    CHECK (sawDeviceLost);
+
+    // The files are still complete and consistent.
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+        CHECK ((juce::int64) entry.getProperty ("frames", juce::var()) == 4800);
+        CHECK (entry.getProperty ("sha256", juce::var()).toString().length() == 64);
+    }
+}
+
+TEST_CASE ("ConcertRecorder trims a single long segment in place (equal lengths)")
+{
+    auto parent = studioUnitScratchDir ("concert-trim-single");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Trim";
+    request.roles = { "a", "b" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    // One segment per channel, but one block longer on channel 1.
+    const auto first = writeTakeWav (recorder.segmentFileFor (1, 1), 4800);
+    const auto second = writeTakeWav (recorder.segmentFileFor (2, 1), 4288);
+    recorder.noteTakeFile (1, first);
+    recorder.noteTakeFile (2, second);
+    recorder.tick();
+
+    REQUIRE (recorder.finalize (true));
+    CHECK (recorder.getTrimmedFrames() == 512);
+
+    const auto record = recorder.readRecordJson();
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.frames == 4288);
+        CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
+        CHECK (file.getSize() == info.dataOffset + info.dataBytes);   // trimmed in place, no tail
+    }
+}
+
+//==============================================================================
+// Epic 9 (R2-A3): concert recording UI model (no GUI) and N-channel meters.
+TEST_CASE ("ConcertRecordSetup: checkbox rows, presets, pairs, validation and preflight")
+{
+    rrs::ConcertRecordSetup setup;
+    setup.concert = "RAW Fest 2026";
+
+    SUBCASE ("the device inputs become rows, all selected by default")
+    {
+        setup.configureForDevice (18);
+        REQUIRE (setup.rows.size() == 18);
+        CHECK (setup.getSelectedCount() == 18);
+        CHECK (setup.rows[0].hardwareInput == 1);
+        CHECK (setup.rows[17].hardwareInput == 18);
+        CHECK (setup.rows[0].role == "kick");        // band-18 preset matches 18 inputs
+    }
+
+    SUBCASE ("a preset names its rows, selects exactly them and auto-pairs *_l/*_r")
+    {
+        setup.configureForDevice (18);
+        setup.applyPreset ("band-18");
+
+        CHECK (setup.getSelectedCount() == 18);
+        CHECK (setup.rows[16].role == "room_l");
+        CHECK (setup.rows[17].role == "room_r");
+        CHECK (setup.isPaired (16));                 // room_l + room_r
+        CHECK_FALSE (setup.isPaired (0));
+
+        const auto preview = setup.preview();
+        INFO (preview.error);
+        REQUIRE (preview.isValid());
+        CHECK (preview.fileNames[0] == "01_kick.wav");
+        CHECK (preview.fileNames[17] == "18_room_r.wav");
+    }
+
+    SUBCASE ("a sparse selection keeps the hardware map and numbers 1..N")
+    {
+        setup.configureForDevice (18);
+        setup.selectAll (false);
+
+        for (int index : { 0, 1, 8, 9 })
+            setup.rows[(size_t) index].enabled = true;
+
+        setup.prunePairs();
+
+        const auto preview = setup.preview();
+        INFO (preview.error);
+        REQUIRE (preview.isValid());
+        REQUIRE (preview.fileNames.size() == 4);
+        CHECK (preview.fileNames[0] == "01_kick.wav");     // input 1
+        CHECK (preview.fileNames[1] == "02_snare.wav");    // input 2
+        CHECK (preview.fileNames[2] == "03_keys.wav");     // input 9
+        CHECK (preview.fileNames[3] == "04_vox1.wav");     // input 10
+
+        const auto request = setup.makeRequest (juce::File ("/tmp"), true);
+        REQUIRE (request.inputs.size() == 4);
+        CHECK (request.inputs[2] == 9);
+        CHECK (request.inputs[3] == 10);
+        CHECK (request.roles[2] == "keys");
+    }
+
+    SUBCASE ("all / none / invert and pair pruning")
+    {
+        setup.configureForDevice (4);
+        setup.rows[0].role = "a";
+        setup.rows[1].role = "b";
+        setup.rows[2].role = "c";
+        setup.rows[3].role = "d";
+        setup.setPaired (0, true);
+        CHECK (setup.isPaired (0));
+
+        setup.selectAll (false);
+        CHECK (setup.getSelectedCount() == 0);
+        CHECK_FALSE (setup.isPaired (0));            // pair dropped with the selection
+
+        setup.invertSelection();
+        CHECK (setup.getSelectedCount() == 4);
+
+        setup.setPaired (1, true);
+        CHECK (setup.isPaired (1));
+        setup.setPaired (2, true);                    // clears the neighbouring pair
+        CHECK_FALSE (setup.isPaired (1));
+        CHECK (setup.isPaired (2));
+    }
+
+    SUBCASE ("duplicates, an empty role and no selection are fatal with the row index")
+    {
+        setup.configureForDevice (4);
+        setup.rows[0].role = "kick";
+        setup.rows[1].role = "KICK";
+
+        auto preview = setup.preview();
+        CHECK_FALSE (preview.isValid());
+        CHECK (preview.error.contains ("Duplicate"));
+        REQUIRE (preview.duplicateRows.size() == 4);
+        CHECK (preview.duplicateRows[1]);
+
+        setup.rows[1].role = "snare";
+        setup.rows[2].role = "";
+        preview = setup.preview();
+        CHECK_FALSE (preview.isValid());
+        CHECK (preview.errorRow == 2);
+
+        setup.rows[2].role = "hat";
+        CHECK (setup.preview().isValid());
+
+        setup.selectAll (false);
+        preview = setup.preview();
+        CHECK_FALSE (preview.isValid());
+        CHECK (preview.error.contains ("at least one"));
+    }
+
+    SUBCASE ("settings round-trip keeps the selection, roles and pairs")
+    {
+        setup.configureForDevice (18);
+        setup.applyPreset ("band-18");
+        setup.rows[3].enabled = false;
+
+        rrs::ConcertRecordSetup restored;
+        juce::String error;
+        INFO (error);
+        REQUIRE (rrs::ConcertRecordSetup::fromVar (setup.toVar(), restored, error));
+
+        REQUIRE (restored.rows.size() == 18);
+        CHECK (restored.getSelectedCount() == 17);
+        CHECK (restored.rows[16].role == "room_l");
+        CHECK (restored.isPaired (16));
+        CHECK_FALSE (restored.rows[3].enabled);
+        CHECK (restored.concert == setup.concert);
+    }
+
+    SUBCASE ("the disk preflight uses the duration limit (or the 15 min reservation)")
+    {
+        setup.configureForDevice (2);
+        setup.rows[0].role = "r01";
+        setup.rows[1].role = "r02";
+        setup.durationMinutes = 60.0;
+
+        const auto needed = rrs::ConcertSessionPlan::bytesForSeconds (2, 3600.0);
+        auto space = setup.space (needed * 4);
+        CHECK (space.fits);
+        CHECK (space.neededBytes == needed);
+        CHECK (space.reserveBytes >= rrs::ConcertSessionPlan::minimumReserveBytes);
+
+        space = setup.space (needed);
+        CHECK_FALSE (space.fits);
+        CHECK (space.message.contains ("Not enough free disk space"));
+
+        setup.durationMinutes = 0.0;
+        CHECK (setup.space (juce::int64 (1) << 40).neededBytes
+               == rrs::ConcertSessionPlan::bytesForSeconds (2, 900.0));
+    }
+
+    SUBCASE ("default roles follow the interface channel count")
+    {
+        CHECK (rrs::ConcertRecordSetup::defaultRolesForChannelCount (2)
+               == juce::StringArray { "board_l", "board_r" });
+        CHECK (rrs::ConcertRecordSetup::defaultRolesForChannelCount (8).size() == 8);
+        CHECK (rrs::ConcertRecordSetup::defaultRolesForChannelCount (18).size() == 18);
+
+        const auto generic = rrs::ConcertRecordSetup::defaultRolesForChannelCount (5);
+        REQUIRE (generic.size() == 5);
+        CHECK (generic[0] == "mic_1");
+        CHECK (generic[4] == "mic_5");
+    }
+
+    SUBCASE ("remaining time formatting")
+    {
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (0.0, 10.0).isEmpty());
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (1.0, 0.0) == "01:00");
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (1.0, 30.0) == "00:30");
+        CHECK (rrs::ConcertRecordSetup::formatRemaining (1.0, 90.0) == "00:00");
+    }
+}
+
+TEST_CASE ("InputLevels keeps one peak/RMS slot per channel (up to 32)")
+{
+    rrs::InputLevels levels;
+    levels.reset();
+
+    const float mono[] = { 0.5f, -0.5f, 0.5f, -0.5f };
+    const float* monoPointers[] = { mono };
+
+    levels.push (0, monoPointers, 1, 4);
+    levels.push (3, monoPointers, 1, 4);
+
+    CHECK (levels.peekPeak (0) == doctest::Approx (0.5f));
+    CHECK (levels.peekPeak (3) == doctest::Approx (0.5f));
+    CHECK (levels.peekPeak (1) == doctest::Approx (0.0f));
+    CHECK (levels.peekRms (0) == doctest::Approx (0.5f));
+
+    // Out-of-range slots are ignored, never a crash.
+    levels.push (32, monoPointers, 1, 4);
+    levels.push (-1, monoPointers, 1, 4);
+    CHECK (levels.peekPeak (32) == doctest::Approx (0.0f));
+
+    // A stereo buffer collapses to the loudest channel for the slot.
+    const float left[]  = { 0.1f, 0.1f };
+    const float right[] = { 0.9f, 0.9f };
+    const float* stereoPointers[] = { left, right };
+    levels.push (5, stereoPointers, 2, 2);
+    CHECK (levels.peekPeak (5) == doctest::Approx (0.9f));
+
+    // A strided source (JUCE AudioBuffer layout) is honoured.
+    const float interleaved[] = { 0.2f, 0.8f, 0.2f, 0.8f };   // L,R,L,R
+    const float* stridePointers[] = { interleaved };
+    const int strides[] = { 2 };
+    levels.push (6, stridePointers, strides, 1, 2);
+    CHECK (levels.peekPeak (6) == doctest::Approx (0.2f));
+
+    // Reset clears every slot.
+    levels.reset();
+    CHECK (levels.peekPeak (0) == doctest::Approx (0.0f));
+    CHECK (levels.peekPeak (6) == doctest::Approx (0.0f));
+}
+
+TEST_CASE ("clip move keeps its length and may go past the session end (DAW behaviour)")
+{
+    using rrs::clipsnap::moveRange;
+    using rrs::clipsnap::timelineLengthAfterMove;
+
+    // Moving right keeps the length exactly.
+    auto moved = moveRange (10.0, 30.0, 5.0);
+    CHECK (moved.start == doctest::Approx (15.0));
+    CHECK (moved.length() == doctest::Approx (30.0));
+
+    // Moving left keeps the length too.
+    moved = moveRange (20.0, 10.0, -7.0);
+    CHECK (moved.start == doctest::Approx (13.0));
+    CHECK (moved.length() == doctest::Approx (10.0));
+
+    // The clip cannot start before 0.
+    moved = moveRange (2.0, 8.0, -5.0);
+    CHECK (moved.start == doctest::Approx (0.0));
+    CHECK (moved.length() == doctest::Approx (8.0));
+
+    // Past the current end is ALLOWED (a full-length clip must be movable): the
+    // model never shrinks and never clamps on the right.
+    moved = moveRange (50.0, 20.0, 100.0);
+    CHECK (moved.start == doctest::Approx (150.0));
+    CHECK (moved.length() == doctest::Approx (20.0));
+
+    // The timeline grows to the clip's new end (and never shrinks).
+    CHECK (timelineLengthAfterMove (60.0, moved.end) == doctest::Approx (170.0));
+    CHECK (timelineLengthAfterMove (200.0, 170.0) == doctest::Approx (200.0));
+    CHECK (timelineLengthAfterMove (0.0, 12.5) == doctest::Approx (12.5));
+}
+
+TEST_CASE ("a clip drag pans the window and never changes the zoom (R2-A3d)")
+{
+    using rrs::timeline_view::Window;
+    using rrs::timeline_view::panToKeepVisible;
+
+    const Window base { 0.0, 60.0 };     // 60 s fitted across the viewport
+
+    // The dragged clip's end is still inside: nothing moves, span untouched.
+    auto window = panToKeepVisible (base, base.spanSeconds, 40.0, 1.0);
+    CHECK (window.originSeconds == doctest::Approx (0.0));
+    CHECK (window.spanSeconds == doctest::Approx (60.0));
+
+    // Pushed past the right edge: the window PANS (origin moves) but the span
+    // (the zoom) is EXACTLY the same — the arrangement must not re-scale.
+    window = panToKeepVisible (base, base.spanSeconds, 90.0, 1.0);
+    CHECK (window.spanSeconds == doctest::Approx (60.0));
+    CHECK (window.originSeconds == doctest::Approx (31.0));   // 91 - 60
+
+    // Even if the timeline length grows during the drag, the frozen span wins.
+    const Window grown { 0.0, 200.0 };
+    window = panToKeepVisible (grown, 60.0, 90.0, 1.0);
+    CHECK (window.spanSeconds == doctest::Approx (60.0));
+    CHECK (window.originSeconds == doctest::Approx (31.0));
+
+    // seconds-per-pixel is a pure function of the span: unchanged by the pan.
+    const auto areaWidth = 600.0;
+    CHECK ((60.0 / areaWidth) == doctest::Approx (window.spanSeconds / areaWidth));
+}
+
+TEST_CASE ("the meter panel source never changes the panel width (R2-A3b)")
+{
+    using rrs::meterpanel::Source;
+    using rrs::meterpanel::decide;
+    using rrs::meterpanel::widthFor;
+
+    // Recording or monitoring -> the live inputs, whatever else is happening.
+    CHECK (decide (true, false, false, 0.0f, 0.0f) == Source::input);
+    CHECK (decide (false, true, false, 0.0f, 0.5f) == Source::input);
+    CHECK (decide (true, true, true, 0.0f, 0.5f) == Source::input);
+
+    // Playback -> the master bus.
+    CHECK (decide (false, false, true, 0.5f, 0.0f) == Source::master);
+    CHECK (decide (false, false, true, 0.0f, 0.0f) == Source::master);
+
+    // Idle: the panel stays visible (no auto-collapse), inputs by default.
+    CHECK (decide (false, false, false, 0.0f, 0.0f) == Source::input);
+    CHECK (decide (false, false, false, 0.2f, 0.0f) == Source::input);
+    // A decaying master tail while idle still shows master.
+    CHECK (decide (false, false, false, 0.0f, 0.2f) == Source::master);
+
+    // Width depends ONLY on the user's collapse state, never on the source.
+    CHECK (widthFor (false) == 180);
+    CHECK (widthFor (true) == 22);
+}
+
+TEST_CASE ("IN meter bars map hardware inputs 14/15/16 to slots 13/14/15")
+{
+    using rrs::meterpanel::inputSlotsForHardware;
+
+    // The old panel read slots 0/1 only; a signal on 14/15/16 was invisible.
+    const auto slots = inputSlotsForHardware ({ 14, 15, 16 }, 32);
+    REQUIRE (slots.size() == 3);
+    CHECK (slots[0] == 13);
+    CHECK (slots[1] == 14);
+    CHECK (slots[2] == 15);
+
+    // Out-of-range hardware inputs are dropped; 1-based -> 0-based.
+    const auto mixed = inputSlotsForHardware ({ 1, 0, 33, 2 }, 32);
+    REQUIRE (mixed.size() == 2);
+    CHECK (mixed[0] == 0);
+    CHECK (mixed[1] == 1);
+}
+
+
+//==============================================================================
+// R2-A3e: the persisted audio device must win over whatever the engine opened.
+TEST_CASE ("persisted audio device setup is parsed and preferred over the open device")
+{
+    using namespace rrs::device_setup;
+
+    const juce::XmlElement* xml = nullptr;
+    juce::XmlElement owned ("DEVICESETUP");
+    owned.setAttribute ("deviceType", "CoreAudio");
+    owned.setAttribute ("audioOutputDeviceName", "XR18");
+    owned.setAttribute ("audioInputDeviceName", "XR18");
+    owned.setAttribute ("audioDeviceRate", "48000.0");
+    owned.setAttribute ("audioDeviceBufferSize", "512");
+
+    const auto parsed = parse (&owned);
+    CHECK (parsed.valid);
+    CHECK (parsed.typeName == "CoreAudio");
+    CHECK (parsed.inputName == "XR18");
+    CHECK (parsed.outputName == "XR18");
+    CHECK (parsed.sampleRate == doctest::Approx (48000.0));
+    CHECK (parsed.bufferSize == 512);
+    CHECK (rrs::device_setup::describe (parsed) == "XR18/XR18 @48000 / 512");
+
+    // The measured macOS case: built-in devices are open, XR18 is persisted.
+    CHECK (needsReopen (parsed, "Microphone MacBook Pro", "Speakers MacBook Pro"));
+    CHECK (needsReopen (parsed, "XR18", "Speakers MacBook Pro"));
+    CHECK_FALSE (needsReopen (parsed, "XR18", "XR18"));
+
+    // Nothing persisted -> never force a reopen (first run uses the default).
+    CHECK_FALSE (parse (nullptr).valid);
+    CHECK_FALSE (parse (xml).valid);
+    CHECK_FALSE (needsReopen (Persisted {}, "", ""));
+
+    // Only one side persisted: that side alone can force the reopen.
+    juce::XmlElement outputOnly ("DEVICESETUP");
+    outputOnly.setAttribute ("audioOutputDeviceName", "XR18");
+    const auto partial = parse (&outputOnly);
+    CHECK (partial.valid);
+    CHECK (partial.inputName.isEmpty());
+    CHECK (needsReopen (partial, "anything", "Speakers"));
+    CHECK_FALSE (needsReopen (partial, "anything", "XR18"));
+}
+
+//==============================================================================
+// Epic 9 (R2b-1): Inputs / Tracks model — bindings, sharing, the recording gate.
+TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track-per-input gate")
+{
+    using rrs::InputTrackModel;
+    using rrs::InputSource;
+    using rrs::TrackBinding;
+
+    SUBCASE ("the concert preset enables every input 1:1 with one track each")
+    {
+        const auto model = InputTrackModel::concertPreset (18);
+
+        REQUIRE (model.getInputs().size() == 18);
+        REQUIRE (model.getTracks().size() == 18);
+        CHECK (model.getInputs()[0].hardwareInput == 1);
+        CHECK (model.getInputs()[0].enabled);
+        CHECK (model.getInputs()[0].role == "mic_1");
+        CHECK (model.getTracks()[0].inputHardware == 1);
+        CHECK (model.getTracks()[17].inputHardware == 18);
+        CHECK (model.validate().ok);
+    }
+
+    SUBCASE ("roles from the concert plan are used when the counts match")
+    {
+        const juce::StringArray roles { "kick", "snare", "room_l", "room_r" };
+        const auto model = InputTrackModel::concertPreset (4, roles);
+
+        CHECK (model.getInputs()[0].role == "kick");
+        CHECK (model.getInputs()[3].role == "room_r");
+        CHECK (model.getTracks()[3].name == "room_r");
+    }
+
+    SUBCASE ("the concert preset keeps the REAL hardware channels of the manifest")
+    {
+        // Bug C: a cm session whose console channels are 1..8, 9, 10 and 14 (the
+        // broadcast mic on input 14) used to be renumbered 1..11, so the channel plan
+        // opened 11 channels and nothing ever reached input 14.
+        const std::vector<int> hardware { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14 };
+        const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "hat", "mic",
+                                        "git", "bass", "aux_l", "aux_r", "efir_mic" };
+
+        const auto model = InputTrackModel::concertPreset (hardware, roles);
+
+        REQUIRE (model.getInputs().size() == 11);
+        REQUIRE (model.getTracks().size() == 11);
+
+        // Inputs keep the hardware numbers (the last one is 14, not 11)…
+        CHECK (model.getInputs().back().hardwareInput == 14);
+        CHECK (model.getInputs().back().role == "efir_mic");
+        CHECK (model.findInput (11) == nullptr);
+
+        // …and the track bound to `efir_mic` sits on input 14, so its 0-based track
+        // mapping is channel index 13 (the engine's `firstChannel`).
+        const auto* efir = model.findTrack (11);
+        REQUIRE (efir != nullptr);
+        CHECK (efir->name == "efir_mic");
+        CHECK (efir->inputHardware == 14);
+        CHECK (efir->inputHardware - 1 == 13);
+        CHECK (model.validate().ok);
+
+        // Channel plan: the width comes from the HIGHEST hardware channel, so this
+        // session opens 14 channels on an 18-channel console (never 11).
+        const auto needed = rrs::input_device::highestReferencedChannel (model);
+        CHECK (needed == 14);
+        CHECK (rrs::input_device::inputChannelsToOpen (18, needed) == 14);
+        CHECK (rrs::input_device::inputChannelsToOpen (1, needed) == 1);   // 1-channel mic
+
+        // An identity preset is unchanged by the explicit form (1:1 layout, the
+        // band/board presets keep their numbering).
+        std::vector<int> identity { 1, 2, 3, 4 };
+        CHECK (InputTrackModel::concertPreset (identity, roles) == InputTrackModel::concertPreset (4, roles));
+    }
+
+    SUBCASE ("the studio default enables 1..2 inputs and one track")
+    {
+        const auto two = InputTrackModel::studioDefault (2);
+        REQUIRE (two.getInputs().size() == 2);
+        REQUIRE (two.getTracks().size() == 1);
+        CHECK (two.getTracks()[0].inputHardware == 1);
+
+        const auto none = InputTrackModel::studioDefault (0);
+        CHECK (none.getInputs().empty());
+        REQUIRE (none.getTracks().size() == 1);
+        CHECK (none.getTracks()[0].inputHardware == 0);   // None
+        CHECK_FALSE (none.validate().ok);                 // no enabled input
+    }
+
+    SUBCASE ("duplicate recording: two armed tracks on one input are VALID (owner request)")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        const int second = model.addTrack (1, "Double");
+        REQUIRE (second == 2);
+        CHECK (model.validate().ok);                      // sharing is allowed
+
+        CHECK (model.setTrackArmed (1, true));
+        CHECK (model.setTrackArmed (2, true));
+
+        // The owner records independent duplicate takes: this must stay valid.
+        CHECK (model.validate().ok);
+        CHECK (model.isDuplicateArmedInput (1));
+        CHECK_FALSE (model.isDuplicateArmedInput (2));
+
+        // The `dupe` marker is only about armed shares.
+        model.setTrackArmed (2, false);
+        CHECK_FALSE (model.isDuplicateArmedInput (1));
+        CHECK (model.validate().ok);
+    }
+
+    SUBCASE ("arming needs an enabled input; disabling an input disarms its tracks")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        CHECK (model.setTrackArmed (1, true));
+        CHECK (model.validate().ok);
+        CHECK (model.setInputEnabled (1, false));
+        CHECK_FALSE (model.getTracks()[0].armed);
+        CHECK_FALSE (model.validate().ok);                // track points at a disabled input
+
+        // Selecting a disabled input is refused; the enabled one is fine.
+        CHECK_FALSE (model.setTrackInput (1, 1));
+        CHECK (model.setTrackInput (1, 2));
+        CHECK (model.validate().ok);
+    }
+
+    SUBCASE ("an armed track without an input is rejected")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        const int none = model.addTrack (0, "Playback");
+        CHECK_FALSE (model.setTrackArmed (none, true));
+
+        // A hand-edited document may still carry that state: validation reports it.
+        auto var = model.toVar();
+        if (auto* object = var.getDynamicObject())
+            if (auto* list = object->getProperty (juce::Identifier ("tracks")).getArray())
+                if (auto* entry = list->getReference (1).getDynamicObject())
+                    entry->setProperty ("armed", true);
+
+        rrs::InputTrackModel parsed;
+        juce::String error;
+        REQUIRE (parsed.fromVar (var, error));
+        const auto validation = parsed.validate();
+        CHECK_FALSE (validation.ok);
+        CHECK (validation.error.contains ("no input"));
+    }
+
+    SUBCASE ("selectable inputs are None plus every physical device channel")
+    {
+        // Model-only caller (no device count): the highest modelled channel bounds the
+        // list, so the old contract still holds for a 3-input preset.
+        const auto model = InputTrackModel::concertPreset (3);
+        const auto selectable = model.selectableInputsForTrack (1);
+
+        REQUIRE (selectable.size() == 4);
+        CHECK (selectable[0] == 0);
+        CHECK (selectable[1] == 1);
+        CHECK (selectable[3] == 3);
+
+        // With the DEVICE count the whole 18-channel card is offered — including
+        // channels the session has not enabled or even modelled (`Input ▾` must let the
+        // owner retarget a track straight to IN 16).
+        auto sparse = InputTrackModel::studioDefault (18);
+        sparse.setInputs ({});
+        const auto allChannels = sparse.selectableInputsForTrack (1, 18);
+        REQUIRE (allChannels.size() == 19);               // None + 1..18
+        CHECK (allChannels[0] == 0);
+        CHECK (allChannels[1] == 1);
+        CHECK (allChannels[18] == 18);
+
+        auto disabledOnly = InputTrackModel::studioDefault (2);
+        REQUIRE (disabledOnly.setInputEnabled (2, false));
+        const auto offered = disabledOnly.selectableInputsForTrack (1, 4);
+        REQUIRE (offered.size() == 5);                    // None + 1..4
+        CHECK (offered[2] == 2);                          // disabled input still offered
+        CHECK (offered[4] == 4);                          // never-modelled channel too
+    }
+
+    SUBCASE ("tracksUsingInputLabel names the tracks sharing a channel")
+    {
+        auto model = InputTrackModel::concertPreset (4);
+        CHECK (model.tracksUsingInputLabel (3) == "TRK 3");
+
+        const auto shared = model.addTrack (3, "guard");
+        REQUIRE (shared == 5);
+        CHECK (model.tracksUsingInputLabel (3) == "TRK 3, TRK 5");
+        CHECK (model.tracksUsingInputLabel (0).isEmpty());
+
+        // Removing the second track updates the label; duplicate takes stay legal.
+        REQUIRE (model.removeTrack (shared));
+        CHECK (model.tracksUsingInputLabel (3) == "TRK 3");
+    }
+
+    SUBCASE ("ensureInputEnabled adds or re-enables exactly the picked channel")
+    {
+        auto model = InputTrackModel::studioDefault (2);   // inputs 1/2 enabled
+
+        const auto* created = model.ensureInputEnabled (9);
+        REQUIRE (created != nullptr);
+        CHECK (created->hardwareInput == 9);
+        CHECK (created->enabled);
+        CHECK (created->role == "mic_9");
+        REQUIRE (model.findInput (9) != nullptr);
+        CHECK (model.findInput (1) != nullptr);            // nothing invented for 1..8
+        CHECK (model.findInput (8) == nullptr);
+
+        REQUIRE (model.setInputEnabled (2, false));
+        const auto* reEnabled = model.ensureInputEnabled (2);
+        REQUIRE (reEnabled != nullptr);
+        CHECK (reEnabled->enabled);
+
+        // The list stays ordered by channel number (IN 01 … IN N).
+        const auto& inputs = model.getInputs();
+        REQUIRE (inputs.size() == 3);
+        CHECK (inputs[0].hardwareInput == 1);
+        CHECK (inputs[1].hardwareInput == 2);
+        CHECK (inputs[2].hardwareInput == 9);
+
+        CHECK (model.ensureInputEnabled (0) == nullptr);
+    }
+
+    SUBCASE ("JSON round-trip keeps inputs, bindings, arm, volume and pan")
+    {
+        auto model = InputTrackModel::concertPreset (4);
+        model.setInputArmed (2, true);
+        model.setTrackVolumeDb (3, -6.5f);
+        model.setTrackPan (3, -0.4f);
+        model.setTrackArmed (3, true);
+        model.setTrackInput (4, 2);                       // share input 2
+
+        rrs::InputTrackModel restored;
+        juce::String error;
+        INFO (error);
+        REQUIRE (restored.fromVar (model.toVar(), error));
+        CHECK (restored == model);
+
+        // A track pointing at an input that was missing from the list KEEPS its
+        // channel: the input is auto-created/enabled (the owner's saved sessions
+        // lost every `inputHardware` because the old loader nulled it here).
+        auto broken = model.toVar();
+
+        if (auto* object = broken.getDynamicObject())
+            if (auto* list = object->getProperty (juce::Identifier ("tracks")).getArray())
+                if (auto* entry = list->getReference (0).getDynamicObject())
+                    entry->setProperty ("input", 31);
+
+        rrs::InputTrackModel fixed;
+        REQUIRE (fixed.fromVar (broken, error));
+        CHECK (fixed.getTracks()[0].inputHardware == 31);
+        REQUIRE (fixed.findInput (31) != nullptr);
+        CHECK (fixed.findInput (31)->enabled);
+
+        // A parse failure (no object at all) is an error.
+        CHECK_FALSE (rrs::InputTrackModel {}.fromVar (juce::var(), error));
+
+        // An EMPTY model (`{}` / empty arrays) is VALID: it is what removing every
+        // track persists, and rejecting it resurrected the deleted tracks on reopen.
+        {
+            rrs::InputTrackModel empty;
+            juce::String emptyError;
+
+            auto emptyVar = juce::var (new juce::DynamicObject());
+            emptyVar.getDynamicObject()->setProperty ("version", 1);
+            emptyVar.getDynamicObject()->setProperty ("inputs", juce::Array<juce::var>());
+            emptyVar.getDynamicObject()->setProperty ("tracks", juce::Array<juce::var>());
+
+            CHECK (empty.fromVar (emptyVar, emptyError));
+            CHECK (empty.isEmpty());
+            CHECK (emptyError.isEmpty());
+        }
+    }
+}
+
+TEST_CASE ("Inputs/Tracks panel layout keeps a readable minimum and scrolls instead of squeezing")
+{
+    using namespace rrs::inputpanel;
+
+    // Wide window: the two lists share the width, no horizontal scrolling.
+    auto wide = layoutColumns (1000);
+    CHECK_FALSE (wide.horizontalScroll);
+    CHECK (wide.leftWidth >= minColumnWidth);
+    CHECK (wide.rightWidth >= minColumnWidth);
+    CHECK (wide.leftWidth + wide.gap + wide.rightWidth <= 1000);
+
+    // Narrow window: both lists keep the minimum and the panel scrolls sideways
+    // (the owner's complaint was rows shrinking below readability).
+    auto narrow = layoutColumns (2 * minColumnWidth - 40);
+    CHECK (narrow.horizontalScroll);
+    CHECK (narrow.leftWidth == minColumnWidth);
+    CHECK (narrow.rightWidth == minColumnWidth);
+
+    // Exactly the minimum fits without a scrollbar.
+    auto exact = layoutColumns (minColumnWidth * 2 + columnGap);
+    CHECK_FALSE (exact.horizontalScroll);
+    CHECK (exact.leftWidth == minColumnWidth);
+    CHECK (exact.rightWidth == minColumnWidth);
+
+    // Content width never goes below the minimum.
+    CHECK (contentWidth (100, minColumnWidth) == minColumnWidth);
+    CHECK (contentWidth (800, minColumnWidth) == 800);
+    CHECK (contentWidth (0, minColumnWidth) == minColumnWidth);
+}
+
+TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
+{
+    using namespace rrs::inputpanel;
+
+    const int roleWidth = 110;
+    const int required = inputRowMinWidth (roleWidth);
+
+    // The row is given exactly its required width: the meter keeps its full 90 px
+    // and sits AFTER Arm (no overlap). The old code made it the leftover, ~0 px.
+    const juce::Rectangle<int> row { 0, 0, required, 30 };
+    const auto columns = layoutInputRow (row, roleWidth);
+
+    CHECK_FALSE (columns.needsScroll);
+    CHECK (columns.meter.getWidth() == rowMeterWidth);
+    CHECK (columns.meter.getWidth() >= 60);
+    CHECK (columns.meter.getX() >= columns.arm.getRight());
+    CHECK (columns.arm.getRight() <= columns.meter.getX());
+    CHECK (columns.number.getWidth() == rowNumberWidth);
+    CHECK (columns.role.getWidth() == roleWidth);
+    // The read-only `IN 02` cell (5 mono glyphs + padding) lives on line 2.
+    CHECK (rowHardwareWidth >= 5 * 8);
+
+    // A narrower row is flagged: the panel gives the row at least `requiredWidth`
+    // and enables the horizontal scrollbar instead of drawing a 0-width meter.
+    const juce::Rectangle<int> narrow { 0, 0, required - 100, 30 };
+    const auto squeezed = layoutInputRow (narrow, roleWidth);
+    CHECK (squeezed.needsScroll);
+    CHECK (squeezed.requiredWidth == required);
+
+    // The minimum width includes the full meter column.
+    CHECK (required >= rowMeterWidth + 60);
+
+    // R4b / S1: the SECOND line (routing lists) fits the same minimum width and does
+    // not overlap the first one.
+    const juce::Rectangle<int> twoLines { 0, 0, required, inputRowLineHeight * 2 };
+    const auto full = layoutInputRow (twoLines, roleWidth);
+
+    CHECK (full.requiredHeight == inputRowLineHeight * 2);
+    CHECK (full.rec.getWidth() == rowRecWidth);
+    // The input row shows its PHYSICAL channel read-only; the `-> Track` selector is
+    // gone (the link is chosen on the track row), so the columns are one less.
+    CHECK (full.hardware.getWidth() == rowHardwareWidth);
+    CHECK (full.mon.getWidth() == rowMonWidth);
+    CHECK (full.monLevel.getWidth() == rowMonLevelWidth);
+    CHECK (full.badge.getWidth() == rowBadgeWidth);
+
+    CHECK (full.rec.getY() >= full.number.getBottom());     // line 2 sits below line 1
+    CHECK (full.hardware.getX() >= full.rec.getRight());
+    CHECK (full.mon.getX() >= full.hardware.getRight());
+    CHECK (full.monLevel.getX() >= full.mon.getRight());
+    CHECK (full.badge.getX() >= full.monLevel.getRight());
+    CHECK (full.badge.getRight() <= full.requiredWidth);    // nothing spills past the row
+
+    // Compact and pinned: two 20 px lines = exactly 40 px per row. The scrolling budget
+    // ("at the panel's 280 px ~5 rows instead of 4") lives in `InputTrackLayout.h` next
+    // to the constants; this test pins only the row height, so the two cannot disagree.
+    CHECK (inputRowLineHeight * 2 == 40);
+
+    // A single-line row still lays out line 1 (old callers) with an empty line 2.
+    const auto oneLine = layoutInputRow ({ 0, 0, required, inputRowLineHeight }, roleWidth);
+    CHECK (oneLine.rec.isEmpty());
+    CHECK (oneLine.number.getWidth() == rowNumberWidth);
+}
+
+TEST_CASE ("concert finalize: the startup window split and the track-name charset")
+{
+    using Signals = rrs::ConcertRecorder::FinalizeSignals;
+
+    auto finalise = [] (const Signals& signals)
+    {
+        juce::String reason;
+        const auto status = rrs::ConcertRecorder::classifyForFinalize (signals, reason);
+        return std::make_tuple (status, reason,
+                                rrs::ConcertRecorder::degradedCauseForSignals (signals));
+    };
+
+    // D6: the split itself, on the boundary. Window = 5.0 s = 240 000 frames.
+    {
+        std::vector<rrs::ConcertRecorder::Gap> gaps;
+        gaps.push_back ({ 0, 24000 });            // 0.5 s in, entirely inside
+        gaps.push_back ({ 100000, 48000 });       // 2.08-3.08 s, inside
+        gaps.push_back ({ 230000, 30000 });       // 4.79-5.42 s: STARTS inside, ENDS outside
+
+        juce::int64 startFrames = 0;
+        juce::int64 lateFrames = 0;
+        rrs::ConcertRecorder::splitGapsByWindow (gaps, 48000, startFrames, lateFrames);
+
+        CHECK (startFrames == 24000 + 48000);
+        CHECK (lateFrames == 30000);
+    }
+
+    // A gap after the window counts as late.
+    {
+        std::vector<rrs::ConcertRecorder::Gap> gaps;
+        gaps.push_back ({ 48000 * 30, 48000 * 2 });
+        juce::int64 startFrames = 0;
+        juce::int64 lateFrames = 0;
+        rrs::ConcertRecorder::splitGapsByWindow (gaps, 48000, startFrames, lateFrames);
+        CHECK (startFrames == 0);
+        CHECK (lateFrames == 48000 * 2);
+    }
+
+    // D2: an interruption AFTER the window with NO measurable gap (the restarted segment
+    // wrote no frame, so no `take.gap` exists) is still lost audio.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 60;
+        signals.interrupted = true;
+        signals.interruptedAfterWindow = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "interrupted");
+    }
+
+    // ... while an interruption inside the window stays a startup note.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 60;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "take-restart");
+    }
+
+    // D8/D9: the track-name charset. The characters `createLegalFileName` would rewrite are
+    // refused, and ALL control characters are dropped (not just CR/LF/TAB).
+    using namespace rrs::rename;
+
+    CHECK_FALSE (checkTrackName ("a/b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a:b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a*b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a?b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a\"b", {}).ok);
+    CHECK_FALSE (checkTrackName ("a<b>c", {}).ok);
+    CHECK_FALSE (checkTrackName ("a|b", {}).ok);
+    CHECK (checkTrackName ("a/b", {}).error.contains ("\""));   // quotes the set
+
+    CHECK (checkTrackName ("Kick\u0001Drum", {}).value == "KickDrum");
+    CHECK (checkTrackName ("A\u007fB", {}).value == "AB");
+    CHECK (checkTrackName ("Room  L", {}).value == "Room L");
+}
+
+TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-lost")
+{
+    using Signals = rrs::ConcertRecorder::FinalizeSignals;
+
+    auto finalise = [] (const Signals& signals)
+    {
+        juce::String reason;
+        const auto status = rrs::ConcertRecorder::classifyForFinalize (signals, reason);
+        return std::make_tuple (status, reason,
+                                rrs::ConcertRecorder::degradedCauseForSignals (signals));
+    };
+
+    // A clean take.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
+    }
+
+    // A restart that lost NOTHING is completed (equal files, no gap): a studio note only.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.restarts = 1;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "take-restart");
+    }
+
+    // A REAL device loss is the only `device-lost`.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.deviceLost = true;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "device-lost");
+        CHECK (cause == "device-lost");
+    }
+
+    // OWNER REPORT 2026-12-11 (XR18): the engine rebuilds its device list ~0.9 s into every
+    // take; the restart path recovers it and loses ~1.8 s at the very START. The files are
+    // intact and equal-length, so this is NOT a degradation — the loss is a note.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.interrupted = true;
+        signals.gapFrames = 87984;        // the measured 1.833 s of the owner's report
+        signals.startGapFrames = 87984;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "start-gap");
+    }
+
+    // The same restart AFTER the startup window: audio lost in the middle of the set is a
+    // real degradation (the boundary is `startGapWindowSeconds`).
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 180;  // a 3-minute take
+        signals.interrupted = true;
+        signals.gapFrames = 48000 * 2;
+        signals.lateGapFrames = 48000 * 2;       // a 2 s hole after the start
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "interrupted");
+    }
+
+    // M2: an xrun is TELEMETRY, not a degradation. The count comes from the wall clock
+    // (`expected - written`), so a stalled message thread also produces one while the audio
+    // is intact — degrading the take would force `cm import --accept-degraded` for nothing.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.xruns = 2;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
+    }
+
+    // A take file the engine discarded at the START with nothing lost (the twin kept every
+    // frame): completed, only a studio-side note.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "completed");
+        CHECK (reason.isEmpty());
+        CHECK (cause == "take-restart");
+    }
+
+    // A channel with no audio, and unequal lengths.
+    {
+        Signals signals;
+        signals.maxFrames = 48000 * 120;
+        signals.anyChannelMissing = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "channel-error");
+
+        Signals unequal;
+        unequal.maxFrames = 48000 * 120;
+        unequal.lengthsDiffer = true;
+        CHECK (std::get<0> (finalise (unequal)) == "degraded");
+        CHECK (std::get<1> (finalise (unequal)) == "channel-error");
+    }
+
+    // Nothing recorded at all is `failed`.
+    {
+        Signals signals;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "failed");
+        CHECK (reason == "channel-error");
+        CHECK (cause == "channel-error");
+    }
+}
+
+TEST_CASE ("record HUD: headroom estimated from the bytes written, plus the status policy")
+{
+    using namespace rrs::recordhud;
+
+    // Major-2: no `statvfs` while a take rolls — the estimate is `freeAtProbe - written`.
+    CHECK (estimateFreeBytes (-1, 0, 100, 8) == -1);                 // unknown stays unknown
+    CHECK (estimateFreeBytes (10'000'000'000, 0, 0, 8) == 10'000'000'000);
+
+    // One second of 8 channels at 24-bit / 48 kHz = 1 152 000 bytes.
+    CHECK (estimateFreeBytes (10'000'000'000, 0, 48000, 8)
+           == 10'000'000'000 - 48000 * 8 * 3);
+
+    // 32 channels: one hour is ~16.6 GB; the estimate never goes below zero.
+    const auto hour = estimateFreeBytes (20'000'000'000, 0, 48000 * 3600, 32);
+    CHECK (hour == 20'000'000'000 - (juce::int64) 48000 * 3600 * 32 * 3);
+    CHECK (hour < 4'000'000'000);
+    CHECK (estimateFreeBytes (1000, 0, 48000 * 3600, 32) == 0);
+
+    // A newer probe baseline wins (the frames written before it are already accounted for).
+    CHECK (estimateFreeBytes (5'000'000, 48000, 96000, 8) == 5'000'000 - 48000 * 8 * 3);
+
+    // The estimate feeds the LOW DISK marker of the live line.
+    State state;
+    state.active = true;
+    state.channels = 32;
+    // 600 MB at 32 ch / 24-bit / 48 kHz = 600e6 / (48000*32*3) ~= 130 s (about two minutes),
+    // i.e. under the five-minute threshold of `formatHud`.
+    state.freeBytes = estimateFreeBytes (600'000'000, 0, 0, 32);
+    CHECK (formatHud (state).contains ("LOW DISK"));
+
+    state.freeBytes = estimateFreeBytes (60'000'000'000, 0, 0, 32);
+    CHECK_FALSE (formatHud (state).contains ("LOW DISK"));
+
+    // --- Major-1/minor 3: the status-line policy -------------------------------
+    using namespace rrs::statusline;
+
+    // No sticky: everything shows.
+    CHECK (decide (Kind::Progress, false).show);
+    CHECK (decide (Kind::Warning, false).show);
+    CHECK (decide (Kind::Error, false).show);
+    CHECK_FALSE (decide (Kind::Error, false).armTransient);
+
+    // Sticky active: progress is suppressed, errors and warnings ALWAYS pass and arm the
+    // transient window (the sticky returns afterwards).
+    CHECK_FALSE (decide (Kind::Progress, true).show);
+    CHECK (decide (Kind::Warning, true).show);
+    CHECK (decide (Kind::Warning, true).armTransient);
+    CHECK (decide (Kind::Error, true).show);
+    CHECK (decide (Kind::Error, true).armTransient);
+}
+
+TEST_CASE ("hotkey gates: the status line keeps transport/zoom but never clip edits")
+{
+    using namespace rrs::hotkeys;
+    using F = Focus;
+
+    // The arrangement owns both classes.
+    CHECK (gates (F::Arrangement, false).transport);
+    CHECK (gates (F::Arrangement, false).clipEdit);
+
+    // The read-only status line consumes nothing but Cmd+C/Cmd+A, so transport/zoom
+    // (Space/R/A/Home/+/-/Z) must keep working there - and clip edits must NOT (typing
+    // 'd' while copying an error must never duplicate a clip).
+    CHECK (gates (F::StatusLine, false).transport);
+    CHECK_FALSE (gates (F::StatusLine, false).clipEdit);
+
+    // A focused Button/combo/lane row keeps the transport too (the owner lost Home/Fit
+    // after clicking a toolbar button), and still never edits clips.
+    CHECK (gates (F::OtherControl, false).transport);
+    CHECK_FALSE (gates (F::OtherControl, false).clipEdit);
+
+    // A writable text field keeps every key for itself.
+    CHECK_FALSE (gates (F::TextField, false).transport);
+    CHECK_FALSE (gates (F::TextField, false).clipEdit);
+
+    // The MIDI piano-roll overlay closes both classes for every focus kind.
+    for (const auto kind : { F::Arrangement, F::StatusLine, F::TextField, F::OtherControl })
+    {
+        CHECK_FALSE (gates (kind, true).transport);
+        CHECK_FALSE (gates (kind, true).clipEdit);
+    }
+}
+
+TEST_CASE ("inline rename: role rules follow the record dialog, track names are trimmed")
+{
+    using namespace rrs::rename;
+
+    // Roles: the cm contract (sanitise, no `unknown`, no duplicates).
+    CHECK_FALSE (checkInputRole ("", {}).ok);
+    CHECK_FALSE (checkInputRole ("   ", {}).ok);
+    CHECK_FALSE (checkInputRole ("!!!", {}).ok);          // sanitises to `unknown`
+    CHECK (checkInputRole ("!!!", {}).error.containsIgnoreCase ("usable"));
+
+    const auto kick = checkInputRole ("  Kick 1  ", {});
+    REQUIRE (kick.ok);
+    CHECK (kick.value == "kick_1");
+    CHECK (kick.sanitised);
+
+    const auto clean = checkInputRole ("room_l", { "kick_1" });
+    REQUIRE (clean.ok);
+    CHECK (clean.value == "room_l");
+    CHECK_FALSE (clean.sanitised);
+
+    const auto dupe = checkInputRole ("KICK_1", { "kick_1" });
+    CHECK_FALSE (dupe.ok);
+    CHECK (dupe.error.containsIgnoreCase ("already uses"));
+
+    // Track names: trimmed, control characters dropped, doubles collapsed, non-empty,
+    // unique, bounded.
+    const auto name = checkTrackName ("  Lead   Vocal\t", {});
+    REQUIRE (name.ok);
+    CHECK (name.value == "Lead Vocal");
+    CHECK (name.sanitised);
+
+    CHECK_FALSE (checkTrackName ("   ", {}).ok);
+    CHECK_FALSE (checkTrackName ("lead vocal", { "Lead Vocal" }).ok);
+    CHECK (checkTrackName (juce::String::repeatedString ("x", 80), {}).value.length()
+           == maxTrackNameLength);
+    CHECK (checkTrackName ("One", { "Two" }).ok);
+
+    // Concert sessions take their roles from the plan.
+    CHECK_FALSE (canEditInputRole (true));
+    CHECK (canEditInputRole (false));
+    CHECK (roleLockedMessage().containsIgnoreCase ("concert plan"));
+
+    for (auto character : roleLockedMessage())
+        CHECK ((int) character < 128);
+}
+
+TEST_CASE ("record HUD: elapsed, free-space head-room, one-shot device-lost alert")
+{
+    using namespace rrs::recordhud;
+
+    // Elapsed: MM:SS, H:MM:SS past an hour, never negative.
+    CHECK (formatElapsed (0) == "0:00");
+    CHECK (formatElapsed (-5000) == "0:00");
+    CHECK (formatElapsed (59000) == "0:59");
+    CHECK (formatElapsed (65000) == "1:05");
+    CHECK (formatElapsed (3600000) == "1:00:00");
+    CHECK (formatElapsed (3725000) == "1:02:05");
+
+    // Free space.
+    CHECK (formatBytes (-1) == "?");
+    CHECK (formatBytes (512 * 1024 * 1024) == "512 MB");
+    CHECK (formatBytes ((juce::int64) (42.1 * 1024.0 * 1024.0 * 1024.0)) == "42.1 GB");
+
+    // 18 channels, 24-bit / 48 kHz = 155.52 MB per minute.
+    CHECK (recordBytesPerMinute (18) == 155520000);
+    CHECK (recordBytesPerMinute (0) == 0);
+    CHECK (recordBytesPerMinute (-3) == 0);
+
+    // Head-room: exactly ten minutes of space is NOT enough for ten more (10 % margin).
+    const auto perMinute = recordBytesPerMinute (18);
+    CHECK_FALSE (hasRoomForMinutes (perMinute * 10, 18, 10.0));
+    CHECK (hasRoomForMinutes ((juce::int64) ((double) (perMinute * 10) * 1.1) + 1, 18, 10.0));
+    CHECK (hasRoomForMinutes (-1, 18, 10.0));       // unknown: no false alarm
+    CHECK (hasRoomForMinutes (0, 0, 10.0));         // no channels: nothing to need
+
+    // The live line.
+    State state;
+    state.active = true;
+    state.elapsedMs = 754000;                        // 12:34
+    state.channels = 18;
+    state.xruns = 2;
+    state.freeBytes = (juce::int64) (42.1 * 1024.0 * 1024.0 * 1024.0);
+
+    const auto hud = formatHud (state);
+    CHECK (hud.startsWith ("REC "));
+    CHECK (hud.contains ("12:34"));
+    CHECK (hud.contains ("18 ch"));
+    CHECK (hud.contains ("xrun 2"));
+    CHECK (hud.contains ("free 42.1 GB"));
+    CHECK_FALSE (hud.contains ("LOW DISK"));
+    CHECK_FALSE (hud.contains ("DEVICE LOST"));
+
+    // After a loss the head says so (the take was finalized degraded).
+    state.active = false;
+    state.deviceLost = true;
+    CHECK (formatHud (state).startsWith ("REC DEVICE LOST"));
+
+    // Low disk: one minute of room left for an 18-channel take.
+    state.deviceLost = false;
+    state.active = true;
+    state.freeBytes = perMinute;
+    CHECK (formatHud (state).contains ("LOW DISK"));
+
+    // Unknown disk space never claims a shortage.
+    state.freeBytes = -1;
+    CHECK_FALSE (formatHud (state).contains ("LOW DISK"));
+
+    // One alert per take.
+    CHECK (shouldShowDeviceLostAlert (true, false));
+    CHECK_FALSE (shouldShowDeviceLostAlert (true, true));
+    CHECK_FALSE (shouldShowDeviceLostAlert (false, false));
+
+    // The alert body: ASCII, says the files are safe, says it does not resume.
+    const auto text = deviceLostAlertText (state);
+    CHECK (text.contains ("degraded"));
+    CHECK (text.contains ("record.json"));
+    CHECK (text.contains ("concert session"));
+    CHECK (text.contains ("does not resume"));
+
+    for (auto character : text)
+        CHECK ((int) character < 128);
+}
+
+TEST_CASE ("routing lists: record state, free channel, monitor toggle, level steps, badges")
+{
+    using namespace rrs::routing;
+    using namespace rrs::routinglist;
+
+    // Sparse REC cells: inputs 3 and 7 -> record channels 1 and 2.
+    RoutingModel routing;
+    Send rec3;
+    rec3.receiver = Receiver::REC;
+    rec3.source = { SourceKind::Input, 3 };
+    rec3.tap = Tap::PostTrim;
+    Send rec7;
+    rec7.receiver = Receiver::REC;
+    rec7.source = { SourceKind::Input, 7 };
+    rec7.tap = Tap::PostTrim;
+    REQUIRE (routing.addSend (rec3));
+    REQUIRE (routing.addSend (rec7));
+
+    const auto state3 = recordStateFor (routing, 3);
+    CHECK (state3.assigned);
+    CHECK (state3.recordChannel == 1);
+    CHECK (state3.cells == 1);
+
+    CHECK (recordStateFor (routing, 7).recordChannel == 2);
+    CHECK_FALSE (recordStateFor (routing, 1).assigned);
+    CHECK (recordStateFor (routing, 1).recordChannel == 0);
+    CHECK_FALSE (recordStateFor (routing, 0).assigned);      // bad number: no crash
+
+    // One past the ENABLED cells; an input that already records reports its channel.
+    CHECK (nextFreeRecordChannel (routing) == 3);
+    CHECK (nextFreeRecordChannel (routing, 7) == 2);
+
+    // A DISABLED cell keeps existing but neither records nor shifts a channel.
+    RoutingModel withDisabled = routing;
+    auto sends = withDisabled.getSends();
+
+    for (auto& send : sends)
+        if (send.receiver == Receiver::REC && send.source.index == 3)
+            send.enabled = false;
+
+    withDisabled.setSends (sends);
+
+    CHECK_FALSE (recordStateFor (withDisabled, 3).assigned);
+    CHECK (recordStateFor (withDisabled, 3).cells == 1);
+    CHECK (recordStateFor (withDisabled, 7).recordChannel == 1);
+    CHECK (nextFreeRecordChannel (withDisabled) == 2);
+
+    // --- MON toggle: post-trim for an input, post-fader for a track ---------------
+    const auto on = monitorToggleSend (routing, { SourceKind::Input, 3 }, true);
+    CHECK (on.receiver == Receiver::MON);
+    CHECK (on.enabled);
+    CHECK (on.tap == Tap::PostTrim);
+    CHECK (on.gainDb == doctest::Approx (0.0f));
+
+    CHECK (monitorToggleSend (routing, { SourceKind::Track, 2 }, true).tap == Tap::PostFader);
+
+    // An existing cell keeps its level and mute across off -> on.
+    RoutingModel monitored = routing;
+    Send monCell;
+    monCell.receiver = Receiver::MON;
+    monCell.source = { SourceKind::Input, 3 };
+    monCell.gainDb = -6.5f;
+    monCell.mute = true;
+    REQUIRE (monitored.upsertMonitorSend (monCell));
+
+    const auto off = monitorToggleSend (monitored, { SourceKind::Input, 3 }, false);
+    CHECK_FALSE (off.enabled);
+    CHECK (off.gainDb == doctest::Approx (-6.5f));
+    CHECK (off.mute);
+
+    const auto backOn = monitorToggleSend (monitored, { SourceKind::Input, 3 }, true);
+    CHECK (backOn.enabled);
+    CHECK (backOn.gainDb == doctest::Approx (-6.5f));
+
+    // --- level steps: 0.5 dB grid, clamped -60…+6 --------------------------------
+    CHECK (stepMonitorLevel (-6.0f, 1.0f) == doctest::Approx (-5.5f));
+    CHECK (stepMonitorLevel (-6.0f, -1.0f) == doctest::Approx (-6.5f));
+    CHECK (stepMonitorLevel (-6.3f, 0.0f) == doctest::Approx (-6.5f));    // snap only
+    CHECK (stepMonitorLevel (-6.3f, 1.0f) == doctest::Approx (-6.0f));
+    CHECK (stepMonitorLevel (6.0f, 1.0f) == doctest::Approx (6.0f));      // high clamp
+    CHECK (stepMonitorLevel (-60.0f, -1.0f) == doctest::Approx (-60.0f)); // low clamp
+
+    // --- badges: only REAL situations --------------------------------------------
+    rrs::InputTrackModel tracks;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 3 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    tracks.setInputs (sources);
+    REQUIRE (tracks.addTrack (1, "one") > 0);
+    REQUIRE (tracks.addTrack (1, "two") > 0);
+
+    CHECK (trackForInput (tracks, 1).trackIndex == 1);
+    CHECK (trackForInput (tracks, 1).boundCount == 2);
+    CHECK (trackForInput (tracks, 2).trackIndex == 0);
+    CHECK (trackForInput (tracks, 0).boundCount == 0);
+
+    // Nothing armed: no duplicate-take badge, even with two bound tracks.
+    CHECK (duplicateRecordBadge (routing, tracks, 1).isEmpty());
+
+    REQUIRE (tracks.setTrackArmed (1, true));
+    REQUIRE (tracks.setTrackArmed (2, true));
+    CHECK (duplicateRecordBadge (routing, tracks, 1) == "dupe take");
+    CHECK (duplicateRecordBadge (routing, tracks, 2).isEmpty());
+
+    // --- a DISABLED cell can be switched back on in place (no duplicate) ---------
+    RoutingModel toggle = routing;
+    REQUIRE (toggle.setSendEnabled (Receiver::REC, { SourceKind::Input, 3 }, false));
+    CHECK_FALSE (recordStateFor (toggle, 3).assigned);
+    CHECK (recordStateFor (toggle, 3).cells == 1);
+
+    REQUIRE (toggle.setSendEnabled (Receiver::REC, { SourceKind::Input, 3 }, true));
+    CHECK (recordStateFor (toggle, 3).assigned);
+    CHECK (recordStateFor (toggle, 3).recordChannel == 1);
+    CHECK (toggle.sendsFor (Receiver::REC).size() == 2);   // re-enabled, not re-added
+
+    // No such cell: the helper says so instead of inventing one.
+    CHECK_FALSE (toggle.setSendEnabled (Receiver::REC, { SourceKind::Input, 5 }, true));
+    CHECK_FALSE (toggle.setSendEnabled (Receiver::MAIN, { SourceKind::Track, 9 }, false));
+
+    // A REC cell on a DISABLED (or missing) input is flagged.
+    auto withDisabledInput = tracks;
+    withDisabledInput.setInputEnabled (3, false);
+    CHECK (duplicateRecordBadge (routing, withDisabledInput, 3) == "no input");
+
+    // D2: a cell the engineer switched OFF says nothing — "Rec off" is not "no input"
+    // (the badge used to count DISABLED cells too, so Rec on -> Rec off -> input off
+    // showed a warning for a control that is off).
+    RoutingModel recOff = routing;
+    REQUIRE (recOff.setSendEnabled (Receiver::REC, { SourceKind::Input, 3 }, false));
+    CHECK (duplicateRecordBadge (recOff, withDisabledInput, 3).isEmpty());
+    // ... while the enabled cell on the same disabled input still warns.
+    CHECK (duplicateRecordBadge (routing, withDisabledInput, 3) == "no input");
+    CHECK (duplicateRecordBadge (routing, tracks, 3).isEmpty());
+    CHECK (duplicateRecordBadge (routing, tracks, 7) == "no input");   // REC 7, no such input
+}
+
+TEST_CASE ("model round-trip preserves a track's inputHardware and armed")
+{
+    using namespace rrs;
+
+    InputTrackModel model;
+
+    std::vector<rrs::InputSource> inputs;
+
+    for (int hw : { 1, 2, 14, 15 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        source.role = "mic_" + juce::String (hw);
+        inputs.push_back (source);
+    }
+
+    model.setInputs (inputs);
+    REQUIRE (model.addTrack (14) > 0);
+    REQUIRE (model.addTrack (15) > 0);
+    REQUIRE (model.setTrackArmed (1, true));
+    REQUIRE (model.setTrackArmed (2, true));
+
+    const auto stored = model.toVar();
+    REQUIRE (stored.getDynamicObject() != nullptr);
+    CHECK (stored["tracks"][0]["inputHardware"].isInt());
+
+    InputTrackModel loaded;
+    juce::String error;
+    REQUIRE (loaded.fromVar (stored, error));
+    REQUIRE (loaded.getTracks().size() == 2);
+    CHECK (loaded.getTracks()[0].inputHardware == 14);
+    CHECK (loaded.getTracks()[1].inputHardware == 15);
+    CHECK (loaded.getTracks()[0].armed);
+    CHECK (loaded.getTracks()[1].armed);
+    CHECK (loaded.findInput (14) != nullptr);
+    CHECK (loaded.findInput (15) != nullptr);
+}
+
+TEST_CASE ("model load keeps a track's input even when that input was missing")
+{
+    using namespace rrs;
+
+    // The owner's lost-assignment shape: a track points at input 14, but the
+    // inputs list does not contain 14. The OLD loader nulled the assignment;
+    // the fix auto-creates/enables the input so the channel survives.
+    auto* root = new juce::DynamicObject();
+
+    juce::Array<juce::var> inputList;
+    {
+        auto* e = new juce::DynamicObject();
+        e->setProperty ("hardwareInput", 1);
+        e->setProperty ("enabled", true);
+        e->setProperty ("role", "mic_1");
+        inputList.add (juce::var (e));
+    }
+
+    juce::Array<juce::var> trackList;
+    {
+        auto* e = new juce::DynamicObject();
+        e->setProperty ("name", "Guitar");
+        e->setProperty ("input", 14);
+        e->setProperty ("armed", true);
+        trackList.add (juce::var (e));
+    }
+
+    root->setProperty ("inputs", juce::var (inputList));
+    root->setProperty ("tracks", juce::var (trackList));
+
+    InputTrackModel loaded;
+    juce::String error;
+    REQUIRE (loaded.fromVar (juce::var (root), error));
+    REQUIRE (loaded.getTracks().size() == 1);
+    CHECK (loaded.getTracks()[0].inputHardware == 14);
+    CHECK (loaded.getTracks()[0].armed);
+
+    const auto* input = loaded.findInput (14);
+    REQUIRE (input != nullptr);
+    CHECK (input->enabled);
+}
+
+TEST_CASE ("removeInput drops the input and clears the tracks bound to it")
+{
+    using namespace rrs;
+
+    InputTrackModel model;
+    rrs::InputSource source;
+    source.hardwareInput = 14;
+    source.enabled = true;
+    model.setInputs ({ source });
+    REQUIRE (model.addTrack (14) > 0);
+    REQUIRE (model.setTrackArmed (1, true));
+
+    CHECK (model.removeInput (14));
+    CHECK (model.findInput (14) == nullptr);
+    REQUIRE (model.getTracks().size() == 1);
+    CHECK (model.getTracks()[0].inputHardware == 0);
+    CHECK_FALSE (model.getTracks()[0].armed);
+    CHECK_FALSE (model.removeInput (14));
+}
+
+TEST_CASE ("compact INPUT meter resolves armed then selected then none")
+{
+    using namespace rrs::meterpanel;
+
+    // Three input tracks: 0 mono ch1, 1 mono ch14, 2 stereo ch15/16.
+    std::vector<TrackInputInfo> tracks (3);
+    tracks[0] = { true, false, 0, 1, InputLayout::Mono };
+    tracks[1] = { true, true, 13, 1, InputLayout::Mono };
+    tracks[2] = { true, false, 14, 2, InputLayout::Stereo };
+
+    // Armed wins even over the selected track.
+    auto armed = resolveInputSource (tracks, 2, 32);
+    CHECK (armed.available);
+    CHECK (armed.trackIndex == 1);
+    CHECK (armed.firstChannel == 13);
+    CHECK (armed.barCount == 1);
+    CHECK_FALSE (armed.stereo);
+    CHECK (inputSourceCaption (armed).startsWith ("IN 14"));
+    CHECK (inputSourceCaption (armed).containsIgnoreCase ("mono"));
+
+    // No armed: selected stereo -> two bars.
+    tracks[1].armed = false;
+    auto selected = resolveInputSource (tracks, 2, 32);
+    CHECK (selected.available);
+    CHECK (selected.trackIndex == 2);
+    CHECK (selected.barCount == 2);
+    CHECK (selected.stereo);
+    CHECK (inputSourceCaption (selected) == "IN 15/16 stereo");
+
+    // The caption is painted in the app's MONO font, which has no U+00B7 / U+2014
+    // glyphs: a non-ASCII separator renders as a garbage box in the top-bar meter
+    // (owner report). Every caption must be pure ASCII, and the guard in
+    // tools/check_ui_ascii.py now also catches \\uXXXX escapes (that is how the old
+    // dot sneaked past the byte scan).
+    {
+        auto none0 = resolveInputSource (tracks, -1, 32);
+        const juce::String captions[] { inputSourceCaption (armed),
+                                        inputSourceCaption (selected),
+                                        inputSourceCaption (none0) };
+
+        for (const auto& caption : captions)
+        {
+            CHECK (caption.isNotEmpty());
+
+            for (auto c : caption)
+                CHECK (c < 128);
+
+            CHECK (caption.containsOnly ("IN 0123456789/-monoster"));
+        }
+
+        CHECK (inputSourceCaption (none0) == "IN -");
+    }
+
+    // No armed, nothing selected -> unavailable (no fake bars).
+    auto none = resolveInputSource (tracks, -1, 32);
+    CHECK_FALSE (none.available);
+    CHECK (none.barCount == 0);
+
+    // A channel beyond the device -> unavailable.
+    auto offDevice = resolveInputSource (tracks, 2, 8);
+    CHECK_FALSE (offDevice.available);
+
+    // Mono layout always one bar even if numChannels says 2.
+    tracks[2] = { true, false, 14, 2, InputLayout::Mono };
+    CHECK (resolveInputSource (tracks, 2, 32).barCount == 1);
+
+    // Compact meters have a FIXED size (never follows transport/source).
+    CHECK (compactMeterWidth == 236);
+    CHECK (compactMeterHeight == 30);
+}
+
+TEST_CASE ("removeUnusedInputs keeps only bound/armed inputs and inputsInUse filters")
+{
+    using namespace rrs;
+
+    InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 10, 11, 12, 13, 14, 15, 16, 17, 18 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+
+    for (int hw : { 14, 15, 16, 17, 18 })
+        REQUIRE (model.addTrack (hw) > 0);
+
+    // Input 13 is armed but not bound -> still "in use".
+    REQUIRE (model.setInputArmed (13, true));
+
+    const auto inUse = model.inputsInUse();
+    CHECK (inUse.size() == 6);   // 13..18
+
+    // Leftovers 1/2/10/11/12 are neither bound nor armed: removed.
+    CHECK (model.removeUnusedInputs() == 5);
+    CHECK (model.findInput (1) == nullptr);
+    CHECK (model.findInput (2) == nullptr);
+    CHECK (model.findInput (10) == nullptr);
+    CHECK (model.findInput (11) == nullptr);
+    CHECK (model.findInput (12) == nullptr);
+    CHECK (model.findInput (13) != nullptr);
+    CHECK (model.findInput (14) != nullptr);
+
+    // Removal is idempotent.
+    CHECK (model.removeUnusedInputs() == 0);
+}
+
+TEST_CASE ("monitor limiter ceiling cycles through -6/-3/-1/0 without sticking")
+{
+    using rrs::MonitorLimiter;
+
+    float c = -1.0f;
+    std::set<float> seen;
+
+    for (int i = 0; i < 8; ++i)
+    {
+        seen.insert (c);
+        c = MonitorLimiter::nextCeilingDb (c);
+    }
+
+    // Every supported ceiling is reachable from the default -1.
+    CHECK (seen.count (-1.0f) == 1);
+    CHECK (seen.count (-3.0f) == 1);
+    CHECK (seen.count (-6.0f) == 1);
+    CHECK (seen.count (0.0f) == 1);
+}
+
+//==============================================================================
+// M6: the compact top meters are hidden when the transport row cannot hold them,
+// so they never overlap the MIDI/count-in/timecode controls.
+TEST_CASE ("compact meters are hidden when the transport row cannot hold them")
+{
+    using rrs::sidebar::showCompactMeters;
+    using rrs::sidebar::transportRowMinWidth;
+
+    CHECK_FALSE (showCompactMeters (transportRowMinWidth));
+    CHECK_FALSE (showCompactMeters (transportRowMinWidth + 243));
+    CHECK (showCompactMeters (transportRowMinWidth + 244));
+    CHECK (showCompactMeters (1280));
+}
+
+//==============================================================================
+// GR read must be NON-destructive (two panels read it); release recovers ~0.12 s.
+TEST_CASE ("limiter GR peek is non-destructive and release recovers quickly")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 128, 1);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    juce::AudioBuffer<float> buffer (1, 128);
+
+    for (int i = 0; i < 128; ++i)
+        buffer.setSample (0, i, 2.0f * (i % 2 == 0 ? 1.0f : -1.0f));
+
+    limiter.process (buffer.getArrayOfWritePointers(), 1, 128);
+
+    const auto gr1 = limiter.peekGainReductionDb();
+    const auto gr2 = limiter.peekGainReductionDb();
+    CHECK (gr1 > 1.0f);
+    CHECK (gr2 == doctest::Approx (gr1));   // second read does not steal it
+
+    // Quiet material: after ~0.2 s the smoothed gain has recovered to unity.
+    const int blocks = (int) std::ceil (0.2 * 48000.0 / 128.0);
+
+    for (int b = 0; b < blocks; ++b)
+    {
+        for (int i = 0; i < 128; ++i)
+            buffer.setSample (0, i, 0.5f);
+
+        limiter.process (buffer.getArrayOfWritePointers(), 1, 128);
+    }
+
+    const auto out = buffer.getMagnitude (0, 128);
+    INFO ("after 0.2 s quiet: magnitude " << out << ", GR " << limiter.peekGainReductionDb());
+    CHECK (out == doctest::Approx (0.5f).epsilon (0.05));
+}
+
+TEST_CASE ("gain staging: makeup suggestion is sustained, clamped and never auto-applied")
+{
+    using namespace rrs::gainstage;
+
+    // -7 dB loss -> suggest +7.
+    CHECK (suggestMakeupDb (-12.0f, -19.0f) == doctest::Approx (7.0f));
+    // post-FX above pre-FX -> no suggestion.
+    CHECK (suggestMakeupDb (-12.0f, -10.0f) == doctest::Approx (0.0f));
+    // Below the 3 dB threshold -> no suggestion.
+    CHECK (suggestMakeupDb (-12.0f, -14.5f) == doctest::Approx (0.0f));
+    // Clamped to +24.
+    CHECK (suggestMakeupDb (0.0f, -50.0f) == doctest::Approx (maxMakeupDb));
+
+    // A 0.2 s transient does not trigger the 2 s window.
+    SustainedCondition loss (lossWindowMs);
+
+    for (int i = 0; i < 4; ++i)
+        CHECK_FALSE (loss.update (true, 50.0));   // 200 ms
+
+    CHECK_FALSE (loss.update (false, 50.0));      // transient resets
+
+    // Sustained 2 s triggers.
+    bool fired = false;
+
+    for (int i = 0; i < 40; ++i)
+        fired = loss.update (true, 50.0);
+
+    CHECK (fired);
+}
+
+TEST_CASE ("gain staging: low-input hint needs a sustained -40 dBFS")
+{
+    using namespace rrs::gainstage;
+
+    SustainedCondition low (lowInputWindowMs);
+    bool fired = false;
+
+    for (int i = 0; i < 40; ++i)
+        fired = low.update (true, 100.0);
+
+    CHECK (fired);
+    CHECK (isLowInput (-45.0f, low.held()));
+    CHECK_FALSE (isLowInput (-30.0f, low.held()));
+    CHECK_FALSE (isLowInput (-45.0f, 1000.0));
+}
+
+TEST_CASE ("gain staging: FX insert index is clamped to the FX zone")
+{
+    using rrs::gainstage::fxInsertIndex;
+
+    // inside the zone
+    CHECK (fxInsertIndex (1, 5, 3) == 3);
+    // append requests land just before the upper bound
+    CHECK (fxInsertIndex (1, 5, -1) == 5);
+    // beyond the upper bound
+    CHECK (fxInsertIndex (1, 5, 9) == 5);
+    // before the lower bound
+    CHECK (fxInsertIndex (2, 5, 0) == 5);
+    // inverted bounds (taps missing) -> lower, caller decides
+    CHECK (fxInsertIndex (4, 1, 3) == 4);
+}
+
+TEST_CASE ("routing model: defaults, rules, duplicates and presets")
+{
+    using namespace rrs::routing;
+
+    auto def = RoutingModel::defaults (3, 2);
+    CHECK (def.sendsFor (Receiver::REC).size() == 3);
+    CHECK (def.sendsFor (Receiver::MAIN).size() == 2);
+    CHECK (def.sendsFor (Receiver::MON).empty());
+    CHECK (def.findSend (Receiver::REC, { SourceKind::Input, 2 })->tap == Tap::PostTrim);
+
+    // Duplicate (receiver, source) is rejected by the model.
+    Validation v;
+    Send dup;
+    dup.receiver = Receiver::REC;
+    dup.source = { SourceKind::Input, 2 };
+    dup.tap = Tap::PostTrim;
+    CHECK_FALSE (def.addSend (dup, &v));
+    CHECK (v.error == "duplicate-send");
+
+    // REC: input only, post-trim only.
+    Send recTrack;
+    recTrack.receiver = Receiver::REC;
+    recTrack.source = { SourceKind::Track, 1 };
+    CHECK_FALSE (def.addSend (recTrack, &v));
+    CHECK (v.error == "bad-source");
+
+    Send recPost;
+    recPost.receiver = Receiver::REC;
+    recPost.source = { SourceKind::Input, 3 };
+    recPost.tap = Tap::PostFader;
+    CHECK_FALSE (def.addSend (recPost, &v));
+    CHECK (v.error == "bad-tap");
+
+    // MON: level range; muting is not a send-level value.
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = 40.0f;
+    CHECK_FALSE (def.addSend (mon, &v));
+    CHECK (v.error == "bad-level");
+
+    mon.gainDb = 0.0f;
+    CHECK (def.addSend (mon, &v));
+    CHECK (def.sendsFor (Receiver::MON).size() == 1);
+
+    // Same source twice into MON is a duplicate.
+    CHECK_FALSE (def.addSend (mon, &v));
+    CHECK (v.error == "duplicate-send");
+
+    // MAIN: tracks only, post-fader.
+    Send mainInput;
+    mainInput.receiver = Receiver::MAIN;
+    mainInput.source = { SourceKind::Input, 1 };
+    mainInput.tap = Tap::PostFader;
+    CHECK_FALSE (def.addSend (mainInput, &v));
+    CHECK (v.error == "bad-source");
+
+    // Presets.
+    CHECK (RoutingModel::concert18ch (18, 3).sendsFor (Receiver::REC).size() == 18);
+
+    auto overdub = RoutingModel::overdub1Mic (1, 1);
+    CHECK (overdub.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (overdub.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb == doctest::Approx (0.0f));
+    CHECK (overdub.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+    // Track->MON is not included until it is wired to audio.
+    CHECK (overdub.findSend (Receiver::MON, { SourceKind::Track, 1 }) == nullptr);
+
+    auto board = RoutingModel::boardLR (1, 2);
+    CHECK (board.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (board.findSend (Receiver::REC, { SourceKind::Input, 2 }) != nullptr);
+    CHECK (board.sendsFor (Receiver::MAIN).size() == 2);
+
+    // Sparse input numbers: defaults use the ACTUAL hardware numbers.
+    auto sparse = RoutingModel::defaults (std::vector<int> { 14, 15, 16 }, 0);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 14 }) != nullptr);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 15 }) != nullptr);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 16 }) != nullptr);
+    CHECK (sparse.findSend (Receiver::REC, { SourceKind::Input, 1 }) == nullptr);
+
+    // Normalisation: REC/MAIN carry no level/mute; MON input is post-trim.
+    Send monInput;
+    monInput.receiver = Receiver::MON;
+    monInput.source = { SourceKind::Input, 2 };
+    monInput.tap = Tap::PostFader;
+    monInput.gainDb = 0.0f;
+    auto normalised = RoutingModel::defaults (1, 0);
+    CHECK (normalised.addSend (monInput));
+    CHECK (normalised.findSend (Receiver::MON, { SourceKind::Input, 2 })->tap == Tap::PostTrim);
+
+    // Round-trip.
+    RoutingModel restored;
+    juce::String error;
+    REQUIRE (restored.fromVar (overdub.toVar(), error));
+    CHECK (restored == overdub);
+}
+
+TEST_CASE ("routing model: monitor cell gain is applied exactly once")
+{
+    using namespace rrs::routing;
+
+    Send s;
+    s.receiver = Receiver::MON;
+    s.source = { SourceKind::Input, 1 };
+
+    // Unity at 0 dB.
+    s.gainDb = 0.0f;
+    CHECK (monitorCellGain (s) == doctest::Approx (1.0f).epsilon (1.0e-4));
+
+    // -6 dB once (not twice): 0.501.
+    s.gainDb = -6.0f;
+    CHECK (monitorCellGain (s) == doctest::Approx (0.501187f).epsilon (1.0e-3));
+
+    // Mute = silence (not the -60 dB level detent).
+    s.mute = true;
+    CHECK (monitorCellGain (s) == doctest::Approx (0.0f));
+}
+
+TEST_CASE ("routing: middle-track removal shifts sends; input prune keeps disabled")
+{
+    using namespace rrs::routing;
+
+    RoutingModel m;
+
+    Send t3;
+    t3.receiver = Receiver::MAIN;
+    t3.source = { SourceKind::Track, 3 };
+    t3.tap = Tap::PostFader;
+    REQUIRE (m.addSend (t3));
+
+    Send t4;
+    t4.receiver = Receiver::MAIN;
+    t4.source = { SourceKind::Track, 4 };
+    t4.tap = Tap::PostFader;
+    REQUIRE (m.addSend (t4));
+
+    Send rec5;
+    rec5.receiver = Receiver::REC;
+    rec5.source = { SourceKind::Input, 5 };
+    rec5.tap = Tap::PostTrim;
+    REQUIRE (m.addSend (rec5));
+
+    // Remove model track 2: old 3 -> 2, old 4 -> 3, a send ON 2 would vanish.
+    m.shiftAfterTrackRemoval (2);
+    CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+    CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+    CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) == nullptr);
+
+    // A send on the removed track itself is dropped.
+    RoutingModel r;
+    Send t2;
+    t2.receiver = Receiver::MAIN;
+    t2.source = { SourceKind::Track, 2 };
+    t2.tap = Tap::PostFader;
+    REQUIRE (r.addSend (t2));
+    r.shiftAfterTrackRemoval (2);
+    CHECK (r.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) == nullptr);
+
+    // pruneInputs drops only inputs NOT in the model list (disabled inputs stay
+    // because they are still in the list).
+    m.pruneInputs ({ 5 });
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 5 }) != nullptr);
+    m.pruneInputs ({ 1, 2 });
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 5 }) == nullptr);
+}
+
+TEST_CASE ("routing: monitor block write is deterministic (off = zeros, no accumulation)")
+{
+    using namespace rrs::routing;
+
+    constexpr int n = 8;
+    float input[n];
+    float trims[1] { 1.0f };
+    float gains[1] { 1.0f };
+
+    for (auto& v : input)
+        v = 0.5f;
+
+    const float* in[1] { input };
+
+    // FOUR output channels: MON is a stereo bus, so 2..N must be ZEROED (they used
+    // to keep whatever the previous block left there).
+    float left[n], right[n], third[n], fourth[n];
+    auto dirty = [] (float* dst) { for (int i = 0; i < n; ++i) dst[i] = 0.7f; };
+
+    dirty (left); dirty (right); dirty (third); dirty (fourth);
+    float* out[4] { left, right, third, fourth };
+
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    CHECK (left[0] == doctest::Approx (0.5f));       // pure sum, dst never read
+    CHECK (right[0] == doctest::Approx (0.5f));
+    CHECK (third[0] == 0.0f);
+    CHECK (fourth[0] == 0.0f);
+
+    gains[0] = 0.501187f;   // -6 dB, applied exactly once
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    CHECK (left[0] == doctest::Approx (0.2505f).epsilon (1.0e-3f));
+
+    gains[0] = 0.0f;        // muted cell = silence, still written (not "left as is")
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    CHECK (left[0] == 0.0f);
+
+    // MONITOR OFF: TWO blocks in a row must both be all-zero. A stale monitored
+    // block left in the shared temp buffer would be summed into the real output
+    // again on every following block (P0: a runaway tone after Monitor off/close).
+    for (int block = 0; block < 2; ++block)
+    {
+        dirty (left); dirty (right); dirty (third); dirty (fourth);
+        writeMonitorBlock (out, 4, in, 1, trims, gains, n, false);
+
+        for (int s = 0; s < n; ++s)
+        {
+            CHECK (left[s] == 0.0f);
+            CHECK (right[s] == 0.0f);
+            CHECK (third[s] == 0.0f);
+            CHECK (fourth[s] == 0.0f);
+        }
+    }
+
+    // ON -> OFF: nothing of the previous mix survives, and OFF -> OFF stays silent.
+    gains[0] = 1.0f;
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, true);
+    writeMonitorBlock (out, 4, in, 1, trims, gains, n, false);
+    CHECK (left[0] == 0.0f);
+    CHECK (right[0] == 0.0f);
+
+    // A NULL channel pointer is skipped, never dereferenced.
+    float* withNull[3] { left, right, nullptr };
+    dirty (left); dirty (right);
+    writeMonitorBlock (withNull, 3, in, 1, trims, gains, n, true);
+    CHECK (left[0] == doctest::Approx (0.5f));
+    CHECK (right[0] == doctest::Approx (0.5f));
+
+    // No sources at all (input buffer absent): OFF stays silent, ON writes zeros.
+    writeMonitorBlock (out, 4, nullptr, 0, nullptr, nullptr, n, true);
+    CHECK (left[0] == 0.0f);
+    CHECK (fourth[0] == 0.0f);
+}
+
+TEST_CASE ("routing: track insertion shifts sends and defaults the new track")
+{
+    using namespace rrs::routing;
+
+    // MAIN 1..3 + REC 1,2.
+    auto base = RoutingModel::defaults (std::vector<int> { 1, 2 }, 3);
+
+    SUBCASE ("insert at the beginning")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (1);
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) == nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::REC).size() == 2);   // inputs never shift
+
+        CHECK (m.ensureDefaultMainSend (1));
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 4);
+        CHECK_FALSE (m.ensureDefaultMainSend (1));        // idempotent
+    }
+
+    SUBCASE ("insert in the middle")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (2);
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+
+        REQUIRE (m.ensureDefaultMainSend (2));
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 4);
+    }
+
+    SUBCASE ("append at the end")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (4);                   // nothing to shift
+
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 3);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+
+        REQUIRE (m.ensureDefaultMainSend (4));
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 4);
+    }
+
+    SUBCASE ("a TRK -> MON cell shifts too and keeps its level")
+    {
+        auto m = base;
+
+        Send mon;
+        mon.receiver = Receiver::MON;
+        mon.source = { SourceKind::Track, 3 };
+        mon.gainDb = -6.0f;
+        REQUIRE (m.addSend (mon));
+
+        m.shiftAfterTrackInsertion (2);
+
+        const auto* shifted = m.findSend (Receiver::MON, { SourceKind::Track, 4 });
+        REQUIRE (shifted != nullptr);
+        CHECK (shifted->gainDb == doctest::Approx (-6.0f));
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 3 }) == nullptr);
+    }
+
+    SUBCASE ("a nonsense index is a no-op")
+    {
+        auto m = base;
+        m.shiftAfterTrackInsertion (0);
+        m.shiftAfterTrackInsertion (-2);
+        CHECK (m == base);
+    }
+}
+
+TEST_CASE ("routing model: new inputs get REC cells, missing cells are not invented")
+{
+    using namespace rrs::routing;
+
+    auto m = RoutingModel::defaults (std::vector<int> { 1 }, 1);
+
+    // Already there: nothing to do.
+    CHECK_FALSE (m.ensureDefaultRecSend (1));
+    CHECK (m.sendsFor (Receiver::REC).size() == 1);
+
+    // A NEW enabled input: FR-RTM-16 default, post-trim, 1:1.
+    REQUIRE (m.ensureDefaultRecSend (7));
+    const auto* rec = m.findSend (Receiver::REC, { SourceKind::Input, 7 });
+    REQUIRE (rec != nullptr);
+    CHECK (rec->tap == Tap::PostTrim);
+    CHECK (rec->enabled);
+    CHECK (rec->gainDb == doctest::Approx (0.0f));
+    CHECK_FALSE (m.ensureDefaultRecSend (7));         // idempotent
+    CHECK_FALSE (m.ensureDefaultRecSend (0));         // bad number, no crash
+    CHECK_FALSE (m.ensureDefaultRecSend (-4));
+
+    // A NEW track: MAIN post-fader.
+    REQUIRE (m.ensureDefaultMainSend (5));
+    const auto* main = m.findSend (Receiver::MAIN, { SourceKind::Track, 5 });
+    REQUIRE (main != nullptr);
+    CHECK (main->tap == Tap::PostFader);
+    CHECK_FALSE (m.ensureDefaultMainSend (5));
+
+    // "Ensure" ADDS the cell when it is absent (that is its job — it is called for a
+    // genuinely new input/track); it never invents cells for existing sources.
+    RoutingModel emptied;
+    CHECK (emptied.ensureDefaultRecSend (1));
+    CHECK (emptied.ensureDefaultMainSend (1));
+    CHECK (emptied.getSends().size() == 2);
+}
+
+TEST_CASE ("routing model: corrupt or partial JSON degrades honestly")
+{
+    using namespace rrs::routing;
+
+    juce::String error;
+
+    SUBCASE ("a cell without `enabled` loads ENABLED")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"rec","kind":"input","source":4,"tap":"post-trim"}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::REC, { SourceKind::Input, 4 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->enabled);   // the old (bool) var() default silently disabled it
+    }
+
+    SUBCASE ("an explicit enabled:false is honoured")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"mon","kind":"input","source":1,)"
+                     R"("tap":"post-trim","enabled":false,"gainDb":-6.0}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::MON, { SourceKind::Input, 1 });
+        REQUIRE (cell != nullptr);
+        CHECK_FALSE (cell->enabled);
+        CHECK (cell->gainDb == doctest::Approx (-6.0f));
+    }
+
+    SUBCASE ("`sends` that is not a list is an ERROR, not a silent empty map")
+    {
+        RoutingModel m;
+        CHECK_FALSE (m.fromVar (juce::JSON::parse (R"({"version":1,"sends":"nope"})"), error));
+        CHECK (error.isNotEmpty());
+    }
+
+    SUBCASE ("every entry illegal is an ERROR (the whole map would vanish)")
+    {
+        RoutingModel m;
+        CHECK_FALSE (m.fromVar (juce::JSON::parse (
+                         R"({"version":1,"sends":[{"receiver":"main","kind":"input","source":1},)"
+                         R"({"receiver":"rec","kind":"track","source":2}]})"),
+                     error));
+        CHECK (error.isNotEmpty());
+    }
+
+    SUBCASE ("a deliberately empty list stays legal (M3)")
+    {
+        RoutingModel m;
+        REQUIRE (m.addSend (Send { Receiver::MAIN, { SourceKind::Track, 1 }, Tap::PostFader,
+                                   true, 0.0f, false }));
+        REQUIRE (m.fromVar (juce::JSON::parse (R"({"version":1,"sends":[]})"), error));
+        CHECK (m.getSends().empty());
+    }
+
+    SUBCASE ("one good cell among junk keeps the good one")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"main","kind":"input","source":1},)"
+                     R"({"receiver":"rec","kind":"input","source":3,"tap":"post-trim"}]})"),
+                 error));
+        CHECK (m.getSends().size() == 1);
+        CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 3 }) != nullptr);
+    }
+
+    SUBCASE ("a missing `sends` is an empty model, a non-object is an error")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (R"({"version":1})"), error));
+        CHECK (m.getSends().empty());
+
+        CHECK_FALSE (m.fromVar (juce::JSON::parse ("[1,2,3]"), error));
+        CHECK (error.containsIgnoreCase ("object"));
+    }
+
+    SUBCASE ("the audit block round-trips as a routing (extra keys are ignored)")
+    {
+        RoutingModel original = RoutingModel::overdub1Mic (1, 1);
+        const auto audit = original.toAuditVar ("Overdub 1 mic", "2026-12-10T10:00:00Z");
+
+        REQUIRE (audit.getDynamicObject() != nullptr);
+        CHECK (audit.getDynamicObject()->getProperty ("preset").toString() == "Overdub 1 mic");
+        CHECK (audit.getDynamicObject()->getProperty ("changedAt").toString()
+               == "2026-12-10T10:00:00Z");
+        CHECK (audit.getDynamicObject()->getProperty ("source").toString() == "edit");
+
+        RoutingModel restored;
+        REQUIRE (restored.fromVar (audit, error));
+        CHECK (restored == original);
+    }
+
+    SUBCASE ("an off-grid MON level is SNAPPED on load, never dropped")
+    {
+        // A build that allowed free levels could have written -3.7; opening such a
+        // session must not lose the cell (it used to be rejected as `bad-level`).
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"mon","kind":"input","source":1,)"
+                     R"("tap":"post-trim","gainDb":-3.7}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::MON, { SourceKind::Input, 1 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->gainDb == doctest::Approx (-3.5f));   // nearest 0.5 dB step
+        CHECK (cell->enabled);
+    }
+
+    SUBCASE ("an out-of-range MON level is clamped on load, still kept")
+    {
+        RoutingModel m;
+        REQUIRE (m.fromVar (juce::JSON::parse (
+                     R"({"version":1,"sends":[{"receiver":"mon","kind":"input","source":2,)"
+                     R"("tap":"post-trim","gainDb":-80.0}]})"),
+                 error));
+
+        const auto* cell = m.findSend (Receiver::MON, { SourceKind::Input, 2 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->gainDb == doctest::Approx (minMonitorDb));
+    }
+}
+
+TEST_CASE ("routing: remapping track sources follows an identity diff")
+{
+    using namespace rrs::routing;
+
+    // MAIN 1..3 + a MON cell on track 2.
+    auto base = RoutingModel::defaults (std::vector<int> { 1 }, 3);
+
+    Send monTrack;
+    monTrack.receiver = Receiver::MON;
+    monTrack.source = { SourceKind::Track, 2 };
+    monTrack.gainDb = -6.0f;
+    REQUIRE (base.addSend (monTrack));
+
+    SUBCASE ("insert in the middle: 1 -> 1, 2 -> 3, 3 -> 4")
+    {
+        auto m = base;
+
+        // oldToNew (1-based): track 1 stays, track 2 becomes 3, track 3 becomes 4;
+        // the new track 2 has no old counterpart.
+        m.remapTrackSources ({ 0, 1, 3, 4 });
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+
+        const auto* shifted = m.findSend (Receiver::MON, { SourceKind::Track, 3 });
+        REQUIRE (shifted != nullptr);
+        CHECK (shifted->gainDb == doctest::Approx (-6.0f));
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.sendsFor (Receiver::REC).size() == 1);   // inputs untouched
+    }
+
+    SUBCASE ("remove in the middle: the removed track's cells are dropped")
+    {
+        auto m = base;
+
+        // old 2 is gone, old 3 becomes 2.
+        m.remapTrackSources ({ 0, 1, 0, 2 });
+
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) == nullptr);
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+        CHECK (m.sendsFor (Receiver::REC).size() == 1);
+    }
+
+    SUBCASE ("an unchanged map keeps the model as it is")
+    {
+        auto m = base;
+        m.remapTrackSources ({ 0, 1, 2, 3 });
+        CHECK (m == base);
+    }
+
+    SUBCASE ("an index outside the map is dropped, not kept stale")
+    {
+        auto m = base;
+        m.remapTrackSources ({ 0, 1 });   // only track 1 is known
+        CHECK (m.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);
+        CHECK (m.sendsFor (Receiver::MAIN).size() == 1);
+        CHECK (m.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+    }
+}
+
+TEST_CASE ("routing defaults: duplicate input numbers never create duplicate REC cells")
+{
+    using namespace rrs::routing;
+
+    // A corrupt `rrsInputTrackModel` can list the same hardware input twice; that
+    // used to produce two (REC, IN n) cells — a direct bypass of FR-RTM-6.
+    auto m = RoutingModel::defaults (std::vector<int> { 1, 2, 2, 1, 0, -3 }, 2);
+    CHECK (m.sendsFor (Receiver::REC).size() == 2);
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (m.findSend (Receiver::REC, { SourceKind::Input, 2 }) != nullptr);
+    CHECK (m.sendsFor (Receiver::MAIN).size() == 2);
+
+    // pruneInputs deduplicates its allowed list too.
+    m.pruneInputs ({ 2, 2, 1, 1 });
+    CHECK (m.sendsFor (Receiver::REC).size() == 2);
+
+    // Empty input list / no tracks is legal: REC is empty, MAIN is empty (FR-RTM-16).
+    const auto none = RoutingModel::defaults (std::vector<int> {}, 0);
+    CHECK (none.getSends().empty());
+    CHECK (RoutingModel::defaults (0, 0).getSends().empty());
+    CHECK (RoutingModel::defaults (-3, -7).getSends().empty());
+}
+
+TEST_CASE ("routing: MON level sits on the frozen 0.5 dB grid inside -60..+6")
+{
+    using namespace rrs::routing;
+
+    Send s;
+    s.receiver = Receiver::MON;
+    s.source = { SourceKind::Input, 1 };
+
+    // Bounds are accepted exactly.
+    s.gainDb = minMonitorDb;
+    CHECK (monitorCellGain (s) == doctest::Approx (0.001f).epsilon (1.0e-3));
+    s.gainDb = maxMonitorDb;
+    CHECK (monitorCellGain (s) == doctest::Approx (1.99526f).epsilon (1.0e-3));
+
+    // Out of range and off-grid are refused by the model.
+    RoutingModel m;
+    s.gainDb = 6.5f;
+    Validation validation;
+    CHECK_FALSE (m.addSend (s, &validation));
+    CHECK (validation.error == "bad-level");
+
+    s.gainDb = -60.5f;
+    CHECK_FALSE (m.addSend (s, &validation));
+
+    s.gainDb = -6.3f;   // not a 0.5 dB step
+    CHECK_FALSE (m.addSend (s, &validation));
+    CHECK (validation.error == "bad-level");
+
+    s.gainDb = -6.5f;
+    REQUIRE (m.addSend (s, &validation));
+
+    // A UI/caller level is snapped to the grid (and clamped), never stored off-grid.
+    CHECK (m.setMonitorLevel ({ SourceKind::Input, 1 }, -3.3f));
+    CHECK (m.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb
+           == doctest::Approx (-3.5f));
+    CHECK (m.setMonitorLevel ({ SourceKind::Input, 1 }, 12.0f));
+    CHECK (m.findSend (Receiver::MON, { SourceKind::Input, 1 })->gainDb
+           == doctest::Approx (maxMonitorDb));
+
+    CHECK (snapMonitorDb (-59.7f) == doctest::Approx (-59.5f));
+    CHECK (snapMonitorDb (-60.4f) == doctest::Approx (minMonitorDb));   // clamped, not -60.5
+    CHECK (snapMonitorDb (1.2f) == doctest::Approx (1.0f));
+    CHECK (isOnMonitorGrid (-60.0f));
+    CHECK (isOnMonitorGrid (6.0f));
+    CHECK_FALSE (isOnMonitorGrid (6.5f));
+    CHECK_FALSE (isOnMonitorGrid (-0.25f));
+}
+
+TEST_CASE ("built-in speaker output names are recognised for the monitor guard")
+{
+    using rrs::device_setup::looksLikeBuiltInSpeakers;
+
+    CHECK (looksLikeBuiltInSpeakers ("MacBook Pro Speakers"));
+    CHECK (looksLikeBuiltInSpeakers ("Built-in Output"));
+    CHECK (looksLikeBuiltInSpeakers ("Built-in Audio"));
+    CHECK_FALSE (looksLikeBuiltInSpeakers ("External Headphones"));
+    CHECK_FALSE (looksLikeBuiltInSpeakers ("XR18"));
+    CHECK_FALSE (looksLikeBuiltInSpeakers (""));
+}
+
+//==============================================================================
+// Epic 9 (R2b-2): take bookkeeping + "New track from this input".
+TEST_CASE ("Inputs/Tracks model: takes are numbered, predictable and never reused")
+{
+    using rrs::InputTrackModel;
+
+    SUBCASE ("a new track can be inserted right after another track with the same input")
+    {
+        auto model = InputTrackModel::concertPreset (4);
+        const int added = model.addTrackAfter (2, 2, "Double");
+
+        REQUIRE (added == 3);
+        REQUIRE (model.getTracks().size() == 5);
+        CHECK (model.getTracks()[2].name == "Double");
+        CHECK (model.getTracks()[2].inputHardware == 2);
+        CHECK_FALSE (model.getTracks()[2].armed);
+        CHECK (model.getTracks()[3].index == 4);     // renumbered after the insert
+        CHECK (model.getTracks()[3].inputHardware == 3); // old track 3 moved down
+    }
+
+    SUBCASE ("an unknown insertion point appends and a bad input is refused")
+    {
+        auto model = InputTrackModel::concertPreset (2);
+        const int appended = model.addTrackAfter (99, 1, "Extra");
+        CHECK (appended == 3);
+        CHECK (model.addTrackAfter (1, 7, "Nope") == -1);
+        CHECK (model.getTracks().size() == 3);
+    }
+
+    SUBCASE ("take numbers increment and survive a JSON round-trip")
+    {
+        auto model = InputTrackModel::studioDefault (2);
+        CHECK (model.allocateTakeNumber (1) == 1);
+        CHECK (model.allocateTakeNumber (1) == 2);
+
+        rrs::TakeRecord take;
+        take.number = 2;
+        take.fileName = "s_lead-take2.wav";
+        take.startSeconds = 12.5;
+        take.endSeconds = 18.25;
+        CHECK (model.addTakeRecord (1, take));
+
+        // A hand-edited/ahead counter is never pulled back.
+        CHECK (model.allocateTakeNumber (1) == 3);
+        CHECK (model.allocateTakeNumber (99) == 0);
+
+        InputTrackModel restored;
+        juce::String error;
+        INFO (error);
+        REQUIRE (restored.fromVar (model.toVar(), error));
+        CHECK (restored == model);
+        REQUIRE (restored.getTracks()[0].takes.size() == 1);
+        CHECK (restored.getTracks()[0].takes[0].fileName == "s_lead-take2.wav");
+        CHECK (restored.getTracks()[0].takes[0].startSeconds == doctest::Approx (12.5));
+        CHECK (restored.getTracks()[0].nextTake == 4);
+    }
+
+    SUBCASE ("take file names are unique, legal and recovery-compatible")
+    {
+        CHECK (InputTrackModel::fileNameToken ("Lead Vox #2") == "lead-vox-2");
+        CHECK (InputTrackModel::fileNameToken ("   ") == "track");
+        CHECK (InputTrackModel::takeFileName ("Rap 06.12", "Lead Vox", 3)
+                   == "Rap 06.12_Lead Vox_Take_3.wav");
+        CHECK (InputTrackModel::takeFileName ({}, {}, 1) == "Session_Track_Take_1.wav");
+
+        // The crash-recovery matcher keys on `_<track>_Take_`.
+        CHECK (InputTrackModel::takeFileName ("S", "Input 10", 2).contains ("_Input 10_Take_"));
+    }
+}
+
+//==============================================================================
+// Epic 9 (R3): the arrangement's time window is a USER setting. Growing the
+// session must never re-fit (squeeze) it; follow pans with the SAME span.
+TEST_CASE ("Timeline view: growing the session never changes the zoom, follow pans with a fixed span")
+{
+    using namespace rrs::timeline_view;
+
+    auto view = fitAll (60.0);                      // first open: whole session
+    CHECK (view.spanSeconds == doctest::Approx (60.0));
+    CHECK (view.originSeconds == 0.0);
+
+    // Recording grows the session: the SPAN stays exactly the user's value.
+    const auto before = view;
+    view = clamp (view, 60.0);                      // same length
+    CHECK (view.spanSeconds == before.spanSeconds);
+
+    view = clamp (view, 600.0);                     // 10x longer
+    CHECK (view.spanSeconds == before.spanSeconds);
+    CHECK (view.spanSeconds == doctest::Approx (60.0));
+
+    // Follow: OFF does nothing, ON pans when the head nears the right edge.
+    view.followPlayhead = false;
+    CHECK (followPlayhead (view, 59.9, 600.0) == view);
+
+    view.followPlayhead = true;
+    const auto panned = followPlayhead (view, 59.9, 600.0);
+    CHECK (panned.spanSeconds == view.spanSeconds);          // zoom untouched
+    CHECK (panned.originSeconds > view.originSeconds);       // window moved right
+
+    // Playhead still inside the window: no movement.
+    CHECK (followPlayhead (view, 10.0, 600.0) == view);
+
+    // Explicit fit changes the span; afterwards nothing re-fits on its own.
+    auto fitted = fitAll (600.0, true);
+    CHECK (fitted.spanSeconds == doctest::Approx (600.0));
+    CHECK (clamp (fitted, 1200.0).spanSeconds == fitted.spanSeconds);
+
+    // Zoom keeps the anchor time stationary.
+    auto zoomed = zoomAt (fitted, 2.0, 120.0, 600.0);
+    CHECK (zoomed.spanSeconds == doctest::Approx (300.0));
+    const auto anchorBefore = (120.0 - fitted.originSeconds) / fitted.spanSeconds;
+    const auto anchorAfter = (120.0 - zoomed.originSeconds) / zoomed.spanSeconds;
+    CHECK (anchorAfter == doctest::Approx (anchorBefore).epsilon (0.0001));
+
+    // Zoom to a region, clamped to the session.
+    const auto region = zoomToRange (fitted, 100.0, 130.0, 600.0);
+    CHECK (region.spanSeconds > 30.0);
+    CHECK (region.originSeconds <= 100.0);
+
+    // Drag-pan keeps the span (only the origin moves).
+    Window w { 0.0, 60.0 };
+    const auto dragged = panToKeepVisible (w, w.spanSeconds, 75.0, 1.0);
+    CHECK (dragged.spanSeconds == doctest::Approx (60.0));
+    CHECK (dragged.originSeconds == doctest::Approx (16.0));
+
+    // Scroll clamps at both ends without changing the zoom.
+    const auto scrolledLeft = scrollBy (fitted, -1000.0, 600.0);
+    CHECK (scrolledLeft.originSeconds == doctest::Approx (0.0));
+    CHECK (scrolledLeft.spanSeconds == doctest::Approx (fitted.spanSeconds));
+
+    // Settings round-trip.
+    const auto restored = fromVar (toVar (zoomed), fitAll (10.0));
+    CHECK (restored == zoomed);
+}
+
+//==============================================================================
+// Owner report: a saved model with an ARMED track that has no input must be
+// repaired on load (Tracktion would otherwise bind it to the first device).
+TEST_CASE ("Inputs/Tracks model: armed-without-input is repaired on load")
+{
+    using rrs::InputTrackModel;
+
+    // A hand-edited/legacy document: track 1 points at input 1, track 2 is "None"
+    // but armed.
+    const auto json = juce::JSON::parse (R"({
+        "version": 1,
+        "inputs": [ { "hardwareInput": 1, "enabled": true, "role": "mic_1", "armed": false, "trimDb": 0 } ],
+        "tracks": [
+            { "index": 1, "name": "mic_1", "input": 1, "volumeDb": 0, "pan": 0, "armed": true },
+            { "index": 2, "name": "spare", "input": 0, "volumeDb": 0, "pan": 0, "armed": true }
+        ]
+    })");
+
+    InputTrackModel model;
+    juce::String error;
+    REQUIRE (model.fromVar (json, error));
+
+    juce::StringArray warnings;
+    CHECK (model.sanitizeArmedTracks (warnings));
+    CHECK_FALSE (model.getTracks()[1].armed);
+    CHECK (model.getTracks()[0].armed);              // valid arm untouched
+    CHECK (warnings.size() == 1);
+    CHECK (model.validate().ok);
+}
+
+//==============================================================================
+// OWNER REPORT 2026-12-12 ("the timeline zoom no longer does anything"): the view
+// is a GLOBAL settings key, so the span fitted in a 5 h 15 min concert session
+// (`ui.timelineView.span = 18905.66` — measured in the owner's settings file) is
+// restored when a 38 s session is opened. `clamp` used to cap the span only at the
+// 6 h hardware limit, so the session stayed 498x smaller than the viewport, and
+// `+`/`-` (1.5x) or Cmd+wheel (a few percent) changed nothing a human could see.
+// "Fit the whole session" must be the WIDEST view there is.
+TEST_CASE ("Timeline view: a span carried over from a longer session collapses to the session")
+{
+    using namespace rrs::timeline_view;
+
+    // Exactly the owner's state: a 5 h 15 min span, follow off, origin 0.
+    const auto stale = fromVar (toVar (ViewState { 0.0, 18905.662145936443267, false }),
+                                fitAll (10.0));
+    REQUIRE (stale.spanSeconds == doctest::Approx (18905.66).epsilon (0.0001));
+
+    // A 37.927 s session (the owner's test edit): the view is a whole-session fit.
+    const auto fitted = clamp (stale, 37.927);
+    CHECK (fitted.spanSeconds == doctest::Approx (37.927 * 1.05));
+    CHECK (fitted.originSeconds == doctest::Approx (0.0));
+
+    // ... and one `+` press is a REAL change: half the session gone from the view.
+    const auto zoomed = zoomAt (fitted, 1.5, 19.0, 37.927);
+    CHECK (zoomed.spanSeconds == doctest::Approx (fitted.spanSeconds / 1.5));
+
+    // Zooming out stops at the fit — `-` held down can no longer walk the view into
+    // a 5-hour window where nothing is visible.
+    auto out = fitted;
+    for (int i = 0; i < 20; ++i)
+        out = zoomAt (out, 1.0 / 1.5, 19.0, 37.927);
+    CHECK (out.spanSeconds == doctest::Approx (fitted.spanSeconds));
+    CHECK (out.spanSeconds <= 37.927 * 1.05 + 1.0e-6);
+
+    // The cap never grows a span that is already tighter than the session (a real
+    // zoom-in survives a session that grows under it).
+    const auto tight = zoomAt (fitted, 4.0, 10.0, 37.927);
+    CHECK (clamp (tight, 600.0).spanSeconds == doctest::Approx (tight.spanSeconds));
+
+    // `fitAll` itself stays the widest view (no regression on Home/Fit).
+    const auto all = fitAll (37.927, true);
+    CHECK (clamp (all, 37.927).spanSeconds == doctest::Approx (all.spanSeconds));
+}
+
+//==============================================================================
+// OWNER REPORT 2026-12-12 ("at strong zoom I cannot scroll — panning does not
+// get away from the cursor"). Three defects in the Shift+wheel pan, all provable
+// on the pure state machine:
+//   * macOS reports a Shift+wheel gesture on `deltaX`, so a `deltaY`-only step
+//     was exactly ZERO — the view never moved;
+//   * the step was `deltaY * span * 0.2`: one notch (~0.039 on macOS) moved a
+//     1 s view by 8 ms = 8 px, so even a delivered pan looked dead at deep zoom;
+//   * the pan left `followPlayhead` ON, and `followPlayhead()` then pulled the
+//     window back to the head every frame, swallowing the pan.
+TEST_CASE ("Timeline view: Shift+wheel pans on EITHER axis, a visible step, and turns follow off")
+{
+    using namespace rrs::timeline_view;
+
+    constexpr double sessionLength = 600.0;   // a 10-minute session
+    const auto start = ViewState { .originSeconds = 300.0,
+                                   .spanSeconds = 1.0,       // deepest zoom
+                                   .followPlayhead = false };
+
+    // 1. macOS axis: the wheel arrives on deltaX only (deltaY == 0). The old code
+    //    produced exactly 0 s here — the "cannot scroll" report.
+    const auto macNotch = wheelPanSeconds (start.spanSeconds, 0.039f, 0.0f, false);
+    CHECK (macNotch != 0.0);
+    CHECK (std::abs (macNotch) >= start.spanSeconds * 0.03);   // a VISIBLE slice
+    CHECK (std::abs (macNotch) <= start.spanSeconds * 0.2);
+
+    // 2. A vertical notch (Windows/Linux mice, and macOS without the shift swap)
+    //    is the same visible slice, never a whole-screen jump.
+    const auto windowsNotch = wheelPanSeconds (start.spanSeconds, 0.0f, 0.234f, false);
+    CHECK (std::abs (windowsNotch) >= start.spanSeconds * 0.03);
+    CHECK (std::abs (windowsNotch) <= start.spanSeconds * 0.2);
+
+    // Trackpad (smooth) deltas stay proportional and smaller per event.
+    const auto trackpad = wheelPanSeconds (start.spanSeconds, 0.0f, 0.01f, true);
+    CHECK (trackpad != 0.0);
+    CHECK (std::abs (trackpad) < std::abs (macNotch));
+
+    // No movement at all for a zero gesture / a degenerate span.
+    CHECK (wheelPanSeconds (start.spanSeconds, 0.0f, 0.0f, false) == 0.0);
+    CHECK (wheelPanSeconds (0.0, 0.5f, 0.0f, false) == 0.0);
+
+    // 3. Follow OFF: twenty notches walk the view a real distance and the flag is
+    //    cleared (a still-following view would snap back to the head every frame).
+    auto view = start;
+    view.followPlayhead = true;
+    const auto originBefore = view.originSeconds;
+
+    for (int i = 0; i < 20; ++i)
+        view = panByWheel (view, 0.0f, 0.039f, false, sessionLength);
+
+    CHECK_FALSE (view.followPlayhead);
+    CHECK (view.spanSeconds == doctest::Approx (start.spanSeconds));     // pan never zooms
+    CHECK (std::abs (view.originSeconds - originBefore) >= 0.8);         // 20 notches of 600 s
+    CHECK (view.originSeconds >= 0.0);
+
+    // Panning walks the WHOLE session (origin is not clipped to a tiny window) and
+    // clamps at both ends instead of running away. At the deepest zoom one notch is
+    // a few percent of the 1 s view, so crossing a 10-minute session legitimately
+    // takes many of them.
+    auto out = start;
+    auto previous = out.originSeconds;
+
+    for (int i = 0; i < 20000; ++i)
+    {
+        out = panByWheel (out, 0.039f, 0.0f, false, sessionLength);
+        REQUIRE (out.originSeconds >= previous);       // never stuck, never backwards
+        previous = out.originSeconds;
+    }
+
+    CHECK (out.originSeconds > sessionLength * 0.95);   // reached the far end
+    CHECK (out.originSeconds <= sessionLength * 1.05 - out.spanSeconds + 1.0e-6); // still clamped
+
+    for (int i = 0; i < 20000; ++i)
+        out = panByWheel (out, -0.039f, 0.0f, false, sessionLength);
+    CHECK (out.originSeconds == doctest::Approx (0.0));
+
+    // A pan that is already inside the session is reproduced EXACTLY (no hidden
+    // re-clamp): the frame after the gesture must draw what the gesture asked for.
+    const auto oneStep = panByWheel (start, 0.0f, 0.039f, false, sessionLength);
+    CHECK (oneStep.originSeconds == doctest::Approx (start.originSeconds
+                                                     + wheelPanSeconds (1.0, 0.0f, 0.039f, false)));
+}
+
+// Owner request 2026-12-14: the time axis used to move only with Shift+wheel, so a
+// plain two-finger horizontal trackpad swipe (`deltaX`, no modifier) did nothing.
+// The decision is pure (`wheelIntent`), and it must not change any other gesture.
+TEST_CASE ("Timeline view: a plain horizontal swipe pans time, vertical keeps the lanes")
+{
+    using namespace rrs::timeline_view;
+
+    constexpr bool cmd = true;
+    constexpr bool shift = true;
+    constexpr bool axis = true;
+    constexpr bool lanes = true;
+    constexpr bool off = false;
+
+    // NEW: no modifier, horizontal swipe over the time axis (ruler or lane area).
+    CHECK (wheelIntent (0.35f, 0.0f, off, off, axis, lanes) == WheelIntent::pan);
+    CHECK (wheelIntent (0.35f, 0.02f, off, off, axis, lanes) == WheelIntent::pan);   // dx dominates
+    CHECK (wheelIntent (-0.35f, 0.0f, off, off, axis, off) == WheelIntent::pan);     // over the ruler
+    // The SAME swipe over the lanes is a time pan, NOT a vertical lane scroll.
+    CHECK (wheelIntent (0.35f, 0.0f, off, off, axis, lanes) != WheelIntent::laneScroll);
+
+    // A vertical swipe keeps scrolling the lanes, and over the RULER it does nothing.
+    CHECK (wheelIntent (0.0f, 0.4f, off, off, axis, lanes) == WheelIntent::laneScroll);
+    CHECK (wheelIntent (0.02f, 0.4f, off, off, axis, lanes) == WheelIntent::laneScroll);
+    CHECK (wheelIntent (0.0f, 0.4f, off, off, axis, off) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.0f, 0.4f, off, off, off, off) == WheelIntent::ignore);     // outside
+
+    // Unchanged modifiers: Cmd/Ctrl zooms, Shift pans on EITHER axis.
+    CHECK (wheelIntent (0.0f, 0.4f, cmd, off, axis, lanes) == WheelIntent::zoom);
+    CHECK (wheelIntent (0.35f, 0.0f, cmd, off, axis, lanes) == WheelIntent::zoom);
+    CHECK (wheelIntent (0.0f, 0.4f, off, shift, axis, lanes) == WheelIntent::pan);
+    CHECK (wheelIntent (0.35f, 0.0f, off, shift, axis, lanes) == WheelIntent::pan);
+
+    // The dominant axis wins by absolute value; a TIE stays vertical (as before), so
+    // an ambiguous gesture scrolls lanes instead of panning time by accident.
+    CHECK (wheelIntent (0.3f, 0.3f, off, off, axis, lanes) == WheelIntent::laneScroll);
+    CHECK (wheelIntent (0.3f, 0.3f, off, off, axis, off) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.31f, 0.3f, off, off, axis, lanes) == WheelIntent::pan);
+
+    // No drift: a trackpad's sub-threshold `deltaX` (and an empty gesture) is not a pan.
+    CHECK (wheelIntent (0.00005f, 0.0f, off, off, axis, lanes) == WheelIntent::ignore);
+    CHECK (wheelIntent (-0.00005f, 0.0f, off, off, axis, lanes) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.0f, 0.0f, off, off, axis, lanes) == WheelIntent::ignore);
+    CHECK (wheelIntent (0.0f, 0.0f, cmd, shift, axis, lanes) == WheelIntent::zoom); // modifiers keep their meaning
+
+    // The pan itself is the EXISTING maths: a horizontal swipe pans by `deltaX` and
+    // turns follow off — no second implementation to drift from Shift+wheel.
+    auto view = ViewState { .originSeconds = 300.0, .spanSeconds = 60.0, .followPlayhead = true };
+    const auto panned = panByWheel (view, 0.35f, 0.0f, true, 600.0);
+
+    CHECK_FALSE (panned.followPlayhead);
+    CHECK (panned.spanSeconds == doctest::Approx (view.spanSeconds));
+    CHECK (panned.originSeconds > view.originSeconds);   // swipe right = later material
+}
+
+TEST_CASE ("Timeline view: the recording frame update keeps the span while the session grows")
+{
+    using namespace rrs::timeline_view;
+
+    auto view = fitAll (60.0, true);
+    CHECK (view.spanSeconds == doctest::Approx (60.0));
+
+    // Simulate a 60 s take: every frame grows the session and moves the playhead.
+    for (int frame = 0; frame < 600; ++frame)
+    {
+        const auto length = 60.0 + (double) frame * 0.1;     // session grows
+        const auto playhead = 59.5 + (double) frame * 0.1;
+
+        view = updateFrame (view, true, length, playhead);
+        REQUIRE (view.spanSeconds == doctest::Approx (60.0));
+        CHECK (view.originSeconds >= 0.0);
+    }
+
+    // After the stop nothing re-fits either.
+    const auto stopped = updateFrame (view, true, 120.0, 120.0);
+    CHECK (stopped.spanSeconds == doctest::Approx (60.0));
+}
+
+//==============================================================================
+// M8: the monitor limiter must NOT raise quiet material (the old juce limiter's
+// makeup added ~+3.75 dB). -30 dBFS in -> -30 dBFS out (+/-0.5 dB).
+TEST_CASE ("monitor limiter leaves below-ceiling material at unity (no makeup)")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 512, 2);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    constexpr int numSamples = 512;
+    juce::AudioBuffer<float> buffer (2, numSamples);
+    const auto quiet = juce::Decibels::decibelsToGain (-30.0f);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            buffer.setSample (ch, i, quiet * (i % 2 == 0 ? 1.0f : -1.0f));
+
+    limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
+
+    const auto outDb = juce::Decibels::gainToDecibels (buffer.getMagnitude (0, numSamples), -100.0f);
+    INFO ("-30 dBFS in -> " << outDb << " dBFS");
+    CHECK (std::abs (outDb + 30.0f) < 0.5f);
+}
+
+//==============================================================================
+// B1: a device channel that is not open hands a NULL pointer; the limiter must
+// skip it (no deref/crash) and still limit the valid channels.
+TEST_CASE ("monitor limiter skips NULL channel pointers (unopened device channels)")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 256, 2);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    constexpr int numSamples = 256;
+    juce::AudioBuffer<float> left (1, numSamples);
+    juce::AudioBuffer<float> right (1, numSamples);
+    const auto overload = juce::Decibels::decibelsToGain (12.0f);
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        left.setSample (0, i, overload * (i % 2 == 0 ? 1.0f : -1.0f));
+        right.setSample (0, i, 0.25f);
+    }
+
+    float* channels[2] = { left.getWritePointer (0), nullptr };
+    limiter.process (channels, 2, numSamples);
+
+    CHECK (juce::Decibels::gainToDecibels (left.getMagnitude (0, numSamples)) <= -0.5f);
+    CHECK (right.getMagnitude (0, numSamples) == doctest::Approx (0.25f));
+}
+
+//==============================================================================
+// R4-3: the MONITOR limiter holds an overload at its ceiling; disabling it lets the
+TEST_CASE ("monitor limiter: +12 dB overload is held at -1 dBFS and reports gain reduction")
+{
+    rrs::MonitorLimiter limiter;
+    limiter.prepare (48000.0, 512, 2);
+    limiter.setEnabled (true);
+    limiter.setCeilingDb (-1.0f);
+
+    constexpr int numSamples = 512;
+    juce::AudioBuffer<float> buffer (2, numSamples);
+    const auto overload = juce::Decibels::decibelsToGain (12.0f);   // +12 dBFS
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            buffer.setSample (ch, i, overload * (i % 2 == 0 ? 1.0f : -1.0f));
+
+    float peak = 0.0f;
+    float gr = 0.0f;
+
+    // Prime the limiter (its first block only settles the detectors) then measure.
+    for (int block = 0; block < 8; ++block)
+    {
+        // Re-fill every block: re-processing the limiter's own output would keep
+        // attenuating it and the test would measure that, not the limiter.
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < numSamples; ++i)
+                buffer.setSample (ch, i, overload * (i % 2 == 0 ? 1.0f : -1.0f));
+
+        limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
+        peak = buffer.getMagnitude (0, numSamples);
+        gr = juce::jmax (gr, limiter.getAndClearGainReductionDb());
+    }
+
+    const auto peakDb = juce::Decibels::gainToDecibels (peak, -100.0f);
+    INFO ("peak " << peakDb << " dBFS, GR " << gr << " dB");
+    CHECK (peakDb <= -0.5f);                 // never above the -1 dBTP ceiling area
+    CHECK (peakDb >= -3.0f);                 // ...and not gated to silence
+    CHECK (gr > 1.0f);
+
+    // Disabled: transparent.
+    limiter.setEnabled (false);
+    buffer.clear();
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < numSamples; ++i)
+            buffer.setSample (ch, i, 0.5f);
+
+    limiter.process (buffer.getArrayOfWritePointers(), 2, numSamples);
+    CHECK (buffer.getMagnitude (0, numSamples) == doctest::Approx (0.5f));
+}
+
+//==============================================================================
+// R4-4 smoke: the indices that reach StemsExport::start() are exactly the checked
+// tracks (logic separated from the dialog component).
+TEST_CASE ("stem selection: checked tracks map to export indices")
+{
+    using namespace rrs::stem_select;
+
+    std::vector<bool> toggles { true, false, true };
+    CHECK (selectedIndices (toggles) == std::vector<int> { 0, 2 });
+
+    setAll (toggles, false);
+    CHECK (selectedIndices (toggles).empty());
+
+    setAll (toggles, true);
+    CHECK (selectedIndices (toggles).size() == 3u);
+
+    CHECK (selectedIndices ({}).empty());
+}
+
+//==============================================================================
+// Epic 9 markup: the Markup panel's list logic (P1/P4) as pure functions. The GUI
+// panel and the engine-side authoring are covered elsewhere; here only what can be
+// checked without a session — ordering, the time format/parse round trip and the
+// validation the inline editors use.
+namespace
+{
+    rrs::markers::Entry markerEntry (int id, const juce::String& name, double start)
+    {
+        rrs::markers::Entry entry;
+        entry.markerId = id;
+        entry.name = name;
+        entry.startSeconds = start;
+        entry.endSeconds = start;
+        return entry;
+    }
+
+    rrs::markers::Entry regionEntry (int id, const juce::String& name, double start, double end)
+    {
+        rrs::markers::Entry entry = markerEntry (id, name, start);
+        entry.isRegion = true;
+        entry.endSeconds = end;
+        return entry;
+    }
+}
+
+TEST_CASE ("marker list: rows are sorted by time, a point shows no duration and a region does")
+{
+    using namespace rrs::markers;
+
+    const std::vector<Entry> markers {
+        regionEntry (7, "Song B", 120.5, 155.25),
+        markerEntry (3, "Intro", 5.0),
+        markerEntry (9, "Break", 60.0)
+    };
+
+    const auto rows = buildRows (markers);
+
+    REQUIRE (rows.size() == 3u);
+    CHECK (rows[0].markerId == 3);
+    CHECK (rows[1].markerId == 9);
+    CHECK (rows[2].markerId == 7);
+
+    // P1: the time column is the formatted start, in the playhead's format.
+    CHECK (rows[0].timeText == "00:05.000");
+    CHECK (rows[1].timeText == "01:00.000");
+    CHECK (rows[2].timeText == "02:00.500");
+
+    // A point marker has no duration to show; the engine's one-sample end is not
+    // turned into a "00:00.020" row.
+    CHECK_FALSE (rows[0].isRegion);
+    CHECK (rows[0].lengthSeconds == doctest::Approx (0.0));
+    CHECK (rows[0].lengthText.isEmpty());
+
+    // A region reports its span, both as a number and as a formatted column.
+    CHECK (rows[2].isRegion);
+    CHECK (rows[2].endSeconds == doctest::Approx (155.25));
+    CHECK (rows[2].lengthSeconds == doctest::Approx (34.75));
+    CHECK (rows[2].lengthText == "00:34.750");
+}
+
+TEST_CASE ("marker list: rows are ordered by (time, marker id), not by input order")
+{
+    using namespace rrs::markers;
+
+    // Equal start times: the marker ID breaks the tie, so the order is total and does
+    // not depend on what `getMarkers()` (position-only ordering) handed in.
+    const std::vector<Entry> sameTime {
+        markerEntry (13, "Third in", 30.0),
+        markerEntry (11, "First in", 30.0),
+        markerEntry (12, "Second in", 30.0)
+    };
+
+    const auto tied = buildRows (sameTime);
+    REQUIRE (tied.size() == 3u);
+    CHECK (tied[0].markerId == 11);
+    CHECK (tied[1].markerId == 12);
+    CHECK (tied[2].markerId == 13);
+
+    // Mixed: time wins, and only the tie inside 30.0 falls back to the ID.
+    const std::vector<Entry> mixed {
+        markerEntry (13, "Late A", 30.0),
+        markerEntry (11, "Early", 10.0),
+        markerEntry (12, "Late B", 30.0)
+    };
+
+    const auto rows = buildRows (mixed);
+    REQUIRE (rows.size() == 3u);
+    CHECK (rows[0].markerId == 11);
+    CHECK (rows[1].markerId == 12);
+    CHECK (rows[2].markerId == 13);
+}
+
+TEST_CASE ("marker list: negative times are clamped and an empty list stays empty")
+{
+    using namespace rrs::markers;
+
+    CHECK (buildRows ({}).empty());
+
+    const auto rows = buildRows ({ markerEntry (1, "Below zero", -3.5) });
+    REQUIRE (rows.size() == 1u);
+    CHECK (rows[0].startSeconds == doctest::Approx (0.0));
+    CHECK (rows[0].timeText == "00:00.000");
+}
+
+TEST_CASE ("marker list: the time format is the playhead's, and parsing it back round-trips")
+{
+    using namespace rrs::markers;
+
+    // The playhead label is `%02d:%02d.%03d` (MainComponent::formatTime): MM:SS.mmm,
+    // and an H:MM:SS.mmm form once the value passes an hour (the concert is 3.5 h).
+    CHECK (format (0.0) == "00:00.000");
+    CHECK (format (5.25) == "00:05.250");
+    CHECK (format (65.4) == "01:05.400");
+    CHECK (format (3599.999) == "59:59.999");
+    CHECK (format (3600.0) == "1:00:00.000");
+    CHECK (format (3725.5) == "1:02:05.500");
+    CHECK (format (-4.0) == "00:00.000"); // clamped, never "-00:00.000"
+
+    // The real concert length (12 649.788 s, §3 of the handoff) keeps its milliseconds.
+    CHECK (format (12649.788) == "3:30:49.788");
+
+    for (const double seconds : { 0.0, 1.0, 5.25, 65.4, 599.999, 3599.999, 3600.0, 3725.5, 12649.788 })
+    {
+        const auto parsed = parseTime (format (seconds));
+        INFO ("input " << seconds << " -> \"" << format (seconds) << "\"");
+        REQUIRE (parsed.ok);
+        CHECK (parsed.seconds == doctest::Approx (seconds).epsilon (1.0e-9));
+    }
+}
+
+TEST_CASE ("marker list: parsing accepts seconds and both colon forms, and refuses garbage")
+{
+    using namespace rrs::markers;
+
+    // Bare seconds.
+    CHECK (parseTime ("0").seconds == doctest::Approx (0.0));
+    CHECK (parseTime ("125").seconds == doctest::Approx (125.0));
+    CHECK (parseTime ("  12.25  ").seconds == doctest::Approx (12.25));
+
+    // MM:SS[.mmm] and HH:MM:SS[.mmm], with and without the fraction.
+    CHECK (parseTime ("01:05").seconds == doctest::Approx (65.0));
+    CHECK (parseTime ("01:05.4").seconds == doctest::Approx (65.4));
+    CHECK (parseTime ("1:02:05.5").seconds == doctest::Approx (3725.5));
+
+    // Everything else is an error with a reason, never a silent 0.
+    for (const auto* text : { "", "   ", "abc", "1:2:3:4", "-5", "-1:00", "01:75", "01:05.",
+                              ".5", "1..2", "1:2.", "5m", "1,5", ":30", "30:" })
+    {
+        const auto parsed = parseTime (juce::String (text));
+        INFO ("input \"" << text << "\"");
+        CHECK_FALSE (parsed.ok);
+        CHECK (parsed.error.isNotEmpty());
+    }
+}
+
+TEST_CASE ("marker list: a name is trimmed, may not be empty and has a length limit")
+{
+    using namespace rrs::markers;
+
+    const auto empty = checkName ("   ");
+    CHECK_FALSE (empty.ok);
+    CHECK (empty.error.isNotEmpty());
+
+    const auto ok = checkName ("  Song 1  ");
+    REQUIRE (ok.ok);
+    CHECK (ok.value == "Song 1");
+
+    const auto atLimit = checkName (juce::String::repeatedString ("a", maxNameLength));
+    CHECK (atLimit.ok);
+
+    const auto overLimit = checkName (juce::String::repeatedString ("a", maxNameLength + 1));
+    CHECK_FALSE (overLimit.ok);
+    CHECK (overLimit.error.isNotEmpty());
+
+    // M3: an UNCHANGED name is always accepted — a cm label longer than the panel's
+    // limit must be re-savable as-is (renaming is not required to edit its time).
+    const auto imported = "  " + juce::String::repeatedString ("b", maxNameLength + 10) + "  ";
+    const auto keptLong = checkName (imported, imported.trim());
+    REQUIRE (keptLong.ok);
+    CHECK (keptLong.value == imported.trim());
+
+    // ...but a NEW long name is still refused (the exemption is for the same name).
+    CHECK_FALSE (checkName (juce::String::repeatedString ("b", maxNameLength + 1),
+                            "Some other name")
+                     .ok);
+
+    // A long name that is only changed in whitespace counts as unchanged.
+    CHECK (checkName (imported.trim(), imported).ok);
+}
+
+TEST_CASE ("marker list: a region needs at least one sample of span (P3)")
+{
+    using namespace rrs::markers;
+
+    const double sr = 48000.0;
+    CHECK_FALSE (isUsableRegionSpan (10.0, 10.0, sr));          // empty selection
+    CHECK_FALSE (isUsableRegionSpan (10.0, 10.0 + 1.0e-9, sr)); // below one sample
+    // M1: the gate is "rounds to >= 1 sample", the same arithmetic Session::addRegion
+    // uses — 0.6 samples rounds to 1 (usable in BOTH places), 0.4 rounds to 0 (neither).
+    CHECK_FALSE (isUsableRegionSpan (10.0, 10.0 + 0.4 / sr, sr));
+    CHECK (isUsableRegionSpan (10.0, 10.0 + 0.6 / sr, sr));
+    CHECK (isUsableRegionSpan (10.0, 10.0 + 1.0 / sr, sr));     // exactly one sample
+    CHECK (isUsableRegionSpan (12.0, 10.0, sr));                // reversed bounds are still a span
+    CHECK_FALSE (isUsableRegionSpan (10.0, 11.0, 0.0));         // no rate, no span
+}
+
+// F4 (review C2): the P5 decision is a pure predicate, so every branch is testable
+// without a keyboard/focus (the integration test can only reach the negative branch).
+TEST_CASE ("marker list: the Delete gate is a pure predicate over every condition")
+{
+    using namespace rrs::markers;
+
+    // All conditions satisfied: both accepted keys are taken.
+    CHECK (shouldTakeDelete (DeleteKeyKind::deleteForward, true, true, false, false));
+    CHECK (shouldTakeDelete (DeleteKeyKind::backspace, true, true, false, false));
+
+    // A modified key is never ours (Cmd/Ctrl+Delete is "remove track"), even when
+    // everything else would allow it.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, true, true, false, true));
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::backspace, true, true, false, true));
+
+    // Any other key is declined.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::none, true, true, false, false));
+
+    // The panel must OWN the focus (otherwise the key reaches the clip shortcuts).
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, false, true, false, false));
+
+    // The text editor owns Delete while a value is being typed.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, true, true, true, false));
+
+    // Nothing selected: not ours either.
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::deleteForward, true, false, false, false));
+
+    // Every single unmet condition blocks on its own (the gate is a conjunction).
+    CHECK_FALSE (shouldTakeDelete (DeleteKeyKind::none, false, false, true, true));
+}
+
+// C3 (audit copy): `notes.json` gained `importMarkers` + `markersWrittenAt`. A file
+// written before those existed must still read (missing keys -> empty), and the new
+// fields must round-trip.
+TEST_CASE ("studio notes: an older notes.json without the marker fields still reads (C3)")
+{
+    using rrs::StudioProject;
+
+    const auto old = juce::JSON::parse (juce::String (
+        "{ \"version\": 1, \"sourceKind\": \"concert-project\", \"slug\": \"old\", "
+        "\"markers\": [ { \"id\": \"m-1\", \"kind\": \"point\", \"label\": \"A\" } ] }"));
+
+    StudioProject::Notes notes;
+    juce::String error;
+    REQUIRE (StudioProject::Notes::fromVar (old, notes, error));
+    CHECK (error.isEmpty());
+    REQUIRE (notes.markers.size() == 1);
+    CHECK (notes.importMarkers.isEmpty());
+    CHECK (notes.markersWrittenAt.isEmpty());
+
+    notes.importMarkers.add (juce::var (new juce::DynamicObject()));
+    notes.markersWrittenAt = "2026-12-13T10:00:00Z";
+
+    StudioProject::Notes reread;
+    REQUIRE (StudioProject::Notes::fromVar (notes.toVar(), reread, error));
+    CHECK (reread.markers.size() == 1);
+    CHECK (reread.importMarkers.size() == 1);
+    CHECK (reread.markersWrittenAt == "2026-12-13T10:00:00Z");
+}

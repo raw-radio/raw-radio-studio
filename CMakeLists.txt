@@ -202,19 +202,33 @@ target_sources(raw_radio_studio PRIVATE
     src/main.cpp
     src/studio/AudioEngine.cpp
     src/studio/AudioImport.cpp
+    src/studio/ConcertRecordSetup.cpp
+    src/studio/ConcertRecording.cpp
+    src/studio/InputLevels.cpp
+    src/studio/MonitorLimiter.cpp
+    src/studio/MonitorLimiterPlugin.cpp
+    src/studio/TrackGainStagePlugin.cpp
+    src/studio/InputTrackModel.cpp
+    src/studio/RoutingModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
+    src/studio/StudioProject.cpp
     src/studio/TimeStretch.cpp
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
+    src/ui/ConcertRecordDialog.cpp
+    src/ui/InputsTracksPanel.cpp
+    src/ui/MeterPanel.cpp
     src/ui/DevicePanel.cpp
     src/ui/InputMeter.cpp
     src/ui/MixerPanel.cpp
+    src/ui/MixerStripMeter.cpp
     src/ui/PianoRollPanel.cpp
     src/ui/PluginBrowser.cpp
+    src/ui/MarkerListPanel.cpp
     src/ui/RoutingPanel.cpp
     src/ui/Timeline.cpp
     src/ui/BrandButton.cpp
@@ -222,6 +236,7 @@ target_sources(raw_radio_studio PRIVATE
     src/ui/BrandFonts.cpp
     src/ui/IconCache.cpp
     src/ui/SidebarPanel.cpp
+    src/ui/CompactMeters.cpp
     src/ui/MainComponent.cpp)
 
 # macOS app icon: the raster `.icns` generated from assets/brand/app-icon.svg by
@@ -283,6 +298,8 @@ target_link_libraries(raw_radio_studio PRIVATE
     tracktion::tracktion_graph
     juce::juce_audio_devices
     juce::juce_audio_utils
+    juce::juce_cryptography
+    juce::juce_dsp
     juce::juce_gui_extra
     juce::juce_recommended_warning_flags
     Threads::Threads)
@@ -319,12 +336,19 @@ juce_add_console_app(raw_radio_studio_tests
 
 target_sources(raw_radio_studio_tests PRIVATE
     tests/test_studio.cpp
+    src/studio/ConcertRecordSetup.cpp
+    src/studio/ConcertRecording.cpp
+    src/studio/InputLevels.cpp
+    src/studio/MonitorLimiter.cpp
+    src/studio/InputTrackModel.cpp
+    src/studio/RoutingModel.cpp
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginPresets.cpp
     src/studio/TimeStretch.cpp
     src/studio/WavRepair.cpp
     src/ui/BrandFonts.cpp
-    src/ui/IconCache.cpp)
+    src/ui/IconCache.cpp
+    src/studio/StudioProject.cpp)
 
 target_include_directories(raw_radio_studio_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -341,6 +365,8 @@ target_link_libraries(raw_radio_studio_tests PRIVATE
     RawRadioStudioAssets
     rrs_signalsmith_stretch
     juce::juce_audio_formats
+    juce::juce_cryptography
+    juce::juce_dsp
     juce::juce_graphics
     juce::juce_core
     juce::juce_recommended_warning_flags)
@@ -367,10 +393,19 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     tests/test_integration.cpp
     src/studio/AudioEngine.cpp
     src/studio/AudioImport.cpp
+    src/studio/ConcertRecordSetup.cpp
+    src/studio/ConcertRecording.cpp
+    src/studio/InputLevels.cpp
+    src/studio/MonitorLimiter.cpp
+    src/studio/MonitorLimiterPlugin.cpp
+    src/studio/TrackGainStagePlugin.cpp
+    src/studio/InputTrackModel.cpp
+    src/studio/RoutingModel.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
+    src/studio/StudioProject.cpp
     src/studio/TimeStretch.cpp
     src/studio/WavExport.cpp
     src/studio/WavRepair.cpp
@@ -379,7 +414,15 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/PluginBrowser.cpp
     src/ui/BrandButton.cpp
     src/ui/IconCache.cpp
-    src/ui/BrandFonts.cpp)
+    src/ui/BrandFonts.cpp
+    src/ui/InputsTracksPanel.cpp
+    src/ui/MixerStripMeter.cpp
+    # The ruler is rendered offscreen by the marker test (a cm import must actually
+    # light its markers up — a pixel assertion, not just the pure placement maths).
+    src/ui/Timeline.cpp
+    # The Markup panel is constructed by the P5 test (Delete is declined without
+    # focus — a real component, not a pure helper).
+    src/ui/MarkerListPanel.cpp)
 
 target_include_directories(raw_radio_studio_integration_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -395,7 +438,12 @@ target_compile_definitions(raw_radio_studio_integration_tests PRIVATE
     JUCE_STRICT_REFCOUNTEDPOINTER=1
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LV2=$<BOOL:${RAW_RADIO_STUDIO_ENABLE_LV2}>
-    JUCE_STANDALONE_APPLICATION=1)
+    JUCE_STANDALONE_APPLICATION=1
+    # Session exposes a few buffer-level hooks (the deterministic MON write) to the
+    # tests only; the shipping binary does not carry them.
+    RRS_STUDIO_TEST_HOOKS=1
+    # Session::writeStudioNotes stamps the sidecar; keep it in step with the app.
+    RAW_RADIO_STUDIO_VERSION="${PROJECT_VERSION}")
 
 if(APPLE)
     target_compile_definitions(raw_radio_studio_integration_tests PRIVATE JUCE_PLUGINHOST_AU=1)
@@ -408,6 +456,8 @@ target_link_libraries(raw_radio_studio_integration_tests PRIVATE
     tracktion::tracktion_engine
     tracktion::tracktion_graph
     juce::juce_audio_utils
+    juce::juce_cryptography
+    juce::juce_dsp
     juce::juce_gui_extra
     juce::juce_recommended_warning_flags
     Threads::Threads)
@@ -421,6 +471,91 @@ endif()
 juce_generate_juce_header(raw_radio_studio_integration_tests)
 
 add_test(NAME raw_radio_studio_integration_tests COMMAND raw_radio_studio_integration_tests)
+
+# Epic 9 (FR-CM-1/3): the headless `--open-project --verify` contract — a JSON
+# report, exit 0/1 and NO writes into the source session. Needs only the Python
+# standard library; the GUI binary is invoked in its headless diagnostic mode.
+# If a configuration builds only the console test targets (no application
+# binary), the helper prints "SKIP: application binary not built" and exits 0.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND AND NOT WIN32)
+    add_test(NAME raw_radio_studio_open_project_verify
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_open_project_verify.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    # Epic 9 (R2-A1): a concert take must survive the engine's mid-take context
+    # rebuild (and the restart must be reported honestly). `--churn-after`
+    # injects the engine's own rebuild; the check skips when the machine has no
+    # input device (it is about the restart logic, not the sound card).
+    add_test(NAME raw_radio_studio_concert_churn
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    # The shared `classify_failure()` of the concert helpers is what decides
+    # SKIP (this machine cannot run the check) vs FAIL (a real regression). Pin it:
+    # a classifier that excuses too much would turn every red run green. Pure
+    # stdlib `unittest` on string fixtures — no binary, no audio device, so it runs
+    # everywhere Python is found (including the macOS/ubuntu CI runners).
+    add_test(NAME raw_radio_studio_concert_check_helpers
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_concert_check_helpers.py")
+
+    # The churn check must SKIP (not fail) on a machine without a usable input:
+    # assert that classifier against a stub binary that reports "no device".
+    set(_rrs_fake_no_device "${CMAKE_CURRENT_BINARY_DIR}/fake-no-input-device.sh")
+    file(WRITE "${_rrs_fake_no_device}"
+        "#!/bin/sh\necho 'error: no audio input device is open ()' >&2\nexit 1\n")
+    file(CHMOD "${_rrs_fake_no_device}"
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                    WORLD_READ WORLD_EXECUTE)
+    add_test(NAME raw_radio_studio_concert_churn_skip
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_churn.py"
+                "${_rrs_fake_no_device}" --expect-skip)
+
+    # Epic 9 (R2-A2): a lost device must auto-stop and finalize `degraded`
+    # (`device.lost`), with consistent, equal-length files and no auto-resume.
+    add_test(NAME raw_radio_studio_concert_device_loss
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_device_loss.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    add_test(NAME raw_radio_studio_concert_device_loss_skip
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_concert_device_loss.py"
+                "${_rrs_fake_no_device}" --expect-skip)
+
+    # R2-A3d: the playback graph must reach the device — transport, playback
+    # context, device callbacks and a non-silent master meter. Skips without a
+    # device, so CI runners without audio stay green.
+    add_test(NAME raw_radio_studio_playback_selftest
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_playback_selftest.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    # Input meters must not depend on the Monitor button (owner bug): the level
+    # tap is the raw audio-device input, sampled before/after OFF/ON toggles.
+    # SKIPs without a live input signal.
+    add_test(NAME raw_radio_studio_inputs_selftest
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_inputs_selftest.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    # R3-6: rebuild from record.json creates a backup and restores the tracks.
+    add_test(NAME raw_radio_studio_rebuild_from_record
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_rebuild.py"
+                $<TARGET_FILE:raw_radio_studio>)
+
+    # The UI strings must stay ASCII: the app's LookAndFeel font has no glyph for
+    # typographic punctuation (U+2026 renders as "tofu" in the menus).
+    add_test(NAME raw_radio_studio_ui_ascii
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ui_ascii.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
 
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------
 # Independent of the CI runner: enable RAW_RADIO_STUDIO_ENABLE_ASAN (above) to
@@ -445,7 +580,19 @@ raw_radio_studio_apply_sanitizers(raw_radio_studio_integration_tests)
 if(RAW_RADIO_STUDIO_ENABLE_ASAN AND NOT MSVC)
     set(RAW_RADIO_STUDIO_LSAN_SUPPRESSIONS
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
-    set_tests_properties(raw_radio_studio_tests raw_radio_studio_integration_tests
+    set(_rrs_sanitized_tests raw_radio_studio_tests raw_radio_studio_integration_tests)
+
+    # The headless `--verify` test runs the (sanitized) GUI binary; it needs the
+    # same one-shot fontconfig suppression as the console test binaries.
+    if(Python3_Interpreter_FOUND AND NOT WIN32)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_open_project_verify)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_churn)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_concert_device_loss)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_playback_selftest)
+        list(APPEND _rrs_sanitized_tests raw_radio_studio_inputs_selftest)
+    endif()
+
+    set_tests_properties(${_rrs_sanitized_tests}
         PROPERTIES ENVIRONMENT
             "LSAN_OPTIONS=suppressions=${RAW_RADIO_STUDIO_LSAN_SUPPRESSIONS}")
 endif()

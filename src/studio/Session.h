@@ -4,7 +4,7 @@
 // per-track input assignment/monitoring, the basic mixer (gain/pan/mute/solo +
 // master), autosave, and crash recovery. All heavy audio-thread work goes
 // through the engine; the only audio-thread function we own is the RT-safe
-// `acceptInputBuffer` level accumulator.
+// raw audio-device tap (`InputTap`) level accumulator.
 
 #pragma once
 
@@ -13,33 +13,34 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "AudioEngine.h"
+#include "ConcertRecording.h"
+#include "InputLevels.h"
+#include "InputTrackModel.h"
+#include "RoutingModel.h"
+#include "MonitorLimiter.h"
 #include "InputGrouping.h"
 #include "InputMapping.h"
 #include "MeterCache.h"
 #include "PluginPresets.h"
+#include "StudioProject.h"
 
 namespace rrs
 {
-    /** Lock-free input level accumulator. Written on the audio thread, read by
-        the UI timer. No allocations, no locks. */
-    struct InputLevels
-    {
-        std::atomic<float> peak[2] { { 0.0f }, { 0.0f } };
-        std::atomic<float> rms[2]  { { 0.0f }, { 0.0f } };
-
-        void reset() noexcept;
-        void push (const choc::buffer::ChannelArrayView<float>& buffer) noexcept;
-    };
+    /** The per-channel input level accumulator lives in its own engine-free
+        header (`InputLevels.h`) so the audio-thread maths can be unit-tested
+        without Tracktion; Session adds the choc-buffer adapters below. */
 
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
                           private juce::Timer,
-                          public tracktion::InputDeviceInstance::Consumer
+                          private juce::ChangeListener
     {
     public:
         explicit Session (AudioEngine&);
@@ -58,7 +59,8 @@ namespace rrs
             session"), deletes any autosave temp version and clears the startup
             sentinel so a deliberately-closed project leaves no stale recovery
             state. The caller is responsible for warning about unsaved changes
-            first. */
+            first. Also bumps `getMarkerRevision()`: the closed marker set is gone,
+            so a cache keyed by the revision must rebuild (and draw nothing). */
         void close();
 
         /** True when the current edit has edits not yet written to the session
@@ -170,6 +172,213 @@ namespace rrs
         bool importAudioFile (const juce::File& sourceFile);
 
         //==============================================================================
+        // Concert-master session import (Epic 9 / stage R1; FR-CM-1…7)
+        //
+        // A concert session is imported **read-only** from a `StudioProject`:
+        // one playback-only mono track per `channels[]` entry (track name = role,
+        // clip spans the whole `raw/tracks` file from timeline 0 — the cm timeline
+        // is already flattened), named regions/markers from `edits.markers`, and
+        // explicit link groups for stereo role pairs. No input mapping, no arming,
+        // no `edits.clips` re-application, and nothing is ever written into the
+        // cm project outside `<project>/studio/`.
+        //
+        // Re-opening the same session opens the existing
+        // `<project>/studio/session.tracktionedit` (FR-CM-4) instead of
+        // re-importing. Message-thread only.
+        //
+        // `persist == false` is the read-only diagnostic path (`--verify`): the
+        // Edit is built in memory and NOTHING is written — no `studio/` creation,
+        // no `.tracktionedit`, no `notes.json`, no session lock.
+        bool openConcertSession (const StudioProject&, bool persist = true);
+
+        /** Non-fatal problems hit while importing the concert session (a marker
+            the engine refused, a zero-length region, …). Mirrored into
+            `notes.json` and shown in the status line. */
+        juce::StringArray getStudioWarnings() const           { return studioWarnings; }
+
+        // --- ONE consumer per warning (the status line) ---------------------------
+        //
+        // Every entry carries a MONOTONIC sequence number that never resets (not even
+        // when the list is cleared), so the UI stores the newest seq it has displayed and
+        // asks only for the rest. That is what keeps one entry from being printed twice
+        // (once by an explicit close/open handler and once by the change listener).
+
+        /** Sequence of the newest warning (0 when the list is empty). */
+        int getNewestStudioWarningSeq() const noexcept
+        {
+            return studioWarningSeqs.isEmpty() ? 0 : studioWarningSeqs.getLast();
+        }
+
+        /** Copies the warnings added AFTER `lastSeq`; returns the newest seq seen (pass it
+            back on the next call, even when nothing was added). */
+        int collectStudioWarningsSince (int lastSeq, juce::StringArray& out) const;
+
+        /** A sticky "a deferred save of the replaced session could not be written" reason.
+            Separate from `lastError` on purpose: the open path clears `lastError`
+            (`createNew`→`save()`, `configureTracks()`, ...), so the user would never see a
+            lost edit after a New/Open. `consume…` returns it once and clears it. */
+        juce::String consumePendingSaveError();
+        juce::String peekPendingSaveError() const noexcept { return pendingSaveError; }
+
+        /** Identity of the open session: bumps on every create/open, so the UI can reset
+            its "already displayed" bookkeeping. Marker authoring does NOT move it (see
+            `getMarkerRevision()`). */
+        int getSessionSerial() const noexcept { return sessionSerial; }
+
+        /** Revision of the marker/region set: bumps on every marker authoring call, on
+            undo/redo (an undone edit can add, move or remove a marker) and on close (the
+            closed session's set is gone). Monotonic and never reset — an open does not
+            rewind it, so a cache keyed by it can never believe stale markers are current.
+            The timeline rebuilds its marker cache off this, NOT off the session identity. */
+        int getMarkerRevision() const noexcept { return markerRevision; }
+
+        /** True when the current session came from a concert-master session. */
+        bool isConcertSession() const noexcept              { return studioProject != nullptr; }
+
+        /** The imported source description (nullptr for ordinary sessions). */
+        const StudioProject* getStudioProject() const noexcept { return studioProject.get(); }
+
+        /** Directory the studio project is persisted in (`<root>/studio`), or an
+            empty file when the session is not a concert session. */
+        juce::File getStudioDirectory() const;
+
+        /** An explicit link group (linked mono pair). Indices are engine track
+            indices; `leadTrackIndex` owns the single control set. */
+        struct LinkedTrackGroup
+        {
+            juce::String id;
+            juce::String kind;                  ///< "stereo_pair" today.
+            juce::StringArray roles;            ///< Member roles, in channel order.
+            juce::Array<int> trackIndices;      ///< Member engine track indices.
+            int leadTrackIndex = -1;
+        };
+
+        /** Link groups of the open concert session (empty otherwise). */
+        std::vector<LinkedTrackGroup> getLinkGroups() const;
+
+        /** Applies one fader value to every member of the group (dB). The caller
+            persists (`save()`), mirroring the per-track mixer setters. */
+        bool setLinkGroupGainDb (int groupIndex, float db);
+        float getLinkGroupGainDb (int groupIndex) const;
+
+        /** The pair's single pan/balance control: 0 keeps the import default
+            (left member hard left, right member hard right); negative/positive
+            shifts both members together, clamped at the extremes. */
+        bool setLinkGroupPan (int groupIndex, float pan);
+        float getLinkGroupPan (int groupIndex) const;
+
+        /** A marker/region as the engine currently holds it. Regions carry an
+            end time; points have `endSeconds == startSeconds` (within one sample). */
+        struct MarkerInfo
+        {
+            int markerId = 0;
+            juce::String name;
+            bool isRegion = false;
+            double startSeconds = 0.0;
+            double endSeconds = 0.0;
+        };
+
+        /** All engine markers on the open edit, ordered by position. */
+        std::vector<MarkerInfo> getMarkers() const;
+
+        /** The sample rate markers/regions are authored and classified at: the cm
+            project's rate, else 48000; never the device rate. Exposed because the
+            panel's "Make region" gate (`markers::isUsableRegionSpan`) must use the
+            SAME rate the authoring call does — gating on the live device would grey
+            the button out on exactly what `addRegion` would accept (and vice versa). */
+        double getMarkerSampleRate() const;
+
+        //==============================================================================
+        // Marker & region authoring (Epic 9 markup — the panel's P2–P5)
+        //
+        // Message-thread only: every operation mutates the Edit's ValueTree and
+        // persists the session. Each call is exactly ONE `UndoManager` transaction
+        // (one undo step, like the clip edits above) followed by one `save()`, so
+        // undo/redo treats marker authoring exactly like any other edit.
+        //
+        // A point marker is a marker whose length is exactly one sample: the engine
+        // substitutes a whole bar for a zero-length marker, which would turn it into
+        // a region. A region additionally carries the `rrsStudioRegion` property, so
+        // a region authored here and a region imported from a cm session are the same
+        // kind (see `getMarkers()`).
+        //
+        // Failures return false with `getLastError()` set and change nothing; the
+        // name/time validation the panel shows lives in `ui/MarkerListModel.h`
+        // (trim/empty here as a backstop — this layer stays engine-only).
+        //
+        // A call that has nothing to do — the same name, the same time — returns true
+        // as a NO-OP: it opens no transaction, does not `save()` and does not move the
+        // marker revision, so it cannot push an empty undo step or a redundant write.
+
+        /** Adds a point marker at `atSeconds` (clamped to >= 0), named
+            "Marker N" from the engine's unique marker ID. */
+        bool addMarker (double atSeconds);
+
+        /** Turns the current selection into a region: the bounds are
+            order-independent and clamped to >= 0. A degenerate span (shorter than
+            one sample) is refused with `getLastError()` and no transaction. */
+        bool addRegion (double startSeconds, double endSeconds);
+
+        /** Renames a marker/region (trimmed; an empty name is refused). */
+        bool setMarkerName (int markerId, const juce::String& name);
+
+        /** Moves a marker/region so it starts at `startSeconds` (clamped to >= 0).
+            P4: editing the time of a REGION shifts the whole region — the start
+            follows and the length is unchanged (`setStart(preserveSync, keepLength)`
+            moves both edges). A point keeps its one-sample length. */
+        bool setMarkerTime (int markerId, double startSeconds);
+
+        /** Removes the marker/region `markerId` in one undo step ("Delete marker").
+            A marker that is not on the open edit is refused with `getLastError()`.
+            Undo brings the marker back with its name, kind and bounds. */
+        bool removeMarker (int markerId);
+
+        // --- Dragging a marker/region on the ruler (owner decision 2026-12-14) ----
+        //
+        // One drag = ONE undo step and ONE write, like a clip edit:
+        //   begin  — opens a single `UndoManager` transaction ("Move marker" /
+        //            "Resize region") and remembers the geometry the drag started
+        //            from. A second `begin` before `end` is refused (no nested drags,
+        //            no second transaction);
+        //   update — moves the geometry live (`++markerRevision` ONLY) and writes
+        //            NOTHING: no `save()`, no audit copy, no change message. A change
+        //            message makes every listener rebuild wholesale (the mixer
+        //            re-creates its strips) — it is sent once, in `end`, instead. The
+        //            ruler repaints off the revision: `MainComponent::paint` refreshes
+        //            its marker cache keyed on it. The markup panel may therefore show
+        //            the old time until the mouse is released (accepted: the ruler
+        //            wins over the re-read on every mouse-move);
+        //   end    — `commit` persists once (`save()` + one audit-copy refresh + one
+        //            change message), `!commit` (Esc) rolls exactly the drag's one
+        //            transaction back.
+        // A drag that never moved anything records no undo step and writes no file,
+        // so a plain click stays a click.
+        //
+        // Kinds and clamps: a POINT keeps its one-sample length (its `endSeconds`
+        // argument is ignored); a drag begun on a region's END edge resizes that edge
+        // only; otherwise a region RESIZES its start when `endSeconds` still matches
+        // the original end (edge drag) and MOVES — original length preserved — when it
+        // does not. Everything is clamped to >= 0 and to at least one sample of span.
+        //
+        // Message-thread only. `close()`, `open()` (any session replacement), `undo()`
+        // and `redo()` drop an unfinished drag, so a marker removed under it can never
+        // leave a dangling pointer (the state holds the ID, never the clip).
+        bool beginMarkerDrag (int markerId, bool fromEnd);
+        bool updateMarkerDrag (double startSeconds, double endSeconds);
+        bool endMarkerDrag (bool commit);
+
+        /** True while a ruler drag is open (diagnostic / test hook). */
+        bool isMarkerDragActive() const noexcept { return markerDrag.active; }
+
+        /** Writes/refreshes the cm audit copy (`<root>/studio/notes.json`) from the
+            current session: `markers` is the EDIT's set, `importMarkers` the import
+            snapshot, `markersWrittenAt` a UTC stamp. Concert/recording sessions only
+            (a no-op otherwise — an ordinary session's sidecar belongs to another
+            writer). The authoring calls refresh it themselves; the headless
+            `--add-marker`/`--add-region` path calls it once after its flags. */
+        void writeMarkerAuditCopy();
+
+        //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
         // the Epic 1 API)
         bool setTrackArmed (int trackIndex, bool shouldBeArmed);
@@ -177,7 +386,13 @@ namespace rrs
         bool setTrackArmed (bool shouldBeArmed)          { return setTrackArmed (0, shouldBeArmed); }
         bool isTrackArmed() const                        { return isTrackArmed (0); }
 
-        bool setMonitoringEnabled (bool);
+        /** Enables/disables the soft input monitor.
+
+            SAFETY: enabling into the computer's BUILT-IN SPEAKERS is blocked unless
+            `confirmSpeakers` is true (the UI shows a confirmation in that case) —
+            live mics through the internal speakers are the feedback recipe. Enabling
+            with a >0 dB input trim is blocked unconditionally. */
+        bool setMonitoringEnabled (bool, bool confirmSpeakers = false);
         bool isMonitoringEnabled() const;
 
         void play();
@@ -192,6 +407,332 @@ namespace rrs
         /** Moves the playhead to the session start (0) without changing the
             transport state ("Go to start" / skip-back). */
         void goToStart();
+
+        //==============================================================================
+        // Concert-master recording session (Epic 9, stage R2-A1)
+        //
+        // Creates a *new* Edit under `<parent>/<slug>/studio/`, one MONO input
+        // track per requested role (hardware input N -> channel N, armed), and an
+        // active `ConcertRecorder` that makes the engine write
+        // `audiofiles/NN_<role>.wav` instead of `Recordings/…`, keeping
+        // `record.json` + `journal.jsonl` in step. The take is finalized when the
+        // transport stops (or the session is closed): `files[]`, `clips[]`,
+        // `summary`, `stop` event.
+        //
+        // `request` supplies the user's choices (destination, concert name,
+        // slug, roles); the device fields are filled from the live engine. The
+        // caller is responsible for the unsaved-changes prompt: the current Edit
+        // is replaced. The ordinary (non-concert) recording path is unaffected.
+        bool beginConcertRecording (const ConcertSessionRequest& request);
+
+        /** Epic 9 (R2-A3d): re-points the concert tracks' clips at the CANONICAL
+            `audiofiles/NN_<role>.wav` files (the take segments are deleted at
+            finalize, and an older edit may reference `Recordings/*`). One
+            full-length clip per channel, exactly like the cm import. Saves the
+            edit when something changed. */
+        bool remapConcertClipsToCanonical (const std::vector<StudioProject::Channel>& channels);
+
+        /** Diagnostic: how many clips resolve on disk, and which files are missing. */
+        struct ClipResolution
+        {
+            int total = 0;
+            int resolved = 0;
+            /** Engine-resolved files that do not exist (what playback would read). */
+            juce::StringArray missing;
+            /** Stored source strings that are still relative (legacy TE convention). */
+            juce::StringArray relativeSources;
+        };
+
+        ClipResolution inspectConcertClips() const;
+
+        /** True when the transport owns a live playback context (the graph that
+            feeds the device). Diagnostic: a playing transport with no context
+            moves the playhead but cannot make a sound. */
+        bool isPlaybackContextAllocated() const noexcept
+        {
+            return edit != nullptr && edit->getTransport().isPlayContextActive();
+        }
+
+        //==============================================================================
+        // Inputs/Tracks model (Epic 9, R2b-1)
+        //
+        // The owner's model: enabled device INPUTS (name/role, arm, meter) and
+        // unbounded TRACKS that each point at one enabled input (or None). The
+        // model is stored in the Edit state (`rrsInputTrackModel`) and mirrored
+        // into `studio/notes.json`; the recording step (R2b-2) will refuse
+        // `validate()` failures (one input into two armed tracks).
+        InputTrackModel& getInputTrackModel() noexcept                  { return inputTrackModel; }
+        const InputTrackModel& getInputTrackModel() const noexcept      { return inputTrackModel; }
+        void setInputTrackModel (const InputTrackModel&);
+
+        //==============================================================================
+        // R4b routing matrix (spec §3.15). The Edit is the source of truth.
+        const routing::RoutingModel& getRoutingModel() const noexcept   { return routingModel; }
+        /** Installs a routing. The MODEL validates it (FR-RTM-6): a duplicate
+            `(receiver, source)`, an illegal tap/source or an off-grid MON level is
+            refused as a whole (`false` + `getLastError()`), nothing is changed. */
+        bool setRoutingModel (const routing::RoutingModel&, const juce::String& presetName = {});
+        /** Applies a built-in preset by name; returns false + error otherwise. */
+        bool applyRoutingPreset (const juce::String& name, juce::String& error);
+        juce::StringArray getUserRoutingPresets() const;
+        void saveRoutingPreset (const juce::String& name);
+        void deleteRoutingPreset (const juce::String& name);
+
+        // --- R4b lists UI (FR-RTM-10): ONE cell at a time -------------------------
+        //
+        // `setRoutingModel` is the whole-map path (presets, headless): it validates,
+        // stores the Edit state, rewrites the audit copy AND `save()`s — far too heavy
+        // to run on every slider tick. The three calls below edit a SINGLE cell in the
+        // live model, refresh the monitor bus and broadcast a change; only `persist`
+        // (mouse-up / a discrete action, never an interpolation step) touches the Edit,
+        // `notes.json` and the disk.
+
+        /** Adds, updates or (re)enables ONE cell.
+
+            MON goes through `upsertMonitorSend` (one cell per source, level/tap
+            normalised). REC/MAIN: a cell that already EXISTS is never re-added — an
+            enabled one is a `duplicate-send`, a DISABLED one is switched back on with
+            its stored level/place (the lists UI keeps a cell when its control goes
+            off). On refusal `false` and `getLastError()` carries the model code
+            (`duplicate-send`, `bad-level`, `bad-tap`, `bad-source`). */
+        bool updateRoutingSend (const routing::Send& send, bool persist);
+
+        /** Level-only edit of an existing MON cell: snapped to the 0.5 dB grid and
+            clamped to -60…+6. `false` + `getLastError()` (`bad-source`) when the source
+            has no MON cell — a level without a cell would be a hidden cell. */
+        bool updateMonitorLevel (routing::Source source, float gainDb, bool persist);
+
+        /** The durable tail of a routing change: Edit state + audit copy + `save()`.
+            Message thread; call it on mouse-up / a final action, never per tick. A
+            running pass defers only the `save()` (`applyPendingRoutingSave`), so a
+            routing edit never disturbs a take (FR-RTM-13). */
+        void persistRoutingState();
+
+        /** Applies a routing `save()` that was deferred because a pass was rolling. */
+        void applyPendingRoutingSave();
+
+        /** Writes a deferred routing `save()` before the Edit is destroyed (close/session
+            switch) and REPORTS a failed write through the sticky `pendingSaveError`
+            instead of losing the edit silently. Returns false when the write failed. */
+        bool flushPendingRoutingSave();
+
+        /** Test hooks: force/enable the MON audio mix independently of Tracktion's
+            own device monitor path (isolates the tap's mix in hosted-device tests).
+            Not part of the shipping API — compiled only with `RRS_STUDIO_TEST_HOOKS`
+            (set on the test targets in CMakeLists.txt). */
+#if RRS_STUDIO_TEST_HOOKS
+        void setMonitorMixEnabledForTest (bool);
+        bool isMonitorMixActiveForTest() const;
+        float monitorSendGainForTest (int hardwareInput) const;
+        /** Drives the REAL `InputTap` with one synthetic block (same code path as
+            the audio callback, including the alias guard and the atomics), so a test
+            can assert what actually lands in the output buffer. */
+        void renderMonitorBlockForTest (float* const* dst, int numDst,
+                                       const float* const* src, int numSrc, int numSamples);
+        /** Monitor mode of the input device read INSIDE the last `configureTracks()`
+            pass (0 = off, 1 = on; -1 = never). Proves a re-apply with Monitor ON
+            never live-plays the input through the device monitor. */
+        int monitorModeDuringApplyForTest() const noexcept { return monitorModeDuringApply; }
+        /** A routing `save()` is waiting for the transport to go idle. */
+        bool isRoutingSavePendingForTest() const noexcept { return routingSavePending; }
+#endif
+
+        /** Renames a MODEL track (inline editor). Narrow on purpose: only the name
+            changes — NO model-set identity diff, NO `remapTrackSources`, NO routing
+            rewrite. The generic `setInputTrackModel` derives track identity from
+            `engineItemID` (else name+input), and a concert rail has no itemID, so a rename
+            through it looks like "track removed + inserted" and the channel's MON cells
+            are dropped (review D1). `storeInputTrackModelInEdit` + the engine track name
+            follow; mid-take the engine label is deferred to after the pass
+            (`applyPendingTrackRenames`), the model is stored at once. */
+        bool renameInputTrack (int modelTrackIndex, const juce::String& name);
+
+        /** Removes a device input from the model (UI "×"/Remove). Tracks bound to
+            it become None; the engine follows immediately and the edit is saved. */
+        bool removeInput (int hardwareInput);
+
+        /** Removes every input not bound to a track and not armed (header "Remove
+            unused"). Returns the number removed; applies to the engine and saves. */
+        int removeUnusedInputs();
+
+        /** Builds the concert preset (all inputs enabled 1:1, one track each) from
+            the recorder plan's channels. Used by `beginConcertRecording` and as
+            the migration for an existing concert session with no model yet.
+            Identity numbering (device channels 1..`channels`). */
+        void adoptConcertInputModel (int channels, const juce::StringArray& roles);
+
+        /** Same, but with the REAL 1-based device channels of the session
+            (`hardwareInput` from `record.json`, one entry per session channel, in
+            session order). A cm session feeding `1..10, 14` keeps input 14 — the
+            channel plan then opens 14 channels on a device that has them instead of
+            stopping at 11, and the track bound to 14 records channel 14. The track
+            mapping stays 0-based (`InputLayout::Mono` `firstChannel = hw - 1`). */
+        void adoptConcertInputModel (const std::vector<int>& hardwareInputs,
+                                     const juce::StringArray& roles);
+
+        //==============================================================================
+        // Recording by the Inputs/Tracks model (Epic 9, stage R2b-2)
+
+        /** Where the performer hears the record input: through the mixing desk only
+            (`console` — the studio outputs nothing, concert default) or through the
+            studio's soft monitor (`studio` — overdub default). */
+        enum class MonitoringMode { console, studio };
+
+        void setMonitoringMode (MonitoringMode mode);
+        MonitoringMode getMonitoringMode() const noexcept                { return monitoringMode; }
+        bool isMonitoringModeStudio() const noexcept
+        {
+            return monitoringMode == MonitoringMode::studio;
+        }
+
+        /** The monitor GATE (owner request): while a take rolls the armed inputs
+            are not soft-monitored by the studio, so nothing is heard twice (desk +
+            studio) and the recorded file is untouched. On by default (overdub);
+            off keeps the studio monitor live during the take. */
+        void setMonitorGateEnabled (bool shouldEnable);
+        bool isMonitorGateEnabled() const noexcept                      { return monitorGateEnabled; }
+        bool isMonitorGateActive() const noexcept                       { return monitorGateActive; }
+
+        /** Brings the ENGINE in line with the model: creates a missing input track
+            per model track, maps each track to its mono hardware channel (or None),
+            applies the name and the arm state. Never deletes tracks or clips. */
+        bool applyInputTrackModelToEngine();
+
+        /** R4-3: MONITOR-ONLY master limiter (never in the render). */
+        void setMonitorLimiterEnabled (bool);
+        bool isMonitorLimiterEnabled() const noexcept;
+        void setMonitorLimiterCeilingDb (float db);
+        float getMonitorLimiterCeilingDb() const noexcept;
+        /** Peak gain reduction since the last call (dB), max-hold. */
+        float peekMonitorLimiterGainReductionDb() const;
+        /** Test hook. */
+        bool hasMasterLimiterPluginForTest() const noexcept     { return masterLimiterPlugin != nullptr; }
+        void storeMonitorLimiterState();
+        void loadMonitorLimiterState();
+
+        /** Sets the digital trim (dB) of a MODEL input: applied to every track
+            bound to that input through Tracktion's input gain (which is BEFORE the
+            record tap and the monitor bus, so it changes the recorded file and what
+            is heard) and to the input meters. Persists in the model. */
+        bool setInputTrimDb (int hardwareInput, float db, bool confirmPositive = false,
+                             bool persist = true);
+
+        /** True when the input and the output are the SAME device: soft monitoring
+            then feeds the speakers straight back into the microphones. */
+        bool isMonitorFeedbackRisk() const;
+
+        /** R2b-2 "New track from this input": appends (or inserts after
+            `afterTrackIndex`) a model track on the same input, arm OFF, plus its
+            engine track. Returns the new 1-based model index, or -1. */
+        int createTrackFromInput (int afterTrackIndex, int hardwareInput);
+
+        /** R3-6: rebuilds the open concert project from `<root>/record.json` and
+            `audiofiles/` (the incident: a channel file/track was deleted from the
+            edit). Backs the current edit up as `<edit>.bak-<UTC timestamp>` first.
+            Returns false with `lastError` when there is no record.json or the
+            rebuild cannot be opened. */
+        bool rebuildFromRecordingJson();
+
+        /** Diagnostic snapshot for `--selftest-inputs`: what the input-meter path
+            currently sees (devices, clients, enabled flags, first 8 level slots). */
+        struct InputMeterDiagnostics
+        {
+            int waveInDevices = 0;
+            int meterClients = 0;
+            int meterCountSnapshot = 0;
+            bool monitoringEnabled = false;
+            juce::Array<bool> deviceEnabled;
+            juce::Array<juce::String> deviceNames;
+            juce::Array<float> slots;           ///< Per-slot combined peaks (linear, all 32).
+            juce::Array<float> tapSlots;        ///< Per-slot raw-tap peaks.
+            juce::Array<float> deviceSlots;     ///< Per-slot device-measurer peaks.
+            /** Device-measurer plumbing: one `LevelMeasurer` client per
+                `WaveInputDevice` (whatever its channel count) and the TOTAL number
+                of channels those clients meter. `deviceClients < waveInDevices` or
+                `deviceChannels < active input channels` means the second meter
+                source does not cover every physical input. */
+            int deviceClients = 0;
+            int deviceChannels = 0;
+        };
+
+        InputMeterDiagnostics getInputMeterDiagnostics() const;
+
+        /** Can a model-driven take start? Real errors only: no armed track, an
+            armed track without an (enabled/existing) input, no armed input track
+            in the engine, no open device. Duplicate takes are fine. */
+        bool canStartModelRecording (juce::String& reason) const;
+
+        /** Directory the studio takes are written to (`<session>/Recordings`). */
+        juce::File getTakeDirectory() const;
+
+        /** True once the Inputs/Tracks model drives recording in this session (a
+            model track is armed; otherwise the legacy engine-level path is used). */
+        bool isModelDrivenSession() const noexcept
+        {
+            if (isConcertRecordingSession())
+                return false;
+
+            for (auto& track : inputTrackModel.getTracks())
+                if (track.armed)
+                    return true;
+
+            return false;
+        }
+
+        /** Epic 9 (R2-A3d): makes sure an audio device is OPEN and the playback
+            context is allocated. A playback-only concert session must be audible
+            (master meter + transport) even though nothing is armed; a device the
+            engine closed must be reopened here. Returns false and fills
+            `lastError` when no device could be opened. */
+        bool ensureAudioDeviceOpen();
+
+        /** True when the open edit is a playback-only import (a concert project or
+            a recording root): it has playback tracks and no input tracks, so the
+            Monitor button and arming have nothing to act on. */
+        bool isPlaybackOnlySession() const noexcept { return hasPlaybackOnlyTracks(); }
+
+        /** True while a concert recording session owns the current Edit (from
+            `beginConcertRecording` until the session is closed/another opens). */
+        bool isConcertRecordingSession() const noexcept   { return concertSessionRoot != juce::File(); }
+
+        /** True while the concert tracks still need arming (the engine had not
+            bound its input devices yet at `beginConcertRecording`). */
+        bool needsConcertArming() const noexcept          { return concertArmPending; }
+
+        /** True when a concert take can safely start: the input layout is applied,
+            every track is armed and the device reports a sample rate. Recording
+            before that lands inside the engine's asynchronous device-list rebuild,
+            which rebuilds the playback graph and DISCARDS the take (Tracktion
+            `EditPlaybackContext::clearNodes()` deletes the recorded file). */
+        bool isConcertRecordingReady() const noexcept;
+
+        /** True once the concert session's single take has been finalized (a
+            second Record press is refused: cm appends takes to one file, the
+            studio records one pass per session). */
+        bool hasConcertTake() const noexcept              { return concertTakeFinalized; }
+
+        /** `<parent>/<slug>` of the concert session (empty for ordinary
+            sessions). */
+        juce::File getConcertSessionRoot() const noexcept { return concertSessionRoot; }
+
+        /** Free space on the session volume measured by the disk guard at take start
+            (-1 when unknown / no take): the HUD's seed, so it never calls `statvfs` on the
+            message thread while a take rolls. */
+        juce::int64 getConcertFreeBytesAtStart() const noexcept { return concertFreeBytesAtStart; }
+
+        /** The active recorder (null for ordinary sessions / after finalize).
+            Exposed for the UI/headless status lines and for the tests. */
+        const ConcertRecorder* getConcertRecorder() const noexcept { return concertRecorder.get(); }
+
+        /** Stereo pairs of a concert session, as TRACK index pairs (a pair is
+            edited/monitored as one strip; the take stays two mono files). */
+        const std::vector<std::pair<int, int>>& getConcertPairs() const noexcept { return concertPairs; }
+
+        /** Partner track of `trackIndex` in a stereo pair, or -1. */
+        int getConcertPairPartner (int trackIndex) const noexcept;
+
+        /** True when `trackIndex` starts a pair (the strip that draws both meters). */
+        bool isConcertPairLeader (int trackIndex) const noexcept;
 
         /** Current transport position in seconds (0 when there is no session). */
         double getPositionSeconds() const;
@@ -430,8 +971,27 @@ namespace rrs
         bool isPlaying() const;
         bool isRecording() const;
 
-        /** Returns the wave input device currently assigned to track 0. */
-        tracktion::WaveInputDevice* getSelectedWaveInputDevice() const;
+        /** The take currently rolling (for the timeline's frozen window), across
+            every recording track: earliest start, latest head. `active` is false
+            outside a take; `id` is the pass serial (0 when none) so a new take at
+            the same position still rebuilds the frozen window. */
+        struct ActiveTakeView
+        {
+            bool active = false;
+            juce::int64 id = 0;
+            double startSeconds = 0.0;
+            double endSeconds = 0.0;
+        };
+        ActiveTakeView getActiveTakeView() const;
+
+        /** True while a take started through the Inputs/Tracks MODEL path is
+            rolling (false for a legacy engine-path take). Diagnostic / test hook
+            for the `record()` path decision. */
+        bool isModelTakeActive() const noexcept                 { return modelTakeActive; }
+
+        /** Test/diagnostic: number of `save()` invocations (M2 asserts a trim drag
+            with persist=false does not write the edit). */
+        int getSaveInvocationCountForTest() const noexcept      { return saveInvocationCount; }
 
         /** True when the current audio device actually carries the track's mapped
             input channel. RT-2: false means "channel not on the device" — no
@@ -519,7 +1079,29 @@ namespace rrs
         float getTrackPan (int trackIndex) const;
         bool setTrackMute (int trackIndex, bool shouldMute);
         bool isTrackMuted (int trackIndex) const;
+        bool hasSoloedTrack() const;
+        bool soloBypassForRender = false;
+        double lastGuiDebugMs = 0.0;
+        int lastLoggedInputChannels = -1;
+        /** Last explicit input-channel count an open attempt failed for, so a
+            device that cannot open that many is not retried every tick. */
+        int failedInputChannelsTarget = -1;
+        /** Throttles the output-only `applyInputDeviceSetup` retry (M7): one attempt
+            per 2 s, and the failure is logged once per changed device name. */
+        double lastInputOpenAttemptMs = 0.0;
+        juce::String failedInputOpenDevice;
+        double lastMetersDebugMs = 0.0;
+        /** Solo flags lifted for the duration of a render (restored after). */
+        std::vector<int> soloLiftedForRender;
+        /** App-level solo: when any track is soloed, every NON-solo track is
+            muted for LISTENING (Tracktion's `setSolo` alone does not silence the
+            others in our graph). The derived mute never reaches a render: call
+            `setSoloBypassForRender(true)` around an export. */
         bool setTrackSolo (int trackIndex, bool shouldSolo);
+
+        /** Lifts/re-applies the solo-derived mutes. Used around offline renders so
+            exports contain every track regardless of the solo state. */
+        void setSoloBypassForRender (bool bypass);
         bool isTrackSolo (int trackIndex) const;
 
         bool setMasterGainDb (float db);
@@ -792,6 +1374,26 @@ namespace rrs
         //==============================================================================
         // Metering
         InputLevels& getInputLevels() noexcept                  { return inputLevels; }
+        const InputLevels& getInputLevels() const noexcept      { return inputLevels; }
+
+        /** Peak/RMS (linear gain) of one input channel from the per-channel
+            accumulator (0-based, capped at 32). Raw hardware level, independent
+            of the mixer — what a concert strip shows. */
+        struct InputMeterReading
+        {
+            float peak = 0.0f;   ///< Linear gain (0 = silence).
+            float rms = 0.0f;
+        };
+
+        InputMeterReading peekInputMeter (int channel) const noexcept;
+
+        /** Pushes one captured input block into the SAME accumulator the raw device
+            tap (`InputTap`) writes, applying each channel's model TRIM exactly like
+            the tap (RT-safe: atomics only, no allocation). NOT a production path —
+            the live feed is `InputTap` — but it lets the meter path's
+            allocation-free guarantee and the peak/RMS maths be exercised without
+            hardware, and it is how the meters are driven in a hosted-device test. */
+        void acceptInputBuffer (choc::buffer::ChannelArrayView<float>);
 
         /** Peak level (dBFS, one value per channel) + clip/overload flag for a
             track or the master bus. Reads and clears the engine's RT-safe level
@@ -815,6 +1417,48 @@ namespace rrs
 
         /** Master-bus counterpart of `peekTrackMeter` (no clear). */
         MeterReading peekMasterMeter() const;
+
+#if RRS_STUDIO_TEST_HOOKS
+        /** Test hooks: how many track meter clients are attached to the engine and
+            whether the master meter client exists. The pump must never publish a
+            stale level when one of them is missing (see readTrackMeter). */
+        bool masterMeterAttachedForTest() const noexcept  { return masterMeter != nullptr; }
+        int attachedTrackMeterCountForTest() const noexcept { return (int) trackMeters.size(); }
+
+        /** Channels the master meter client is opened with (0 = no client). The
+            engine rewrites this with the channel count of the master buffer it
+            actually processed, so 1 means a MONO master bus (readMasterMeter
+            mirrors channel 0 into OUT R in that case). */
+        int masterMeterChannelsForTest() const noexcept
+        {
+            return masterMeter != nullptr ? masterMeter->client.getNumChannelsUsed() : 0;
+        }
+#endif
+
+        //==============================================================================
+        // Gain staging (R4): pre-FX / post-FX / post-fader + track makeup.
+        struct GainStageMeters
+        {
+            bool preFxAvailable = false;
+            bool postFxAvailable = false;
+            bool postFaderAvailable = false;
+            float preFxPeakDb = -100.0f, preFxRmsDb = -100.0f;
+            float postFxPeakDb = -100.0f, postFxRmsDb = -100.0f;
+            float postFaderPeakDb = -100.0f, postFaderRmsDb = -100.0f;
+            float makeupDb = 0.0f;
+        };
+
+        GainStageMeters getGainStageMeters (int trackIndex) const;
+        float getTrackMakeupDb (int trackIndex) const;
+        void setTrackMakeupDb (int trackIndex, float db);
+
+        /** Maps a 1-based MODEL track index to the 0-based ENGINE track index by
+            IDENTITY (`binding.engineItemID` -> track itemID), not by position: a
+            model insert ("New track from this input") appends in the engine while
+            inserting in the model, and an input track turned MIDI drops out of
+            `inputTrackIndices()`. Positional fallback only for a binding without an
+            engineItemID (before the first apply). -1 when there is no track. */
+        int engineIndexForModelTrack (int modelIndex) const;
 
         //==============================================================================
         // Count-in / metronome (FR-REC-10, target)
@@ -913,13 +1557,13 @@ namespace rrs
         juce::String getLastError() const                       { return lastError; }
         void clearLastError()                                   { lastError.clear(); }
 
-        //==============================================================================
-        // InputDeviceInstance::Consumer — called on the audio thread. RT-safe only.
-        void acceptInputBuffer (choc::buffer::ChannelArrayView<float>) override;
-
     private:
         //==============================================================================
         void timerCallback() override;
+        /** Device-manager change: Tracktion re-creates input devices monitoring ON,
+            so the "device monitor is never our path" rule is re-asserted as soon as
+            the device list changes (message thread, asynchronous). */
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
         bool createOrOpenEdit (const juce::File&, bool loadIfExists);
 
         /** Ensures at least one input track exists, then resolves and binds the
@@ -935,6 +1579,64 @@ namespace rrs
         /** True when the track is a record/input track (marked at creation). */
         bool isInputTrack (const tracktion::AudioTrack&) const;
 
+        /** Points the edit's relative-media resolution at `sessionFile`'s
+            directory (Tracktion's default only resolves via the ProjectManager,
+            which this app does not use). */
+        void applyRelativePathResolver (const juce::File& sessionFile);
+
+        //==========================================================================
+        // Concert-session import internals (Epic 9)
+        /** True when the track is an imported playback-only track (a concert
+            channel or an imported backing track marked at creation). Such a track
+            never owns a hardware input, so it is never armable / input-mapped. */
+        static bool isPlaybackOnlyTrack (const tracktion::AudioTrack&);
+
+        /** True when the edit carries at least one playback-only track. The Epic 1
+            "track 0 is the record track" fallback (and the input bootstrap in
+            `configureTracks`) must not fire for such a session. */
+        bool hasPlaybackOnlyTracks() const;
+
+        /** Builds the concert Edit body: clears the default track, adds one
+            playback track per channel with a whole-file clip, imports markers and
+            regions, and applies the link-group pan defaults. */
+        bool buildConcertEdit (const StudioProject&);
+
+        /** Engine track index whose name equals `role`, or -1. Name matching is a
+            LEGACY fallback only: cm roles are not unique, so identity comes from
+            the per-track `rrsStudioChannel` index. */
+        int findTrackIndexByRole (const juce::String& role) const;
+
+        /** Engine track index whose `rrsStudioChannel` equals `channelIndex`, or
+            -1. This is the concert-session track identity (roles may repeat). */
+        int findTrackIndexByChannel (int channelIndex) const;
+
+        /** Plain `.tracktionedit` open (no concert-session detection).
+            `markInterruption == false` is the read-only diagnostic path: it does
+            not touch the app-data session lock. */
+        bool openEditFile (const juce::File& file, bool markInterruption = true);
+
+        /** True when `sessionFile` is a concert studio edit
+            (`<root>/studio/session.tracktionedit` with a session manifest next to
+            it); `rootOut` receives `<root>`. */
+        static bool isConcertStudioEdit (const juce::File& sessionFile, juce::File& rootOut);
+
+        /** Restores link groups from `notes.json` (falling back to the import
+            defaults when the sidecar is absent or refers to stale tracks). */
+        void restoreLinkGroups (const StudioProject&);
+
+        /** Writes `<studio>/notes.json` (provenance, role→track map, markers,
+            link groups). Best-effort: a failure sets the status error, it never
+            aborts an otherwise valid open. `markers` is the marker set of the EDIT
+            (the source of truth, D33) and `importMarkers` the import snapshot. */
+        bool writeStudioNotes();
+
+        /** The marker set of the edit as the audit copy stores it:
+            `{ id, kind, label, startFrame, endFrame, startSeconds, endSeconds,
+            source: "editor" }` at `getMarkerSampleRate()`. A point's `endFrame` is
+            one frame after its start (the engine's one-sample length). */
+        juce::Array<juce::var> markerAuditVar() const;
+
+
         /** True when the track is a MIDI/instrument track (Epic 5 marker). */
         bool isMidiTrack (const tracktion::AudioTrack&) const;
 
@@ -948,10 +1650,6 @@ namespace rrs
         /** Engine-order indices of the record/input tracks (Epic 1 back-compat:
             a session with no markers treats track 0 as the input track). */
         juce::Array<int> inputTrackIndices() const;
-
-        /** True when at least one input track has an assigned (non-`None`) input
-            (RT-4): the monitoring device-0 fallback must not fire otherwise. */
-        bool hasAnyAssignedInputTrack() const;
 
         /** The spans (start + length + track) of the ASSIGNED input tracks, skipping
             `excludeTrack`. The single occupancy source for the RT-6 conflict check
@@ -997,23 +1695,64 @@ namespace rrs
         int createMidiTrackInternal (const juce::String& name);
 
         /** Restores a converted track to its input state (marker, channel
-            mapping, trim and monitoring) from the restore marker. Returns false
-            when the track is not a converted input track. */
+            mapping, trim and monitoring) from the restore marker, and reconciles the
+            Inputs/Tracks model so its (pruned) row comes back within the same
+            action. Returns false when the track is not a converted input track. */
         bool restoreInputStateFromMarker (int trackIndex);
 
         /** Length of a MIDI clip in beats at its timeline position (used to clamp
             piano-roll edits to the clip bounds). 0 when the clip is invalid. */
         double midiClipLengthInBeats (const tracktion::MidiClip&) const;
 
-        /** Applies the user's monitoring preference to every input device.
-            Returns false when no input device is available to act on. */
-        bool applyMonitoringToDevices (bool shouldMonitor);
+        /** Forces the Tracktion DEVICE monitor OFF on every wave input device. It is
+            never our monitoring path (the routing MON bus is) and there is deliberately
+            no "on" counterpart, so B2 cannot come back by accident. Idempotent
+            (`setMonitorMode` early-returns when unchanged), but a real change restarts
+            the transports — use `enforceDeviceMonitorOff()` on paths that may run
+            during a take. */
+        void forceDeviceMonitorOff();
 
-        void ensureMeterAttached();
-        void detachMeter();
         void writeInterruptionMarker();
         void clearInterruptionMarker();
         juce::Array<juce::File> findReferencedRecordings() const;
+
+        // --- Concert recording session (Epic 9, R2-A1) ---
+        /** Installs/removes the engine namer that maps a recording track to
+            `audiofiles/NN_<role>.wav`. */
+        void installConcertRecordingNamer();
+        void removeConcertRecordingNamer();
+
+        /** Forces every wave input device to 24-bit for the take, remembering the
+            previous depth so the user's ordinary sessions are not changed. */
+        void applyConcertRecordingFormat();
+        void restoreConcertRecordingFormat();
+
+        /** Timer work: journal `frames`, and finalizes the take once the transport
+            stopped and the engine closed the files (sizes settled). */
+        void pollConcertRecording();
+
+        /** Finalizes (as degraded) and forgets the active concert session. Safe to
+            call always; part of `createOrOpenEdit`/`close`/the destructor so a
+            session folder is never left claiming "recording". */
+        void endConcertRecording();
+
+        /** Arms every concert track; false when at least one has no input device
+            yet (the engine builds its wave-device list asynchronously, so this is
+            retried from the timer and again in `record()`). */
+        bool armConcertTracks();
+
+        /** Wave/MIDI device-list + format signature; a change means the engine is
+            still re-initialising (and a take started now would be discarded). */
+        juce::String deviceSignature() const;
+
+        /** Restarts the take into the next segment after the engine discarded the
+            running recording (graph/device-list rebuild). Returns false when the
+            take cannot continue (no audio device / arming failed). */
+        bool restartConcertTake();
+
+        /** One line on every device/format change during a concert take
+            (`[record] context rebuild: …`) so the trigger is visible in the log. */
+        void logConcertDeviceChange (const juce::String& previous, const juce::String& current) const;
 
         /** Resolves the engine track a recovered take belongs to from its file
             name (`<session>_<track>_Take_<n>.wav`, as produced by
@@ -1064,6 +1803,17 @@ namespace rrs
         void detachMeters();
         void refreshMetersIfNeeded();
 
+        /** Finds (or inserts) the master LevelMeterPlugin and keeps the pointer
+            valid against the LIVE master list. Returns false when the plugin could
+            not be created (a rejected insert), never a dangling pointer. */
+        bool ensureMasterMeterPlugin();
+
+        /** Creates the master meter client on the current master plugin if it is
+            missing. Cheap when it already exists; called from attachMeters() and
+            from the session tick, so a failed insert self-heals instead of leaving
+            OUT L/R dead for the rest of the session. */
+        bool ensureMasterMeterClient();
+
         struct MeterClient
         {
             tracktion::LevelMeasurer::Client client;
@@ -1074,6 +1824,14 @@ namespace rrs
         std::unique_ptr<MeterClient> masterMeter;
         tracktion::LevelMeterPlugin* masterMeterPlugin = nullptr;
         int metersTrackCount = -1;
+
+        /** Earliest time a FAILED master-meter creation may be retried (ms; the
+            session tick calls ensureMasterMeterClient() at 10 Hz — without this a
+            permanent failure would churn the master chain ten times a second). */
+        double masterMeterRetryAtMs = 0.0;
+
+        /** One-shot flag so a broken master meter is reported once, not 10x/s. */
+        bool masterMeterFailureReported = false;
 
         /** Cache of the last read-and-clear track-meter reading, so the lane
             mini-meters and the mixer strips can peek the same level (see
@@ -1086,6 +1844,90 @@ namespace rrs
         AudioEngine& audio;
         std::unique_ptr<tracktion::Edit> edit;
         juce::File editFile;
+
+        /** Imported concert-master session (Epic 9), null for ordinary sessions. */
+        std::unique_ptr<StudioProject> studioProject;
+
+        /** Explicit link groups of the imported concert session. */
+        std::vector<LinkedTrackGroup> linkGroups;
+
+        /** Non-fatal import problems (see getStudioWarnings). */
+        juce::StringArray studioWarnings;
+        /** Parallel to `studioWarnings`: each entry's monotonic sequence (the counter is
+            never reset, so a cleared list yields newer seqs than anything shown before). */
+        juce::Array<int> studioWarningSeqs;
+        int studioWarningSeqCounter = 0;
+        /** Appends `message` (deduplicated) and stamps it with the next sequence. */
+        void addStudioWarning (const juce::String& message);
+        /** Drops the entries but NOT the sequence counter (see getNewestStudioWarningSeq). */
+        void clearStudioWarnings();
+
+        /** Sticky reason of a deferred save that failed while a session was replaced. */
+        juce::String pendingSaveError;
+
+        /** The engine marker with this ID on the open edit, or nullptr. BORROWED: it is
+            owned by the Edit's marker track and dies at `removeFromParent()`, at an
+            undo/redo that deletes it, or when the Edit is replaced — never keep it
+            across any of those. */
+        tracktion::MarkerClip* findMarkerClip (int markerId) const;
+
+        /** The open ruler drag. Holds the ID (never the clip) plus the geometry the
+            drag started from, so an undo/close under it only has to forget the drag.
+            `changed` is what tells a plain click (no transaction was even created)
+            apart from a real move, so `endMarkerDrag` neither saves nor undoes for a
+            click that moved nothing. */
+        struct MarkerDrag
+        {
+            bool active = false;
+            int markerId = 0;
+            bool fromEnd = false;
+            bool isRegion = false;
+            bool changed = false;
+            double originalStart = 0.0;
+            double originalEnd = 0.0;
+        };
+
+        MarkerDrag markerDrag;
+
+        /** Forgets an unfinished drag WITHOUT touching the Edit: the caller owns the
+            undo decision (`endMarkerDrag` cancels) and the session-replacement paths
+            (`close`/`open`/`undo`/`redo`) just drop it. */
+        void cancelMarkerDrag() noexcept;
+
+        /** Shared tail of every marker authoring call: bump the marker revision (the
+            timeline rebuilds its marker cache off it — `MainComponent::refreshMarkerCache`),
+            persist, notify. NOT `afterClipEdit()`: a marker is not part of the audio
+            graph, so rebuilding the playback context (`restartPlayback()`) would stop
+            and click the output for nothing. */
+        void afterMarkerEdit();
+
+        /** Identity of the open session — create/open only (the UI's "already
+            displayed" bookkeeping and every per-session cache reset key off this). */
+        int sessionSerial = 0;
+
+        /** Bumps on every marker authoring call and on undo/redo (see
+            `getMarkerRevision()`). Separate from `sessionSerial` on purpose: marker
+            edits must not look like a new session. */
+        int markerRevision = 0;
+
+        /** Identity of the marker set the audit copy was last written for
+            (`id:kind:startFrame:endFrame:name`, one line per marker). `undo`/`redo`
+            bump `markerRevision` for ANY edit, so the revision cannot say whether the
+            marker SET changed — this signature can, and it keeps a clip undo from
+            rewriting `<studio>/notes.json`. */
+        juce::String lastMarkerAuditSignature;
+        juce::String markerAuditSignature() const;
+
+        /** `save()` without Tracktion's own failure alert: the routing paths report
+            through `pendingSaveError`/`studioWarnings` and must not raise a second (modal,
+            and in headless runs parentless) dialog. */
+        bool saveInternal (bool warnOfFailure);
+
+        /** Silent save that VERIFIES the write landed: `save()` only reports that the file
+            exists, and Tracktion renames a temp file (a failed rename is invisible to it).
+            Success = the timestamp moved, or the Edit was clean and the folder accepts a
+            real write probe. On failure `lastError` says which. */
+        bool saveVerified();
 
         /** User plugin presets (FR-MIX-6); root overridable for tests. */
         PluginPresets presets;
@@ -1121,7 +1963,260 @@ namespace rrs
         bool masterMuted = false;
         void applyMasterGain();
         void storeMasterState();
-        bool meterAttached = false;
+        /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
+        InputTrackModel inputTrackModel;
+        /** R4b: routing sends (Edit is source of truth; notes.json is audit copy). */
+        routing::RoutingModel routingModel;
+        std::vector<routing::Preset> routingPresets;
+        /** The preset that produced the current routing + when it was last applied
+            (audit copy only, FR-RTM-14). Empty for a hand-edited/default routing. */
+        juce::String lastRoutingPresetName;
+        juce::String lastRoutingChangedAt;
+        /** A cell edit invalidates the preset provenance and refreshes the audit
+            timestamp (`preset` becomes `manual`). */
+        void markRoutingEdited();
+        /** A routing `save()` was deferred because a pass was rolling. */
+        bool routingSavePending = false;
+        /** Track renames whose ENGINE label waits for the transport to stop. */
+        struct PendingTrackRename
+        {
+            int modelIndex = 0;
+            juce::String name;
+        };
+        std::vector<PendingTrackRename> pendingTrackRenames;
+        void applyPendingTrackRenames();
+        void loadRoutingFromEdit();
+        void storeRoutingInEdit();
+        void refreshMonitorMix();
+        /** Drops routing sends for inputs/tracks that no longer exist. */
+        void pruneRoutingToModel();
+        /** The `routing` audit block (`sends` + `preset` + `changedAt`), never read. */
+        juce::var routingAuditVar() const;
+        /** Rewrites `<…>/studio/notes.json` with the current routing: the FULL notes
+            writer for a concert/recording session, the take sidecar otherwise. */
+        void writeRoutingAuditCopy();
+        /** True while `applyInputTrackModelToEngine()` drives the engine: guards the
+            engine->model reconciliation inside `setTrackInputMapping` (which would
+            mutate the model while that function iterates it). */
+        bool applyingInputModelToEngine = false;
+        void loadInputTrackModelFromEdit();
+        /** True when the edit carried a stored `rrsInputTrackModel` (even if it
+            failed to parse). A VALID stored model — empty included — is authoritative
+            and must never be overwritten by the studio-default seed; `stored` below
+            tells "remembered empty" apart from "nothing was ever written". */
+        bool hadStoredInputTrackModel = false;
+        /** The stored model was present but unreadable: the seed MUST run even though
+            `hadStoredInputTrackModel` is true (the review's "default blocked" bug). */
+        bool storedInputModelUnreadable = false;
+        void storeInputTrackModelInEdit();
+
+        // --- R2b-2 model-driven recording ---
+        MonitoringMode monitoringMode = MonitoringMode::studio;
+        bool monitorGateEnabled = true;
+        /** True between `beginMonitorGate()` and `endMonitorGate()`: the routing MON
+            bus is forced silent for the pass (the performer hears himself through
+            the desk) and restored from `monitoringEnabled` afterwards — the gate
+            never turns monitoring ON itself. */
+        bool monitorGateActive = false;
+        /** A Monitor change requested WHILE a take rolls: forcing the (never used)
+            Tracktion device monitor off calls `setMonitorMode`, whose
+            `restartAllTransports`/`stopIfRecording` would stop the recording. The
+            MON-bus half applies immediately; this safety net is deferred. */
+        bool monitorApplyPending = false;
+
+        /** True between `record()` and the pass being captured (auto-stop too). */
+        bool modelTakeActive = false;
+#if RRS_STUDIO_TEST_HOOKS
+        /** Test hook: see `monitorModeDuringApplyForTest()`. */
+        int monitorModeDuringApply = -1;
+#endif
+        /** File names the take namer handed out during this pass (used to tell the
+            NEW clips from the previous takes when the pass is captured). */
+        juce::StringArray pendingTakeFiles;
+
+        void storeMonitoringStateInEdit();
+        void loadMonitoringStateFromEdit();
+        /** M6: older sessions have Tracktion's mute with no `rrsExplicitMute`.
+            Copy it into the explicit flag so solo-bypass/render cannot erase it. */
+        void migrateLegacyMutes();
+        /** Forced-off safety net for the Tracktion DEVICE monitor: it is never our
+            monitoring path (the routing MON bus is), but Tracktion re-creates input
+            devices monitoring ON, so every device (re)build re-asserts OFF. Skipped
+            during a take (a real mode change restarts the transports). */
+        void enforceDeviceMonitorOff();
+        void beginMonitorGate();
+        void endMonitorGate();
+        /** Installs the STUDIO take namer (`<session>_<track>_take<N>.wav`). The
+            concert namer overrides it while a concert session is active and it is
+            restored when the concert session ends. */
+        void installStudioTakeNamer();
+        /** Called from `record()` for a model-driven session (not concert). */
+        bool startModelTake();
+        /** Re-applies a model change that was deferred while a take was recording. */
+        void applyPendingModelChanges();
+        bool pendingModelApply = false;
+        /** Timer hook: captures the finished pass into the model + `notes.json`. */
+        void pollModelRecording();
+        void captureModelTakes();
+        juce::String takeSessionToken() const;
+        /** Writes the audit sidecar `<session>/studio/notes.json` for an ordinary
+            session (concert projects have their own full notes writer). */
+        bool writeStudioTakeNotes();
+
+        /** Serial of the current/last record pass. Incremented on every roll so
+            the timeline's take-freeze can tell a NEW take from the previous one
+            even when it starts at the same time (`ui/TimelineWindowTracker.h`). */
+        juce::int64 recordSerial = 0;
+        int saveInvocationCount = 0;
+
+        /** Raw audio-device tap for the INPUT METERS and the MON bus.
+            It reads the hardware input buffers straight from the device callback,
+            so capture metering is completely independent of Tracktion's input
+            instances, its playback-context rebuilds, `WaveInputDevice::enabled`
+            and the monitor mode (owner bug: pressing Monitor killed the meters
+            until the app was restarted). RT-safe: atomics only, no allocation,
+            no locks, no I/O.
+            The MON write is DETERMINISTIC (owner decision 2026-12-10: the routing
+            MON bus is the ONLY monitoring path): every block overwrites every
+            output channel — mix on 0..1 when on, zeros otherwise — because JUCE
+            hands a non-first callback an uncleared shared temp buffer and sums it
+            into the real output. */
+        struct InputTap final : public juce::AudioIODeviceCallback
+        {
+            InputTap (InputLevels& l, std::atomic<float>* trim) : levels (l), trimGain (trim) {}
+
+            /** Number of input buffers the device handed to the callback on the
+                last block (0 before the device started). Diagnostic: proves the
+                data reaches the tap at all — a channel beyond the OPENED count is
+                simply not in this list. */
+            std::atomic<int> deviceInputBuffers { 0 };
+            /** R4b monitor: per-input send gain (linear; 0 = off) + the master on/off.
+                Written on the message thread, read in the callback. */
+            std::atomic<float> monitorSendGain[InputLevels::maxChannels] {};
+            std::atomic<bool> monitorOn { false };
+
+            void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
+                                                   int numInputChannels,
+                                                   float* const* outputChannelData,
+                                                   int numOutputChannels, int numSamples,
+                                                   const juce::AudioIODeviceCallbackContext&) override;
+
+            void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+            void audioDeviceStopped() override {}
+
+            InputLevels& levels;
+            /** Linear gain per hardware channel (the model's trim), applied to the
+                tapped level so the meters show what is actually recorded. */
+            std::atomic<float>* trimGain = nullptr;
+        };
+
+        std::unique_ptr<InputTap> inputTap;
+
+        /** Monitor limiter as a REAL Edit master plugin (limits the actual output;
+            the old device-callback limiter could not). Last in the master chain,
+            bypassed while `Edit::isRendering()`. */
+        tracktion::Plugin::Ptr masterLimiterPlugin;
+        void ensureMasterLimiterPlugin();
+        /** Inserts the pre-FX tap, the post-FX makeup and the post-fader tap into
+            every audio track (idempotent; keeps them at their stage positions). */
+        void ensureTrackGainStagePlugins();
+        bool ensuringGainStage = false;
+        tracktion::Plugin* findGainStagePlugin (int trackIndex, int stage) const;
+        std::atomic<float> inputTrimGain[InputLevels::maxChannels] {};
+        void refreshInputTrimGains();
+        /** Model binding that owns the ENGINE track at `trackIndex` (by itemID,
+            then by ordinal among input tracks). Nullptr when the track is not in
+            the model (e.g. an imported backing track). */
+        TrackBinding* modelBindingForEngineTrack (int trackIndex);
+
+        /** Re-applies the MODEL's arm state to the engine after a re-target /
+            device rebuild (Tracktion creates destinations unarmed, which is what
+            silently disarmed the other tracks when one input changed). */
+        void syncModelArmsToEngine();
+
+        /** SAFETY/USABILITY: keeps the physical INPUT channels open while the
+            session has enabled model inputs (meters must work without Monitor). */
+        void ensureInputChannelsOpen();
+
+        /** R2b-3: brings an armed engine input track the model does not know (e.g.
+            a legacy session loaded from disk, or a track added through the engine
+            API) into the model, so `record()` takes the MODEL path instead of
+            falling back to legacy (owner: `modelArmed=1` but `path=legacy`). Binds
+            by identity first, then by an unbound model track on the same hardware
+            channel, then appends. Returns the still-unmatched engine tracks. */
+        juce::Array<int> syncModelWithEngineInputTracks();
+
+        /** Deletes the model rows that no longer describe a LIVE engine input track
+            (after a delete / a MIDI conversion). A row naming a vanished `engineItemID`
+            is an orphan; so is an UNBOUND row once the caller's sync has adopted every
+            row it could onto a live track — EXCEPT while a take is recording or a model
+            apply is pending, where a model-only row is the operator's pending track.
+            Works from a SNAPSHOT taken after the sync (the sync may adopt rows and
+            renumber them), removes from the highest index down (one
+            `shiftAfterTrackRemoval` per row, so every surviving row keeps its sends)
+            and returns how many rows were dropped. Studio sessions only: a concert
+            model's rails carry no engine ids, so pruning them would empty the plan. */
+        int prunePhantomModelTracks();
+
+        /** Applies `db` to EVERY WaveInputDevice that carries the channel(s). A
+            stereo-pair device and a split mono device can both carry a channel and
+            only one of them is the recorder, so resolving a single device (the old
+            behaviour) could miss the take. Logs `[dbg] trim: applied …` under
+            RRS_DEBUG_GUI. RT-safe: `WaveInputDevice::setInputGainDb` is a gain the
+            audio thread multiplies per block; no context rebuild. */
+        void applyInputTrimToChannel (int firstChannel, int numChannels, float db);
+
+        /** Applies the record trim from BOTH sources before a take: each input
+            track's own gain (legacy path) and the model's per-input trim (wins for
+            the channels it lists). Called from `record()` so legacy takes are
+            trimmed too. */
+        void applyRecordTrimToDevices();
+
+        /** Re-asserts the model's trim on the LIVE WaveInputDevices. Tracktion's
+            track devices share one property key, so any device reload can reset
+            the gain; this is called immediately before the take rolls. */
+        void applyInputTrimToDevices();
+
+        /** SECOND, independent input-meter source: the per-DEVICE `LevelMeasurer`
+            of every `WaveInputDevice`. Tracktion recreates those devices on a
+            device-list rebuild, so the clients are re-attached whenever the device
+            pointer set OR the channel map changes (see `syncDeviceMeters`). Combined
+            with the raw tap via `max` in `peekInputMeter`, a dead source can never
+            blank the meter.
+
+            ONE client per device, metering EVERY channel the device carries: a
+            `WaveInputDevice` is not necessarily mono. Tracktion's default device
+            layout is stereo pairs (`In 3 + 4`, `In 5 + 6`, …), and the per-channel
+            split is only requested when the session needs more devices than the
+            card exposes — so a multi-channel device is a NORMAL state, not an edge
+            case. The old client only read channel 0 (`setNumChannelsUsed (1)`), so
+            every second physical input of such a pair stayed at −100 dB.
+            `channels[i]` is the hardware (`indexInDevice`) slot channel `i` of the
+            measurer's buffer feeds — the measurer indexes by the DEVICE's channel
+            set, the UI (`peekInputMeter`) by the hardware channel. */
+        struct DeviceMeterClient
+        {
+            tracktion::LevelMeasurer::Client client;
+            /** WEAK: Tracktion destroys its WaveInputDevices on every device-list
+                rebuild, so a raw pointer would be used after free on detach. */
+            juce::WeakReference<tracktion::LevelMeasurer> measurer;
+            /** measurer channel -> hardware channel (`indexInDevice`). */
+            std::vector<int> channels;
+        };
+
+        std::vector<std::unique_ptr<DeviceMeterClient>> deviceMeters;
+        /** Device pointers AND their channel MAP (`indexInDevice` per measurer
+            channel): a rebuild can keep the pointer and change the layout (18 mono ->
+            9 stereo), and a REMAP with the SAME channel count must re-attach too —
+            the old `(ptr, numChannels)` signature missed it (review M7), leaving
+            `DeviceMeterClient::channels` pointing at the old hardware slots. */
+        std::vector<std::pair<tracktion::WaveInputDevice*, std::vector<int>>> deviceMeterSignature;
+        InputLevels deviceInputLevels;
+
+        void syncDeviceMeters();
+        void refreshDeviceMeters();
+        void detachDeviceMeters();
+        void applyPendingMonitorChange();
         bool inputsConfigured = false;
 
         /** Layout applied by the last successful `configureTracks()` (RT-3/RT-4):
@@ -1153,8 +2248,7 @@ namespace rrs
             survives reconfiguring the input tracks (reconfigure/add-track), so
             `configureTracks()` never silently re-enables monitoring the user
             turned off. Defaults to on (Epic 1 auto-monitor). */
-        bool monitoringEnabled = true;
-        juce::WeakReference<tracktion::InputDeviceInstance> meterInstance;
+        bool monitoringEnabled = false;
 
         bool lastPlaying = false, lastRecording = false, lastArmed = false;
 
@@ -1179,6 +2273,58 @@ namespace rrs
         /** Outcome of the last `importOrphanedRecordings()` (see the public
             `RecordingRecoveryReport`). */
         RecordingRecoveryReport lastRecordingRecovery;
+
+        // --- Concert recording session (Epic 9, R2-A1) ---
+        /** Active session writer (null for ordinary sessions and after the take
+            is finalized). */
+        std::unique_ptr<ConcertRecorder> concertRecorder;
+        /** `<parent>/<slug>` of the concert session; empty for ordinary ones. */
+        juce::File concertSessionRoot;
+        /** A take has been recorded and finalized in this session. */
+        bool concertTakeFinalized = false;
+        /** The transport has actually rolled for this take (guards the settle
+            check against the count-in window right after `record()`). */
+        bool concertTakeRolled = false;
+        /** Waiting for the engine to close the take files (size-settled). */
+        bool concertSettling = false;
+        /** `getBytesFreeOnVolume()` measured by the disk guard at take start (-1 = none). */
+        juce::int64 concertFreeBytesAtStart = -1;
+        /** Concert stereo pairs (track index pairs) and the submix folders that
+            carry their insert chain. */
+        std::vector<std::pair<int, int>> concertPairs;
+        /** Applies `concertPairs`: moves each pair into one submix folder (so an
+            insert on the pair is not duplicated). */
+        bool applyConcertPairFolders();
+        /** The FULL `studio/notes.json` writer for a live concert-recording session:
+            provenance + channel map + pairs + `inputTrackModel` + the `routing` audit
+            block (FR-RTM-14). MERGES into an existing file (blocks another writer owns
+            are preserved — markers, an imported track map). Returns false when the edit
+            is not a recording-session layout. */
+        bool writeConcertRecordingNotes();
+        /** Keeps a timestamped copy (`notes.json.bak.<UTC>`, newest 5) before an
+            incompatible audit sidecar is rewritten. No-op when the file does not exist. */
+        void backupAuditSidecar (const juce::File&);
+        /** Arming is retried until the engine has bound the input devices. */
+        bool concertArmPending = false;
+        /** Device/MIDI-list signature of the last timer tick and when it last
+            changed. A concert take only starts after the signature stayed stable
+            for a while: Tracktion's async MIDI scan re-inits the device list (and
+            `reloadAllContextDevices()` DISCARDS a running take). */
+        juce::String lastDeviceSignature;
+        juce::int64 deviceStableSinceMs = 0;
+        /** True once the user pressed Stop/Pause for the concert take (an engine
+            discard, by contrast, is restarted automatically). */
+        bool concertUserStopped = false;
+        /** A restart is in progress (the device may need a tick to come back). */
+        bool concertRestartPending = false;
+        juce::int64 concertRestartDeadlineMs = 0;
+        /** When the input path first looked gone (device-loss grace period). */
+        juce::int64 deviceGoneSinceMs = 0;
+        juce::int64 concertSettleSinceMs = 0;
+        juce::int64 concertSettleBytes = -1;
+        juce::int64 concertSettleBytesAtMs = 0;
+        /** Bit depth each wave device had before the take (device index, depth). */
+        std::vector<std::pair<int, int>> concertDeviceBitDepths;
 
         juce::String lastError;
 

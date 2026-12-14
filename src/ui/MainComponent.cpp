@@ -1,15 +1,21 @@
-// raw-radio-studio — main window content (Epic 1).
+// raw-radio-studio - main window content (Epic 1).
 
 #include "MainComponent.h"
 
 #include "studio/AppPaths.h"
+#include "studio/ConcertRecordSetup.h"
+#include "ui/ConcertRecordDialog.h"
+#include "ui/RecordHudModel.h"
+#include "ui/StatusLinePolicy.h"
 #include "studio/AudioImport.h"
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipSnap.h"
 #include "ui/ClipWaveformDraw.h"
 #include "ui/DevicePanelLayout.h"
+#include "ui/HotkeyGate.h"
 #include "ui/InputMenu.h"
+#include "ui/StemSelection.h"
 #include "ui/TrackLaneLayout.h"
 
 #include <algorithm>
@@ -30,6 +36,30 @@ namespace rrs
 {
     namespace te = tracktion;
 
+    namespace
+    {
+        /** Role list for a device with `channels` inputs: the cm preset that
+            matches exactly (`band-18`, `band-8`, `board-2`), otherwise generic
+            `mic_1..mic_N` roles. */
+        juce::StringArray defaultConcertRoles (int channels)
+        {
+            for (auto& presetId : ConcertSessionPlan::presetIds())
+            {
+                const auto roles = ConcertSessionPlan::presetRoles (presetId);
+
+                if (roles.size() == channels)
+                    return roles;
+            }
+
+            juce::StringArray roles;
+
+            for (int i = 1; i <= juce::jmax (1, channels); ++i)
+                roles.add (ConcertSessionPlan::defaultRole (i));
+
+            return roles;
+        }
+    }
+
     MainComponent::MainComponent()
     {
         loadSettings();
@@ -39,9 +69,36 @@ namespace rrs
         transportLabel.setFont (brand::monoRegular (13.0f));
         transportLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         transportLabel.setJustificationType (juce::Justification::centredLeft);
+        // OWNER: errors are copied out of the status line into bug reports, so it is a
+        // read-only TextEditor (mouse/keyboard selection + Cmd/Ctrl+C + right-click
+        // Copy) styled to look EXACTLY like the old Label: transparent background, no
+        // outline or shadow, the same font, 22 px row, text painted by colour only.
+        statusLabel.setMultiLine (false);
+        statusLabel.setReturnKeyStartsNewLine (false);
+        statusLabel.setReadOnly (true);
+        statusLabel.setPopupMenuEnabled (true);
+        statusLabel.setScrollbarsShown (false);
+        statusLabel.setCaretVisible (true);
+        statusLabel.setJustification (juce::Justification::centredLeft);
         statusLabel.setFont (brand::uiRegular (13.0f));
-        statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
-        statusLabel.setJustificationType (juce::Justification::centredLeft);
+        statusLabel.setIndents (0, 3);
+        statusLabel.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::shadowColourId, juce::Colours::transparentBlack);
+        statusLabel.setColour (juce::TextEditor::highlightColourId, brand::accentMuted);
+        statusLabel.setColour (juce::TextEditor::highlightedTextColourId, brand::textPrimary);
+        setStatusLineColour (brand::textSecondary);
+
+        // M1: the live take HUD has its OWN line. When it shared the status label, its
+        // once-a-second repaint erased warnings before the operator could read them
+        // ("engine rebuilt the audio context", "take could not be restarted", ...).
+        recordHudLabel.setFont (brand::monoRegular (12.0f));
+        recordHudLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+        recordHudLabel.setJustificationType (juce::Justification::centredLeft);
+        recordHudLabel.setTooltip ("Live take: elapsed / channels / stream gaps / free disk "
+                                   "(estimated from the bytes written since the take started)");
+        addAndMakeVisible (recordHudLabel);
 
         selectionLabel.setFont (brand::monoRegular (11.0f));
         selectionLabel.setColour (juce::Label::textColourId, brand::textTertiary);
@@ -49,17 +106,52 @@ namespace rrs
         selectionLabel.setText ("No region selected", juce::dontSendNotification);
 
         addAndMakeVisible (titleLabel);
-        addAndMakeVisible (inputMeter);
+        addAndMakeVisible (meterPanel);
+        addAndMakeVisible (compactMeters);
+        compactMeters.setSelectedTrackProvider ([this] { return selectedTrackIndex; });
+        meterPanel.setCollapsedChangedCallback ([this] (bool collapsed)
+        {
+            if (settings != nullptr)
+            {
+                settings->setValue ("meterPanelCollapsed", collapsed);
+                settings->saveIfNeeded();
+            }
+
+            resized();
+        });
         addAndMakeVisible (mixerPanel);
+        addChildComponent (inputsTracksPanel);
+        inputsTracksPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
+        {
+            showStatus (message, isError);
+        });
+
+        // Bottom-panel tabs (studio): Mixer | Inputs. The Inputs/Tracks panel used
+        // to exist ONLY in a concert session, so the owner could never reach the
+        // input roles / arm / meters / Remove buttons in an ordinary project.
+        for (auto* tab : { &mixerTabButton, &inputsTabButton })
+        {
+            tab->setClickingTogglesState (false);
+            tab->setColour (juce::TextButton::buttonOnColourId, brand::accent);
+            // OWNER: the ON background is the orange accent, and the LookAndFeel paints
+            // the ON text in the SAME accent — orange on orange, unreadable. White on the
+            // accent pill (a palette token, not a literal).
+            tab->setColour (juce::TextButton::textColourOnId, brand::textPrimary);
+            addAndMakeVisible (*tab);
+        }
+
+        mixerTabButton.onClick = [this] { setBottomPanel (false); };
+        inputsTabButton.onClick = [this] { setBottomPanel (true); };
         addAndMakeVisible (timeline);
         addAndMakeVisible (transportLabel);
         addAndMakeVisible (statusLabel);
         addAndMakeVisible (selectionLabel);
 
-        for (auto* button : { &newButton, &openButton, &closeButton, &saveButton, &saveAsButton,
+        for (auto* button : { &newButton, &openButton, &concertButton, &closeButton, &saveButton,
+                              &saveAsButton,
                               &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &routingButton,
+                              &stemsButton, &pluginsButton, &routingButton, &markupButton,
                               &addTrackButton, &removeTrackButton,
                               &midiTrackButton, &pianoRollButton,
                               &settingsButton, &aboutButton,
@@ -76,11 +168,12 @@ namespace rrs
         // Epic 3 overlays (hidden until their action button is pressed).
         addChildComponent (pluginBrowser);
         addChildComponent (routingPanel);
+        addChildComponent (markerListPanel);
         pluginBrowser.onClose = [this] { pluginBrowser.setVisible (false); };
 
         // The plugin browser's Track combo follows the timeline selection (never
         // silently defaults to track 0 / the mic input), and an instrument insert
-        // onto an input track spawns a separate MIDI track — select it and report
+        // onto an input track spawns a separate MIDI track - select it and report
         // clearly, so the engineer knows the input path is untouched.
         pluginBrowser.selectedTrackProvider = [this] { return selectedTrackIndex; };
         pluginBrowser.onInstrumentTrackCreated = [this] (int trackIndex)
@@ -88,9 +181,15 @@ namespace rrs
             selectTrack (trackIndex);
             pluginBrowser.setTargetTrack (trackIndex);
             showStatus ("Created a new MIDI track \"" + session.getTrackName (trackIndex)
-                        + "\" for the instrument — your input track and its monitoring are untouched.");
+                        + "\" for the instrument - your input track and its monitoring are untouched.");
         };
         routingPanel.onClose = [this] { routingPanel.setVisible (false); };
+
+        // Epic 9 markup: the overlay authors markers/regions; refusals and invalid
+        // inline edits go to the status line (the same channel the Inputs panel uses).
+        markerListPanel.onClose = [this] { markerListPanel.setVisible (false); };
+        markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
+                                          { showStatus (message, isError); });
 
         // Epic 5 piano-roll editor overlay.
         addChildComponent (pianoRoll);
@@ -139,6 +238,12 @@ namespace rrs
         openButton.setIconName ("folder-open");
         openButton.setIconOnly (true);
         openButton.setTooltip ("Open session");
+        // Epic 9: concert-master import (read-only). Kept as its own action so a
+        // cm project is never confused with a `.tracktionedit` session.
+        concertButton.setIconName ("waveform");
+        concertButton.setIconOnly (true);
+        concertButton.setTooltip ("Concert session: open a concert-master project/recording read-only, "
+                                  "or record a new cm-compatible session (record.json + audiofiles/NN_role.wav)");
         saveButton.setIconName ("floppy-disk");
         saveButton.setIconOnly (true);
         saveButton.setTooltip ("Save session");
@@ -174,6 +279,11 @@ namespace rrs
         routingButton.setIconName ("headphones");
         routingButton.setIconOnly (true);
         routingButton.setTooltip ("Routing & software cue mixes (outputs, sends, submixes)");
+        // Epic 9 markup: the marker/region list. The ruler keeps seek/scrub and
+        // Shift+drag selection; this is where markup is authored and edited.
+        markupButton.setIconName ("bookmark-simple");
+        markupButton.setIconOnly (true);
+        markupButton.setTooltip ("Markers & regions (markup)");
         stemsButton.setIconName ("download-simple");
         stemsButton.setTooltip ("Export stems: one 24-bit WAV per track plus the master mix, "
                                 "written into a folder you choose");
@@ -190,8 +300,8 @@ namespace rrs
         removeTrackButton.setIconName ("trash");
         removeTrackButton.setIconOnly (true);
         removeTrackButton.setTooltip ("Remove track (deletes the whole track and all its "
-                                      "clips). Removes the selected track — click a lane header "
-                                      "to select one, even a track with no clips — or the last "
+                                      "clips). Removes the selected track - click a lane header "
+                                      "to select one, even a track with no clips - or the last "
                                       "track when none is selected. Use it to remove an imported "
                                       "backing track. To delete only a clip, use Delete.");
 
@@ -297,6 +407,7 @@ namespace rrs
 
         newButton.onClick       = [this] { newSession(); };
         openButton.onClick      = [this] { openSession(); };
+        concertButton.onClick   = [this] { showConcertMenu(); };
         closeButton.onClick     = [this] { closeSession(); };
         saveButton.onClick      = [this] { saveSession(); };
         saveAsButton.onClick    = [this] { saveSessionAs(); };
@@ -353,6 +464,16 @@ namespace rrs
 
             toggleOverlay (routingPanel);
         };
+        markupButton.onClick = [this]
+        {
+            if (session.getEdit() == nullptr)
+                return;
+
+            if (! markerListPanel.isVisible())
+                markerListPanel.refresh();
+
+            toggleOverlay (markerListPanel);
+        };
         addTrackButton.onClick  = [this]
         {
             if (exportInProgress)
@@ -369,14 +490,21 @@ namespace rrs
                 const auto name = session.getTrackName (index);
 
                 // RT-2b D1: do not paper over a missing input with a plain success
-                // message — surface the concrete reason on the status line.
+                // message - surface the concrete reason on the status line.
                 const auto problem = session.getTrackInputProblem (index);
 
                 if (problem.isNotEmpty())
-                    showStatus ("Added " + name + " \u2014 " + problem, true);
+                    showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
+                                    + "\" - " + problem, true);
                 else
-                    showStatus ("Added " + name + " ("
-                                + juce::String (session.getNumAudioTracks()) + " tracks)");
+                    showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
+                                + "\" (" + juce::String (session.getNumAudioTracks())
+                                + " tracks)");
+
+                // OWNER: the new track must appear in the Inputs/Tracks panel at once.
+                // `addAudioTrack` now syncs the model (a re-pointed row alone would not
+                // add one), and the panel rebuilds its rows from that model here.
+                inputsTracksPanel.refreshStructure();
             }
 
             refreshTransportUi();
@@ -476,6 +604,10 @@ namespace rrs
         if (exportMetronomeWasEnabled)
             session.setMetronomeEnabled (true);
 
+        // D7: a debounced view write must not be lost when the app closes.
+        if (timelinePersistPending)
+            persistTimelineView();
+
         saveSettings();
     }
 
@@ -510,7 +642,63 @@ namespace rrs
             if (exportInProgress)
                 return;
 
-            session.setMonitoringEnabled (monitorButton.getToggleState());
+            const bool wantOn = monitorButton.getToggleState();
+
+            // SAFETY (P0): monitoring live mics into the computer's built-in
+            // speakers is the feedback recipe (owner: "generated signal in the left
+            // speaker"). Require an explicit confirmation first.
+            if (wantOn && audio.isBuiltInSpeakersOutput())
+            {
+                juce::Component::SafePointer<MainComponent> safeThis (this);
+
+                juce::AlertWindow::showOkCancelBox (
+                    juce::MessageBoxIconType::WarningIcon,
+                    "Monitor into built-in speakers?",
+                    "Live inputs through the computer's built-in speakers can feed "
+                    "back (a howl/tone). Use headphones or an external interface.\n\n"
+                    "Continue anyway?",
+                    "Continue", "Cancel", nullptr,
+                    juce::ModalCallbackFunction::create ([safeThis] (int result)
+                    {
+                        if (safeThis == nullptr)
+                            return;
+
+                        const bool ok = result == 1
+                            && safeThis->session.setMonitoringEnabled (true,
+                                                                       /*confirmSpeakers=*/true);
+                        safeThis->monitorButton.setToggleState (
+                            safeThis->session.isMonitoringEnabled(), juce::dontSendNotification);
+
+                        if (result == 1 && ! ok)
+                            safeThis->showStatus (safeThis->session.getLastError(), true);
+
+                        safeThis->refreshTransportUi();
+                    }));
+
+                monitorButton.setToggleState (session.isMonitoringEnabled(),
+                                              juce::dontSendNotification);
+                return;
+            }
+
+            if (! session.setMonitoringEnabled (wantOn))
+            {
+                monitorButton.setToggleState (session.isMonitoringEnabled(),
+                                              juce::dontSendNotification);
+
+                // Never a silent no-op: say why (playback-only session / no input).
+                showStatus (session.getLastError().isNotEmpty()
+                                ? session.getLastError()
+                                : juce::String ("Monitoring is unavailable: this session has no "
+                                                "live inputs (open a recording session with an "
+                                                "input device)."),
+                            true);
+            }
+
+            // SAFETY (P0): monitor ON + one device for in and out = feedback loop.
+            if (session.isMonitoringEnabled() && session.isMonitorFeedbackRisk())
+                showStatus ("Monitoring ON: input and output are the SAME device - "
+                            "use HEADPHONES only, speakers will feed back.",
+                            true);
 
             // Single source of truth is the session, never the local toggle.
             refreshTransportUi();
@@ -560,6 +748,16 @@ namespace rrs
         {
             if (exportInProgress)
                 return;
+
+            // Never a silent Play: without an open audio device nothing can sound
+            // and no meter can move, so say it instead of leaving the user guessing.
+            if (! session.isPlaying() && ! audio.hasActiveDevice())
+            {
+                showStatus ("audio device is not running: open an input/output device in the "
+                            "Device panel. " + audio.getLastError(),
+                            true);
+                return;
+            }
 
             if (session.isPlaying())
                 session.pause(); // pause in place; Stop holds too, Start returns to 0
@@ -647,7 +845,7 @@ namespace rrs
 
         for (auto* button : { &saveButton, &saveAsButton, &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &routingButton,
+                              &stemsButton, &pluginsButton, &routingButton, &markupButton,
                               &armButton, &recordButton, &playButton, &stopButton, &goToStartButton,
                               &monitorButton, &metronomeButton })
             button->setEnabled (hasEdit && ! busy);
@@ -662,6 +860,7 @@ namespace rrs
             pluginBrowser.setVisible (false);
             routingPanel.setVisible (false);
             pianoRoll.setVisible (false);
+            markerListPanel.setVisible (false);
         }
 
         // Epic 5: MIDI track + piano-roll actions and the MIDI input selector.
@@ -713,6 +912,7 @@ namespace rrs
 
         newButton.setEnabled (! busy);
         openButton.setEnabled (! busy);
+        concertButton.setEnabled (! busy);
         closeButton.setEnabled (hasEdit && ! busy);
 
         recordButton.setButtonText (session.isRecording() ? "Stop rec" : "Record");
@@ -723,6 +923,20 @@ namespace rrs
         armButton.setToggleState (session.isTrackArmed (armTargetTrack()),
                                   juce::dontSendNotification);
         monitorButton.setToggleState (session.isMonitoringEnabled(), juce::dontSendNotification);
+
+        // A playback-only import (R1 concert / recorded root) has no live inputs:
+        // the monitor button is disabled with an explicit reason instead of
+        // silently refusing to latch.
+        {
+            const bool playbackOnly = session.isPlaybackOnlySession();
+            const bool hasInputs = audio.getNumActiveInputChannels() > 0;
+
+            monitorButton.setEnabled (hasEdit && ! busy && (! playbackOnly) && hasInputs);
+            monitorButton.setTooltip (playbackOnly
+                                          ? "No live inputs in this session (playback only)"
+                                          : (hasInputs ? "Toggle input monitoring"
+                                                       : "No audio input device is open"));
+        }
 
         double position = 0.0;
 
@@ -741,7 +955,7 @@ namespace rrs
 
         // Epic 8 phase 1a/1b: the lane scrollbar / hit-rect cache / input-track
         // cache must follow the track set (this runs on every Session change and
-        // at ~10 Hz), not just a window resize — otherwise adding/opening tracks
+        // at ~10 Hz), not just a window resize - otherwise adding/opening tracks
         // would leave the lanes scrolled-but-unscrollable, the scrollbar hidden,
         // or the lane controls using a stale input-track list.
         inputTrackIndexCache = session.getInputTrackIndices();
@@ -876,6 +1090,7 @@ namespace rrs
         pianoRoll.open (track, clip);
         pluginBrowser.setVisible (false);
         routingPanel.setVisible (false);
+        markerListPanel.setVisible (false);
         pianoRoll.toFront (false);
         resized();
         showStatus ("Piano roll open. Click to add notes; add a synth via Plugins > Instrument to hear them.");
@@ -883,11 +1098,88 @@ namespace rrs
 
     void MainComponent::showStatus (const juce::String& message, bool isError)
     {
+        applyStatus (message, isError ? statusline::Kind::Error : statusline::Kind::Progress);
+    }
+
+    void MainComponent::showWarning (const juce::String& message)
+    {
+        applyStatus (message, statusline::Kind::Warning);
+    }
+
+    void MainComponent::setStatusLineColour (juce::Colour colour)
+    {
+        statusLabel.setColour (juce::TextEditor::textColourId, colour);
+    }
+
+    void MainComponent::applyStatus (const juce::String& message, statusline::Kind kind)
+    {
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (stickyStatusUntilMs > 0 && now >= stickyStatusUntilMs)
+            clearStickyStatus();
+
+        const auto decision = statusline::decide (kind, stickyStatusUntilMs > 0);
+
+        if (! decision.show)
+            return;   // progress while a sticky failure holds the line
+
+        transientStatusUntilMs = decision.armTransient ? now + transientStatusHoldMs : 0;
+
         statusMessage = message;
-        statusIsError = isError;
-        statusLabel.setColour (juce::Label::textColourId,
-                               isError ? brand::errorText : brand::textSecondary);
+        statusIsError = kind == statusline::Kind::Error;
+
+        setStatusLineColour (kind == statusline::Kind::Error ? brand::errorText
+                             : (kind == statusline::Kind::Warning ? brand::warning
+                                                                  : brand::textSecondary));
+
+        // Programmatic only: never notify and never steal focus from the transport.
         statusLabel.setText (message, juce::dontSendNotification);
+    }
+
+    void MainComponent::showStickyStatus (const juce::String& message, int holdMs)
+    {
+        stickyStatusText = message;
+        stickyStatusUntilMs = juce::Time::currentTimeMillis() + juce::jmax (1000, holdMs);
+        transientStatusUntilMs = 0;
+
+        statusMessage = message;
+        statusIsError = true;
+        setStatusLineColour (brand::errorText);
+        statusLabel.setText (message, juce::dontSendNotification);
+    }
+
+    void MainComponent::clearStickyStatus()
+    {
+        stickyStatusText.clear();
+        stickyStatusUntilMs = 0;
+        transientStatusUntilMs = 0;
+    }
+
+    void MainComponent::refreshStickyStatus()
+    {
+        if (stickyStatusUntilMs <= 0)
+            return;
+
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (now >= stickyStatusUntilMs)
+        {
+            // The hold is over: the sticky is no longer re-asserted and the last message
+            // stays on the line until something else is reported.
+            clearStickyStatus();
+            return;
+        }
+
+        // An error/warning took the line for a few seconds — bring the sticky back, it is
+        // still an unresolved failure (Major-1: nothing is lost silently).
+        if (transientStatusUntilMs > 0 && now >= transientStatusUntilMs)
+        {
+            transientStatusUntilMs = 0;
+            statusMessage = stickyStatusText;
+            statusIsError = true;
+            setStatusLineColour (brand::errorText);
+            statusLabel.setText (stickyStatusText, juce::dontSendNotification);
+        }
     }
 
     //==============================================================================
@@ -1043,6 +1335,273 @@ namespace rrs
         });
     }
 
+    void MainComponent::showConcertMenu()
+    {
+        if (exportInProgress || stemsInProgress)
+            return;
+
+        juce::PopupMenu menu;
+        menu.addItem (1, "Open concert session...");
+        menu.addItem (2, "Record a concert session...");
+
+        auto safeThis = juce::Component::SafePointer<MainComponent> (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&concertButton),
+                            [safeThis] (int result)
+                            {
+                                if (safeThis == nullptr)
+                                    return;
+
+                                if (result == 1)
+                                    safeThis->openConcertSession();
+                                else if (result == 2)
+                                    safeThis->recordConcertSession();
+                            });
+    }
+
+    void MainComponent::openConcertSession()
+    {
+        if (exportInProgress || stemsInProgress)
+            return;
+
+        confirmUnsavedChanges ("Open concert session", [this]
+        {
+            auto startDir = lastDirectories != nullptr
+                                ? lastDirectories->getDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                 paths::projectsDirectory())
+                                : paths::projectsDirectory();
+
+            auto chooser = std::make_shared<juce::FileChooser> ("Open concert session", startDir);
+
+            chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectDirectories,
+                                  [this, chooser] (const juce::FileChooser& fc)
+                                  {
+                                      const auto directory = fc.getResult();
+
+                                      if (directory == juce::File())
+                                          return;
+
+                                      if (lastDirectories != nullptr)
+                                          lastDirectories->rememberDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                              directory);
+
+                                      const auto loaded = StudioProject::load (directory);
+
+                                      if (! loaded.success)
+                                      {
+                                          showStatus (loaded.error, true);
+                                          return;
+                                      }
+
+                                      if (! session.openConcertSession (*loaded.project))
+                                      {
+                                          showStatus (session.getLastError(), true);
+                                          return;
+                                      }
+
+                                      // FR-CM-7: `onSessionOpened()` reads the
+                                      // provenance from the opened session.
+                                      onSessionOpened();
+
+                                      const auto provenance = loaded.project->getProvenanceText();
+                                      const auto summary = juce::String ((int) loaded.project->getChannels().size())
+                                                               + " track(s), "
+                                                               + juce::String ((int) session.getMarkers().size())
+                                                               + " marker(s)/region(s).";
+
+                                      // A bare recording root has no cm project (the
+                                      // studio writes its state next to the
+                                      // recording), and skipped markers are metadata
+                                      // notes - warnings, not errors.
+                                      juce::StringArray messages;
+
+                                      for (auto& warning : loaded.project->getWarnings())
+                                          messages.addIfNotAlreadyThere (warning);
+
+                                      for (auto& warning : session.getStudioWarnings())
+                                          messages.addIfNotAlreadyThere (warning);
+
+                                      if (! messages.isEmpty())
+                                      {
+                                          messages.add (provenance + "  -  " + summary);
+                                          showWarning (messages.joinIntoString ("  "));
+
+                                          // D1: shown here, so the change listener must not
+                                          // repeat the same entries.
+                                          lastShownWarningSeq = session.getNewestStudioWarningSeq();
+                                          shownWarningSessionSerial = session.getSessionSerial();
+                                      }
+                                      else
+                                      {
+                                          showStatus (provenance + "  -  " + summary);
+                                      }
+                                  });
+        });
+    }
+
+    void MainComponent::recordConcertSession()
+    {
+        if (exportInProgress || stemsInProgress || session.isRecording())
+            return;
+
+        confirmUnsavedChanges ("Record concert session", [this]
+        {
+            auto startDir = lastDirectories != nullptr
+                                ? lastDirectories->getDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                 paths::projectsDirectory())
+                                : paths::projectsDirectory();
+
+            auto chooser = std::make_shared<juce::FileChooser> (
+                "Destination folder for the concert session", startDir);
+
+            chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectDirectories,
+                                  [this, chooser] (const juce::FileChooser& fc)
+                                  {
+                                      const auto parent = fc.getResult();
+
+                                      if (parent == juce::File())
+                                          return;
+
+                                      if (lastDirectories != nullptr)
+                                          lastDirectories->rememberDirectory (LastDirectoryStore::Kind::concertSession,
+                                                                              parent);
+
+                                      // Epic 9 (R2-A3): the dialog owns the setup
+                                      // (roles/preset, preview, duration limit,
+                                      // preflight); nothing is recorded until the
+                                      // user confirms a valid setup.
+                                      ConcertRecordSetup setup;
+                                      setup.concert = "Concert "
+                                                      + juce::Time::getCurrentTime().formatted ("%Y-%m-%d");
+
+                                      const int deviceChannels = juce::jmax (1, audio.getNumActiveInputChannels());
+                                      bool restored = false;
+
+                                      // Last choice (roles/checkboxes/pairs/limit), like
+                                      // the other dialogs. Rows are keyed by the device
+                                      // input, so a different interface still maps
+                                      // sensibly (missing inputs fall back to defaults).
+                                      if (settings != nullptr && settings->containsKey ("concertRecordSetup"))
+                                      {
+                                          ConcertRecordSetup saved;
+                                          juce::String ignored;
+
+                                          if (ConcertRecordSetup::fromVar (
+                                                  juce::JSON::parse (settings->getValue ("concertRecordSetup")),
+                                                  saved, ignored)
+                                              && ! saved.rows.empty())
+                                          {
+                                              setup = saved;
+                                              restored = true;
+
+                                              for (int i = 1; i <= deviceChannels; ++i)
+                                              {
+                                                  const auto found = std::find_if (
+                                                      setup.rows.begin(), setup.rows.end(),
+                                                      [i] (const auto& row) { return row.hardwareInput == i; });
+
+                                                  if (found == setup.rows.end())
+                                                      setup.rows.push_back ({ i, false,
+                                                                              ConcertSessionPlan::defaultRole (i), false });
+                                              }
+
+                                              std::sort (setup.rows.begin(), setup.rows.end(),
+                                                         [] (const auto& a, const auto& b)
+                                                         { return a.hardwareInput < b.hardwareInput; });
+                                              setup.prunePairs();
+                                          }
+                                      }
+
+                                      if (! restored)
+                                      {
+                                          setup.configureForDevice (deviceChannels);
+
+                                          for (auto& id : ConcertRecordSetup::presetIds())
+                                              if (ConcertRecordSetup::presetRoles (id).size() == deviceChannels)
+                                              {
+                                                  setup.presetId = id;
+                                                  setup.applyPreset (id);
+                                                  break;
+                                              }
+                                      }
+
+                                      ConcertRecordDialog::launch (this, setup, parent,
+                                          [this, parent] (const ConcertRecordSetup& accepted)
+                                          {
+                                              if (settings != nullptr)
+                                              {
+                                                  settings->setValue ("concertRecordSetup",
+                                                                      juce::JSON::toString (accepted.toVar()));
+                                                  settings->saveIfNeeded();
+                                              }
+
+                                              const auto request = accepted.makeRequest (parent,
+                                                                                         /*synchronousHashes=*/false);
+
+                                              if (! session.beginConcertRecording (request))
+                                              {
+                                                  juce::AlertWindow::showMessageBoxAsync (
+                                                      juce::MessageBoxIconType::WarningIcon,
+                                                      "Concert session",
+                                                      session.getLastError());
+                                                  return;
+                                              }
+
+                                              concertLimitMinutes = accepted.durationMinutes;
+                                              concertTakeStartedMs = 0;
+
+                                              onSessionOpened();
+                                              inputsTracksPanel.refreshStructure();
+                                              resized();
+
+                                              // Wait for the engine to settle (the
+                                              // same readiness gate as R2-A1), then
+                                              // roll; the take is never started
+                                              // inside the device-list rebuild.
+                                              auto attemptsLeft = std::make_shared<int> (150);
+                                              auto tick = std::make_shared<std::function<void()>>();
+                                              juce::Component::SafePointer<MainComponent> safe (this);
+
+                                              *tick = [safe, attemptsLeft, tick]
+                                              {
+                                                  if (safe == nullptr)
+                                                      return;
+
+                                                  if (! safe->session.isConcertRecordingReady())
+                                                  {
+                                                      if (--(*attemptsLeft) > 0)
+                                                      {
+                                                          juce::Timer::callAfterDelay (200, *tick);
+                                                          return;
+                                                      }
+
+                                                      safe->showStatus ("The audio device did not settle; the take "
+                                                                        "has not started. "
+                                                                        + safe->session.getLastError(), true);
+                                                      return;
+                                                  }
+
+                                                  if (! safe->session.record())
+                                                  {
+                                                      safe->showStatus (safe->session.getLastError(), true);
+                                                      return;
+                                                  }
+
+                                                  safe->concertTakeStartedMs = juce::Time::currentTimeMillis();
+                                                  safe->showStatus ("Recording concert session: "
+                                                                    + juce::String (safe->session.getNumAudioTracks())
+                                                                    + " channels");
+                                                  safe->refreshTransportUi();
+                                              };
+
+                                              juce::Timer::callAfterDelay (200, *tick);
+                                          });
+                                  });
+        });
+    }
+
     void MainComponent::closeSession()
     {
         if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
@@ -1060,6 +1619,7 @@ namespace rrs
                 return;
 
             self->session.close();
+            self->sessionProvenanceTitle.clear();
             self->titleLabel.setText ("raw-radio-studio   -   No session", juce::dontSendNotification);
 
             if (self->settings != nullptr)
@@ -1068,7 +1628,37 @@ namespace rrs
                 self->settings->saveIfNeeded();
             }
 
-            self->showStatus ("Session closed.");
+            self->inputsTracksPanel.setVisible (false);
+
+            // The markup panel describes the session that is now gone: hide it and drop
+            // its rows (the ruler's cache is invalidated by the revision bump in
+            // `Session::close()`).
+            self->markerListPanel.setVisible (false);
+            self->markerListPanel.clear();
+
+            // The closed session's rows must not survive into the next one (they would
+            // be stale shells until the next open rebuild) — review P0 #1.
+            self->inputsTracksPanel.refreshStructure();
+
+            self->concertLimitMinutes = 0.0;
+            self->concertTakeStartedMs = 0;
+            self->resized();
+
+            // D1/D3: a deferred save that failed while closing is reported through the
+            // sticky `pendingSaveError`, and this is its ONE consumer (the change listener
+            // never sees it, so the line cannot appear twice). The Edit is already
+            // destroyed, so this is the last chance to say the edit was lost.
+            const auto closeReason = self->session.consumePendingSaveError();
+
+            if (closeReason.isNotEmpty())
+                self->showStickyStatus ("Session closed, but " + closeReason);
+            else if (self->session.getLastError().isNotEmpty())
+                self->showStickyStatus ("Session closed, but " + self->session.getLastError());
+            else
+                self->showStatus ("Session closed.");
+
+            self->lastShownWarningSeq = self->session.getNewestStudioWarningSeq();
+
             self->refreshTransportUi();
         };
 
@@ -1322,6 +1912,10 @@ namespace rrs
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
+        // SOLO BYPASS: solo mutes the non-solo tracks for LISTENING only; the
+        // export must contain every track (and the bypass is always lifted after).
+        session.setSoloBypassForRender (true);
+
         exportHandle = WavExport::start (
             *session.getEdit(), file,
             [safe] (bool success, juce::File result, juce::String error)
@@ -1330,6 +1924,8 @@ namespace rrs
 
                 if (self == nullptr)
                     return;
+
+                self->session.setSoloBypassForRender (false);
 
                 if (self->exportMetronomeWasEnabled)
                     self->session.setMetronomeEnabled (true);
@@ -1352,17 +1948,125 @@ namespace rrs
             true, range);
     }
 
+    namespace
+    {
+        /** R4-4: checkbox list for the stem-export dialog. JUCE 9's AlertWindow
+            has no toggle buttons, so the list is a custom component. */
+        class StemTrackSelector final : public juce::Component
+        {
+        public:
+            explicit StemTrackSelector (const juce::StringArray& names)
+            {
+                for (auto& name : names)
+                {
+                    auto* toggle = new juce::ToggleButton (name);
+                    toggle->setToggleState (true, juce::dontSendNotification);
+                    addAndMakeVisible (toggle);
+                    toggles.add (toggle);
+                }
+
+                addAll.onClick = [this] { setAll (true); };
+                addNone.onClick = [this] { setAll (false); };
+                addAndMakeVisible (addAll);
+                addAndMakeVisible (addNone);
+
+                setSize (420, 30 + juce::jmax (1, names.size()) * 22);
+            }
+
+            int getPreferredHeight() const { return 34 + toggles.size() * 22; }
+
+            std::vector<bool> getToggles() const
+            {
+                std::vector<bool> values;
+
+                for (auto* toggle : toggles)
+                    values.push_back (toggle != nullptr && toggle->getToggleState());
+
+                return values;
+            }
+
+            void resized() override
+            {
+                auto area = getLocalBounds().reduced (4);
+                auto top = area.removeFromTop (24);
+                addAll.setBounds (top.removeFromLeft (64));
+                top.removeFromLeft (4);
+                addNone.setBounds (top.removeFromLeft (64));
+
+                for (auto* toggle : toggles)
+                    toggle->setBounds (area.removeFromTop (22));
+            }
+
+        private:
+            void setAll (bool on)
+            {
+                for (auto* toggle : toggles)
+                    toggle->setToggleState (on, juce::dontSendNotification);
+            }
+
+            juce::OwnedArray<juce::ToggleButton> toggles;
+            juce::TextButton addAll { "All" }, addNone { "None" };
+        };
+    }
+
     void MainComponent::exportStems()
     {
-        if (exportInProgress || stemsInProgress)
-            return;
-
-        if (session.getEdit() == nullptr)
+        if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
         {
-            showStatus ("Open a session before exporting.", true);
+            if (session.getEdit() == nullptr)
+                showStatus ("Open a session before exporting.", true);
+
             return;
         }
 
+        juce::StringArray names;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            const auto name = session.getTrackName (i);
+            names.add (name.isNotEmpty() ? name : "Track " + juce::String (i + 1));
+        }
+
+        if (names.isEmpty())
+        {
+            showStatus ("There is nothing to export.", true);
+            return;
+        }
+
+        auto* window = new juce::AlertWindow ("Export selected tracks",
+                                             "Choose which tracks to export:",
+                                             juce::MessageBoxIconType::NoIcon);
+        window->addCustomComponent (new StemTrackSelector (names));
+        window->addButton ("Export", 1);
+        window->addButton ("Cancel", 0);
+
+        juce::Component::SafePointer<MainComponent> safeSelf (this);
+
+        window->enterModalState (true, juce::ModalCallbackFunction::create (
+            [safeSelf, window, names] (int result)
+            {
+                if (safeSelf == nullptr || result != 1)
+                    return;
+
+                auto* selector = dynamic_cast<StemTrackSelector*> (window->getCustomComponent (0));
+
+                if (selector == nullptr)
+                    return;
+
+                const auto selected = rrs::stem_select::selectedIndices (selector->getToggles());
+
+                if (selected.empty())
+                {
+                    safeSelf->showStatus ("No tracks selected for export.", true);
+                    return;
+                }
+
+                safeSelf->exportStemsTo (selected);
+            }), true);
+    }
+
+    void MainComponent::exportStemsTo (const std::vector<int>& selectedTracks)
+    {
         const auto defaultDir = StemsExport::defaultDirectoryFor (session.getEditFile());
 
         auto startDir = lastDirectories != nullptr
@@ -1375,7 +2079,7 @@ namespace rrs
 
         chooser->launchAsync (juce::FileBrowserComponent::openMode
                                   | juce::FileBrowserComponent::canSelectDirectories,
-                              [this, chooser] (const juce::FileChooser& fc)
+                              [this, chooser, selectedTracks] (const juce::FileChooser& fc)
                               {
                                   auto directory = fc.getResult();
 
@@ -1398,6 +2102,8 @@ namespace rrs
 
                                   juce::Component::SafePointer<MainComponent> safe (this);
 
+                                  session.setSoloBypassForRender (true);
+
                                   stemsHandle = StemsExport::start (
                                       *session.getEdit(), directory,
                                       [safe] (bool success, juce::File resultDirectory,
@@ -1410,6 +2116,13 @@ namespace rrs
 
                                           self->stemsHandle.reset();
                                           self->stemsInProgress = false;
+                                          self->session.setSoloBypassForRender (false);
+
+                                          if (self->stemsProgressWindow != nullptr)
+                                          {
+                                              self->stemsProgressWindow->exitModalState (0);
+                                              self->stemsProgressWindow.reset();
+                                          }
 
                                           // Restore the playback context/transport
                                           // the stems batch tore down (see WAV path).
@@ -1422,7 +2135,31 @@ namespace rrs
                                                                 + " stems to " + resultDirectory.getFullPathName());
                                           else
                                               self->showStatus ("Stems export failed: " + error, true);
-                                      });
+                                      },
+                                      /*includeMaster*/ true,
+                                      selectedTracks);
+
+                                  if (stemsHandle != nullptr)
+                                  {
+                                      auto* progress = new juce::AlertWindow ("Exporting stems",
+                                                                             "Writing per-track stems...",
+                                                                             juce::MessageBoxIconType::NoIcon);
+                                      progress->addCustomComponent (new juce::ProgressBar (stemsProgressValue));
+                                      progress->addButton ("Cancel", 0);
+
+                                      juce::Component::SafePointer<MainComponent> safeProgress (this);
+                                      progress->enterModalState (true,
+                                          juce::ModalCallbackFunction::create (
+                                              [safeProgress] (int)
+                                              {
+                                                  if (safeProgress != nullptr
+                                                      && safeProgress->stemsHandle != nullptr)
+                                                      safeProgress->stemsHandle->cancel();
+                                              }),
+                                          false);
+
+                                      stemsProgressWindow.reset (progress);
+                                  }
                               });
     }
 
@@ -1437,6 +2174,7 @@ namespace rrs
         pluginBrowser.setVisible (false);
         routingPanel.setVisible (false);
         pianoRoll.setVisible (false);
+        markerListPanel.setVisible (false);
 
         panel.setVisible (true);
         panel.toFront (false);
@@ -1508,6 +2246,26 @@ namespace rrs
         applyLoadedUiState();
     }
 
+    void MainComponent::persistTimelineView()
+    {
+        if (settings != nullptr)
+        {
+            settings->setValue ("ui.timelineView",
+                                juce::JSON::toString (timeline_view::toVar (timelineView)));
+            settings->saveIfNeeded();
+        }
+
+        timelinePersistPending = false;
+    }
+
+    void MainComponent::persistTimelineViewSoon()
+    {
+        // D7: coalesce a wheel gesture into ONE settings write (see the header).
+        timelinePersistPending = true;
+        timelinePersistDueMs = juce::Time::getMillisecondCounterHiRes()
+                               + timelinePersistDelayMs;
+    }
+
     void MainComponent::saveSettings()
     {
         if (settings != nullptr && session.getEditFile() != juce::File())
@@ -1534,7 +2292,7 @@ namespace rrs
 
         // Only a clean previous exit (no startup sentinel, no unsaved temp
         // version) may auto-open the last session. Any interruption ALWAYS shows
-        // the dialog below — the user must explicitly Restore or Discard.
+        // the dialog below - the user must explicitly Restore or Discard.
         if (! info.interrupted())
         {
             if (lastSession.existsAsFile())
@@ -1643,13 +2401,25 @@ namespace rrs
         // Remove track can never target a track index from the previous edit.
         selectClip (-1, -1);
 
+        // Concert provenance belongs to the concert-master import only. Set it on
+        // every open (startup restore and the ordinary Open chooser take this
+        // path too), never only in the "Open concert session" handler.
+        sessionProvenanceTitle.clear();
+
+        if (session.isConcertSession())
+            if (auto* project = session.getStudioProject())
+                sessionProvenanceTitle = project->getConcert().isNotEmpty() ? project->getConcert()
+                                                                           : project->getSlug();
+
         // Epic 8 phase 2: build the clip-thumbnail cache for the new session's
         // clips now (off the paint path). LW-2: the live-take thumbnails belong to
-        // the previous session's takes — drop them with it.
+        // the previous session's takes - drop them with it.
         liveThumbnails.clear();
         preloadClipThumbnails();
 
-        titleLabel.setText ("raw-radio-studio   -   " + session.getSessionName(),
+        titleLabel.setText ("raw-radio-studio   -   "
+                                + (sessionProvenanceTitle.isNotEmpty() ? sessionProvenanceTitle
+                                                                       : session.getSessionName()),
                             juce::dontSendNotification);
 
         if (settings != nullptr)
@@ -1659,12 +2429,160 @@ namespace rrs
             settings->saveIfNeeded();
         }
 
-        if (session.getLastError().isNotEmpty())
-            showStatus (session.getLastError(), true);
+        dragWindowFrozen = false;
+        dragWindowSpan = 0.0;
+
+        // R2-A3d: one diagnostic line per open - clip resolution + audio device —
+        // so a silent session can be explained from the log alone.
+        {
+            const auto resolution = session.inspectConcertClips();
+            const auto device = audio.hasActiveDevice()
+                                    ? audio.getCurrentDeviceName() + " @ "
+                                          + juce::String (audio.getCurrentSampleRate(), 0) + " Hz"
+                                    : juce::String ("none");
+
+            std::cerr << "[session] clips: " << resolution.resolved << "/" << resolution.total
+                      << ", missing=" << resolution.missing.size()
+                      << ", editLength="
+                      << (session.getEdit() != nullptr
+                              ? session.getEdit()->getLength().inSeconds()
+                              : 0.0)
+                      << ", device=" << device.toStdString() << std::endl;
+
+            // D1/D3: a deferred save of the session we just REPLACED is reported here,
+            // once, from its sticky slot (`lastError` cannot carry it — the open path
+            // clears that).
+            const auto replacedSaveError = session.consumePendingSaveError();
+            lastShownWarningSeq = session.getNewestStudioWarningSeq();
+            shownWarningSessionSerial = session.getSessionSerial();
+
+            if (replacedSaveError.isNotEmpty())
+                showStickyStatus ("Session opened, but the previous one: " + replacedSaveError);
+            else if (! resolution.missing.isEmpty())
+                showStatus (juce::String (resolution.missing.size())
+                                + " clip(s) have no audio file, e.g. " + resolution.missing[0],
+                            true);
+            else if (session.getLastError().isNotEmpty())
+                showStatus (session.getLastError(), true);
+            else
+                showStatus ("Session: " + session.getEditFile().getFullPathName());
+        }
+
+        // The Inputs/Tracks panel reads the NEW session's model: rebuild it on every
+        // open (the old code did it only for a concert recording, so a studio session
+        // kept the previous session's rows — review P0 #1).
+        inputsTracksPanel.refreshStructure();
+
+        // Epic 9 (R2-A3): the concert strips exist only for a recording session
+        // (an imported R1 concert stays on the normal layout).
+        if (session.isConcertRecordingSession())
+        {
+            resized();
+        }
         else
-            showStatus ("Session: " + session.getEditFile().getFullPathName());
+        {
+            concertLimitMinutes = 0.0;
+            concertTakeStartedMs = 0;
+        }
 
         refreshTransportUi();
+    }
+
+    //==============================================================================
+    void MainComponent::updateRecordHud()
+    {
+        const auto* recorder = session.getConcertRecorder();
+
+        if (recorder == nullptr)
+        {
+            if (recordHudLabel.getText().isNotEmpty())
+            {
+                recordHudLabel.setText ({}, juce::dontSendNotification);
+                recordHudTakeId.clear();
+                lastRecordHudText.clear();
+            }
+
+            return;
+        }
+
+        const auto takeId = recorder->getPlan().getSessionId();
+        const auto nowMs = juce::Time::currentTimeMillis();
+
+        // M6: the take identity is the plan's session id, NOT the recorder pointer (a new
+        // take can reuse the same address, and the device-lost alert must still fire again).
+        if (takeId != recordHudTakeId)
+        {
+            recordHudTakeId = takeId;
+            recordHudAlertShown = false;
+            recordHudLastProbeMs = 0;
+            lastRecordHudText.clear();
+        }
+
+        // M3 + Major-2: `getBytesFreeOnVolume()` is a synchronous `statvfs` and never runs
+        // while the take rolls. The START value comes from the disk guard
+        // (`Session::getConcertFreeBytesAtStart()`); afterwards — and only once the recorder
+        // stopped — it is re-measured at most every 15 s. In between, the HUD ESTIMATES the
+        // headroom from the recorder's RT-safe frame counter, so `LOW DISK` really fires
+        // during a long take (32 ch x 24/48 is ~16.6 GB/h).
+        if (recordHudLastProbeMs == 0)
+        {
+            recordHudFreeBytes = session.getConcertFreeBytesAtStart();
+            recordHudProbeFrames = recorder->getTakeFrames();
+            recordHudLastProbeMs = juce::jmax ((juce::int64) 1, nowMs);
+        }
+        else if (! recorder->isActive() && nowMs - recordHudLastProbeMs >= 15000)
+        {
+            const auto root = session.getConcertSessionRoot();
+            const auto measured = root != juce::File() ? root.getBytesFreeOnVolume() : -1;
+
+            if (measured >= 0)
+            {
+                recordHudFreeBytes = measured;
+                recordHudProbeFrames = recorder->getTakeFrames();
+            }
+
+            recordHudLastProbeMs = juce::jmax ((juce::int64) 1, nowMs);
+        }
+
+        recordhud::State state;
+        state.active = recorder->isActive();
+        state.deviceLost = recorder->wasDeviceLost();
+        state.interrupted = recorder->wasInterrupted();
+        state.channels = (int) recorder->getPlan().getChannels().size();
+        state.xruns = recorder->getXrunCount();
+
+        // Major-2: the live headroom is `freeAtProbe - bytes written since the probe`.
+        // Cheap arithmetic on a counter the recorder already keeps — no filesystem call.
+        state.freeBytes = recordhud::estimateFreeBytes (recordHudFreeBytes, recordHudProbeFrames,
+                                                       recorder->getTakeFrames(), state.channels);
+
+        const auto firstFrameMs = recorder->getFirstFrameTimeMs();
+        state.elapsedMs = firstFrameMs > 0 ? nowMs - firstFrameMs : 0;
+
+        const auto text = recordhud::formatHud (state);
+
+        if (text != lastRecordHudText)
+        {
+            lastRecordHudText = text;
+
+            // M1: the HUD owns its OWN line, so a warning in the status line survives it.
+            recordHudLabel.setText (text, juce::dontSendNotification);
+            recordHudLabel.setColour (juce::Label::textColourId,
+                                      state.deviceLost ? brand::errorText : brand::textSecondary);
+        }
+
+        if (recordhud::shouldShowDeviceLostAlert (state.deviceLost, recordHudAlertShown))
+        {
+            recordHudAlertShown = true;
+
+            juce::NativeMessageBox::showAsync (
+                juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::WarningIcon)
+                    .withTitle ("Recording stopped: audio device lost")
+                    .withMessage (recordhud::deviceLostAlertText (state))
+                    .withButton ("OK"),
+                nullptr);
+        }
     }
 
     //==============================================================================
@@ -1680,11 +2598,33 @@ namespace rrs
 
         preloadClipThumbnails();
         pruneClipThumbnails();
+
+        // D1/D2: warnings are shown ONCE, by sequence. The session identity resets the
+        // bookkeeping (a new/open bumps the serial and clears the list, so anything left
+        // from the previous session is dropped), and `collectStudioWarningsSince` returns
+        // only entries the status bar has not shown yet — the flush failure is not in this
+        // channel at all (it has its own sticky consumer), so nothing is printed twice.
+        if (session.getSessionSerial() != shownWarningSessionSerial)
+        {
+            shownWarningSessionSerial = session.getSessionSerial();
+            lastShownWarningSeq = 0;
+        }
+
+        juce::StringArray newWarnings;
+        lastShownWarningSeq = session.collectStudioWarningsSince (lastShownWarningSeq,
+                                                                 newWarnings);
+
+        if (! newWarnings.isEmpty())
+            showStatus (newWarnings[newWarnings.size() - 1], true);
+
+        // The device-lost finalize arrives as a change message; pick it up here too.
+        updateRecordHud();
+
         refreshTransportUi();
     }
 
     //==============================================================================
-    // Epic 8 phase 1a — sidebar / lane scroll / height preset state.
+    // Epic 8 phase 1a - sidebar / lane scroll / height preset state.
     //==============================================================================
     void MainComponent::scrollBarMoved (juce::ScrollBar*, double newRangeStart)
     {
@@ -1755,15 +2695,37 @@ namespace rrs
         menu.addItem (1, "Compact  -  56 px", true, trackHeightPreset == 0);
         menu.addItem (2, "Normal  -  72 px", true, trackHeightPreset == 1);
         menu.addItem (3, "Large  -  96 px", true, trackHeightPreset == 2);
+        menu.addSeparator();
+        menu.addSectionHeader ("Layout");
+        menu.addItem (4, "Show meter panel", true, showMeterPanel);
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&heightPresetButton),
                             [safe] (int result)
                             {
-                                if (auto* self = safe.getComponent())
-                                    if (result >= 1 && result <= 3)
-                                        self->setTrackHeightPreset (result - 1);
+                                auto* self = safe.getComponent();
+
+                                if (self == nullptr)
+                                    return;
+
+                                if (result >= 1 && result <= 3)
+                                {
+                                    self->setTrackHeightPreset (result - 1);
+                                }
+                                else if (result == 4)
+                                {
+                                    self->showMeterPanel = ! self->showMeterPanel;
+
+                                    if (self->settings != nullptr)
+                                    {
+                                        self->settings->setValue ("ui.showMeterPanel",
+                                                                  self->showMeterPanel);
+                                        self->settings->saveIfNeeded();
+                                    }
+
+                                    self->resized();
+                                }
                             });
     }
 
@@ -1822,13 +2784,13 @@ namespace rrs
                                                               trackHeightPreset);
 
         // Show the *effective* lane height (what the lanes actually get), not just
-        // the preset — with the 56 px floor + scroll they can differ.
+        // the preset - with the 56 px floor + scroll they can differ.
         juce::String text;
         text << "Lane height: " << laneHeight << " px\n"
              << numTracks << (numTracks == 1 ? " track" : " tracks");
 
         if (track_lane::needsScroll (trackLaneArea.getHeight(), numTracks, laneHeight))
-            text << " \u00b7 scroll";
+            text << " - scroll";
 
         return text;
     }
@@ -1837,8 +2799,8 @@ namespace rrs
     {
         juce::String text;
         text << "Tracks: " << session.getNumAudioTracks()
-             << " \u00b7 Active inputs: " << audio.getNumActiveInputChannels() << "\n"
-             << "Buffer " << audio.getCurrentBufferSize() << " \u00b7 "
+             << " - Active inputs: " << audio.getNumActiveInputChannels() << "\n"
+             << "Buffer " << audio.getCurrentBufferSize() << " - "
              << juce::String ((int) audio.getCurrentSampleRate()) << " Hz\n"
              << "Latency ~" << juce::String (audio.getEstimatedRoundTripLatencyMs(), 1) << " ms";
         return text;
@@ -1874,16 +2836,54 @@ namespace rrs
         // WV-2: the view is stored as TEXT and parsed with the clipwave helpers, so
         // a MISSING key and an UNREADABLE one both land on the same default
         // (`clipwave::defaultWaveform*`, defined in one place in ClipWaveform.h).
+        timelineView = timeline_view::fromVar (juce::JSON::parse (settings->getValue ("ui.timelineView")),
+                                               timeline_view::fitAll (10.0));
+        timelineViewInitialised = false;
+
         waveformScale = clipwave::waveformScaleFromString (settings->getValue ("ui.waveformScale"));
         waveformNormalise = clipwave::waveformNormaliseFromString (
             settings->getValue ("ui.waveformNormalise"));
+
+        // R2-A3: the meter panel's collapse is a USER choice (the width never
+        // follows the transport, so the layout must not jump).
+        meterPanel.setCollapsed (settings->getBoolValue ("meterPanelCollapsed", false));
+
+        // Studio bottom-panel tab: Mixer (default) or Inputs/Tracks.
+        bottomShowsInputs = settings->getBoolValue ("ui.bottomShowsInputs", false);
+
+        // The big right-hand meter panel is opt-in (default off: timeline full width).
+        showMeterPanel = settings->getBoolValue ("ui.showMeterPanel", false);
+    }
+
+    void MainComponent::setBottomPanel (bool showInputs)
+    {
+        if (bottomShowsInputs == showInputs)
+            return;
+
+        bottomShowsInputs = showInputs;
+
+        if (settings != nullptr)
+        {
+            settings->setValue ("ui.bottomShowsInputs", bottomShowsInputs);
+            settings->saveIfNeeded();
+        }
+
+        // Opening the Inputs/Tracks tab reads the CURRENT model (a session swap, an
+        // external `+`, a MIDI conversion may have moved it while the tab was hidden).
+        if (bottomShowsInputs)
+            inputsTracksPanel.refreshStructure();
+
+        resized();
     }
 
     //==============================================================================
     void MainComponent::timerCallback()
     {
+        if (stemsHandle != nullptr)
+            stemsProgressValue = (double) stemsHandle->getProgress();
+
         // LW-2/M1: once nothing is recording the cached live-take thumbnails are
-        // dead — drop them here (guaranteed to run, so a take's Ptr can never linger
+        // dead - drop them here (guaranteed to run, so a take's Ptr can never linger
         // and the cache can never grow across takes).
         if (liveThumbnails.size() > 0 && ! session.isRecording())
             liveThumbnails.clear();
@@ -1901,6 +2901,18 @@ namespace rrs
         const double dt = lastLaneMeterMs > 0.0 ? (now - lastLaneMeterMs) / 1000.0 : 1.0 / 30.0;
         lastLaneMeterMs = now;
         pumpMeters (dt);
+
+        // D7: the debounced timeline-view write lands here (at most one per gesture).
+        if (timelinePersistPending && now >= timelinePersistDueMs)
+            persistTimelineView();
+
+        // R2-A safety: a live concert take shows its health (elapsed / channels / xrun /
+        // free disk) and raises the device-lost alert once (see `updateRecordHud`).
+        updateRecordHud();
+
+        // Major-1: an error/warning that took the status line hands it back to the sticky
+        // failure after a few seconds (see `refreshStickyStatus`).
+        refreshStickyStatus();
 
         if (++uiRefreshTicks >= 3)
         {
@@ -1933,11 +2945,12 @@ namespace rrs
     {
         g.fillAll (brand::bgWindow);
 
-        // JIT: ONE window for the whole arrangement this frame — frozen while a take
+        // JIT: ONE window for the whole arrangement this frame - frozen while a take
         // records, so the already-recorded wave cannot move (see
         // `ui/TimelineWindowTracker.h`). The ruler gets the same snapshot pushed, and
         // the mouse handlers refresh it again per event, so painting and hit-testing
         // can never disagree.
+        refreshMarkerCache();
         refreshTimelineWindow();
         timeline.setWindow (timelineWindow);
         const auto& window = timelineWindow;
@@ -1957,7 +2970,7 @@ namespace rrs
 
             // Epic 8 phase 1a: with vertical scrolling, a lane (or a clip that
             // spills past a scrolled lane) must never be drawn over the ruler
-            // above or the mixer below — clip every lane/clip draw to the
+            // above or the mixer below - clip every lane/clip draw to the
             // arrangement area.
             g.saveState();
             g.reduceClipRegion (trackLaneArea);
@@ -2064,7 +3077,7 @@ namespace rrs
 
                         // LW-1: the take being WRITTEN right now, if any. This also
                         // supplies the "which clip is live" file below, so the input
-                        // device scan happens ONCE per lane per frame — exactly as
+                        // device scan happens ONCE per lane per frame - exactly as
                         // often as before this feature. No new container is built and
                         // no per-pixel allocation happens; the one File copy the
                         // previous code already made per recording track per frame
@@ -2098,8 +3111,18 @@ namespace rrs
                                 fadeOut = dragPreviewFadeOut;
                             }
 
-                            const auto x1 = Timeline::xForTime (startSeconds, window, trackTimelineArea);
-                            const auto x2 = Timeline::xForTime (endSeconds, window, trackTimelineArea);
+                            // The dragged clip keeps its true geometry even when it
+                            // leaves the window: `xForTime` clamps (right for clips
+                            // that merely sit off-screen), the drag preview must not
+                            // be clamped or it would look like it shrinks.
+                            const auto x1 = isDraggedClip
+                                                ? timeline_view::xForTimeUnclamped (startSeconds, window,
+                                                                                    trackTimelineArea)
+                                                : Timeline::xForTime (startSeconds, window, trackTimelineArea);
+                            const auto x2 = isDraggedClip
+                                                ? timeline_view::xForTimeUnclamped (endSeconds, window,
+                                                                                    trackTimelineArea)
+                                                : Timeline::xForTime (endSeconds, window, trackTimelineArea);
                             auto r = juce::Rectangle<int> (x1, clipBand.getY(),
                                                            juce::jmax (3, x2 - x1),
                                                            clipBand.getHeight());
@@ -2174,7 +3197,7 @@ namespace rrs
                             {
                                 g.setColour (brand::textPrimary);
                                 g.setFont (brand::uiRegular (10.0f));
-                                g.drawText ((clip.isLooping ? juce::String ("\u21bb ") : juce::String())
+                                g.drawText ((clip.isLooping ? juce::String ("[loop] ") : juce::String())
                                                 + clip.name,
                                             r.reduced (6, 0), juce::Justification::centredLeft);
                             }
@@ -2182,7 +3205,7 @@ namespace rrs
 
                         // LW-1/LW-2: the take being written right now has NO clip in
                         // the Edit yet (the engine inserts it only at stop), so the
-                        // growing take is drawn from the Session's live state — through
+                        // growing take is drawn from the Session's live state - through
                         // the SAME path as a real clip, so the WV scale /
                         // normalisation / band layout apply to it unchanged.
                         //
@@ -2191,12 +3214,12 @@ namespace rrs
                         // `clipIndex` to name it (`clipIndex == -1`). A click inside a
                         // live take therefore hits the lane; `mouseDown` swallows it
                         // (selects the track only, never toggling arm) so a click can
-                        // not abort the take — see `clipwave::liveTakeRect`.
+                        // not abort the take - see `clipwave::liveTakeRect`.
                         if (liveTake.has_value())
                         {
                             // DE-DUPLICATION (defensive): the engine drops the recording
                             // context BEFORE it inserts the clip (`applyLastRecording`),
-                            // so today a frame never sees both — this branch guards the
+                            // so today a frame never sees both - this branch guards the
                             // invariant that a file is drawn once even if that ever
                             // changes (and it is what makes the paint path safe to
                             // reorder).
@@ -2272,6 +3295,61 @@ namespace rrs
                 g.drawText ("No session loaded", lanes, juce::Justification::centred);
             }
 
+            // cm markers/regions: a translucent band for a region plus a full-height
+            // line for every marker, in the SAME window/x map as the clips (so the
+            // ruler flag and the lane line are the same x). Drawn over the clips,
+            // under the selection band and the playhead.
+            for (auto& marker : markerSpans)
+            {
+                if (! rrs::markers::inWindow (marker, window))
+                    continue;
+
+                const auto x = (float) markers::xForMarker (marker.startSeconds, window,
+                                                           trackTimelineArea);
+
+                if (marker.isRange())
+                {
+                    const auto x2 = (float) markers::xForMarker (marker.endSeconds, window,
+                                                                 trackTimelineArea);
+                    const auto width = juce::jmax (1.0f, x2 - x);
+
+                    g.setColour (brand::remote.withAlpha (0.07f));
+                    g.fillRect (juce::Rectangle<float> (x, (float) trackLaneArea.getY() + 2.0f,
+                                                        width,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+
+                    g.setColour (brand::remote.withAlpha (0.45f));
+                    g.fillRect (juce::Rectangle<float> (x, (float) trackLaneArea.getY() + 2.0f,
+                                                        1.0f,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+                    g.fillRect (juce::Rectangle<float> (x2 - 1.0f,
+                                                        (float) trackLaneArea.getY() + 2.0f,
+                                                        1.0f,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+
+                    // Region name once, at the top of the band, cut to its width.
+                    const auto budget = (int) width - 6;
+
+                    if (budget >= 60)
+                    {
+                        g.setFont (brand::monoRegular (10.0f));
+                        g.setColour (brand::remote);
+                        g.drawText (markers::fitLabel (markers::labelFor (marker), budget,
+                                                       markers::approxCharWidthPx),
+                                    juce::Rectangle<int> ((int) x + 3,
+                                                          trackLaneArea.getY() + 4, budget, 12),
+                                    juce::Justification::centredLeft, true);
+                    }
+                }
+                else
+                {
+                    g.setColour (brand::remote.withAlpha (0.6f));
+                    g.fillRect (juce::Rectangle<float> (x, (float) trackLaneArea.getY() + 2.0f,
+                                                        1.0f,
+                                                        (float) trackLaneArea.getHeight() - 4.0f));
+                }
+            }
+
             // FR-EXP-2: shade the selected region across the arrangement so the
             // export span is unmistakable (drawn under the playhead).
             if (session.getEdit() != nullptr && session.hasSelection()
@@ -2289,7 +3367,7 @@ namespace rrs
 
             // Playhead running down the arrangement, using the same x<->time map
             // as the ruler so the two lines up exactly. Not drawn when it lies before
-            // the (frozen, paged) window — pinning it to the left edge would lie.
+            // the (frozen, paged) window - pinning it to the left edge would lie.
             if (session.getEdit() != nullptr && session.getPositionSeconds() >= window.originSeconds)
             {
                 const auto x = (float) Timeline::xForTime (session.getPositionSeconds(),
@@ -2326,6 +3404,8 @@ namespace rrs
         // The status line and the action row are bottom-anchored full-width, so
         // the sidebar column (Epic 8 phase 1a) can run down to the action row.
         auto outer = area;
+        recordHudLabel.setBounds (outer.removeFromBottom (18));
+        outer.removeFromBottom (2);
         statusLabel.setBounds (outer.removeFromBottom (22));
         outer.removeFromBottom (4);
 
@@ -2349,6 +3429,7 @@ namespace rrs
         // followed by a "Count-in" caption + compact combo, so the row never
         // overflows at the minimum window size.
         auto transportRow = right.removeFromTop (40);
+        const auto transportRowWidth = transportRow.getWidth();
 
         auto placeTransport = [&transportRow] (BrandButton& b, int size)
         {
@@ -2383,6 +3464,21 @@ namespace rrs
 
         // Clamp so a very narrow row can never hand a label a negative width
         // (the fixed controls above already fit at the 1100 px minimum window).
+        // Compact IN/OUT meters at the RIGHT end of the top bar (Audacity-style).
+        // Only when the row can hold them; otherwise hide them so they never overlap
+        // the MIDI/count-in/timecode controls (small windows 1200/1280 px).
+        const bool showCompact = sidebar::showCompactMeters (transportRowWidth);
+        compactMeters.setVisible (showCompact);
+
+        if (showCompact)
+        {
+            auto meterArea = transportRow.removeFromRight (compactMeters.getPreferredWidth());
+            transportRow.removeFromRight (8);
+            compactMeters.setBounds (meterArea.withSizeKeepingCentre (
+                compactMeters.getPreferredWidth(),
+                juce::jmin (compactMeters.getPreferredHeight(), meterArea.getHeight())));
+        }
+
         transportLabel.setBounds (transportRow.withWidth (juce::jmax (0, transportRow.getWidth())));
 
         right.removeFromTop (8);
@@ -2411,25 +3507,58 @@ namespace rrs
 
         auto bottom = right;
 
-        // Mixer strip below the arrangement lanes. The auto-hide-by-window-height
-        // behaviour is kept as a fallback (priority); otherwise the manual
-        // collapse shows only the 22 px header strip (Epic 8 phase 1a).
-        const int mixerHeight = mixerPanel.isCollapsed() ? MixerPanel::headerHeight
-                                                         : MixerPanel::preferredHeight;
+        const bool concertMode = session.isConcertRecordingSession();
 
-        if (bottom.getHeight() > MixerPanel::preferredHeight + 80)
+        // Studio: a two-tab switch (Mixer | Inputs) at the top of the bottom area.
+        // A concert session always shows the Inputs/Tracks strips (its channel rails).
+        const bool showInputs = concertMode || bottomShowsInputs;
+
+        if (! concertMode)
         {
-            mixerPanel.setVisible (true);
-            mixerPanel.setBounds (bottom.removeFromBottom (mixerHeight));
+            auto tabRow = bottom.removeFromTop (26);
+            mixerTabButton.setBounds (tabRow.removeFromLeft (72).reduced (0, 2));
+            tabRow.removeFromLeft (4);
+            inputsTabButton.setBounds (tabRow.removeFromLeft (80).reduced (0, 2));
+            bottom.removeFromTop (2);
+        }
+
+        mixerTabButton.setVisible (! concertMode);
+        inputsTabButton.setVisible (! concertMode);
+        mixerTabButton.setToggleState (! showInputs, juce::dontSendNotification);
+        inputsTabButton.setToggleState (showInputs, juce::dontSendNotification);
+
+        inputsTracksPanel.setVisible (showInputs);
+        mixerPanel.setVisible (false);
+
+        if (showInputs)
+        {
+            // Inputs/Tracks uses a FIXED height (like the mixer), never the whole
+            // bottom area: the arrangement keeps >=120 px so the ruler/lanes stay
+            // usable (the owner saw the arrangement vanish when the tab was chosen).
+            const int panelHeight = concertMode
+                                        ? juce::jmin (InputsTracksPanel::preferredHeight,
+                                                      juce::jmax (80, bottom.getHeight() / 2))
+                                        : juce::jmin (InputsTracksPanel::preferredHeight,
+                                                      juce::jmax (80, bottom.getHeight() - 120));
+
+            inputsTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
             bottom.removeFromBottom (8);
         }
         else
         {
-            mixerPanel.setVisible (false);
+            const int mixerHeight = mixerPanel.isCollapsed() ? MixerPanel::headerHeight
+                                                             : MixerPanel::preferredHeight;
+
+            if (bottom.getHeight() > MixerPanel::preferredHeight + 80)
+            {
+                mixerPanel.setVisible (true);
+                mixerPanel.setBounds (bottom.removeFromBottom (mixerHeight));
+                bottom.removeFromBottom (8);
+            }
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
-        if (pluginBrowser.isVisible() || routingPanel.isVisible())
+        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible())
         {
             auto overlay = getLocalBounds().reduced (20);
             const auto w = juce::jmin (780, overlay.getWidth());
@@ -2437,6 +3566,14 @@ namespace rrs
             auto r = juce::Rectangle<int> (w, h).withCentre (overlay.getCentre());
             pluginBrowser.setBounds (r);
             routingPanel.setBounds (r);
+
+            // F3 (review C2): the Markup list has its own PREFERRED size (narrower and
+            // shorter than the browser/routing panels — it covers less of the
+            // arrangement). The constants are read HERE, not left as documentation.
+            markerListPanel.setBounds (juce::Rectangle<int> (
+                juce::jmin (MarkerListPanel::preferredWidth, overlay.getWidth()),
+                juce::jmin (MarkerListPanel::preferredHeight, overlay.getHeight()))
+                                           .withCentre (overlay.getCentre()));
         }
 
         // Epic 5: the piano roll uses almost the whole window (it needs room for
@@ -2449,8 +3586,17 @@ namespace rrs
         }
 
         auto middle = bottom;
-        inputMeter.setBounds (middle.removeFromRight (180).reduced (2));
-        middle.removeFromRight (6);
+
+        // The big right-hand meter panel is OPT-IN (Layout -> Show meter panel);
+        // by default the arrangement gets the full width. The compact top meters
+        // always show IN/OUT.
+        meterPanel.setVisible (showMeterPanel);
+
+        if (showMeterPanel)
+        {
+            meterPanel.setBounds (middle.removeFromRight (meterPanel.getPreferredWidth()).reduced (2));
+            middle.removeFromRight (6);
+        }
 
         // Lane scrollbar gutter on the right edge of the lanes, left of the meter
         // (Epic 8 phase 1a). It is hidden unless the lane stack overflows. The
@@ -2501,16 +3647,146 @@ namespace rrs
                                                        laneScrollOffsetY, trackHeightPreset);
     }
 
+    void MainComponent::noteUserTimelineViewChange()
+    {
+        timelineViewUserEdited = true;
+
+        // A manual view change also RELEASES the clip-drag window pin. A move-drag
+        // freezes the window (`dragWindowFrozen`) so it can pan without re-fitting;
+        // it is released on mouse-up too, but a zoom/pan the operator makes must
+        // never be fought by `panToKeepVisible()` even if a drag ended abnormally
+        // (a lost mouse-up still left the arrangement pinned to the clip's end and
+        // made Shift+wheel look dead — owner report 2026-12-12).
+        dragWindowFrozen = false;
+        dragWindowSpan = 0.0;
+
+        // OUTSIDE a take the operator is now looking where they chose, so the explicit
+        // follow flag goes OFF (otherwise `followPlayhead` drags the window back to the
+        // head every frame and a zoom-in looks like it "does nothing" — owner report
+        // 2026-12-12). `F` turns it back on. During a take this is a no-op: the
+        // fingerprint tracker follows the head regardless of the flag (the take must not
+        // stop panning just because the engineer zoomed).
+        if (! session.isRecording() && timelineView.followPlayhead)
+        {
+            timelineView.followPlayhead = false;
+            showStatus ("Timeline follow: OFF - press F to re-enable.");
+        }
+
+        // Persist ONCE per discrete action: this is the single place every manual view
+        // action goes through, so callers must NOT persist again (the old pairs did a
+        // second full settings write on every zoom/fit — review M3). D7: the write is
+        // DEBOUNCED — a wheel gesture is dozens of events and used to do a synchronous
+        // settings save per event (the zoom stuttered).
+        persistTimelineViewSoon();
+    }
+
+    void MainComponent::refreshMarkerCache()
+    {
+        // Two independent reasons to rebuild, never a frame: a different SESSION
+        // (open/close, `sessionSerial`) and a MARKER EDIT (`markerRevision` —
+        // authoring, undo/redo). Keying on the revision alone would show the previous
+        // session's markers after an open, and keying on the serial alone is what used
+        // to make a marker edit look like a new session (and reset the warning
+        // bookkeeping) — so both are keyed.
+        const auto serial = session.getSessionSerial();
+        const auto revision = session.getMarkerRevision();
+
+        if (serial == markerCacheSerial && revision == markerCacheRevision)
+            return;
+
+        markerCacheSerial = serial;
+        markerCacheRevision = revision;
+        markerSpans.clear();
+
+        for (auto& marker : session.getMarkers())
+            markerSpans.push_back ({ marker.startSeconds, marker.endSeconds,
+                                     marker.isRegion, marker.name, marker.markerId });
+
+        // The ruler keeps its own copy so its paint path does no session I/O (and no
+        // per-frame allocation). Pushed only when the session or the marker set changes.
+        timeline.setMarkers (markerSpans);
+    }
+
     void MainComponent::refreshTimelineWindow()
     {
-        const auto take = session.getActiveTake();
+        const auto length = session.getTimelineLengthSeconds();
 
-        timelineWindow = timelineWindowTracker.update (session.isRecording(),
-                                                      take.active,
-                                                      take.file.hashCode64(),
-                                                      take.startSeconds,
-                                                      take.endSeconds,
-                                                      session.getTimelineLengthSeconds());
+        // R3 (owner): the span is a USER setting. Growing the session (recording,
+        // a clip dragged past the end, a new clip on the right) must NEVER re-fit
+        // it — that re-fit is what visibly squeezed every clip while recording.
+        // Fit-all only runs on an explicit command or on the first project open.
+        if (! timelineViewInitialised)
+        {
+            timelineView = timeline_view::fitAll (length, true);
+            timelineViewInitialised = true;
+        }
+
+        timelineView = timeline_view::clamp (timelineView, length);
+
+        // A zoom/pan the OPERATOR made reproduces exactly the view they asked for: on
+        // that frame the follow must not shift it, and the tracker below must not drag
+        // it back (it adopts it and keeps panning). Consumed once per event.
+        const bool userEditedView = timelineViewUserEdited;
+        timelineViewUserEdited = false;
+
+        if (! userEditedView)
+            timelineView = timeline_view::followPlayhead (timelineView,
+                                                          session.getPositionSeconds(), length);
+
+        // JIT (owner: "waves tremble / the content squeezes while recording"): the
+        // span is a USER setting (R3), and growing the session while a take rolls
+        // must not re-fit it. Freeze the user's current window for the whole take —
+        // the tracker only advances in WHOLE PAGES and releases on stop. This is the
+        // path that actually draws the recorded take (paint() calls this every
+        // frame), so the freeze is applied to what is on screen.
+        const auto take = session.getActiveTakeView();
+
+        timelineWindow = timelineWindowTracker.updateWithWindow (
+            session.isRecording(), take.active, take.id,
+            take.startSeconds, take.endSeconds,
+            { timelineView.originSeconds, timelineView.spanSeconds },
+            userEditedView);
+
+        // D3 (owner): the tracker panned the window with the take, but `timelineView`
+        // stayed where the operator left it — on release the arrangement snapped back
+        // to the pre-take view. Adopt the tracker's last window as the user's view for
+        // the release frame and onwards (persisted like any other view change).
+        if (timelineWindowTracker.justReleased())
+        {
+            timelineView.originSeconds = timelineWindow.originSeconds;
+            timelineView.spanSeconds = timelineWindow.spanSeconds;
+            timelineView = timeline_view::clamp (timelineView, length);
+            timelineWindow = { timelineView.originSeconds, timelineView.spanSeconds };
+            timelineViewInitialised = true;
+            persistTimelineViewSoon();
+        }
+
+        static const bool guiDebug =
+            juce::SystemStats::getEnvironmentVariable ("RRS_DEBUG_GUI", "0") == "1";
+        static double lastTimelineLogMs = 0.0;
+
+        if (guiDebug && (session.isRecording() || timelineWindowTracker.isFrozen()))
+        {
+            const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+            if (nowMs - lastTimelineLogMs >= 1000.0)
+            {
+                lastTimelineLogMs = nowMs;
+                std::cerr << "[dbg] timeline: span=" << timelineWindow.spanSeconds
+                          << " origin=" << timelineWindow.originSeconds
+                          << " displayLength=" << length
+                          << " frozen=" << (timelineWindowTracker.isFrozen() ? 1 : 0)
+                          << " take=[" << take.startSeconds << "," << take.endSeconds << "]"
+                          << std::endl;
+            }
+        }
+
+        if (dragWindowFrozen && dragWindowSpan > 0.0)
+        {
+            const auto margin = juce::jmax (0.5, dragWindowSpan * 0.02);
+            timelineWindow = timeline_view::panToKeepVisible (timelineWindow, dragWindowSpan,
+                                                              dragPreviewEnd, margin);
+        }
     }
 
     juce::Rectangle<int> MainComponent::clipRectFor (int trackIndex, const Session::ClipInfo& info) const
@@ -2683,6 +3959,14 @@ namespace rrs
         const auto mode = clipDragMode;
         clipDragMode = ClipDragMode::none;
 
+        // Release the move-drag window freeze. It used to stay set for the rest of
+        // the session, and `refreshTimelineWindow()` then re-pinned origin AND span
+        // to the last dragged clip's end on every frame — so after moving a clip
+        // Shift+wheel could not leave the clip and the zoom was reverted
+        // (owner report 2026-12-12: "at strong zoom I cannot scroll").
+        dragWindowFrozen = false;
+        dragWindowSpan = 0.0;
+
         constexpr double eps = 1.0e-4;
         bool changed = false;
 
@@ -2764,7 +4048,7 @@ namespace rrs
 
     double MainComponent::snapThresholdSeconds() const
     {
-        // JIT: the radius is a duration, so it must come from the window's SPAN — using
+        // JIT: the radius is a duration, so it must come from the window's SPAN - using
         // the (growing) timeline length inflated it in pixels for the whole take.
         const auto windowSpan = currentTimelineWindow().spanSeconds;
 
@@ -2777,12 +4061,74 @@ namespace rrs
 
     void MainComponent::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
-        // Epic 8 phase 1a: the wheel scrolls the track lanes vertically. The
-        // ruler / header never scroll (only the pointer over `trackLaneArea`
-        // scrolls); other locations fall through so child components (mixer,
-        // scrollbar, sidebar) keep their own handling.
-        if (laneScrollBar != nullptr && laneScrollBar->isVisible()
-            && trackLaneArea.contains (e.getPosition()))
+        // R3: Cmd/Ctrl + wheel = time zoom at the pointer, Shift + wheel = time pan,
+        // and (owner request 2026-12-14) a PLAIN horizontal trackpad swipe = time pan
+        // too: `deltaX` used to be ignored without a modifier. The plain VERTICAL
+        // wheel keeps the lane scroll below. The decision itself is pure
+        // (`timeline_view::wheelIntent`), so this handler only applies it.
+        const bool zoomMod = e.mods.isCommandDown() || e.mods.isCtrlDown();
+        const bool panMod = e.mods.isShiftDown();
+
+        // D5 (owner): the RULER is part of the time axis, so a zoom/pan gesture there
+        // must work too — the gate used to be the lanes only and the ruler forwarded
+        // the wheel to a handler that ignored it.
+        const auto overTimeAxis = trackTimelineArea.contains (e.getPosition())
+                                  || timeline.getBounds().contains (e.getPosition());
+        const auto overLanes = trackLaneArea.contains (e.getPosition());
+
+        const auto intent = timeline_view::wheelIntent (wheel.deltaX, wheel.deltaY,
+                                                        zoomMod, panMod, overTimeAxis,
+                                                        overLanes);
+
+        if ((intent == timeline_view::WheelIntent::zoom
+             || intent == timeline_view::WheelIntent::pan)
+            && session.getEdit() != nullptr)
+        {
+            const auto length = session.getTimelineLengthSeconds();
+            const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
+            const bool wasFollowing = timelineView.followPlayhead;
+
+            if (intent == timeline_view::WheelIntent::zoom)
+            {
+                const auto factor = std::pow (1.3, (double) wheel.deltaY * 4.0);
+                timelineView = timeline_view::zoomAt (timelineView, factor, anchor, length);
+            }
+            else
+            {
+                // R3/pan (owner report 2026-12-12: "at strong zoom I cannot
+                // scroll"): `panByWheel` reads BOTH axes (macOS puts Shift+wheel
+                // on `deltaX`, where a `deltaY`-only step is exactly zero),
+                // normalises a notch to a visible slice of the view (the old
+                // `deltaY * span * 0.2` was 8 px/clicks at deep zoom) and turns
+                // follow OFF — otherwise `followPlayhead()` dragged the window
+                // back to the head every frame and the pan was swallowed.
+                timelineView = timeline_view::panByWheel (timelineView, wheel.deltaX,
+                                                          wheel.deltaY, wheel.isSmooth, length);
+            }
+
+            timelineViewInitialised = true;
+            noteUserTimelineViewChange();
+
+            // `panByWheel` cleared the flag already, so `noteUserTimelineViewChange`
+            // could not report it: say it here, once, or the operator keeps panning
+            // (Shift+wheel or a plain horizontal swipe) against a view that is
+            // (legitimately) following the head.
+            if (intent == timeline_view::WheelIntent::pan && wasFollowing
+                && ! session.isRecording())
+                showStatus ("Timeline follow: OFF (manual pan) - press F to re-enable.");
+
+            repaint();
+            return;
+        }
+
+        // Epic 8 phase 1a: a VERTICAL gesture scrolls the track lanes. The
+        // ruler / header never scroll (only the pointer over the lanes scrolls, and
+        // `wheelIntent` already rejected a horizontal swipe there, so it cannot
+        // drift-scroll on a trackpad's sub-pixel `deltaY`); other locations fall
+        // through so child components (mixer, scrollbar, sidebar) keep their own
+        // handling.
+        if (intent == timeline_view::WheelIntent::laneScroll
+            && laneScrollBar != nullptr && laneScrollBar->isVisible())
         {
             const int numTracks = session.getNumAudioTracks();
             const int laneHeight = track_lane::uniformLaneHeight (trackLaneArea.getHeight(), numTracks,
@@ -2817,9 +4163,32 @@ namespace rrs
         juce::Component::mouseWheelMove (e, wheel);
     }
 
+    void MainComponent::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
+    {
+        // D6 (owner): trackpad pinch on the time axis. Same anchor rule as Cmd+wheel —
+        // the time under the pointer stays under the pointer — and the same
+        // user-action bookkeeping (follow off + debounced persist). The ruler forwards
+        // `mouseMagnify` up like the wheel, so a pinch there works too.
+        const auto overTimeAxis = trackTimelineArea.contains (e.getPosition())
+                                  || timeline.getBounds().contains (e.getPosition());
+
+        if (! overTimeAxis || session.getEdit() == nullptr || ! (scaleFactor > 0.0f))
+        {
+            juce::Component::mouseMagnify (e, scaleFactor);
+            return;
+        }
+
+        const auto anchor = timeline_view::timeForX (e.x, timelineWindow, trackTimelineArea);
+        timelineView = timeline_view::zoomAt (timelineView, (double) scaleFactor, anchor,
+                                              session.getTimelineLengthSeconds());
+        timelineViewInitialised = true;
+        noteUserTimelineViewChange();
+        repaint();
+    }
+
     void MainComponent::mouseDown (const juce::MouseEvent& e)
     {
-        // JIT: this event's window — the same value the last frame drew with (the
+        // JIT: this event's window - the same value the last frame drew with (the
         // tracker only changes at take boundaries / page flips).
         refreshTimelineWindow();
         const auto& window = currentTimelineWindow();
@@ -2891,6 +4260,9 @@ namespace rrs
                 dragMouseDownSeconds = mouseSeconds;
                 dragPreviewStart = info.startSeconds;
                 dragPreviewEnd = info.endSeconds;
+                dragAutoScrollSeconds = 0.0;
+                dragWindowFrozen = false;
+                dragWindowSpan = 0.0;
                 dragPreviewFadeIn = info.fadeInSeconds;
                 dragPreviewFadeOut = info.fadeOutSeconds;
                 clipDragActive = true;
@@ -2901,14 +4273,14 @@ namespace rrs
             }
 
             // Empty lane click selects the track (owner bug fix: a track with no
-            // clips — e.g. after its imported clip was deleted — must still be
+            // clips - e.g. after its imported clip was deleted - must still be
             // targetable by Remove track). Input tracks keep their Epic 1/2
             // click-to-arm behaviour as well.
             selectTrack (index);
 
             // LW-2 (UX guard): the take being written has no clip in the Edit yet, so
             // `hitTestClip` cannot see it and a click inside the growing rectangle
-            // would fall through to the arm toggle below — DISARMING the track and
+            // would fall through to the arm toggle below - DISARMING the track and
             // ABORTING the take the user just clicked on. Swallow it: select the track
             // and say what happened. Same shared geometry as paint(), so the rect the
             // user sees is the rect that swallows the click.
@@ -2926,7 +4298,7 @@ namespace rrs
                 if (liveRect.contains (e.getPosition()))
                 {
                     showStatus (session.getTrackName (index)
-                                + " is recording — the take keeps running. Click the arm control to stop it.");
+                                + " is recording - the take keeps running. Click the arm control to stop it.");
                     return;
                 }
             }
@@ -2965,7 +4337,28 @@ namespace rrs
         const auto mouseSeconds = Timeline::timeForX (e.getPosition().x,
                                                       currentTimelineWindow(),
                                                       trackTimelineArea);
-        const auto delta = mouseSeconds - dragMouseDownSeconds;
+        // Auto-scroll: while a MOVE drag holds the pointer near the timeline's
+        // right edge, pan the window by a small step per event (the span/zoom is
+        // unchanged, so nothing on screen scales). `refreshTimelineWindow()`
+        // applies the offset, which in turn makes `timeForX` at the edge map to a
+        // later time - the clip keeps travelling right.
+        if (clipDragMode == ClipDragMode::move && ! session.isRecording())
+        {
+            // Freeze the zoom for the whole drag: the window may PAN, never re-fit.
+            if (! dragWindowFrozen)
+            {
+                dragWindowFrozen = true;
+                dragWindowSpan = timelineWindow.spanSeconds;
+            }
+
+            const auto rightEdge = trackTimelineArea.getRight() - 40;
+
+            if (e.getPosition().x > rightEdge)
+                dragAutoScrollSeconds += juce::jmax (0.05, timelineWindow.spanSeconds * 0.01);
+        }
+
+        const auto delta = mouseSeconds - dragMouseDownSeconds
+                         + (clipDragMode == ClipDragMode::move ? dragAutoScrollSeconds : 0.0);
         constexpr double minLen = 0.01;
 
         // Snap is on by default; holding Alt bypasses it for one drag so clips can
@@ -2982,8 +4375,14 @@ namespace rrs
             case ClipDragMode::move:
             {
                 const auto clipLength = dragOriginalEnd - dragOriginalStart;
-                dragPreviewStart = juce::jmax (0.0, dragOriginalStart + delta);
-                dragPreviewEnd = dragPreviewStart + clipLength;
+
+                // The clip moves as a whole and keeps its exact length; it MAY go
+                // past the current session end (the timeline grows to it, DAW
+                // style). Holding the drag at the right edge pans the window
+                // (`dragAutoScrollSeconds`), so a full-length clip is movable.
+                const auto move = clipsnap::moveRange (dragOriginalStart, clipLength, delta);
+                dragPreviewStart = move.start;
+                dragPreviewEnd = move.end;
 
                 if (snapping)
                 {
@@ -3135,13 +4534,41 @@ namespace rrs
         const auto mods = key.getModifiers();
         const auto code = key.getKeyCode();
 
-        // Transport/arm hotkeys only act when MainComponent itself owns the
-        // keyboard focus (never when a juce::Button has it — a focused button
-        // already reacts to Space/R itself) and never while the MIDI piano-roll
-        // overlay is open (Space/R would otherwise start the transport/record
-        // mid-edit). S/D/L/F (clip edits) are unaffected.
-        const bool transportHotkeysAllowed = (juce::Component::getCurrentlyFocusedComponent() == this)
-                                             && ! pianoRoll.isVisible();
+        // Hotkey gates - the rule itself lives in ui/HotkeyGate.h (unit-tested).
+        //
+        // Transport/arm/record/time-zoom (Space, R, A, Home, +/-, plain Z) act under ANY
+        // focused control EXCEPT a WRITABLE text field: the arrangement, a transport
+        // Button, a combo, the Inputs/Tracks rows and the read-only status line. The
+        // owner pressed Home/Fit right after clicking a toolbar button and nothing
+        // happened, which reads exactly like "the timeline zoom is broken"; the same
+        // happened on the status line once it became a selectable TextEditor (Space/R/
+        // Home went dead there). A writable `TextEditor` keeps its keys for itself
+        // (typing 'd' in a rename field must not duplicate a clip) and JUCE hands us only
+        // the keys it did not consume - and a READ-ONLY editor (the status line) passes
+        // everything except Cmd+C/Cmd+A, so it must NOT count as a text field here.
+        //
+        // Clip edits (S/D/L/F) belong to the arrangement: ONLY `this` may own the focus.
+        // The status line passes S/D/L/F straight through, so the old "arrangement OR
+        // status line" gate really did split/duplicate/loop/crossfade a clip while the
+        // engineer was selecting an error to copy.
+        //
+        // Both gates close while the MIDI piano-roll overlay is open (Space/R would
+        // otherwise start the transport/record mid-edit).
+        const auto* focusedComponent = juce::Component::getCurrentlyFocusedComponent();
+        const bool statusLineHasFocus = focusedComponent == &statusLabel;
+
+        auto focusKind = hotkeys::Focus::OtherControl;
+
+        if (focusedComponent == this)
+            focusKind = hotkeys::Focus::Arrangement;
+        else if (statusLineHasFocus)
+            focusKind = hotkeys::Focus::StatusLine;
+        else if (dynamic_cast<const juce::TextEditor*> (focusedComponent) != nullptr)
+            focusKind = hotkeys::Focus::TextField;
+
+        const auto hotkeyGates = hotkeys::gates (focusKind, pianoRoll.isVisible());
+        const bool transportHotkeysAllowed = hotkeyGates.transport;
+        const bool clipEditHotkeysAllowed  = hotkeyGates.clipEdit;
 
         // Auto-repeat guard: JUCE has no repeat flag, so a hotkey that is still
         // held is ignored until keyStateChanged() sees it released.
@@ -3154,6 +4581,87 @@ namespace rrs
             return false;
         };
 
+        // R3: time zoom / fit. Plain +/- and Home (no modifier), never while the
+        // piano roll or an export is active.
+        if (! transportHotkeysAllowed || mods.isCommandDown() || mods.isAltDown())
+        {
+            // fall through to the other shortcuts below
+        }
+        else if (code == '+' || code == '=' || code == juce::KeyPress::numberPadAdd)
+        {
+            if (isRepeat (code))
+                return true;
+
+            const auto anchor = session.getPositionSeconds();
+            timelineView = timeline_view::zoomAt (timelineView, 1.5, anchor,
+                                                  session.getTimelineLengthSeconds());
+            timelineViewInitialised = true;
+            noteUserTimelineViewChange();
+            repaint();
+            return true;
+        }
+        else if (code == '-' || code == '_' || code == juce::KeyPress::numberPadSubtract)
+        {
+            if (isRepeat (code))
+                return true;
+
+            const auto anchor = session.getPositionSeconds();
+            timelineView = timeline_view::zoomAt (timelineView, 1.0 / 1.5, anchor,
+                                                  session.getTimelineLengthSeconds());
+            timelineViewInitialised = true;
+            noteUserTimelineViewChange();
+            repaint();
+            return true;
+        }
+        else if (code == juce::KeyPress::homeKey
+                 || (code == 'f' && ! mods.isShiftDown()))
+        {
+            if (isRepeat (code))
+                return true;
+
+            timelineView = timeline_view::fitAll (session.getTimelineLengthSeconds(),
+                                                  timelineView.followPlayhead);
+            timelineViewInitialised = true;
+            noteUserTimelineViewChange();
+            repaint();
+            showStatus ("Timeline: fit whole session.");
+            return true;
+        }
+        else if (code == 'Z')
+        {
+            if (isRepeat (code))
+                return true;
+
+            if (! session.hasSelection())
+            {
+                showStatus ("Zoom to selection: make a time selection first.", true);
+                return true;
+            }
+
+            timelineView = timeline_view::zoomToRange (timelineView,
+                                                       session.getSelectionStartSeconds(),
+                                                       session.getSelectionEndSeconds(),
+                                                       session.getTimelineLengthSeconds());
+            timelineViewInitialised = true;
+            noteUserTimelineViewChange();
+            repaint();
+            showStatus ("Timeline: zoomed to the selection.");
+            return true;
+        }
+        else if (code == 'F')
+        {
+            if (isRepeat (code))
+                return true;
+
+            timelineView.followPlayhead = ! timelineView.followPlayhead;
+            persistTimelineView();
+            repaint();
+            showStatus (timelineView.followPlayhead
+                            ? "Timeline follow: ON (playhead keeps the view moving)."
+                            : "Timeline follow: OFF (the view stays put).");
+            return true;
+        }
+
         if (mods.isCommandDown() && (code == 'z' || code == 'Z'))
         {
             if (mods.isShiftDown())
@@ -3165,7 +4673,7 @@ namespace rrs
         }
 
         // RT-9: Cmd/Ctrl+Delete (or Cmd/Ctrl+Backspace) removes the HOVERED track,
-        // else the selected one. Plain Delete stays "delete clip" — the modifier
+        // else the selected one. Plain Delete stays "delete clip" - the modifier
         // keeps the two actions distinct (Mac ⌘⌫, Win/Linux Ctrl+Del). No clash:
         // the only other modified delete-ish shortcut is Cmd+Z (handled above).
         if (mods.isCommandDown()
@@ -3173,12 +4681,13 @@ namespace rrs
         {
             // M2: never act while the MIDI piano-roll overlay is open (the piano
             // roll only consumes the BARE Delete, so Cmd+Delete would otherwise
-            // bubble up here and delete a track mid-edit), and only when this
-            // component owns the focus — the same gate as the transport hotkeys.
+            // bubble up here and delete a track mid-edit), and only behind the
+            // transport gate - i.e. under any focus except a writable text field
+            // (see HotkeyGate.h; RT-9 in deleteTrackAt() refuses a rolling take).
             if (! transportHotkeysAllowed)
                 return true;
 
-            // M1: auto-repeat guard, like every other destructive hotkey — holding
+            // M1: auto-repeat guard, like every other destructive hotkey - holding
             // the key must not delete several tracks in a row.
             if (isRepeat (code))
                 return true;
@@ -3196,6 +4705,9 @@ namespace rrs
 
         if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
         {
+            if (statusLineHasFocus)
+                return false;      // selecting text in the status line, not editing clips
+
             deleteSelectedClip();
             return true;
         }
@@ -3231,10 +4743,13 @@ namespace rrs
 
         if (! mods.isCommandDown() && ! mods.isAltDown())
         {
-            if (code == 's' || code == 'S') { splitSelectedAtPlayhead(); return true; }
-            if (code == 'd' || code == 'D') { duplicateSelectedClip(); return true; }
-            if (code == 'l' || code == 'L') { loopSelectedClip(); return true; }
-            if (code == 'f' || code == 'F') { crossfadeSelectedClip(); return true; }
+            if (clipEditHotkeysAllowed)   // see above: text selection, not clip edits
+            {
+                if (code == 's' || code == 'S') { splitSelectedAtPlayhead(); return true; }
+                if (code == 'd' || code == 'D') { duplicateSelectedClip(); return true; }
+                if (code == 'l' || code == 'L') { loopSelectedClip(); return true; }
+                if (code == 'f' || code == 'F') { crossfadeSelectedClip(); return true; }
+            }
 
             // R = toggle record (same as the Record button).
             if (code == 'r' || code == 'R')
@@ -3315,7 +4830,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Epic 8 phase 1b — in-lane controls (gutter).
+    // Epic 8 phase 1b - in-lane controls (gutter).
     //==============================================================================
     track_lane::LaneControl MainComponent::laneControlAt (int trackIndex, juce::Point<int> p) const
     {
@@ -3343,7 +4858,7 @@ namespace rrs
                 if (! armEnabled)
                 {
                     // Explain WHY an input track is not armable: unassigned
-                    // ("No input") or a concrete channel problem — never a silent
+                    // ("No input") or a concrete channel problem - never a silent
                     // no-op (RT-2b D1/D2, RT-4).
                     const auto problem = session.getTrackInputProblem (trackIndex);
 
@@ -3398,11 +4913,22 @@ namespace rrs
     // against the shared occupancy (`Session::canSetTrackInputMapping`).
     static rrs::input_menu::LayoutAvailability layoutAvailabilityFor (Session& session, int trackIndex)
     {
-        return rrs::input_menu::probeLayoutAvailability (
+        auto availability = rrs::input_menu::probeLayoutAvailability (
             session.getTrackInputMapping (trackIndex),
             juce::jmax (1, session.getNumInputChannels()),
             [&session, trackIndex] (const InputMapping& probe)
             { return session.canSetTrackInputMapping (trackIndex, probe); });
+
+        // R2b fix: a concert session records ONE MONO file per channel (cm
+        // contract), so stereo/multi-channel layouts are never offered there —
+        // "multi" used to swallow the remaining inputs and block other tracks.
+        if (session.isConcertRecordingSession())
+        {
+            availability.stereo = false;
+            availability.multi = false;
+        }
+
+        return availability;
     }
 
     void MainComponent::applyInputMenuResult (int trackIndex, int result)
@@ -3435,7 +4961,8 @@ namespace rrs
         const auto items = session.getInputChannelMenu (trackIndex);
 
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Input for " + session.getTrackName (trackIndex));
+        menu.addSectionHeader ("IN for TRK " + juce::String (trackIndex + 1) + " \""
+                               + session.getTrackName (trackIndex) + "\"");
         menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
                                        items, mapping.firstChannel,
                                        mapping.layout != InputLayout::None,
@@ -3477,7 +5004,12 @@ namespace rrs
         }
 
         selectClip (-1, -1); // the removed track's selection is gone
-        showStatus ("Removed track: " + name);
+        showStatus ("Removed TRK " + juce::String (index + 1) + " \"" + name + "\"");
+
+        // The model shrank with the engine track (Session reconciles it); the panel
+        // rebuilds from that model, so a removed track cannot linger as a phantom row.
+        inputsTracksPanel.refreshStructure();
+
         refreshTransportUi();
         repaint();
     }
@@ -3507,9 +5039,9 @@ namespace rrs
             auto label = juce::String ("Remove track (Cmd/Ctrl+Delete)");
 
             if (lastTrack)
-                label += "  \u2014 the last track cannot be removed";
+                label += "  - the last track cannot be removed";
             else if (recording)
-                label += "  \u2014 it is recording";
+                label += "  - it is recording";
 
             menu.addItem (1, label, canRemove);
         }
@@ -3572,8 +5104,10 @@ namespace rrs
                 --laneMeterClipHold[(size_t) i];
         }
 
-        // Publish the master reading too (consumed by the mixer's master strip).
-        session.readMasterMeter();
+        // The master reading is published by Session::timerCallback (the single
+        // read-and-clear owner), so the mixer's master strip and the compact top
+        // meters peek it without a second clear. Do NOT read it here: two consumers
+        // would split the peak between them.
 
         // Diagnostic hook (silent unless RRS_METER_PUMP_DEBUG is set): proves the
         // metering pump runs regardless of the mixer's collapsed/visible state.
@@ -3734,7 +5268,7 @@ namespace rrs
             {
                 // Dimmed em-dash: channel off the device (invalid).
                 g.setColour (brand::textDisabled);
-                g.drawText ("\u2014", r.input, juce::Justification::centred);
+                g.drawText ("-", r.input, juce::Justification::centred);
             }
         }
         else
@@ -3748,7 +5282,7 @@ namespace rrs
     }
 
     //==============================================================================
-    // Epic 8 phase 2 — clip waveforms.
+    // Epic 8 phase 2 - clip waveforms.
     //==============================================================================
     te::SmartThumbnail* MainComponent::ensureClipThumbnail (const juce::File& file)
     {
@@ -3786,7 +5320,7 @@ namespace rrs
     void MainComponent::preloadClipThumbnails()
     {
         // Create the thumbnails for every clip now, so paint() only ever looks
-        // them up (no SmartThumbnail construction inside a frame — it is
+        // them up (no SmartThumbnail construction inside a frame - it is
         // message-thread-only and can read files).
         for (int t = 0; t < session.getNumAudioTracks(); ++t)
             for (const auto& clip : session.getClips (t))
@@ -3824,7 +5358,7 @@ namespace rrs
                 it = clipThumbnails.erase (it);
         }
 
-        // 2) Evict least-recently-used entries while over the cap — never clear
+        // 2) Evict least-recently-used entries while over the cap - never clear
         //    the whole map (that would re-read every file on the next frame).
         constexpr int cap = 128;
 
@@ -3865,7 +5399,7 @@ namespace rrs
                                             (float) r.getWidth(), 1.0f));
 
         // Thumbnail: the engine's live recording thumbnail for the take being
-        // written, otherwise a cached SmartThumbnail (looked up only — created off
+        // written, otherwise a cached SmartThumbnail (looked up only - created off
         // the paint path in preloadClipThumbnails()).
         juce::AudioThumbnailBase* thumb = nullptr;
         double fileLength = 0.0;
@@ -3876,7 +5410,7 @@ namespace rrs
             {
                 // LW-2/M1: `liveThumbnails` holds one Ptr PER TAKE FILE, so drawing
                 // several recording tracks in the same frame re-runs `getThumbnailFor`
-                // at most once per file per take — never once per frame (see
+                // at most once per file per take - never once per frame (see
                 // ui/LiveTakeThumbnails.h). Insertions only happen when a NEW take
                 // file appears; the cache is cleared when recording stops.
                 if (auto* liveThumb = liveThumbnails.get (audio.engine(), clip.sourceFile))
@@ -3916,10 +5450,50 @@ namespace rrs
             params.normalise = waveformNormalise;
             params.lineColour = brand::textTertiary.withAlpha (clipwave::centreLineAlpha);
 
+            // The bin grid belongs to the WINDOW, for EVERY clip (the live take was
+            // the only one anchored; the rest spread their own [start, end] over the
+            // clamped rect, so a clip wider than the window drew as one strip-wide
+            // block and the wave never changed with the zoom — the owner bug). The
+            // anchor is the time under the rect's left edge, the step one pixel of
+            // the mapped window span.
+            clipwave::anchorBinsToTimeline (params, window, trackTimelineArea);
+
+            if (live)
+            {
+                // Owner: "the wave trembles / the content squeezes while recording".
+                // The span is frozen, so the only instability left in the paint path
+                // is view-normalisation re-deriving its gain as louder samples
+                // arrive. Freeze it for the take, so only NEW columns are added and
+                // nothing already drawn moves.
+                if (waveformNormalise)
+                {
+                    auto frozen = liveThumbnails.getFrozenViewGain (clip.sourceFile);
+
+                    // Re-derive only during the first half-second (the take has too
+                    // little audio to judge); freeze it thereafter.
+                    if (fileLength < 0.5 || frozen <= 0.0f)
+                    {
+                        float peak = 0.0f;
+
+                        for (int ch = 0; ch < numChannels; ++ch)
+                        {
+                            float mn = 0.0f, mx = 0.0f;
+                            thumb->getApproximateMinMax (0.0, fileLength, ch, mn, mx);
+                            peak = juce::jmax (peak, clipwave::peakFromMinMax (mn, mx));
+                        }
+
+                        frozen = clipwave::viewGain (peak, true);
+                        liveThumbnails.setFrozenViewGain (clip.sourceFile, frozen);
+                    }
+
+                    params.fixedViewGain = frozen;
+                }
+            }
+
             clipwave::drawClipWaveform (g, params);
         }
 
-        // Loop iteration hairlines (spec §5.1) — drawn whenever the iteration
+        // Loop iteration hairlines (spec §5.1) - drawn whenever the iteration
         // length is known, independent of the wave block above.
         if (clip.isLooping && thumb != nullptr && fileLength > clip.offsetSeconds + 1.0e-6)
         {
@@ -4113,18 +5687,30 @@ namespace rrs
             int width = 0;
         };
 
-        // Groups: [New][Open][Save][Save As] · [Close][Import][Normalize][Export]
+        // Groups: [New][Open][Concert][Save][Save As] · [Close][Import][Normalize]
+        // [Export][Export region][Clear region][Stems][Plugins][Routing][Markup]
         // [Add track][Remove track][MIDI track][Piano roll] · [Settings][About]
-        // — all icon-only now.
-        BrandButton* const buttons[] = { &newButton, &openButton, &saveButton, &saveAsButton,
-                                         &closeButton, &importButton, &normaliseButton, &exportButton,
-                                         &exportRegionButton, &clearRegionButton,
-                                         &stemsButton, &pluginsButton, &routingButton,
-                                         &addTrackButton, &removeTrackButton,
-                                         &midiTrackButton, &pianoRollButton,
-                                         &settingsButton, &aboutButton };
-        const int groups[] = { 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2 };
-        constexpr int numButtons = (int) std::size (buttons);
+        // - all icon-only now. ONE array carries the group of each button: two
+        // parallel arrays previously drifted (20 buttons vs 19 groups) and read
+        // past the end of `groups` on every layout.
+        struct GroupedButton
+        {
+            BrandButton* button;
+            int group;
+        };
+
+        GroupedButton const entries[] = {
+            { &newButton, 0 }, { &openButton, 0 }, { &concertButton, 0 },
+            { &saveButton, 0 }, { &saveAsButton, 0 },
+            { &closeButton, 1 }, { &importButton, 1 }, { &normaliseButton, 1 },
+            { &exportButton, 1 }, { &exportRegionButton, 1 }, { &clearRegionButton, 1 },
+            { &stemsButton, 1 }, { &pluginsButton, 1 }, { &routingButton, 1 },
+            { &markupButton, 1 },
+            { &addTrackButton, 1 }, { &removeTrackButton, 1 },
+            { &midiTrackButton, 1 }, { &pianoRollButton, 1 },
+            { &settingsButton, 2 }, { &aboutButton, 2 } };
+
+        constexpr int numButtons = (int) std::size (entries);
 
         std::vector<Item> items;
         items.reserve (numButtons + 2);
@@ -4132,15 +5718,15 @@ namespace rrs
 
         for (int i = 0; i < numButtons; ++i)
         {
-            if (groups[i] != lastGroup)
+            if (entries[i].group != lastGroup)
             {
                 if (lastGroup >= 0)
                     items.push_back ({ nullptr, true, dividerWidth });
 
-                lastGroup = groups[i];
+                lastGroup = entries[i].group;
             }
 
-            items.push_back ({ buttons[i], false, buttons[i]->getPreferredWidth() });
+            items.push_back ({ entries[i].button, false, entries[i].button->getPreferredWidth() });
         }
 
         const int left = area.getX();

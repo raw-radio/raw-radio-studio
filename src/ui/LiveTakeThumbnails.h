@@ -54,6 +54,21 @@ namespace rrs
         void clear()
         {
             thumbnails.clear();
+            frozenViewGains.clear();
+        }
+
+        /** The frozen view-only normalisation gain for a live take (0 = not set). */
+        float getFrozenViewGain (const juce::File& file) const
+        {
+            const auto found = frozenViewGains.find (file);
+            return found != frozenViewGains.end() ? found->second : 0.0f;
+        }
+
+        /** Freezes the view-only normalisation gain for a live take. */
+        void setFrozenViewGain (const juce::File& file, float gain)
+        {
+            if (file != juce::File())
+                frozenViewGains[file] = gain;
         }
 
         /** How many take files are cached right now (never more than the number of
@@ -65,5 +80,6 @@ namespace rrs
 
     private:
         std::map<juce::File, tracktion::RecordingThumbnailManager::Thumbnail::Ptr> thumbnails;
+        std::map<juce::File, float> frozenViewGains;
     };
 }

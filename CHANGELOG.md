@@ -11,6 +11,83 @@ reconstructed from the corresponding GitHub Releases; the product roadmap and
 the "what is delivered / still open" status live in
 [`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md) and the `docs/EPIC*_GAPS.md` files.
 
+## [Unreleased]
+
+Epic 9 markup stage — the studio now **authors** markers and regions (requirement FR-CM-8,
+`docs/STUDIO_SPEC.md` §3.9.2, spec **1.14.3**): in the `Markup` list panel **and** by a drag on the
+ruler. Owner acceptance on a packaged build is still pending.
+
+### Added
+
+- **A plain horizontal trackpad swipe pans the timeline** (`46f2549`, `src/ui/TimelineViewState.h`
+  `timeline_view::wheelIntent` + `src/ui/MainComponent.cpp`): a two-finger horizontal gesture over the
+  time axis (ruler or lanes) moves the view in time **without a modifier** — the trackpad's `deltaX`
+  used to be ignored unless `Shift` was held. Vertical gestures keep scrolling the lanes, `Cmd`/`Ctrl`
+  +wheel still zooms, `Shift`+wheel still pans on either axis, and nothing is intercepted outside the
+  time axis (mixer, panels, scrollbar). The dominant axis wins and a **tie stays vertical**; a plain
+  swipe must clear `1e-4`, so sub-pixel drift and a momentum tail do not pan; the pan reuses
+  `panByWheel` (momentum included) and turns follow OFF with one status line note, not during a take.
+- **Ruler drag for markers and regions** (`src/ui/Timeline.cpp` over `Session::beginMarkerDrag` /
+  `updateMarkerDrag` / `endMarkerDrag`, hit-test in `src/ui/MarkerLayout.h`): a point marker's **flag**
+  moves it, a **region's edges** resize it (the opposite edge stays put) and a **region's body** moves
+  the whole region keeping its length. One drag is **one undo step, one save and one audit write at its
+  end** — nothing is written while the drag is live; `Esc` rolls that single step back without creating
+  a new undo step (the cancelled drag stays on the redo stack — known behaviour). The press keeps the
+  **grab offset** (5 px capture zone, 3 px drag threshold), so the object never jumps under the cursor;
+  a press that never moves past the drag threshold is still a **seek**, and the lanes keep their clip
+  gestures. Cursors: `↔` over a region edge, `✋` over a flag or a region body.
+- **`Markup` panel** (`src/ui/MarkerListPanel.{h,cpp}` over the pure `src/ui/MarkerListModel.h`):
+  a list of markers/regions as **time / name / length** rows, opened from the toolbar. *Add marker*
+  places a point at the playhead, *Make region* turns the current selection into a region, a row edits
+  its name and time inline (**Enter** applies, **Esc**/focus loss cancels), a row deletes its marker
+  (`Delete` only while the panel owns focus and a row is selected), and a click on a row moves the
+  playhead. Seek/scrub on the empty ruler, the `FR-EXP-2` export selection (`Shift`+drag) and the 5 px
+  flag click are unchanged.
+- **Session authoring API**: `addMarker` / `addRegion` / `setMarkerName` / `setMarkerTime` /
+  `removeMarker` — one `UndoManager` transaction per action, a refused edit sets `getLastError()` and
+  changes nothing, a point marker is exactly one sample long, and a region needs at least one sample
+  (one gate shared by the API and the panel).
+- **Headless authoring flags**: `--open-project <dir> --add-marker <seconds>` and `--add-region
+  <start:end>` author through the same API (seconds only). Each flag is one undo step; they are
+  refused together with `--verify` (exit 2), and a malformed value exits 2 **before** the project is
+  opened or written.
+
+### Changed
+
+- **A mixer strip in playback shows the track's output** (`110747d`): `MixerStripMeter::readStrip`
+  paints `peekTrackMeter` unless the strip is an input that is **armed on a mapping the device really
+  covers** (`layout != None`, inputs opened, `getTrackInputProblem()` empty) — only then does it paint
+  the live hardware input with its trim. Concert sessions no longer show "busy" input strips while
+  playback is what you hear; the master bus is untouched.
+- **An arm the engine refuses no longer lies**: the model's `armed` is rolled back together with every
+  track on the same dead input, and the status line reports the planner's own reason
+  ("Input channel 2 is not available: the current device has only 1 input."). An asynchronous device
+  rebuild is not a refusal.
+- **Concert input numbers follow the manifest**: `StudioProject` reads `channels[].hardwareInput` and
+  the concert preset builds the rails over the real 1-based device channels, so a console feeding
+  `1..10, 14` keeps `efir_mic` on input 14 (engine index 13) and the channel plan opens 14 channels on
+  an 18-channel card. A model stored by the old identity preset is re-pointed on open (idempotent, only
+  when the model is provably that preset's output).
+- **`studio/notes.json` now audits the marker set of the Edit**, not the import: `markers` follows
+  every authoring action, the manifest's `edits.markers` is kept as the `importMarkers` snapshot, and
+  `markersWrittenAt` is a real UTC stamp.
+- `Session::getMarkerRevision()` is separate from the session identity (`sessionSerial` no longer moves
+  on authoring): the timeline's marker cache is keyed on the revision, which also bumps on undo/redo
+  and on close. A live drag repaints through it (not through a change message), so the mixer and the
+  `Markup` rows are not rebuilt at mouse-move rate.
+- `--verify` accepts a marked-up session: every *import* marker must still be present with the same
+  kind and start **and end** within one frame (the label is not compared), and extra authored markers
+  are fine.
+
+### Known limitations
+
+- A drag past the window edge stops at the edge (no auto-scroll); a region narrower than 10 px is
+  grabbed by its edges only; a region that starts left of the visible window cannot be grabbed by its
+  left edge; the `Markup` panel shows the new time after the release.
+- A **first** import of a concert project without `studio/` still seeds the two-input studio default
+  before the concert tracks exist, so the manifest's hardware numbering does not reach that first
+  open (follow-up).
+
 ## [0.1.3-alpha] - 2026-10-15
 
 Fourth alpha — makes the first take crash-safe, seeds the `CHANGELOG.md`, and adds

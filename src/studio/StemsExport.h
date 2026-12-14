@@ -39,7 +39,8 @@ namespace rrs
         class Handle
         {
         public:
-            Handle (std::shared_ptr<tracktion::RenderQueue>, std::shared_ptr<std::atomic<bool>> alive);
+            Handle (std::shared_ptr<tracktion::RenderQueue>, std::shared_ptr<std::atomic<bool>> alive,
+                    std::function<void()> onCancelled = {});
             ~Handle();
 
             void cancel() noexcept;
@@ -50,6 +51,8 @@ namespace rrs
         private:
             std::shared_ptr<tracktion::RenderQueue> queue;
             std::shared_ptr<std::atomic<bool>> alive;
+            std::function<void()> cancelCompletion;
+            bool cancelled = false;
 
             JUCE_DECLARE_NON_COPYABLE (Handle)
         };
@@ -57,8 +60,11 @@ namespace rrs
         /** Starts the batch: one stem per track that has clips, plus (when
             `includeMaster` is set) the full master mix. The callback fires on
             the message thread. Returns a handle that must outlive the batch. */
+        /** `trackIndices` selects which tracks get a stem (empty = every track with
+            clips). The master mix is added when `includeMaster` is set. */
         static std::shared_ptr<Handle> start (tracktion::Edit&, const juce::File& directory,
-                                              CompletionCallback, bool includeMaster = true);
+                                              CompletionCallback, bool includeMaster = true,
+                                              const std::vector<int>& trackIndices = {});
 
         /** Suggested default stems directory for a session file. */
         static juce::File defaultDirectoryFor (const juce::File& editFile);

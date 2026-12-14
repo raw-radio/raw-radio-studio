@@ -87,10 +87,13 @@ meaningful for the same plugin.
 
 ---
 
-## 4. Routing
+## 4. Outputs
 
-Click **Routing** in the action row (`headphones` icon) to open the
-**Routing & Cue Mixes** panel. Pick the track in the track drop-down at the top;
+Click **Outputs** in the action row (`headphones` icon) to open the
+**Outputs, Submixes & Cues** panel. In builds made before the R4b UI package the same
+button is labelled **Routing** and the panel heading reads **Routing & Cue Mixes**; when
+that package lands, the name **Routing** belongs to the new routing-matrix tab (no build
+has it yet). Pick the track in the track drop-down at the top;
 its controls update to match.
 
 ### Assign a track's output to a device
@@ -114,7 +117,7 @@ The **Submix folder** section:
 
 Aux send/return is implemented as a **software cue mix** (see §5): **Add cue**
 creates an aux-return bus, and each track's **Send** feeds it. The return track
-appears in the routing track list marked **`(cue)`** and has its own output
+appears in the outputs track list marked **`(cue)`** and has its own output
 drop-down so it can be routed to a separate hardware pair.
 
 ---
@@ -124,7 +127,7 @@ drop-down so it can be routed to a separate hardware pair.
 A cue mix is a separate monitor mix for a performer (FR-MON-3/4), built as an
 aux send/return.
 
-1. Click **Routing**.
+1. Click **Outputs** (in builds before the R4b UI package the button is labelled **Routing**).
 2. In the cue section press **Add cue** to create a cue. This adds an aux-return
    track that is fed by per-track sends and, when a spare output pair exists,
    routes the return to the next free hardware output (otherwise it falls back to
@@ -265,6 +268,296 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 
 ---
 
+## 10. Record a concert in the studio (R2-A, delivered)
+
+> **Status: recording is implemented (Epic 9, stage R2-A, 2026-12-06 … 2026-12-08).** The studio
+> writes a `cm`-compatible directory — `record.json` v3, `journal.jsonl`,
+> `audiofiles/NN_<role>.wav` (mono, 48 kHz/24-bit) — with preallocation + disk guard, device-loss
+> auto-stop, equal channel lengths and per-channel meters. **The soak gate is not passed**, so live
+> concerts are still recorded with `cm-record` and the studio records **training** sessions. What is
+> still missing (recovery from the journal, a `cm-record verify|repair` wrapper, an `xrun` counter in
+> the UI) is listed in [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §4.2/§5.1 and `docs/STUDIO_SPEC.md` §3.10.
+
+1. **Toolbar.** The waveform icon opens the menu **"Record a concert session…"**. Pick a
+   **destination folder** first (e.g. `~/concerts`), then the record dialog opens.
+2. **"Record a concert session" dialog.**
+   - **Concert** (required), **Slug** (folder name; empty = derived from the concert name);
+   - **Duration** — limit in minutes; empty = no limit;
+   - **Preset** — `Custom roles`, `band-18`, `band-8`, `board-2` (roles and names; input *N* →
+     channel *N*);
+   - **input rows** — enable checkbox, editable **role** (drives the file name `NN_<role>.wav`) and a
+     **pair** checkbox (a stereo pair is edited/monitored together, still two mono files);
+   - **All / None / Invert**, a summary and the live space line (`Free / required / head-room`).
+   **Record** stays disabled while the setup is invalid or the disk cannot hold the session. The last
+   setup is remembered for next time.
+3. **Recording.** After confirmation the studio waits for the device to settle (a graph rebuild
+   mid-take discards the recording), then rolls and creates `<destination>/<slug>/`.
+4. **Meters.** The meter panel shows per-channel peak/clip for every recording channel, and it is
+   live independently of the monitoring mode.
+5. **Stop.** Every channel is finalised, lengths are trimmed to the shortest channel (never padded),
+   `files[]` gets frames/bytes/sha256 and the `stop` event is written.
+6. **Verify with the external CLI:** `cm-record verify <session>`, deep repair via
+   `cm-record repair`. The studio does not duplicate them (there is no in-app wrapper yet).
+
+> **No custom RF64 writer is needed:** JUCE switches a file to RF64 past 4 GiB itself (≈ 8.28 h per
+> channel at 24-bit/48 kHz), and `WavRepair` now checks the `ds64` header instead of reporting RF64
+> `consistent` unexamined. Limitation: when a take had to be restarted after an engine rebuild, the
+> segments are assembled into a plain WAV — an assembled take above 4 GiB is out of contract.
+
+> **Device-loss auto-stop.** If the interface disappears (unplug, driver drop), recording stops, the
+> session is finalised `degraded` / `device-lost` and the journal gets `device.lost`. There is no
+> auto-resume; the warning appears in the status line.
+
+---
+
+## 11. Record a duplicate take from the same input (R2b)
+
+> **Owner stage R2b (2026-12-08).** The **Inputs / Tracks** panels appear for a studio session; a
+> concert session stays straight-line (one take per channel).
+
+1. **Inputs (what we record)** — the enabled physical interface channels: **On** checkbox, read-only
+   `IN NN`, role, meter, **Arm**, a **trim** slider and a **CLIP** indicator. `+ Input` at the end of
+   the list opens a channel picker (`IN 01 … IN N`, the whole device): the chosen input is enabled in
+   the model. It no longer enables "the next" input, so IN 09 is one click away.
+2. **Tracks (where we record)** — an unbounded list: `TRK N` + name, **`Input ▾`** (`None` + **every**
+   physical device channel, not only the enabled ones; the **only** place the `IN → TRK` link is
+   chosen), volume, pan, **Arm**, a `dupe` badge. `+ Track` opens the same channel picker plus
+   `None (no input)`: the new track is bound to exactly the picked channel, and that input is enabled
+   in the model if it was not there yet (channels 1–8 never appear just because IN 09 was picked).
+   Occupied channels are **not hidden** — the menu marks them (`IN 09 kick — used by TRK 2`) because a
+   duplicate take is a supported flow. The **New** button on a track row is **"New track from this
+   input"** (a new track bound to the same input — the "second take" flow). The input rows above show
+   a read-only `IN NN` and have **no** track drop-down (see «Inputs row» below). A concert session's
+   channels are fixed by the cm plan: both pickers then list only the planned rows.
+3. **One input may feed several tracks.** Both tracks show `dupe` and recording proceeds, but the
+   second track receives a **copy** of the first track's file (the engine records an input once).
+4. **Record from the cursor.** Put the playhead where you want, press **Record**: the take starts
+   there and **adds** a clip; earlier takes stay (an overlapping older clip is muted, not deleted).
+   Take names are unique (`<session>_<track>_Take_<n>.wav`); the take list appears in the track-name
+   tooltip and in `<session>/studio/notes.json`.
+5. **Monitor and Gate** (panel header): `Console` = the performer is heard through the desk only
+   (default); `Studio` = the studio soft monitor is on. **Gate** keeps the armed inputs out of the
+   soft monitor while a take rolls, so the voice is not doubled. The gate never affects the file.
+6. **`Arm` on an unavailable channel does not lie.** If the device does not expose the channel a track
+   is mapped to, the arm is **rolled back** in the model and the status line states the concrete
+   reason — e.g. "Input channel 2 is not available: the current device has only 1 input." The track
+   stays unarmed instead of showing a live record chip on a channel that captures nothing. An
+   asynchronous device rebuild (interface swap, reconnect) is not a refusal and rolls nothing back.
+7. **Input numbers come from the manifest.** In a concert session `IN NN` is the **physical** console
+   channel, not a row ordinal: a session whose channels are `1..10` and `14` (the broadcast mic
+   `efir_mic` on channel 14) shows `IN 14` and opens **14** channels on an 18-channel card — the track
+   records channel 14, not 11. (The very first open of a project with no `studio/` still starts from
+   the studio default — two inputs, one track; known limitation,
+   [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4i.)
+
+---
+
+## 12. Monitoring and levels: Monitor, trim, meters
+
+> **Rule: monitoring is headphones-only.** Soft monitoring is **off** by default and is never turned
+> on automatically (not on open, not on record, not on a device change) — it needs an explicit
+> action. Speakers plus an open microphone is an acoustic feedback loop; on 2026-12-08 exactly that
+> howled through the PA on an XR18 (see [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3.6).
+
+- **Monitor** (Inputs/Tracks panel) — `Console` ⇄ `Studio`. Toggling it **during** a take never stops
+  the take: the intent is applied after the pass.
+- **trim** (−24 … +6 dB) — digital gain on the **input**, applied before recording and before the
+  monitor bus: it changes the file, what you hear and the meters (meters show the post-trim level).
+  Values above 0 dB need an explicit confirmation ("Boost") and are headphones-only; the model clamps
+  at +6 dB.
+- **CLIP** lights when the trimmed signal reaches 0 dBFS — lower the trim.
+- **Safety interlocks:** monitoring cannot be enabled while any input trim is above 0 dB; if input
+  and output are the same device (built-in mic + speakers), enabling monitoring shows an explicit
+  feedback warning. The studio output is protected in the **master plugin**: limiter **on** = the
+  user ceiling (default −1.0 dBFS), limiter **off** = a hard 0 dBFS limit; offline renders bypass it.
+- **Input meters are always live** — independent of Monitor/Gate/Console/Studio. A meter that dies
+  after toggling Monitor is a defect, not a mode. **Every channel of every device is metered**: on an
+  XR18 all 18 slots show the incoming level, including the second channel of each stereo pair (before
+  `0e2c47b` only the first channel of each `WaveInputDevice` was read — 9 of 18 on stereo pairs).
+- **Every row is fed, on-screen or not.** Levels are shown for **all** rows, including those below the
+  fold: the bar is correct the moment the row is scrolled into view, and a row that scrolls out does
+  not keep a frozen value (`0a3d9ee`).
+- **What a mixer strip shows** (owner decision 2026-12-14, `110747d`): in **playback** a strip shows the
+  **track's output** (fader/mute included — what you hear). The **live input** (post-trim) is shown
+  **only while the track is being recorded**: `Arm` is on, an input is mapped and that channel really
+  exists on the current device. An unarmed, unmapped or off-device input paints the track's output
+  instead of a dead bar. Previously the live input was painted always, so a concert session opened for
+  mixing showed "busy" input strips while the sound came from somewhere else.
+- **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
+  off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
+  all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
+
+### Inputs row: `Rec` and `Mon`; the input choice lives on the track row (S1)
+
+Every enabled input row in the **Inputs/Tracks** panel carries two routing controls plus a **read-only
+physical channel label**:
+
+- **`IN NN`** — read-only: the physical device channel this row *is* (`IN 03` on the XR18,
+  zero-padded to two digits). The row does not choose a track any more — the `-> Track` drop-down was **removed**
+  (owner decision 2026-12-11), because it duplicated `Input ▾` on the track row and let the same
+  `IN → TRK` link be edited from two sides.
+- **`Rec`** — assigns the input to the next free **record channel** (`IN → REC`, `post-trim`). Switching it
+  off keeps the cell's place, so it can be turned back on. **Until REC feeds the take writer (next
+  package), recording still follows the armed track (`Arm` / `IN → TRK`)** — the tooltip says so too.
+- **`Mon`** — adds or removes this input's cell on the **`MON`** bus and sets its level (**−60 … +6 dB, step
+  0.5**). Enabling the cell does **not** switch monitoring on: it is heard only once monitoring is on (the
+  **Monitor** button). Track-level `Mon` and the overall level are still to come (S4/S3).
+
+The **track row** carries the only `IN → TRK` editor: `TRK N` + the editable name, the **`Input ▾`**
+drop-down (items read `IN NN <role>` plus the tracks already on that channel — `IN 09 kick · TRK 2` —
+and `None`), the track fader/pan and `Arm`. The list is the **whole device** (`IN 01 … IN N`), so a
+track can be retargeted straight to a channel the session has never used: picking it enables that
+input in the model. The same input may feed two tracks (duplicate take; the channel stays selectable
+and is marked as used). Track identity is `TRK N`, an ordinal — it never reads like the physical
+`IN NN`, and the engine's automatic track names follow the session model instead of a track number.
+
+### The panel stays in sync; model edits save on release
+
+- The **Inputs/Tracks** panel is rebuilt when a session opens or closes and when the bottom panel is
+  switched back in — the 20 Hz refresh never leaves stale row shells behind. Deleting a track rebuilds
+  the list, so the removed track's row does not linger.
+- Rows that name an **engine input track that no longer exists** (`engineItemID`) are pruned. Rows
+  with no engine binding (concert rails, a model row created mid-take) are **never** pruned.
+- An **emptied** input/track model is persisted: delete every track and reopen — the panel is empty.
+  An unreadable stored model falls back to the studio default instead of blocking the session.
+- Volume/pan/level edits are saved **once per discrete action** — on **mouse-up** of a slider drag or
+  on a keyboard/arrow step — not on every intermediate value; nothing is written mid-drag.
+
+### Renaming an input role and a track name
+
+**Click the name** — the role label in an input row, or the name of a model track — and an editor opens
+**in place**. **Enter** saves, **Esc** and **clicking elsewhere** cancel. The role follows the record
+dialog's rules (`[a-z0-9_]`, `-` becomes `_`, not empty, no duplicates, e.g. `vox_1`); a track name is
+trimmed, stripped of control characters and limited to 48 characters. **In a concert session the input
+role is read-only** (`Role is fixed by the concert plan; change it in the record dialog.`) while the
+track name can still be changed. Files already on disk keep their names — only the session model, the
+label and future takes use the new one.
+
+A track name **cannot contain** `\ / : * ? " < > |` (or control characters): a rewritten take filename
+would no longer match `_<track>_Take_` and orphan recovery would drop the take. **Renaming during a take**
+is saved immediately and applied to the engine label **after the take stops** ("saved; applies after the
+take stops"). **Renaming does not reset the channel routing** — the input's `MON` cell and its level
+survive the rename.
+
+> **Self-check:** `raw-radio-studio --selftest-inputs <session|tracktionedit> [--seconds N]
+> [--device "<substr>"] [--allow-monitor]` prints JSON with OFF/ON phase levels and the monitoring
+> intent. Without `--allow-monitor` monitoring is **never** enabled (`monitorSkipped: true`).
+
+---
+
+## 13. Open a concert-master session and mix it (import delivered, mixing planned)
+
+> **Status: session import is implemented (Epic 9 stage R1); the rest of the section is
+> planned.** Opening a cm project or a bare recording root **read-only** works in the current
+> build: toolbar action **Open concert session** (or headless
+> `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
+> regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. Markers and regions are
+> **drawn and authored** (the `Markup` panel and a drag on the ruler, §14); the cm project's `.tracktionedit`/audio are never
+> edited, the markup audit is `studio/notes.json` only. **Not yet
+> implemented:** region-as-scope (focus/solo/zoom-to-region/render by region), the link-pair mixer UI,
+> automation, the master plugin
+> chain and the LUFS/true-peak render — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> `docs/STUDIO_SPEC.md` §3.9 and [`adr/0002`](adr/0002-cm-session-import.md). This section pins the
+> intended workflow so it is not reinvented during implementation.
+
+The concert is recorded and imported **in `concert-master`**; the studio only mixes it.
+
+1. **Record and import in `cm`.** `cm-record` writes `~/concerts/<slug>/` (`record.json` v3,
+   `audiofiles/`); `cm import --recording` then creates the project
+   `~/concerts/projects/<slug>/` with `raw/recording.json` and `raw/tracks/<NN>_<role>.wav`
+   (mono, timeline already flattened by the importer).
+2. **Open the project directory** `~/concerts/projects/<slug>/` in the studio. It reads
+   `raw/recording.json`, `raw/tracks/*.wav` and `session.json` — **read-only**.
+3. **Tracks.** One mono track per `channels[]` entry, named from `role`/`name`. A
+   `room_l`+`room_r` (`board_l`+`board_r`) role pair becomes a **linked pair**: two mono tracks
+   with one fader, pan and automation set.
+4. **Markers and regions.** `edits.markers` (`kind=point`) → timeline markers; `kind=region` →
+   a **named region** (start/end + label). A region is a **scope**: focus/solo, metering, A/B
+   and rendering all evaluate over it. Navigation: next/previous marker, zoom to region.
+5. **Mix.** Processing is third-party plugins only (VST3, LV2 when built with the opt-in, AU on
+   macOS): EQ, compressor, gate, reverb — no DSP of our own. Automation covers fader and pan
+   with write-on-move. Meters are stereo (separate L/R).
+6. **Master (planned).** Master plugin chain, then a render normalised by LUFS (default
+   **−13.5 LUFS**) with a true-peak ceiling (**−1.0 dBTP**). A/B against the finished `cm`
+   reference master (measured −13.6 LUFS / −1.9 dBTP on the reference session).
+7. **Deliver.** The studio produces **24-bit WAV at 48 kHz**: session, region, selected-track
+   stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the `cm`/ffmpeg CLI.
+
+> **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
+> `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
+> and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
+> (`.tracktionedit`, `notes.json`, `Renders/`).
+
+---
+
+## 14. Status line, tabs, `+`, markers, recording scroll
+
+**Status line.** It is a **read-only single-line editor** in the same place and look: select with the
+mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom
+keep working with **any non-text control** focused, including this line; the clip shortcuts (**Delete**,
+**S / D / L / F**) do **not** — they belong to the timeline and work only with the focus on the
+arrangement itself.
+
+**Time zoom.** The view is saved **globally**, across sessions: opening a shorter session scales the
+view to its length (fit is the widest zoom), so `+`/`-`, `Cmd/Ctrl+wheel` and Home/Fit always make a
+visible change. Transport and time-zoom keys work with any non-text control focused (a toolbar button,
+a combo, an Inputs row); a text field keeps its own keys.
+
+**Time pan.** The time axis moves **without changing the zoom** like this:
+
+- **`Shift+wheel`** — one notch is a visible slice of the window, not a sub-pixel nudge — and the
+  horizontal wheel axis works too, because macOS reports a Shift+wheel gesture there.
+- **A plain horizontal two-finger swipe** over the time axis (the ruler or the lanes, **no modifier**):
+  swiping right moves the view to later material. Trackpad momentum goes through the same maths as
+  `Shift+wheel`, and sub-pixel drift or a momentum tail below the threshold does not move the view.
+- **A vertical swipe** over the lanes still **scrolls the tracks**; over the ruler it does nothing.
+
+Outside the time axis (the mixer, the panels, the scrollbar) the gesture is **not intercepted** — those
+areas handle the wheel themselves. Panning takes the view **off the playhead**: the follow is switched
+OFF with a status line reminder, shown once — "Timeline follow: OFF (manual pan) - press F to
+re-enable." — and not during a take (`F` turns it back on), so the view stays where you put it. The
+swipe direction follows the system scrolling setting (natural scrolling); the sign is still being
+verified on hardware — [`EPIC8_GAPS.md`](EPIC8_GAPS.md), phase 1a.
+
+**Tabs.** The active `Mixer` / `Inputs` tab is **white** on the brand background (it used to be orange
+on orange).
+
+**`+` (toolbar and Inputs panel).** Adds a track **and declares it to the model**, so the new track
+appears in the **Inputs** panel right away; the status line reports `Added Input N (N tracks)`.
+
+**Markers and regions.** Imported concert-master markers/regions are **drawn**: a region
+band or a flag with its label on the ruler, a line (a light underlay for a region) on the lanes. A click
+within **5 px** of a flag moves the playhead there.
+
+**Authoring — the `Markup` panel** (bookmark icon in the toolbar, next to `Plugins`/`Routing`). It lists
+rows as **time / name / length**: `Add marker` places a point marker at the playhead, `Make region` turns
+the current selection into a region (disabled on an empty selection), **Enter** applies an inline name/time
+edit and **Esc** (or focus loss) cancels it, a row deletes its marker (`Delete` fires only while the panel
+owns focus and a row is selected), and a click on a row moves the playhead there. Every action is **one
+undo step**. State lives in the Edit (`.tracktionedit`); `studio/notes.json` is the audit copy (`markers` from the
+Edit, `importMarkers` the import snapshot) and `record.json`/`audiofiles/` are never touched.
+
+**Dragging on the ruler** (the second authoring path; it works in a concert session too).
+
+- **What drags:** a point marker's **flag** moves it; a region's **edges** resize it (the opposite edge
+  stays put); a region's **body** moves the whole region and keeps its length.
+- **Cursors:** `↔` over a region edge, `✋` over a flag or a region body.
+- **A click that does not move** a flag still seeks (5 px tolerance, resolved on release); click/drag on
+  the **empty** ruler are still seek/scrub; `Shift`+drag is still the export selection — **none of these
+  changed**. On the lanes the gesture is still a clip gesture.
+- **One drag = one undo step** and **one write** at its end: nothing goes to disk while you drag. **Esc**
+  cancels (the marker returns to where it was, no new undo step; the cancelled drag stays on the redo
+  stack — deliberate).
+- **Limits:** a drag past the window edge stops at the edge (no auto-scroll); a region narrower than
+  **10 px** is grabbed by its edges only (it has no body); a region that starts left of the visible window
+  cannot be grabbed by its left edge; the `Markup` panel shows the new time **after** you release the mouse.
+
+**During a recording the view is a ribbon.** The playhead is held at ~**85 %** of the viewport and the
+window **pans left continuously** — no page jumps, the scale does not change. A manual zoom or scroll
+during the take **suppresses the auto-follow until the take stops**.
+
+---
+
 ## Where things live
 
 | Thing | Location |
@@ -274,5 +567,10 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 | Time-stretched clips | `Processed/` next to the session file |
 | Autosave temp version | `.tmp_<session name>` next to the session file |
 | Plugin presets | `<app data>/raw-radio-studio/Presets/<plugin-key>/<name>.rrspreset` |
+| Concert recording session (R2-A) | `<destination>/<slug>/` — `record.json`, `journal.jsonl`, `audiofiles/NN_<role>.wav` |
+| concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
+| Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
+| Studio renders (planned) | `<cm-project>/studio/Renders/` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.
+`<cm-project>` is a `concert-master` project, by default `~/concerts/projects/<slug>/`.

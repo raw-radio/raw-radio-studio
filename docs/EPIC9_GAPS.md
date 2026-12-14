@@ -1,0 +1,1462 @@
+# Epic 9 — Concert pipeline: record, mix, master — gaps and live status
+
+> **Status: R1 delivered and accepted on the real session (macOS, 2026-12-06); stages R2 (record) and
+> R2b (Inputs/Tracks + overdub) delivered on `feat/mix-mastering` (2026-12-06 … 2026-12-08, not yet
+> merged or tagged); the soak gate (D31) has **not** been run, so live concerts stay on `cm-record`;
+> R3 (responsiveness + time zoom) is **in progress** — the user zoom/follow view and the benchmark
+> harness landed (`d91b3b2`, 2026-12-08), the SLA has **not** been measured on the 18-channel
+> 56-minute fixture; R4 and **R4b (routing matrix)** have their **first slices in the tree** —
+> per-track stereo meters, the master-plugin output protection, stems selection with export
+> progress/cancel, gain staging, and the R4b model/persistence/presets plus the input `MON` bus
+> (`a0e89e8`, `b18653b`, `2e05e6c`, `b59c00c`, `7691d63`, `c25ebf8`, `660b3fa`; §5.4, §5.4b) — the
+> rest of R4/R4b (master chain UI for user plugins, region scope, the Monitor panel, the `Monitor`
+> control in the track strip, the Routing tab, `TRK→MON` audio) and R5–R7 are **open**; the R4b package `7691d63..660b3fa` was reviewed
+> **`changes requested`**, fix package `915bb86` landed and its delta fixes are in `94d5906`; the
+> delta was `approve`d on `94d5906` and the cleanup/hygiene packages on `3c2e925`/`0832ac5` (§7.2);
+> **S1 UI R4b is in the tree** (`5a5a04c`, review fixes `52dc88a` and `97ecc83`/`d46fa2c` —
+> **`approve` on `d46fa2c`**; `Rec`/`Mon` and a read-only `IN NN` in the Inputs rows, the single
+> `Input ▾` on the `TRK` row — the duplicate `-> Track` was removed in `cb97db9`, and the P0 panel
+> package is **`approve`d on `8ed2175`**, §5.4i); the night fixes (`0a3d9ee`, §5.4i) and the
+> hotkey-gate fix (`0142bac`) are installed but **not yet `approve`d**; and **`REC` does not
+> feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code and S1 are accepted, six
+> post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; **the
+> Epic 9 markup stage is delivered** — markers/regions are authored in the studio (`9a11826` …
+> `7d2bf2a`, **`approve` on `7d2bf2a`**, owner acceptance pending; §5.4h, FR-CM-8); spec **1.14.3**
+> carries **FR-CM-8** (authoring in a `Markup` list panel, the Edit as the source of truth, the audit copy
+> in `studio/notes.json`) and **reaches the ruler** on 2026-12-14 (`a90782e`/`a1e4077`: a point flag, a
+> region's edges and its body are dragged; seek/scrub, `Shift`+drag and the 5 px flag click unchanged;
+> **gate 3: `approve` on `a1e4077`** — `a90782e` came back as `approve with comments`, its ⚠1/⚠3/⚠4 are
+> closed in `a1e4077`, ⚠2 accepted as known behaviour; **gate 2: Release/ASan 12/12 on `a1e4077`**), and,
+> since **1.14.1**, states the v1
+> delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
+> the R4b Inputs-panel requirement (FR-RTM-10: the `IN→TRK` relation is edited in one place) on top of
+> **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
+> off = 0 dBFS, on = ceiling, bypass in render) — `STUDIO_SPEC.md` §3.11/§3.12/§3.13/§3.15 + §4.10.*
+> Live status of the whole epic lives here; the
+> decomposition into tasks, acceptance criteria and gates is
+> [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md); canonical requirements are
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9 (`FR-CM-*`, `FR-MM-*`), §3.10 (`FR-CAP-*`),
+> **§3.11 (`FR-MX-*`, `FR-MET-*`, `FR-LIM-*)`, §3.12 (`FR-AUT-*`), §3.13 (`FR-MST-*`, `FR-AB-*`)**,
+> **§3.15 (`FR-RTM-*`, stage R4b)**,
+> §4.8 (`NFR-MM-*`), §4.9 (`NFR-CAP-*`, switch gate), **§4.10 (`NFR-MX-*`, `NFR-MST-*`)** and
+> §9 «Epic 9» (stages R1…R7); decisions **D26–D31** are expanded by ADRs
+> [`0001`](adr/0001-mixing-mastering-in-studio.md) …
+> [`0005`](adr/0005-recorder-switch-gate.md).
+
+Epic 9 makes the studio the single application for concert sessions: it **records** 18–32
+channels natively into a `cm`-compatible session directory, **opens** such a session — or one
+recorded by `cm-record` and imported by `cm import` — read-only with its musical structure, mixes
+it with third-party plugins, masters it to a LUFS / true-peak target and delivers 24-bit WAV, with
+an A/B against the frozen `cm` reference render. **No DSP of our own** (NG9), **no bit-exact mix
+reproduction** (NG10), **no MP3 path** (NG11), **no supervisor over `cm-record`** (NG13), **no own
+`verify`/`repair`** (NG15). Live concerts stay on `cm-record` until the soak gate passes (D31).
+
+## 1. What stage R1 delivered
+
+Stage R1 is «open a concert-master session read-only and hear it». Three commits on
+`feat/mix-mastering` (all three `git commit -s`, DCO):
+
+| Commit | Subject | Scope |
+|--------|---------|-------|
+| `aa82b99` | `feat(studio): add concert-master session model (v3 manifest + notes sidecar)` | `src/studio/StudioProject.{h,cpp}`, unit tests |
+| `3e31907` | `feat(session): open concert sessions read-only (tracks, markers, link groups)` | `src/studio/Session.{h,cpp}`, integration tests |
+| `e54ab58` | `feat(ui): "Open concert session" action and headless --open-project` | `src/main.cpp`, `src/ui/MainComponent.{h,cpp}`, `LastDirectoryStore` |
+
+After those three, review fixes landed on the same branch: `975c2bf` (manifest parser hardening),
+`0093aa5` (relative source resolution, concert identity), `e3e501f` (toolbar group table, warning
+style, JSON `--verify`) — **`e3e501f` is the build that passed acceptance** (§1.6) — and `8fa9b9b`
+(ASan-CI guard for the verify test).
+
+### 1.1 Model — `rrs::StudioProject` (`src/studio/StudioProject.h/cpp`)
+
+- Engine-free parser (JUCE core + audio formats only), so it is unit-testable without a Tracktion
+  `Edit` and without an audio device.
+- Accepts **two kinds** of source, both read-only:
+  - `concertProject` — `<cm-project>/` with `session.json` + `raw/recording.json` +
+    `raw/tracks/<NN>_<role>.wav`; studio state goes to `<cm-project>/studio/`;
+  - `recordingSession` — a bare recording root with `record.json` + `audiofiles/`; studio state goes
+    to `<root>/studio/` and the UI/headless output says so explicitly instead of doing it silently.
+- `record.json` **v3 only**; v2/v1 are rejected with a «re-import through `cm import`» hint. Fixed
+  48 kHz with **no silent resampling** (a mismatched rate is an error, not a converted session).
+- Exposes `channels[]` (index/role/name/timeline file), `edits.markers[]` with integer
+  `startFrame`/`endFrame` (point vs region), and the **import-default link groups** for
+  `<prefix>_l` + `<prefix>_r` role pairs.
+- Channel length and channel count are taken from the **WAV header**, never from the manifest, so a
+  truncated file cannot claim a longer timeline. Missing / unreadable WAVs, a channel/file count
+  mismatch, an unreferenced extra WAV (warning) and a region whose `endFrame <= frame` are handled
+  with user-facing errors.
+- `StudioProject::Notes` is the `studio/notes.json` sidecar: version, provenance, role→track map,
+  markers/regions, link groups, warnings. `writeNotesFile` / `readNotesFile` are the only
+  disk-writing paths in this module.
+
+### 1.2 Session — `Session::openConcertSession` (`src/studio/Session.cpp`)
+
+- Builds the Edit from scratch: one **playback-only** track per `channels[]` entry, track name =
+  `role` (fallback `name`), one **whole-file clip from 0** whose source is the `raw/tracks/` WAV
+  (referenced, never copied). `edits.clips` is provenance and is deliberately **not** re-applied
+  (the `cm` importer already flattened the timeline).
+- Playback-only tracks are marked (`idPlaybackTrack`): they never own a hardware input, are never
+  armed and never promoted to the Epic 1 record track; `configureTracks` does not create input
+  device instances for them.
+- `edits.markers` → engine `MarkerManager` markers: exact `frames / 48000`, regions carry their
+  length, labels preserved (Cyrillic round-trips).
+- Link groups: `LinkedTrackGroup{ id, kind, roles, trackIndices, leadTrackIndex }`; import default
+  pans the pair hard left / hard right, and `setLinkGroupGainDb` / `setLinkGroupPan` drive both
+  members from one control (gain applied once).
+- Persistence: state goes to `<root>/studio/` only — `session.tracktionedit` (+ `notes.json`).
+  Re-opening the same session opens the existing studio project instead of re-importing, so markers
+  are not duplicated.
+- Relative-media resolution was fixed in the same commit: Tracktion only resolves relative source
+  paths through its `ProjectManager`, which this app does not use, so a saved
+  `../raw/tracks/NN_role.wav` would have resolved against the process CWD and been lost on reopen.
+  A `filePathResolver` now handles both conventions without disk I/O.
+
+### 1.3 UI and headless verification
+
+- Toolbar action **«Open concert session»** — a separate path from the `.tracktionedit` «Open»
+  action (it never reuses it); a dedicated `LastDirectoryStore` kind remembers the last directory;
+  the `cm` provenance (FR-CM-7) is shown in the window title, and the status line reports either
+  the summary (`N track(s), M marker(s)/region(s)`) or the explicit «studio state lives next to the
+  recording» warning for a bare recording root / non-empty parser warnings.
+- `raw-radio-studio --open-project <project-or-recording-dir> [--verify]` runs the same import
+  **headless** (no window, no audio device). Without `--verify` it prints human-readable lines:
+  source kind, root, manifest, provenance, track/clip counts, marker/region counts, link groups,
+  studio dir and edit path, per-track clip length and arming, link groups and warnings. With
+  `--verify` the same data is printed as a **single JSON object** (`ok`, `source`, `root`, `slug`,
+  `concert`, `sampleRate`, `channels`, `tracks`, `markers`, `regions`, `linkGroups`, `studioDir`,
+  `editFile`, `warnings[]`, `checks{…}`; since R2-A3d also `clips{total, resolved, missing[],
+  relativeSources, clips[]}` and `audioDevice{…}`, `editLengthSeconds`, `mutedTracks`).
+- `--verify` is a **structural** check only: track count equals `channels[]` count, no track armed,
+  exactly one clip per track, marker count equals `edits.markers` count, every link group has as
+  many tracks as roles — and (R2-A3d) every clip must resolve to a readable file and the edit
+  length must be non-zero. It does not hash the source (that is the integration test's job) and does
+  not measure timings. Exit code 0 on PASS, 1 on FAIL or load error. The verify path **writes
+  nothing**: no `studio/`, no `.tracktionedit` (the acceptance run §1.6 checks exactly this).
+
+### 1.4 Tests
+
+14 test cases were added across the three commits (counted in
+`git diff 65631fb..e54ab58 -- tests/`):
+
+- **10 unit** in `tests/test_studio.cpp`: v3 load (roles, markers, region, link group), unsupported
+  schema version, non-48 kHz refusal, channel/file count mismatch + missing + broken WAV, bad
+  region range, «neither a cm project nor a recording root», bare recording root, unreferenced extra
+  WAV + stereo-source warning, `notes.json` round-trip, role→file-stem sanitising;
+- **4 integration** in `tests/test_integration.cpp`: 4-channel cm project end-to-end (tracks/roles/
+  clips/markers/region/Cyrillic/link pair/studio dir/**source snapshot unchanged**), 18-channel
+  cm project, bare recording root, and re-open without re-import or marker duplication.
+
+The fixtures are **synthetic** (generated in the test into a scratch directory): 4-channel project,
+18-channel project, recording root. `--verify` also has its own CTest
+(`raw_radio_studio_open_project_verify`, `tests/check_open_project_verify.py`): valid project → exit
+0 with a parseable JSON report, schema v2 → non-zero, and no `studio/` written.
+
+### 1.5 Acceptance (PLAN §6, stage R1)
+
+| Criterion | Status |
+|-----------|--------|
+| G0: canonical acceptance fixture confirmed and recorded | **resolved** — `lissa-day-041226` is **4 mono channels × 55:45**; 18 channels are the XR18 inputs and the synthetic test fixture (§6) |
+| One track per `channels[]`, names = `role`/`name`, order = `index` | delivered |
+| One clip per track from `raw/tracks/`, length = file (±1 sample); `edits.clips` not re-applied | delivered (tested at ±1 % of a 0.4 s fixture) |
+| Stereo: 2 channels, L≠R | **partial** — a stereo source is imported as a stereo clip and is not downmixed, but the test only asserts a *warning* on a stereo source; no rendering assertion yet |
+| All `point` markers visible; `region` named and clickable; Cyrillic OK | **resolved (was partial at R1 acceptance)** — markers/regions exist in the engine with correct times and labels, and they are **drawn and clickable since `87aa730`**; authored in the markup stage (FR-CM-8, §5.4h). Region **scope** stays R4-5 (§4.1 п.1) |
+| Link pairs `room_*`/`board_*`; lead fader → both, gain once, undo = 1 step | **partial** — model + `setLinkGroupGainDb/Pan` + default pan delivered; no UI, no undo grouping, no render assertion (R4-2) |
+| `raw/recording.json`, `raw/tracks/*`, `session.json` sha256 unchanged | delivered (integration snapshot) |
+| `studio/session.tracktionedit` + `notes.json`; re-open without re-import; relocation OK | **partial** — file + sidecar + re-open tested; **relocation (moved directory) is not covered by any test** |
+| FR-CM-5: changed source → offer a markers-only update | **not implemented** (§5) |
+| Provenance read-only | delivered (title + status line + `--open-project` output) |
+| `--open-project --verify`: JSON + exit 0; broken → exit 1 | **delivered** — one JSON object and exit 0/1; covered by CTest `raw_radio_studio_open_project_verify` |
+| **Run on the real acceptance session `lissa-day-041226`** | **delivered & accepted 2026-12-06** — headless `--verify` `ok: true`, exit 0, no `studio/` created; UI: 4 tracks play back (§1.6) |
+
+### 1.6 Acceptance on the real session (2026-12-06, macOS)
+
+Accepted by the owner on real material, not on a synthetic fixture. Build: CI artifact of GitHub
+Actions run `47644052759`, HEAD `e3e501f` (installed as `/Applications/raw-radio-studio.app`).
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | `raw-radio-studio --open-project ~/concerts/projects/lissa-day-041226 --verify` | `ok: true`, `source: "concert-project"`, `sampleRate: 48000`, `channels: 4`, `tracks: 4`, `markers: 0`, `regions: 1`, `linkGroups: 1`, `warnings: []`, `checks{tracksMatch, oneClipPerTrack, nothingArmed, markersMatch, linkGroupsValid}` all `true`, exit 0 |
+| 2 | Read-only proof in that same run | neither `studio/` nor a `.tracktionedit` appeared inside the project: `--verify` stays non-persisting, so the FR-CM-3/FR-CM-4 write path was not entered |
+| 3 | `raw-radio-studio --open-project ~/concerts/lissa-day-041226` (bare recording root) | `ok: true`, `source: "recording-root"`, the expected warning about `<root>/studio` (studio state would live next to the recording) and exit 0 |
+| 4 | UI acceptance (owner, macOS) | opened `lissa-day-041226` in the app: «отобразились 4 трека, всё проигрывается, всё ок» |
+
+What was imported (read from the data, §6): 4 mono channels `mic_1, mic_2, room_l, room_r` at
+48 kHz/24-bit, 55:45; 1 region «Нико - трек 1» (frames 52 102 776 … 56 912 432); 1 import-default
+link pair `room_l` + `room_r`; no point markers.
+
+**R1 is accepted for what it contracts** — read-only open, one playback track per channel, markers
+and regions in the model, link pairs in the model, `<root>/studio/` persistence, JSON `--verify`.
+The limitations of §4 stay open on their own schedule (markers: drawn since `87aa730`, authored since the
+markup stage — FR-CM-8 — while region **scope** remains R4-5; zoom/peaks → R3;
+meters → R4-1; link-group UI → R4-2; `Renders/` → R6-7; relocation test → R1 follow-up/R3); they are
+deferred scope, not re-opened R1 defects.
+
+## 2. What stage R2 delivered — concert recording (cm-compatible)
+
+Stage R2 is «record a concert in the studio into a directory that `cm-record`/`cm import` read».
+It was executed as **R2-A** (the mandatory stream of `PLAN_MIX_MASTERING.md` §3, which splits R2
+into R2-A and the conditional R2-B) in sub-stages A1 … A3e. Everything below is in the tree on
+`feat/mix-mastering`; the **soak gate has not been run** (§5.1), so this is «training-session
+capable», not «production recorder».
+
+| Sub-stage | Commits | Dates | What landed |
+|-----------|---------|-------|-------------|
+| **R2-A1** — cm-compatible session writer | `f55c2ac`, `e0f1962`, `f24c761`, `eaae96c`, `735605b`, `dd374f3`, `a3fa152` | 2026-12-06 | `src/studio/ConcertRecording.{h,cpp}` (`record.json` v3, `journal.jsonl`, `audiofiles/NN_<role>.wav`), `--selftest-concert-session`, `--record-session`, take restart across engine rebuilds, equal channel lengths, sha256 digests |
+| **R2-A2** — recording safety | `5630123` | 2026-12-06 | preallocation, disk guard + preflight, device-loss auto-stop, RF64 repair (`WavRepair`), ≤ 2 s flush |
+| **R2-A3** — record UI | `fd25f52` | 2026-12-06 | «Record a concert session» dialog (roles, presets, duration limit, free-space preview), per-channel meter panel |
+| **R2-A3b/A3c** — UI fixes | `c6cdd48`, `9b5d989` | 2026-12-07 | roles checkbox list, stereo pairs, fixed-width meters, clip moves past the session end |
+| **R2-A3d** — playback and paths | `66ea413`, `2916055`, `11f9fc7` | 2026-12-07 | canonical **absolute** clip sources (+ migration of legacy relative edits), device opened for a playback-only session, frozen zoom while dragging, `--selftest-playback` |
+| **R2-A3e** — device on start | `810b091` | 2026-12-08 | the persisted device setup is applied at start and is never silently swapped (explicit fallback log + error) |
+
+### 2.1 Session writer — `rrs::ConcertRecorder` (`src/studio/ConcertRecording.{h,cpp}`)
+
+- Writes exactly the `cm` layout `<parent>/<slug>/`: `record.json` (schemaVersion **3**),
+  `journal.jsonl`, `audiofiles/NN_<role>.wav` (mono, 48 kHz, 24-bit int). The audio itself is still
+  written by the engine (Tracktion's take writer); the module only steers the file name and does
+  message-thread bookkeeping — nothing is added to the audio callback.
+- `ConcertSessionPlan` validates and normalises the request: `sanitizeRole()` → `NN_<role>.wav`,
+  `slugify()` for the folder, `rec-YYYYMMDD-HHMMSS-<hex>` session id, built-in role presets
+  `band-18`, `band-8`, `board-2` (roles only; channel *N* → hardware input *N*), an optional sparse
+  input map, adjacent stereo pairs (still two mono files) and a 48 kHz/24-bit-only contract.
+- **Crash-safety of the take**: every engine graph rebuild that discards the recording is detected;
+  the take is **restarted into a new segment** (`take.restarted`), the lost window is journalled as
+  `take.gap`, and the audio already written is protected by a hard-link twin, so `clearNodes()` →
+  `deleteFile()` cannot destroy it.
+- **Finalisation**: segments are concatenated sample-exactly into the canonical
+  `audiofiles/NN_<role>.wav` (a single full-length segment is *renamed*, not copied), all channels
+  are capped at the **shortest** channel's length (trim, never zero-pad — `cm` rejects unequal
+  lengths), `files[]` gets frames/bytes/`sha256`, `clips[]` one whole-file clip at frame 0, and
+  `status` is `completed`, or `degraded` / `failed` with a `degradedReason`.
+- `journal.jsonl` is the minimal cm shape: `header`, periodic `frames` (≤ 2 s), `xrun` on a detected
+  stream gap (`source: "timestamp-gap"`, `estimated: true`), `take.restarted`, `take.gap`,
+  `device.lost`, `stop`, plus a `journal` block in `record.json` (`flushIntervalMs: 2000`,
+  `lastSeq`, `lastFlushAt`).
+
+### 2.2 Recording safety (R2-A2)
+
+- **Preallocation + disk guard** (FR-CAP-9/10/22): `checkFreeSpace()` is a pure pre-flight (take's
+  own requirement = duration limit or a 15-minute reservation, plus 2 GiB head-room) and the UI
+  refuses a start it cannot afford; the segment extents are reserved with `fallocate`-style
+  reservation (`reserveFileSpace`), growing in steps when the writer fills 75 % of the reservation.
+- **Device loss is detected and acted on** (FR-CAP-20): the loss must persist past a 250 ms blip;
+  then the take is stopped, `device.lost` is journalled, `flushAndSync()` runs, `finalize()`
+  produces a `degraded` / `device-lost` session and there is **no auto-resume**. The message goes to
+  the status line and into `record.json` (no blocking modal, see §4.2 п. 3).
+- **RF64 repair** (FR-CAP-8): `WavRepair` now parses the leading `ds64` chunk, checks the 64-bit
+  RIFF/data/sample sizes against the payload and rewrites them; an RF64 file is never reported
+  `consistent` without being examined.
+- **Durability**: the journal flushes every ≤ 2 s (500 ms tick) and `flushAndSync()` fsyncs the take
+  inodes; the engine's ~1 Hz header finalisation keeps a growing take readable at any instant.
+
+### 2.3 Record UI (R2-A3 … A3c)
+
+- Toolbar (waveform icon) → menu **«Open concert session…» / «Record a concert session…»**; the
+  record path asks for a **destination folder**, then the dialog **«Record a concert session»**:
+  concert name, folder slug, duration limit (empty = no limit), preset selector (`Custom roles`,
+  `band-18`, `band-8`, `board-2`), one row per device input with an **enable** checkbox, an editable
+  **role** and a **stereo-pair** checkbox, `All / None / Invert`, a summary preview and the live
+  free-space line (`Free / required / head-room`). Record stays disabled while the setup is invalid
+  or the disk cannot hold it. The last setup is remembered in the app settings.
+- `MeterPanel` + the input strips show per-channel peak/clip; meters are fixed-width and do not
+  reflow the layout.
+
+### 2.4 Playback, paths, device (R2-A3d/A3e)
+
+- **Canonical absolute clip sources.** Tracktion had saved `../../audiofiles/…` relative to the
+  *edit file*, which resolves to the wrong directory for the engine; a recorded session therefore
+  played silence while «all clips resolved» was reported. Clips are now stored as **absolute**
+  paths at finalize, on open and for legacy edits (re-pointed in place, so names/fades survive);
+  `--open-project --verify` reports `clips{stored, resolved, exists}` and fails when one does not
+  resolve.
+- **A playback-only session opens the device.** `ensureAudioDeviceOpen()` no longer treats «no
+  inputs» as «stay silent»; a concert session allocates the playback context and plays.
+- **The persisted device is applied on start (R2-A3e).** A saved `XR18 @ 48000 / 512` is opened
+  before the session plays; an unavailable saved device keeps what is open but says so loudly
+  (`[device] fallback: keeping …` + `lastError`), never a silent swap.
+- **Zoom stays frozen while a clip is dragged** (`timeline_view::panToKeepVisible`), so moving a
+  clip right no longer re-fits the whole session.
+- **`--selftest-playback <session|file.wav> [--seconds N]`** (CTest
+  `raw_radio_studio_playback_selftest`): prints `transportPlaying`,
+  `playbackContextAllocated`, `deviceCallbackCount`, `masterPeakDb`, clip resolution and the device
+  state, and asserts the graph really pulls the device (SKIP without a device).
+
+### 2.5 Tests and gates as reported
+
+- CTest on the Linux box: the suite grew as stages landed (8/8 after `66ea413`, 9/9 after
+  `2916055`…`c4ee89f`, **10/10 Release and 10/10 ASan** from `6c76b6e` on, including `d91b3b2`). The
+  ten entries at those commits are `raw_radio_studio_tests` (unit), `…_integration_tests`,
+  `…_open_project_verify`, `…_concert_churn` (+ `_skip`), `…_concert_device_loss` (+ `_skip`),
+  `…_playback_selftest`, `…_inputs_selftest`, `…_ui_ascii`. **The tree has 11 since `d5caf07`**
+  (`…_rebuild_from_record` was added): `grep -c add_test CMakeLists.txt` = 11, so any «10/10» above is
+  the count of its commit, not the current number.
+- **Unit 112 cases; integration 121 cases** (unit count after `d91b3b2`, which added the timeline-view
+  case; 111 before it — numbers reported by the implementing agent on the Linux box; `64d8375` and
+  `d91b3b2` both report Release 10/10 / ASan 10/10).
+  **Current tree:** 12 CTests, unit **150** / integration **173** on `7033e6f` (agent's run; gate 2 on
+  `80f6f78` measured 148/171 — §7.3). The 112/121 numbers describe those older commits only.
+- Recorder-specific CTest helpers (all skip with exit 0 when the machine has no input device):
+  `check_concert_churn.py` (segment restart, per-channel size == `dataOffset + bytes`, header frames
+  == `frames`, no silent loss, `.take/` cleaned), `check_concert_device_loss.py` (auto-stop,
+  `degraded`/`device-lost`, complete equal-length files with sha256, journal flush ≤ 2 s),
+  `tools/check_ui_ascii.py` (no non-ASCII in string literals — the brand font has no `…`).
+- Not measured: **32-channel capture**, CPU/RT headroom, the 18-channel 56-minute SLA fixture, all
+  soaks (§5.1).
+
+## 3. What stage R2b delivered — Inputs/Tracks model and overdub takes
+
+R2b is the owner's vocal-overdub stage (`R9 записи` in `PLAN_MIX_MASTERING.md`). It is **not** one
+of the spec's R1…R7 stages; it sits between R2 and R3 and does **not** wait for the soak gate.
+
+| Sub-stage | Commits | Date | What landed |
+|-----------|---------|------|-------------|
+| **R2b-1** — model + panels | `fcb2af7`, `a906438`, `f8b018c`, `b97e089` | 2026-12-08 | `rrs::InputTrackModel` (engine-free), persistence in the Edit state + `studio/notes.json`, `InputsTracksPanel` (two lists), mono inputs, `+Track`/`+Input`, dupe badge |
+| **R2b-2** — takes and monitor gate | `c4bed64` | 2026-12-08 | model-driven recording from the cursor, unique take names, duplicate takes, engine sync, Monitor mode (Console/Studio) + input gate, «New track from this input» |
+| **R2b-2 fixes** — meters / Monitor | `c4ee89f`, `6c76b6e` | 2026-12-08 | Monitor only changes what is heard; meters survive it; meters come from a raw device tap |
+| **R2b-3** — trim + always-live meters | `eba9762` | 2026-12-08 | digital input trim (pre-record, post-trim meters, `CLIP`), Monitor never stops a take |
+| **P0 safety** | `64d8375` | 2026-12-08 | monitoring can never be auto-enabled; loop guards; output ceiling *(claim of −1 dBFS in the device callback — **superseded 2026-12-10**, see FR-CAP-27)*; `--selftest-inputs` monitoring off unless `--allow-monitor` |
+
+### 3.1 Model — `rrs::InputTrackModel` (`src/studio/InputTrackModel.{h,cpp}`)
+
+- **Inputs** are the *enabled* physical device channels: `hardwareInput` (1-based), `enabled`,
+  `role`, `armed`, `trimDb`. `concertPreset(n, roles)` enables all inputs 1:1 with one track each;
+  `studioDefault(n)` enables 1–2 with one track.
+- **Tracks** are unbounded: `name`, `inputHardware` (0 = None), `volumeDb`, `pan`, `armed`,
+  `engineItemID`, `nextTake` + completed `TakeRecord`s. **One input may feed several tracks.**
+- `validate()` is the recording gate: an armed track without an input, or a track pointing at a
+  disabled/missing input, is an error. **Duplicate takes are deliberately allowed** —
+  `isDuplicateArmedInput()` only drives the informational `dupe` badge (each track gets its own
+  file).
+- Persistence: JSON in the Edit state (`rrsInputTrackModel`) mirrored into
+  `<session>/studio/notes.json` (`inputTrackModel`); a concert session adopts the preset from the
+  recorder plan, and a legacy concert session without a model is migrated to «all channels enabled
+  1:1».
+
+### 3.2 Panels — `src/ui/InputsTracksPanel.{h,cpp}`
+
+- Two independently scrolling lists: **«Inputs (what we record)»** (number, `On` checkbox, editable
+  role, per-channel meter, `Arm`, trim slider + `CLIP`) and **«Tracks (where we record)»** (name,
+  input selector «None + EVERY physical device channel» — occupied channels stay listed and are
+  marked `used by TRK N`; a pick enables an unmodelled channel first — volume, pan, `Arm`, `dupe`
+  badge, `New` = «New track from this input»). `+ Input` / `+ Track` are the last row of each list
+  and both open the same channel picker (`IN 01 … IN N`, plus `None (no input)` for a track); a
+  concert session's picker offers only the plan-fixed rows.
+- Header carries `Monitor` (`Console` / `Studio`) and the per-session `Gate` toggle.
+- Layout is a pure helper (`src/studio/InputTrackLayout.h`): minimum column widths with a horizontal
+  scrollbar instead of squeezing rows.
+
+### 3.3 Recording from the cursor (`Session::startModelTake` / `pollModelRecording`)
+
+- Recording starts at the **playhead** (never rewinds to 0) and **adds** a clip; earlier takes are
+  kept (an overlapping older clip is muted, not deleted).
+- Unique take names `<session>_<track>_Take_<n>.wav` from a per-track counter (`nextTake`), so a
+  failed take never reuses a name; completed takes are recorded in the model and mirrored into
+  `notes.json`.
+- **Duplicate takes**: two armed tracks on one input are valid; Tracktion has one record target per
+  input, so the second (and further) armed track receives a **copy of the primary take** — its own
+  file, clip and take record.
+- The model is applied to the engine on every model edit (tracks created/mapped/renamed/re-armed);
+  `createTrackFromInput()` implements «New track from this input».
+
+### 3.4 Monitoring, meters, trim (R2b-2 bug fixes + R2b-3 + P0)
+
+- **Meters are always live.** Input levels come from a `Session::InputTap` — a
+  `juce::AudioIODeviceCallback` registered for the session's lifetime that reads the raw hardware
+  buffers into `InputLevels` (32 slots, atomics only). Per-device `LevelMeasurer` clients are a
+  second source, re-attached when Tracktion recreates the wave devices; `peekInputMeter` returns the
+  max of both. Monitor mode, the gate, Console/Studio and playback-context rebuilds no longer affect
+  metering.
+  **Every channel of a device is metered (fix 2026-12-11).** ONE measurer client per
+  `WaveInputDevice`, with `setNumChannelsUsed (N)` and measurer channel `i` mapped to
+  `getChannels()[i].indexInDevice` (the UI slot). Before, a client was created with
+  `setNumChannelsUsed (1)` and read only `channels[0]`, so on any device carrying more than one
+  channel — the engine's DEFAULT layout is stereo pairs (`In 3 + 4`, …), and the per-channel split
+  only happens when the session needs more devices than the card exposes — every second physical
+  input read −100 dB in that source (measured: 9 stereo pairs over 18 channels → 9 of 18 channels
+  metered). `deviceInputLevels` takes the max over the devices that carry a slot, so a disabled
+  duplicate device cannot blank a live one.
+  Meters do **not** depend on Arm, record or Monitor: the tap is fed by the device callback alone.
+  Diagnostics: `--selftest-inputs` now reports all 32 slots plus `deviceClients`, `deviceChannels`
+  and `deviceSlots` (the measurer-only read); on the XR18 that is 18 clients / 18 channels with live
+  signal in slots 0,1,13…17. Note the hosted test harness drives the tap but NOT the per-device
+  measurers, so the integration case pins the coverage contract and the level of the second source
+  is verified on hardware.
+- **Monitor never interrupts a take.** `InputDevice::setMonitorMode` calls
+  `TransportControl::restartAllTransports`, whose `stopIfRecording()` stopped the recording; the
+  intent is now stored (`monitorApplyPending`) and applied after the pass, so toggling Monitor
+  mid-take keeps recording and the file intact.
+- **Digital input trim** (`InputSource::trimDb`, **−24 … +6 dB**, default 0) is applied as the
+  device input gain *before* the record tap and the monitor bus — it changes the recorded file, the
+  monitor and the meters alike. A trim above 0 dB needs an explicit confirmation dialog («Use
+  HEADPHONES»).
+- **Monitoring is never enabled automatically** (P0, owner incident §3.6): `MonitoringMode::studio`
+  in a session state is ignored on open (`loadMonitoringStateFromEdit` always starts
+  `console`/off), and no path turns it on when recording or when a device changes. Turning monitoring
+  on is blocked while any input trim is above 0 dB; when input and output are the same device, an
+  explicit «use HEADPHONES, speakers will feed back» warning is shown.
+- **Console vs Studio**: `Console` = the performer is heard through the desk only (studio soft
+  monitor off — the concert default); `Studio` = the studio's soft monitor on. Neither is a default
+  on open: since the P0 fix every session starts in `Console`/off, and `Studio` needs an explicit
+  action. The
+  **gate** (`monitorGateEnabled`, default ON) silences the monitoring for the pass and restores it on
+  stop — the recorded file is not affected.
+- **One monitoring path — the routing `MON` bus (owner decision, 2026-12-10; fixes review blocker
+  B2).** In v1 the intended ONLY way a live input reaches the headphones is the routing matrix `MON`
+  bus (`routing.sends[]`, applied in `Session::refreshMonitorMix` through the raw input tap).
+  Tracktion's per-device monitor for inputs (`InputDevice::setMonitorMode`) is set **off
+  unconditionally inside the `configureTracks` pass** since `94d5906` (`monitoringEnabled` does not
+  appear in that line any more), and `setMonitoringEnabled` / the Monitor button gate the `MON` bus.
+  The invariant is checked by a **test hook that reads the device mode during the pass**, so a
+  regression to `monitoringEnabled ? on : off` fails a test; `enforceDeviceMonitorOff()` still backs
+  it up on device-list changes and at the end of `configureTracks`/`ensureInputChannelsOpen`. The
+  gate mutes the `MON` bus for the pass and
+  restores it from `monitoringEnabled` on stop — it never turns monitoring on itself. Consequence,
+  accepted deliberately: a monitored input does **not** pass the FX chain or the fader of the track
+  it is recorded into (one input tap, `post-trim`, FR-RTM-4/7 in spec 1.14.0).
+- **The `MON` write is deterministic (P0, fixes review blocker B1).** JUCE hands a callback that is
+  not first in its list a SHARED temp output buffer that is **not cleared** between blocks and sums
+  it into the real output, so "write nothing while off" re-added the last monitored block on every
+  following block (a runaway tone that also survived `close()`). `routing::writeMonitorBlock`
+  therefore overwrites **every** output channel on **every** block — the mix on 0..1 when the `MON`
+  bus is on, zeros otherwise (monitor off, gated, session closed) — and never reads `dst`. Channels
+  2..N are zeroed instead of being left with whatever was there (review major 2). Writing zeros is
+  safe for any callback order; an in-place device (output aliases input) is skipped so the recording
+  is never corrupted. The tests drive the real tap with a synthetic block
+  (`Session::renderMonitorBlockForTest`, test-only hook) and assert the buffer, not just the flags.
+- **Output ceiling — corrected 2026-12-10.** The earlier statement that the studio output is
+  «hard-clamped to −1 dBFS in the last `AudioIODeviceCallback`» was **wrong**: Tracktion renders
+  into its own **real** output buffer while our callbacks receive a **temporary** one, so a
+  callback-level clamp never sat on the real output path (the code could not have delivered that
+  guarantee; see §7.1 B2). The protection is now specified as a **master plugin inside the Edit
+  graph**: **limiter on** → user ceiling (default **−1.0 dBFS**, range **0…−6 dBFS**); **limiter
+  off** → an **always-active hard limit at 0 dBFS**; the protection is **bypassed in every offline
+  render** (§5.4). This is planned (R4-8), not delivered.
+- These behaviours are requirements now, not implementation details: **FR-CAP-23** (meters always
+  live), **FR-CAP-24** (Monitor never interrupts a take), **FR-CAP-25** (digital trim before the
+  record tap), **FR-CAP-26** (monitoring never auto-enabled, loop guards), **FR-CAP-27** (output
+  protection in the master plugin: off = 0 dBFS, on = ceiling; bypassed in render) —
+  `docs/STUDIO_SPEC.md` §3.10.8.
+
+### 3.5 Tests
+
+- Mocked/engine-free unit tests for the model (`InputTrackModel`, take numbering, JSON round-trip,
+  duplicate-armed inputs, layout helper) and engine-backed integration tests: take from the cursor
+  (2.0 s) writing `_Take_2` without deleting `_Take_1`, older overlapping clip muted, `notes.json`
+  takes, two armed tracks on one input → two distinct files, monitor gate active during the take and
+  restored after, trim −12 dB lowers the take by 12 dB (±1.5), meters follow the post-trim level,
+  Monitor toggled mid-take keeps recording, playback with Monitor ON is not muted.
+- `--selftest-inputs <session|tracktionedit> [--seconds N] [--device "<substr>"] [--allow-monitor]`
+  (CTest `raw_radio_studio_inputs_selftest`, `tests/check_inputs_selftest.py`): meters before/after
+  OFF, ON and five more cycles must stay alive; **without `--allow-monitor` no phase may have
+  monitoring enabled** (`monitorSkipped: true`), and the recording phase toggles Monitor only when
+  allowed. SKIPs without a device/signal.
+- Gates as reported by the implementing agent: **Release 10/10, ASan 10/10**; unit 111 at `eba9762`
+  (112 after `d91b3b2`), integration 121.
+
+### 3.6 Incident — acoustic feedback through the PA (2026-12-08, P0)
+
+`--selftest-inputs` on the owner's Mac with a live XR18 **enabled soft monitoring** and fed the
+studio output back into the microphones; the PA howled. Lessons, now encoded in code and tests:
+
+1. **Monitoring is a manual, explicit action — headphones only.** Never auto-enabled on open, on
+   record, on device change or in any self-test without `--allow-monitor`.
+2. A **positive input trim** plus monitoring is the feedback recipe: monitoring is blocked while any
+   trim is above 0 dB, and a positive trim needs a confirmation that names headphones.
+3. **In = out device** (built-in mic + speakers) must show an explicit loop warning before
+   monitoring is switched on.
+4. The output must be **bounded on the real output path** — which is the master-plugin limiter of
+   FR-CAP-27 (**revised 2026-12-10**: limiter on = user ceiling, off = hard 0 dBFS limit; the
+   original «−1 dBFS in the last device callback» was architecturally impossible and is withdrawn).
+   A loop degrades into an audible but bounded problem instead of full scale.
+5. Self-tests are **read-only and safe by default**: monitoring off unless explicitly allowed,
+   monitored phases absent from the report otherwise.
+
+## 4. Known limitations of the delivered stages (verified in the code, not fixed)
+
+These are deliberate/deferred, not defects to be re-discovered.
+
+### 4.1 R1 (the list is unchanged since R1; the status lines follow the code)
+
+1. **Markers and regions are drawn (`87aa730`), authored (markup stage) and dragged on the ruler.**
+   The timeline **paints** what the engine holds (`Session::getMarkers()`): a region band / flag with its
+   label on the ruler, a line or an underlay on the lanes, and a click within 5 px of a flag moves the
+   playhead. Authoring (create / rename / time-edit / delete) is delivered through the `Markup` panel and
+   the `Session` API — **FR-CM-8**, §5.4h — and since `a90782e`/`a1e4077` a point's flag, a region's
+   edges and a region's body are **dragged** on the ruler (seek/scrub, `Shift`+drag and the 5 px flag
+   click unchanged). Still open: region as **scope** (focus/solo/metering/A-B/render — R4-5,
+   `FR-MM-4`/`FR-MX-7`), zoom-to-region wired to a UI action, and snap/grid (Epic 8 phase 4).
+2. **Meters.** The **per-input** meters of R2/R2b are their own, already delivered subsystem (every
+   channel of every device, `0e2c47b`). Mixer-strip metering follows the **play-back rule** (owner
+   decision 2026-12-14, `110747d`): a strip in playback shows the **track's output**
+   (`peekTrackMeter`), and the live hardware input (`peekInputMeter`, trim included) is shown **only**
+   for an input track that is **armed** on a mapping the device really covers (`layout != None`,
+   `getNumInputChannels() > 0`, `getTrackInputProblem(i)` empty) — an unarmed, unmapped or off-device
+   input paints its output instead.
+3. **No UI for link groups** (`getLinkGroups()` / `setLinkGroupGainDb()` exist; R4-2).
+4. **`studio/Renders/` is not created** (first use is R6-7).
+5. **`notes.json` is rewritten on every open** — it is an audit sidecar, not mix state.
+6. **A stereo source is accepted as a stereo clip on a single track** (warning, no downmix).
+7. **Relocating a cm project is claimed but untested.**
+8. **FR-CM-5** (markers-only re-import offer) is not implemented.
+9. **The `cm` fallback path (clips, no `raw/tracks/`) is not implemented** — `§3.9.2 [target]`.
+
+### 4.2 R2 / R2b
+
+1. **Runtime recovery from the journal is not implemented.** The journal is append-only and
+   write-only: re-opening a crashed concert session does **not** finalise channels from the last
+   valid `frames` line (FR-CAP-14, runtime half). What does exist: ≤ 2 s journal flush, fsync on
+   stop/device loss, and ~1 Hz header finalisation that keeps every growing take a readable WAV.
+2. **No xrun counter in the UI.** `xrun` events are journalled with `lostFrames` and
+   `source: "timestamp-gap"` (`estimated: true`), and the headless report carries `xruns` /
+   `restarts`; the console shows neither.
+3. **No blocking alert on device loss.** Capture stops cleanly and the session is finalised
+   `degraded` / `device-lost`, but the operator sees a status-line warning and `record.json`, not a
+   modal alert (FR-CAP-20 asks for a blocking alert).
+4. **`cm-record verify` / `repair` are not wired.** There is no `CmVerify` wrapper and no in-app
+   report (FR-CAP-14 external half, R2-14): verify the session with the CLI.
+5. **`record.json` is not validated against the pinned `cm` schema in CI** (FR-CAP-2, R2-11):
+   conformance is by construction and by the `--selftest-concert-session` round trip, not by a
+   schema check.
+6. **Presets are built-in only** (`band-18`, `band-8`, `board-2`, roles → input N 1:1): no
+   JSON import/export of a channel map (FR-CAP-18 asks for it), and no sparse input map in the UI
+   (the model supports it).
+7. **32-channel capture is not measured**, and there are no soak results (§5.1). CPU/RT headroom,
+   `xruns = 0` over hours and equal lengths over hours are **unproven**.
+8. **A duplicate take is a copy of the primary take.** Tracktion gives one input device one record
+   target, so the second armed track on the same input gets a byte copy in its own file — it is the
+   same performance, not an independent second performance of that input.
+9. **A finished take enters the model with up to ~100 ms of delay** (`Session::pollModelRecording`
+   runs in the 10 Hz session timer, once the transport has really stopped). The audio is on disk
+   immediately; only the `notes.json` take list and the dupe copies lag by up to one tick.
+10. **The multi-segment assembly writes a plain WAV.** When a take was restarted (engine graph
+    rebuild) the segments are concatenated into a fresh canonical **WAV** header; there is no RF64
+    writer for that merged file, so an assembled take above 4 GiB (≈ 8.28 h of 24-bit/48 kHz mono on
+    one channel) is out of contract. Single-segment takes keep JUCE's own RF64 path.
+11. **Per-track output routing to arbitrary XR18 output pairs is out of scope** (`later`, see the
+    plan §9): the mix (minus) plays through the studio master into Out 1/2.
+12. **Overdub is a model path, not a concert path.** A concert session (`beginConcertRecording`) is
+    still one take per session with a fixed channel set; model-driven takes with unique names apply
+    to ordinary/session work, where the Inputs/Tracks panel is used.
+13. **Monitoring latency is not measured or compensated** in the report; the gate only mutes the
+    armed inputs in the soft monitor.
+14. **The ↑ trim range in the UI slider is −24…+24 dB but the model clamps to +6 dB**, so dragging
+    above +6 dB silently lands on +6 dB.
+15. **Input monitoring has exactly one intended path — the `MON` bus (v1, owner decision 2026-12-10) —
+    and one gain: the trim.** An input is monitored **post-trim** through the routing `MON` bus
+    (`routing.sends[]`, `7691d63`); it is **not** monitored through the FX chain or the fader of the
+    track being recorded. The single `WaveInputDevice::inputGainDb` trim remains shared by recording
+    and monitoring by design (R2b-3), so there is no listening-only gain on the input path. Per-source
+    `MON` level and mute exist in the model (`RoutingModel::Send.gainDb`/`mute`, −60…+6 dB, step 0.5)
+    but have **no UI yet**; the **overall** monitor level of FR-RTM-11 is still a planned slice, not
+    implemented. **B2 is closed in `94d5906`:** the `configureTracks` pass itself sets the device
+    monitor **off** unconditionally (no `monitoringEnabled` in that line), a test hook reads the device
+    mode **during** the pass, and the forced off outside `configureTracks` stays as a backstop (§7.2).
+16. **A concert session's input role is fixed by the plan.** In a concert take the role name comes from
+    the cm plan, so it is read-only in the Inputs row (`Role is fixed by the concert plan; change it in
+    the record dialog.`); a **track** name can still be renamed inline. Renaming never touches files
+    already on disk — only the session model, the label and FUTURE `audiofiles/NN_<role>.wav` names.
+17. **A start restart still costs the first ~1.85 s** (measured `startGapSeconds = 1.848` on the final smoke). The classification changed (`4246b5a`, window raised
+    to `startGapWindowSeconds = 5.0` in `7033e6f`: a gap that ends inside the window is a `completed` note
+    with `repair.required: false`; an interruption **after** the window degrades **always**, even when no
+    gap could be measured — `firstInterruptFrame`. §7.3), but the frames are gone: the file is ~2 s shorter than the wall clock and the
+    loss is reported as a warning, in the journal (`take.gap`) and in the `--record-session` report.
+
+18. **The Inputs/Tracks panel prunes phantom rows by engine identity — and, since `99a5f16`, also
+    unbound rows outside a deferred apply.** A model row is dropped when it names an engine INPUT track
+    that no longer exists (`engineItemID`, snapshot taken after the sync, `cb97db9`), or when it is
+    **unbound** after `syncModelWithEngineInputTracks()` has adopted everything it could (then it has no
+    engine track at all — this is not an ordinal guess, the old ordinal path is gone). Two guards keep
+    legitimate rows: while a take rolls or an apply is queued (`isRecording() || pendingModelApply`) a
+    model-only row is the operator's pending track, and **concert sessions keep their rails** —
+    `prunePhantomModelTracks()` returns early for `isConcertSession()`/`isConcertRecordingSession()`,
+    because a concert model's rows carry no engine ids and pruning them would empty the plan. The panel
+    is rebuilt on session open/close and after a track is removed, an emptied model is persisted, and
+    model edits are saved on mouse-up/discrete action — panel behaviour, not routing. Finishing the
+    model↔engine reconcile (identity-only `modelBindingForEngineTrack()`), volume/pan reaching the engine
+    track and the meaning of `InputSource::armed` stay **open** (§5.4i). Input **meters** cover every
+    channel of every `WaveInputDevice` since `0e2c47b` (18/18 on the XR18; stereo pairs no longer meter
+    only their first channel).
+
+19. **Three regressions of the `cb97db9`/UI-gate line (all fixed, kept here as history).**
+    (a) **Time zoom looked broken**: `ui.timelineView` is a **global** settings key, so the
+    `span = 18905.66 s` fitted in the 5 h 15 min concert session was restored in a 37.9 s session, and
+    `timeline_view::clamp()` capped the span only at the 6 h hardware limit — one 1.5× key step changed
+    nothing visible. The span is now capped at the session content end (`max(len, 10) * 1.05`), so a
+    carried-over span collapses to "fit whole session". The same keys also needed the arrangement to own
+    the focus; transport and zoom now work with any **non-text** control focused (fixed in `0a3d9ee`).
+    (b) **Input meters below the fold were dead**: the
+    viewport filter wrapped `setMeter` as well, so an off-screen row never got a level (headless repro:
+    row 15 / `IN 16` — `calls=0`, −100 dB). `setMeter` is now fed for every row each tick; only the
+    widget-state sync stays filtered (`0a3d9ee`).
+    (c) **Hotkey gates (D1/D2, fixed in `0142bac`)**: the status line became a selectable, read-only
+    `juce::TextEditor` (`ecb5fba`) and the gate kept classifying the focus with a single
+    `dynamic_cast<juce::TextEditor*>`. A read-only editor passes every key up except `Cmd+C`/`Cmd+A`,
+    so (D1) **transport/zoom died on the status line** (`transportHotkeysAllowed` was false there:
+    `Space/R/A/Home/±/Z` did nothing, while `USAGE*` promise they work), and (D2) the clip gate
+    `(focusedComponent == this || statusLineHasFocus)` **let `S`/`D`/`L`/`F` split / duplicate / loop /
+    crossfade the selected clip** exactly while the engineer was selecting an error to copy. The rule now
+    lives in `src/ui/HotkeyGate.h` — `gates(Focus, pianoRollVisible)` with `Focus{Arrangement,
+    StatusLine, TextField, OtherControl}`: transport = any focus except a **writable** text field (the
+    arrangement, buttons, combos, Inputs rows, the status line), clip edits = the arrangement only, both
+    closed while the MIDI piano roll is open. It is unit-tested (`tests/test_studio.cpp`, `hotkey gates:
+    the status line keeps transport/zoom but never clip edits`, **16 assertions**), so the next focus
+    refactor cannot re-break it silently. `Cmd+Delete` deliberately stays behind the wide transport gate
+    (owner decision); a rolling take is refused by RT-9 in `deleteTrackAt()` and again in
+    `Session::removeAudioTrack()`.
+
+## 5. Open items by stage
+
+Task IDs are the plan's (`PLAN_MIX_MASTERING.md` §3); requirement IDs point at `STUDIO_SPEC.md`.
+
+### 5.1 R2 — what is still open
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R2-1 — measurement base: 18/32 channels, CPU/RT, RF64 fact | FR-CAP-16, NFR-CAP-3 | **partial** — 18-channel capture with equal lengths and 1:1 mapping measured 2026-12-06 (§5.2); 32 channels, CPU/RT and the RF64 fact still open |
+| R2-12 — minimal journal *+ runtime recovery* | FR-CAP-12, FR-CAP-14 (runtime), FR-CAP-15, NFR-CAP-5 | **partial** — journal written and flushed ≤ 2 s; **no recovery on open** (§4.2 п. 1) |
+| R2-13 — xrun/dropout accounting | FR-CAP-13 | **partial** — journal `xrun` + headless counters; no UI counter (§4.2 п. 2) |
+| R2-14 — `cm-record verify`/`repair` wrapper | FR-CAP-14 (external), NG15 | open |
+| R2-11 (remainder) — `record.json` schema check in CI | FR-CAP-2 | open (§4.2 п. 5) |
+| R2-9 (remainder) — presets as JSON, importable/exportable | FR-CAP-18 | **partial** — three built-in role presets |
+| R2-15 — Soak A (2 h × 18) + Soak B (3 h × 32) + `kill -9` drill | NFR-CAP-1, NFR-CAP-2, NFR-CAP-5 | **not run** ([`RECORDING_SOAK.md`](RECORDING_SOAK.md)) |
+| R2-16 — RF64 ≥ 9 h drill (outside the gate) | FR-CAP-7/8 | **not run** |
+| R2-17 — switch gate + dual-path runbook + sign-off (D31) | NFR-CAP-1…5, ADR 0005 | open — gate **not passed**, live concerts stay on `cm-record` |
+| R2-18/R2-19 — full journal parity, crash-injection matrix (R2-B) | FR-CAP-12 | open, **conditional** — needs an owner decision on journal volume |
+
+#### 5.2 Baseline recording — the 18-channel capture path (2026-12-06, entry to R2)
+
+First measured evidence that the capture path can carry concert-sized takes: run on macOS with
+`raw-radio-studio` **v0.1.3**, XR18 over USB loopback (1 → 18 inputs) and an 18-channel tone file
+(ch *K* = *K*·100 Hz, −18 dBFS): **18 mono channels were written — 18 files, `pcm_s24le` / 48 kHz /
+1 channel, duration 111.516333 s in all 18 (spread 0)**, i.e. equal channel lengths and a
+sample-aligned start/stop. The input→file mapping is identical, **no shift** (proven one-to-one on
+channels 3…16 = 300…1600 Hz, −18 dBFS spectrum / −21 dBFS RMS); channels 1/2 carried a real external
+source and 17/18 are aux inputs outside the loop, so those four are excluded from the mapping check.
+Report: `~/concerts/_acceptance/baseline-xr18-2026-12-06/report.md`.
+
+Today this path also writes `record.json` + `journal.jsonl` and runs the R2-A safety machinery; the
+baseline above is kept as the *pre-R2* measurement it was.
+
+### 5.3 R3 — responsiveness + time zoom (**in progress**)
+
+The **user view** and the **benchmark harness** landed in `d91b3b2` (2026-12-08): the arrangement
+window is a user setting (`src/ui/TimelineViewState.h` — `ViewState{ originSeconds, spanSeconds,
+followPlayhead }`, `fitAll`, `clamp`, `zoomAt`, `zoomToRange`, `scrollBy`, `followPlayhead`,
+`toVar/fromVar`), the window is **never re-fitted** on a length change (recording or a clip past the
+end), the view persists in the settings file (`ui.timelineView`), and the controls are
+Cmd/Ctrl+wheel = zoom at the pointer, Shift+wheel = pan, `+`/`-` = zoom at the playhead, `F`/Home =
+Fit, `Shift+F` = toggle follow.
+
+`--bench-project <session|edit> [--seconds N]` now exists and reports `openMs`, `firstSoundMs`,
+`spanStableWhileGrowing`, `scrollFps`, `zoomOpsPerSec` as JSON. **What it measured on the Linux box
+(generated 18-channel concert project, 2026-12-08, from the commit message — not re-run here):**
+open **216 ms**, first sound **19.9 ms**, span stable while the session grows, 600 scroll frames in
+**0.006 ms** and 1000 zoom operations in **0.041 ms** — the last two are **math timings of the view
+functions**, not rendering frame times. The **18-channel 56-minute SLA fixture was not generated on
+that box** (~8.6 GB of 24/48 audio), so NFR-MM-1…4 are still **not accepted**: real `openMs` on the
+56-minute fixture, end-to-end `firstSoundMs` with a device on that fixture, and rendering fps during
+a real scroll are unmeasured.
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R3-1 — perf harness + «before» baseline | NFR-MM-1…4 | **partial** — `--bench-project` delivered; baseline recorded on a generated 18-channel project (not the 56-minute fixture) |
+| R3-2 — clip geometry cache | NFR-MM-3 | open — no cache yet; clips outside the view are drawn clipped by the viewport |
+| R3-3 — on-disk peak cache in `studio/cache/peaks/` | NFR-MM-4 | open |
+| R3-4 — scan progress, background loading | NFR-MM-4 | open |
+| R3-5 — `TimeView{ pxPerSecond, originSeconds }` zoom/scroll/snap | FR-MM-14, NFR-MM-3 | **delivered** (`d91b3b2`) — user zoom at the pointer/playhead, pan, explicit Fit, follow that pans only at the edge, persisted view; unit-covered. Snap/grid is not part of it. |
+| R3-6 — partial repaint budget | NFR-MM-3 | open — `scrollFps` is a math number, rendering fps is not measured |
+| R3-7 — SLA measurement recorded here | NFR-MM-1…4 | **blocked** on the 56-minute fixture (must be generated before any number is accepted) |
+| R3-8 — R3 docs + review | — | open |
+
+### 5.4 R4 — mixer: stereo meters, link pairs, master chain, region scope
+
+> **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.11](STUDIO_SPEC.md#311-mixer--strips-metering-and-the-master-limiter-stage-r4-planned)
+> — **FR-MX-1…8** (strip semantics frozen, link pairs, master chain, monitor mute ≠ mix mute, region
+> scope, export scope + progress/cancel), **FR-MET-1…5** (L/R per track and master from one peek
+> source, 20–30 Hz, pinned master meter insert, input metering untouched) and **FR-LIM-1…6**
+> (master-**plugin** limiter, **−1.0 dBFS** default ceiling, library-only DSP, GR, overload warning,
+> **off = always-on 0 dBFS hard limit**, state in `notes.json`; **bypassed in offline renders** —
+> corrected contract, spec **1.13.0**); performance/accuracy in **NFR-MX-1…3** / **NFR-MST-1**
+> (§4.10).
+> **Status of the contract as a whole (2026-12-10): delivered in slices, not accepted.** In the tree:
+> per-track stereo meters (`a0e89e8`), the master limiter as a **real master plugin** (`b18653b`,
+> `2e05e6c`, `07d6bcf`, with `cab5889` adding the `LIM`/ceiling controls), stems track selection +
+> export progress/cancel (`8fab97a`, `b59c00c`) and per-track gain staging (`87fbea5`, `d00d027`,
+> `8fce810`). Still open: the master plugin-chain API/UI for **user** plugins (R4-3), region as scope
+> (R4-5), the FR-LIM-3/4 indication items (R4-8), link-pair UI (R4-2) and the acceptance runs on real
+> sessions. The R4b delta `915bb86..94d5906` was **`approve`d** (§7.2) — the R4b *code* is accepted,
+> the stage acceptance (R4b-6) is not. The tasks below are the plan's; the
+> requirement IDs are the target, and the plan task **R4-6** (curated plugin set) is really **R5**
+> (FR-MM-15 is scheduled in R5 by §9).
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R4-1 — per-track stereo meters | FR-MM-7, **FR-MET-1…3** | **delivered** (`a0e89e8`) — `MixerPanel` draws **two bars per strip** (L and R, per-channel peak hold and clip); the old single `max(L,R)` bar is gone. A mono track simply reads one channel. Not recorded: a measurement on a real stereo session |
+| R4-2 — link-pair UI | FR-MM-5, FR-MM-6 (model), **FR-MX-4** | open — model only (§4.1 п. 3) |
+| R4-3 — master plugin chain API + UI | FR-MM-8, **FR-MX-5** | **open** — the master-chain UI/API for **user** plugins is absent: `Session::insertPlugin` takes a `trackIndex` only (`Session.h`), `PluginBrowser` targets audio tracks and has no «Master» entry, and there are no master slots / order / bypass UI. The built-in limiter in the Edit master list belongs to **R4-8 / FR-LIM-1 / FR-CAP-27**, not to this task |
+| R4-4 — per-track chain ordering, bypass, failed-plugin indication | FR-MM-2 | open |
+| R4-5 — region as scope: focus, solo, next/prev marker, zoom-to-region | FR-MM-4, FR-CM-2 (UI half), **FR-MX-7** | open — markers/regions are **drawn** since `87aa730` and **authored** since the markup stage (FR-CM-8, §5.4h), region-as-scope is not; `TimelineViewState::zoomToRange` exists, no action |
+| R4-6 — curated plugin set + mixing guide | FR-MM-15, NFR-L-5 | open — **scheduled in R5** by §9 (plan task numbering only) |
+| R4-7 — R4 tests + review | — | open |
+| **R4-8 — master limiter (master plugin)** | **FR-LIM-1…6**, NFR-MST-1 (ceiling), FR-CAP-27 (off = 0 dBFS, on = ceiling, bypass in render) | **partial** — delivered: the protection is a real master-plugin in the Edit graph (last in the chain), `LIM on` = user ceiling (default **−1.0 dBFS**, 0…−6), `LIM off` = hard **0 dBFS** limit, **bypassed in every offline render** (`2e05e6c`, `07d6bcf`; tests `master limiter plugin clamps the real output`, `limiter is bypassed during offline render`, `limiter plugin is recreated for every Open/New`). **Open (FR-LIM-3/4/6):** the GR read-out is a single text value with a 0.5 s max-hold decay (`MonitorLimiter.h`), there is **no «active» lamp** and no separate «current vs max-hold», the «heavily limited» warning (GR > 6 dB for 2 s) is not implemented, and the state lives in the **Edit state**, not in `studio/notes.json` as FR-LIM-6 words it |
+| **R4-9 — strip semantics audit + monitor mute** | **FR-MX-1…3, FR-MX-6** | **partial** — the fader law (`FaderTaper.h`: −40…+6 dB linear-in-dB, mute detent), the pan range (−1…+1, engine default `PanLawLinear`) and explicit-vs-solo mute are delivered; the **monitor-mute separation** and the frozen-contract notes in the UI are not |
+| R4-10 — export selected tracks + progress/cancel | **FR-MX-8**, FR-MM-12 | **delivered** (`b59c00c`, with `8fab97a`) — stems selection dialog (per-track toggles, All/None, indices unit-tested), progress bar and `Cancel` wired to `WavExport::Handle::getProgress()/cancel()`. Note: the plain session/region export still starts without a progress window; the 18-channel acceptance run is not recorded |
+
+### 5.4b R4b — routing matrix (model delivered; UI not started)
+
+> **Contract (spec 1.12.0; FR-RTM-4 amended by 1.14.0 with the v1 delivery facts — single input tap,
+> `MON` bus as the intended only input-monitoring path):** [`STUDIO_SPEC.md` §3.15](STUDIO_SPEC.md#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)
+> — **FR-RTM-1…17**, owner decisions **D32** (routing) and **D33** (storage). Three layers:
+> **sources** `IN 1..N` (scaled to the device — 18 on the XR18, not a ceiling; name/role + trim) and
+> `TRK 1..N` (clip + fader/pan), `BUS` later; **receivers** `REC` (one file per channel), `MON`
+> (monitor bus), `MAIN` (master sum), `EXPORT` later; **rules** `IN→REC` (any input → any record
+> channel, **one source per channel**, `post-trim`), `IN/TRK→MON` (any combination, per-source level
+> −60…+6 dB step 0.5 + separate mute, input `post-trim`/`post-fader`, track `post-fader`),
+> `TRK→MAIN` (all tracks post-fader/pan + master limiter). **One application of gain** (FR-RTM-17):
+> with `post-trim` the input fader is not applied, with `post-fader` it is, and the cell level is
+> added exactly once. `TRK→MON` **and** `TRK→MAIN` at once is intended (headphones vs mix).
+> **Duplicate sends are refused by the model** (`rejected: duplicate-send`) while one input may feed
+> two tracks (duplicate take, R2b; two armed tracks = two files, a **warning/badge**, not an error).
+> **Lists are the primary UI**: `→ Rec` / `→ Mon` (+ level) and a **read-only `IN NN`** in the Inputs
+> rows; `TRK N` + the **single `Input ▾`** (the only `IN→TRK` editor — the duplicate `→ Track ▾` was
+> removed by owner decision 2026-12-11, spec 1.14.1), `New track from this input`, fader/pan, `Arm` in
+> the track row; a compact
+> Audacity-like **Monitor panel** (sources + level/mute + overall level), and a **«Routing» tab** as
+> the overview matrix (three tables, tap dots `post-trim` green / `pre-fader` yellow / `post-fader`
+> blue + legend at the panel bottom, default tap, presets `Concert 18ch` / `Overdub 1 mic` /
+> `Board L/R` — the last one is two mono tracks + a link pair, not a stereo track). State is
+> **`routing.sends[]` as an Edit-state custom ValueTree property — the single source of truth**;
+> `studio/notes.json` is only an audit copy (D33). Recording is verified pre-fader (mute/solo/faders/
+> monitor level never change the file); Monitor is never auto-enabled and the studio **never** writes
+> to the console (no OSC/MIDI/network). **Delivery status (2026-12-10): model, persistence, presets,
+> the input `MON` bus and the review fixes are in the tree** (`7691d63`, `c25ebf8`, `660b3fa`, and the
+> fix packages `915bb86` on top of `71a1244` and the delta fixes in `94d5906` — §7.2); the **whole UI half is not started** (lists, Monitor panel,
+> Routing tab) and `TRK→MON` audio does not exist yet. The delivered per-input machinery (trim
+> FR-CAP-25, live meters FR-CAP-23, monitor safety FR-CAP-19/26, output protection FR-CAP-27 — master
+> plugin, off = 0 dBFS / on = ceiling) and the
+> Epic 3 `RoutingPanel` (renamed to **`Outputs`**, FR-RTM-12 keeps the name «Routing» for the matrix;
+> spec 1.14.0) are reused, not replaced.
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R4b-1 — model `routing.sends[]` (edit state, D33) + presets | **FR-RTM-1…3, 5, 6, 14, 16, 17** | **delivered** (`7691d63`, `c25ebf8`, `660b3fa` + fix package `915bb86`) — `RoutingModel` (`Receiver{REC,MON,MAIN}`, `SourceKind{Input,Track}`, `Tap{PostTrim,PreFader,PostFader}`), validation + `rejected: duplicate-send`, defaults (`REC` 1:1, `MAIN` all tracks, `MON` empty), presets `Concert 18ch` / `Overdub 1 mic` / `Board L/R`, persistence as `rrsRouting`/`rrsRoutingPresets` Edit-state properties, empty routing preserved, **track-insert shifting + default `REC`/`MAIN` cells**, **strict `fromVar`** (a missing `enabled` loads ENABLED; junk is an error that falls back to defaults with a warning; duplicate input numbers are de-duplicated) and the **audit copy for a concert project and for a live recording session** (`notes.json.routing = {sends, preset, changedAt, source}`, rewritten on every change incl. `pruneRoutingToModel`; a live session goes through `writeConcertRecordingNotes()`, which merges the routing block, the channel map, `pair_*` link groups and `inputTrackModel` — `94d5906`, row R4b-8) |
+| R4b-2 — Monitor bus with tap points, per-source levels and the single-gain invariant | **FR-RTM-4, 7, 8, 11, 17** | **partial** — the `MON` bus exists for **inputs**: `InputTap` sums the enabled `IN→MON` cells (trim × cell level) in `routing::writeMonitorBlock`, per-source `gainDb`/`mute` in the model on the frozen −60…+6 dB / 0.5 dB grid, gated by the monitoring flag **and** the take gate; the tap is **deterministic** (every output channel overwritten every block — zeros when off, gated or closed; B1 fixed, §7.2) and the device monitor is **off inside the `configureTracks` pass** since `94d5906` (`enforceDeviceMonitorOff()` stays as a backstop; B2 closed, §7.2). **Open:** `TRK→MON` audio (no send plugin/ring buffer) and the overall monitor level (FR-RTM-11). The input tap is `post-trim` **by contract** (v1, spec 1.14.0) — `post-fader` for an input arrives with the input fader/FX stage, so it is a planned step, not a gap |
+| R4b-3 — list UI in the Inputs rows and track strips | **FR-RTM-10** (with R4b-2 for the Monitor controls) | **input rows delivered (S1, `5a5a04c`, review fixes `52dc88a`) and reworked in `cb97db9`** — `Rec` / `Mon` (+ level, −60…+6 dB, step 0.5) and a **read-only `IN NN`** in every input row; the duplicate `-> Track` is **gone** (`cb97db9`, owner decision 2026-12-11) and the `IN→TRK` choice lives **only** in the track row (`TRK N` + `Input ▾`, FR-RTM-10, spec 1.14.1); rows are **40 px** (two 20 px lines) and every combo popup row is **20 px** through `BrandLookAndFeel` (`getOptionsForComboBoxPopupMenu` → `withStandardItemHeight (20)`, FR-RTM-10) with **no per-component LookAndFeel**; at the 280 px panel that is **5 full rows** — a known UX compromise, compact mode is an **S2** candidate; `src/ui/RoutingListModel.{h,cpp}` (pure state/step helpers), a thin live API (`Session::updateRoutingSend` / `updateMonitorLevel` / `persistRoutingState`), one persist per drag, disabled cells keep their place and can be re-enabled, tooltips state honestly that recording still follows the arm; **review approved (`d46fa2c`)**; the P0 package `cb97db9` (panel rebuild, empty-model persistence, `engineItemID` pruning, save on mouse-up; plus the timeline-follow fix) is **`approve`d on `8ed2175`** (delta review of `cb97db9..8ed2175`: M1/M3/M4/M7 closed in `8ed2175`, M2 in `97b29d7`; §5.4i) and the build is installed by the owner. **Open:** `Monitor on/off + level` in the track strip (S4), the compact Monitor overlay (S2), the Routing tab (S5). **Until S4/S2 the input-row `Mon` cell is the only way to get a `MON` cell besides the `Overdub 1 mic` preset** (build consequence, not a defect) |
+| R4b-4 — «Routing» tab: three tables, tap dots + legend, default tap, presets | **FR-RTM-12, 14** | open |
+| R4b-5 — tests: «file independent of monitor/faders», «duplicates refused / duplicate take warns», gain invariant, persistence round-trip | **FR-RTM-6, 9, 14, 17** | **partial** — unit tests cover the model (duplicates, gain-once, prune **and insert** shifting, corrupt/partial JSON, de-duplicated defaults, MON grid) and integration covers Edit-state round-trip, «empty routing survives save/open», the deterministic MON write (buffer-level, through the real tap: off = zeros, no accumulation, on→off leaves nothing), `close()` silencing `MON`, the single monitoring path (device monitor forced off in the exercised path, `MON` bus on, gate covers the bus), routing following a track insert / a new input, the audit copy for ordinary sessions, concert **projects** and **live recording** sessions (`94d5906`), off-grid MON levels **snapped** on load instead of dropping the cell, `setRoutingModel` validating its input (headless path keeps FR-RTM-6), `remapTrackSources` for a middle insert/remove, and `prune` rewriting the copy; **open:** the byte-identical «record is independent of monitor/faders» test on hardware (FR-RTM-9) and the XR18 acceptance (R4b-6). The S1 package adds **headless routing invariants**: Rec/Mon persistence round-trip, a duplicate send refused, and «enabling a `MON` cell does not switch monitoring on». |
+| R4b-6 — acceptance on the XR18: overdub (1 mic) + concert (18 ch) | FR-CAP-25/26, **FR-RTM-3/4/9/13** | open — owner + qa; the same hardware session that produced the R2b/P0 findings |
+| R4b-7 — docs + review | — | **closed** — review chain `7691d63..660b3fa` (`changes requested`) → `915bb86` → `94d5906` (**`approve` on `94d5906`**, two delta rounds, no blockers/majors left; the follow-up cleanup package `55de332`+`3c2e925` — CTest 12/12, CI `48649607253` — is **`approve`d on `3c2e925`**, and the hygiene package `0832ac5` is **`approve`d on `0832ac5`** with seven minors carried as follow-ups — §5.4b «R4b follow-ups»). Remaining doc work (`USAGE*` routing section) belongs to the UI package (R4b-3) |
+| **R4b-8 — audit copy for a live recording session (FR-RTM-14)** | **FR-RTM-14** | **delivered** (`94d5906`, review passed) — `writeConcertRecordingNotes()` (the full recording writer) merges `routing` + the channel map + `pair_*` link groups + `inputTrackModel`, and is called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation. Concert **projects** were covered by `915bb86` |
+| **R4b-9 — `REC` → take writer (FR-RTM-3)** | **FR-RTM-3** | **open — next package after S1.** The `REC` cells are accepted by the model and shown/edited in the Inputs rows, but the **take writer does not read them**: recording still follows `Arm` / `IN→TRK` (the S1 UI says exactly that in the `Rec` tooltip). Until this lands, «one source per record channel, `post-trim`» is a routing model contract, not the recorder's behaviour; the arm path and its byte-identity guarantee (FR-RTM-9) are unchanged |
+
+#### R4b follow-ups — known minors from the `0832ac5` review, accepted for now
+
+The delta review of `3c2e925..0832ac5` approved the package but listed seven minors in the audit-copy
+backup path and the skip classifier. They do **not** block S1 (the routing lists) and are **not
+fixed** — they are recorded here so nothing is silently dropped. Deferral reason: the `.bak` policy of
+the audit copy needs a separate decision on the time base and rotation, and the classifier/test nits
+do not change behaviour.
+
+| # | Minor | Requirement |
+|---|-------|-------------|
+| 1 | Backup names are built from **local** time (`juce::Time::formatted`), so a DST fall-back can invert the order and the "keep newest 5" rotation may delete the wrong backup | **FR-RTM-14** (audit copy) |
+| 2 | The backup is **fail-open**: a failed `copyFileTo` only logs `dbg()`, while the warning says the file "was backed up" | **FR-RTM-14** |
+| 3 | `warnings` are **not carried over**: a foreign unreadable sidecar loses that block on rewrite (it survives in the `.bak`) | **FR-RTM-14** |
+| 4 | Backup names can **collide within one second** | **FR-RTM-14** |
+| 5 | **Test gap**: "rotation keeps the newest 5" and "no file → no `.bak`" are not covered | FR-RTM-14 (tests) |
+| 6 | **Asymmetry**: `writeStudioNotes()` (an imported project) still overwrites the sidecar with **no backup and no merge** | **FR-RTM-14 / D33** |
+| 7 | Nits: an unreachable classifier marker, `finish()` noise in the unittest, and an imprecise commit message about the mid-pass assertion | — (cosmetic) |
+
+#### Post-approve follow-ups — `d46fa2c` review (NEW-1…NEW-6), **not fixed**
+
+The delta review of `97ecc83..d46fa2c` gave **`approve`** and listed six items that did **not** block
+the install. None of them is fixed here; a **small package is in progress**.
+
+| ID | Finding | Requirement |
+|----|---------|-------------|
+| **NEW-1** | `MainComponent::performClose` shows "Session closed." after `session.close()` and never reads `lastError`/`studioWarnings`, so a **failed deferred flush is invisible** to the user (the edit is already lost) | **FR-RTM-14** (auditability/durability of the audit copy) |
+| **NEW-2** | `createOrOpenEdit` ignores the flush result and its trailing `clearLastError()` wipes the reason | **FR-RTM-14** |
+| **NEW-3** | The no-op branch of `onInputMon` has no test | tests for **FR-RTM-11** |
+| **NEW-4** | The `hasWriteAccess()` pre-check can refuse a writable SMB/ACL share (the project root may live on a share) — try `save()` first | **FR-RTM-14 / D33** |
+| **NEW-5** | `saveAs()` does not clear `routingSavePending` (one redundant rewrite) | **FR-RTM-14** |
+| **NEW-6** | The "five rows" wording in a test disagrees with `InputTrackLayout.h` | tests |
+
+### 5.4h Markers and regions — rendering, authoring and the ruler drag **delivered**, region scope open
+
+**Delivered.** `87aa730` paints imported cm markers/regions on the ruler and the lanes (at that commit
+the timeline only displays them; a flag click moves the playhead); the **markup stage** (`9a11826`,
+`43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`) adds **authoring** — FR-CM-8 — through the
+`Markup` list panel and the `Session` API, with the audit copy in `<cm-project>/studio/notes.json`;
+`a90782e`/`a1e4077` add a **drag on the ruler** (owner decision 2026-12-14, FR-CM-8 revised in spec
+1.14.3).
+
+| Item | Requirement | Status |
+|------|-------------|--------|
+| Marker/region **rendering** (`ui/MarkerLayout.h`, ruler + lanes, 5 px flag hit) | FR-CM-2 (import half) | **delivered** (`87aa730`) |
+| Marker/region **authoring** — create at the playhead / from the selection, inline name+time edit, delete from a row, click a row → playhead (`src/ui/MarkerListPanel.{h,cpp}`, pure `src/ui/MarkerListModel.h`) | **FR-CM-8** (`STUDIO_SPEC.md` §3.9.2) | **delivered** (`9a11826` … `7d2bf2a`; **`approve` on `7d2bf2a`**, owner acceptance pending) |
+| Marker/region **drag on the ruler** — a point's flag moves it, a region's edges resize it, a region's body moves it; a still click still seeks, empty-ruler seek/scrub and `Shift`+drag unchanged (`ui/Timeline.cpp` over `Session::begin/update/endMarkerDrag`, hit-test in `ui/MarkerLayout.h`) | **FR-CM-8** (spec 1.14.3) | **delivered** (`a90782e`, `a1e4077`; **`approve` on `a1e4077`**, gate 2 **12/12**) |
+| Marker set **persisted** in the Edit (`.tracktionedit`) and **audited** in `studio/notes.json` — `markers` from the **Edit**, `importMarkers` the import snapshot, `markersWrittenAt` UTC | FR-CM-4, FR-CM-8 (D27/D33) | **delivered** (`c255fa5`, `7d2bf2a`) |
+| Marker/region **scope** (focus, solo, next/prev, zoom-to-region, render by region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
+
+**What was fixed along the way:** the audit copy used to be written from the *import* (`StudioProject::
+getMarkers()`), so authored markup never reached it — `c255fa5` writes it from `Session::getMarkers()`
+and keeps the manifest's `edits.markers` as `importMarkers`; `lastError`-carrying refusals leave the
+session untouched; a region needs **≥ 1 sample** and the API gate and the panel's disabled button use
+the same predicate; rows are ordered by `(startSeconds, markerId)`; `setMarkerTime` moves a region
+keeping its length (`keepLength`) and a point stays exactly one sample; `getMarkerRevision()` is split
+from `sessionSerial` (authoring no longer moves the session identity, and undo/redo/close do move the
+revision, so the timeline's marker cache cannot keep stale rows); `7d2bf2a` stamps `markersWrittenAt`
+in real UTC (`t − offset`) and validates the CLI times **before** opening anything.
+
+**Ruler drag (`a90782e`, `a1e4077`).** The gesture is `ui/Timeline.cpp` over three `Session` calls:
+`beginMarkerDrag(markerId, fromEnd)` opens **one** `UndoManager` transaction named `Move marker` /
+`Resize region`, `updateMarkerDrag(start, end)` applies the geometry **without touching the disk**
+(no save, no audit write, no change message — the ruler and the lanes repaint off
+`getMarkerRevision()`, because a change message rebuilt the mixer and the `Markup` rows at
+mouse-move rate), and `endMarkerDrag(commit)` does **one** `save()` + one audit write (or, on `Esc`,
+rolls that one step back and writes nothing). The session keeps the **marker id and the press-time
+geometry, never the clip**, so close/open/undo/redo drop an unfinished drag; `Timeline::keyPressed`
+routes `Esc` to the ruler while a drag is open, and a ruler that goes disabled mid-gesture cancels
+instead of persisting. A press keeps the **grab offset** (5 px capture zone shared with
+`markers::hitTest`, 3 px drag threshold), so the flag/edge never jumps under the cursor; a press that
+never passes the threshold is a plain seek on release (a region **body** click seeks at the pointer).
+Clamps: start ≥ 0, a region keeps ≥ 1 sample of span, a region **move** keeps its length, a point
+stays exactly one sample. The hit-test (`MarkerLayout.h`, still **rendering + hit-testing only**)
+offers a flag first, then region edges (start before end on a tie), then bodies, nearest wins; an
+edge whose time lies outside the window is **not hittable** (no blind editing), a region thinner than
+**10 px** offers no body (its edges still grab it), and a region that started left of the window has
+no reachable left edge.
+
+**Limitations of the drag (verified in the code).**
+- A drag past the window edge **stops at the edge**: there is no auto-scroll while dragging.
+- The `Markup` panel shows the new time only **after the mouse is released** (deliberate: the rows are
+  rebuilt from a change message, which a live drag does not post).
+- `Esc` rolls the single step back **through `UndoManager::undo()`**, so the cancelled drag stays on
+  the **redo stack** — a later redo restores the position the user cancelled (known behaviour, not a
+  contract).
+- The gesture exists on the **ruler only**; lanes keep their clip gestures (Epic 4).
+
+**Review and gates (2026-12-14).** Independent `code-reviewer`, every verdict pinned to a commit:
+`a90782e` — **`approve with comments`** (⚠1 a change message on every mouse move, ⚠3 a phantom
+`lastError`, ⚠4 the grab offset — **all closed in `a1e4077`**; ⚠2 `Esc` leaves the cancelled step on the
+redo stack — **accepted as known behaviour**); `a1e4077` — **`approve`**. The same review round covered the
+meters/inputs package `110747d`/`3c981de` — §5.4i. Gate 2 ran on `a1e4077` (its
+code is identical to the docs HEAD `7a4789e`; tree copied with `rsync -a --no-times` into an isolated
+directory, HEAD verified by sha256): **Release 12/12, ASan 12/12**, 10 target TUs recompiled in both
+configurations, Release 270 s / ASan 281 s. **CI (gate 4) and the owner's acceptance (gate 5) stay open.**
+
+**Case counts — measured on this tree** (macOS Release, local smoke; canonical numbers are the Linux gate 2
+`ctest` 12/12): unit **167 cases / 26 462 assertions**, integration **215 / 4 410**, 0 failed and
+0 skipped in both. Filters: `-tc="marker list:*"` → **8 / 115**, `-tc="markers:*"` → **3 / 79** (unit);
+`-tc="markup:*"` → **23 / 612** (integration, was 20 / 375 before the drag).
+
+**Headless (layer H).** `--open-project <dir> --add-marker <seconds>` / `--add-region <start:end>`:
+**seconds only** (the panel's `MM:SS` grammar is deliberately not the CLI grammar), each flag is one
+Session API call and one undo step, and the combination with `--verify` is a usage error (**exit 2**);
+a malformed value is exit 2 **without opening or writing** the project. `--verify` stays read-only and
+**accepts a marked-up session**: every *import* marker must still be represented in the engine with the
+same kind and start **and end** within ±1 frame, the label is not compared, and extra authored markers
+are fine (`tests/check_open_project_verify.py` covers authoring + the subsequent verify).
+
+**Limitations (verified in the code).**
+- `--verify` on a session where an imported marker was **moved or deleted** is *legitimately red* —
+  it re-checks the import against the engine, not the authored set.
+- The undo contract is per **action**, not a batch: eight `--add-*` flags are eight undo
+  steps.
+- `markersWrittenAt` is a write stamp, not a schema version: files written before it existed read as an
+  empty stamp (backwards compatible).
+- Region-as-scope is untouched by this stage (§4.1 п.1): focusing, soloing, metering and rendering
+  **over** a region remain R4-5 / R6.
+
+**Tests (no new CTest — `grep -c add_test CMakeLists.txt` stays 12).** Unit `-tc="marker list:*"` →
+**8 cases / 115 assertions**; integration `-tc="markup:*"` → **20 cases / 375 assertions** (authoring
+lands in the Edit with the right kind/bounds, one undo step + redo per action, save/close/reopen P8,
+Cyrillic names, `(time, id)` order, non-finite/negative/over-long refusals, a clip undo bumps only the
+marker revision, a concert session stays read-only, `notes.json` audits the Edit and keeps the import
+snapshot); both green in the local macOS Release run on `7d2bf2a`. Gate 2 passed on `7d2bf2a`.
+
+The drag added six cases — `markers: the ruler hit-test grabs flags, region edges and bodies` and
+`markers: a drag keeps the grab offset, so a flag never jumps` (unit, `tests/test_studio.cpp`), and
+`markup: one ruler drag is one undo step, one save and no per-update write`,
+`timeline: a marker drag moves it, a still click seeks and Shift keeps the selection`,
+`markup: a ruler drag repaints through the revision, not with a change message` and
+`markup: a ruler drag refreshes studio/notes.json once, at its end` (integration,
+`tests/test_integration.cpp`). Counts of this tree are in the «Review and gates» block above (`markup:*`
+now **23 cases / 612 assertions**).
+
+**Authoring is allowed inside a concert session** (owner decision 2026-12-13): the concert session *is* a
+studio session, and the studio is the source of the authored marker set. The earlier objection — that the
+cm project would then be **derived from the studio process** instead of a read-only input — is settled by
+D27/D33 as they already stand: `record.json` / `journal.jsonl` / `audiofiles/` stay read-only (`FR-CM-3`)
+and authored markers are persisted in `studio/` (`FR-CM-4`), never written back into `raw/`. What remains
+of the stage is the **owner's acceptance** on a packaged build (§5.4 of
+[`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)) and the region-as-scope work of R4-5.
+
+### 5.4i Inputs/Tracks panel — P0 package **`approve`d** (`8ed2175`), P1/P2 open
+
+The panel is not a spec stage of its own; it carries FR-RTM-10 (`IN NN` / `TRK N`, the one
+`IN → TRK` selector) and the R2b model UI. **P0 package `cb97db9`**: rebuild on session open/close
+and on bottom-panel switch, the 20 Hz tick leaves no stale rows, an emptied model persists, an
+unreadable model falls back to the studio default, phantoms are pruned by `engineItemID` (and, since
+`99a5f16`, unbound rows with no live engine track — protected by the recording/apply guard and by the
+concert-session early return), the duplicate input-row `-> Track` is gone, and model edits save on
+mouse-up/discrete action; the same
+package also fixed **timeline follow** (a zoom/pan during a take adopts the operator's span and keeps
+following the head, `followSuppressed` removed). Input meters cover **every** channel of every device
+(`0e2c47b`).
+
+**Play-back meter rule, honest arm, manifest input numbers (`110747d`, comment in `3c981de`).** Three
+drift fixes from the installed build, covered by four integration cases and one unit subcase.
+
+- **A strip in playback shows the track's output.** `MixerStripMeter::readStrip` paints
+  `Session::peekTrackMeter` unless the track is an **input** strip that is **armed on a mapping the
+  device really covers** — `layout != InputLayout::None`, `getNumInputChannels() > 0`,
+  `getTrackInputProblem(trackIndex)` empty, `isTrackArmed(trackIndex)` (`MixerStripMeter.cpp`
+  `metersLiveInput`). Only then does it paint the live hardware input (`peekInputMeter`, channel trim
+  already applied by the raw tap). The master bus is untouched (`masterReading`). Before this, every
+  input strip was a voltmeter, so a concert session opened for mixing showed dead strips on silent
+  record tracks and hid a muted track's silence (owner decision 2026-12-14: "микшер — выход трека в
+  плейбеке, вход — только при записи").
+- **An arm the engine refuses stops lying.** `applyInputTrackModelToEngine` used to keep the model's
+  `armed` when `setTrackArmed` refused (the chip looked live, nothing was captured, and every later
+  apply re-armed the same dead input). Now the refusal **rolls the intent back** in the model — together
+  with every model track on that same dead input, because a duplicate take needs the same channel — and
+  reports the concrete planner verdict («Input channel 2 is not available: the current device has only
+  1 input.») through `lastError`/the panel notice, so the notice and the chip can never disagree. An
+  **asynchronous device rebuild** is not a refusal and does not roll anything back.
+- **Concert inputs keep the manifest's hardware numbers.** `StudioProject` now reads
+  `channels[].hardwareInput`; `InputTrackModel::concertPreset(const std::vector<int>&, roles)` builds the
+  rails over the **real 1-based device channels**, so a console feeding `1..10, 14` (`efir_mic` on
+  channel 14) yields inputs `1..10` and `14` instead of `1..11` — the channel plan opens **14** channels
+  on an 18-channel card and the `efir_mic` track records channel 14 (engine index 13), not 11.
+  `repairLegacyConcertInputs(hardwareInputs)` re-points a model stored by the old identity preset
+  **on open** (idempotent: only when the model is provably that preset's output — one input and one
+  track per session channel, both numbered `1..N` — and the manifest really differs, so an edited model
+  or a genuinely 1:1 session is never touched) and adds the studio warning «Input numbers were taken
+  from the session manifest…».
+
+**Follow-up (verified in the code, not fixed):** a **first** import of a concert project with no
+`studio/` still seeds `studioDefault(2)` — `createOrOpenEdit` seeds it while the concert tracks do not
+exist yet (`isConcertRecordingSession()`/`hasPlaybackOnlyTracks()` are both false at that moment), so the
+`inputTrackModel.isEmpty()` branch that would `adoptConcertInputModel(hardwareInputs, roles)` is skipped,
+and the later `repairLegacyConcertInputs` correctly no-ops on a studio default. The panel therefore shows
+the two-input studio default on that first open, and the manifest numbering reaches the model only
+through the recording path or a re-open of a model that was built that way.
+
+**Review of this package (2026-12-14).** `110747d` — **`approve with comments`** (no blockers): the
+then-stale `MixerPanel.cpp` comment was closed in **`3c981de`** (**`approve`**), the `EPIC8_GAPS.md` strip
+rule drift in `7a4789e`, and the third point stays a **follow-up**: `repairLegacyConcertInputs` rewrites the
+input rails only — it **does not touch the routing matrix** (the stored `routing.sends[]` keeps whatever
+the old model left there), and nothing guards the window where the **device map changes** while the repair
+runs (a stored model re-pointed during a device rebuild is untested). Gate 2 for the package ran on
+`a1e4077`, see §5.4h.
+
+The review of `2145a60..cb97db9` returned **`changes requested`** (the first write-up named M1/M2/M3). The delta review of
+**`cb97db9..8ed2175`** gave **`approve` on `8ed2175`** — no blockers, no majors: **M1/M3/M4/M7** are
+closed in code (`8ed2175`) and **M2** (spec/USAGE divergence) in the docs commit `97b29d7`
+(`STUDIO_SPEC.md` **1.14.1`, FR-RTM-10 rewritten, `USAGE*`). Gate 2 (Linux, the agent's report):
+Release **12/12**, ASan **12/12**.
+
+**Night fix after the owner's reports (`99a5f16`, `0a3d9ee`) — `approve` not given, delta review
+`8ed2175..0a3d9ee` in progress.** Two regressions of the `cb97db9` package, both reported by the owner on
+the installed `8ed2175` build, plus the phantom-row gap behind them:
+
+- **Time zoom did nothing** (`Cmd/Ctrl+wheel`, `+`/`-`, Home/Fit). The settings key `ui.timelineView` is
+  **global**, not per session: the span fitted in the 5 h 15 min concert session
+  (`span = 18905.6621… s`) was restored when a 37.9 s session was opened, and `timeline_view::clamp()`
+  capped the span only at the 6 h hardware limit — the session stayed a ~2 px sliver, where one 1.5× key
+  step or a wheel notch is invisible. `clamp()` now caps the **span** at the session content end
+  (`max(len, 10) * 1.05`): "fit the whole session" is the widest useful view, a carried-over span
+  collapses to a fit, zooming out stops at the fit (`0a3d9ee`). The same keys also required the
+  arrangement itself to own the keyboard focus at that point; transport and time zoom now work with **any
+  non-text control** focused — a writable `TextEditor` keeps its own keys. The clip shortcuts
+  (`Delete`, `S/D/L/F`) took the narrower gate of `0a3d9ee` (arrangement or the status line), which the
+  review then found wrong — see the `0142bac` block below.
+- **Input VU meters dead below the fold.** `cb97db9` wrapped both the 20 Hz widget sync **and**
+  `setMeter` in the viewport filter, so a row outside the visible area was never fed and stayed at
+  −100 dB while its channel carried signal (headless repro on 18 rails: a visible row read −7.96 dB,
+  row 15 = hardware `IN 16` never reached `setMeter`, `calls=0`). The level is read for **every** row on
+  every tick; only the heavier widget-state sync stays filtered (`0a3d9ee`).
+- **Phantom model rows.** A delete reconciled the model by `engineItemID`, else by the **pre-delete
+  ordinal** — and a delete shifts the ordinals, so it removed the wrong row or none, leaving phantom
+  tracks in the panel while the timeline showed one lane. `99a5f16` closes the gap: after
+  `syncModelWithEngineInputTracks()`, an **unbound** row (no `engineItemID`) has no live engine track at
+  all, so it is pruned too — except while a take rolls or an apply is queued (`isRecording() ||
+  pendingModelApply`), and **concert sessions keep their rails** (`prunePhantomModelTracks()` returns
+  early for `isConcertSession()`/`isConcertRecordingSession()`).
+
+Gates for `0a3d9ee` (Linux, the agent's report): Release **12/12**, ASan **12/12**, unit **153** /
+integration **182** (`99a5f16` alone: 12/12, unit 152 / integration 181). The build is assembled and
+installed by the owner **before** the review (owner's decision, live concert): local
+`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 302 099 B**), dmg sha256
+`c0f57d036cb722b684b726b4002baa6d8366fac853104bbb51b4a6e43df8678d`, bundle binary sha256
+`375c5a4fabc5bb9a23a6044921264592cc275ce1da09dee1c457b1e053f8287a`, version **0.1.3**, ad-hoc
+unsigned, quarantine removed, `/Applications/raw-radio-studio.app`; data (`~/Library/raw-radio-studio`,
+`~/concerts`) untouched. Previous installation (`8ed2175`): dmg (**14 147 769 B**)
+`abdd478bfbb05689a04a77c305f2841ad6042219dee8c150f83d5dcb2f883a35`, binary
+`e7ee361e0863906a0496a45ec27779ab8efd0e39f55b4439720cd69f6c82ba05`; before that (`db4e99b`): dmg
+`ae7fd4f02be2aa5f4c210443be1847bca04f1d7adab4e0c71d6fef76daa74038`, binary
+`829c07082aba336b94510396d608e655b3c54155a1304fef9f537c251e0e72f1`.
+
+**Hotkey-gate fix `0142bac` — D1/D2 of the `0a3d9ee` review, `approve` not given, delta review
+`0a3d9ee..0142bac` in progress.** Both regressions came from the same root — the focus kind was guessed
+from one `dynamic_cast<juce::TextEditor*>` instead of being classified, while the status line had become a
+read-only editor (`ecb5fba`). **D1**: `textFieldHasFocus` caught the status line itself, so
+`transportHotkeysAllowed` was false there and `Space/R/A/Home/±/Z` were dead although `USAGE*` promise they
+work (a read-only `TextEditor` consumes only `Cmd+C`/`Cmd+A`). **D2**: `clipEditHotkeysAllowed` still
+admitted the status line, and that same pass-through meant `S`/`D`/`L`/`F` really split / duplicated /
+looped / crossfaded the selected clip while the engineer was selecting an error to copy. The rule moved to
+`src/ui/HotkeyGate.h` (`gates(Focus, pianoRollVisible)`, juce-free, header-only — no CMake change):
+transport = any focus except a **writable** text field (arrangement, buttons, combos, Inputs rows, status
+line), clip edits = the arrangement alone, both closed while the piano roll is open. Covered by
+`tests/test_studio.cpp` "hotkey gates: the status line keeps transport/zoom but never clip edits"
+(**16 assertions**). `Cmd+Delete` keeps the wide transport gate (owner decision); the rolling take is
+refused by RT-9 in `deleteTrackAt()` and again in `Session::removeAudioTrack()`. Gates (Linux, agent's
+report): Release **12/12**, ASan **12/12**, unit **154** / 6195 assertions (Linux + local macOS fast set);
+the integration case count was not reported — **needs a run**. Installed build (owner, before the
+review): `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 302 511 B**), dmg sha256
+`bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e`, bundle binary sha256
+`6e3a9115e8800dcb64d3308ef2abb2a82ed86ec1642e0a6735c4dd14924414fc`, version **0.1.3**, ad-hoc unsigned,
+quarantine removed; previous installation (`0a3d9ee`) kept above.
+
+**Follow-up minors of the last two reviews — not fixed** (a separate package; `HANDOFF_MIX_MASTERING.md`
+§5, queue 2):
+
+- **hotkey-gate review**: **D3** — `Cmd+Delete` still sits behind the wide transport gate (owner decision,
+  but the gate is broad); **D4** — prune inside a concert session located outside `studio/`;
+  **D5** — the guards around the gates have no tests; **D6** — carried in the review verdict, not restated
+  here; **D7** — `timeline_view::updateFrame` is used only by the tests, the GUI does not call it;
+- the M1 test exercises the **adopt** branch, not the **prune → recreate** round trip;
+- `applyInputTrackModelToEngine` does not check that the identity target is an **input** track (no
+  `isMidiTrack`/`isInputTrack` guard);
+- the M1 rationale comment is imprecise;
+- **M4 and M7 have no tests**;
+- a **convert → restore round trip loses non-default sends** (`TRK→MON`).
+
+| Item | Requirement | Status |
+|------|-------------|--------|
+| P0 — panel rebuild on open/close/panel switch and after a track is removed; empty model persisted; unreadable model → studio default; save on mouse-up/discrete action | FR-RTM-10, R2b | **delivered** (`cb97db9`), **`approve`d on `8ed2175`**; build installed by the owner |
+| P0 — meters of **every** channel of every `WaveInputDevice` (stereo pairs included) | FR-CAP-23, FR-RTM-10 | **delivered** (`0e2c47b`) — 18/18 on the XR18 |
+| P1 — **model ↔ engine reconcile**: `syncModelWithEngineInputTracks()` binds by `engineItemID`/hardware and `prunePhantomModelTracks()` drops identical phantoms (`cb97db9`), but `modelBindingForEngineTrack()` still has an **ordinal fallback** that can pair an armed engine track with an unrelated model track — an identity-only reconcile is open | FR-RTM-10, R2b | open — partial in `cb97db9` |
+| P1 — **mandatory `engineItemID`** for an input-model track (today an unbound model row is legal) | R2b | open — an unbound row survives only as a deferred/pending apply (`isRecording() \|\| pendingModelApply`) or inside a concert session; any other unbound row is pruned by `prunePhantomModelTracks()` (`99a5f16`), concert rails are protected by the session guard |
+| P1 — **volume/pan of the model row reach the engine track** (today the row's fader/pan update the model and are persisted, the engine track is not driven) | FR-MM-5, R2b | open |
+| P2 — **`InputSource::armed`**: the input row's `Arm` is persisted in the model, while recording arms **tracks** (`Session::startModelTake` checks an armed track); one arm notion or two — undecided. Since `110747d` an arm the engine refuses is **rolled back in the model with the reason**, so the two notions no longer disagree silently | FR-RTM-10, R2b | open — needs an owner decision |
+
+### 5.5 R5 — automation (fader + pan)
+
+> **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
+> — **FR-AUT-1…8**: volume/pan only (track, master, linked pair as **one** curve set); the engine's
+> `AutomatableParameter`/`AutomationCurve` as the model; `read/touch/latch/write`
+> (`AutomationMode`, default read) persisted with the Edit; write-on-move via
+> `AutomationRecordManager` with **one pass = one undo transaction**; a per-lane curve UI respecting
+> R3 zoom/snap; curves only in `.tracktionedit` (orphan curves open, never fatal); no
+> plugin-parameter automation, no trim mode, no MIDI-learn. **Status: planned — no code**; the engine
+> API is present upstream, nothing is wired.
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | open |
+| R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | open |
+| R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | open |
+| R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | open — orphan-curve behaviour (open must survive a removed track/plugin) is part of the acceptance |
+
+### 5.6 R6 — mastering, A/B, delivery
+
+> **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.13](STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned)
+> — **FR-MST-1…7** (EBU R128 + TP via `te::LoudnessMeter`; `Renderer::Parameters` with
+> `shouldNormaliseByLUFS` / `normaliseToLevelDb = −13.5` / `limitTruePeak` /
+> `truePeakCeilingDb = −1.0`, all overridable and all stated in the report; scope full/region/
+> selected/stems with ±1 ms and NFC; progress + cancel ≤ 1 s with no partial files; **dither
+> engine-only and off by default at 24-bit, recorded in the report** — owner confirmation open; a
+> sidecar report; WAV 24/48 only) and **FR-AB-1…5** (reference `<cm-project>/master/*.wav`, fallback
+> `mix/`, read-only, provenance shown, in-sync click-free switch at matched loudness, ΔLUFS/ΔTP,
+> reference excluded from every render, comparison not auto-matching). Accuracy: **NFR-MST-1…2**
+> (§4.10), A/B acceptance stays **NFR-MM-5**. **Status: planned — no code.**
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | open |
+| R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | open — `WavExport` sets `usePlugins`/`useMasterPlugins` only; no normalisation flags |
+| R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | open — `Renderer::Parameters::tracksToDo` exists, unused |
+| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | open — `WavExportRange` exists |
+| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | open — `Handle::getProgress()`/`cancel()` exist, not surfaced |
+| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | open |
+| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | open — also completes FR-CM-4's `Renders/`; report must carry the targets, dither flag and chain versions |
+| R6-8 — R6 tests + review | —, NFR-MST-2 | open |
+| **R6-9 — dither policy decision** | **FR-MST-5** | open — the spec default is **off at 24-bit** (`ditheringEnabled = false`); needs the owner's confirmation before R6 lands |
+
+### 5.7 R7 — mentor (out-of-app opencode agent)
+
+| Task | Requirement | Status |
+|------|-------------|--------|
+| R7-1 — `studio/mentor/context.json` export | FR-MM-16 | open |
+| R7-2 — opencode skill + agent | FR-MM-16, NG12 | open |
+| R7-3 — 5 acceptance cases | FR-MM-16 | open |
+
+### 5.8 R1 follow-ups (carried into later stages)
+
+| Item | Requirement | Next stage |
+|------|-------------|-----------|
+| Markers/regions drawn + clickable, next/prev, zoom-to-region | FR-CM-2 (UI), FR-MM-4 | R4-5 |
+| Relocation test: move `<cm-project>/` and reopen | FR-CM-4 | R1 follow-up / R3 |
+| `Renders/` and `cache/peaks/` created on first use | FR-CM-4 | R6-7 / R3-3 |
+| FR-CM-5: markers-only re-import offer | FR-CM-5 | R2/R3 |
+| Stereo-source normalisation decision | FR-MM-5 | R4 |
+| Fallback import for projects without `raw/tracks/` | §3.9.2 `[target]` | unscheduled |
+| Link-group undo grouping | FR-MM-5 | R4-2 |
+| Per-track output routing to XR18 output pairs | `R9 записи` (narrowed) | `later` (plan §9) |
+
+## 6. Gate G0 — the acceptance fixture discrepancy (**resolved**)
+
+The spec (§4.8, §9 «Acceptance evidence») used to accept every stage on the session
+**`lissa-day-041226` described as 18 channels × 56 min**. That description was wrong. Verified
+against the real data:
+
+| Fixture | What it actually is | Used for |
+|---------|--------------------|----------|
+| **`lissa-day-041226`** (real) | `record.json` v3: **`channels = 4`** — `mic_1, mic_2, room_l, room_r`; 48 kHz / 24-bit mono; `files[].frames = 160 599 296` ⇒ **3345.8 s = 55:45**; one region «Нико - трек 1», frames **52 102 776 … 56 912 432** (4 809 656 frames = 100.2 s); capture device is an XR18 but only inputs 13–16 were patched | **real acceptance** — R1, R4, R6, and the usability half of R3; R6 A/B reference is the `cm` render of that region: **−13.6 LUFS / −1.9 dBTP** (`report/master.json`, `after`) |
+| **Synthetic 18-channel, 56-min project** | generated by the integration harness (`tests/test_integration.cpp`); not a concert | **scale/SLA only** — open ≤10 s, first sound ≤2 s, 60 fps, non-blocking scan |
+| **XR18** | the recording interface, **18 inputs** — this is where «18 channels» comes from | **recording acceptance (R2)**, soak protocols; unrelated to the mix session |
+
+Consequences written into the docs: the SLA envelope (§4.8, NFR-MM-1…4) is a **load test on the
+18-channel synthetic fixture**, and no number measured on the 4-channel copy may be presented as
+18-channel evidence (or vice versa).
+
+**Still open (not G0):** the perf numbers themselves — the 18-channel 56-min fixture has **not been
+generated or measured** (no `--bench-project`), so `R3-7`/G9 are open. The real `lissa` session
+**has been opened** by the studio code and passed R1 acceptance (§1.6). Soak A/B, the RF64 drill and
+the `kill -9` drill (R2) are untouched by G0.
+
+## 7. Verification performed so far
+
+- **Source of truth for this file:** the repository at `feat/mix-mastering`, read directly:
+  `src/studio/ConcertRecording.{h,cpp}`, `ConcertRecordSetup.{h,cpp}`, `InputTrackModel.{h,cpp}`,
+  `InputLevels.{h,cpp}`, `InputTrackLayout.h`, `WavRepair.cpp`, `Session.{h,cpp}` (concert session,
+  `loadMonitoringStateFromEdit`, `setMonitoringEnabled`, `setInputTrimDb`, `pollModelRecording`,
+  `captureModelTakes`, device-loss path, the output-protection path — see FR-CAP-27, revised
+  2026-12-10), `AudioEngine.cpp`
+  (`applyPersistedDeviceSetup`), `src/ui/{ConcertRecordDialog,InputsTracksPanel,MeterPanel,
+  MainComponent}.{h,cpp}`, `src/main.cpp` (`--open-project`, `--record-session`,
+  `--selftest-concert-session`, `--selftest-playback`, `--selftest-inputs`, `--allow-monitor`),
+  `tests/check_*.py`, `tools/check_ui_ascii.py`, `CMakeLists.txt` CTest registrations, and
+  `git log`/`git diff` for the commit inventory and dates.
+- **Test counts and gates are the implementing agent's reports**, not a run performed here: unit 112
+  cases (111 before `d91b3b2`) / integration 121 cases; Release 10/10 and ASan 10/10 after `64d8375`
+  (10 registered CTests at that commit; **11 since `d5caf07`**, **12 since `3c2e925`** — the current
+  tree reports **12/12**, unit 144 / integration 165 on `3c2e925`, also as reported); earlier commits
+  `fcb2af7`, `f8b018c`, `810b091` were gated by CI because the Linux box was unreachable.
+- **Not run here:** builds and `ctest` — the canonical Release + ASan run happens on the remote
+  Linux build machine (`~/projects/raw-radio/`); a local macOS build is allowed as a throttled smoke
+  check only ([`DEVELOPMENT.md`](DEVELOPMENT.md) §1) and is never the source of a number here. No
+  number in this document is inferred: «not measured» means exactly that.
+- **Acceptance evidence:** R1 — owner, macOS 2026-12-06 (§1.6), CI run `47644052759` at `e3e501f`.
+  R2/R2b — R2-A sub-stages accepted by the implementing agent's local gates (Release + ASan 10/10)
+  and the owner's on-hardware checks that drove the R2b/P0 fixes (`--selftest-inputs` results,
+  the monitoring incident §3.6); the **soak gate is not run**.
+- **R3 evidence (`d91b3b2`):** from the commit message, measured on the Linux box with a generated
+  18-channel project — `openMs 216`, `firstSoundMs 19.9`, `spanStableWhileGrowing true`, `scrollFps`
+  600 frames in 0.006 ms and 1000 zoom ops in 0.041 ms (**view-function timings, not rendering**).
+  The 56-minute 18-channel fixture was not generated; the SLA is therefore **not accepted**.
+- **Not run at all:** the generated 18-channel 56-min SLA fixture, Soak A/B, the RF64 drill, the
+  `kill -9` drill (R2, gate D31), a relocation test for `<cm-project>/`.
+
+### 7.1 Process gate — code review before acceptance (2026-12-09, mandatory)
+
+The owner made the code review a **hard gate**: every change package (one commit or a series) is
+reviewed by an independent `code-reviewer` — never its author — and needs an **`approve`** before
+the build is installed and before the next stage starts. Findings go back to the author, who fixes
+them in new commits; the next review covers the **delta** only. Blockers (crash, data loss,
+security, regression of a contracted guarantee) must be fixed before the merge; majors too, or they
+are carried as an explicit follow-up with the reason and the impacted requirement recorded. Review
+scope: `src/`, `tests/` and build/CI configuration **always**; documentation selectively. The gate
+order — self-check → local Release + ASan `ctest` → **review `approve`** → **CI green on the final
+candidate** (one run per candidate since 2026-12-11, not per commit; mandatory before the merge and the
+owner's acceptance) → owner acceptance → commit/merge —
+and the definition-of-done checklist are in [`DEVELOPMENT.md`](DEVELOPMENT.md) §1–§2, mirrored for the
+epic in [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §10.
+
+**Why it is now mandatory.** Skipping this gate across **R2–R4** produced a package of blockers that
+both the local gates (Release 10/10 + ASan 10/10) and CI let through, because they are logic and
+contract defects, not build or test failures. Review of `d91b3b2..fcb6dd2` (2026-12-09) found:
+
+- **B1** — null-pointer dereferences in the master-limiter path (R4-3, `MonitorLimiter`,
+  `Session::InputTap`);
+- **B2** — the −1 dBFS output ceiling of FR-CAP-27 became **conditional**: `Session.cpp` applies the
+  limiter only when it is enabled *and* prepared *and* the output buffer does not alias the input,
+  and falls back to the hard clamp only while the limiter is **not prepared** — so a
+  prepared-but-disabled limiter, or a device whose input and output share a buffer, leaves the
+  output with **no** ceiling at all (the guarantee §3.6 item 4 and FR-CAP-27 rely on).
+  **Resolved by contract 2026-12-10:** the premise itself was wrong — the device callback cannot
+  clamp the real output (Tracktion writes its own buffer), so the guarantee is re-specified as a
+  **master plugin** (FR-CAP-27/FR-LIM-4…6): off = hard 0 dBFS limit, on = user ceiling, bypassed in
+  offline renders. The code still has to implement it (R4-8); the misleading clause is not to be
+  "fixed" back into a callback;
+- **B3** — a stuck export `Cancel` in the stem-export progress path (R4);
+- **B4** — the Inputs tab consumed the arrangement area of a studio session (`fcb6dd2`).
+
+They are blockers to be fixed before the merge, not deferred limitations: §4 lists deliberate scope
+deferrals, and none of these four belongs there.
+
+### 7.2 Review chain `7691d63..660b3fa` → `915bb86` → `94d5906` → `3c2e925` → `0832ac5` → `5a5a04c` → `52dc88a` → `97ecc83` → **`approve` on `d46fa2c`**
+
+The package `7691d63`, `c25ebf8`, `660b3fa` (routing model, persistence, presets, input `MON` bus and
+two follow-up fixes) was reviewed on **2026-12-10**. Verdict: **`changes requested`** on `660b3fa`.
+**No `approve` was given**, so the build of `660b3fa` is **not** an approved build (installing it
+ahead of the verdict contradicted the gate of §7.1 / `DEVELOPMENT.md` §3). The fixes go in
+**separate packages**; every review covers the delta only, and `approve` names a concrete commit.
+
+**Fix package `915bb86`.** Addresses B1 and all four majors (first table below), partly B2. Gates:
+Release + ASan `ctest` **11/11** (unit 143 cases / integration 160 cases — the author's run, not
+re-run for this document) and CI run **`48620052364`** green (`macos` 11/11, `ubuntu` 11/11, `asan`
+11/11, `publish` skipped).
+
+**Delta review `660b3fa..915bb86`: `changes requested`** — no blockers, two majors: the
+device-monitor call site inside `configureTracks` (still `monitoringEnabled`-dependent there) and the
+live-recording audit copy (a `beginConcertRecording()` session had no routing record after start);
+plus five minors (two of them documentation over-claims, fixed by the docs package `1a2a122`).
+
+**Fix package `94d5906` — all seven delta findings closed in code + tests; gates 11/11; CI
+`48635441927`; delta review `approve`d (2026-12-10).** It puts the device monitor **off inside the `configureTracks`
+pass** unconditionally (`monitoringEnabled` no longer appears in that line) with a test hook that
+reads the device mode during the pass; routes the live-session audit copy through
+`writeConcertRecordingNotes()` (merging routing + channel map + `pair_*` + `inputTrackModel`, called
+from `beginConcertRecording()`, from `writeRoutingAuditCopy()` and after finalisation); and closes the
+five minors — **snap instead of reject** on load (`−3.7` → `−3.5`, `−80` → `−60`, the cell is never
+dropped), `adoptConcertInputModel` through the common setter (default `REC`/`MAIN` cells),
+`setRoutingModel` now returns `bool` and validates (FR-RTM-6 holds on the headless path too),
+`remapTrackSources` for a middle insert/remove, and the `writeMonitorBlock` caveat about channels
+2..N of its own buffer. **Delta review `915bb86..94d5906`: `approve` on `94d5906`** — no blockers,
+no majors left; the remaining remarks are doc discrepancies (fixed here) and nits, which go in a
+separate code package. **Caveat:** any later commit invalidates this `approve` — the cleanup/nits
+package and the S1 UI work go through their own review. The code is accepted; **stage acceptance
+(R4b-6, owner + XR18) is still open**, so R4b is not *accepted* as a stage.
+
+**Cleanup/nits package `55de332` and `3c2e925`.** Closes the eight `approve` nits on `94d5906`
+(pass-hook reset verified by temporarily restoring the old line; `forceDeviceMonitorOff()` with no
+`on` branch; prune after `adopt`; `channelCount` from the plan; schema-level audit merge that keeps
+foreign keys; a copied `previousTracks`; an honest normalisation comment) and adds the device-free
+CTest #12 `raw_radio_studio_concert_check_helpers` (13 unittest cases at `3c2e925`; **17** after
+`0832ac5`). Gates **12/12**, CI **`48649607253`**; delta review `94d5906..3c2e925` — **`approve` on `3c2e925`** (no blockers, no
+majors; the remaining minors go in a separate hygiene package). **Caveat:** any later commit
+invalidates this `approve` — the hygiene package `0832ac5` and S1 UI R4b go through their own review,
+and the **stage acceptance R4b-6 (XR18 + headphones) is still open**.
+
+**Hygiene package `0832ac5` (the `3c2e925` review minors).** Moves the pass-hook reset to the **first
+line** of `configureTracks` (above every early-out; verified in both directions — moving it back
+below the `edit == nullptr` exit, or restoring `monitoringEnabled ? on : off`, each fails the new
+assertion); narrows the concert skip classifier to the exact phrasings the binary prints, so a
+configuration refusal (`no input device assigned yet`) is a **FAIL**, not a missing sound card (two
+cases pin it); makes `--expect-skip` a real assert (a genuine skip exits 0, a pass or a failure exits
+**3**); removes the dead `expect_skip` branches; backs up a broken/foreign `studio/notes.json` as
+`notes.json.bak.<UTC>` (newest 5 kept), warns and carries the unreadable blocks over instead of
+overwriting them; and corrects the `sparse plan` comment (a take with fewer channels than the
+`studioDefault(2)` seed is the real case; sparse numbering stays a pre-existing limitation). CTest #12
+→ **17 cases**; gates **12/12**; CI **`48660681842`**; delta review `3c2e925..0832ac5` — **`approve`
+on `0832ac5`** (no blockers, no majors). **Caveat:** any later commit invalidates it; the seven
+minors below stay **open follow-ups**, and the stage acceptance R4b-6 is still open.
+
+**S1 UI R4b `5a5a04c` → `52dc88a` → `97ecc83` → `d46fa2c`.** First routing UI package: `Rec` /
+`-> Track` / `Mon` (+ level) in the Inputs rows, `RoutingListModel`, a thin live API, one persist per
+drag. `52dc88a` (honest `Rec` wording, re-enabled off cells, 40 px rows, audit freshness, deferred
+`save()` mid-pass) is **`approve`d**. `97ecc83` then fixed the deferred-save ownership (flush into the
+OLD file on a session switch, in `stop()`/`close()`), the badge (count only ENABLED cells), the ghost
+cell (OFF for a cell that does not exist is a no-op), preset deferral mid-take, `preset: "manual"` and
+a disabled REC round-trip — its delta review returned **`changes requested`** with **one major (M1,
+visual)**: the `-> Track` combo carried its own `juce::LookAndFeel_V4`, and `Component::findColour`
+short-circuits on the component's LookAndFeel, so the stock V4 palette replaced the brand colours
+(`bgPanel`/`border`/`accentMuted`) and the popup rows kept the default height. `d46fa2c` fixes it by
+moving the popup-row override into **`BrandLookAndFeel`** (`getOptionsForComboBoxPopupMenu` →
+`withStandardItemHeight (20)`), so every combo gets readable 20 px rows and no component overrides
+colours; the minors m1–m5 ride along (flush in `close()` before the Edit is reset, one
+`flushPendingRoutingSave` helper, a failed flush reported instead of silent, stale toggles answer
+"already …" and write nothing, a successful full `save()` clears the pending flag so the natural stop
+saves once, comment nits). Gates **12/12** (unit 145 / integration 169), CI **`48702243462`**. Delta
+review `97ecc83..d46fa2c` — **`approve` on `d46fa2c`** (no blockers, no majors; M1 and m1–m5 closed).
+**Caveat:** any later commit invalidates it; six post-approve follow-ups (NEW-1…NEW-6, below) go in a
+separate package, and the **stage acceptance R4b-6 (XR18 + headphones) is still open**.
+
+**Blockers**
+
+- **B1 — the MON bus keeps summing the previous block.** When monitoring is turned off
+  (`monitorOn = false`) or the session is closed, the last written monitor block stays in JUCE's
+  uncleared `tempBuffer`, which the engine sums into the real output every following block: the
+  monitor is not silenced, it is **frozen and accumulated**. The integration test asserted the
+  `monitorOn` flag only, so it could not see it; an audio-level test is required.
+- **B2 — double monitoring of an input.** `setMonitoringEnabled(true)` switches **both** the Tracktion
+  device monitor (`InputDevice::setMonitorMode`) **and** the `MON` bus on, so on the `Overdub 1 mic`
+  preset the microphone is heard twice (comb filtering). The take gate (`beginMonitorGate`) mutes only
+  the device monitor, so it does not close the gap. See the owner decision below.
+
+**Majors**
+
+1. Inserting a track does not **shift existing sends** and gives the new track no sends at all.
+2. `mixMonitorBlock` writes at most **2** output channels, so the monitor mix cannot follow a wider
+   output layout.
+3. A concert session got **no routing audit copy** (FR-RTM-14 second half): `writeStudioTakeNotes`
+   writes `routing` into `studio/notes.json` only for ordinary sessions, and the concert notes writer
+   omitted it. `915bb86` covered a concert **project** (`studioProject != nullptr`); `94d5906`
+   covers a **live recording** session too — `writeConcertRecordingNotes()` merges the routing block,
+   the channel map, `pair_*` and `inputTrackModel` and is called from `beginConcertRecording()`, from
+   `writeRoutingAuditCopy()` (so later edits are audited) and after finalisation. **Closed in code,
+   `approve`d on `94d5906`.**
+4. `RoutingModel::fromVar` and the default builders **degrade silently**: a send without `enabled`
+   becomes disabled, junk in the property yields an **empty** model reported as `ok`, and duplicate
+   input sends are accepted on some paths.
+
+**Owner decisions the fix package must implement (2026-12-10, final)**
+
+- **The `MON` bus is the intended only input-monitoring path in v1.** The Tracktion device monitor is
+  set **off inside the `configureTracks` pass** since `94d5906` (`monitoringEnabled` is not in that
+  line; a test hook reads the device mode during the pass), with `enforceDeviceMonitorOff()` as a
+  backstop outside it. `monitoringEnabled` switches the `MON` bus, and the take gate mutes the `MON`
+  bus as well. Consequence, accepted deliberately: an input heard in the headphones does
+  **not** pass the FX chain or the fader of the track being recorded.
+- **An input has exactly one tap — `post-trim`.** `post-fader` for an input appears together with the
+  input fader / input FX stage; spec 1.14.0 states this as a v1 fact under FR-RTM-4 (FR-RTM-7 is not
+  rewritten).
+- **UI naming:** the existing Epic 3 overlay (`src/ui/RoutingPanel.*`, heading «Routing & Cue Mixes»,
+  button `Routing`) is renamed **`Outputs`** («Outputs, Submixes & Cues»); the name **`Routing`** goes
+  to the new matrix tab. Files and classes are **not** renamed.
+- **The compact Monitor panel (FR-RTM-11) is a non-modal overlay** opened by the `Monitor` button —
+  not a column and not a tab; the working view stays on screen.
+
+**Fix package `915bb86` (on top of `71a1244`)**
+
+| Item | Fix |
+|------|-----|
+| **B1 + Major 2** | `routing::writeMonitorBlock` overwrites **every** output channel on **every** block (mix on 0..1 when the `MON` bus is on, zeros otherwise) and never reads `dst`; channels 2..N are zeroed instead of keeping the previous block. The tap skips an in-place device (output aliases input) so the recording is never corrupted. Tests: pure-function cases (off⇒zeros on all channels, two blocks in a row, on→off, mute, NULL channels, no sources) **plus** buffer-level integration through the real `InputTap` (`renderMonitorBlockForTest`), so the assertion is no longer flag-only. |
+| **B2 (closed in `94d5906`)** | Owner decision implemented: `setMonitoringEnabled` never calls `InputDevice::setMonitorMode`; since `94d5906` the `configureTracks` pass itself sets the device monitor **off unconditionally** (`monitoringEnabled` is not in that line), the invariant is checked by a **test hook that reads the device mode during the pass**, and `enforceDeviceMonitorOff()` backs it up outside `configureTracks` (idempotent, skipped during a take, re-asserted on device-list changes, at the end of `configureTracks`/`ensureInputChannelsOpen` and on `begin/endMonitorGate`). The gate mutes the **MON bus** for the pass and restores it from `monitoringEnabled`. Test on `Overdub 1 mic`: `isMonitorMixActiveForTest()` true, every device monitor `off` — including the hook read inside the pass — during the take the bus is silent, after Stop it returns on its own. |
+| **Major 1** | `RoutingModel::shiftAfterTrackInsertion` + `createTrackFromInput` shifts and adds the new track's `MAIN` post-fader cell (rolled back on failure); a newly enabled input (model setter and the engine→model reconciliation) gets its `REC` post-trim 1:1 cell; appended tracks get `MAIN`. Tests: insert at start/middle/end, `TRK→MON` cell shift, integration incl. save/open. |
+| **Major 3 (audit copy)** | `StudioProject::Notes` carries a `routing` block (`sends` + `preset` + `changedAt` + `source: "edit"`). A concert **project** (`studioProject != nullptr`) goes through `writeRoutingAuditCopy` → `writeStudioNotes`; a **live recording** session (`beginConcertRecording()`, `studioProject == nullptr`) goes through `writeConcertRecordingNotes()`, which **merges** the routing block, the channel map, `pair_*` link groups and `inputTrackModel`, and is called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation — `94d5906`, FR-RTM-14. Both paths rewrite after `pruneRoutingToModel`; the copy is written, never read (D33); `record.json`/`audiofiles`/journal untouched (snapshot test). |
+| **Major 4 (`fromVar`)** | `fromVar`: a missing `enabled` loads **ENABLED**; `sends` that is not a list, or an array whose every entry is illegal, is an **error** (the model stays as-is and `loadRoutingFromEdit` falls back to defaults with a warning) instead of a silent empty map; a deliberate `[]` stays legal. `defaults()`/`pruneInputs()` de-duplicate input numbers. `setMonitorLevel`/`upsertMonitorSend` snap to the 0.5 dB grid, `addSend` rejects off-grid/out-of-range levels. Tests for every case. |
+| Extra | The monitor test hooks are compiled only with `RRS_STUDIO_TEST_HOOKS` (test targets), `close()` clears the session-scoped routing presets, and the stale comment claiming an audible macOS check of the MON path is gone (an audible check while monitoring is ON cannot exercise B1). |
+
+**Fix package `94d5906` (the delta fixes; all seven findings; gates 11/11 + CI `48635441927`; `approve`d)**
+
+| Item | Fix |
+|------|-----|
+| **Delta major 1 — device monitor inside the pass** | `configureTracks` sets `MonitorMode::off` **unconditionally** (no `monitoringEnabled` in that line); a `RRS_STUDIO_TEST_HOOKS` hook reads the device mode **during** the pass, so putting the old `monitoringEnabled ? on : off` back fails a test. |
+| **Delta major 2 — live-session audit copy** | `writeConcertRecordingNotes()` merges `routing` + the channel map + `pair_*` + `inputTrackModel`; called from `beginConcertRecording()`, from `writeRoutingAuditCopy()` (so later routing edits are audited) and after finalisation — FR-RTM-14. |
+| minor — snap instead of reject on load | an off-grid MON level from an older/hand-edited file is **snapped** (`−3.7` → `−3.5`, `−80` → `−60`) and the cell is kept; `addSend` still refuses off-grid values, so the UI/headless path cannot introduce one. |
+| minor — concert defaults | `adoptConcertInputModel` goes through the common `setInputTrackModel` setter, so adopting a concert model brings the default `REC`/`MAIN` cells (FR-RTM-16). |
+| minor — validating setter | `setRoutingModel` returns `bool` and validates the model: an illegal/duplicate cell is refused, so FR-RTM-6 holds on the headless path too. |
+| minor — middle insert/remove | `RoutingModel::remapTrackSources` remaps the sends after a track insert/remove in the middle of the list. |
+| minor — documented caveat | `writeMonitorBlock` documents that it zeroes channels 2..N **of its own buffer** and what a wider multi-channel MON bus must change instead. |
+
+### 7.3 Recorder review chain — `80f6f78` → `4246b5a` → `4e238ac` → **`approve` on `7033e6f`** (frozen for the concert)
+
+Gate 2 on **`80f6f78`** (Linux machine, canonical): Release **12/12** (unit 148 cases / 5614 assertions,
+integration 171 / 3305), ASan **12/12**, LSan clean (one known `fontconfig` suppression),
+`playback_selftest` not flaky.
+
+**`4246b5a` — the startup restart is a start-gap note, not a degradation.** Owner field report: every
+take on the XR18 restarted once ~0.9 s after the start (post-start device-list rebuild → `take.file-lost`
+×18 → `take.restarted` → `take.gap` 87 984 frames / 1.833 s), files complete and equal-length,
+`cm-record verify` ok, `xrun = 0`, `device-lost = 0` — yet `record.json` said `degraded` /
+`channel-error` with `repair.required: true`. The classifier now splits restarts by **where they end**
+(`startGapWindowSeconds = 5.0` since `7033e6f`; it was 3.0 in `4246b5a`, and the observed restart ends at
+~2.73 s, leaving 267 ms of margin against a 100 ms tick — the first five seconds are count-in / room
+noise): a gap that ends inside the window is cause `start-gap` →
+`status: completed`, `degradedReason: null`, `repair.required: false`, plus a warning stating the lost
+seconds; a gap **after** the window stays `degraded` / `channel-error` with cause `interrupted`;
+`xrun` remains telemetry + warning (never a degradation); `device-lost` and real channel problems are
+unchanged. The lost amount is in `getStartGapFrames()`, in `sessionWarnings`, in the journal
+(`take.gap`) and in the `--record-session` report (`startGapFrames` / `startGapSeconds`) — **not** in
+`record.json`/`summary`: the cm schema closes that object (`additionalProperties: false`, enum
+`degradedReason`), so a new field would invalidate the document for `cm import`. Recording mechanics
+did not change.
+
+**`4e238ac` + `7033e6f` — inline rename in the Inputs rows.** A click on the role label (input row) or the name
+label (track row) opens an inline editor in place: **Enter** commits, **Esc** and **losing focus**
+cancel; a 20 Hz row refresh never touches an open editor. Roles validate exactly like the record
+dialog (`[a-z0-9_]`, `-` → `_`, non-empty, no duplicates — `ui/RenameModel.h`, unit-tested); a track
+name is trimmed, stripped of control characters, collapsed and limited to 48 characters, unique among
+tracks. In a **concert session** the role is read-only (`Role is fixed by the concert plan; change it
+in the record dialog.`) while a track name can still change; nothing on disk is renamed — only the
+model, the label and FUTURE take names. `7033e6f` narrows the track rename to
+`Session::renameInputTrack` (only the name — no identity diff, so `remapTrackSources` does not run and the
+channel's MON cells survive; mid-take the engine label is deferred to `stop()` with "saved; applies after
+the take stops"), and refuses `\ / : * ? " < > |` (a rewritten take filename would no longer match
+`_<track>_Take_` and orphan recovery would drop the take) plus every control character. Case counts on `4e238ac`: unit **149**, integration **173** (agent's run, gates 12/12 in both
+configurations).
+
+**`7033e6f` — the `4e238ac` review majors (D1–D9).** D1: a MODEL-track rename goes through the narrow
+`Session::renameInputTrack` — no identity diff, no `remapTrackSources`, so the channel's MON cells are
+**not** dropped (test: a −6 dB MON cell on track 1 survives the rename, `getRoutingModel() == before`);
+mid-take the engine label is deferred to `stop()` ("saved; applies after the take stops") while the
+model is stored at once. D2: an interruption **after** the window degrades **always**
+(`firstInterruptFrame` / `interruptedAfterWindow`), even when a restarted segment produced no frame and
+no `take.gap` exists. D5: `startGapWindowSeconds` **3.0 → 5.0**. D3/D4: the warning names the hole —
+"The take restarted inside the first 5.0 s: 1.833 s missing (gap 0.893-2.732 s)" — and "complete and
+equal-length" is claimed only when `status == completed`. D6: `ConcertRecorder::splitGapsByWindow` is a
+pure, tested split (a gap that starts inside and ends outside counts as late). D7: the mid-take rename
+message is the honest "saved; applies after the take stops". D8/D9: a track name refuses
+`\ / : * ? " < > |` and every control character. Gates **12/12** (unit **150** / 5728 assertions,
+integration **173** / 3334, agent's run); CI not run (final-candidate gate).
+
+**Delta review `cce64e6..7033e6f` — `approve` on `7033e6f`** (no blockers, no majors; D1–D9 closed).
+**Caveat:** any later commit invalidates it; the code is **frozen for the concert** (new packages only
+after it, each with its own review), and the stage acceptance R4b-6 (XR18 + headphones) stays open.
+
+**Smoke on the installed build, real XR18 (18 channels × 20 s):** `status: "completed"`,
+`summary.degradedReason: null`, `repair.required: false`; the CLI report says `degradedCause:
+"start-gap"`, `startGapFrames: 88704`, `startGapSeconds: 1.848`, `restarts 1`, `xruns 0`, `deviceLost
+false`; `frames` equal on all 18 (850 080 = 17.710 s), RIFF/PCM/24-bit/48 kHz, sha256 match,
+`cm-record verify` → `ok, problems: []`; the journal has `take.gap` 1.848 s, `take.restarted` seg 2,
+`xrun 0`, `device.lost 0`. The build: local `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`
+(sha256 `94ddbbed0427941aee5c082e3e3efd72d061b068d6b1a2cb0cfa50a4309470f2`, bundle binary
+`4a8c2a3d7e1ef81fc657b02535dd599edfb4db4dda51d0fc6e9e4b5f3ae29ef4`, ad-hoc unsigned, quarantine
+removed).
+
+**Final CI run — `48770631445`, `success` (17m40s), `headSha = 2cdffb7`, `workflow_dispatch`, no retries:**
+`ubuntu` CTest **12/12** (207.93 s), `macos` **12/12** (737.30 s), `asan` **12/12** (215.33 s),
+`playback_selftest` green in all three (3.29 / 3.33 / 27.32 s), `publish` skipped (no tag). Artifact
+`raw-radio-studio-0.1.3-macos` (13 980 859 B), sha256
+`6de1cefc4a873eeacf9b37d4211af14470c45fd019fb703c5dba4d777e8844aa`; the **installed** local dmg
+(13.5M) is `94ddbbed…9470f2` — the hashes differ legitimately (local `make-dmg.sh` vs the CI runner,
+both unsigned, different file order/mtimes in the image); the installed build is the **local** one.
+
+**All gates are closed:** gate 2 (Release + ASan `ctest` on the Linux machine, 12/12), gate 3
+(`approve` on `7033e6f`), gate 4 (CI `48770631445`). What remains is the **owner's acceptance** (the
+concert) and, after it, unfreezing the code.
+
+### 7.4 UI-fixes package `ecb5fba` → `87aa730` → `3fd8c89` → `db4e99b` — **`approve` on `db4e99b`**
+
+Four commits on top of the concert candidate: `ecb5fba` — the status line is a **read-only one-line
+editor** (mouse/keyboard selection, `Cmd/Ctrl+C`, `Cmd/Ctrl+A`, right-click → Copy; transport and zoom keep
+working while it has focus — and since `0a3d9ee` with **any non-text control** focused, a text field keeps its
+keys; since `0142bac` the read-only status line counts as non-text and the clip shortcuts Delete/S/D/L/F
+work **only** with the arrangement focused), the active `Mixer`/`Inputs` tab is
+**white** (it used to be orange on orange), and `+` (toolbar and Inputs panel) **declares its track to the
+model**, so a new track shows up in Inputs immediately (`Added Input N (N tracks)`); `87aa730` — cm
+markers/regions are **painted** (ruler band/flag/label, lane line/underlay, click within 5 px of a flag
+moves the playhead) — **rendering only**; `3fd8c89` — during a take the window **pans continuously**
+(`origin = takeEnd − span*0.85`, span frozen, no page jumps; a manual zoom/scroll suppresses the
+auto-follow until the stop); `db4e99b` — a use-after-free in the `+` model sync
+(`applyInputTrackModelToEngine` held a reference into the vector) — the sync is skipped under the same
+guard, and the 3-channel GUI record case passes again.
+
+Gates 12/12 (unit **151**, integration **175**, agent's run); the build is installed (hashes in
+[`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §1). The review returned **`approve` on `db4e99b`**
+with four **follow-up minors (D1–D4, not fixed)**: markers after `close()`, a click past `isEnabled`, a
+colour-only repaint instead of a full one, and showing the end instead of the beginning. **Caveat:** any
+later commit invalidates the `approve`.
+
+## 8. Related
+
+- [`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) — epic 9 decomposition (R1…R7 + R2b), acceptance
+  checklists, gates G0–G14, risks and out-of-scope list.
+- [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.9 (mix/master host, FR-CM/FR-MM), §3.10 (native recorder,
+  FR-CAP), **§3.11–§3.13 (R4/R5/R6 contract: FR-MX/FR-MET/FR-LIM, FR-AUT, FR-MST/FR-AB)**, **§3.15
+  (R4b routing matrix: FR-RTM, lists-first UI, presets)**, §4.8
+  (SLA, NFR-MM), §4.9 (soak gate, NFR-CAP), **§4.10 (NFR-MX/NFR-MST)**, §9 (Epic 9 stages), §12
+  (D26–D32).
+- [`RECORDING_SOAK.md`](RECORDING_SOAK.md) — soak protocol and sign-off table for the R2 gate.
+- [`DEVELOPMENT.md`](DEVELOPMENT.md) — the gate order for any change package and the
+  definition-of-done checklist (code review `approve` is a precondition for installing a build).
+- [`adr/0002-cm-session-import.md`](adr/0002-cm-session-import.md) — the decisions R1 implements.
+- [`adr/0003`](adr/0003-native-recorder.md), [`adr/0004`](adr/0004-cm-compatible-recording-format.md),
+  [`adr/0005`](adr/0005-recorder-switch-gate.md) — R2 and the switch gate.
+- [`EPIC8_GAPS.md`](EPIC8_GAPS.md) — phase 4 (zoom/snap) and phase 3 (metering) are absorbed by R3
+  and R4; the remote-Linux build/verification rules are reused as-is.
+- [`EPIC7_GAPS.md`](EPIC7_GAPS.md) — the ASan gate, the integration-suite flake and the remote
+  build setup.

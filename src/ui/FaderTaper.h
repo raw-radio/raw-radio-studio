@@ -10,14 +10,11 @@
 //     travel steps stay equal dB steps. This range was chosen after the owner
 //     reported the old -60..+6 span squeezed everything usable into the top.
 //
-//   * The **record trim** (FR-REC-4) is a symmetric -24 .. +24 dB gain control
-//     with unity at 0.5. The owner reported that, lowering it from the top, the
-//     level dropped too fast: the old law was linear-in-dB, so leaving +24 dB
-//     immediately gave away dB at a constant rate. The trim is now shaped by a
-//     tunable **tanh S-curve around unity** (`bend > 0`), which holds the gain
-//     close to the maximum for the first part of the downward travel and only
-//     steepens through the middle. See `shapeForward()` below for the exact
-//     formula and how to re-tune it.
+//   * The **record trim** (FR-REC-4) is a bidirectional -24 .. +6 dB gain control
+//     (the +6 ceiling is shared with the model/device; M1) with unity inside the
+//     travel, shaped by a tunable **tanh S-curve around unity** (`bend > 0`), which
+//     holds the gain close to the maximum for the first part of the downward travel
+//     and only steepens through the middle. See `shapeForward()` below.
 //
 // This header is the single source of truth for both directions (position ->
 // dB and dB -> position) so the UI's drawing and its drag handling can never
@@ -160,13 +157,14 @@ namespace rrs::fader
     /** S-curve strength for the record trim (owner request): see `Taper`. */
     inline constexpr float inputTrimBend = 1.5f;
 
-    /** Per-input record trim (FR-REC-4): a symmetric, bidirectional gain control
-        (-24 dB .. +24 dB) with unity 0 dB centred at 0.5, so the engineer can
-        both cut and boost the input before it is monitored and recorded. It is a
-        gain control, not a level fader, so it has no mute detent.
+    /** Per-input record trim (FR-REC-4): a bidirectional gain control
+        (-24 dB .. +6 dB, the SAME ceiling as `maxInputGainDb`/the model) with
+        unity 0 dB on the positive side of centre, so the engineer can both cut
+        and boost the input before it is monitored and recorded. It is a gain
+        control, not a level fader, so it has no mute detent.
 
         Shaped by a tanh S-curve (`bend = inputTrimBend`) so the gain holds
-        closer to the maximum when lowering from the top, rather than dropping
-        linearly away from +24 dB. `dbToPos()` is the exact inverse. */
-    inline constexpr Taper inputTrim { -24.0f, 24.0f, false, inputTrimBend };
+        closer to the maximum when lowering from the top. `dbToPos()` is the
+        exact inverse. */
+    inline constexpr Taper inputTrim { -24.0f, 6.0f, false, inputTrimBend };
 }

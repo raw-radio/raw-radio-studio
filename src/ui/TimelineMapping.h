@@ -56,6 +56,22 @@ namespace rrs::timeline_view
         return left + (int) std::lround (juce::jlimit (0.0, 1.0, frac) * (double) spanPx);
     }
 
+    /** Same map as `xForTime`, but WITHOUT the strip clamp: material outside the
+        window keeps its true x (negative or past the right edge). The dragged clip
+        uses this so moving it out of view never looks like it is shrinking — the
+        component clips the drawing, the geometry stays honest. */
+    inline int xForTimeUnclamped (double seconds, Window window, juce::Rectangle<int> area) noexcept
+    {
+        const auto left = area.getX() + hInset;
+        const auto right = area.getRight() - hInset;
+        const auto spanPx = juce::jmax (1, right - left);
+        const auto frac = window.spanSeconds > 0.0
+                              ? (seconds - window.originSeconds) / window.spanSeconds
+                              : 0.0;
+
+        return left + (int) std::lround (frac * (double) spanPx);
+    }
+
     /** Inverse of `xForTime`: the time under an x position. */
     inline double timeForX (int x, Window window, juce::Rectangle<int> area) noexcept
     {
@@ -65,6 +81,24 @@ namespace rrs::timeline_view
         const auto frac = juce::jlimit (0.0, 1.0, ((double) x - (double) left) / spanPx);
 
         return window.originSeconds + frac * juce::jmax (0.0, window.spanSeconds);
+    }
+
+    /** Pans `window` so `rightSeconds` (+ margin) is visible, WITHOUT changing its
+        span (the zoom). Used while dragging a clip past the edge: the view follows
+        the clip instead of re-fitting the whole session (which would re-scale
+        everything on screen). */
+    inline Window panToKeepVisible (Window window, double spanSeconds,
+                                    double rightSeconds, double marginSeconds) noexcept
+    {
+        Window out = window;
+        out.spanSeconds = juce::jmax (minSpanSeconds, spanSeconds);
+
+        const auto needed = rightSeconds + juce::jmax (0.0, marginSeconds);
+
+        if (needed > out.originSeconds + out.spanSeconds)
+            out.originSeconds = juce::jmax (0.0, needed - out.spanSeconds);
+
+        return out;
     }
 
     /** The window that spans `lengthSeconds` from the left edge — the classic

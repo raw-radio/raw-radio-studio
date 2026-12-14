@@ -22,6 +22,7 @@
 #include <JuceHeader.h>
 
 #include "studio/Session.h"
+#include "ui/MarkerLayout.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TrackLaneLayout.h"
 
@@ -45,6 +46,8 @@ namespace rrs
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        bool keyPressed (const juce::KeyPress&) override;
 
         /** X at which `seconds` sits for `window` — the arrangement's window, which is
             frozen while a take records (JIT). Shared with MainComponent, so the lane
@@ -62,8 +65,49 @@ namespace rrs
             the ruler's own mouse events use — i.e. exactly what the user saw. */
         void setWindow (rrs::timeline_view::Window window);
 
+        /** The markers/regions to draw (cm import). MainComponent rebuilds this only
+            when the session changes (never per frame) — the ruler itself does no
+            session I/O on the paint path. */
+        void setMarkers (std::vector<rrs::markers::MarkerSpan> markersToDraw);
+
     private:
         void seekFromX (int x);
+
+        /** How far the pointer must travel before a press on a marker becomes a drag
+            (owner rule: a click that stays put is still a seek). */
+        static constexpr int dragThresholdPx = 3;
+
+        /** The marker gesture in flight. `hit` is the pure `markers::hitTest` result,
+            remembered with the geometry the press STARTED from (the session moves the
+            live geometry, so re-reading it per event would feed back the drag). */
+        struct MarkerPress
+        {
+            rrs::markers::Hit hit;
+            int markerId = 0;
+            double originalStart = 0.0;
+            double originalEnd = 0.0;
+            /** Distance (seconds) from the pointer to the grabbed edge at the press:
+                the 5 px grab zone is wider than a pixel, so without it the first
+                update would move the marker to wherever the pointer is. */
+            double grabOffsetSeconds = 0.0;
+            int downX = 0;
+            bool dragging = false;
+
+            bool active() const noexcept { return hit.isMarker(); }
+        };
+
+        MarkerPress markerPress;
+
+        /** Remembers `hit` for the press (only a marker with a real engine ID is
+            draggable, so a stale/anonymous span still behaves like empty ruler). */
+        void startMarkerPress (const rrs::markers::Hit& hit, const juce::MouseEvent&);
+
+        /** Pushes the drag to the session for `x` (one live update, no write). */
+        void dragMarkerTo (int x);
+
+        /** Ends the gesture: a real drag commits/cancels through the session, a
+            click that never moved seeks (exactly like the old marker click). */
+        void finishMarkerPress (bool commit);
 
         /** A "nice" ruler tick spacing (seconds) that keeps labels legible for
             the available width. */
@@ -73,6 +117,10 @@ namespace rrs
 
         Session& session;
         rrs::timeline_view::Window window { 0.0, 1.0 };
+        std::vector<rrs::markers::MarkerSpan> markers;
+        /** Placement scratch, capacity kept across frames (the paint path allocates
+            nothing after the first frames — the window moves during a take's pan). */
+        std::vector<rrs::markers::Placement> markerPlacements;
         bool scrubbing = false;
 
         /** Shift-drag region selection (FR-EXP-2): the anchor is the time under

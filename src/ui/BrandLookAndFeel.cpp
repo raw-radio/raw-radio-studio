@@ -86,4 +86,14 @@ namespace rrs
         setColour (AlertWindow::textColourId,       brand::textPrimary);
         setColour (AlertWindow::outlineColourId,    brand::border);
     }
+
+    juce::PopupMenu::Options BrandLookAndFeel::getOptionsForComboBoxPopupMenu (juce::ComboBox& box,
+                                                                              juce::Label& label)
+    {
+        // 20 px popup rows (the default is the combo label's height, ~16 px). Pure:
+        // returns options, touches no state (`withStandardItemHeight` allocates nothing
+        // that outlives the popup).
+        return juce::LookAndFeel_V4::getOptionsForComboBoxPopupMenu (box, label)
+            .withStandardItemHeight (20);
+    }
 }

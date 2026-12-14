@@ -4,6 +4,8 @@
 
 #include "AudioEngine.h"
 
+#include <algorithm>
+
 namespace rrs
 {
     namespace te = tracktion;
@@ -53,8 +55,10 @@ namespace rrs
 
     //==============================================================================
     StemsExport::Handle::Handle (std::shared_ptr<te::RenderQueue> q,
-                                 std::shared_ptr<std::atomic<bool>> token)
-        : queue (std::move (q)), alive (std::move (token))
+                                 std::shared_ptr<std::atomic<bool>> token,
+                                 std::function<void()> onCancelled)
+        : queue (std::move (q)), alive (std::move (token)),
+          cancelCompletion (std::move (onCancelled))
     {
     }
 
@@ -69,7 +73,24 @@ namespace rrs
             alive->store (false, std::memory_order_release);
 
         if (queue != nullptr)
+        {
             queue->cancelAll();
+
+            // B1: cancelAll only signals the flag; the render thread keeps touching
+            // the Edit. Destroying the queue here (message thread) joins that thread
+            // and releases the job handles BEFORE we post the completion, so the UI's
+            // `restoreTransportAfterOfflineRender`/solo-bypass cannot race a render.
+            queue.reset();
+        }
+
+        // Deliver the finaliser asynchronously and exactly once.
+        if (! cancelled && cancelCompletion != nullptr)
+        {
+            cancelled = true;
+            auto completion = cancelCompletion;
+            juce::MessageManager::callAsync ([completion] { if (completion) completion(); });
+            cancelCompletion = nullptr;
+        }
     }
 
     float StemsExport::Handle::getProgress() const
@@ -90,7 +111,8 @@ namespace rrs
 
     std::shared_ptr<StemsExport::Handle>
         StemsExport::start (te::Edit& edit, const juce::File& directory,
-                            CompletionCallback callback, bool includeMaster)
+                            CompletionCallback callback, bool includeMaster,
+                            const std::vector<int>& trackIndices)
     {
         auto alive = std::make_shared<std::atomic<bool>> (true);
         auto queue = std::make_shared<te::RenderQueue>();
@@ -124,9 +146,17 @@ namespace rrs
 
         // One stem per track carrying clips (input/record tracks and imported
         // backing tracks). Empty bus/return tracks are skipped.
-        for (auto* track : te::getAudioTracks (edit))
+        const auto tracks = te::getAudioTracks (edit);
+
+        for (int trackIndex = 0; trackIndex < tracks.size(); ++trackIndex)
         {
+            auto* track = tracks[trackIndex];
+
             if (track == nullptr || track->getClips().isEmpty())
+                continue;
+
+            if (! trackIndices.empty()
+                && std::find (trackIndices.begin(), trackIndices.end(), trackIndex) == trackIndices.end())
                 continue;
 
             te::RenderSpecification spec;
@@ -172,6 +202,21 @@ namespace rrs
         auto state = std::make_shared<BatchState>();
         state->expected = added;
 
+        auto completed = std::make_shared<std::atomic<bool>> (false);
+
+        auto finish = [callback, directory, state, completed] (bool success, int numFiles,
+                                                                juce::String error)
+        {
+            if (completed->exchange (true, std::memory_order_acq_rel))
+                return;
+
+            if (! callback)
+                return;
+
+            juce::MessageManager::callAsync ([callback, directory, success, numFiles, error]
+                                             { callback (success, directory, numFiles, error); });
+        };
+
         queue->onJobFinished = [state] (te::RenderQueue::Job& job)
         {
             ++state->finished;
@@ -182,39 +227,23 @@ namespace rrs
                                    : ("Render failed: " + job.getName());
         };
 
-        queue->onFinished = [alive, callback, directory, state]
+        queue->onFinished = [alive, state, finish]
         {
             if (alive == nullptr || ! alive->load (std::memory_order_acquire))
                 return;
 
-            if (! callback)
-                return;
+            finish (state->error.isEmpty(), state->finished, state->error);
+        };
 
-            // `onFinished` is invoked synchronously from inside RenderQueue's
-            // `startNextJob()` stack, so calling the completion directly would let
-            // the owner destroy the queue (its Handle) while that method is still
-            // running -> use-after-free. Hop to the message queue first, exactly
-            // like WavExport does, so the handle reset happens outside the stack.
-            const bool success = state->error.isEmpty();
-            const int numFiles = state->finished;
-            const auto error = state->error;
-
-            juce::MessageManager::callAsync ([alive, callback, directory, success, numFiles, error]
-                                             {
-                                                 // Re-check liveness at delivery time:
-                                                 // a handle cancelled between the queue
-                                                 // finishing and the message running
-                                                 // must skip completion work.
-                                                 if (alive == nullptr
-                                                     || ! alive->load (std::memory_order_acquire))
-                                                     return;
-
-                                                 callback (success, directory, numFiles, error);
-                                             });
+        // Cancel finaliser: reports a cancelled batch (success=false) so the UI
+        // clears its progress/solo state instead of sticking (B3).
+        auto onCancelled = [state, finish]
+        {
+            finish (false, state->finished, "Cancelled");
         };
 
         queue->start();
 
-        return std::make_shared<Handle> (queue, alive);
+        return std::make_shared<Handle> (queue, alive, onCancelled);
     }
 }

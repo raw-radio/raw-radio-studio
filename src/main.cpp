@@ -1,4 +1,4 @@
-// raw-radio-studio — Epic 1 application entry point.
+// raw-radio-studio - Epic 1 application entry point.
 //
 // Opens the tracking-first session window (device panel, transport, input meter,
 // single stereo track, WAV export). `raw-radio-studio --version` prints the
@@ -9,14 +9,18 @@
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <atomic>
 #include <iostream>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "studio/AudioEngine.h"
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
 #include "studio/Session.h"
+#include "ui/TimelineViewState.h"
 #include "studio/WavExport.h"
 #include "ui/BrandFonts.h"
 #include "ui/BrandLookAndFeel.h"
@@ -46,7 +50,7 @@ namespace
     }
 
     // =========================================================================
-    // DIAGNOSTIC HOOKS — headless hardware self-test (NOT a user-facing feature)
+    // DIAGNOSTIC HOOKS - headless hardware self-test (NOT a user-facing feature)
     //
     // These paths exist purely to exercise the real capture pipeline on a
     // developer/QA machine:
@@ -64,6 +68,22 @@ namespace
     //                                         render it through a built-in
     //                                         stand-in instrument and report the
     //                                         measured level (Epic 5 FR-MIDI-3).
+    //   * `--selftest-concert-session <dir>`   write a complete cm-compatible
+    //                                         recording session (record.json v3,
+    //                                         journal.jsonl, audiofiles/NN_role.wav)
+    //                                         from synthetic audio - no hardware
+    //                                         (Epic 9 R2-A1 format acceptance).
+    //   * `--record-session <dir>`             record a cm-compatible session with
+    //                                         the real input device and stop after
+    //                                         `--seconds` (Epic 9 R2-A1 hardware
+    //                                         acceptance).
+    //   * `--open-project <dir> [--verify] [--add-marker <s>]... [--add-region <a:b>]...`
+    //                                         open a cm session/recording headlessly;
+    //                                         `--verify` is read-only and prints a
+    //                                         JSON report (exit 0/1), while the
+    //                                         authoring flags add markers/regions
+    //                                         through the Session API (C3; never with
+    //                                         `--verify`, that is exit 2).
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -156,7 +176,7 @@ namespace
         juce::int64 sampleCount = 0;
 
         // Per-channel stats, so a multichannel interface can be verified input by
-        // input (the 4-in Epic 2 acceptance). Fixed storage — no allocation in
+        // input (the 4-in Epic 2 acceptance). Fixed storage - no allocation in
         // the callback.
         float channelPeak[maxCaptureChannels] {};
         double channelSumSquares[maxCaptureChannels] {};
@@ -312,7 +332,7 @@ namespace
         }
         else
         {
-            // Default to the *input* device currently in use — never the opened
+            // Default to the *input* device currently in use - never the opened
             // device's name, which on CoreAudio is the output device and would
             // fail to open as an input.
             deviceName = audio.getCurrentInputDeviceName();
@@ -395,7 +415,7 @@ namespace
         if (capturedFrames <= 0)
         {
             std::cerr << "error: the device delivered no audio frames. On macOS this is "
-                         "usually a microphone (TCC) permission denial — grant mic access "
+                         "usually a microphone (TCC) permission denial - grant mic access "
                          "to raw-radio-studio in System Settings > Privacy & Security > "
                          "Microphone, or run from a terminal that has permission."
                       << std::endl;
@@ -546,7 +566,7 @@ namespace
 
     // `--selftest-time-stretch <seconds>`: synthesise a 1 s / 440 Hz stereo sine,
     // stretch it to the requested duration with the pinned MIT library and print
-    // the measured result. Headless, no device, no window — the FR-ED-5 smoke path.
+    // the measured result. Headless, no device, no window - the FR-ED-5 smoke path.
     int runSelfTestTimeStretch (const juce::String& targetText)
     {
         const auto targetSeconds = targetText.getDoubleValue();
@@ -703,6 +723,1452 @@ namespace
         std::cout << "  MIDI self-test:     PASS (instrument rendered non-silent)" << std::endl;
         return 0;
     }
+
+    /** Strict `<seconds>` for the headless authoring flags: digits with at most one
+        decimal point, no sign and no exponent, the WHOLE string consumed. `getDoubleValue`
+        alone accepts "1:2" (-> 1), "1.2.3" (-> 1.2), "+" (-> 0) and empty text, i.e. a
+        typo would silently author a marker at an unexpected time. `markers::parseTime`
+        (the panel's grammar) also accepts `MM:SS`, so it is deliberately not the CLI
+        grammar: `--add-marker` is documented as seconds. */
+    bool parseNonNegativeSeconds (const juce::String& text, double& out)
+    {
+        const auto trimmed = text.trim();
+
+        if (trimmed.isEmpty() || trimmed.startsWithChar ('.') || trimmed.endsWithChar ('.'))
+            return false;
+
+        bool seenDot = false;
+
+        for (auto character : trimmed)
+        {
+            if (character == '.')
+            {
+                if (seenDot)
+                    return false;
+
+                seenDot = true;
+            }
+            else if (character < '0' || character > '9')
+            {
+                return false;
+            }
+        }
+
+        out = trimmed.getDoubleValue();
+        return std::isfinite (out) && out >= 0.0;
+    }
+
+    // Epic 9 (stage R1) headless acceptance hook: open a concert-master session
+    // (or a bare recording root) exactly as "Open concert session" does, print
+    // what was imported, and (with `--verify`) fail on a structural mismatch.
+    // No window, no audio device (`AudioEngine (false)`).
+    /** Headless concert-session diagnostic.
+        * `--verify`: build the session **in memory only** (nothing is written: no
+          `studio/`, no lock, no sidecar), print one JSON object and exit 0/1 on a
+          structural mismatch. Tracktion's own engine diagnostics (settings/device
+          lines) may precede it on stdout; the JSON object is the final output.
+          Marker check (C3): every IMPORT marker must be represented in the engine
+          by the same kind and a start within one frame; the label is not compared
+          (renaming an imported marker is legitimate authoring), and authored extra
+          markers are fine — so a marked-up session still verifies.
+        * without `--verify`: open for real (persisting `<root>/studio/`), apply the
+          `--add-marker <seconds>` / `--add-region <start:end>` flags (each one
+          authoring operation through the Session API), then print a human summary -
+          the same path the UI action takes. */
+    int runOpenConcertProject (const juce::String& path, bool verify,
+                               const std::vector<double>& addMarkers,
+                               const std::vector<std::pair<double, double>>& addRegions)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        const auto loaded = rrs::StudioProject::load (juce::File (path));
+
+        if (! loaded.success)
+        {
+            std::cerr << "error: " << loaded.error << std::endl;
+            return 1;
+        }
+
+        const auto& project = *loaded.project;
+
+        rrs::AudioEngine audio (false);
+        rrs::Session session (audio);
+
+        if (! session.openConcertSession (project, /*persist=*/! verify))
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
+        // call per flag (each is one undo step and persists itself). The values were
+        // validated BEFORE anything was opened or written (see `main()`), so a typo
+        // can neither open nor modify a project. `--verify` never reaches here: the
+        // argument parser refuses that combination, so verification stays read-only.
+        int addedMarkers = 0;
+        int addedRegions = 0;
+
+        if (! verify && (! addMarkers.empty() || ! addRegions.empty()))
+        {
+            for (auto seconds : addMarkers)
+            {
+                if (! session.addMarker (seconds))
+                {
+                    std::cerr << "error: " << session.getLastError() << std::endl;
+                    return 1;
+                }
+
+                ++addedMarkers;
+            }
+
+            for (auto& span : addRegions)
+            {
+                if (! session.addRegion (span.first, span.second))
+                {
+                    std::cerr << "error: " << session.getLastError() << std::endl;
+                    return 1;
+                }
+
+                ++addedRegions;
+            }
+
+            // Each authoring call already saved the edit and refreshed the audit copy;
+            // one explicit pass keeps the flag contract ("save + notes") literal.
+            session.save();
+            session.writeMarkerAuditCopy();
+        }
+
+        const auto markers = session.getMarkers();
+        int regions = 0;
+
+        // R2-A3d diagnostics: does every clip resolve on disk, is the engine's
+        // audio device open (headless here), how long is the edit, what is muted?
+        const auto resolution = session.inspectConcertClips();
+        juce::StringArray mutedTracks;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+            if (session.isTrackMuted (i))
+                mutedTracks.add (session.getTrackName (i));
+
+        const auto editLength = session.getEdit() != nullptr
+                                    ? session.getEdit()->getLength().inSeconds()
+                                    : 0.0;
+        const auto deviceOpen = audio.hasActiveDevice();
+        const auto deviceName = audio.getCurrentDeviceName();
+        const auto deviceRate = audio.getCurrentSampleRate();
+        const auto deviceBuffer = audio.getCurrentBufferSize();
+
+        for (auto& marker : markers)
+            if (marker.isRegion)
+                ++regions;
+
+        const auto groups = session.getLinkGroups();
+
+        if (! verify)
+        {
+            std::cout << "raw-radio-studio concert session\n"
+                      << "  source:        " << (project.isRecordingSession() ? "recording root"
+                                                                              : "concert-master project")
+                      << "\n  root:          " << project.getRoot().getFullPathName()
+                      << "\n  manifest:      " << project.getRecordingJson().getRelativePathFrom (project.getRoot())
+                      << "\n  provenance:    " << project.getProvenanceText()
+                      << "\n  tracks:        " << session.getNumAudioTracks()
+                      << "\n  markers:       " << (int) markers.size() - regions
+                      << "\n  regions:       " << regions
+                      << "\n  link groups:   " << (int) groups.size()
+                      << "\n  studio dir:    " << session.getStudioDirectory().getFullPathName()
+                      << "\n  edit:          " << session.getEditFile().getFullPathName()
+                      << std::endl;
+
+            if (addedMarkers > 0 || addedRegions > 0)
+                std::cout << "  authored:      " << addedMarkers << " marker(s), "
+                          << addedRegions << " region(s)" << std::endl;
+
+            for (int i = 0; i < session.getNumAudioTracks(); ++i)
+            {
+                const auto clips = session.getClips (i);
+                std::cout << "    [" << i << "] " << session.getTrackName (i)
+                          << "  clips=" << (int) clips.size()
+                          << (clips.empty() ? juce::String()
+                                            : "  length=" + juce::String (clips.front().lengthSeconds, 3) + " s")
+                          << "  armed=" << (session.isTrackArmed (i) ? "yes" : "no")
+                          << std::endl;
+            }
+
+            for (auto& group : groups)
+                std::cout << "    link " << group.id << " (" << group.kind << "): "
+                          << group.roles.joinIntoString (" + ")
+                          << "  lead=" << session.getTrackName (group.leadTrackIndex)
+                          << std::endl;
+
+            for (auto& warning : project.getWarnings())
+                std::cout << "  warning: " << warning << std::endl;
+
+            for (auto& warning : session.getStudioWarnings())
+                std::cout << "  warning: " << warning << std::endl;
+
+            return 0;
+        }
+
+        // Structural verification (no writes).
+        bool tracksMatch = session.getNumAudioTracks() == (int) project.getChannels().size();
+        bool everyTrackHasOneClip = true;
+        bool nothingArmed = true;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            if (session.getClips (i).size() != 1)
+                everyTrackHasOneClip = false;
+
+            if (session.isTrackArmed (i))
+                nothingArmed = false;
+        }
+
+        // C3: every IMPORT marker must be represented in the engine by the same KIND
+        // and the same BOUNDS within one frame (the 48 kHz authoring grid): a region's
+        // end is compared too, so a corrupted `endFrame` cannot pass. The label is NOT
+        // compared (renaming an imported marker is legitimate authoring), and extra
+        // authored markers are fine — so a marked-up session verifies instead of
+        // failing on "counts differ".
+        bool markersMatch = true;
+        const auto markerRate = session.getMarkerSampleRate();
+
+        for (auto& source : project.getMarkers())
+        {
+            bool found = false;
+
+            for (auto& engineMarker : markers)
+            {
+                if (engineMarker.isRegion != source.isRegion())
+                    continue;
+
+                const auto engineFrame = (juce::int64) std::llround (engineMarker.startSeconds
+                                                                     * markerRate);
+
+                if (std::llabs (engineFrame - source.startFrame) > 1)
+                    continue;
+
+                if (source.isRegion())
+                {
+                    const auto engineEnd = (juce::int64) std::llround (engineMarker.endSeconds
+                                                                       * markerRate);
+
+                    if (std::llabs (engineEnd - source.endFrame) > 1)
+                        continue;
+                }
+
+                found = true;
+                break;
+            }
+
+            if (! found)
+                markersMatch = false;
+        }
+        bool linkGroupsValid = true;
+
+        for (auto& group : groups)
+            if (group.trackIndices.size() != group.roles.size())
+                linkGroupsValid = false;
+
+        const bool ok = tracksMatch && everyTrackHasOneClip && nothingArmed
+                        && markersMatch && linkGroupsValid
+                        && resolution.missing.isEmpty() && resolution.total > 0
+                        && editLength > 0.0;
+
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("tool", "raw-radio-studio");
+        root->setProperty ("command", "open-project");
+        root->setProperty ("verify", true);
+        root->setProperty ("ok", ok);
+        root->setProperty ("source", project.isRecordingSession() ? "recording-root" : "concert-project");
+        root->setProperty ("root", project.getRoot().getFullPathName());
+        root->setProperty ("slug", project.getSlug());
+        root->setProperty ("concert", project.getConcert());
+        root->setProperty ("sampleRate", project.getSampleRate());
+        root->setProperty ("channels", (int) project.getChannels().size());
+        root->setProperty ("tracks", session.getNumAudioTracks());
+        root->setProperty ("markers", (int) markers.size() - regions);
+        root->setProperty ("regions", regions);
+        root->setProperty ("importedMarkers", (int) project.getMarkers().size());
+        root->setProperty ("linkGroups", (int) groups.size());
+        root->setProperty ("studioDir", session.getStudioDirectory().getFullPathName());
+        root->setProperty ("editFile", session.getEditFile().getFullPathName());
+        root->setProperty ("editLengthSeconds", editLength);
+
+        auto* clips = new juce::DynamicObject();
+        clips->setProperty ("total", resolution.total);
+        clips->setProperty ("resolved", resolution.resolved);
+        clips->setProperty ("allResolved", resolution.missing.isEmpty() && resolution.total > 0);
+
+        juce::Array<juce::var> missing;
+
+        for (auto& path : resolution.missing)
+            missing.add (path);
+
+        clips->setProperty ("missing", juce::var (missing));
+
+        // Per-clip detail: the stored source string and what the ENGINE resolves it
+        // to. This is the field that would have caught the `../../audiofiles/...`
+        // ambiguity (a stored path that only "exists" through a lexical accident).
+        juce::Array<juce::var> perClip;
+
+        if (auto* edit = session.getEdit())
+            for (auto* track : tracktion::getAudioTracks (*edit))
+                for (auto* clip : track->getClips())
+                    if (auto* audioClip = dynamic_cast<tracktion::AudioClipBase*> (clip))
+                    {
+                        auto* entry = new juce::DynamicObject();
+                        entry->setProperty ("stored", audioClip->getSourceFileReference().source.get());
+                        entry->setProperty ("resolved", audioClip->getOriginalFile().getFullPathName());
+                        entry->setProperty ("exists", audioClip->getOriginalFile().existsAsFile());
+                        perClip.add (juce::var (entry));
+                    }
+
+        clips->setProperty ("clips", juce::var (perClip));
+
+        juce::Array<juce::var> relative;
+
+        for (auto& stored : resolution.relativeSources)
+            relative.add (stored);
+
+        clips->setProperty ("relativeSources", juce::var (relative));
+        root->setProperty ("clips", juce::var (clips));
+
+        auto* device = new juce::DynamicObject();
+        device->setProperty ("headless", true);          // --verify disables devices
+        device->setProperty ("opened", deviceOpen);
+        device->setProperty ("name", deviceName);
+        device->setProperty ("sampleRate", deviceRate);
+        device->setProperty ("bufferSize", deviceBuffer);
+        root->setProperty ("audioDevice", juce::var (device));
+
+        juce::Array<juce::var> muted;
+
+        for (auto& name : mutedTracks)
+            muted.add (name);
+
+        root->setProperty ("mutedTracks", juce::var (muted));
+
+        juce::Array<juce::var> warnings;
+
+        for (auto& warning : project.getWarnings())
+            warnings.add (warning);
+
+        for (auto& warning : session.getStudioWarnings())
+            warnings.addIfNotAlreadyThere (warning);
+
+        root->setProperty ("warnings", warnings);
+
+        auto* checks = new juce::DynamicObject();
+        checks->setProperty ("tracksMatch", tracksMatch);
+        checks->setProperty ("oneClipPerTrack", everyTrackHasOneClip);
+        checks->setProperty ("nothingArmed", nothingArmed);
+        checks->setProperty ("markersMatch", markersMatch);
+        checks->setProperty ("linkGroupsValid", linkGroupsValid);
+        root->setProperty ("checks", juce::var (checks));
+
+        std::cout << juce::JSON::toString (juce::var (root), true) << std::endl;
+        return ok ? 0 : 1;
+    }
+
+    // Epic 9 (stage R2-A1) headless acceptance hook: record a concert-master
+    // compatible session with the real capture path and stop after `seconds`.
+    //   raw-radio-studio --record-session <dest> [--roles a,b,c] [--concert "Name"]
+    //                    [--slug folder] [--preset band-18] [--seconds 10]
+    // Prints a summary and exits 0 only when the session was finalized.
+    // Epic 9 (stage R2-A1) headless acceptance hook: write a complete concert
+    // session with synthetic take audio (no audio device, no engine), so the
+    // writer and the `--open-project` loader can be checked in one CI run and the
+    // result can be fed to `cm import --recording` / `cm-record verify`.
+    //   raw-radio-studio --selftest-concert-session <dest> [--roles a,b,c]
+    int runSelfTestConcertSession (const juce::String& destination, const juce::StringArray& rolesIn)
+    {
+        rrs::ConcertSessionRequest request;
+        request.parentDirectory = juce::File (destination);
+        request.concert = "Studio self-test";
+        request.roles = ! rolesIn.isEmpty() ? rolesIn
+                                            : juce::StringArray { "kick", "snare", "room_l", "room_r" };
+        request.deviceKind = "synthetic";
+        request.deviceName = "Synthetic (selftest)";
+        request.deviceBackend = "none";
+        request.synchronousHashes = true;
+
+        rrs::ConcertSessionPlan plan;
+        juce::String error;
+        juce::StringArray warnings;
+
+        if (! rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings))
+        {
+            std::cerr << "error: " << error << std::endl;
+            return 1;
+        }
+
+        rrs::ConcertRecorder recorder (plan);
+
+        if (! recorder.begin (error))
+        {
+            std::cerr << "error: " << error << std::endl;
+            return 1;
+        }
+
+        const auto frames = (juce::int64) (48000 * 0.15);
+        juce::WavAudioFormat wav;
+
+        for (auto& channel : plan.getChannels())
+        {
+            const auto file = recorder.segmentFileFor (channel.index, 1);
+            file.getParentDirectory().createDirectory();
+            file.deleteFile();
+
+            juce::AudioBuffer<float> buffer (1, (int) frames);
+            buffer.clear();
+
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                buffer.setSample (0, i, 0.05f * std::sin ((float) i * 0.01f * (float) channel.index));
+
+            {
+                std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+                auto writer = wav.createWriterFor (stream,
+                                                   juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0)
+                                                       .withNumChannels (1)
+                                                       .withBitsPerSample (24));
+
+                if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+                {
+                    std::cerr << "error: could not write " << file.getFullPathName() << std::endl;
+                    return 1;
+                }
+            }
+
+            recorder.noteTakeFile (channel.index, file);
+        }
+
+        recorder.tick();
+
+        if (! recorder.finalize (/*synchronousHashes=*/true))
+        {
+            std::cerr << "error: " << recorder.getLastError() << std::endl;
+            return 1;
+        }
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "selftest-concert-session");
+        report->setProperty ("ok", plan.getRecordFile().existsAsFile());
+        report->setProperty ("root", plan.getRoot().getFullPathName());
+        report->setProperty ("recordJson", plan.getRecordFile().getFullPathName());
+        report->setProperty ("channels", (int) plan.getChannels().size());
+        report->setProperty ("frames", recorder.getTakeFrames());
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        return plan.getRecordFile().existsAsFile() ? 0 : 1;
+    }
+
+    // Epic 9 (R2-A3d) headless playback self-test: open a concert session (or a
+    // WAV) with the REAL audio device, roll the transport and report what the
+    // graph actually did. This is the instrument for "device is open but nothing
+    // sounds": transport, playback context, device callback count and master level.
+    int runSelfTestPlayback (const juce::String& path, double seconds)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        const juce::File target (path);
+        bool opened = false;
+
+        if (target.isDirectory())
+        {
+            const auto loaded = rrs::StudioProject::load (target);
+
+            if (! loaded.success)
+            {
+                std::cerr << "error: " << loaded.error << std::endl;
+                return 1;
+            }
+
+            opened = session.openConcertSession (*loaded.project);
+        }
+        else if (target.existsAsFile())
+        {
+            auto editFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                .getChildFile ("rrs-playback-selftest")
+                                .getChildFile ("session.tracktionedit");
+            editFile.getParentDirectory().createDirectory();
+
+            opened = session.createNew (editFile) && session.importAudioFile (target);
+        }
+        else
+        {
+            std::cerr << "error: not a session directory or WAV: " << path << std::endl;
+            return 2;
+        }
+
+        if (! opened)
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        // Count real device callbacks: a playing transport with 0 callbacks means
+        // the audio thread is dead (the graph is not being pulled).
+        struct CallbackCounter final : public juce::AudioIODeviceCallback
+        {
+            std::atomic<int> blocks { 0 };
+
+            void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int,
+                                                   int, const juce::AudioIODeviceCallbackContext&) override
+            {
+                blocks.fetch_add (1, std::memory_order_relaxed);
+            }
+
+            void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+            void audioDeviceStopped() override {}
+        } counter;
+
+        audio.deviceManager().deviceManager.addAudioCallback (&counter);
+
+        // Let the engine settle (context allocation, meter plugins, first blocks).
+        for (int i = 0; i < 50; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        const auto callbacksBeforePlay = counter.blocks.load();
+
+        session.play();
+
+        const int ticks = juce::jmax (1, (int) (juce::jmax (0.5, seconds) * 20));
+        float masterPeakDb = -100.0f;
+        float masterRmsDb = -100.0f;
+        float peekPeakDb = -100.0f;
+
+        for (int i = 0; i < ticks; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            const auto reading = session.readMasterMeter();
+            masterPeakDb = juce::jmax (masterPeakDb, reading.peakDb[0], reading.peakDb[1]);
+            masterRmsDb = juce::jmax (masterRmsDb, reading.peakDb[0], reading.peakDb[1]);
+
+            const auto peek = session.peekMasterMeter();
+            peekPeakDb = juce::jmax (peekPeakDb, peek.peakDb[0], peek.peakDb[1]);
+        }
+
+        const auto transportPlaying = session.isPlaying();
+        const auto contextAllocated = session.isPlaybackContextAllocated();
+
+        session.stop();
+
+        audio.deviceManager().deviceManager.removeAudioCallback (&counter);
+
+        const auto resolution = session.inspectConcertClips();
+        const auto deviceOpen = audio.hasActiveDevice();
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "selftest-playback");
+        report->setProperty ("path", path);
+        report->setProperty ("headless", ! deviceOpen);
+        report->setProperty ("deviceOpened", deviceOpen);
+        report->setProperty ("deviceName", audio.getCurrentDeviceName());
+        report->setProperty ("sampleRate", audio.getCurrentSampleRate());
+        report->setProperty ("transportPlaying", transportPlaying);
+        report->setProperty ("playbackContextAllocated", contextAllocated);
+        report->setProperty ("deviceCallbackCount", counter.blocks.load() - callbacksBeforePlay);
+        report->setProperty ("deviceCallbackCountTotal", counter.blocks.load());
+        report->setProperty ("masterPeakDb", (double) masterPeakDb);
+        report->setProperty ("masterRmsDb", (double) masterRmsDb);
+        report->setProperty ("peekMasterPeakDb", (double) peekPeakDb);
+        report->setProperty ("editLengthSeconds",
+                             session.getEdit() != nullptr ? session.getEdit()->getLength().inSeconds() : 0.0);
+        report->setProperty ("clipsTotal", resolution.total);
+        report->setProperty ("clipsResolved", resolution.resolved);
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+
+        // One-shot diagnostic: the artefacts are already on disk (or none), and the
+        // engine can deadlock in its teardown on some cards after a rebuild.
+        std::_Exit (0);
+    }
+
+    // `--selftest-inputs <session|tracktionedit> [--seconds N]`: the instrument for
+    // "the input meters die when Monitor is pressed". Opens the session with the
+    // REAL device, samples the per-channel input levels for N seconds, turns soft
+    // monitoring OFF, samples again, turns it back ON, samples again, and prints a
+    // JSON report (per channel peaks + device/meter diagnostics).
+    // `--bench-project <session|edit> [--seconds N]`: R3 SLA instrument. Opens the
+    // project, measures the open time and (with a device) the time to first sound,
+    // then simulates timeline scroll/zoom and reports whether the span stayed fixed
+    // while the session grew.
+    // `--rebuild-from-record <concert-root>`: headless verification of the R3-6
+    // recovery path (record.json + audiofiles -> tracks/clips, with a backup).
+    int runRebuildFromRecord (const juce::String& rootPath)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (false);
+        rrs::Session session (audio);
+
+        const juce::File root (rootPath);
+        const auto loaded = rrs::StudioProject::load (root);
+
+        if (! loaded.success)
+        {
+            std::cerr << "error: " << loaded.error << std::endl;
+            return 1;
+        }
+
+        if (! session.openConcertSession (*loaded.project))
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        const auto tracksBefore = session.getNumAudioTracks();
+        const auto editFile = session.getEditFile();
+        const bool ok = session.rebuildFromRecordingJson();
+        const auto tracksAfter = session.getNumAudioTracks();
+        const auto error = session.getLastError();
+
+        juce::StringArray backups;
+
+        if (editFile != juce::File())
+        {
+            const auto prefix = editFile.getFileName() + ".bak-";
+
+            for (auto& child : editFile.getParentDirectory().findChildFiles (juce::File::findFiles,
+                                                                             false,
+                                                                             editFile.getFileName() + ".bak-*"))
+                backups.add (child.getFileName());
+        }
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "rebuild-from-record");
+        report->setProperty ("root", root.getFullPathName());
+        report->setProperty ("editFile", editFile.getFullPathName());
+        report->setProperty ("ok", ok);
+        report->setProperty ("error", error);
+        report->setProperty ("tracksBefore", tracksBefore);
+        report->setProperty ("tracksAfter", tracksAfter);
+
+        juce::Array<juce::var> list;
+
+        for (auto& name : backups)
+            list.add (name);
+
+        report->setProperty ("backups", juce::var (list));
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+        std::_Exit (ok ? 0 : 1);
+    }
+
+    int runBenchProject (const juce::String& path, double seconds)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        const juce::File target (path);
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        bool opened = false;
+
+        if (target.isDirectory())
+        {
+            const auto loaded = rrs::StudioProject::load (target);
+
+            if (loaded.success)
+                opened = session.openConcertSession (*loaded.project);
+        }
+        else if (target.existsAsFile())
+        {
+            opened = session.open (target);
+        }
+        else
+        {
+            target.getParentDirectory().createDirectory();
+            opened = session.createNew (target);
+        }
+
+        const auto openMs = juce::Time::getMillisecondCounterHiRes() - started;
+
+        if (! opened)
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        for (int i = 0; i < 50; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        // First sound (only measurable with a device).
+        double firstSoundMs = -1.0;
+
+        if (audio.hasActiveDevice())
+        {
+            const auto playStart = juce::Time::getMillisecondCounterHiRes();
+            session.play();
+
+            for (int i = 0; i < 150; ++i)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+                const auto reading = session.readMasterMeter();
+
+                if (reading.peakDb[0] > -60.0f || reading.peakDb[1] > -60.0f)
+                {
+                    firstSoundMs = juce::Time::getMillisecondCounterHiRes() - playStart;
+                    break;
+                }
+            }
+
+            session.stop();
+        }
+
+        // Simulated scroll over a GROWING session: the span must not change.
+        using namespace rrs::timeline_view;
+        auto view = fitAll (60.0, true);
+        const auto span0 = view.spanSeconds;
+        bool spanStable = true;
+
+        const auto scrollStart = juce::Time::getMillisecondCounterHiRes();
+
+        for (int frame = 0; frame < 600; ++frame)
+        {
+            const auto length = 60.0 + (double) frame;          // session grows
+            view = clamp (view, length);
+            view = followPlayhead (view, 55.0 + (double) frame * 0.05, length);
+
+            if (std::abs (view.spanSeconds - span0) > 1.0e-9)
+                spanStable = false;
+        }
+
+        const auto scrollMs = juce::Time::getMillisecondCounterHiRes() - scrollStart;
+
+        // Simulated zoom churn.
+        const auto zoomStart = juce::Time::getMillisecondCounterHiRes();
+
+        for (int i = 0; i < 1000; ++i)
+            view = zoomAt (view, (i % 2) == 0 ? 1.03 : 1.0 / 1.03, 10.0, 600.0);
+
+        const auto zoomMs = juce::Time::getMillisecondCounterHiRes() - zoomStart;
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "bench-project");
+        report->setProperty ("path", path);
+        report->setProperty ("seconds", seconds);
+        report->setProperty ("opened", opened);
+        report->setProperty ("deviceOpened", audio.hasActiveDevice());
+        report->setProperty ("tracks", session.getNumAudioTracks());
+        report->setProperty ("editLengthSeconds",
+                             session.getEdit() != nullptr ? session.getEdit()->getLength().inSeconds() : 0.0);
+        report->setProperty ("openMs", openMs);
+        report->setProperty ("firstSoundMs", firstSoundMs);
+        report->setProperty ("spanSeconds", span0);
+        report->setProperty ("spanStableWhileGrowing", spanStable);
+        report->setProperty ("scrollFrames", 600);
+        report->setProperty ("scrollMathMs", scrollMs);
+        report->setProperty ("scrollFps", scrollMs > 0.0 ? 600.0 / (scrollMs / 1000.0) : 0.0);
+        report->setProperty ("zoomOps", 1000);
+        report->setProperty ("zoomMathMs", zoomMs);
+        report->setProperty ("zoomOpsPerSec", zoomMs > 0.0 ? 1000.0 / (zoomMs / 1000.0) : 0.0);
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+        std::_Exit (0);
+    }
+
+    int runSelfTestInputs (const juce::String& path, double seconds,
+                           const juce::String& deviceSubstring = {},
+                           bool allowMonitor = false)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        const juce::File target (path);
+        bool opened = false;
+
+        if (target.isDirectory())
+        {
+            const auto loaded = rrs::StudioProject::load (target);
+
+            if (! loaded.success)
+            {
+                std::cerr << "error: " << loaded.error << std::endl;
+                return 1;
+            }
+
+            opened = session.openConcertSession (*loaded.project);
+        }
+        else if (target.existsAsFile())
+        {
+            opened = session.open (target);
+        }
+        else
+        {
+            target.getParentDirectory().createDirectory();
+            opened = session.createNew (target);
+        }
+
+        if (! opened)
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        if (deviceSubstring.isNotEmpty())
+        {
+            juce::String matched;
+
+            for (auto& name : audio.getInputDeviceNames())
+                if (name.containsIgnoreCase (deviceSubstring))
+                {
+                    matched = name;
+                    break;
+                }
+
+            if (matched.isEmpty())
+            {
+                std::cerr << "error: no input device matching \"" << deviceSubstring
+                          << "\"\n";
+                printAvailableInputDevices (audio);
+                return 3;
+            }
+
+            if (auto error = audio.applyInputDeviceSetup (matched); error.isNotEmpty())
+            {
+                std::cerr << "error: could not open input device \"" << matched
+                          << "\": " << error << std::endl;
+                return 1;
+            }
+        }
+        else if (! session.ensureAudioDeviceOpen())
+        {
+            // An explicit `--device` was opened above; `ensureAudioDeviceOpen`
+            // would re-open the PERSISTED device and silently undo it.
+            std::cerr << "[selftest-inputs] no audio device: "
+                      << session.getLastError().toStdString() << std::endl;
+        }
+
+        // SAFETY (P0): NEVER enable soft monitoring unless explicitly allowed. With
+        // a live XR18 and speakers this is an acoustic feedback loop.
+        session.setMonitoringEnabled (false);
+
+        const auto settle = []
+        {
+            for (int i = 0; i < 100; ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        };
+
+        settle();
+
+        // ALL input slots, not the old first 8: an 18-channel card (XR18) keeps its
+        // live inputs on channels the 8-slot snapshot could never show.
+        constexpr int maxChannels = rrs::InputLevels::maxChannels;
+
+        auto samplePhase = [&] (double secondsToSample, juce::Array<float>& peaks)
+        {
+            peaks.resize (maxChannels);
+            peaks.fill (0.0f);
+
+            const int ticks = juce::jmax (1, (int) (juce::jmax (0.25, secondsToSample) * 10.0));
+
+            for (int i = 0; i < ticks; ++i)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+                for (int ch = 0; ch < maxChannels; ++ch)
+                    peaks.setUnchecked (ch, juce::jmax (peaks[ch], session.peekInputMeter (ch).peak));
+            }
+        };
+
+        // Each phase is snapshotted RIGHT AFTER its sampling window: reading the
+        // diagnostics at the end would only ever report the final state.
+        auto takeSnapshot = [&] ()
+        {
+            const auto diag = session.getInputMeterDiagnostics();
+
+            auto* object = new juce::DynamicObject();
+            object->setProperty ("waveInDevices", diag.waveInDevices);
+            object->setProperty ("inputDeviceMeters", diag.meterClients);
+            object->setProperty ("inputDeviceMeterCount", diag.meterCountSnapshot);
+            object->setProperty ("monitoringEnabled", diag.monitoringEnabled);
+
+            juce::Array<juce::var> enabled;
+
+            for (auto value : diag.deviceEnabled)
+                enabled.add (value ? 1 : 0);
+
+            object->setProperty ("deviceEnabled", juce::var (enabled));
+
+            juce::Array<juce::var> names;
+
+            for (auto& name : diag.deviceNames)
+                names.add (name);
+
+            object->setProperty ("deviceNames", juce::var (names));
+
+            juce::Array<juce::var> slots;
+
+            for (auto value : diag.slots)
+                slots.add ((double) value);
+
+            object->setProperty ("slots", juce::var (slots));
+
+            // The SECOND meter source on its own (`deviceSlots` = per-device
+            // LevelMeasurer only) plus its plumbing: `deviceChannels` must equal the
+            // number of open hardware inputs, otherwise a device's channels are not
+            // all metered (the old one-client-channel-0 bug).
+            juce::Array<juce::var> deviceSlots;
+
+            for (auto value : diag.deviceSlots)
+                deviceSlots.add ((double) value);
+
+            object->setProperty ("deviceSlots", juce::var (deviceSlots));
+            object->setProperty ("deviceClients", diag.deviceClients);
+            object->setProperty ("deviceChannels", diag.deviceChannels);
+
+            return juce::var (object);
+        };
+
+        juce::Array<float> before, afterOff, afterOn;
+        juce::var beforeSnapshot, afterOffSnapshot, afterOnSnapshot, afterRepeatSnapshot;
+        juce::String sessionsDeviceNamesBefore;
+
+        // Meter phases. Monitoring is OFF by default (P0 safety); the OFF/ON
+        // phases only run with `--allow-monitor` (HEADPHONES ONLY).
+        juce::Array<float> afterRepeat;
+        const auto deviceNames = [] (rrs::AudioEngine& a)
+        {
+            juce::StringArray names;
+            for (int i = 0; i < a.deviceManager().getNumWaveInDevices(); ++i)
+                if (auto* d = a.deviceManager().getWaveInDevice (i))
+                    names.add (d->getName() + "@" + juce::String (d->getChannels().getNumChannels()));
+            return names.joinIntoString ("|");
+        };
+
+        sessionsDeviceNamesBefore = deviceNames (audio);
+
+        if (allowMonitor)
+        {
+            session.setMonitoringEnabled (true);
+            settle();
+            samplePhase (seconds, before);
+            beforeSnapshot = takeSnapshot();
+
+            session.setMonitoringEnabled (false);
+            settle();
+            samplePhase (seconds, afterOff);
+            afterOffSnapshot = takeSnapshot();
+
+            session.setMonitoringEnabled (true);
+            settle();
+            samplePhase (seconds, afterOn);
+            afterOnSnapshot = takeSnapshot();
+
+            for (int i = 0; i < 5; ++i)
+            {
+                session.setMonitoringEnabled (false);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+                session.setMonitoringEnabled (true);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+            }
+
+            settle();
+            samplePhase (seconds, afterRepeat);
+            afterRepeatSnapshot = takeSnapshot();
+        }
+        else
+        {
+            // Meters must be live with monitoring OFF and must not need any
+            // device rebuild: sample once, then re-sample after a while.
+            samplePhase (seconds, before);
+            beforeSnapshot = takeSnapshot();
+
+            settle();
+            samplePhase (seconds, afterOff);
+            afterOffSnapshot = takeSnapshot();
+        }
+
+        // ---- Recording phases (owner bug: Monitor mid-take stopped the take; and
+        // the input trim must change the recorded file) --------------------------
+        auto armAllModelTracks = [&]
+        {
+            // Arm ONLY the first model track: with several armed tracks the same
+            // input could be recorded via a duplicate copy, which would hide the
+            // trim under test.
+            auto model = session.getInputTrackModel();
+
+            for (auto& track : model.getTracks())
+                model.setTrackArmed (track.index, track.index == 1);
+
+            session.setInputTrackModel (model);
+            session.applyInputTrackModelToEngine();
+            settle();
+        };
+
+        auto readLatestTake = [&] (int& takeCountOut) -> double
+        {
+            takeCountOut = 0;
+
+            for (auto& track : session.getInputTrackModel().getTracks())
+            {
+                if (track.takes.empty())
+                    continue;
+
+                const auto file = session.getTakeDirectory().getChildFile (track.takes.back().fileName);
+
+                if (! file.existsAsFile())
+                    continue;
+
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> reader (
+                    wav.createReaderFor (new juce::FileInputStream (file), true));
+
+                if (reader == nullptr || reader->lengthInSamples <= 0)
+                    continue;
+
+                const auto total = (juce::int64) reader->lengthInSamples;
+                double peak = 0.0;
+
+                for (juce::int64 start = 0; start < total; start += 4096)
+                {
+                    const auto num = (int) juce::jmin ((juce::int64) 4096, total - start);
+                    juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+
+                    if (! reader->read (&buffer, 0, num, start, true, true))
+                        break;
+
+                    peak = juce::jmax (peak, (double) buffer.getMagnitude (0, num));
+                }
+
+                takeCountOut = (int) track.takes.size();
+                return peak;
+            }
+
+            return 0.0;
+        };
+
+        struct RecordPhase
+        {
+            bool started = false;
+            bool stillRecordingAfterToggle = false;
+            bool toggled = false;
+            double seconds = 0.0;
+            double peak = 0.0;
+            int takeCount = 0;
+            juce::Array<float> peaks;
+        };
+
+        auto runRecordPhase = [&] (double trimDb, bool toggleMonitor) -> RecordPhase
+        {
+            RecordPhase phase;
+
+            armAllModelTracks();
+            session.setInputTrimDb (1, (float) trimDb);
+            settle();
+            session.setPositionSeconds (0.0);
+
+            const auto baselineTakes = session.getInputTrackModel().getTracks().empty()
+                                           ? 0
+                                           : (int) session.getInputTrackModel().getTracks()[0].takes.size();
+
+            phase.started = session.record();
+
+            if (! phase.started)
+                return phase;
+
+            phase.peaks.resize (maxChannels);
+            phase.peaks.fill (0.0f);
+
+            const auto startMs = juce::Time::currentTimeMillis();
+            const auto ticks = juce::jmax (1, (int) (juce::jmax (1.0, seconds) * 10.0));
+            bool toggledThisPhase = false;
+
+            for (int i = 0; i < ticks; ++i)
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+                for (int ch = 0; ch < maxChannels; ++ch)
+                    phase.peaks.setUnchecked (ch, juce::jmax (phase.peaks[ch],
+                                                              session.peekInputMeter (ch).peak));
+
+                if (toggleMonitor && ! toggledThisPhase && i + 1 >= ticks / 2)
+                {
+                    session.setMonitoringEnabled (false);
+                    phase.stillRecordingAfterToggle = session.isRecording();
+                    session.setMonitoringEnabled (true);
+                    phase.toggled = true;
+                    toggledThisPhase = true;
+                }
+            }
+
+            phase.seconds = (juce::Time::currentTimeMillis() - startMs) / 1000.0;
+            phase.stillRecordingAfterToggle = phase.stillRecordingAfterToggle || ! toggleMonitor;
+            session.stop();
+
+            for (int i = 0; i < 300; ++i)
+            {
+                session.getEdit()->dispatchPendingUpdatesSynchronously();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+                if (! session.getInputTrackModel().getTracks().empty()
+                    && (int) session.getInputTrackModel().getTracks()[0].takes.size() > baselineTakes)
+                    break;
+            }
+
+            phase.peak = readLatestTake (phase.takeCount);
+            return phase;
+        };
+
+        const auto neutralTake = runRecordPhase (0.0, allowMonitor);
+        const auto trimmedTake = runRecordPhase (-12.0, false);
+        session.setInputTrimDb (1, 0.0f);
+
+        auto* recording = new juce::DynamicObject();
+        recording->setProperty ("started", neutralTake.started);
+        recording->setProperty ("toggledMonitor", neutralTake.toggled);
+        recording->setProperty ("stillRecordingAfterToggle", neutralTake.stillRecordingAfterToggle);
+        recording->setProperty ("seconds", neutralTake.seconds);
+        recording->setProperty ("takePeak", neutralTake.peak);
+        recording->setProperty ("takePeakDb", (double) juce::Decibels::gainToDecibels ((float) neutralTake.peak, -100.0f));
+        recording->setProperty ("takeCount", neutralTake.takeCount);
+
+        juce::Array<juce::var> duringPeaks;
+
+        for (auto v : neutralTake.peaks)
+            duringPeaks.add ((double) v);
+
+        recording->setProperty ("peaksDuringRecord", juce::var (duringPeaks));
+
+        auto* trim = new juce::DynamicObject();
+        trim->setProperty ("trimDb", -12.0);
+        trim->setProperty ("peakAtZeroDb", (double) neutralTake.peak);
+        trim->setProperty ("peakAtTrimDb", (double) trimmedTake.peak);
+        trim->setProperty ("deltaDb",
+                           (double) juce::Decibels::gainToDecibels ((float) (trimmedTake.peak / juce::jmax (1.0e-9, neutralTake.peak)), -100.0f));
+        trim->setProperty ("takeCount", trimmedTake.takeCount);
+        trim->setProperty ("started", trimmedTake.started);
+        trim->setProperty ("seconds", trimmedTake.seconds);
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "selftest-inputs");
+        report->setProperty ("recording", juce::var (recording));
+        report->setProperty ("trim", juce::var (trim));
+        report->setProperty ("path", path);
+        report->setProperty ("seconds", seconds);
+        report->setProperty ("deviceRequested", deviceSubstring);
+        report->setProperty ("allowMonitor", allowMonitor);
+        report->setProperty ("monitorSkipped", ! allowMonitor);
+        report->setProperty ("softMonitorEverEnabled", false);
+        report->setProperty ("devicesRecreated",
+                             sessionsDeviceNamesBefore != deviceNames (audio));
+        report->setProperty ("deviceOpened", audio.hasActiveDevice());
+        report->setProperty ("deviceName", audio.getCurrentDeviceName());
+        report->setProperty ("sampleRate", audio.getCurrentSampleRate());
+
+        auto addPeaks = [&] (const juce::String& prefix, const juce::Array<float>& peaks)
+        {
+            juce::Array<juce::var> channels;
+
+            for (int ch = 0; ch < peaks.size(); ++ch)
+            {
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty ("input", ch + 1);
+                entry->setProperty ("peak", (double) peaks[ch]);
+                entry->setProperty ("peakDb", (double) juce::Decibels::gainToDecibels (peaks[ch], -100.0f));
+                channels.add (juce::var (entry));
+            }
+
+            report->setProperty (prefix, juce::var (channels));
+        };
+
+        addPeaks ("peaksBefore", before);
+        addPeaks ("peaksAfterOff", afterOff);
+        addPeaks ("peaksAfterOn", afterOn);
+        addPeaks ("peaksAfterRepeat", afterRepeat);
+
+        report->setProperty ("before", beforeSnapshot);
+        report->setProperty ("afterOff", afterOffSnapshot);
+        report->setProperty ("afterOn", allowMonitor ? afterOnSnapshot : juce::var());
+        report->setProperty ("afterRepeat", allowMonitor ? afterRepeatSnapshot : juce::var());
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+        std::cout.flush();
+
+        std::_Exit (0);
+    }
+
+    int runRecordConcertSession (const juce::String& destination,
+                                 const juce::StringArray& roles,
+                                 const juce::String& concert,
+                                 const juce::String& slug,
+                                 const juce::String& preset,
+                                 double seconds,
+                                 double churnAfterSeconds = 0.0,
+                                 double durationLimitSeconds = 0.0,
+                                 double deviceLossAfterSeconds = 0.0)
+    {
+        const juce::ScopedJuceInitialiser_GUI juceInit;
+
+        rrs::AudioEngine audio (true);
+        rrs::Session session (audio);
+
+        if (! audio.hasActiveDevice() || audio.getNumActiveInputChannels() <= 0)
+        {
+            std::cerr << "error: no audio input device is open ("
+                      << audio.getLastError() << ")\n";
+            return 1;
+        }
+
+        const int deviceChannels = audio.getNumActiveInputChannels();
+
+        rrs::ConcertSessionRequest request;
+        request.parentDirectory = juce::File (destination);
+        request.concert = concert;
+        request.slug = slug;
+        request.presetId = preset;
+        request.roles = roles;
+        request.synchronousHashes = true;   // the CLI exits right after finalize
+        request.durationLimitSeconds = durationLimitSeconds;
+
+        if (request.roles.isEmpty())
+        {
+            auto presetRoles = rrs::ConcertSessionPlan::presetRoles (preset);
+
+            if (presetRoles.size() == deviceChannels)
+                request.roles = presetRoles;
+            else
+                for (int i = 1; i <= deviceChannels; ++i)
+                    request.roles.add (rrs::ConcertSessionPlan::defaultRole (i));
+        }
+
+        if (! session.beginConcertRecording (request))
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        const auto root = session.getConcertSessionRoot();
+
+        std::cout << "record-session: " << root.getFullPathName()
+                  << " (" << request.roles.size() << " ch, 48 kHz, 24-bit mono)" << std::endl;
+
+        // Wait for the engine to settle (wave-device list built, tracks armed,
+        // sample rate known): starting a concert take inside the asynchronous
+        // device-list rebuild makes Tracktion rebuild the playback graph and
+        // discard the recording (it deletes the take file). Device init can take
+        // seconds on a cold start, hence the generous bound.
+        for (int i = 0; i < 600 && ! session.isConcertRecordingReady(); ++i)
+        {
+            if (i == 0)
+                std::cout << "record-session: waiting for the audio device to settle..." << std::endl;
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        }
+
+        if (! session.isConcertRecordingReady())
+        {
+            std::cerr << "error: the audio device did not settle: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        if (! session.record())
+        {
+            std::cerr << "error: " << session.getLastError() << std::endl;
+            return 1;
+        }
+
+        // `--seconds` counts RECORDED time, not wall-clock time since the call:
+        // the first frame is what matters (the engine may still be flushing the
+        // device/graph). Wait for the first frame, then start the window.
+        for (int i = 0; i < 300; ++i)
+        {
+            const auto* live = session.getConcertRecorder();
+
+            if (live != nullptr && live->getTakeFrames() > 0)
+                break;
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        }
+
+        const auto* startedRecorder = session.getConcertRecorder();
+        const auto startedAt = (startedRecorder != nullptr && startedRecorder->getTakeFrames() > 0)
+                                   ? juce::Time::getMillisecondCounterHiRes()
+                                   : 0.0;
+
+        if (startedAt <= 0.0)
+            std::cerr << "warning: no audio frames reached the disk; finalizing an empty take"
+                      << std::endl;
+
+        const auto deadline = (startedAt > 0.0 ? startedAt
+                                               : juce::Time::getMillisecondCounterHiRes())
+                            + juce::jmax (0.5, seconds) * 1000.0;
+
+        // Diagnostic (`--churn-after <s>`): force the engine's own mid-take context
+        // rebuild, which is what discards a running recording on real hardware
+        // (`DeviceManager::reloadAllContextDevices()`); the recorder must restart
+        // the take into a new segment and keep every sample.
+        double churnAt = 0.0;
+
+        if (churnAfterSeconds > 0.0 && startedAt > 0.0)
+        {
+            churnAt = startedAt + churnAfterSeconds * 1000.0;
+            std::cout << "record-session: simulating a context rebuild after "
+                      << churnAfterSeconds << " s" << std::endl;
+        }
+
+        bool churnDone = false;
+
+        // Diagnostic (`--simulate-device-loss-after <s>`): close the audio device
+        // mid-take, the way an unplug/driver drop looks to the app.
+        double lossAt = 0.0;
+
+        if (deviceLossAfterSeconds > 0.0 && startedAt > 0.0)
+        {
+            lossAt = startedAt + deviceLossAfterSeconds * 1000.0;
+            std::cout << "record-session: simulating a device loss after "
+                      << deviceLossAfterSeconds << " s" << std::endl;
+        }
+
+        bool lossDone = false;
+
+        // Stop at the end of the window, or as soon as the session is finalized
+        // (the engine can end a take on its own when it reloads the device list).
+        while (! session.hasConcertTake() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            if (lossAt > 0.0 && ! lossDone && juce::Time::getMillisecondCounterHiRes() >= lossAt)
+            {
+                lossDone = true;
+                audio.deviceManager().closeDevices();
+                std::cout << "record-session: audio device closed" << std::endl;
+            }
+
+            if (churnAt > 0.0 && ! churnDone && juce::Time::getMillisecondCounterHiRes() >= churnAt)
+            {
+                churnDone = true;
+
+                // `setDefaultMidiInDevice` -> rescanMidiDeviceList() +
+                // reloadAllContextDevices(): exactly the engine path that discards
+                // a running recording (`EditPlaybackContext::releaseDeviceList`).
+                // A MIDI toggle is used instead of an audio-device switch so the
+                // audio device itself stays healthy on a loopback card.
+                auto& dm = audio.deviceManager();
+                bool injected = false;
+
+                const auto currentMidi = dm.getDefaultMidiInDeviceID();
+
+                for (int i = 0; i < dm.getNumMidiInDevices() && ! injected; ++i)
+                    if (auto device = dm.getMidiInDevice (i))
+                        if (device->isEnabled() && device->getDeviceID() != currentMidi)
+                        {
+                            dm.setDefaultMidiInDevice (device->getDeviceID());
+                            injected = true;
+                        }
+
+                if (! injected)
+                {
+                    const auto current = dm.getDefaultWaveInDeviceID();
+                    juce::String other;
+
+                    for (int i = 0; i < dm.getNumWaveInDevices() && other.isEmpty(); ++i)
+                        if (auto* device = dm.getWaveInDevice (i))
+                            if (device->isEnabled() && device->getDeviceID() != current)
+                                other = device->getDeviceID();
+
+                    if (other.isNotEmpty())
+                        dm.setDefaultWaveInDevice (other);
+                }
+
+                std::cout << "record-session: context rebuild injected" << std::endl;
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        }
+
+        session.stop();
+
+        for (int i = 0; i < 100 && ! session.hasConcertTake(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        // Snapshot the take BEFORE closing: `close()` drops the recorder.
+        const auto* recorder = session.getConcertRecorder();
+        const bool finalized = session.hasConcertTake();
+        const auto takeFrames = recorder != nullptr ? recorder->getTakeFrames() : (juce::int64) 0;
+        const int xruns = recorder != nullptr ? recorder->getXrunCount() : 0;
+        const bool interrupted = recorder != nullptr && recorder->wasInterrupted();
+        const int restarts = recorder != nullptr ? recorder->getRestartCount() : 0;
+        const int segments = recorder != nullptr ? recorder->getSegmentIndex() : 0;
+        const juce::int64 gapsTotal = recorder != nullptr ? recorder->getGapsTotalFrames() : 0;
+        const juce::int64 trimmed = recorder != nullptr ? recorder->getTrimmedFrames() : 0;
+        const juce::int64 preallocated = recorder != nullptr ? recorder->getPreallocatedBytes() : 0;
+        const bool deviceLost = recorder != nullptr && recorder->wasDeviceLost();
+
+        juce::Array<juce::var> gaps;
+
+        if (recorder != nullptr)
+            for (auto& gap : recorder->getGaps())
+            {
+                auto* entry = new juce::DynamicObject();
+                entry->setProperty ("startFrame", gap.startFrame);
+                entry->setProperty ("frames", gap.frames);
+                entry->setProperty ("seconds", (double) gap.frames / 48000.0);
+                gaps.add (juce::var (entry));
+            }
+
+        auto* report = new juce::DynamicObject();
+        report->setProperty ("tool", "raw-radio-studio");
+        report->setProperty ("command", "record-session");
+        report->setProperty ("ok", finalized);
+        report->setProperty ("root", root.getFullPathName());
+        report->setProperty ("recordJson", root.getChildFile ("record.json").getFullPathName());
+        report->setProperty ("journal", root.getChildFile ("journal.jsonl").getFullPathName());
+        report->setProperty ("channels", (int) request.roles.size());
+        report->setProperty ("frames", takeFrames);
+        report->setProperty ("seconds", (double) takeFrames / 48000.0);
+        report->setProperty ("xruns", xruns);
+        report->setProperty ("xrunsTotal", xruns);
+        report->setProperty ("gapsTotalFrames", gapsTotal);
+        report->setProperty ("trimmedFrames", trimmed);
+        report->setProperty ("preallocatedBytes", preallocated);
+        report->setProperty ("deviceLost", deviceLost);
+        report->setProperty ("interrupted", interrupted);
+        report->setProperty ("restarts", restarts);
+        // The STUDIO-side cause (`record.json`'s enum is closed by the cm schema):
+        // `device-lost` only for a real loss, otherwise `interrupted`/`gap`/
+        // `take-restart`/`channel-error`, empty for a clean take. `xruns` are NOT a cause
+        // (review M2: they are telemetry — a stalled message thread also produces them).
+        report->setProperty ("degradedCause",
+                             recorder != nullptr ? recorder->getDegradedCause() : juce::String());
+
+        // The startup restart is not a degradation, but its cost is stated: frames lost to
+        // a gap that ended inside the recorder's startup window (`record.json` cannot carry
+        // this — its `summary` is closed by the cm schema).
+        const auto startGapFrames = recorder != nullptr ? recorder->getStartGapFrames() : 0;
+        report->setProperty ("startGapFrames", startGapFrames);
+        report->setProperty ("startGapSeconds", (double) startGapFrames / 48000.0);
+        report->setProperty ("segments", segments);
+        report->setProperty ("gaps", juce::var (gaps));
+        report->setProperty ("finalized", finalized);
+
+        std::cout << juce::JSON::toString (juce::var (report), true) << std::endl;
+
+        // Headless diagnostic: every artefact (segments assembled, record.json
+        // written atomically, journal flushed) is already on disk, so skip the
+        // engine teardown. After a mid-take device-list rebuild the pinned engine
+        // can deadlock while destroying its playback context on some ALSA cards,
+        // which would hang this one-shot command.
+        std::cout.flush();
+        std::fflush (nullptr);
+        std::_Exit (finalized ? 0 : 1);
+    }
 }
 
 class RawRadioStudioApplication final : public juce::JUCEApplication
@@ -826,7 +2292,7 @@ private:
 // line to an already-running instance and returns false without ever calling
 // initialise(), so the launching process would print nothing. The CI smoke
 // contract requires `raw-radio-studio --version` to print the banner and exit 0
-// unconditionally — even when another instance is running.
+// unconditionally - even when another instance is running.
 #if ! (JUCE_WINDOWS && ! defined (_CONSOLE))
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wmissing-prototypes")
 
@@ -873,7 +2339,7 @@ int main (int argc, char* argv[])
         return 0;
     }
 
-    // Diagnostic hooks — handled before the single-instance gate, like --version,
+    // Diagnostic hooks - handled before the single-instance gate, like --version,
     // so they run headless without a window and without forwarding to a running
     // instance. Clearly marked diagnostics, not user-facing features.
     if (args.contains ("--list-devices"))
@@ -931,6 +2397,258 @@ int main (int argc, char* argv[])
             deviceSubstring = args[deviceIndex + 1];
 
         return runSelfTestRecord (secondsText, outputPath, deviceSubstring, multitrack);
+    }
+
+    if (args.contains ("--open-project"))
+    {
+        const auto index = args.indexOf ("--open-project");
+
+        const juce::String usage =
+            "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
+            "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
+            "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
+            "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
+            "                               seconds only (e.g. 12.5 or 0.5:3.25)\n";
+
+        // The path must be a value, not the next flag (`--open-project --verify` used to
+        // be treated as the path "--verify" and failed deeper with exit 1).
+        if (index + 1 >= args.size() || args[index + 1].startsWith ("--"))
+        {
+            std::cerr << usage;
+            return 2;
+        }
+
+        juce::StringArray markerTexts;
+        juce::StringArray regionTexts;
+
+        for (int i = 0; i < args.size(); ++i)
+        {
+            const bool isMarker = args[i] == "--add-marker";
+            const bool isRegion = args[i] == "--add-region";
+
+            if (! isMarker && ! isRegion)
+                continue;
+
+            if (i + 1 >= args.size())
+            {
+                std::cerr << usage;
+                return 2;
+            }
+
+            (isMarker ? markerTexts : regionTexts).add (args[i + 1]);
+            ++i; // the value does not parse as a flag
+        }
+
+        const auto verify = args.contains ("--verify");
+
+        // C3: authoring flags WRITE into the project; `--verify` is strictly
+        // read-only, so the combination is a usage error (exit 2), not a write.
+        if (verify && (! markerTexts.isEmpty() || ! regionTexts.isEmpty()))
+        {
+            std::cerr << "error: --verify cannot be combined with --add-marker/--add-region\n"
+                      << usage;
+            return 2;
+        }
+
+        // M1: STRICT validation BEFORE any open/write. A typo is exit 2 and the project
+        // is not touched at all (the old `getDoubleValue` path silently accepted "e",
+        // "1:2", "1.2.3", "+" and "-" and wrote a marker anyway).
+        std::vector<double> markerTimes;
+        std::vector<std::pair<double, double>> regions;
+
+        for (auto& text : markerTexts)
+        {
+            double seconds = 0.0;
+
+            if (! parseNonNegativeSeconds (text, seconds))
+            {
+                std::cerr << "error: --add-marker needs a time in seconds, got \"" << text
+                          << "\"\n" << usage;
+                return 2;
+            }
+
+            markerTimes.push_back (seconds);
+        }
+
+        for (auto& text : regionTexts)
+        {
+            juce::StringArray bounds;
+            bounds.addTokens (text, ":", "");
+            double start = 0.0;
+            double end = 0.0;
+
+            if (bounds.size() != 2 || ! parseNonNegativeSeconds (bounds[0], start)
+                || ! parseNonNegativeSeconds (bounds[1], end))
+            {
+                std::cerr << "error: --add-region needs <start:end> in seconds, got \""
+                          << text << "\"\n" << usage;
+                return 2;
+            }
+
+            regions.emplace_back (start, end);
+        }
+
+        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions);
+    }
+
+    if (args.contains ("--selftest-concert-session"))
+    {
+        const auto index = args.indexOf ("--selftest-concert-session");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --selftest-concert-session <dest-folder> [--roles a,b,c]\n";
+            return 2;
+        }
+
+        juce::StringArray roles;
+        const auto rolesIndex = args.indexOf ("--roles");
+
+        if (rolesIndex >= 0 && rolesIndex + 1 < args.size())
+        {
+            roles.addTokens (args[rolesIndex + 1], ",;", "");
+            roles.trim();
+            roles.removeEmptyStrings();
+        }
+
+        return runSelfTestConcertSession (args[index + 1], roles);
+    }
+
+    if (args.contains ("--rebuild-from-record"))
+    {
+        const auto index = args.indexOf ("--rebuild-from-record");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --rebuild-from-record <concert-root>\n";
+            return 2;
+        }
+
+        return runRebuildFromRecord (args[index + 1]);
+    }
+
+    if (args.contains ("--bench-project"))
+    {
+        const auto index = args.indexOf ("--bench-project");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --bench-project <session-dir|file.tracktionedit> "
+                         "[--seconds 3]\n";
+            return 2;
+        }
+
+        double seconds = 3.0;
+        const auto secondsIndex = args.indexOf ("--seconds");
+
+        if (secondsIndex >= 0 && secondsIndex + 1 < args.size())
+            seconds = args[secondsIndex + 1].getDoubleValue();
+
+        return runBenchProject (args[index + 1], seconds);
+    }
+
+    if (args.contains ("--selftest-inputs"))
+    {
+        const auto index = args.indexOf ("--selftest-inputs");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --selftest-inputs <session-dir|file.tracktionedit> "
+                         "[--seconds 3] [--device \"<substr>\"] [--allow-monitor] "
+                         "(monitor phases are HEADPHONES ONLY)\n";
+            return 2;
+        }
+
+        double seconds = 3.0;
+        const auto secondsIndex = args.indexOf ("--seconds");
+
+        if (secondsIndex >= 0 && secondsIndex + 1 < args.size())
+            seconds = args[secondsIndex + 1].getDoubleValue();
+
+        juce::String deviceSubstring;
+        const auto deviceIndex = args.indexOf ("--device");
+
+        if (deviceIndex >= 0 && deviceIndex + 1 < args.size())
+            deviceSubstring = args[deviceIndex + 1];
+
+        return runSelfTestInputs (args[index + 1], seconds, deviceSubstring,
+                                  args.contains ("--allow-monitor"));
+    }
+
+    if (args.contains ("--selftest-playback"))
+    {
+        const auto index = args.indexOf ("--selftest-playback");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --selftest-playback <session-dir|file.wav> [--seconds 3]\n";
+            return 2;
+        }
+
+        double seconds = 3.0;
+        const auto secondsIndex = args.indexOf ("--seconds");
+
+        if (secondsIndex >= 0 && secondsIndex + 1 < args.size())
+            seconds = args[secondsIndex + 1].getDoubleValue();
+
+        return runSelfTestPlayback (args[index + 1], seconds);
+    }
+
+    if (args.contains ("--record-session"))
+    {
+        const auto index = args.indexOf ("--record-session");
+
+        if (index + 1 >= args.size())
+        {
+            std::cerr << "error: usage: --record-session <dest-folder> [--roles a,b,c] "
+                         "[--concert \"Name\"] [--slug folder] [--preset band-18] [--seconds 10] "
+                         "[--churn-after <s>]\n";
+            return 2;
+        }
+
+        const auto destination = args[index + 1];
+
+        auto valueAfter = [&args] (const juce::String& flag)
+        {
+            const auto flagIndex = args.indexOf (flag);
+
+            if (flagIndex < 0 || flagIndex + 1 >= args.size())
+                return juce::String();
+
+            return args[flagIndex + 1];
+        };
+
+        juce::StringArray roles;
+        const auto rolesText = valueAfter ("--roles");
+
+        if (rolesText.isNotEmpty())
+        {
+            roles.addTokens (rolesText, ",;", "");
+            roles.trim();
+            roles.removeEmptyStrings();
+        }
+
+        const auto concert = valueAfter ("--concert");
+        const auto secondsText = valueAfter ("--seconds");
+        const double seconds = secondsText.isNotEmpty() ? secondsText.getDoubleValue() : 10.0;
+
+        const auto churnText = valueAfter ("--churn-after");
+        const double churnAfter = churnText.isNotEmpty() ? churnText.getDoubleValue() : 0.0;
+
+        const auto limitText = valueAfter ("--duration-limit");
+        const double durationLimit = limitText.isNotEmpty() ? limitText.getDoubleValue() : 0.0;
+
+        const auto lossText = valueAfter ("--simulate-device-loss-after");
+        const double lossAfter = lossText.isNotEmpty() ? lossText.getDoubleValue() : 0.0;
+
+        return runRecordConcertSession (destination, roles,
+                                        concert.isNotEmpty() ? concert : juce::String ("Concert"),
+                                        valueAfter ("--slug"),
+                                        valueAfter ("--preset"),
+                                        seconds,
+                                        churnAfter,
+                                        durationLimit,
+                                        lossAfter);
     }
 
     juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;

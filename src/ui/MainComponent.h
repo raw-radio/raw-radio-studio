@@ -21,6 +21,8 @@
 #include "studio/Session.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
+
+#include "ui/StatusLinePolicy.h"
 #include "ui/BrandButton.h"
 #include "ui/ClipWaveform.h"
 #include "ui/DevicePanel.h"
@@ -29,10 +31,16 @@
 #include "ui/MeterBallistics.h"
 #include "ui/MixerPanel.h"
 #include "ui/PianoRollPanel.h"
+#include "ui/InputsTracksPanel.h"
+#include "ui/MarkerLayout.h"
+#include "ui/MarkerListPanel.h"
+#include "ui/MeterPanel.h"
+#include "ui/CompactMeters.h"
 #include "ui/PluginBrowser.h"
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
 #include "ui/Timeline.h"
+#include "ui/TimelineViewState.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/TrackLaneLayout.h"
 
@@ -57,6 +65,9 @@ namespace rrs
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        /** D6: trackpad pinch zooms the time axis at the pointer, same `zoomAt` as
+            Cmd+wheel (works over the lanes AND the ruler). */
+        void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
         bool keyPressed (const juce::KeyPress&) override;
         bool keyStateChanged (bool isKeyDown) override;
 
@@ -80,9 +91,28 @@ namespace rrs
         void buildTransportUi();
         void refreshTransportUi();
         void showStatus (const juce::String&, bool isError = false);
+        /** Status line in the warning colour (e.g. read-only concert import
+            notes: "studio state is written next to the recording"). Not an
+            error. */
+        void showWarning (const juce::String&);
 
         void newSession();
         void openSession();
+        /** Epic 9 (FR-CM-1…4): opens a concert-master project / recording session
+            read-only and builds the studio session from it. Writes only into
+            `<session>/studio/`. */
+        void openConcertSession();
+        /** Epic 9 (R2-A1/A3): records a new concert-master recording session — one
+            mono 24-bit/48 kHz WAV per channel named `NN_<role>.wav`, plus
+            `record.json` + `journal.jsonl` next to it, so the result opens in
+            `cm-record`/`cm import` without conversion. The dialog (destination,
+            name/slug, roles/preset, optional duration limit, `NN_<role>.wav`
+            preview, disk preflight) runs first; nothing starts until the user
+            confirms. */
+        void recordConcertSession();
+        /** The "Concert" button dropdown: open an existing session or record a
+            new one. */
+        void showConcertMenu();
         void closeSession();
         void saveSession();
         void saveSessionAs();
@@ -90,6 +120,12 @@ namespace rrs
         void exportSession();
         void exportRegion();
         void exportStems();
+        void exportStemsTo (const std::vector<int>& selectedTracks);
+        /** R4-4: progress dialog for the running stems batch (Cancel -> handle). */
+        std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
+        double stemsProgressValue = 0.0;
+        double lastTimelineDebugMs = 0.0;
+        double lastTimelineDebugLength = -1.0;
         void showAbout();
         void showSettings();
 
@@ -289,9 +325,23 @@ namespace rrs
         AudioEngine audio;
         Session session { audio };
         DevicePanel devicePanel { audio };
-        InputMeter inputMeter { session.getInputLevels(),
-                                [this] { return audio.getNumActiveInputChannels(); } };
+        /** Epic 9 (R2-A3): source-aware right-hand meter. Live inputs while
+            recording/monitoring, master during playback, collapsed when idle. */
+        MeterPanel meterPanel { session };
         MixerPanel mixerPanel { session };
+
+        /** Compact Audacity-style IN/OUT meters in the transport row (always on);
+            the big right-hand MeterPanel is opt-in via the Layout menu. */
+        CompactMeters compactMeters { session };
+        bool showMeterPanel = false;
+
+        /** Bottom-panel switch (studio): the Mixer by default, or the Inputs/Tracks
+            panel (input roles, arm, meters, Remove). The choice is persisted; a
+            concert session always shows Inputs. */
+        juce::TextButton mixerTabButton { "Mixer" };
+        juce::TextButton inputsTabButton { "Inputs" };
+        bool bottomShowsInputs = false;
+        void setBottomPanel (bool showInputs);
 
         /** Epic 8 phase 1a: the device panel moves from a full-width top region
             into a left collapsible sidebar with Device / Channels / Status
@@ -303,14 +353,29 @@ namespace rrs
         PluginBrowser pluginBrowser { pluginHost, session };
         RoutingPanel routingPanel { session };
 
+        /** Epic 9 markup: the marker/region list. It AUTHORS through the Session;
+            the ruler only keeps drawing them (gestures unchanged). */
+        MarkerListPanel markerListPanel { session };
+
         /** Epic 5: piano-roll MIDI editor overlay. */
         PianoRollPanel pianoRoll { session };
+
+        /** Epic 9 (R2b-1): the Inputs / Tracks panels (enabled inputs with meters
+            and arm; tracks with an input selector, volume, pan and arm). Shown
+            instead of the mixer strip for a concert recording session. */
+        InputsTracksPanel inputsTracksPanel { session };
 
         /** Clickable ruler + playhead above the arrangement lanes (owner request:
             position anywhere in the track). */
         Timeline timeline { session };
 
+        /** Epic 9 (R2-A3): concert take UI state — optional duration limit (for the
+            remaining-time readout) and when the take actually started. */
+        double concertLimitMinutes = 0.0;
+        juce::int64 concertTakeStartedMs = 0;
+
         BrandButton newButton { "New" }, openButton { "Open" };
+        BrandButton concertButton { "Concert" };
         BrandButton closeButton { "Close" };
         BrandButton saveButton { "Save" }, saveAsButton { "Save As" };
         BrandButton importButton { "Import" };
@@ -321,6 +386,7 @@ namespace rrs
         BrandButton stemsButton { "Export stems" };
         BrandButton pluginsButton { "Plugins" };
         BrandButton routingButton { "Routing" };
+        BrandButton markupButton { "Markup" };
         BrandButton addTrackButton { "Add track" }, removeTrackButton { "Remove track" };
         BrandButton midiTrackButton { "MIDI track" };
         BrandButton pianoRollButton { "Piano roll" };
@@ -355,7 +421,17 @@ namespace rrs
         juce::Label midiInputLabel;
         juce::ComboBox midiInputBox;
 
-        juce::Label titleLabel, transportLabel, statusLabel;
+        juce::Label titleLabel, transportLabel;
+        /** OWNER: the status line must be copyable (errors are pasted into bug
+            reports), so it is a READ-ONLY one-line `TextEditor` styled to look like
+            the old label (transparent background, no outline, same font/colour).
+            `applyStatus` writes into it programmatically (`dontSendNotification`). */
+        juce::TextEditor statusLabel;
+
+        /** Concert-master provenance shown in the title while a concert session is
+            open (FR-CM-7); empty for ordinary sessions. Read-only: the UI has no
+            editor for it. */
+        juce::String sessionProvenanceTitle;
 
         /** Shows the current region-selection start/end (FR-EXP-2). */
         juce::Label selectionLabel;
@@ -456,6 +532,46 @@ namespace rrs
             painting several recording tracks in one frame never re-fetches a file we
             already hold. Cleared when recording stops / the session changes. */
         LiveTakeThumbnails liveThumbnails;
+        /** D1/D2: the newest warning SEQUENCE the status bar has already shown, plus the
+            session identity it belongs to. The status bar is the ONE consumer — a warning is
+            displayed exactly once, and a new/open session resets the bookkeeping. */
+        int lastShownWarningSeq = 0;
+        int shownWarningSessionSerial = -1;
+
+        /** LIVE concert-take HUD (R2-A safety): elapsed / channels / xrun / free disk,
+            read from the recorder on the message thread and painted into its OWN label
+            (M1 — sharing the status line erased warnings once a second). `recordHudTakeId`
+            is the plan's session id, not the recorder pointer (M6); `recordHudAlertShown`
+            makes the device-lost alert fire ONCE per take. */
+        void updateRecordHud();
+        juce::Label recordHudLabel;
+        juce::String lastRecordHudText;
+        juce::String recordHudTakeId;
+        juce::int64 recordHudFreeBytes = -1;
+        /** `getTakeFrames()` at the last real probe: the estimate subtracts the bytes
+            written since (Major-2 — no `statvfs` on the message thread during a take). */
+        juce::int64 recordHudProbeFrames = 0;
+        juce::int64 recordHudLastProbeMs = 0;
+        bool recordHudAlertShown = false;
+
+        /** M4: a failure that must stay visible (a deferred save that did not land). It
+            owns the status line until `holdMs` expires; PROGRESS messages cannot overwrite
+            it, while errors and warnings always show (Major-1) and hand the line back after
+            `transientStatusHoldMs` (`refreshStickyStatus`). */
+        void showStickyStatus (const juce::String&, int holdMs = 120000);
+        void clearStickyStatus();
+        /** Timer hook: expires the sticky hold and re-asserts its text after an
+            error/warning took the line. */
+        void refreshStickyStatus();
+        /** One place that talks to `statusLabel` (colour + the sticky/transient policy). */
+        void applyStatus (const juce::String&, statusline::Kind);
+        /** Styles `statusLabel` as the old label and paints its text in `colour`. */
+        void setStatusLineColour (juce::Colour colour);
+        juce::String stickyStatusText;
+        juce::int64 stickyStatusUntilMs = 0;
+        /** While set, an error/warning owns the line and the sticky returns after it. */
+        juce::int64 transientStatusUntilMs = 0;
+        static constexpr int transientStatusHoldMs = 6000;
 
         /** Lane rectangles in `trackLaneArea`, engine-track order (FR-REC-2:
             click a lane to arm/disarm it). Computed with `laneScrollOffsetY` and
@@ -474,6 +590,38 @@ namespace rrs
             the ONE value this frame draws and hits with. */
         rrs::timeline_view::TakeFrozenWindow timelineWindowTracker;
         rrs::timeline_view::Window timelineWindow { 0.0, 1.0 };
+
+        /** cm markers/regions, cached from the session (rebuilt only when the session
+            or the marker revision changes — never per frame) and mirrored to the ruler.
+            Each span carries its engine `markerId`, so the ruler's drag hit-test can
+            hand the grabbed marker straight back to the Session's drag API. A live
+            drag repaints through the same marker revision, so there is no per-frame
+            session I/O. */
+        std::vector<rrs::markers::MarkerSpan> markerSpans;
+        int markerCacheSerial = -1;
+        int markerCacheRevision = -1;
+        void refreshMarkerCache();
+
+        /** True when a zoom/pan came from the user: during a take the frozen window
+            adopts their span/origin ONCE (and keeps following); outside a take the
+            action also switches `followPlayhead` off, because the operator is now
+            looking where they chose. */
+        bool timelineViewUserEdited = false;
+        /** Single place every manual view action goes through (see above). */
+        void noteUserTimelineViewChange();
+
+        /** R3: the user's time zoom / pan (fit-all replaced the old implicit fit). */
+        rrs::timeline_view::ViewState timelineView;
+        bool timelineViewInitialised = false;
+        void persistTimelineView();
+        /** D7: written at most once per ~400 ms burst. A Cmd+wheel gesture fires a
+            wheel event per tick, and each one used to do a synchronous settings write
+            (`saveIfNeeded`) on the message thread — the zoom stuttered. The pending
+            write is flushed from `timerCallback` and on destruction (see `~MainComponent`). */
+        void persistTimelineViewSoon();
+        bool timelinePersistPending = false;
+        double timelinePersistDueMs = 0.0;
+        static constexpr double timelinePersistDelayMs = 400.0;
 
         /** Global lane-height preset: 0 compact (56) / 1 normal (72) / 2 large (96). */
         int trackHeightPreset = 1;
@@ -499,6 +647,12 @@ namespace rrs
         double dragOriginalStart = 0.0, dragOriginalEnd = 0.0;
         double dragOriginalFadeIn = 0.0, dragOriginalFadeOut = 0.0;
         double dragPreviewStart = 0.0, dragPreviewEnd = 0.0;
+        /** Seconds the window has panned while a move drag holds the right edge. */
+        double dragAutoScrollSeconds = 0.0;
+        /** The zoom is frozen while a clip is dragged (and kept after mouseUp):
+            the window pans instead of re-fitting the session. */
+        bool dragWindowFrozen = false;
+        double dragWindowSpan = 0.0;
         double dragPreviewFadeIn = 0.0, dragPreviewFadeOut = 0.0;
         bool clipDragActive = false;
 

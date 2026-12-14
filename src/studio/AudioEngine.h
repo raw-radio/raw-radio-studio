@@ -13,6 +13,7 @@
 
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <functional>
 #include <memory>
 
 namespace rrs
@@ -29,6 +30,15 @@ namespace rrs
 
         void setRecordingsDirectory (juce::File newDirectory);
 
+        /** Concert-session recording (Epic 9, R2-A1): when set, this namer decides
+            the take file for every recording track, replacing the ordinary
+            `Recordings/<session>_<track>_Take_<n>.wav` naming. An empty result
+            falls back to the default naming, so the ordinary path is unchanged
+            when no concert session is active. Called on the message thread from
+            `WaveInputDevice::prepareToRecordTarget`. */
+        using RecordingNamer = std::function<juce::File (tracktion::Track&, const juce::String& fileExtension)>;
+        void setRecordingNamer (RecordingNamer namer);
+
         juce::File getFileForNewAudioRecording (tracktion::Track&, const juce::String& fileExtension) override;
 
         bool shouldOpenAudioInputByDefault() override     { return audioDevicesEnabled; }
@@ -40,9 +50,15 @@ namespace rrs
             crashing plugin cannot take the host down. */
         bool canScanPluginsOutOfProcess() override        { return true; }
 
+        /** Engine hook: instantiate OUR internal plugins (the monitor limiter) from
+            their saved ValueTree, so the master-chain plugin round-trips with the
+            session without patching the engine. */
+        tracktion::Plugin::Ptr createCustomPlugin (tracktion::PluginCreationInfo) override;
+
     private:
         bool audioDevicesEnabled = true;
         juce::File recordingsDirectory;
+        RecordingNamer recordingNamer;
     };
 
     /** UIBehaviour that gives hosted plugins a real editor window (Epic 3).
@@ -105,6 +121,16 @@ namespace rrs
         double getCurrentSampleRate() const;
         int getCurrentBufferSize() const;
 
+        /** Applies the persisted `audio_device_setup` from Settings.xml when the
+            engine opened a different device (measured: the built-in mic/speakers
+            instead of the saved XR18). Never swaps silently: an unavailable
+            persisted device is reported in `getLastError()` and in the log. */
+        void applyPersistedDeviceSetup();
+        /** Re-applies the persisted setup if the CURRENT device differs from it.
+            Used by `Session::ensureAudioDeviceOpen()`. Returns true when it
+            re-opened the persisted device. */
+        bool restorePersistedDeviceIfNeeded();
+
         /** The spec default for Epic 1 (NFR-A-4). */
         static constexpr double defaultSampleRate = 48000.0;
 
@@ -131,7 +157,35 @@ namespace rrs
             so forcing outputDeviceName to it would fail. */
         juce::String applyInputDeviceSetup (const juce::String& deviceName);
 
+        /** Number of physical input channels the current device exposes, or 0
+            when no device is open. This is the count JUCE can open, NOT the
+            currently-active count (see getNumActiveInputChannels). */
+        int getAvailableInputChannels() const;
+
+        /** Opens exactly `requestedChannels` input channels of the CURRENT input
+            device (clamped to what the device exposes), so channels beyond JUCE's
+            default (2 on CoreAudio) actually reach the audio callback. This is
+            what makes inputs 14/15/16 meter and record (owner bug).
+
+            A no-op returning "" when the requested set is already open, when the
+            input side is closed, or in the headless engine. Returns a classified
+            user message (also stored in getLastError()) on failure; the previous
+            setup is left as-is by JUCE on failure. Logs
+            `[device] active input channels: N of M` on every change. */
+        juce::String openInputChannels (int requestedChannels);
+
         bool hasActiveDevice() const;
+
+        /** True when the CURRENT output device looks like the computer's built-in
+            speakers (macOS "MacBook ... Speakers"/"Built-in Output", Windows
+            "Speakers", Linux "Built-in"). Monitoring live microphones into these is
+            the feedback recipe, so the caller warns/blocks. Heuristic by name: an
+            external interface or headphones returns false. */
+        bool isBuiltInSpeakersOutput() const;
+
+        /** False for the headless/test engine (`AudioEngine(false)`), which never
+            opens a real device (hosted test devices are driven directly). */
+        bool isUsingAudioDevices() const noexcept               { return useAudioDevices; }
         double getEstimatedRoundTripLatencyMs() const;
 
         //==============================================================================
@@ -142,7 +196,9 @@ namespace rrs
         void enforceDirectAlsaOnStartup();
         void ensureDefaultSampleRateOnFirstRun();
 
+
         std::unique_ptr<tracktion::Engine> enginePtr;
+        bool useAudioDevices = true;
         juce::String lastError;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)

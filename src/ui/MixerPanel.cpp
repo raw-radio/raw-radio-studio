@@ -7,6 +7,7 @@
 #include "FaderTaper.h"
 #include "InputMenu.h"
 #include "MixerLayout.h"
+#include "MixerStripMeter.h"
 
 namespace rrs
 {
@@ -145,7 +146,9 @@ namespace rrs
 
             if (isMaster)
             {
-                c.mute = buttons.reduced (1);
+                c.mute = buttons.removeFromLeft (buttons.getWidth() / 2).reduced (1);
+                buttons.removeFromLeft (2);
+                c.limiterToggle = buttons.reduced (1);
             }
             else
             {
@@ -153,6 +156,9 @@ namespace rrs
                 buttons.removeFromLeft (2);
                 c.solo = buttons.reduced (1);
             }
+
+            if (isMaster)
+                c.limiterCeiling = inner.removeFromBottom (14).reduced (1, 1);
 
             auto panRow = inner.removeFromBottom (18);
             inner.removeFromBottom (4);
@@ -207,12 +213,20 @@ namespace rrs
             // (independent of the mixer's visibility) and publishes per-track /
             // master readings. The mixer only peeks them, so collapsing or
             // hiding the mixer can never freeze the meters.
-            const auto reading = strip.isMaster ? session.peekMasterMeter()
-                                                : session.peekTrackMeter (strip.trackIndex);
-            const auto peakDb = juce::jmax (reading.peakDb[0], reading.peakDb[1]);
-
+            //
+            // A play-back strip shows the TRACK OUTPUT (the strip IS that track, so
+            // folding the fader/mute in is what the engineer hears). Only an INPUT
+            // strip that is armed AND has a mapped, on-device channel shows the live
+            // signal coming into the channel instead (trim included) — an unarmed,
+            // unmapped or off-device input can only be heard through playback, so it
+            // shows the output as well (the old always-live read made silent inputs
+            // look dead and hid a muted track's silence).
+            const auto reading = mixer_meter::readStrip (session, strip.trackIndex, strip.isInput);
             auto& visual = meters[i];
-            visual.ballistics.update (peakDb, dt);
+
+            // R4: real stereo metering (the strip used to collapse to max(L,R)).
+            visual.left.update (reading.peakDb[0], dt);
+            visual.right.update (reading.peakDb[1], dt);
 
             if (reading.clipped)
                 visual.clipHold = 60;
@@ -277,9 +291,9 @@ namespace rrs
         juce::String title = "Mixer";
 
         if (hasChannels)
-            title << " \u00b7 " << numTracks << (numTracks == 1 ? " channel" : " channels");
+            title << " - " << numTracks << (numTracks == 1 ? " channel" : " channels");
         else
-            title << " \u00b7 no channels";
+            title << " - no channels";
 
         auto titleArea = header.reduced (12, 0);
         auto toggleArea = titleArea.removeFromRight (18);
@@ -394,7 +408,7 @@ namespace rrs
             {
                 // Off the device: concrete degradation, not a raw channel code.
                 g.setColour (brand::textDisabled);
-                g.drawText ("\u2014", i, juce::Justification::centred);
+                g.drawText ("-", i, juce::Justification::centred);
             }
         }
 
@@ -490,7 +504,19 @@ namespace rrs
         drawChip (strip.mute, "M", muted, brand::record);
 
         if (! strip.isMaster)
+        {
             drawChip (strip.solo, "S", soloed, brand::warning);
+        }
+        else
+        {
+            // R4-3: monitor limiter lives in the master strip (not in the render).
+            drawChip (strip.limiterToggle, "LIM", session.isMonitorLimiterEnabled(),
+                      brand::success);
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::monoRegular (10.0f));
+            g.drawText (juce::String (session.getMonitorLimiterCeilingDb(), 1) + " dB",
+                        strip.limiterCeiling, juce::Justification::centred);
+        }
     }
 
     void MixerPanel::drawMeter (juce::Graphics& g, juce::Rectangle<int> area, const MeterVisual& meter)
@@ -499,20 +525,30 @@ namespace rrs
         g.setColour (brand::meterTrough);
         g.fillRoundedRectangle (bar, 2.0f);
 
-        const auto level = meterNormalised (meter.ballistics.getDb());
-        const auto hold  = meterNormalised (meter.ballistics.getHoldDb());
+        const auto gap = 2.0f;
+        const auto channelWidth = (bar.getWidth() - gap) * 0.5f;
 
-        const auto fill = bar.getHeight() * level;
-        g.setColour (brand::vuGreen);
-        g.fillRoundedRectangle (bar.withTrimmedTop (bar.getHeight() - fill), 2.0f);
-
-        const auto holdY = bar.getY() + bar.getHeight() * (1.0f - hold);
-
-        if (hold > 0.0f)
+        auto drawChannel = [&] (float x, const MeterBallistics& ballistics)
         {
-            g.setColour (brand::vuYellow);
-            g.fillRect (juce::Rectangle<float> (bar.getX(), holdY - 1.0f, bar.getWidth(), 2.0f));
-        }
+            const auto level = meterNormalised (ballistics.getDb());
+            const auto hold  = meterNormalised (ballistics.getHoldDb());
+            const auto fill = bar.getHeight() * level;
+            const juce::Rectangle<float> channel (x, bar.getY(), channelWidth, bar.getHeight());
+
+            g.setColour (brand::vuGreen);
+            g.fillRoundedRectangle (channel.withTrimmedTop (bar.getHeight() - fill), 2.0f);
+
+            const auto holdY = bar.getY() + bar.getHeight() * (1.0f - hold);
+
+            if (hold > 0.0f)
+            {
+                g.setColour (brand::vuYellow);
+                g.fillRect (juce::Rectangle<float> (x, holdY - 1.0f, channelWidth, 2.0f));
+            }
+        };
+
+        drawChannel (bar.getX(), meter.left);
+        drawChannel (bar.getX() + channelWidth + gap, meter.right);
 
         if (meter.clipped)
         {
@@ -601,6 +637,24 @@ namespace rrs
                 else
                     session.setTrackMute (strip.trackIndex, ! session.isTrackMuted (strip.trackIndex));
 
+                return;
+            }
+
+            if (strip.isMaster && strip.limiterToggle.contains (e.getPosition()))
+            {
+                session.setMonitorLimiterEnabled (! session.isMonitorLimiterEnabled());
+                repaint();
+                return;
+            }
+
+            if (strip.isMaster && strip.limiterCeiling.contains (e.getPosition()))
+            {
+                // Explicit cycle over the supported ceilings (the old comparison
+                // loop turned -1 into -3 and then stuck at -3, so 0 and -6 were
+                // unreachable).
+                session.setMonitorLimiterCeilingDb (
+                    rrs::MonitorLimiter::nextCeilingDb (session.getMonitorLimiterCeilingDb()));
+                repaint();
                 return;
             }
 
@@ -705,8 +759,16 @@ namespace rrs
             [this, trackIndex] (const InputMapping& probe)
             { return session.canSetTrackInputMapping (trackIndex, probe); });
 
+        // R2b fix: concert sessions are mono-per-channel; never offer stereo/multi.
+        if (session.isConcertRecordingSession())
+        {
+            availability.stereo = false;
+            availability.multi = false;
+        }
+
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Input for " + session.getTrackName (trackIndex));
+        menu.addSectionHeader ("IN for TRK " + juce::String (trackIndex + 1) + " \""
+                               + session.getTrackName (trackIndex) + "\"");
         menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
                                        items, mapping.firstChannel,
                                        mapping.layout != InputLayout::None,

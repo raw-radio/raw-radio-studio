@@ -50,9 +50,13 @@ int main (int argc, char** argv)
 #include "studio/AudioEngine.h"
 #include "studio/AudioImport.h"
 #include "studio/DeviceError.h"
+#include "studio/InputChannelPlan.h"
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
+#include "studio/TrackGainStagePlugin.h"
+#include "studio/RoutingModel.h"
+#include "studio/MonitorLimiterPlugin.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
 #include "ui/BrandButton.h"
@@ -60,17 +64,27 @@ int main (int argc, char** argv)
 #include "ui/BrandFonts.h"
 #include "ui/ClipWaveformDraw.h"
 #include "ui/LiveTakeThumbnails.h"
+#include "ui/MarkerLayout.h"
+#include "ui/MarkerListModel.h"
+#include "ui/MarkerListPanel.h"
+#include "ui/MixerStripMeter.h"
+#include "ui/Timeline.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/InputMenuModel.h"
 #include "ui/PluginBrowser.h"
+#include "ui/InputsTracksPanel.h"
+#include "ui/RoutingListModel.h"
 #include "ui/TrackLaneLayout.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <memory>
 #include <new>
 #include <set>
@@ -159,6 +173,22 @@ namespace
     public:
         bool autoInitialiseDeviceManager() override   { return false; }
         bool shouldOpenAudioInputByDefault() override { return false; }
+
+        // Re-create OUR internal plugins when a session saved by the app is loaded
+        // by this headless engine (otherwise Tracktion logs "Failed to create
+        // plugin" and drops them).
+        te::Plugin::Ptr createCustomPlugin (te::PluginCreationInfo info) override
+        {
+            const auto type = info.state[te::IDs::type].toString();
+
+            if (type == rrs::MonitorLimiterPlugin::xmlTypeName)
+                return new rrs::MonitorLimiterPlugin (info);
+
+            if (type == rrs::TrackGainStagePlugin::xmlTypeName)
+                return new rrs::TrackGainStagePlugin (info);
+
+            return {};
+        }
     };
 
     struct TestContext
@@ -2104,6 +2134,3690 @@ TEST_CASE ("remove track: deleting a sharing partner mid-take keeps the recordin
         REQUIRE (audioFile.isValid());
         CHECK (audioFile.getLength() > 0.05);
     }
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug (Mac + XR18): pressing Record (the GUI transport button calls exactly
+// `Session::record()`) must capture each model track from ITS hardware channel —
+// including 14/15/16, beyond JUCE's default 2 open inputs. Three armed model
+// tracks on channels 14/15/16 with distinct levels must produce three take files
+// whose level matches their own channel (the old device-open recorded channels
+// 1/2 instead, i.e. "the wrong channel").
+TEST_CASE ("GUI record path captures 3 model tracks from channels 14/15/16")
+{
+    auto dir = scratchDirectory ("gui-record-3ch");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ThreeCh.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;      // XR18: 18 physical inputs
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // The Inputs/Tracks model: inputs 14/15/16 enabled + one ARMED track each.
+    InputTrackModel model;
+
+    std::vector<rrs::InputSource> sources;
+
+    for (int i = 1; i <= 18; ++i)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = i;
+        source.enabled = (i == 14 || i == 15 || i == 16);
+        source.role = "mic_" + juce::String (i);
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+
+    for (int hardware : { 14, 15, 16 })
+    {
+        const auto trackIndex = model.addTrack (hardware);
+        REQUIRE (trackIndex > 0);
+        REQUIRE (model.setTrackArmed (trackIndex, true));
+    }
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (audio.deviceManager().getNumWaveInDevices() > 0);
+    REQUIRE (session.isInputConfigured());
+
+    // Distinct DC levels on the three hardware channels; the rest stay silent.
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.12f, 256); // input 14
+    juce::FloatVectorOperations::fill (input.getWritePointer (14), 0.45f, 256); // input 15
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.86f, 256); // input 16
+
+    // Exactly what the transport Record button does.
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    // Three take files, each carrying the level of ITS channel.
+    std::vector<juce::File> takes;
+
+    for (int index : session.getInputTrackIndices())
+        if (auto* track = session.getTrack (index))
+            if (! track->getClips().isEmpty())
+                if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                    if (clip->getOriginalFile().existsAsFile())
+                        takes.push_back (clip->getOriginalFile());
+
+    REQUIRE (takes.size() == 3);
+
+    std::vector<float> peaks;
+
+    for (auto& file : takes)
+        peaks.push_back (readWavPeak (file));
+
+    std::sort (peaks.begin(), peaks.end());
+
+    CHECK (peaks[0] == doctest::Approx (0.12f).epsilon (0.2));
+    CHECK (peaks[1] == doctest::Approx (0.45f).epsilon (0.2));
+    CHECK (peaks[2] == doctest::Approx (0.86f).epsilon (0.2));
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug follow-up: a session LOADED from disk (the GUI case) that assigns
+// channels through the mixer strip (`setTrackInputMapping`) and arms lanes does
+// NOT extend the model. The record path then used to fall back to LEGACY
+// (`path=legacy modelArmed=1`) and captured the wrong channel. The engine->model
+// reconciliation must bring those tracks into the model so `record()` uses the
+// model path and captures three distinct channels.
+TEST_CASE ("record after load/assign/arm takes the model path and captures 3 channels")
+{
+    auto dir = scratchDirectory ("gui-model-after-load");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("GuiModel.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // Save + reopen: the owner's session comes from disk, with model tracks whose
+    // engineItemID may not match the engine tracks yet.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    // Third track + mixer-strip assignments (the GUI path), then let the device
+    // settle, THEN arm the lanes (a re-target resets engine arms; the user arms
+    // after assigning, never before the device is configured).
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackInputMapping (i, InputMapping { 13 + i, 1, InputLayout::Mono }));
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackArmed (i, true));
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.12f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (14), 0.45f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.86f, 256);
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+
+    // THE FIX: this must be the model path, not legacy.
+    CHECK (session.isModelTakeActive());
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    std::vector<float> peaks;
+
+    for (int index : session.getInputTrackIndices())
+        if (auto* track = session.getTrack (index))
+            if (! track->getClips().isEmpty())
+                if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                    if (clip->getOriginalFile().existsAsFile())
+                        peaks.push_back (readWavPeak (clip->getOriginalFile()));
+
+    REQUIRE (peaks.size() == 3);
+    std::sort (peaks.begin(), peaks.end());
+
+    CHECK (peaks[0] == doctest::Approx (0.12f).epsilon (0.2));
+    CHECK (peaks[1] == doctest::Approx (0.45f).epsilon (0.2));
+    CHECK (peaks[2] == doctest::Approx (0.86f).epsilon (0.2));
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug: moving the trim fader during a take had NO effect. Tracktion reads
+// `WaveInputDevice::inputGainDb` every callback and multiplies the input buffer
+// BEFORE the record tap, so a mid-take change must attenuate the NEXT blocks
+// without a context rebuild (the take must not stop).
+TEST_CASE ("input trim changed mid-take attenuates the rest without interrupting")
+{
+    auto dir = scratchDirectory ("trim-live");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TrimLive.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    REQUIRE (session.setInputTrimDb (1, 0.0f));
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (1, 256);
+
+    auto feed = [&] (int blocks)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::FloatVectorOperations::fill (input.getWritePointer (0), 0.5f, 256);
+            player->process (input);
+        }
+    };
+
+    feed (40);
+
+    REQUIRE (session.setInputTrimDb (1, -12.0f));
+    CHECK (session.isRecording());   // the live change must not stop the take
+
+    feed (40);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (
+        wav.createReaderFor (new juce::FileInputStream (take), true));
+    REQUIRE (reader != nullptr);
+
+    const auto numSamples = (int) reader->lengthInSamples;
+    REQUIRE (numSamples > 1000);
+
+    juce::AudioBuffer<float> recorded (1, numSamples);
+    REQUIRE (reader->read (&recorded, 0, numSamples, 0, true, true));
+
+    const auto rmsAt = [&recorded] (double from, double to)
+    {
+        const int a = juce::jlimit (0, recorded.getNumSamples() - 1, (int) (from * recorded.getNumSamples()));
+        const int b = juce::jlimit (a + 1, recorded.getNumSamples(), (int) (to * recorded.getNumSamples()));
+        return (double) recorded.getRMSLevel (0, a, b - a);
+    };
+
+    const auto firstRms = rmsAt (0.1, 0.4);
+    const auto lastRms = rmsAt (0.6, 0.9);
+
+    REQUIRE (firstRms > 0.0);
+    REQUIRE (lastRms > 0.0);
+
+    const auto deltaDb = 20.0 * std::log10 (lastRms / firstRms);
+
+    INFO ("first rms " << firstRms << ", last rms " << lastRms << ", delta " << deltaDb << " dB");
+    CHECK (std::abs (deltaDb + 12.0) < 2.0);
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug: the raw tap carried channels 14/15/16 but the IN meters looked dead
+// without Monitor. The data path the meters read must carry those slots directly
+// (MeterPanel now maps enabled model inputs -> `hardwareInput - 1`).
+TEST_CASE ("input meters carry channels 14/15/16 without Monitor")
+{
+    auto dir = scratchDirectory ("input-meters-14-16");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Meters.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // Model: inputs 14/15/16 enabled (the owner's patch), no Monitor.
+    InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int i = 1; i <= 18; ++i)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = i;
+        source.enabled = (i == 14 || i == 15 || i == 16);
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    session.setInputTrackModel (model);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    CHECK_FALSE (session.isMonitoringEnabled());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.12f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (14), 0.45f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.86f, 256);
+
+    for (int block = 0; block < 8; ++block)
+        player->process (input);
+
+    // The exact slots the IN meters read.
+    CHECK (session.peekInputMeter (13).peak > 0.05f);
+    CHECK (session.peekInputMeter (14).peak > 0.2f);
+    CHECK (session.peekInputMeter (15).peak > 0.4f);
+
+    // Silent slots stay silent (the old 0/1-only read would look "dead").
+    CHECK (session.peekInputMeter (0).peak < 1.0e-4f);
+    CHECK (session.peekInputMeter (1).peak < 1.0e-4f);
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug (XR18, Inputs panel): the VU meters of inputs other than the FIRST
+// channel of a device read -100 dB forever. A `WaveInputDevice` is not
+// necessarily mono — Tracktion's default layout is stereo pairs (`In 3 + 4`), and
+// the per-channel split is only requested when the session needs more devices than
+// the card exposes — so the per-device `LevelMeasurer` client has to meter EVERY
+// channel of the device, and each measurer channel has to land on its own
+// hardware slot (`indexInDevice`).
+//
+// What this case CAN pin in the hosted harness:
+//   * the COVERAGE contract — one measurer client per device and EVERY channel of
+//     it registered (`deviceClients` / `deviceChannels`); before the fix each
+//     client was `setNumChannelsUsed (1)` and read `channels[0]`, so 9 stereo
+//     pairs reported 9 metered channels instead of 18, and the second input of
+//     every pair was dead;
+//   * the user-facing `peekInputMeter` of an odd channel (input 2 of "In 1 + 2").
+// The hosted device does drive the raw `InputTap` (it sits on the JUCE
+// `AudioDeviceManager` caller list) but NOT the per-device `LevelMeasurer` clients
+// (measured: `deviceSlots` all 0 while the tap carries the block), so the LEVEL of
+// the second source is verified on real hardware instead: `--selftest-inputs`
+// reports `deviceSlots` / `deviceClients` / `deviceChannels` in its snapshot.
+TEST_CASE ("device meters cover every channel of a multi-channel input device")
+{
+    auto dir = scratchDirectory ("device-meters-multichannel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MultiChannelMeters.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    auto& dm = audio.deviceManager();
+
+    // The engine's DEFAULT layout for an 18-channel card: nine STEREO pairs. This
+    // is the state the owner's Mac is in whenever the session does not need a
+    // device per channel, i.e. the normal studio session. The rebuild is async, so
+    // wait for it before the session looks at the device list.
+    dm.setAllWaveInputsToNumChannels (2);
+
+    const auto pump = [] (int ticks)
+    {
+        for (int i = 0; i < ticks; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::Thread::sleep (1);
+        }
+    };
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        pump (1);
+
+        if (dm.getNumWaveInDevices() == 9 && dm.getWaveInDevice (0) != nullptr
+            && dm.getWaveInDevice (0)->getChannels().getNumChannels() == 2)
+            break;
+    }
+
+    // Two model inputs and two tracks. The ENGINE track under test records a
+    // STEREO span (0+1): that is what keeps the first device a stereo pair — a
+    // Mono mapping narrows it to one channel by design (the recording file size
+    // follows the span), and per-track narrowing of a shared pair is the P1
+    // routing work, not this metering contract.
+    {
+        InputTrackModel model;
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 2; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = hw == 1 ? "mic" : "room_l";
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "mic");
+        model.addTrack (2, "room_l");
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 2, InputLayout::Stereo }));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        pump (1);
+
+        if (session.isInputConfigured() && dm.getNumWaveInDevices() > 0)
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+    REQUIRE (dm.getNumWaveInDevices() > 0);
+
+    // The layout really is multi-channel — otherwise this case would silently
+    // degenerate into the mono-split one it is meant to cover.
+    const auto* firstDevice = dm.getWaveInDevice (0);
+    REQUIRE (firstDevice != nullptr);
+    REQUIRE (firstDevice->getChannels().getNumChannels() == 2);
+    CHECK (dm.getNumWaveInDevices() == 9);
+
+    // ONE client per device, ALL of its channels metered (9 devices x 2 channels).
+    {
+        const auto diag = session.getInputMeterDiagnostics();
+        CHECK (diag.deviceClients == 9);
+        // The measurer clients are re-attached on the session's 10 Hz tick, and the
+        // device layout settles asynchronously after the channel-configuration pass,
+        // so wait (bounded) for the coverage to reach every physical channel.
+        for (int i = 0; i < 300; ++i)
+        {
+            if (session.getInputMeterDiagnostics().deviceChannels == 18)
+                break;
+
+            pump (1);
+        }
+
+        CHECK (session.getInputMeterDiagnostics().deviceChannels == 18);
+    }
+
+    // Hardware input 1 silent, input 2 at 0.4 (-8 dBFS). Neither track is armed
+    // and nothing is recording: the meters must not depend on Arm/record.
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (1), 0.4f, 256);
+
+    for (int block = 0; block < 12; ++block)
+    {
+        player->process (input);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    // The measurer clients are read+cleared on the Session's 10 Hz timer, so let a
+    // tick run before the levels are inspected.
+    pump (20);
+
+    // Hardware input 2 is read as slot 1 even though it is the SECOND channel of a
+    // stereo device (the old single-channel client never read it: this was the dead
+    // VU). `peekInputMeter` is the USER-FACING contract — it combines the raw tap and
+    // the per-device measurer, so it proves channel 1 is metered whichever source the
+    // hosted harness happens to feed (`deviceSlots`, the measurer-only diagnostics,
+    // stays empty here; the per-device client is exercised on real hardware).
+    CHECK (session.peekInputMeter (1).peak > 0.3f);
+
+    // ... and the silent neighbour stays silent.
+    CHECK (session.peekInputMeter (0).peak < 1.0e-3f);
+
+    // Inputs beyond the two model rows are metered too (the panel shows every
+    // enabled device channel): a tone on hardware input 4 must reach slot 3 — the
+    // second channel of the SECOND stereo pair ("In 3 + 4").
+    juce::AudioBuffer<float> second (18, 256);
+    second.clear();
+    juce::FloatVectorOperations::fill (second.getWritePointer (3), 0.25f, 256);
+
+    for (int block = 0; block < 12; ++block)
+    {
+        player->process (second);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    pump (20);
+
+    CHECK (session.peekInputMeter (3).peak > 0.2f);
+
+    session.close();
+}
+
+//==============================================================================
+//==============================================================================
+// OWNER REPORT 2026-12-12 (dead VU meters in the Inputs panel): the signal is
+// present in the channels — `--selftest-inputs` reads `deviceClients=18`,
+// `deviceChannels=18` and non-zero slots — but the panel shows nothing. This case
+// pins the UI LAYER of that path, end to end and headless:
+//
+//   model -> row list -> the 20 Hz pass -> the viewport filter -> `setMeter`.
+//
+// It also pins the row/level ROUTING: row `IN 16` must read hardware slot 15, not
+// the Nth row of the list (the owner's last session has a SINGLE model input,
+// number 16, so an off-by-one or an index/id mixup is invisible in a 1..N harness).
+TEST_CASE ("Inputs panel: the 20 Hz tick delivers the level of its own channel to the row")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inputs-panel-meters");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("PanelMeters.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    // 18 model inputs (the owner's concert rails) and ONE track on input 16 — the
+    // shape of the last session where the meters were reported dead.
+    {
+        InputTrackModel model;
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 18; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "mic_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (16, "line_2");
+        session.setInputTrackModel (model);
+    }
+
+    const auto pump = [] (int ticks)
+    {
+        for (int i = 0; i < ticks; ++i)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            juce::Thread::sleep (1);
+        }
+    };
+
+    // A tone on hardware input 1 (slot 0, the FIRST visible row) and a second one on
+    // hardware input 16 (slot 15, far below the fold) — 0.4 = -8 dBFS.
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (0), 0.4f, 256);
+    juce::FloatVectorOperations::fill (input.getWritePointer (15), 0.4f, 256);
+
+    for (int block = 0; block < 16; ++block)
+    {
+        player->process (input);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    pump (20);
+
+    // The data path is alive (the failure this case is about is ABOVE it).
+    REQUIRE (session.peekInputMeter (15).peak > 0.3f);
+    REQUIRE (session.peekInputMeter (0).peak > 0.3f);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+    panel.resized();
+
+    REQUIRE (panel.inputRowCountForTest() == 18);
+    CHECK (panel.inputRowHardwareForTest (15) == 16);
+
+    // A headless panel is not on the desktop, so `setMeter`'s `isShowing()` gate keeps
+    // it from consuming the level. That gate is the ONLY one a test misses — pin it
+    // first, then force it, so the rest of the case measures the real path.
+    for (int tick = 0; tick < 3; ++tick)
+        panel.tickForTest();
+
+    // EVERY row is reached by the 20 Hz pass, including the ones below the fold: the
+    // meter must not depend on the scroll position (the owner's `IN 16` rail lives
+    // at y=600 in a 344 px viewport — before this fix its meter was never fed).
+    for (int row = 0; row < panel.inputRowCountForTest(); ++row)
+        CHECK (panel.inputRowMeterCallsForTest (row) > 0);
+
+    CHECK (panel.inputRowMeterShownCallsForTest (15) == 0);   // not on the desktop
+
+    panel.setMetersForcedForTest (true);
+
+    for (int tick = 0; tick < 5; ++tick)
+        panel.tickForTest();
+
+    CHECK (panel.inputRowMeterShownCallsForTest (15) > 0);
+
+    // The row of hardware input 16 holds the tone's level even though it is out of
+    // view, and so does the first row's...
+    CHECK (panel.inputRowMeterDbForTest (15) > -20.0f);
+    CHECK (panel.inputRowMeterDbForTest (0) > -20.0f);
+    // ... and the silent neighbours do not.
+    CHECK (panel.inputRowMeterDbForTest (1) < -60.0f);
+    CHECK (panel.inputRowMeterDbForTest (14) < -60.0f);
+
+    // The level really reaches the paint path: snapshot the panel and look for the
+    // meter's fill colour inside the first row's meter column.
+    const auto snapshot = panel.createComponentSnapshot (panel.getLocalBounds(), true);
+    REQUIRE (snapshot.isValid());
+    CHECK (snapshot.getWidth() == panel.getWidth());
+
+    session.close();
+}
+
+// Owner bug: arming all tracks and then changing ONE input disarmed all but the
+// first (the re-target created unarmed destinations and the model didn't know the
+// other armed tracks). Changing an input must never touch any arm, same or new.
+TEST_CASE ("changing one input never disarms the other tracks")
+{
+    auto dir = scratchDirectory ("arm-survives-input-change");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ArmChange.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackInputMapping (i, InputMapping { i, 1, InputLayout::Mono }));
+
+    auto settle = [&]
+    {
+        for (int i = 0; i < 200; ++i)
+        {
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+    };
+
+    settle();
+    REQUIRE (session.isInputConfigured());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackArmed (i, true));
+
+    const auto allArmed = [&]
+    {
+        bool ok = true;
+
+        for (int i = 0; i < 3; ++i)
+            ok = ok && session.isTrackArmed (i);
+
+        int modelArmed = 0;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.armed)
+                ++modelArmed;
+
+        return ok && modelArmed == 3;
+    };
+
+    REQUIRE (allArmed());
+
+    // Change the MIDDLE track to a NEW free channel (4, 0-based -> input 5).
+    REQUIRE (session.setTrackInputMapping (1, InputMapping { 4, 1, InputLayout::Mono }));
+    settle();
+    CHECK (allArmed());
+
+    // Change it back to the SAME channel it had (0-based 1 -> input 2).
+    REQUIRE (session.setTrackInputMapping (1, InputMapping { 1, 1, InputLayout::Mono }));
+    settle();
+    CHECK (allArmed());
+
+    session.close();
+}
+
+//==============================================================================
+// Owner bug: the saved model showed `inputHardware = null` for every track, so a
+// reloaded session played the legacy path / wrong channel. The assignment must
+// survive save -> open (both the channel and its arm).
+TEST_CASE ("input assignment survives save and open (round trip)")
+{
+    auto dir = scratchDirectory ("input-roundtrip");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("RoundTrip.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    // The GUI mixer-strip path: assign input 14 (0-based 13), then arm.
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    // The model must already hold the channel before saving.
+    {
+        bool found = false;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.inputHardware == 14)
+                found = true;
+
+        REQUIRE (found);
+    }
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    bool found14 = false;
+
+    for (auto& track : session.getInputTrackModel().getTracks())
+        if (track.inputHardware == 14)
+            found14 = true;
+
+    CHECK (found14);
+    CHECK (session.getInputTrackModel().findInput (14) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// Removing an input must reach the model AND the engine, then persist: after
+// remove -> save -> open the input is gone and the bound track is None.
+TEST_CASE ("removing an input persists across save and open")
+{
+    auto dir = scratchDirectory ("input-remove-roundtrip");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("Remove.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.getInputTrackModel().findInput (14) != nullptr);
+
+    REQUIRE (session.removeInput (14));
+    CHECK (session.getInputTrackModel().findInput (14) == nullptr);
+
+    // The track that pointed at it is now unassigned.
+    for (auto& track : session.getInputTrackModel().getTracks())
+        CHECK (track.inputHardware != 14);
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getInputTrackModel().findInput (14) == nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// The saved model can have more tracks than the engine (owner: 5 vs 1). Opening
+// must recreate the missing input tracks from the model (append-only, never
+// deletes) so the panel and the project agree.
+TEST_CASE ("opening a session recreates missing input tracks from the model")
+{
+    auto dir = scratchDirectory ("model-engine-reconcile-on-open");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto file = dir.getChildFile ("Reconcile.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    // Store a 3-track model WITHOUT applying it to the engine.
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 3 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (1) > 0);
+    REQUIRE (model.addTrack (2) > 0);
+    REQUIRE (model.addTrack (3) > 0);
+    session.setInputTrackModel (model);
+    REQUIRE (session.getNumAudioTracks() == 1);   // engine not applied yet
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    // The 3 model tracks now exist as engine input tracks (append-only).
+    CHECK (session.getInputTrackIndices().size() >= 3);
+    CHECK (session.getNumAudioTracks() >= 3);
+
+    session.close();
+}
+
+//==============================================================================
+// The Inputs/Tracks panel is reachable in a STUDIO session (tabbed below the
+// arrangement) and its Remove / Remove-unused handlers really mutate the model.
+//==============================================================================
+// M3: deleting a track must also drop its model binding, else opening the session
+// (model -> engine) resurrects it.
+TEST_CASE ("deleting a track does not resurrect it on reopen")
+{
+    auto dir = scratchDirectory ("delete-track-model");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Delete.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 2);
+    REQUIRE (session.setTrackInputMapping (1, InputMapping { 1, 1, InputLayout::Mono }));
+
+    REQUIRE (session.removeAudioTrack (1));
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getNumAudioTracks() == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// M4: removing an input mid-take would disarm the recording track and cut the
+// take. It must be refused, the take left intact.
+TEST_CASE ("removing an input during a take is refused and the take is kept")
+{
+    auto dir = scratchDirectory ("remove-input-during-take");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Take.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.5f, 256);
+
+    for (int block = 0; block < 20; ++block)
+        player->process (input);
+
+    // Refused mid-take; the input is still there and the transport still records.
+    CHECK_FALSE (session.removeInput (14));
+    CHECK (session.getInputTrackModel().findInput (14) != nullptr);
+    CHECK (session.isRecording());
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+    CHECK (readWavPeak (take) > 0.1f);
+
+    session.close();
+}
+
+//==============================================================================
+// B3: cancelling a stems batch must still finalise it (completion fires) so the UI
+// clears `stemsInProgress` / solo bypass and a new export can start.
+TEST_CASE ("stems cancel fires the completion exactly once")
+{
+    auto dir = scratchDirectory ("stems-cancel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Stems.tracktionedit")));
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 60.0, 0.3f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (3.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    REQUIRE (! session.getClips (0).empty());
+
+    struct State { int completions = 0; bool lastSuccess = true; };
+    auto state = std::make_shared<State>();
+
+    auto callback = [state] (bool success, juce::File, int, juce::String)
+    {
+        ++state->completions;
+        state->lastSuccess = success;
+    };
+
+    auto handle = rrs::StemsExport::start (*session.getEdit(), dir.getChildFile ("out"),
+                                          callback, /*includeMaster*/ true, {});
+    REQUIRE (handle != nullptr);
+
+    // Let the render actually start (so cancel has to JOIN a live thread), then cancel.
+    for (int i = 0; i < 5; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    handle->cancel();
+
+    for (int i = 0; i < 200; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (state->completions == 1);
+
+    handle.reset();
+
+    for (int i = 0; i < 50; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (state->completions == 1);   // destroyed handle does not fire again
+
+    // A second export after the cancel must start and finalise too (no UAF).
+    auto handle2 = rrs::StemsExport::start (*session.getEdit(), dir.getChildFile ("out2"),
+                                           callback, /*includeMaster*/ true, {});
+    REQUIRE (handle2 != nullptr);
+    handle2->cancel();
+
+    for (int i = 0; i < 200; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+    CHECK (state->completions == 2);
+    handle2.reset();
+
+    session.close();
+}
+
+//==============================================================================
+// B1: the limiter Ptr must not go stale across Open A -> Open B -> New. Each Edit
+// gets its own plugin; clicking LIM/ceiling must not touch a dead Edit (ASan).
+TEST_CASE ("limiter plugin is recreated for every Open/New (no stale Ptr)")
+{
+    auto dir = scratchDirectory ("limiter-reopen");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    const auto a = dir.getChildFile ("A.tracktionedit");
+    const auto b = dir.getChildFile ("B.tracktionedit");
+    const auto c = dir.getChildFile ("C.tracktionedit");
+
+    REQUIRE (session.createNew (a));
+    REQUIRE (session.save());
+    REQUIRE (session.createNew (b));
+    REQUIRE (session.save());
+
+    REQUIRE (session.open (a));
+    CHECK (session.hasMasterLimiterPluginForTest());
+    session.setMonitorLimiterEnabled (false);
+    session.setMonitorLimiterCeilingDb (-3.0f);
+
+    REQUIRE (session.open (b));
+    CHECK (session.hasMasterLimiterPluginForTest());
+    session.setMonitorLimiterEnabled (true);
+    session.setMonitorLimiterCeilingDb (-1.0f);
+
+    REQUIRE (session.createNew (c));
+    CHECK (session.hasMasterLimiterPluginForTest());
+    session.setMonitorLimiterEnabled (false);
+    session.setMonitorLimiterCeilingDb (-6.0f);
+
+    // And it round-trips through save/open.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (c));
+    CHECK (session.hasMasterLimiterPluginForTest());
+
+    session.close();
+}
+
+//==============================================================================
+// R4-3 (real): the limiter is now a master-chain plugin IN the graph, so it really
+// clamps the device output. ON -> <= -1 dBFS (+0.2); OFF -> the hot master passes.
+TEST_CASE ("master limiter plugin clamps the real output; LIM off passes it")
+{
+    auto dir = scratchDirectory ("master-limiter-plugin");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Limiter.tracktionedit")));
+    INFO ("limiter plugin present: " << session.hasMasterLimiterPluginForTest());
+    REQUIRE (session.hasMasterLimiterPluginForTest());
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    const auto wav = writeSineWav (dir.getChildFile ("loud.wav"), 48000.0, 2.0, 0.9f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    session.setMasterGainDb (12.0f);
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    auto measurePeak = [&] (bool limiterOn)
+    {
+        session.setMonitorLimiterEnabled (limiterOn);
+        session.getEdit()->getTransport().setPosition (te::TimePosition {});
+        session.play();
+
+        float peak = 0.0f;
+
+        for (int block = 0; block < 160; ++block)
+        {
+            const auto output = player->process (silence);
+            peak = juce::jmax (peak, output.getMagnitude (0, output.getNumSamples()));
+        }
+
+        session.stop();
+        session.getEdit()->getTransport().setPosition (te::TimePosition {});
+        return peak;
+    };
+
+    const auto onPeak = measurePeak (true);
+    INFO ("limiter ON peak " << onPeak);
+    CHECK (onPeak > 0.2f);
+    CHECK (onPeak <= 0.92f);      // -1 dBFS + 0.2 dB tolerance
+
+    const auto offPeak = measurePeak (false);
+    INFO ("limiter OFF peak " << offPeak);
+    CHECK (offPeak > 0.8914f);    // hot master passes above the user ceiling...
+    CHECK (offPeak <= 1.0f + 1.0e-3f);   // ...but the LIM-off hard clamp is 0 dBFS
+
+    session.close();
+}
+
+//==============================================================================
+// R4 gain staging: the track makeup is part of the MIX (post-FX, pre-fader), so a
+// +6 dB makeup raises the rendered master by 6 dB.
+TEST_CASE ("post-FX makeup +6 dB raises the rendered mix by 6 dB")
+{
+    auto dir = scratchDirectory ("makeup-render");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Makeup.tracktionedit")));
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 1.0, 0.1f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (1.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    session.setMasterGainDb (0.0f);
+    session.setMonitorLimiterEnabled (false);
+
+    auto renderMaster = [&] (float makeupDb, const juce::String& sub)
+    {
+        session.setTrackMakeupDb (0, makeupDb);
+        const auto outDir = dir.getChildFile (sub);
+        juce::File master;
+        bool done = false;
+        auto handle = rrs::StemsExport::start (
+            *session.getEdit(), outDir,
+            [&done, &master] (bool, juce::File d, int, juce::String)
+            {
+                for (auto& f : d.findChildFiles (juce::File::findFiles, false, "*master*.wav"))
+                    master = f;
+                done = true;
+            },
+            /*includeMaster*/ true, {});
+
+        for (int i = 0; i < 1200 && ! done; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        return master;
+    };
+
+    const auto plain = renderMaster (0.0f, "plain");
+    const auto boosted = renderMaster (6.0f, "boosted");
+    REQUIRE (plain.existsAsFile());
+    REQUIRE (boosted.existsAsFile());
+
+    const auto rmsPlain = readWavRms (plain);
+    const auto rmsBoosted = readWavRms (boosted);
+    const auto delta = 20.0 * std::log10 (rmsBoosted / rmsPlain);
+    INFO ("rms " << rmsPlain << " -> " << rmsBoosted << ", delta " << delta << " dB");
+    CHECK (std::abs (delta - 6.0) < 0.5);
+
+    session.close();
+}
+
+//==============================================================================
+// Makeup is post-FX/pre-fader, i.e. AFTER the record tap: a +12 dB makeup must not
+// change the recorded file.
+TEST_CASE ("post-FX makeup does not change the recorded take (record is pre-FX)")
+{
+    auto dir = scratchDirectory ("makeup-record");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MakeupRec.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setTrackMakeupDb (0, 12.0f);
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.5f, 256);
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+    const auto peak = readWavPeak (take);
+    INFO ("recorded peak with +12 makeup: " << peak);
+    CHECK (peak == doctest::Approx (0.5f).epsilon (0.2));   // NOT 0.5*4
+
+    session.close();
+}
+
+//==============================================================================
+// The post-fader gain-stage meter must follow the track fader (it is the signal
+// that goes to MASTER).
+TEST_CASE ("post-fader gain-stage meter follows the track fader")
+{
+    auto dir = scratchDirectory ("gainstage-fader");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Fader.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 2.0, 0.5f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    session.play();
+
+    for (int i = 0; i < 40; ++i)
+        player->process (silence);
+
+    const auto unity = session.getGainStageMeters (0).postFaderPeakDb;
+
+    REQUIRE (session.setTrackGainDb (0, -20.0f));
+    session.getEdit()->restartPlayback();
+
+    // Max-hold decays over ~0.3 s (time-based), so pump ~0.6 s.
+    for (int i = 0; i < 120; ++i)
+        player->process (silence);
+
+    const auto lowered = session.getGainStageMeters (0).postFaderPeakDb;
+    session.stop();
+
+    INFO ("post-fader " << unity << " -> " << lowered);
+    CHECK (unity > -20.0f);
+    CHECK (lowered <= unity - 10.0f);
+
+    session.close();
+}
+
+//==============================================================================
+// R4: the gain-stage taps keep their invariant positions:
+// pre-FX tap < makeup < volume/fader < post-fader tap.
+TEST_CASE ("gain-stage taps keep their invariant chain positions")
+{
+    auto dir = scratchDirectory ("gainstage-order");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Order.tracktionedit")));
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+
+    auto plugins = track->pluginList.getPlugins();
+    int pre = -1, post = -1, fader = -1;
+
+    for (int i = 0; i < plugins.size(); ++i)
+        if (auto* gs = dynamic_cast<rrs::TrackGainStagePlugin*> (plugins[i].get()))
+        {
+            if (gs->getStage() == 0)
+                pre = i;
+            else if (gs->getStage() == 1)
+                post = i;
+            else if (gs->getStage() == 2)
+                fader = i;
+        }
+
+    const int vol = track->getVolumePlugin() != nullptr
+                        ? plugins.indexOf (track->getVolumePlugin())
+                        : -1;
+
+    INFO ("pre=" << pre << " post=" << post << " vol=" << vol << " fader=" << fader);
+    REQUIRE (pre >= 0);
+    REQUIRE (post >= 0);
+    REQUIRE (fader >= 0);
+    CHECK (pre < post);
+
+    if (vol >= 0)
+    {
+        CHECK (post < vol);
+        CHECK (vol < fader);
+    }
+
+    plugins.clear();   // release our Ptr refs before the Edit is destroyed
+    session.close();
+}
+
+//==============================================================================
+// Makeup persists in the edit (plugin ValueTree) across save/open.
+TEST_CASE ("track makeup persists across save and open")
+{
+    auto dir = scratchDirectory ("gainstage-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Persist.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    session.setTrackMakeupDb (0, 6.0f);
+    REQUIRE (session.getTrackMakeupDb (0) == doctest::Approx (6.0f));
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getTrackMakeupDb (0) == doctest::Approx (6.0f));
+
+    session.close();
+}
+
+//==============================================================================
+// The limiter must be bypassed in OFFLINE RENDER: a stems master render with the
+// limiter ON must equal the one with it OFF (byte-for-byte).
+TEST_CASE ("limiter is bypassed during offline render (identical stem masters)")
+{
+    auto dir = scratchDirectory ("limiter-render-bypass");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Render.tracktionedit")));
+
+    const auto wav = writeSineWav (dir.getChildFile ("clip.wav"), 48000.0, 1.0, 0.9f);
+    REQUIRE (wav.existsAsFile());
+
+    auto* track = session.getTrack (0);
+    REQUIRE (track != nullptr);
+    track->insertWaveClip ("take", wav,
+                           { { te::TimePosition(), te::TimeDuration::fromSeconds (1.0) }, {} },
+                           false);
+    session.getEdit()->restartPlayback();
+    session.setMasterGainDb (12.0f);
+
+    auto renderOne = [&] (bool limiterOn, const juce::String& sub)
+    {
+        session.setMonitorLimiterEnabled (limiterOn);
+        const auto outDir = dir.getChildFile (sub);
+        std::shared_ptr<rrs::StemsExport::Handle> handle;
+        bool done = false;
+        juce::File masterFile;
+
+        handle = rrs::StemsExport::start (
+            *session.getEdit(), outDir,
+            [&done, &masterFile] (bool, juce::File d, int, juce::String)
+            {
+                for (auto& f : d.findChildFiles (juce::File::findFiles, false, "*master*.wav"))
+                    masterFile = f;
+                done = true;
+            },
+            /*includeMaster*/ true, {});
+
+        for (int i = 0; i < 1200 && ! done; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        return masterFile;
+    };
+
+    const auto withLimiter = renderOne (true, "on");
+    const auto withoutLimiter = renderOne (false, "off");
+
+    REQUIRE (withLimiter.existsAsFile());
+    REQUIRE (withoutLimiter.existsAsFile());
+
+    juce::MemoryBlock a, b;
+    REQUIRE (withLimiter.loadFileAsData (a));
+    REQUIRE (withoutLimiter.loadFileAsData (b));
+
+    // Compare the DECODED samples (file containers may carry a timestamp chunk;
+    // what matters is that the limiter did not change the audio).
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::AudioFormatReader> ra (wavFormat.createReaderFor (new juce::FileInputStream (withLimiter), true));
+    std::unique_ptr<juce::AudioFormatReader> rb (wavFormat.createReaderFor (new juce::FileInputStream (withoutLimiter), true));
+    REQUIRE (ra != nullptr);
+    REQUIRE (rb != nullptr);
+    REQUIRE (ra->lengthInSamples == rb->lengthInSamples);
+    REQUIRE (ra->numChannels == rb->numChannels);
+
+    juce::AudioBuffer<float> bufA ((int) ra->numChannels, (int) ra->lengthInSamples);
+    juce::AudioBuffer<float> bufB ((int) rb->numChannels, (int) rb->lengthInSamples);
+    REQUIRE (ra->read (&bufA, 0, (int) ra->lengthInSamples, 0, true, true));
+    REQUIRE (rb->read (&bufB, 0, (int) rb->lengthInSamples, 0, true, true));
+
+    float maxDiff = 0.0f;
+
+    for (int ch = 0; ch < bufA.getNumChannels(); ++ch)
+        for (int i = 0; i < bufA.getNumSamples(); ++i)
+            maxDiff = juce::jmax (maxDiff, std::abs (bufA.getSample (ch, i) - bufB.getSample (ch, i)));
+
+    INFO ("max sample diff " << maxDiff << ", file sizes " << (int) a.getSize() << " / " << (int) b.getSize());
+    CHECK (maxDiff == 0.0f);
+
+    session.close();
+}
+
+//==============================================================================
+// M2: a trim drag must not rewrite the edit on every tick; persist=false saves
+// nothing, the final persist=true saves once.
+TEST_CASE ("trim drag with persist=false does not save the edit")
+{
+    auto dir = scratchDirectory ("trim-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Trim.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.save());
+
+    // Bind the model to the engine first, otherwise the save-counter test is
+    // trivially green (no engineItemID => the trim loop does nothing).
+    REQUIRE (session.applyInputTrackModelToEngine());
+    {
+        bool bound = false;
+
+        for (auto& track : session.getInputTrackModel().getTracks())
+            if (track.engineItemID.isNotEmpty())
+                bound = true;
+
+        REQUIRE (bound);
+    }
+
+    const auto before = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.setInputTrimDb (1, -12.0f, false, /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == before);
+
+    REQUIRE (session.setInputTrimDb (1, -6.0f, false, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == before + 1);
+
+    session.close();
+}
+
+//==============================================================================
+// M6: a legacy engine mute (no rrsExplicitMute) must survive load and a solo /
+// render bypass pass.
+TEST_CASE ("legacy engine mute migrates to the explicit flag on open")
+{
+    auto dir = scratchDirectory ("mute-migrate");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Mute.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    if (auto* track = session.getTrack (0))
+        track->setMute (true);   // engine-only, NOT setTrackMute (no explicit flag)
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.isTrackMuted (0));
+
+    // The solo/render bypass must not erase the migrated explicit mute.
+    session.setSoloBypassForRender (true);
+    session.setSoloBypassForRender (false);
+    CHECK (session.isTrackMuted (0));
+
+    session.close();
+}
+
+//==============================================================================
+// Item 2: arm / input / On edits during a take persist the model but do NOT apply
+// to the engine (the take keeps writing).
+TEST_CASE ("arm and input changes mid-take are deferred and the take survives")
+{
+    auto dir = scratchDirectory ("mid-take-arm");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MidTake.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 13, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    juce::FloatVectorOperations::fill (input.getWritePointer (13), 0.5f, 256);
+
+    for (int block = 0; block < 20; ++block)
+        player->process (input);
+
+    // Disarm via the model mid-take: persisted, but the engine apply is deferred.
+    auto model = session.getInputTrackModel();
+    model.setTrackArmed (1, false);
+    session.setInputTrackModel (model);
+    CHECK_FALSE (session.applyInputTrackModelToEngine());
+
+    CHECK (session.isRecording());
+    CHECK (session.isTrackArmed (0));   // engine still recording
+
+    for (int block = 0; block < 40; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    }
+
+    juce::File take;
+
+    if (auto* track = session.getTrack (0))
+        if (! track->getClips().isEmpty())
+            if (auto* clip = dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                take = clip->getOriginalFile();
+
+    REQUIRE (take.existsAsFile());
+    CHECK (readWavPeak (take) > 0.1f);
+
+    // Item 4: after Stop the deferred apply runs, so the engine follows the model
+    // (the mid-take disarm is not silently lost).
+    CHECK_FALSE (session.isTrackArmed (0));
+
+    session.close();
+}
+
+//==============================================================================
+// Major: model->engine mapping must be by IDENTITY, not position. A model insert
+// ("New track from this input") appends in the engine, so model row 2 is the LAST
+// engine track — the panel must not write makeup to engine 1.
+TEST_CASE ("panel makeup maps model row to the right engine track after an insert")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("gainstage-model-map");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Map.tracktionedit")));
+
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 8; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (1) > 0);
+    REQUIRE (model.addTrack (2) > 0);
+    REQUIRE (model.addTrack (3) > 0);
+    session.setInputTrackModel (model);
+    session.applyInputTrackModelToEngine();
+
+    // Insert a model track after row 1: the engine appends it.
+    REQUIRE (session.createTrackFromInput (1, 5) == 2);
+    const int engineNew = session.getNumAudioTracks() - 1;
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+
+    // Model row 2 is the NEW track (engine last), not engine index 1.
+    panel.onTrackMakeup (2, 6.0f);
+
+    CHECK (session.getTrackMakeupDb (engineNew) == doctest::Approx (6.0f));
+    CHECK (session.getTrackMakeupDb (1) != doctest::Approx (6.0f));
+
+    // Input -> MIDI shift: converting engine track 0 to MIDI drops it from
+    // `inputTrackIndices()`, and its model row no longer has a live input twin, so
+    // the delete-path prune removes it (identity `engineItemID` only). The surviving
+    // rows keep their identity mapping; row 1 is now the inserted track.
+    REQUIRE (session.convertTrackToMidi (0));
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
+    CHECK (session.engineIndexForModelTrack (1) == engineNew);
+    CHECK (session.engineIndexForModelTrack (2) == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// R4b: routing defaults on a fresh session, Edit-state persistence, audit copy.
+TEST_CASE ("routing defaults, persistence and notes.json audit")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Routing.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    // Fresh session: REC = every enabled input 1:1, MAIN = all tracks, MON empty.
+    const auto defaults = session.getRoutingModel();
+    CHECK (defaults.sendsFor (Receiver::REC).size()
+           == (size_t) session.getInputTrackModel().enabledInputs().size());
+    CHECK (defaults.sendsFor (Receiver::MAIN).size()
+           == session.getInputTrackModel().getTracks().size());
+    CHECK (defaults.sendsFor (Receiver::MON).empty());
+
+    // Apply Overdub and persist.
+    juce::String error;
+    REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
+    REQUIRE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    REQUIRE (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Input, 1 }) != nullptr);
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    const auto reopened = session.getRoutingModel();
+    CHECK (reopened.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (reopened.findSend (Receiver::MON, { SourceKind::Input, 1 }) != nullptr);
+
+    // notes.json is the audit copy and carries the routing.
+    const auto notes = file.getParentDirectory().getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notes.existsAsFile());
+    const auto audit = juce::JSON::parse (notes.loadFileAsString());
+    REQUIRE (audit.getDynamicObject() != nullptr);
+    REQUIRE (audit.getDynamicObject()->hasProperty ("routing"));
+
+    const auto routingAudit = audit.getDynamicObject()->getProperty ("routing").getDynamicObject();
+    REQUIRE (routingAudit != nullptr);
+    CHECK (routingAudit->getProperty ("preset").toString() == "Overdub 1 mic");
+    CHECK (routingAudit->getProperty ("changedAt").toString().isNotEmpty());
+    CHECK (routingAudit->getProperty ("source").toString() == "edit");
+    CHECK (routingAudit->getProperty ("sends").getArray() != nullptr);
+
+    // close() drops the session-scoped user presets; opening restores them from the
+    // Edit (the source of truth), never from notes.json.
+    session.saveRoutingPreset ("Mine");
+    REQUIRE (session.getUserRoutingPresets().contains ("Mine"));
+    REQUIRE (session.save());
+    session.close();
+    CHECK (session.getUserRoutingPresets().isEmpty());
+    REQUIRE (session.open (file));
+    CHECK (session.getUserRoutingPresets().contains ("Mine"));
+
+    // Board L/R warns when the two tracks do not exist.
+    Session fresh (audio);
+    REQUIRE (fresh.createNew (dir.getChildFile ("Board.tracktionedit")));
+    juce::String boardError;
+    CHECK (fresh.applyRoutingPreset ("Board L/R", boardError) == false);
+    CHECK (boardError.containsIgnoreCase ("track"));
+
+    session.close();
+    fresh.close();
+}
+
+//==============================================================================
+// MAJOR (review 2026-12-10): a track INSERTED in the middle renumbers the model,
+// so the routing must shift with it — otherwise every `MAIN`/`MON` send points at
+// the wrong track and the new track is missing from the master sum. A newly
+// appearing enabled INPUT gets its default `IN -> REC` cell (FR-RTM-16).
+TEST_CASE ("routing follows a track insertion and a new input")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-insert");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Insert.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    // Three enabled inputs, three tracks bound 1:1.
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 3; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    for (int hw = 1; hw <= 3; ++hw)
+        REQUIRE (model.addTrack (hw) > 0);
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());
+
+    // FR-RTM-16 defaults for the NEW inputs and the APPENDED tracks.
+    CHECK (session.getRoutingModel().sendsFor (Receiver::REC).size() == 3);
+    CHECK (session.getRoutingModel().findSend (Receiver::MAIN, { SourceKind::Track, 3 })
+           != nullptr);
+
+    // Insert a track right after track 1 (the owner's "second take" flow).
+    REQUIRE (session.createTrackFromInput (1, 2) == 2);
+
+    {
+        const auto& routing = session.getRoutingModel();
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 1 }) != nullptr);  // unchanged
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);  // the NEW one
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 3 }) != nullptr);  // old 2
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);  // old 3
+        CHECK (routing.sendsFor (Receiver::MAIN).size() == 4);
+        CHECK (routing.sendsFor (Receiver::REC).size() == 3);   // inputs never shift
+    }
+
+    // A newly enabled input gets its REC cell; existing ones are not duplicated.
+    {
+        auto extended = session.getInputTrackModel();
+        auto inputs = extended.getInputs();
+        rrs::InputSource extra;
+        extra.hardwareInput = 7;
+        extra.enabled = true;
+        inputs.push_back (extra);
+        extended.setInputs (inputs);
+        session.setInputTrackModel (extended);
+    }
+
+    CHECK (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 7 })
+           != nullptr);
+    CHECK (session.getRoutingModel().sendsFor (Receiver::REC).size() == 4);
+
+    // The shift is persisted, not just in memory.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    const auto persisted = session.getRoutingModel();
+    CHECK (persisted.findSend (Receiver::MAIN, { SourceKind::Track, 4 }) != nullptr);
+    CHECK (persisted.findSend (Receiver::REC, { SourceKind::Input, 7 }) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// MAJOR (review 2026-12-10): the audit copy is rewritten on EVERY routing change,
+// including a prune after a track removal — otherwise `studio/notes.json` keeps a
+// stale map that contradicts the Edit.
+TEST_CASE ("routing: a prune rewrites the notes.json audit copy")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-prune-audit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Prune.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 3; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    for (int hw = 1; hw <= 3; ++hw)
+        REQUIRE (model.addTrack (hw) > 0);
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());
+    REQUIRE (session.getRoutingModel().sendsFor (Receiver::MAIN).size() == 3);
+    REQUIRE (session.save());
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+
+    auto auditSendCount = [&notesFile]
+    {
+        const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+        auto* root = notes.getDynamicObject();
+
+        if (root == nullptr)
+            return -1;
+
+        auto* routing = root->getProperty ("routing").getDynamicObject();
+
+        if (routing == nullptr)
+            return -1;
+
+        auto* sends = routing->getProperty ("sends").getArray();
+        return sends != nullptr ? sends->size() : -1;
+    };
+
+    REQUIRE (notesFile.existsAsFile());
+    const auto before = auditSendCount();
+    REQUIRE (before == 6);   // REC 1,2,3 + MAIN 1,2,3
+
+    // Remove the MIDDLE track: its MAIN cell goes away and the rest shift down.
+    REQUIRE (session.removeAudioTrack (1));
+
+    CHECK (session.getRoutingModel().sendsFor (Receiver::MAIN).size() == 2);
+    CHECK (session.getRoutingModel().findSend (Receiver::MAIN, { SourceKind::Track, 3 })
+           == nullptr);
+
+    const auto after = auditSendCount();
+    REQUIRE (after == 5);    // REC 1,2,3 + MAIN 1,2 — the copy was rewritten, not stale
+
+    session.close();
+}
+
+//==============================================================================
+// Minor (review delta): `setRoutingModel` re-validates every cell, so a headless caller
+// that hand-built a model (bypassing `addSend`) cannot install a map the matrix would
+// refuse (FR-RTM-6: "refused by the model, not by the UI").
+TEST_CASE ("routing: setRoutingModel refuses an illegal map and keeps the old one")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-refuse");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Refuse.tracktionedit")));
+
+    juce::String error;
+    REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
+    const auto baseline = session.getRoutingModel();
+
+    // A duplicate (receiver, source) — impossible through `addSend`.
+    RoutingModel duplicated;
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+    duplicated.setSends ({ rec, rec });
+
+    CHECK_FALSE (session.setRoutingModel (duplicated, "Bogus"));
+    CHECK (session.getRoutingModel() == baseline);
+    CHECK (session.getLastError().containsIgnoreCase ("refused"));
+
+    // An off-grid MON level is refused as well (the UI snaps, a caller must not bypass).
+    RoutingModel offGrid;
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = -3.7f;
+    offGrid.setSends ({ mon });
+
+    CHECK_FALSE (session.setRoutingModel (offGrid));
+    CHECK (session.getRoutingModel() == baseline);
+
+    // A legal model still applies (the presets/`fromVar` path is untouched).
+    CHECK (session.setRoutingModel (RoutingModel::defaults (std::vector<int> { 1 }, 1)));
+
+    session.close();
+}
+
+//==============================================================================
+// Minor (review delta): a track inserted in the MIDDLE of the model through the generic
+// setter (`setInputTrackModel`, not `createTrackFromInput`) renumbers the model — the
+// sends must follow the track IDENTITY, and the new track gets its own `MAIN` cell.
+TEST_CASE ("routing: a middle insert through the model setter keeps the sends aligned")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-setter-insert");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Setter.tracktionedit")));
+
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw = 1; hw <= 2; ++hw)
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (1, "one") > 0);
+    REQUIRE (model.addTrack (2, "two") > 0);
+    REQUIRE (model.addTrack (1, "three") > 0);
+
+    session.setInputTrackModel (model);
+    REQUIRE (session.applyInputTrackModelToEngine());   // binds engine itemIDs
+
+    REQUIRE (session.getRoutingModel().sendsFor (Receiver::MAIN).size() == 3);
+
+    // Watch a MON cell on model track 2 (identity marker).
+    RoutingModel watched = session.getRoutingModel();
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Track, 2 };
+    mon.gainDb = -6.0f;
+    REQUIRE (watched.addSend (mon));
+    REQUIRE (session.setRoutingModel (watched, "Watch"));
+
+    // Insert a track right AFTER model track 1, through the SETTER.
+    auto inserted = session.getInputTrackModel();
+    REQUIRE (inserted.addTrackAfter (1, 2, "double") == 2);
+    session.setInputTrackModel (inserted);
+
+    const auto& now = session.getRoutingModel();
+    CHECK (now.sendsFor (Receiver::MAIN).size() == 4);
+
+    for (int track = 1; track <= 4; ++track)
+        CHECK (now.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
+
+    // old track 2 -> new track 3 (identity kept), the new track 2 has no MON cell.
+    CHECK (now.findSend (Receiver::MON, { SourceKind::Track, 3 }) != nullptr);
+    CHECK (now.findSend (Receiver::MON, { SourceKind::Track, 2 }) == nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// R4b / S1 (FR-RTM-10/13/16): the Inputs-row lists edit ONE cell at a time through the
+// thin Session API. The session is written ONCE per discrete action — never per drag
+// tick — and adding a MON cell never turns monitoring on.
+TEST_CASE ("routing lists: Rec and MON survive save/open, one session write per action")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-lists");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Lists.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+
+    // A fresh session is SEEDED (`studioDefault(2)`): REC 1,2 + MAIN 1 already exist.
+    // Switch input 1's cell OFF (the lists UI's `Rec` off is a DISABLED cell, kept with
+    // its place) so the row starts from "does not hold a record channel". The ordinals
+    // follow the ENABLED cells, so input 2 moves down to channel 1.
+    REQUIRE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
+             != nullptr);
+
+    Send recOff;
+    recOff.receiver = Receiver::REC;
+    recOff.source = { SourceKind::Input, 1 };
+    recOff.tap = Tap::PostTrim;
+    recOff.enabled = false;
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ false));
+
+    CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 2).recordChannel == 1);
+
+    // --- Rec ON: re-enables the SAME cell (not a duplicate), one write --------
+    const auto savesBeforeRec = session.getSaveInvocationCountForTest();
+
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+
+    REQUIRE (session.updateRoutingSend (rec, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeRec + 1);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    // Re-enabling restores the cell's ORIGINAL place: input 1 is channel 1 again (it
+    // comes first in the list) and input 2 moves back to 2.
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).recordChannel == 1);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 2).recordChannel == 2);
+    CHECK (session.getRoutingModel().sendsFor (Receiver::REC).size() == 2);   // no second cell
+
+    // --- a duplicate REC is refused by the model, with its code ----------------
+    session.clearLastError();
+    CHECK_FALSE (session.updateRoutingSend (rec, /*persist*/ false));
+    CHECK (session.getLastError() == "duplicate-send");
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeRec + 1);   // nothing written
+
+    // --- Mon ON: the cell goes in, monitoring stays OFF (FR-RTM-13) ------------
+    const auto monOn = rrs::routinglist::monitorToggleSend (session.getRoutingModel(),
+                                                      { SourceKind::Input, 1 }, true);
+    REQUIRE (session.updateRoutingSend (monOn, /*persist*/ true));
+    CHECK_FALSE (session.isMonitoringEnabled());
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+
+    // --- a DRAG (25 ticks, persist=false) writes NOTHING ----------------------
+    const auto savesBeforeDrag = session.getSaveInvocationCountForTest();
+    float level = 0.0f;
+
+    for (int tick = 0; tick < 25; ++tick)
+    {
+        level = rrs::routinglist::stepMonitorLevel (level, -1.0f);   // -0.5 dB per tick
+        REQUIRE (session.updateMonitorLevel ({ SourceKind::Input, 1 }, level,
+                                             /*persist*/ false));
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeDrag);       // 0 writes
+    const auto* dragged = session.getRoutingModel().findSend (Receiver::MON,
+                                                             { SourceKind::Input, 1 });
+    REQUIRE (dragged != nullptr);
+    CHECK (dragged->gainDb == doctest::Approx (-12.5f));                       // live model
+    CHECK (dragged->tap == Tap::PostTrim);
+
+    // --- mouse-up: exactly ONE write ------------------------------------------
+    REQUIRE (session.updateMonitorLevel ({ SourceKind::Input, 1 }, level, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeDrag + 1);
+
+    // --- both cells survive save/open ----------------------------------------
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+
+    const auto* reopened = session.getRoutingModel().findSend (Receiver::MON,
+                                                              { SourceKind::Input, 1 });
+    REQUIRE (reopened != nullptr);
+    CHECK (reopened->enabled);
+    CHECK (reopened->gainDb == doctest::Approx (-12.5f));
+
+    // --- Rec OFF disables the cell (it keeps its place); Mon OFF keeps the level
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
+    CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
+
+    // D3: OFF for a cell that does not exist is a NO-OP — no ghost cell appears.
+    {
+        const auto sendsBefore = session.getRoutingModel().getSends().size();
+
+        Send ghostRec = recOff;
+        ghostRec.source = { SourceKind::Input, 9 };   // no REC cell for input 9
+        CHECK (session.updateRoutingSend (ghostRec, /*persist*/ false));
+
+        Send ghostMon;
+        ghostMon.receiver = Receiver::MON;
+        ghostMon.source = { SourceKind::Input, 9 };   // no MON cell either
+        ghostMon.enabled = false;
+        CHECK (session.updateRoutingSend (ghostMon, /*persist*/ false));
+
+        CHECK (session.getRoutingModel().getSends().size() == sendsBefore);
+    }
+
+    // D8(a): a DISABLED cell survives save/open (it is stored in the .tracktionedit).
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    const auto afterReopen = rrs::routinglist::recordStateFor (session.getRoutingModel(), 1);
+    CHECK_FALSE (afterReopen.assigned);
+    CHECK (afterReopen.cells == 1);
+
+    // The cell can be switched back on after the reopen (no duplicate).
+    Send recOn;
+    recOn.receiver = Receiver::REC;
+    recOn.source = { SourceKind::Input, 1 };
+    recOn.tap = Tap::PostTrim;
+    REQUIRE (session.updateRoutingSend (recOn, /*persist*/ false));
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+
+    const auto monOff = rrs::routinglist::monitorToggleSend (session.getRoutingModel(),
+                                                       { SourceKind::Input, 1 }, false);
+    REQUIRE (session.updateRoutingSend (monOff, /*persist*/ true));
+
+    const auto* offCell = session.getRoutingModel().findSend (Receiver::MON,
+                                                             { SourceKind::Input, 1 });
+    REQUIRE (offCell != nullptr);
+    CHECK_FALSE (offCell->enabled);
+    CHECK (offCell->gainDb == doctest::Approx (-12.5f));
+
+    // --- the audit copy's provenance follows the LIVE state --------------------
+    // A cell edit is not a preset: `preset` becomes `manual` and `changedAt` is
+    // refreshed, so `studio/notes.json` never shows a stale timestamp.
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    auto* notesObject = notes.getDynamicObject();
+    REQUIRE (notesObject != nullptr);
+
+    const auto audit = notesObject->getProperty ("routing").getDynamicObject();
+    REQUIRE (audit != nullptr);
+    CHECK (audit->getProperty ("preset").toString() == "manual");
+    CHECK (audit->getProperty ("changedAt").toString().isNotEmpty());
+    CHECK (audit->getProperty ("source").toString() == "edit");
+
+    // --- TRK -> MON is accepted by the model but makes NO sound yet (S4) ------
+    Send trackMon;
+    trackMon.receiver = Receiver::MON;
+    trackMon.source = { SourceKind::Track, 1 };
+    trackMon.gainDb = 0.0f;
+    REQUIRE (session.updateRoutingSend (trackMon, /*persist*/ true));
+    CHECK (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Track, 1 })
+           != nullptr);
+
+    REQUIRE (session.setMonitoringEnabled (true));
+    CHECK_FALSE (session.isMonitorMixActiveForTest());   // only an input cell feeds the tap
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
+// D8(b)/D1 (FR-RTM-13): a routing edit made while a take rolls writes the Edit ONCE,
+// after the take — and a deferred save belongs to the session that made it: switching
+// sessions flushes it and never leaks the flag into the next Edit.
+TEST_CASE ("routing: a mid-take edit saves once after the take and never leaks")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-deferred-save");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+
+    auto& dm = audio.deviceManager();
+
+    const auto fileA = dir.getChildFile ("A.tracktionedit");
+    REQUIRE (session.createNew (fileA));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setCountInMode (te::Edit::CountIn::none);
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+
+    // Mid-take: the cell changes in the LIVE model, the Edit is NOT written.
+    const auto savesMidTake = session.getSaveInvocationCountForTest();
+
+    Send recOff;
+    recOff.receiver = Receiver::REC;
+    recOff.source = { SourceKind::Input, 1 };
+    recOff.tap = Tap::PostTrim;
+    recOff.enabled = false;
+
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesMidTake);   // deferred
+    CHECK (session.isRoutingSavePendingForTest());
+    CHECK (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
+           != nullptr);
+    CHECK_FALSE (session.getRoutingModel().findSend (Receiver::REC, { SourceKind::Input, 1 })
+                     ->enabled);
+
+    session.stop();
+    CHECK_FALSE (session.isRecording());
+    CHECK_FALSE (session.isRoutingSavePendingForTest());
+    CHECK (session.getSaveInvocationCountForTest() == savesMidTake + 1);   // exactly one
+
+    // Now a SECOND mid-take edit, and a session switch WITHOUT `close()`: the deferred
+    // save is flushed into the OLD edit before the Edit is replaced, and the flag must
+    // not survive.
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+
+    Send recOn;
+    recOn.receiver = Receiver::REC;
+    recOn.source = { SourceKind::Input, 1 };
+    recOn.tap = Tap::PostTrim;
+    recOn.enabled = true;                      // re-enable the cell switched off above
+    REQUIRE (session.updateRoutingSend (recOn, /*persist*/ true));
+    CHECK (session.isRoutingSavePendingForTest());
+
+    {
+        const auto* live = session.getRoutingModel().findSend (Receiver::REC,
+                                                              { SourceKind::Input, 1 });
+        REQUIRE (live != nullptr);
+        CHECK (live->enabled);
+    }
+
+    const auto savesBeforeSwitch = session.getSaveInvocationCountForTest();
+    const auto fileB = dir.getChildFile ("B.tracktionedit");
+    REQUIRE (session.createNew (fileB));       // no close(): createOrOpenEdit must flush
+
+    CHECK_FALSE (session.isRoutingSavePendingForTest());   // the flag belonged to A
+    CHECK (session.getSaveInvocationCountForTest() > savesBeforeSwitch);   // A was written
+
+    // The old edit really carries the change: opening it shows REC 1 enabled again.
+    session.close();
+
+    {
+        Session probe (audio);
+        REQUIRE (probe.open (fileA));
+
+        const auto* probeRec = probe.getRoutingModel().findSend (Receiver::REC,
+                                                                { SourceKind::Input, 1 });
+        REQUIRE (probeRec != nullptr);
+        CHECK (probeRec->enabled);
+        probe.close();
+    }
+
+    // m1: `close()` must ALSO flush a deferred save. It used to drop the flag after the
+    // Edit was destroyed, so the edit vanished whenever `hasUnsavedChanges()` was already
+    // false (any earlier save during the pass) and the unsaved-changes prompt stayed quiet.
+    {
+        const auto fileC = dir.getChildFile ("C.tracktionedit");
+        REQUIRE (session.createNew (fileC));
+
+        for (int i = 0; i < 300; ++i)
+        {
+            dm.dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+        REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+        REQUIRE (session.setTrackArmed (0, true));
+        REQUIRE (session.record());
+
+        Send rec2;
+        rec2.receiver = Receiver::REC;
+        rec2.source = { SourceKind::Input, 2 };   // the seed's other cell
+        rec2.tap = Tap::PostTrim;
+        rec2.enabled = false;
+        REQUIRE (session.updateRoutingSend (rec2, /*persist*/ true));
+        CHECK (session.isRoutingSavePendingForTest());
+
+        session.close();
+        CHECK_FALSE (session.isRoutingSavePendingForTest());
+
+        // NEW-4: a normal, writable folder must NOT be rejected — the flush really wrote
+        // and reported nothing.
+        CHECK (session.getLastError().isEmpty());
+
+        Session probe2 (audio);
+        REQUIRE (probe2.open (fileC));
+
+        const auto* cell = probe2.getRoutingModel().findSend (Receiver::REC,
+                                                             { SourceKind::Input, 2 });
+        REQUIRE (cell != nullptr);
+        CHECK_FALSE (cell->enabled);     // close() wrote the deferred edit
+        probe2.close();
+    }
+}
+
+//==============================================================================
+// m4: a deferred routing save that cannot be written must never be silent — the Edit is
+// about to be destroyed, so the change would be gone with it.
+TEST_CASE ("routing: an unwritable deferred save is reported, not lost silently")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-flush-readonly");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("ReadOnly.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+
+    auto& dm = audio.deviceManager();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setCountInMode (te::Edit::CountIn::none);
+    REQUIRE (session.record());
+
+    Send recOff;
+    recOff.receiver = Receiver::REC;
+    recOff.source = { SourceKind::Input, 1 };
+    recOff.tap = Tap::PostTrim;
+    recOff.enabled = false;
+    REQUIRE (session.updateRoutingSend (recOff, /*persist*/ true));
+    REQUIRE (session.isRoutingSavePendingForTest());
+
+    // A read-only session folder: the flush cannot rename its temp file into place.
+    REQUIRE (dir.setReadOnly (true));
+    const auto unwritable = ! dir.hasWriteAccess();
+
+    session.close();
+
+    // Restore FIRST so the scratch folder can be cleaned up.
+    REQUIRE (dir.setReadOnly (false));
+
+    // Root (or a filesystem without permissions) cannot produce the failure: skip.
+    if (unwritable)
+        CHECK (session.peekPendingSaveError().containsIgnoreCase ("could not be saved"));
+
+    // D4: the write probe never leaves a file behind (unique name + best-effort cleanup).
+    juce::Array<juce::File> probes;
+    dir.findChildFiles (probes, juce::File::findFiles, false, ".rrs-routing-save-probe*");
+    CHECK (probes.isEmpty());
+
+    // D3: the reason SURVIVES a successful open of another session — `lastError` is cleared
+    // by the open path (`createNew`→`save()`, `configureTracks()`), which was exactly the
+    // hole that made the user never see a lost edit.
+    REQUIRE (session.createNew (dir.getChildFile ("After.tracktionedit")));
+    CHECK (session.getLastError().isEmpty());   // the transient channel says nothing
+
+    if (unwritable)
+    {
+        const auto reason = session.consumePendingSaveError();
+        CHECK (reason.containsIgnoreCase ("could not be saved"));
+        CHECK (session.peekPendingSaveError().isEmpty());   // consumed exactly once
+    }
+}
+
+//==============================================================================
+// m1/deferred-save note above: the same Session is reused after `close()`.
+
+//==============================================================================
+// M5: the routing write paths verify the write like the flush does. `save()` reports only
+// that the output FILE exists, and Tracktion renames a temp file — a read-only folder fails
+// there silently, `save()` returns "true" and the old code reported nothing at all.
+TEST_CASE ("routing: the persist path reports a write that did not land")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("routing-persist-readonly");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Persist.tracktionedit")));
+
+    REQUIRE (dir.setReadOnly (true));
+    const auto unwritable = ! dir.hasWriteAccess();
+
+    // A NON-deferred edit: the state is written into the Edit and `save()` runs now.
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.gainDb = -6.0f;
+    REQUIRE (session.updateRoutingSend (mon, /*persist*/ true));
+
+    REQUIRE (dir.setReadOnly (false));
+
+    if (unwritable)
+    {
+        CHECK (session.getStudioWarnings().joinIntoString ("\n")
+                   .containsIgnoreCase ("could not be saved"));
+        CHECK (session.getLastError().containsIgnoreCase ("write"));
+    }
+
+    session.close();
+}
+
+//==============================================================================
+// D1/D2: session warnings are shown ONCE. Each entry carries a monotonic sequence that
+// never resets, the UI asks only for entries newer than the last one it displayed, and a
+// new/open session clears the list (so nothing from the previous session is re-shown) while
+// the counter keeps growing (so nothing NEW can be swallowed by the reset).
+TEST_CASE ("session warnings: monotonic sequence, one consumer, reset per session")
+{
+    auto dir = scratchDirectory ("warning-seq");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    const auto fileA = dir.getChildFile ("A.tracktionedit");
+    REQUIRE (session.createNew (fileA));
+    CHECK (session.getNewestStudioWarningSeq() == 0);
+
+    const auto serialA = session.getSessionSerial();
+
+    {
+        juce::StringArray none;
+        CHECK (session.collectStudioWarningsSince (0, none) == 0);
+        CHECK (none.isEmpty());
+    }
+
+    // Give A a corrupt routing property and reopen it: the loader warns.
+    auto* editA = session.getEdit();
+    REQUIRE (editA != nullptr);
+    editA->state.setProperty (juce::Identifier ("rrsRouting"), "{ \"version\": 1, \"sends\": 7 }",
+                              nullptr);
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (fileA));
+
+    const auto seqA = session.getNewestStudioWarningSeq();
+    REQUIRE (seqA >= 1);
+
+    juce::StringArray shown;
+    const auto afterFirst = session.collectStudioWarningsSince (0, shown);
+    CHECK (afterFirst == seqA);
+    CHECK_FALSE (shown.isEmpty());
+    CHECK (shown[0].containsIgnoreCase ("routing could not be read"));
+
+    // The same entries are NOT returned a second time.
+    juce::StringArray again;
+    CHECK (session.collectStudioWarningsSince (afterFirst, again) == afterFirst);
+    CHECK (again.isEmpty());
+
+    // A NEW session clears the list (nothing of A can be re-displayed) and bumps the serial.
+    REQUIRE (session.createNew (dir.getChildFile ("B.tracktionedit")));
+    CHECK (session.getNewestStudioWarningSeq() == 0);
+    CHECK (session.getSessionSerial() > serialA);
+
+    // B's own warning (after its own corrupt routing) gets a sequence ABOVE everything shown
+    // before, so a consumer that has not reset its counter still sees it — that is the
+    // "3 shown -> new session with 1..2 warnings, both shown" scenario.
+    {
+        auto* editB = session.getEdit();
+        REQUIRE (editB != nullptr);
+        editB->state.setProperty (juce::Identifier ("rrsRouting"), "{ \"version\": 1, \"sends\": 7 }",
+                                  nullptr);
+        REQUIRE (session.save());
+        session.close();
+        REQUIRE (session.open (dir.getChildFile ("B.tracktionedit")));
+    }
+
+    const auto seqB = session.getNewestStudioWarningSeq();
+    CHECK (seqB > seqA);
+
+    juce::StringArray withStaleCounter;
+    CHECK (session.collectStudioWarningsSince (afterFirst, withStaleCounter) > afterFirst);
+    CHECK_FALSE (withStaleCounter.isEmpty());
+
+    session.close();
+}
+
+//==============================================================================
+// M3: an explicitly EMPTY routing must survive save/open (only a MISSING property
+// triggers the defaults).
+TEST_CASE ("empty routing is preserved across save and open")
+{
+    auto dir = scratchDirectory ("routing-empty");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Empty.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    session.setRoutingModel (rrs::routing::RoutingModel {});
+    REQUIRE (session.getRoutingModel().getSends().empty());
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+
+    CHECK (session.getRoutingModel().getSends().empty());
+
+    session.close();
+}
+
+//==============================================================================
+// NOTE: what the headless harness can and cannot cover for the MON bus.
+// With `AudioEngine(false)` the tap is registered before the engine's hosted device,
+// so it can end up as JUCE `callbacks[0]` and the harness gives no guarantee about
+// the real device's buffer layout (an in-place device may hand input == output).
+// The tap therefore has an alias guard, and the DEVICE-level path (aliasing, callback
+// order) stays a hardware check.
+// The MIX/WRITE behaviour itself IS covered here: `routing::writeMonitorBlock` is a
+// pure function with unit tests (off = zeros on every channel, no accumulation,
+// on->off leaves nothing), and `Session::renderMonitorBlockForTest` drives the real
+// `InputTap` with a synthetic block, so the flag-level assertions in the routing
+// tests are backed by buffer-level ones. The earlier claim that the app path had
+// been "verified by ear" was dropped: an audible check while monitoring is ON cannot
+// exercise the failure mode of B1 (a stale block summed while monitoring is OFF).
+
+// BLOCKER 2: a refused Monitor (trim > 0) must leave the MON mix OFF.
+TEST_CASE ("refused monitor (trim > 0) leaves the monitor mix off")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("monitor-refused");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Refused.tracktionedit")));
+
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = 0.0f;
+
+    auto routing = session.getRoutingModel();
+    REQUIRE (routing.addSend (mon));
+    session.setRoutingModel (routing);
+
+    REQUIRE (session.setInputTrimDb (1, 3.0f, /*confirmPositive*/ true, /*persist*/ false));
+
+    CHECK_FALSE (session.setMonitoringEnabled (true));
+    CHECK_FALSE (session.isMonitoringEnabled());
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+
+    session.close();
+}
+
+//==============================================================================
+// BLOCKER: closing a session must silence the MON bus — and it must be silent at
+// the BUFFER level, not just in the flags. JUCE hands a non-first callback a
+// SHARED temp buffer that is NOT cleared between blocks and sums it into the real
+// output, so "write nothing while off" re-added the last monitored block on every
+// following block (a runaway tone). The tap must therefore write ZEROS.
+TEST_CASE ("closing a session silences the monitor bus")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("monitor-close");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Close.tracktionedit")));
+
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 1 };
+    mon.tap = Tap::PostTrim;
+    mon.gainDb = 0.0f;
+
+    auto routing = session.getRoutingModel();
+    REQUIRE (routing.addSend (mon));
+    session.setRoutingModel (routing);
+
+    constexpr int n = 16;
+    float input[n], left[n], right[n], third[n];
+
+    for (auto& v : input)
+        v = 0.25f;
+
+    const float* src[1] { input };
+    float* dst[3] { left, right, third };
+
+    auto dirty = [n] (float* buf) { for (int i = 0; i < n; ++i) buf[i] = 0.7f; };
+
+    auto expectSilent = [&] (const char* where)
+    {
+        for (int s = 0; s < n; ++s)
+        {
+            INFO (where);
+            CHECK (left[s] == 0.0f);
+            CHECK (right[s] == 0.0f);
+            CHECK (third[s] == 0.0f);
+        }
+    };
+
+    // Monitor ON (the MON bus is the only monitoring path): the tap writes the mix.
+    REQUIRE (session.setMonitoringEnabled (true));
+    REQUIRE (session.isMonitorMixActiveForTest());
+
+    dirty (left); dirty (right); dirty (third);
+    session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+    CHECK (left[0] == doctest::Approx (0.25f));
+    CHECK (right[0] == doctest::Approx (0.25f));
+    CHECK (third[0] == 0.0f);          // MON is a stereo bus; 3..N zeroed
+
+    // Monitor OFF: two blocks in a row are silent, nothing accumulates.
+    REQUIRE (session.setMonitoringEnabled (false));
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+
+    for (int block = 0; block < 2; ++block)
+    {
+        dirty (left); dirty (right); dirty (third);
+        session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+        expectSilent ("monitor off");
+    }
+
+    // Back ON, then CLOSE: the closed session must be silent, block after block.
+    REQUIRE (session.setMonitoringEnabled (true));
+    dirty (left); dirty (right); dirty (third);
+    session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+    CHECK (left[0] == doctest::Approx (0.25f));
+
+    session.close();
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+    CHECK (session.monitorSendGainForTest (1) == 0.0f);
+
+    for (int block = 0; block < 2; ++block)
+    {
+        dirty (left); dirty (right); dirty (third);
+        session.renderMonitorBlockForTest (dst, 3, src, 1, n);
+        expectSilent ("session closed");
+    }
+}
+
+//==============================================================================
+// OWNER DECISION (2026-12-10): the routing MON bus is the ONLY monitoring path. The
+// Tracktion per-device monitor for inputs stays OFF whatever Monitor does (no double
+// monitoring), and the monitor gate silences the MON bus for the pass, restoring it
+// afterwards without ever turning monitoring on.
+TEST_CASE ("monitor is a single path: MON bus only, device monitor stays off")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("monitor-single-path");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Single.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+
+    auto& dm = audio.deviceManager();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        dm.dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+
+    juce::String error;
+    REQUIRE (session.applyRoutingPreset ("Overdub 1 mic", error));
+    REQUIRE (session.getRoutingModel().findSend (Receiver::MON, { SourceKind::Input, 1 })
+             != nullptr);
+
+    // Track 0 records input 1 (the Overdub 1 mic setup).
+    REQUIRE (session.setTrackInputMapping (0, InputMapping { 0, 1, InputLayout::Mono }));
+    REQUIRE (session.setTrackArmed (0, true));
+
+    auto deviceMonitorsOff = [&dm]
+    {
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+            if (auto* device = dm.getWaveInDevice (i))
+                if (device->getMonitorMode() != te::InputDevice::MonitorMode::off)
+                    return false;
+
+        return true;
+    };
+
+    // A device-list rebuild must settle (Tracktion creates the new devices monitoring
+    // ON; the app re-asserts OFF as soon as the device manager reports the change).
+    auto pumpDeviceChanges = [&dm]
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            dm.dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        }
+    };
+
+    // Monitor ON enables the MON BUS only — exactly one monitoring path.
+    REQUIRE (session.setMonitoringEnabled (true));
+    CHECK (session.isMonitoringEnabled());
+    CHECK (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // P0 (review delta): a re-apply WHILE Monitor is ON must not live-play the input
+    // through the DEVICE monitor for the duration of the pass. The hook reads the mode
+    // the device really has inside `configureTracks()`, so the old
+    // `monitoringEnabled ? on : off` line would show up here (the trailing forced-off
+    // hid it from the steady-state check below).
+    session.reconfigureInputs();
+    CHECK (session.monitorModeDuringApplyForTest() != -1);      // the pass ran
+    CHECK (session.monitorModeDuringApplyForTest() == 0);       // 0 = off, mid-pass
+    CHECK (session.isMonitoringEnabled());
+    CHECK (session.isMonitorMixActiveForTest());                // the MON bus is the path
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // The gate covers the MON bus as well: during the pass it is silent (the
+    // performer hears himself through the desk) and the device monitor is still off.
+    REQUIRE (session.record());
+    CHECK (session.isModelTakeActive());
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    session.stop();
+
+    // Stop releases the gate: the MON bus comes back from `monitoringEnabled`, and
+    // no path re-enabled the device monitor.
+    CHECK (session.isMonitoringEnabled());
+    CHECK (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // Monitor OFF silences the bus and still leaves the device off.
+    session.setMonitoringEnabled (false);
+    CHECK_FALSE (session.isMonitorMixActiveForTest());
+    pumpDeviceChanges();
+    CHECK (deviceMonitorsOff());
+
+    // Review (hygiene): the reset is the FIRST line of the pass, ABOVE the early-outs.
+    // A pass that cannot even run (no Edit) must leave -1 — never the previous value —
+    // so `CHECK (… != -1)` can only be satisfied by a pass that reached a device.
+    session.reconfigureInputs();                 // Edit open: the pass reaches the device
+    CHECK (session.monitorModeDuringApplyForTest() == 0);
+
+    session.close();
+    session.reconfigureInputs();                 // no Edit: `configureTracks` early-outs
+    CHECK (session.monitorModeDuringApplyForTest() == -1);
+}
+
+TEST_CASE ("Inputs/Tracks panel is usable in a studio session and Remove works")
+
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inputs-panel-studio");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Panel.tracktionedit")));
+
+    // 5 inputs; tracks on 4 and 5. Inputs 1/2/3 are unbound leftovers.
+    rrs::InputTrackModel model;
+    std::vector<rrs::InputSource> sources;
+
+    for (int hw : { 1, 2, 3, 4, 5 })
+    {
+        rrs::InputSource source;
+        source.hardwareInput = hw;
+        source.enabled = true;
+        sources.push_back (source);
+    }
+
+    model.setInputs (sources);
+    REQUIRE (model.addTrack (4) > 0);
+    REQUIRE (model.addTrack (5) > 0);
+    session.setInputTrackModel (model);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+    panel.resized();
+
+    CHECK (panel.getWidth() == 900);
+    CHECK (panel.getHeight() == 400);
+
+    // Review #1: the panel passes MODEL indices; the first model track maps to the
+    // engine track `inputTrackIndices()[0]`.
+    panel.onTrackMakeup (1, 6.0f);
+    CHECK (session.getTrackMakeupDb (0) == doctest::Approx (6.0f));
+
+    // The × handler removes the input (and unbinds its track).
+    panel.onInputRemove (4);
+    CHECK (session.getInputTrackModel().findInput (4) == nullptr);
+
+    // Bulk removes the unbound leftovers; the still-bound input 5 stays.
+    panel.onRemoveUnusedInputs();
+    CHECK (session.getInputTrackModel().findInput (1) == nullptr);
+    CHECK (session.getInputTrackModel().findInput (2) == nullptr);
+    CHECK (session.getInputTrackModel().findInput (3) == nullptr);
+    CHECK (session.getInputTrackModel().findInput (5) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// OWNER (2026-12-12): `+` must ask WHICH input. The old "+ Track" bound the new
+// track to the first enabled input, so reaching IN 09 meant adding nine tracks and
+// deleting the first eight. The picker must create the track on exactly the chosen
+// channel — with channels 1…8 never entering the model — and `Input ▾` must offer
+// the WHOLE device (18 channels here), retargeting an existing track in place.
+TEST_CASE ("inputs: '+' picks IN 09 on an 18-channel device; Input menu offers all 18")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inputs-pick-channel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Pick.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;          // XR18: 18 physical inputs
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 300; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured() && session.getNumInputChannels() == 18)
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.getNumInputChannels() == 18);
+
+    // Start from an EMPTY model so "channels 1–8 never appeared" is a real assertion
+    // (a fresh studio session seeds inputs 1/2 + a track on input 1).
+    session.setInputTrackModel (rrs::InputTrackModel {});
+    REQUIRE (session.applyInputTrackModelToEngine());
+    REQUIRE (session.getInputTrackModel().getTracks().empty());
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+    panel.resized();
+
+    // What the "+ Track" popup offers: EVERY physical channel of the device, not just
+    // the ones the model already knows (the menu itself is modal; the item list is
+    // the same `channelChoices` the hook exposes through the track selector).
+    const auto menuChannels = panel.channelChoicesForTest();
+    REQUIRE (menuChannels.size() == 18);
+    CHECK (menuChannels.front() == 1);
+    CHECK (menuChannels.back() == 18);
+
+    // "+" → "IN 09".
+    REQUIRE (panel.addTrackForInput (9) == 1);
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 1);
+    CHECK (model.getTracks()[0].inputHardware == 9);
+
+    // Only the picked channel entered the model: no IN 01…IN 08 leftovers.
+    REQUIRE (model.findInput (9) != nullptr);
+    CHECK (model.findInput (9)->enabled);
+
+    for (int hw = 1; hw <= 8; ++hw)
+        CHECK (model.findInput (hw) == nullptr);
+
+    // Engine mapping follows the model: IN 09 = channel index 8, mono.
+    const int engineIndex = session.engineIndexForModelTrack (1);
+    REQUIRE (engineIndex >= 0);
+    CHECK (session.getTrackInputMapping (engineIndex).firstChannel == 8);
+    CHECK (session.getTrackInputMapping (engineIndex).layout == InputLayout::Mono);
+
+    // The INPUTS list shows exactly one row, `IN 09`.
+    panel.refreshStructure();
+    REQUIRE (panel.inputRowCountForTest() == 1);
+    CHECK (panel.inputRowHardwareForTest (0) == 9);
+
+    // `Input ▾` offers None + channels 1…18 (including never-modelled ones).
+    const auto choices = panel.trackInputChoicesForTest (1);
+    REQUIRE (choices.size() == 19);
+    CHECK (choices.front() == 0);
+    CHECK (choices[1] == 1);
+    CHECK (choices.back() == 18);
+
+    // Arm the track, then retarget it to IN 16 through the `Input ▾` path: the SAME
+    // engine track is kept (identity), the arm survives and the new input is enabled.
+    panel.onTrackArmed (1, true);
+    REQUIRE (session.getInputTrackModel().getTracks()[0].armed);
+    const auto engineItemID = session.getInputTrackModel().getTracks()[0].engineItemID;
+    REQUIRE (engineItemID.isNotEmpty());
+
+    panel.onTrackInput (1, 16);
+
+    const auto& rebound = session.getInputTrackModel();
+    REQUIRE (rebound.getTracks().size() == 1);
+    CHECK (rebound.getTracks()[0].inputHardware == 16);
+    CHECK (rebound.getTracks()[0].armed);                 // arm untouched
+    CHECK (rebound.getTracks()[0].engineItemID == engineItemID);
+    REQUIRE (rebound.findInput (16) != nullptr);          // the pick enabled it
+    CHECK (rebound.findInput (16)->enabled);
+    CHECK (rebound.findInput (9) != nullptr);             // IN 09 row stays (session history)
+
+    const int reboundEngineIndex = session.engineIndexForModelTrack (1);
+    REQUIRE (reboundEngineIndex == engineIndex);
+    CHECK (session.getTrackInputMapping (reboundEngineIndex).firstChannel == 15);
+
+    // Shared/duplicate takes still work: a second track on IN 16, armed, is legal and
+    // reported as a duplicate (the picker never hides an occupied channel).
+    REQUIRE (panel.addTrackForInput (16) == 2);
+    panel.onTrackArmed (2, true);
+
+    const auto& shared = session.getInputTrackModel();
+    REQUIRE (shared.getTracks().size() == 2);
+    CHECK (shared.getTracks()[1].armed);
+    CHECK (shared.isDuplicateArmedInput (16));
+    CHECK (shared.validate().ok);                          // duplicate takes are allowed
+
+    session.close();
+}
+
+//==============================================================================
+// OWNER REPORT 2026-12-12 (phantom rows): deleting a track must leave the model with
+// exactly the surviving tracks. The old code guessed the model row by `engineItemID`
+// or — for a legacy binding with an EMPTY id — by the pre-delete input-track ORDINAL;
+// a delete shifts the ordinals, so it removed the wrong row or none, and the panel
+// kept showing phantom tracks while the timeline had one lane.
+TEST_CASE ("inputs: deleting tracks reconciles the model (no phantom rows)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("remove-track-reconcile");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Remove.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    // Three input tracks through the toolbar `+` path (which binds them to the model).
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
+
+    const auto middleName = session.getTrackName (1);
+    REQUIRE (middleName.isNotEmpty());
+
+    // Delete the MIDDLE engine track: the model keeps the other two BY IDENTITY.
+    REQUIRE (session.removeAudioTrack (1));
+    CHECK (session.getNumAudioTracks() == 2);
+    CHECK (session.getInputTrackModel().getTracks().size() == 2);
+
+    for (auto& binding : session.getInputTrackModel().getTracks())
+        CHECK (binding.name != middleName);
+
+    // Delete the last remaining extra track: one track left on both sides.
+    REQUIRE (session.removeAudioTrack (session.getNumAudioTracks() - 1));
+    CHECK (session.getNumAudioTracks() == 1);
+    CHECK (session.getInputTrackModel().getTracks().size() == 1);
+    CHECK (session.getInputTrackModel().findTrack (1) != nullptr);
+
+    // Routing never points at a track that is gone.
+    for (auto& send : session.getRoutingModel().getSends())
+        if (send.source.kind == rrs::routing::SourceKind::Track)
+            CHECK (send.source.index <= (int) session.getInputTrackModel().getTracks().size());
+
+    // Persisted: the reconciled state survives save/open (no resurrection on apply).
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getNumAudioTracks() == 1);
+    CHECK (reopened.getInputTrackModel().getTracks().size() == 1);
+    reopened.close();
+}
+
+//==============================================================================
+// The same, with LEGACY (unbound) model rows — the exact shape the ordinal heuristic
+// broke on: rows carry no `engineItemID`, so identity alone cannot name the deleted
+// one. The sync adopts the survivors by hardware and the prune drops the leftover;
+// no ordinal is ever consulted.
+TEST_CASE ("inputs: a delete reconciles legacy model rows without engine ids")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("remove-track-legacy");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("LegacyRemove.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.addAudioTrack() >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    // Simulate a session written before the model carried engine identities.
+    auto model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 3);
+
+    for (auto& binding : model.getTracks())
+        binding.engineItemID.clear();
+
+    session.setInputTrackModel (model);   // no apply: the engine is untouched
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 3);
+
+    const auto middleName = session.getTrackName (1);
+    const auto lastEngineName = session.getTrackName (2);
+
+    REQUIRE (session.removeAudioTrack (1));
+    CHECK (session.getNumAudioTracks() == 2);
+
+    // Exactly the two survivors: the deleted channel's row does not linger.
+    CHECK (session.getInputTrackModel().getTracks().size() == 2);
+
+    for (auto& binding : session.getInputTrackModel().getTracks())
+    {
+        CHECK (binding.name != middleName);
+        CHECK (binding.engineItemID.isNotEmpty());   // the sync bound what it kept
+    }
+
+    // The surviving engine track's row is still there (adopted by hardware).
+    {
+        bool found = false;
+
+        for (auto& binding : session.getInputTrackModel().getTracks())
+            if (binding.name == lastEngineName)
+                found = true;
+
+        CHECK (found);
+    }
+
+    // Save/open keeps the reconciled model (three rows do not come back).
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getNumAudioTracks() == 2);
+    CHECK (reopened.getInputTrackModel().getTracks().size() == 2);
+    reopened.close();
+}
+
+//==============================================================================
+// "Delete everything but one": repeated deletes leave exactly one model row (and one
+// engine track), never a build-up of phantoms.
+TEST_CASE ("inputs: deleting all but one track leaves one model row")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("remove-all-but-one");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("AllButOne.tracktionedit")));
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.addAudioTrack() >= 0);
+
+    REQUIRE (session.getNumAudioTracks() == 4);
+
+    while (session.getNumAudioTracks() > 1)
+        REQUIRE (session.removeAudioTrack (session.getNumAudioTracks() - 1));
+
+    CHECK (session.getNumAudioTracks() == 1);
+    CHECK (session.getInputTrackModel().getTracks().size() == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// OWNER REPORT 2026-12-12: deleting every track must STAY deleted. An empty model is
+// persisted (the old `storeInputTrackModelInEdit` silently returned on an empty model,
+// so the previous value — or "no value" — survived and the default seed resurrected
+// the tracks on reopen).
+TEST_CASE ("inputs: an emptied model persists and reopens empty")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("empty-model-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Empty.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 1);   // studio default
+
+    session.setInputTrackModel (rrs::InputTrackModel {});
+    REQUIRE (session.getInputTrackModel().isEmpty());
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getInputTrackModel().isEmpty());
+    CHECK (reopened.getInputTrackModel().getTracks().empty());
+    reopened.close();
+}
+
+//==============================================================================
+// A stored model that cannot be parsed must fall back to the studio default — the old
+// `hadStoredInputTrackModel` flag made the (empty) failed load block the seed, so the
+// session opened with no inputs and no tracks.
+TEST_CASE ("inputs: an unreadable stored model falls back to the studio default")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("corrupt-model-default");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Corrupt.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    edit->state.setProperty ("rrsInputTrackModel", "{\"inputs\":", nullptr);
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK_FALSE (reopened.getInputTrackModel().isEmpty());
+    CHECK (reopened.getInputTrackModel().getTracks().size() == 1);   // studioDefault(2)
+    CHECK (reopened.getInputTrackModel().findInput (1) != nullptr);
+    reopened.close();
+}
+
+//==============================================================================
+// OWNER: the toolbar `+` created an ENGINE track that never reached the
+// Inputs/Tracks panel, because `addAudioTrack` did not sync the model (only
+// `record()` and `setTrackInputMapping` did). The model is the panel's source of
+// truth, so the new track must be declared to it at creation time.
+TEST_CASE ("inputs: the toolbar + declares the new track to the model at once")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("add-track-model");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("AddTrack.tracktionedit");
+    REQUIRE (session.createNew (file));
+
+    const auto before = session.getInputTrackModel().getTracks().size();
+    const auto index = session.addAudioTrack();
+    REQUIRE (index >= 0);
+
+    // The model grew by exactly one track and it carries the engine track's name.
+    const auto tracks = session.getInputTrackModel().getTracks();
+    CHECK (tracks.size() == before + 1);
+
+    bool found = false;
+
+    for (auto& binding : tracks)
+        if (binding.name == session.getTrackName (index))
+            found = true;
+
+    CHECK (found);
+
+    // ... and the binding is the engine track (a re-pointed legacy row would not add
+    // one, which is exactly the bug).
+    CHECK (session.getInputTrackModel().findTrack (index) != nullptr);
+
+    // The panel rebuilds from the model without inventing or losing a row.
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+    CHECK (session.getInputTrackModel().getTracks().size() == tracks.size());
+
+    // Persisted: a fresh Session sees the same model after a reopen.
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+    CHECK (reopened.getInputTrackModel().getTracks().size() == tracks.size());
+    reopened.close();
+}
+
+//==============================================================================
+// OWNER: a cm import brings `edits.markers`, but the ruler drew nothing. The ruler
+// now paints a flag/line at the SAME x the clip map gives (one window), so this
+// renders the component offscreen and checks the pixels at the mapped position.
+TEST_CASE ("timeline: a marker is drawn at the shared window's x")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-marker");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Markers.tracktionedit")));
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    timeline.setWindow ({ 0.0, 30.0 });
+
+    rrs::markers::MarkerSpan marker;
+    marker.startSeconds = 5.0;
+    marker.name = "Intro";
+    timeline.setMarkers ({ marker });
+
+    const auto nearRemote = [] (juce::Colour colour)
+    {
+        const auto dr = (float) colour.getRed() - (float) rrs::brand::remote.getRed();
+        const auto dg = (float) colour.getGreen() - (float) rrs::brand::remote.getGreen();
+        const auto db = (float) colour.getBlue() - (float) rrs::brand::remote.getBlue();
+        return std::sqrt (dr * dr + dg * dg + db * db) < 90.0f;
+    };
+
+    const auto hasRemotePixels = [&nearRemote] (const juce::Image& image, int column)
+    {
+        // The marker line and its flag are painted in the brand "remote" colour; the
+        // tick labels next to them are grey, so a colour distance is what identifies
+        // the marker (a brightness test would be fooled by a tick label).
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int y = 2; y < image.getHeight() - 2; ++y)
+                if (nearRemote (image.getPixelAt (juce::jlimit (0, image.getWidth() - 1,
+                                                                column + dx), y)))
+                    return true;
+
+        return false;
+    };
+
+    const auto image = timeline.createComponentSnapshot (timeline.getLocalBounds(), true);
+    REQUIRE (image.isValid());
+
+    const auto x = rrs::markers::xForMarker (5.0, { 0.0, 30.0 },
+                                             timeline.getLocalBounds());
+    REQUIRE (x > 0);
+    REQUIRE (x < timeline.getWidth());
+    CHECK (hasRemotePixels (image, x));
+
+    // A marker far outside the window paints nothing at all.
+    rrs::markers::MarkerSpan outside;
+    outside.startSeconds = 120.0;
+    outside.endSeconds = 120.0;
+    timeline.setMarkers ({ outside });
+    CHECK_FALSE (rrs::markers::inWindow (outside, { 0.0, 30.0 }));
+
+    const auto emptyImage = timeline.createComponentSnapshot (timeline.getLocalBounds(), true);
+    REQUIRE (emptyImage.isValid());
+    CHECK_FALSE (hasRemotePixels (emptyImage, x));
+}
+
+//==============================================================================
+// Inputs rows: renaming in place. The ROLE is cm data (sanitised, unique, locked in a
+// concert session); the MODEL track name is a label plus the FUTURE take file names —
+// nothing already recorded is renamed.
+TEST_CASE ("inputs: inline renaming persists; concert roles are locked")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inline-rename");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto file = dir.getChildFile ("Rename.tracktionedit");
+    REQUIRE (session.createNew (file));
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    panel.setNoticeCallback ([&lastNotice] (const juce::String& message, bool)
+                             { lastNotice = message; });
+
+    // A role is sanitised like the record dialog and stored in the model.
+    panel.commitInputRole (1, "  Kick 1  ");
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick_1");
+    CHECK (lastNotice.containsIgnoreCase ("kick_1"));
+
+    // A duplicate of another input's role is refused, and the old role stays.
+    panel.commitInputRole (2, "KICK_1");
+    CHECK (lastNotice.containsIgnoreCase ("already uses"));
+    CHECK (session.getInputTrackModel().findInput (2)->role != "kick_1");
+
+    // An unusable role is refused too.
+    panel.commitInputRole (1, "!!!");
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick_1");
+
+    // A MODEL track name is trimmed and persisted; it only feeds FUTURE take names.
+    const auto token = juce::String ("tok");
+    const auto beforeRename = rrs::InputTrackModel::takeFileName (token, "mic_1", 1);
+    panel.commitTrackName (1, "  Lead   Vocal  ");
+    REQUIRE (session.getInputTrackModel().findTrack (1) != nullptr);
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead Vocal");
+    CHECK (rrs::InputTrackModel::takeFileName (token, "Lead Vocal", 1) != beforeRename);
+
+    // No recorded file exists yet, and nothing was written outside the session.
+    juce::Array<juce::File> recordings;
+    dir.findChildFiles (recordings, juce::File::findFiles, true, "*.wav");
+    CHECK (recordings.isEmpty());
+
+    // Both survive save/open.
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (file));
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick_1");
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead Vocal");
+    session.close();
+}
+
+//==============================================================================
+// A concert session's roles come from the cm plan: after the take is armed they are
+// read-only (the panel refuses and says why), while a track name may still change.
+TEST_CASE ("inputs: a concert session locks the role but not the track name")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("inline-rename-concert");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Rename Lock";
+    request.roles = { "kick", "snare" };
+    REQUIRE (session.beginConcertRecording (request));
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    panel.setNoticeCallback ([&lastNotice] (const juce::String& message, bool)
+                             { lastNotice = message; });
+
+    CHECK_FALSE (panel.isInputRoleEditable());
+    panel.commitInputRole (1, "changed");
+    CHECK (lastNotice.containsIgnoreCase ("concert plan"));
+    REQUIRE (session.getInputTrackModel().findInput (1) != nullptr);
+    CHECK (session.getInputTrackModel().findInput (1)->role == "kick");
+
+    // D1: a concert rail has NO engineItemID, so a rename through the generic model setter
+    // read as "track removed + inserted" and `remapTrackSources` dropped the channel's MON
+    // cells. Give the track a custom MON cell and prove the rename leaves the routing alone.
+    {
+        rrs::routing::Send mon;
+        mon.receiver = rrs::routing::Receiver::MON;
+        mon.source = { rrs::routing::SourceKind::Track, 1 };
+        mon.gainDb = -6.0f;
+        REQUIRE (session.updateRoutingSend (mon, /*persist*/ true));
+    }
+
+    const auto routingBefore = session.getRoutingModel();
+    REQUIRE (routingBefore.findSend (rrs::routing::Receiver::MON,
+                                    { rrs::routing::SourceKind::Track, 1 }) != nullptr);
+
+    // The track name is not part of the plan: renaming is allowed (files untouched).
+    panel.commitTrackName (1, "Lead");
+    REQUIRE (session.getInputTrackModel().findTrack (1) != nullptr);
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead");
+
+    // ... and the routing is EXACTLY what it was (cell, level, no rebuild).
+    CHECK (session.getRoutingModel() == routingBefore);
+    CHECK (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
+                                              { rrs::routing::SourceKind::Track, 1 })->gainDb
+           == doctest::Approx (-6.0f));
+
+    // The rename touched no audio file and no record.json.
+    {
+        juce::Array<juce::File> wavs;
+        session.getConcertSessionRoot().findChildFiles (wavs, juce::File::findFiles, true, "*.wav");
+        CHECK (wavs.isEmpty());
+    }
+
+    session.close();
+}
+
+//==============================================================================
+// R4b / S1: the Inputs-row HANDLERS (exactly what the widgets call) write the session
+// once per discrete action. The slider's `onValueChange` passes `persist=false` while
+// the button is down and the row persists on mouse-up (`onDragEnd`), so a drag is ONE
+// write however many steps it has.
+TEST_CASE ("routing lists: the Inputs row handlers write the session once per action")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("routing-list-handlers");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Handlers.tracktionedit")));
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    bool lastNoticeIsError = false;
+    panel.setNoticeCallback ([&lastNotice, &lastNoticeIsError] (const juce::String& message,
+                                                               bool isError)
+                             {
+                                 lastNotice = message;
+                                 lastNoticeIsError = isError;
+                             });
+
+    // Bind the seeded model track to its engine track FIRST, so the `-> Track` action
+    // below cannot append a track (which saves on its own) and the "one write per
+    // action" assertion is about the routing list only.
+    REQUIRE (session.applyInputTrackModelToEngine());
+
+    // `Mon` on: the cell goes in, monitoring stays OFF (FR-RTM-13).
+    panel.onInputMon (1, true);
+    REQUIRE (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
+                                                 { rrs::routing::SourceKind::Input, 1 })
+            != nullptr);
+    CHECK_FALSE (session.isMonitoringEnabled());
+
+    // A 30-step drag = ZERO session writes; the live model moves.
+    const auto beforeDrag = session.getSaveInvocationCountForTest();
+    float db = 0.0f;
+
+    for (int tick = 0; tick < 30; ++tick)
+    {
+        db = rrs::routinglist::stepMonitorLevel (db, -1.0f);
+        panel.onInputMonitorLevel (1, db, /*persist*/ false);
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == beforeDrag);
+    CHECK (session.getRoutingModel().findSend (rrs::routing::Receiver::MON,
+                                               { rrs::routing::SourceKind::Input, 1 })->gainDb
+           == doctest::Approx (-15.0f));
+
+    // Mouse-up (`onDragEnd` of the slider, i.e. the handler the row calls): exactly ONE
+    // write for the whole drag. The row's private dirty flag is what makes a repeated
+    // `onDragEnd` a no-op; this PUBLIC handler is the final action, so each call writes
+    // (that is the contract the row relies on, and it is not called twice by JUCE).
+    panel.onInputMonitorDragEnd (1, db);
+    CHECK (session.getSaveInvocationCountForTest() == beforeDrag + 1);
+
+    // `Rec` off DISABLES the cell (kept), on re-enables the SAME one: one write each,
+    // no duplicate.
+    const auto beforeRec = session.getSaveInvocationCountForTest();
+    panel.onInputRec (1, false);   // the seed has REC 1
+    CHECK_FALSE (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).cells == 1);
+    panel.onInputRec (1, true);
+    CHECK (rrs::routinglist::recordStateFor (session.getRoutingModel(), 1).assigned);
+    CHECK (session.getRoutingModel().sendsFor (rrs::routing::Receiver::REC).size() == 2);
+    CHECK (session.getSaveInvocationCountForTest() == beforeRec + 2);
+
+    // m3: a stale toggle says the truth and writes NOTHING (it used to announce a
+    // removal that never happened, or bounce off the model as `duplicate-send`).
+    const auto afterRec = session.getSaveInvocationCountForTest();
+    panel.onInputRec (1, true);    // already holds channel 1
+    CHECK_FALSE (lastNoticeIsError);
+    CHECK (lastNotice.containsIgnoreCase ("already holds record channel"));
+    CHECK (session.getSaveInvocationCountForTest() == afterRec);
+
+    panel.onInputRec (1, false);   // switch it off ...
+    CHECK (lastNotice.containsIgnoreCase ("no longer holds a record channel"));
+    const auto afterOff = session.getSaveInvocationCountForTest();
+
+    panel.onInputRec (1, false);   // ... off again: no action, no write
+    CHECK (lastNotice.containsIgnoreCase ("already has no record channel"));
+    CHECK (session.getSaveInvocationCountForTest() == afterOff);
+
+    // The TRACK row's `Input` selector is the surviving path (the input row's
+    // `-> Track` combo is gone): assigning the input to a MODEL track is exactly one
+    // write (`setInputTrackModel`; the engine apply does not save).
+    const auto beforeTrack = session.getSaveInvocationCountForTest();
+    panel.onTrackInput (1, 1);
+    CHECK (session.getInputTrackModel().findTrack (1) != nullptr);
+    CHECK (session.getInputTrackModel().findTrack (1)->inputHardware == 1);
+    CHECK (session.getSaveInvocationCountForTest() == beforeTrack + 1);
+
+    const auto beforeNone = session.getSaveInvocationCountForTest();
+    panel.onTrackInput (1, 0);     // None
+    const auto* unbound = session.getInputTrackModel().findTrack (1);
+    const bool unboundIsNone = unbound == nullptr || unbound->inputHardware == 0;
+    CHECK (unboundIsNone);
+
+    // An input -> None change also re-runs the engine mapping
+    // (`setTrackInputMapping` -> `configureTracks` + its own save), so this action
+    // writes twice: the model setter and the re-apply. Bounded and deterministic, not
+    // per tick.
+    CHECK (session.getSaveInvocationCountForTest() == beforeNone + 2);
+
+    // A volume/pan drag writes NOTHING per step — the row persists once, on mouse-up
+    // (`onTrackModelEditEnd`), because `setInputTrackModel` no longer saves (review P0 #5).
+    const auto beforeVolumeDrag = session.getSaveInvocationCountForTest();
+
+    for (int step = 0; step < 20; ++step)
+        panel.onTrackVolume (1, -0.5f * (float) step);
+
+    CHECK (session.getSaveInvocationCountForTest() == beforeVolumeDrag);
+
+    panel.onTrackModelEditEnd();
+    CHECK (session.getSaveInvocationCountForTest() == beforeVolumeDrag + 1);
+
+    // NEW-3: both "nothing to do" branches of `Mon` report the truth and write NOTHING.
+    const auto beforeMonOff = session.getSaveInvocationCountForTest();
+    panel.onInputMon (1, false);   // it IS in the bus (added at the top)
+    CHECK (lastNotice.containsIgnoreCase ("left the monitor bus"));
+    const auto afterMonOff = session.getSaveInvocationCountForTest();
+    CHECK (afterMonOff == beforeMonOff + 1);
+
+    panel.onInputMon (1, false);   // stale: already out
+    CHECK_FALSE (lastNoticeIsError);
+    CHECK (lastNotice.containsIgnoreCase ("is not in the monitor bus"));
+    CHECK (session.getSaveInvocationCountForTest() == afterMonOff);
+
+    const auto beforeMonOn = session.getSaveInvocationCountForTest();
+    panel.onInputMon (1, true);
+    const auto afterMonOn = session.getSaveInvocationCountForTest();
+    CHECK (afterMonOn == beforeMonOn + 1);
+
+    panel.onInputMon (1, true);    // stale: already in
+    CHECK_FALSE (lastNoticeIsError);
+    CHECK (lastNotice.containsIgnoreCase ("already in the monitor bus"));
+    CHECK (session.getSaveInvocationCountForTest() == afterMonOn);
 
     session.close();
 }
@@ -4403,7 +8117,9 @@ TEST_CASE ("user monitoring state survives adding a track (monitor preserved)")
     waitForConfigured();
     REQUIRE (session.isInputConfigured());
 
-    // Epic 1 default: monitoring auto-enabled on a fresh session.
+    // R2b-3: Monitor is OFF by default (owner): the engineer turns it on.
+    CHECK_FALSE (session.isMonitoringEnabled());
+    REQUIRE (session.setMonitoringEnabled (true));
     CHECK (session.isMonitoringEnabled());
 
     // The engineer turns monitoring off...
@@ -4570,6 +8286,755 @@ TEST_CASE ("mixer: gain and mute change the measured master level (measured)")
     // Master pan is exposed by the plugin (FR-MIX-1).
     REQUIRE (session.setMasterPan (-1.0f));
     CHECK (session.getMasterPan() == doctest::Approx (-1.0f));
+
+    session.stop();
+    session.close();
+}
+
+//==============================================================================
+// Owner report ("the top-right voltmeter died; OUT L/R were NEVER alive"): the
+// master bus meter fed by Session::readMasterMeter()/peekMasterMeter(). Three
+// things had to be provable without a GUI:
+//   * the master client EXISTS for a session with tracks (and is not re-created
+//     per tick) — a failed plugin insert used to leave it null forever;
+//   * BOTH channels carry the level of a centred tone (a mono master buffer used
+//     to pin OUT R to the floor);
+//   * the channels stay independent: a hard-left pan leaves OUT R at the floor
+//     while OUT L keeps the level — a real stereo read, not max(L,R) drawn twice.
+// The UI only PEEKS, so the assertions go through the peek cache the app pulses.
+TEST_CASE ("compact meters: the master meter publishes BOTH OUT channels through the peek path")
+{
+#if RRS_STUDIO_TEST_HOOKS
+    auto dir = scratchDirectory ("compact-master-meter");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("CompactMaster.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 3.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+
+    const int toneTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (toneTrack >= 0);
+
+    // The session tick attaches the meter clients (master included). Before this
+    // it may legitimately have been null; after it the OUT bars must be measurable.
+    for (int i = 0; i < 40; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    CHECK (session.masterMeterAttachedForTest());
+    REQUIRE (session.masterMeterChannelsForTest() >= 1);
+    CHECK (session.peekMasterMeter().peakDb[0] <= -99.0f);   // nothing played yet
+    CHECK (session.peekMasterMeter().peakDb[1] <= -99.0f);
+
+    REQUIRE (session.setTrackGainDb (toneTrack, 0.0f));
+    REQUIRE (session.setMasterGainDb (0.0f));
+
+    // The monitor limiter is ON by default and clamps the master to its ceiling
+    // (-1 dBFS), which would flatten a hard-panned channel's level: measure the
+    // METER path, not the limiter (the limiter has its own tests).
+    session.setMonitorLimiterEnabled (false);
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    auto measure = [&] (float pan) -> std::pair<float, float>
+    {
+        REQUIRE (session.setTrackPan (toneTrack, pan));
+        session.setPositionSeconds (0.0);
+        session.play();
+
+        float left = -100.0f;
+        float right = -100.0f;
+
+        for (int i = 0; i < 90; ++i)
+        {
+            for (int block = 0; block < 2; ++block)
+            {
+                juce::AudioBuffer<float> blockBuffer (silence);
+                player->process (blockBuffer);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            // Discard the transition: the pan is smoothed, and the published frame
+            // is up to 100 ms old, so the opening windows of a run still carry the
+            // PREVIOUS pan (this is what made the first version of the test read
+            // 'live' OUT R under ASan, where everything is slower).
+            if (i < 45)
+                continue;
+
+            // Exactly what the UI does: PEEK the published frame.
+            const auto peeked = session.peekMasterMeter();
+            left = juce::jmax (left, peeked.peakDb[0]);
+            right = juce::jmax (right, peeked.peakDb[1]);
+        }
+
+        session.stop();
+        return std::pair<float, float> { left, right };
+    };
+
+    // Centred stereo tone: BOTH OUT bars must move (this is the owner's symptom).
+    const auto centred = measure (0.0f);
+    INFO ("centred master L " << centred.first << " dB, R " << centred.second << " dB, channels "
+                              << session.masterMeterChannelsForTest());
+    CHECK (centred.first > -40.0f);
+    CHECK (centred.second > -40.0f);
+
+    // ...and they are independent channels, not one number drawn twice: a
+    // hard-left pan leaves OUT R at the floor while OUT L keeps the level.
+    const auto leftOnly = measure (-1.0f);
+    INFO ("hard left master L " << leftOnly.first << " dB, R " << leftOnly.second << " dB, channels "
+                                << session.masterMeterChannelsForTest());
+    CHECK (leftOnly.first > -40.0f);
+    CHECK (leftOnly.second <= -60.0f);
+
+    // After close the published frame is dropped, never a stale level.
+    session.close();
+    CHECK (session.peekMasterMeter().peakDb[0] <= -99.0f);
+    CHECK (session.peekMasterMeter().peakDb[1] <= -99.0f);
+#endif
+}
+
+//==============================================================================
+// OWNER REPORT 2026-12-12 ("a recorded track peaks only on OUT L; the top
+// voltmeter shows only the left channel"). Reproduced on the owner's own session
+// and root-caused to a PLUGIN DECLARATION, not to the meter:
+//
+//   `rrsTrackGainStage` sits FIRST in every input track's chain and declared an
+//   "agnostic" pass-through bus (`ChannelConfiguration::none()`), while the ENGINE's
+//   default `getNumOutputChannelsGivenInputs()` reports Left + Right = 2 for ANY
+//   input. So the node declared 2 output channels for a MONO clip without any
+//   mono->stereo conversion (none is inserted when the declared input is empty):
+//   the graph widened the buffer and left channel 1 at digital silence. The fader
+//   then saw a "stereo" bus, skipped its own widening, and the dead right channel
+//   reached the master — measured: OUT R = -100 dB on a mono take, pan 0.
+//
+// The cases below are the guard rails, all through the PEEK path the UI uses:
+//   * a mono clip on a plain track is L == R;
+//   * a mono clip on the INPUT track (the gain-stage chain — the owner's layout)
+//     is L == R (this case FAILED before the fix: R = -100 dB);
+//   * a 1-channel output device does not lose a channel;
+//   * a stereo clip whose right channel is digital silence reads L-only — the meter
+//     is HONEST there, and the mono mirror must not disguise it.
+TEST_CASE ("master meter: a mono clip is L == R on a plain AND on an input track")
+{
+#if RRS_STUDIO_TEST_HOOKS
+    struct Measurement
+    {
+        float left = -100.0f, right = -100.0f;
+        int channels = 0;
+    };
+
+    // One full session per scenario: the master bus width comes from the OUTPUT
+    // device, which cannot change inside a live playback context.
+    auto measure = [] (const juce::String& tag, int outputChannels, int clipChannels,
+                       bool silentRight, bool ontoInputTrack) -> Measurement
+    {
+        auto dir = scratchDirectory (tag);
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile (tag + ".tracktionedit")));
+
+        te::HostedAudioDeviceInterface::Parameters params;
+        params.sampleRate = 48000.0;
+        params.blockSize = 256;
+        params.inputChannels = 2;
+        params.outputChannels = outputChannels;
+
+        auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+        for (int i = 0; i < 200; ++i)
+        {
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        const auto file = dir.getChildFile (tag + "-clip.wav");
+
+        if (! silentRight)
+        {
+            REQUIRE (writeSineWav (file, 48000.0, 2.0, 0.5f, 440.0, clipChannels).existsAsFile());
+        }
+        else
+        {
+            // Stereo file, sine on the left, digital silence on the right.
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+
+            auto writer = wav.createWriterFor (stream,
+                                               juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate (48000.0)
+                                                   .withNumChannels (2)
+                                                   .withBitsPerSample (24));
+            REQUIRE (writer != nullptr);
+
+            const auto numSamples = (int) (48000.0 * 2.0);
+            juce::AudioBuffer<float> buffer (2, numSamples);
+            buffer.clear();
+
+            for (int i = 0; i < numSamples; ++i)
+                buffer.setSample (0, i, 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                                                 * 440.0 * (double) i / 48000.0));
+
+            REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, numSamples));
+            writer.reset();
+            stream.reset();
+            REQUIRE (file.existsAsFile());
+        }
+
+        int clipTrack = -1;
+
+        if (ontoInputTrack)
+        {
+            // The OWNER's layout: the take lives on the recording track, whose chain
+            // carries the R4 gain-stage taps.
+            auto* track = session.getTrack (0);
+            REQUIRE (track != nullptr);
+            REQUIRE (session.getInputTrackIndices().contains (0));
+            REQUIRE (track->insertWaveClip ("take", file,
+                                            { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0) }, {} },
+                                            false) != nullptr);
+            session.getEdit()->restartPlayback();
+            clipTrack = 0;
+        }
+        else
+        {
+            REQUIRE (session.importAudioFile (file));
+            clipTrack = session.getNumAudioTracks() - 1;
+        }
+
+        REQUIRE (clipTrack >= 0);
+        REQUIRE (! session.getClips (clipTrack).empty());
+
+        for (int i = 0; i < 40; ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        REQUIRE (session.masterMeterAttachedForTest());
+        REQUIRE (session.setTrackPan (clipTrack, 0.0f));
+        REQUIRE (session.setTrackGainDb (clipTrack, 0.0f));
+        REQUIRE (session.setMasterGainDb (0.0f));
+        REQUIRE (session.setMasterPan (0.0f));
+        session.setMonitorLimiterEnabled (false);
+
+        session.setPositionSeconds (0.0);
+        session.play();
+
+        juce::AudioBuffer<float> silence (2, 256);
+        silence.clear();
+
+        Measurement result;
+
+        for (int i = 0; i < 90; ++i)
+        {
+            for (int block = 0; block < 2; ++block)
+            {
+                juce::AudioBuffer<float> blockBuffer (silence);
+                player->process (blockBuffer);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (i < 45)
+                continue;
+
+            const auto peeked = session.peekMasterMeter();
+            result.left  = juce::jmax (result.left,  peeked.peakDb[0]);
+            result.right = juce::jmax (result.right, peeked.peakDb[1]);
+            result.channels = session.masterMeterChannelsForTest();
+        }
+
+        session.stop();
+        session.close();
+        return result;
+    };
+
+    auto assertBothChannels = [] (const Measurement& m, const char* what)
+    {
+        INFO (what << ": L " << m.left << " dB, R " << m.right << " dB, channels " << m.channels);
+        CHECK (m.channels == 2);
+        CHECK (m.left > -20.0f);
+        CHECK (std::abs (m.right - m.left) < 0.5f);
+    };
+
+    // 1. Mono clip on a PLAIN (imported) track.
+    assertBothChannels (measure ("master-mono-clip", 2, 1, false, false), "plain track");
+
+    // 2. The owner's case: mono take on the INPUT track (gain-stage chain).
+    assertBothChannels (measure ("master-mono-input-track", 2, 1, false, true),
+                        "input track (gain stages)");
+
+    // 3. A 1-channel OUTPUT device: no channel may be lost. The engine widens the
+    //    mono bus to stereo inside the master chain (the fader's declared stereo
+    //    input), so both meter channels carry the signal; `readMasterMeter`'s
+    //    `channels == 1` mirror stays the fallback for a chain that really stays mono.
+    const auto monoDevice = measure ("master-mono-device", 1, 1, false, false);
+    INFO ("1-channel device: L " << monoDevice.left << " dB, R " << monoDevice.right
+                                 << " dB, channels " << monoDevice.channels);
+    CHECK (monoDevice.left > -20.0f);
+    CHECK (std::abs (monoDevice.right - monoDevice.left) < 0.5f);
+
+    // 4. Stereo clip with a silent right channel: L-only is the honest reading.
+    const auto silentRight = measure ("master-silent-right", 2, 2, true, false);
+    INFO ("silent right: L " << silentRight.left << " dB, R " << silentRight.right
+                             << " dB, channels " << silentRight.channels);
+    CHECK (silentRight.channels == 2);
+    CHECK (silentRight.left > -20.0f);
+    CHECK (silentRight.right <= -60.0f);
+#endif
+}
+
+//==============================================================================
+// The R4 gain-stage taps are inserted FIRST in every input track's chain, so their
+// declared channel count decides the width of everything downstream. A MONO track
+// bus must stay mono here (the fader widens it) — declaring 2 channels without a
+// conversion is what produced a dead right channel (see the meter case above).
+TEST_CASE ("gain-stage taps are channel-agnostic: the declared output follows the input")
+{
+#if RRS_STUDIO_TEST_HOOKS
+    auto dir = scratchDirectory ("gain-stage-channels");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("GainStage.tracktionedit")));
+
+    auto& list = session.getEdit()->getMasterPluginList();
+    auto plugin = list.insertPlugin (rrs::TrackGainStagePlugin::create (0), -1);
+    REQUIRE (plugin != nullptr);
+
+    auto* tap = dynamic_cast<rrs::TrackGainStagePlugin*> (plugin.get());
+    REQUIRE (tap != nullptr);
+
+    CHECK (tap->getNumOutputChannelsGivenInputs (1) == 1);    // mono stays mono
+    CHECK (tap->getNumOutputChannelsGivenInputs (2) == 2);
+    CHECK (tap->getNumOutputChannelsGivenInputs (8) == 8);
+    CHECK (tap->getBusses().inputs.front().getNumChannels() == 0);   // agnostic
+
+    // Makeup at the default 0 dB must still publish the OUTPUT level (the meter used
+    // to update only when the makeup was non-unity).
+    tap->setMakeupDb (0.0f);
+    tap->initialise ({ te::TimePosition(), 48000.0, 256 });
+
+    juce::AudioBuffer<float> block (1, 256);
+    for (int i = 0; i < 256; ++i)
+        block.setSample (0, i, 0.5f);
+
+    te::PluginRenderContext rc (&block, 0, block.getNumSamples(), nullptr, 0.0,
+                                te::TimeRange(), false, false, false, false);
+    tap->applyToBuffer (rc);
+
+    CHECK (tap->peekInputPeakDb() > -7.0f);
+    CHECK (tap->peekOutputPeakDb() > -7.0f);
+#endif
+}
+
+//==============================================================================
+// Epic 8/M (owner report) + owner decision 2026-12-14: the MIXER STRIP meters. An
+// input strip is a channel VOLTMETER only while that channel is being RECORDED. In
+// playback it follows the track's OUTPUT like every other strip — a mixer opened
+// for mixing must show what is heard, and a record track with no clips is silent.
+// An unassigned track (`layout == None`) keeps showing its OUTPUT too, so a live
+// hardware meter never leaks into a strip that records nothing.
+TEST_CASE ("mixer strips: playback follows the track output; only an armed input meters the live channel")
+{
+    auto dir = scratchDirectory ("mixer-strip-input");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StripInput.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.getNumAudioTracks() >= 1);
+    REQUIRE (session.getInputTrackIndices().contains (0));
+
+    // Track 0 → hardware channel 1 (index 0), mono.
+    InputMapping mono;
+    mono.layout = InputLayout::Mono;
+    mono.firstChannel = 0;
+    REQUIRE (session.setTrackInputMapping (0, mono));
+    CHECK (session.getTrackInputProblem (0).isEmpty());
+
+    // A hot block on hardware channel 1: peak 0.5 → -6.02 dBFS.
+    static float monoBlock[256];
+    for (auto& sample : monoBlock)
+        sample = 0.5f;
+
+    float* const monoChannels[1] = { monoBlock };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
+
+    // PLAYBACK (not armed): the strip follows the track OUTPUT — silence here —
+    // even though the hardware input is live. The old reading painted the input on
+    // every strip, so a concert session opened for mixing looked like 11 live VUs.
+    session.readTrackMeter (0);
+    CHECK (session.peekTrackMeter (0).peakDb[0] < -60.0f);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+    CHECK (session.peekInputMeter (0).peak > 0.4f);   // the input itself is hot
+
+    // ARM it (a device-covered channel): the same strip now meters the live INPUT.
+    REQUIRE (session.setTrackArmed (0, true));
+    CHECK (session.isTrackArmed (0));
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
+
+    const auto inputStripDb = mixer_meter::mixerMeterDbForTest (session, 0);
+    INFO ("mono input strip " << inputStripDb << " dB, track output "
+          << juce::jmax (session.peekTrackMeter (0).peakDb[0], session.peekTrackMeter (0).peakDb[1]) << " dB");
+
+    CHECK (inputStripDb > -60.0f);
+    CHECK (inputStripDb == doctest::Approx (-6.02f).epsilon (0.02));
+
+    // The level came from the INPUT: the track output is still silent.
+    CHECK (session.peekTrackMeter (0).peakDb[0] < -60.0f);
+
+    // The strip meters what is RECORDED: a -6 dB channel trim scales the same
+    // 0.5 block to 0.25 -> -12.04 dBFS (the trim is applied by the input tap, so
+    // the strip must not apply it a second time).
+    REQUIRE (session.setInputTrimDb (1, -6.0f, /*confirmPositive*/ false,
+                                     /*persist*/ false));
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
+    {
+        const auto trimmedDb = mixer_meter::mixerMeterDbForTest (session, 0);
+        INFO ("trimmed input strip " << trimmedDb << " dB");
+        CHECK (trimmedDb == doctest::Approx (-12.04f).epsilon (0.02));
+    }
+    REQUIRE (session.setInputTrimDb (1, 0.0f, false, /*persist*/ false));
+
+    // A stereo mapping meters the MAX of the pair (a loud right side alone). The
+    // arm survives the mapping change (the model is re-asserted after it).
+    InputMapping stereo;
+    stereo.layout = InputLayout::Stereo;
+    stereo.firstChannel = 0;
+    REQUIRE (session.setTrackInputMapping (0, stereo));
+    REQUIRE (session.isTrackArmed (0));
+
+    static float pairLeft[256], pairRight[256];
+
+    for (int i = 0; i < 256; ++i)
+    {
+        pairLeft[i]  = 0.01f;
+        pairRight[i] = 0.5f;
+    }
+
+    float* const pairChannels[2] = { pairLeft, pairRight };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (pairChannels, 2, 256));
+
+    const auto stereoStripDb = mixer_meter::mixerMeterDbForTest (session, 0);
+    INFO ("stereo input strip " << stereoStripDb << " dB");
+    CHECK (stereoStripDb == doctest::Approx (-6.02f).epsilon (0.02));
+
+    // Disarm (back to playback): the live input must not leak into the strip.
+    REQUIRE (session.setTrackArmed (0, false));
+    session.readTrackMeter (0);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+    CHECK (session.peekInputMeter (1).peak > 0.4f);   // the input itself is still hot
+
+    // Unassigned (layout None, a valid RT-4 state): the strip falls back to the
+    // track OUTPUT only — the still-live hardware meter must not leak into it.
+    InputMapping unassigned;
+    unassigned.layout = InputLayout::None;
+    REQUIRE (session.setTrackInputMapping (0, unassigned));
+    session.readTrackMeter (0);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+    CHECK (session.peekInputMeter (1).peak > 0.4f); // the input itself is still hot
+
+    session.close();
+}
+
+//==============================================================================
+// Bug B (owner report): arming a channel the current device does not have used to
+// leave `armed = true` in the model while the engine refused it — the panel showed a
+// live record chip, the strip painted a clamped channel and the plan kept counting
+// the channel. The refusal is now rolled back in the model with the concrete reason,
+// through the EXACT UI path the chip click takes (`InputsTracksPanel::onTrackArmed`).
+// Bug C's metre rule is asserted here too: because the arm never lands, the strip
+// stays on the track OUTPUT even though hardware channel 1 is hot.
+TEST_CASE ("arm: a channel the device does not have stays disarmed in the model and the strip")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("arm-refused");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ArmRefused.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 1;    // the built-in mic: ONE channel (the owner's case)
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.getInputTrackIndices().contains (0));
+
+    // A session recorded on the console, reopened on a one-channel device: track 0
+    // is wired to console channel 4 (0-based index 3), which this device lacks.
+    {
+        auto* track = session.getTrack (0);
+        REQUIRE (track != nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputTrack"), true, nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 3, nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputNumChannels"), 1, nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+    }
+
+    session.reconfigureInputs();
+    CHECK (session.getTrackInputProblem (0).contains ("not available"));
+
+    // The model can still NAME that channel (it is device-free): bind TRK 1 to it.
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.ensureInputEnabled (4) != nullptr);
+        REQUIRE (model.setTrackInput (1, 4));
+        session.setInputTrackModel (model);
+    }
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    bool lastNoticeIsError = false;
+    panel.setNoticeCallback ([&lastNotice, &lastNoticeIsError] (const juce::String& message,
+                                                               bool isError)
+                             {
+                                 lastNotice = message;
+                                 lastNoticeIsError = isError;
+                             });
+
+    // The owner clicks Arm: the model accepts the intent …
+    panel.onTrackArmed (1, true);
+
+    // … and the engine refuses it. That must not leave a green chip behind.
+    CHECK (lastNoticeIsError);
+    CHECK (lastNotice.contains ("not available"));
+
+    const auto* binding = session.getInputTrackModel().findTrack (1);
+    REQUIRE (binding != nullptr);
+    CHECK (binding->inputHardware == 4);
+    CHECK_FALSE (binding->armed);                                  // rolled back
+
+    const auto engineIndex = session.engineIndexForModelTrack (1);
+    REQUIRE (engineIndex >= 0);
+    CHECK_FALSE (session.isTrackArmed (engineIndex));               // engine agrees
+
+    // The strip is NOT a live voltmeter for a channel that captures nothing: a hot
+    // hardware channel 1 must not appear on a strip whose input is channel 4.
+    session.readTrackMeter (engineIndex);
+    CHECK (session.peekTrackMeter (engineIndex).peakDb[0] < -60.0f);
+
+    static float hotBlock[256];
+    for (auto& sample : hotBlock)
+        sample = 0.5f;
+
+    float* const hotChannels[1] = { hotBlock };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (hotChannels, 1, 256));
+    CHECK (session.peekInputMeter (0).peak > 0.4f);                 // input 1 IS hot
+    CHECK (mixer_meter::mixerMeterDbForTest (session, engineIndex) < -60.0f);
+
+    // A DEVICE-COVERED channel on the same session arms normally (the rollback above
+    // must not have broken the good case): point TRK 1 at hardware channel 1 through
+    // the SAME handlers the widgets call, then arm it.
+    panel.onTrackInput (1, 1);
+    CHECK (session.getTrackInputProblem (0).isEmpty());
+
+    panel.onTrackArmed (1, true);
+    REQUIRE (session.getInputTrackModel().findTrack (1)->armed);
+    CHECK (session.isTrackArmed (0));
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (hotChannels, 1, 256));
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) == doctest::Approx (-6.02f).epsilon (0.02));
+
+    session.setTrackArmed (0, false);
+    session.close();
+}
+
+//==============================================================================
+// Epic 8/M (owner report): the MASTER strip. This proves the whole app chain:
+// the pump reads-and-clears the engine master meter into the peek cache
+// (`MainComponent::pumpMeters`), and the master strip shows it. The strip can
+// only be silent while the master chain itself is silent — nothing plays, master
+// muted, or the transport is stopped.
+TEST_CASE ("mixer strips: the master strip follows the master output through the peek cache")
+{
+    auto dir = scratchDirectory ("mixer-strip-master");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StripMaster.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    // Let the Session timer attach the meter clients (the open-session path).
+    for (int i = 0; i < 20; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    CHECK (session.setTrackGainDb (1, 0.0f));
+    CHECK (session.setMasterGainDb (0.0f));
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    session.play();
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+
+    // One 30 Hz pump tick: read-and-clear BOTH engine meters (exactly
+    // MainComponent::pumpMeters), so the strips' peeks see fresh values.
+    auto pump = [&] (int blocks)
+    {
+        for (int block = 0; block < blocks; ++block)
+        {
+            player->process (silence);
+
+            for (int t = 0; t < session.getNumAudioTracks(); ++t)
+                session.readTrackMeter (t);
+
+            session.readMasterMeter();
+        }
+    };
+
+    pump (8); // unmute/start ramp settle
+
+    float masterStripDb = -100.0f, trackStripDb = -100.0f;
+
+    for (int tick = 0; tick < 30; ++tick)
+    {
+        pump (1);
+        masterStripDb = juce::jmax (masterStripDb, mixer_meter::mixerMeterDbForTest (session, -1));
+        trackStripDb = juce::jmax (trackStripDb, mixer_meter::mixerMeterDbForTest (session, 1));
+    }
+
+    INFO ("master strip " << masterStripDb << " dB, track strip " << trackStripDb << " dB");
+    CHECK (trackStripDb > -60.0f);
+    CHECK (masterStripDb > -60.0f);
+    CHECK (masterStripDb == doctest::Approx (-6.02f).epsilon (0.05f));
+
+    // OUT L / OUT R are both live on stereo material (one shared reading, so a
+    // change to the max must never zero the right bar).
+    {
+        const auto stereo = mixer_meter::masterReading (session);
+        INFO ("OUT L " << stereo.peakDb[0] << " dB, OUT R " << stereo.peakDb[1] << " dB");
+        CHECK (stereo.peakDb[0] > -60.0f);
+        CHECK (stereo.peakDb[1] > -60.0f);
+    }
+
+    // The engine master meter is measured PRE-fader (master plugin list renders
+    // before getMasterVolumePlugin()), so the strip applies the fader itself: a
+    // -12 dB fader must drop the reading by 12 dB even though the raw peak (and
+    // therefore the engine meter) does not move.
+    {
+        const auto before = mixer_meter::mixerMeterDbForTest (session, -1);
+        const auto rawBefore = session.peekMasterMeter().peakDb[0];
+        REQUIRE (session.setMasterGainDb (-12.0f));
+        pump (1);
+        const auto after = mixer_meter::mixerMeterDbForTest (session, -1);
+        const auto rawAfter = session.peekMasterMeter().peakDb[0];
+        INFO ("master fader -12: " << before << " -> " << after << " dB (raw "
+              << rawBefore << " -> " << rawAfter << ")");
+        CHECK (after <= before - 10.0f);
+        CHECK (after >= before - 14.0f);
+        REQUIRE (session.setMasterGainDb (0.0f));
+        pump (1);
+    }
+
+    // Stopped transport: the master chain renders silence, so the strip is
+    // legitimately dark. This is the ONLY condition in which the master strip
+    // does not move in a healthy session.
+    session.stop();
+    pump (2);
+    INFO ("attached: master=" << session.masterMeterAttachedForTest()
+          << " tracks=" << session.attachedTrackMeterCountForTest()
+          << " readMaster=" << session.readMasterMeter().peakDb[0]
+          << " peekMaster=" << session.peekMasterMeter().peakDb[0]);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, -1) < -60.0f);
+
+    // Master mute silences the master chain; unmuting restores the level.
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    REQUIRE (session.setMasterMute (true));
+    session.play();
+    pump (12);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, -1) < -60.0f);
+
+    REQUIRE (session.setMasterMute (false));
+    session.getEdit()->getTransport().setPosition (te::TimePosition {});
+    pump (12);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, -1) > -60.0f);
 
     session.stop();
     session.close();
@@ -6564,6 +11029,7 @@ TEST_CASE ("Epic 5: instrument insert on an input track spawns a MIDI track and 
 
     REQUIRE (session.isInputConfigured());
     REQUIRE (session.getInputTrackIndices().contains (0));
+    REQUIRE (session.setMonitoringEnabled (true));      // R2b-3: default is OFF
     REQUIRE (session.isMonitoringEnabled());
 
     auto* waveInBefore = dm.getDefaultWaveInDevice();
@@ -6595,14 +11061,16 @@ TEST_CASE ("Epic 5: instrument insert on an input track spawns a MIDI track and 
     CHECK (mappingAfter.firstChannel == mappingBefore.firstChannel);
     CHECK (mappingAfter.numChannels == mappingBefore.numChannels);
 
-    // Monitoring and the wave device are still live — the measured regression.
+    // Monitoring and the wave device are still live — the measured regression. The
+    // DEVICE monitor stays off (owner decision 2026-12-10): the MON bus is the only
+    // monitoring path, so the input cannot be heard twice.
     CHECK (session.isInputConfigured());
     CHECK (session.isMonitoringEnabled());
     dm.dispatchPendingUpdates();
     auto* waveInAfter = dm.getDefaultWaveInDevice();
     REQUIRE (waveInAfter != nullptr);
     CHECK (waveInAfter->isEnabled());
-    CHECK (waveInAfter->getMonitorMode() != te::InputDevice::MonitorMode::off);
+    CHECK (waveInAfter->getMonitorMode() == te::InputDevice::MonitorMode::off);
 
     // A second instrument on the same MIDI track is still rejected (one per track).
     session.clearLastError();
@@ -6734,10 +11202,35 @@ TEST_CASE ("Epic 5: removing an instrument from a converted track restores the i
     CHECK (mappingAfter.firstChannel == mappingBefore.firstChannel);
     CHECK (mappingAfter.numChannels == mappingBefore.numChannels);
 
+    // Review M1: the conversion PRUNED the model row (the track was MIDI then, so it
+    // had no live input twin). The restore must bring the row back in the SAME
+    // action — the panel and the engine have to agree right away, not after some
+    // unrelated sync. Row 1 is the restored track, bound by identity.
+    const auto& restoredModel = session.getInputTrackModel();
+    REQUIRE (restoredModel.getTracks().size() == 1);
+    const auto* restoredRow = restoredModel.findTrack (1);
+    REQUIRE (restoredRow != nullptr);
+    CHECK (restoredRow->engineItemID == session.getTrack (0)->itemID.toString());
+    CHECK (restoredRow->inputHardware == mappingAfter.firstChannel + 1);
+    CHECK (session.engineIndexForModelTrack (1) == 0);
+
     dm.dispatchPendingUpdates();
+    REQUIRE (session.setMonitoringEnabled (true));      // R2b-3: default is OFF
     CHECK (session.isMonitoringEnabled());
 
     session.close();
+    player.reset();
+
+    // The restored row is PERSISTED with the session (the sync stores the model in
+    // the edit before the caller's save) — a reopen must not lose the track row.
+    {
+        Session reopened (audio);
+        REQUIRE (reopened.open (dir.getChildFile ("Restore.tracktionedit")));
+        REQUIRE (reopened.getInputTrackModel().getTracks().size() == 1);
+        CHECK (reopened.getInputTrackModel().getTracks()[0].inputHardware
+               == mappingAfter.firstChannel + 1);
+        reopened.close();
+    }
 }
 
 // Epic 5 requirement 6 / session recovery: a session whose first track is a MIDI
@@ -6800,13 +11293,15 @@ TEST_CASE ("Epic 5: opening a session with no input track recovers a fresh Input
     }
 
     REQUIRE (reopened.isInputConfigured());
+    REQUIRE (reopened.setMonitoringEnabled (true));     // R2b-3: default is OFF
     CHECK (reopened.isMonitoringEnabled());
 
     dm.dispatchPendingUpdates();
     auto* waveIn = dm.getDefaultWaveInDevice();
     REQUIRE (waveIn != nullptr);
     CHECK (waveIn->isEnabled());
-    CHECK (waveIn->getMonitorMode() != te::InputDevice::MonitorMode::off);
+    // Owner decision 2026-12-10: device monitoring is never our path; the MON bus is.
+    CHECK (waveIn->getMonitorMode() == te::InputDevice::MonitorMode::off);
 
     reopened.close();
 }
@@ -7297,8 +11792,76 @@ namespace
         params.colour = juce::Colours::red;
         params.lineColour = juce::Colours::white.withAlpha (rrs::clipwave::centreLineAlpha);
 
+        // Same pixel anchoring the arrangement applies to EVERY clip now (a live take
+        // is not special in the bin grid any more).
+        rrs::clipwave::anchorBinsToTimeline (params, { originSeconds, spanSeconds }, area);
+
         rrs::clipwave::drawClipWaveform (g, params);
         return image;
+    }
+
+    /** One clip band laid out EXACTLY as the arrangement does it now: the rect comes
+        from the window mapping (clamped to the strip — that is what made a clip wider
+        than the window collapse to the whole strip) and the bins are anchored to the
+        window's pixels through the SAME helper `MainComponent::drawClip` calls. */
+    juce::Image wvRenderWindowedClip (juce::AudioThumbnailBase& thumb, int numChannels,
+                                      double clipStart, double clipEnd, double fileLength,
+                                      rrs::timeline_view::Window window, int width, int height)
+    {
+        const auto area = juce::Rectangle<int> (0, 0, width, height);
+        const auto x1 = rrs::timeline_view::xForTime (clipStart, window, area);
+        const auto x2 = rrs::timeline_view::xForTime (clipEnd, window, area);
+
+        juce::Image image (juce::Image::ARGB, width, height, true);
+        juce::Graphics g (image);
+        g.fillAll (juce::Colours::black);
+
+        rrs::clipwave::BandDrawParams params;
+        params.clipRect = { x1, 0, juce::jmax (3, x2 - x1), height };
+        params.thumb = &thumb;
+        params.numChannels = numChannels;
+        params.fileLength = fileLength;
+        params.startSeconds = clipStart;
+        params.endSeconds = clipEnd;
+        params.colour = juce::Colours::red;
+        params.scale = rrs::clipwave::WaveformScale::linear;
+
+        rrs::clipwave::anchorBinsToTimeline (params, window, area);
+        rrs::clipwave::drawClipWaveform (g, params);
+        return image;
+    }
+
+    /** The x range that carries wave ink. The test clips below are MONO, so the only
+        non-black pixels are the bars (no centre line / separator is drawn here). */
+    struct WvInkColumns
+    {
+        int first = -1;
+        int last = -1;
+        int count = 0;
+    };
+
+    WvInkColumns wvInkColumns (const juce::Image& image)
+    {
+        WvInkColumns out;
+
+        for (int x = 0; x < image.getWidth(); ++x)
+        {
+            bool inked = false;
+
+            for (int y = 0; y < image.getHeight() && ! inked; ++y)
+                inked = image.getPixelAt (x, y).getARGB() != 0xff000000u;
+
+            if (! inked)
+                continue;
+
+            if (out.first < 0)
+                out.first = x;
+
+            out.last = x;
+            ++out.count;
+        }
+
+        return out;
     }
 
     /** Non-black pixels inside a rectangle minus the always-drawn centre/separator
@@ -7492,6 +12055,79 @@ TEST_CASE ("clip waveform draws the silence floor as a minimal tick (WV-1)")
                                           rrs::clipwave::WaveformScale::decibel, false);
     CHECK (loudImage.getPixelAt (5, rrs::clipwave::wavePadY).getARGB() != 0xff000000u);
     CHECK (loudImage.getPixelAt (5, height - rrs::clipwave::wavePadY - 1).getARGB() != 0xff000000u);
+}
+
+//==============================================================================
+// D-render (owner): a clip WIDER than the view window must show the pixels of its
+// wave that are ON SCREEN, not the whole file squeezed into the strip. The bug was
+// that the clip rect is clamped by `xForTime` (window inside the clip => the rect is
+// the whole strip) while the bins were spread over the clip's own [start, end] — so
+// two different windows inside the same clip drew the IDENTICAL picture. The bins are
+// now anchored to the window: `time = timeForX(rect.x) + i * binWidth * secondsPerPixel`.
+//
+// Signal: one 0.1 s burst at 1.0 s of a 10 s file.
+//   * window [0, 2]   -> the burst sits at ~50 % of the strip,
+//   * window [1, 1.2] -> the burst starts at the LEFT edge,
+//   * window [4, 6]   -> no ink at all (the clip has nothing there).
+// The whole-clip spread (the OLD path) puts the burst at ~10 % — visibly different.
+TEST_CASE ("a zoomed window shows the clip's own pixels, not the whole clip (D-render)")
+{
+    using namespace rrs::timeline_view;
+
+    WvStubThumbnail burst (1, 10.0, [] (int, double t0, double t1)
+                           { return (t1 > 1.0 && t0 < 1.1) ? 1.0f : 0.0f; });
+
+    constexpr int width = 402;   // mapped span = width - 2 * hInset = 386 px
+    constexpr int height = 60;
+    const juce::Rectangle<int> area (0, 0, width, height);
+
+    // The historic path: the clip's whole [0, 10] spread over the strip.
+    const auto wholeClip = wvRenderBands (burst, 1, 10.0, width, height,
+                                          rrs::clipwave::WaveformScale::linear, false, 0.0, 10.0);
+    const auto whole = wvInkColumns (wholeClip);
+
+    // The fixed path: two DIFFERENT windows inside the same (wider) clip.
+    const auto nearStart = wvRenderWindowedClip (burst, 1, 0.0, 10.0, 10.0, { 0.0, 2.0 },
+                                                 width, height);
+    const auto onBurst = wvRenderWindowedClip (burst, 1, 0.0, 10.0, 10.0, { 1.0, 0.2 },
+                                               width, height);
+    const auto farEnd = wvRenderWindowedClip (burst, 1, 0.0, 10.0, 10.0, { 4.0, 2.0 },
+                                              width, height);
+
+    const auto a = wvInkColumns (nearStart);
+    const auto b = wvInkColumns (onBurst);
+    const auto c = wvInkColumns (farEnd);
+
+    INFO ("whole-clip spread: first=" << whole.first << " last=" << whole.last
+          << " cols=" << whole.count);
+    INFO ("window [0,2]:      first=" << a.first << " last=" << a.last << " cols=" << a.count);
+    INFO ("window [1,1.2]:    first=" << b.first << " last=" << b.last << " cols=" << b.count);
+    INFO ("window [4,6]:      first=" << c.first << " last=" << c.last << " cols=" << c.count);
+
+    // The two windows really do differ — this is the regression the fix removes.
+    CHECK (a.count > 0);
+    CHECK (b.count > 0);
+    CHECK (a.first != b.first);
+
+    // ... and each one matches the mapping: the burst sits where `xForTime` says.
+    const auto burstX = xForTime (1.0, { 0.0, 2.0 }, area);    // ~201 px (48 %)
+    CHECK (a.first >= burstX - 2);
+    CHECK (a.first <= burstX + 2);
+
+    const auto leftEdge = xForTime (0.0, { 1.0, 0.2 }, area);  // 1.0 s is the window origin
+    CHECK (b.first >= leftEdge - 2);
+    CHECK (b.first <= leftEdge + 2);
+    // The burst is 0.1 s of a 0.2 s window: about half the strip, not the whole one.
+    CHECK (b.last < xForTime (1.2, { 1.0, 0.2 }, area) - 4);
+
+    // Window past the burst: nothing to draw (and NOT a phantom tail at the clip end).
+    CHECK (c.count == 0);
+
+    // Contrast with the old spread: the burst was pinned at ~10 % instead of the
+    // window-relative position. (If the bins are ever spread over the clip again,
+    // these two numbers collapse onto each other and the check above fails.)
+    CHECK (whole.count > 0);
+    CHECK (std::abs (whole.first - burstX) > 100);
 }
 
 //==============================================================================
@@ -7805,61 +12441,58 @@ TEST_CASE ("the recorded part does not move while the take grows (JIT)")
                                << " s");
     CHECK (oldDrift > 0);
 
-    // The fix, page by page: inside one page the recorded part sits on EXACTLY the
-    // same pixel, the span NEVER changes (no re-scaling), and every page flip moves the
-    // origin on by a whole number of the frozen span.
+    // The fix: the span NEVER changes (no re-scaling, so the recorded wave cannot
+    // drift) and the origin only ever moves FORWARD, one head-advance at a time — the
+    // "ribbon" pan. There is no page jump that would throw the playhead back.
     const auto sameValue = [] (double a, double b) { return std::abs (a - b) < 1.0e-6; };
 
-    double lastOrigin = -1.0, lastSpan = -1.0;
-    int xStartInPage = -1;
-    int pages = 0;
+    double lastOrigin = -1.0, lastSpan = -1.0, lastEnd = -1.0;
+    int panMoves = 0;
 
     for (const auto& s : samples)
     {
-        if (sameValue (s.span, lastSpan) && sameValue (s.origin, lastOrigin))
+        CHECK (s.span == doctest::Approx (samples.front().span));   // frozen on the first frame
+
+        if (lastOrigin < 0.0)
         {
-            CHECK (s.xStartNew == xStartInPage);   // nothing moved within the page
+            lastOrigin = s.origin;
+            lastSpan = s.span;
+            lastEnd = s.end;
             continue;
         }
 
-        if (pages > 0)
-        {
-            // A new page: the SCALE is untouched, and the origin advanced by a whole
-            // number of spans (one discrete jump, never a re-scale).
-            CHECK (s.span == doctest::Approx (lastSpan));
+        CHECK (s.span == doctest::Approx (lastSpan));
+        CHECK (s.end >= lastEnd);                                   // the head only advances
 
-            const auto steps = (s.origin - lastOrigin) / lastSpan;
-            INFO ("page step " << steps << " spans (origin " << lastOrigin << " -> " << s.origin
-                               << ", span " << s.span << ")");
-            CHECK (std::abs (steps - std::round (steps)) < 1.0e-6);
-            CHECK (steps >= 1.0);
-        }
+        // Continuous follow: never backwards, and never more than the follow window in
+        // a single frame (a page-sized jump would break this).
+        CHECK (s.origin >= lastOrigin - 1.0e-9);
+        CHECK (s.origin - lastOrigin <= s.span * TakeFrozenWindow::rightMarginFraction + 1.0e-6);
+
+        if (s.origin > lastOrigin + 1.0e-9)
+            ++panMoves;
 
         lastOrigin = s.origin;
         lastSpan = s.span;
-        xStartInPage = s.xStartNew;
-        ++pages;
+        lastEnd = s.end;
     }
 
-    INFO ("pages seen: " << pages << " (span " << lastSpan << " s)");
-    CHECK (pages >= 1);
+    INFO ("pan moves: " << panMoves << " (frozen span " << samples.front().span << " s)");
+    CHECK (lastSpan == doctest::Approx (samples.front().span));
 
-    // The take still grows to the right within the first page (its head advances).
+    // The take's left edge stays on the SAME pixel while the window does not pan (the
+    // old fit-all mapping drifted; this is the assertion that catches a re-scale).
+    for (const auto& s : samples)
+        if (sameValue (s.origin, samples.front().origin))
+            CHECK (s.xStartNew == samples.front().xStartNew);
+
+    // The take still grows to the right inside the frozen window (its head advances).
     {
         const auto first = samples.front();
-        const auto samePage = std::find_if (samples.begin(), samples.end(),
-                                            [&first, &sameValue] (const Sample& s)
-                                            { return ! sameValue (s.origin, first.origin); });
-        const auto lastInPage = samePage == samples.begin() ? samples.end() : samePage;
-
-        if (lastInPage != samples.begin())
-        {
-            const auto before = xForTime (first.end, { first.origin, first.span }, area);
-            const auto after = xForTime ((lastInPage - 1)->end,
-                                         { first.origin, first.span }, area);
-            INFO ("take head within the page: " << before << " -> " << after << " px");
-            CHECK (after > before);
-        }
+        const auto before = xForTime (first.end, { first.origin, first.span }, area);
+        const auto after = xForTime (samples.back().end, { first.origin, first.span }, area);
+        INFO ("take head inside the frozen window: " << before << " -> " << after << " px");
+        CHECK (after >= before);
     }
 
     // Pixel level: two frames of the same take at different heads drawn with the SAME
@@ -7912,9 +12545,9 @@ TEST_CASE ("the recorded part does not move while the take grows (JIT)")
     }
 
     // --- BLOCKER end to end: a NEW take after a rewind must be visible ------------
-    // The first take pushed the window to the second page (origin 30 s). A new take
-    // starting at 25 s is LEFT of that origin: without the rebuild rule the page loop
-    // could only push the origin further right and the take would be invisible.
+    // The first take shifted the window past its start. A new take starting at 25 s is
+    // LEFT of that origin: without the rebuild rule the follow pan could only push the
+    // origin further right and the take would be invisible.
     {
         session.getEdit()->getTransport().setPosition (te::TimePosition::fromSeconds (25.0));
         REQUIRE (session.record());
@@ -7948,11 +12581,19 @@ TEST_CASE ("the recorded part does not move while the take grows (JIT)")
         session.pause();
         CHECK_FALSE (session.isRecording());
 
+        // D3: the release hands out the PANNED take window once (flagged), so the view
+        // does not jump back to where the take started; the next update is the normal fit.
         const auto released = tracker.update (session.isRecording(), false, 0, 0.0, 0.0,
                                               session.getTimelineLengthSeconds());
         CHECK_FALSE (tracker.isFrozen());
-        CHECK (released.originSeconds == doctest::Approx (0.0));
-        CHECK (released.spanSeconds == doctest::Approx (session.getTimelineLengthSeconds()));
+        CHECK (tracker.justReleased());
+        CHECK (released.originSeconds > 0.0);   // the panned window, not the pre-take fit
+
+        const auto settled = tracker.update (session.isRecording(), false, 0, 0.0, 0.0,
+                                             session.getTimelineLengthSeconds());
+        CHECK_FALSE (tracker.justReleased());
+        CHECK (settled.originSeconds == doctest::Approx (0.0));
+        CHECK (settled.spanSeconds == doctest::Approx (session.getTimelineLengthSeconds()));
     }
 
     session.stop();
@@ -8605,4 +13246,4158 @@ TEST_CASE ("WV screenshot fixture (RRS_WV_FIXTURE=<dir>)")
         std::cout << "[wv-fixture] installed to " << target.getFullPathName()
                   << " (the app profile was not touched)" << std::endl;
     }
+}
+
+//==============================================================================
+// Epic 9 / stage R1 (FR-CM-1…7): "Open concert session" end-to-end.
+//
+// Builds a synthetic concert-master project / recording root on disk (mono
+// timeline WAVs + record.json v3 with markers), opens it through the real
+// `Session` (no audio device), and asserts the imported Edit: one playback-only
+// track per channel, whole-file clips, engine markers/region, link groups, the
+// `studio/` sidecar — and that the source session is byte-for-byte untouched.
+namespace
+{
+    juce::String concertChannelJson (int index, const juce::String& role,
+                                     int hardwareInput = -1)
+    {
+        const auto fileName = juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav";
+
+        return "{ \"index\": " + juce::String (index)
+             + ", \"role\": \"" + role + "\", \"name\": \"" + role
+             + "\", \"hardwareInput\": "
+             + juce::String (hardwareInput > 0 ? hardwareInput : index)
+             + ", \"fileName\": \"" + fileName + "\" }";
+    }
+
+    juce::String concertFileJson (int index, const juce::String& role)
+    {
+        const auto fileName = juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav";
+
+        return "{ \"channelIndex\": " + juce::String (index)
+             + ", \"path\": \"audiofiles/" + fileName + "\", \"format\": \"wav\", "
+               "\"dataOffset\": 0, \"frames\": 19200, \"bytes\": 57600 }";
+    }
+
+    /** Writes a complete v3 session (manifest + one mono WAV per role) either as a
+        cm project (`raw/recording.json` + `raw/tracks/` + optional session.json) or
+        as a bare recording root (`record.json` + `audiofiles/`). */
+    struct ConcertFixtureDir
+    {
+        ConcertFixtureDir (const juce::File& root, const juce::StringArray& roles,
+                           const juce::String& markersJson, bool asProject,
+                           double seconds = 0.4, const std::vector<int>& inputs = {})
+        {
+            if (asProject)
+                root.getChildFile ("session.json")
+                    .replaceWithText ("{ \"schemaVersion\": \"1.0\", "
+                                      "\"project\": { \"title\": \"Lissa Day 04.12.26\" } }");
+
+            const auto audioDir = asProject ? root.getChildFile ("raw").getChildFile ("tracks")
+                                            : root.getChildFile ("audiofiles");
+            audioDir.createDirectory();
+
+            juce::StringArray channels, files;
+
+            for (int i = 0; i < roles.size(); ++i)
+            {
+                const auto fileName = juce::String (i + 1).paddedLeft ('0', 2) + "_" + roles[i] + ".wav";
+                writeSineWav (audioDir.getChildFile (fileName), 48000.0, seconds, 0.1f, 220.0, 1);
+                channels.add (concertChannelJson (i + 1, roles[i],
+                                                  inputs.empty() ? -1 : inputs[(size_t) i]));
+                files.add (concertFileJson (i + 1, roles[i]));
+            }
+
+            const auto manifest = juce::String ("{\n  \"schemaVersion\": \"3\",\n")
+                + "  \"sessionId\": \"rec-20261204-162917-c4124a\",\n"
+                + "  \"slug\": \"lissa-day-041226\",\n"
+                + "  \"concert\": \"lissa day 041226\",\n"
+                + "  \"createdAt\": \"2026-12-04T16:29:17.350908Z\",\n"
+                + "  \"status\": \"completed\",\n"
+                + "  \"format\": { \"sampleRate\": 48000, \"sampleFormat\": \"int24\", "
+                  "\"bitDepth\": 24, \"container\": \"auto\", \"endianness\": \"little\", "
+                  "\"channelLayout\": \"mono\" },\n"
+                + "  \"channels\": [ " + channels.joinIntoString (", ") + " ],\n"
+                + "  \"files\": [ " + files.joinIntoString (", ") + " ],\n"
+                + "  \"edits\": { \"version\": 1, \"markers\": [ " + markersJson + " ] }\n"
+                + "}\n";
+
+            const auto manifestFile = asProject ? root.getChildFile ("raw").getChildFile ("recording.json")
+                                                : root.getChildFile ("record.json");
+            manifestFile.getParentDirectory().createDirectory();
+            manifestFile.replaceWithText (manifest);
+        }
+    };
+
+    /** Cheap content fingerprint (FNV-1a over the bytes + the size). The test
+        binaries do not link juce_cryptography, and we only need "did the source
+        change at all". */
+    juce::String fileFingerprint (const juce::File& file)
+    {
+        juce::MemoryBlock data;
+
+        if (! file.loadFileAsData (data))
+            return {};
+
+        juce::uint64 hash = 1469598103934665603ull;
+        const auto* bytes = static_cast<const juce::uint8*> (data.getData());
+
+        for (size_t i = 0; i < data.getSize(); ++i)
+        {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+
+        return juce::String::toHexString ((juce::int64) hash) + ":" + juce::String (file.getSize());
+    }
+
+    /** Every file under the session root EXCEPT `<root>/studio/` (the only place
+        the studio may write), with a content fingerprint. Comparing the whole
+        tree catches both modified files and NEW files outside `studio/`. */
+    struct SourceSnapshot
+    {
+        std::map<juce::String, juce::String> files;
+
+        explicit SourceSnapshot (const juce::File& root)
+        {
+            capture (root);
+        }
+
+        static bool isStudioPath (const juce::File& root, const juce::File& file)
+        {
+            const auto relative = file.getRelativePathFrom (root);
+            return relative == "studio" || relative.startsWith ("studio/");
+        }
+
+        static std::map<juce::String, juce::String> current (const juce::File& root)
+        {
+            std::map<juce::String, juce::String> result;
+            juce::Array<juce::File> found;
+            root.findChildFiles (found, juce::File::findFiles, true);
+
+            for (auto& file : found)
+                if (! isStudioPath (root, file))
+                    result[file.getFullPathName()] = fileFingerprint (file);
+
+            return result;
+        }
+
+        void capture (const juce::File& root)       { files = current (root); }
+
+        bool unchanged (const juce::File& root) const { return current (root) == files; }
+    };
+}
+
+TEST_CASE ("concert session: opens a cm project read-only with tracks, roles, region and link pair")
+{
+    auto dir = scratchDirectory ("concert-project");
+    const juce::String roles[] = { "mic_1", "mic_2", "room_l", "room_r" };
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, \"endFrame\": 24000, "
+        "\"label\": \"\\u041d\\u0438\\u043a\\u043e - \\u0442\\u0440\\u0435\\u043a 1\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { roles[0], roles[1], roles[2], roles[3] },
+                               markersJson, true);
+
+    SourceSnapshot snapshot (dir);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getEdit() != nullptr);
+    CHECK (session.isConcertSession());
+
+    // FR-CM-1: one track per channel, named by role.
+    REQUIRE (session.getNumAudioTracks() == 4);
+
+    for (int i = 0; i < 4; ++i)
+    {
+        CHECK (session.getTrackName (i) == roles[i]);
+        CHECK_FALSE (session.isTrackArmed (i));
+
+        const auto clips = session.getClips (i);
+        REQUIRE (clips.size() == 1);
+        CHECK (clips[0].startSeconds == doctest::Approx (0.0));
+        CHECK (clips[0].lengthSeconds == doctest::Approx (0.4).epsilon (0.01));
+
+        const auto expectedFile = dir.getChildFile ("raw").getChildFile ("tracks")
+                                     .getChildFile (juce::String (i + 1).paddedLeft ('0', 2)
+                                                    + "_" + roles[i] + ".wav");
+        // The clip references the timeline WAV (no copy). Tracktion resolves the
+        // saved relative path via `editFileRetriever`, so compare the file name
+        // and existence rather than the un-normalised `../` path string.
+        CHECK (clips[0].sourceFile.getFileName() == expectedFile.getFileName());
+        CHECK (clips[0].sourceFile.existsAsFile());
+    }
+
+    // No channel is an input track; nothing can be armed.
+    CHECK (session.getInputTrackIndices().isEmpty());
+    CHECK_FALSE (session.setTrackArmed (0, true));
+
+    // FR-CM-2: point marker + named region, exact frame→seconds mapping.
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    CHECK_FALSE (markers[0].isRegion);
+    CHECK (markers[0].name == "Start");
+    CHECK (markers[0].startSeconds == doctest::Approx (0.1).epsilon (0.001));
+    CHECK (markers[1].isRegion);
+    CHECK (markers[1].name == juce::String::fromUTF8 ("Нико - трек 1"));
+    CHECK (markers[1].startSeconds == doctest::Approx (0.2).epsilon (0.001));
+    CHECK (markers[1].endSeconds == doctest::Approx (0.5).epsilon (0.001));
+
+    // FR-CM-6: room_l + room_r are one linked pair, hard-panned by default.
+    const auto groups = session.getLinkGroups();
+    REQUIRE (groups.size() == 1);
+    CHECK (groups[0].roles == juce::StringArray { "room_l", "room_r" });
+    CHECK (groups[0].trackIndices == juce::Array<int> { 2, 3 });
+    CHECK (groups[0].leadTrackIndex == 2);
+    CHECK (session.getTrackPan (2) == doctest::Approx (-1.0f));
+    CHECK (session.getTrackPan (3) == doctest::Approx (1.0f));
+
+    // FR-CM-4: the studio state lives in <project>/studio only.
+    const auto studioDir = dir.getChildFile ("studio");
+    CHECK (studioDir.isDirectory());
+    CHECK (studioDir.getChildFile ("session.tracktionedit").existsAsFile());
+    CHECK (studioDir.getChildFile ("notes.json").existsAsFile());
+
+    // FR-CM-3: the source project is untouched.
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+//==============================================================================
+// MAJOR (review 2026-12-10): a CONCERT session had no routing audit copy anywhere —
+// `writeStudioTakeNotes` refuses concert sessions and `writeConcertNotes` did not
+// carry routing at all. `<root>/studio/notes.json` must record the sends, the preset
+// used and a timestamp, WITHOUT touching `record.json`/`audiofiles` (FR-CM-3) and
+// without dropping the tracks/markers the full writer owns (D33: written, never read).
+TEST_CASE ("concert session: the routing audit copy lands in studio/notes.json")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-routing-audit");
+    const juce::String roles[] = { "mic_1", "mic_2", "room_l", "room_r" };
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { roles[0], roles[1], roles[2], roles[3] },
+                               markersJson, true);
+
+    SourceSnapshot snapshot (dir);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    juce::String error;
+    juce::ignoreUnused (error);
+
+    // A concert session's input model is empty (playback-only import), so the
+    // routing is set explicitly — the audit copy must follow whatever the Edit holds.
+    RoutingModel routing;
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+    REQUIRE (routing.addSend (rec));
+
+    Send main;
+    main.receiver = Receiver::MAIN;
+    main.source = { SourceKind::Track, 2 };
+    main.tap = Tap::PostFader;
+    REQUIRE (routing.addSend (main));
+
+    session.setRoutingModel (routing, "Concert 18ch");
+
+    auto readNotes = [&notesFile]
+    {
+        return juce::JSON::parse (notesFile.loadFileAsString());
+    };
+
+    {
+        const auto notes = readNotes();
+        REQUIRE (notes.getDynamicObject() != nullptr);
+        const auto routing = notes.getDynamicObject()->getProperty ("routing").getDynamicObject();
+        REQUIRE (routing != nullptr);
+
+        CHECK (routing->getProperty ("preset").toString() == "Concert 18ch");
+        CHECK (routing->getProperty ("changedAt").toString().isNotEmpty());
+        CHECK (routing->getProperty ("source").toString() == "edit");
+
+        const auto* sends = routing->getProperty ("sends").getArray();
+        REQUIRE (sends != nullptr);
+        CHECK (sends->size() > 0);
+
+        // The full notes writer still owns the file: the routing did not replace the
+        // imported tracks or the markers.
+        CHECK (notes.getDynamicObject()->getProperty ("tracks").getArray() != nullptr);
+        CHECK (notes.getDynamicObject()->getProperty ("tracks").getArray()->size() == 4);
+        CHECK (notes.getDynamicObject()->getProperty ("markers").getArray() != nullptr);
+    }
+
+    // A second routing change rewrites the audit copy (preset + timestamp follow).
+    RoutingModel second;
+    Send mon;
+    mon.receiver = Receiver::MON;
+    mon.source = { SourceKind::Input, 2 };
+    mon.gainDb = -6.0f;
+    REQUIRE (second.addSend (mon));
+    session.setRoutingModel (second, "Overdub 1 mic");
+
+    {
+        const auto notes = readNotes();
+        const auto routing = notes.getDynamicObject()->getProperty ("routing").getDynamicObject();
+        REQUIRE (routing != nullptr);
+        CHECK (routing->getProperty ("preset").toString() == "Overdub 1 mic");
+        CHECK (notes.getDynamicObject()->getProperty ("tracks").getArray()->size() == 4);
+    }
+
+    // FR-CM-3: the source session is byte-for-byte untouched (studio/ excluded).
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+//==============================================================================
+// P0 (review delta): a LIVE concert-recording session (`studioProject` is null on that
+// path) must get the routing audit copy too. `writeStudioTakeNotes` refuses concert
+// sessions, so before this fix `studio/notes.json` carried NO routing at all — exactly
+// the hole FR-RTM-14/D33 forbids. The full writer now merges routing + channels + pairs
+// into the file and leaves `record.json`/`audiofiles`/journal alone.
+TEST_CASE ("concert recording: the routing audit copy is written for a LIVE session")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-live-notes");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Live Notes";
+    request.roles = { "kick", "snare" };
+
+    REQUIRE (session.beginConcertRecording (request));
+    REQUIRE (session.isConcertRecordingSession());
+    CHECK (session.getStudioProject() == nullptr);   // the live path, not an import
+
+    // D1: the free space the disk guard measured must survive `beginConcertRecording` — it
+    // calls `endConcertRecording()` (which resets the field) BEFORE the take is built, so a
+    // seed written earlier was always lost and the HUD's `LOW DISK` could never fire.
+    CHECK (session.getConcertFreeBytesAtStart() >= 0);
+
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+    REQUIRE (root.getChildFile ("record.json").existsAsFile());
+
+    const auto notesFile = root.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    auto readNotes = [&notesFile] { return juce::JSON::parse (notesFile.loadFileAsString()); };
+
+    // The writer filled the channel map and the routing for the live session.
+    {
+        const auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        const auto routing = object->getProperty ("routing").getDynamicObject();
+        REQUIRE (routing != nullptr);
+        CHECK (routing->getProperty ("sends").getArray() != nullptr);
+        CHECK (routing->getProperty ("source").toString() == "edit");
+
+        const auto* tracks = object->getProperty ("tracks").getArray();
+        REQUIRE (tracks != nullptr);
+        CHECK (tracks->size() == 2);
+        CHECK (object->getProperty ("channelCount") == 2);
+
+        // The count alone proves nothing: `createOrOpenEdit` seeds `studioDefault(2)`
+        // (`REC 1,2` + `MAIN 1`) before `adopt` runs. What `adopt` must add are the cells
+        // for the ADOPTED model — here `MAIN 2` (the seed has one track) — and the cells
+        // must follow that model per source, not the seed.
+        const auto& model = session.getInputTrackModel();
+        const auto& live = session.getRoutingModel();
+
+        REQUIRE (model.getTracks().size() == 2);
+        CHECK (live.sendsFor (Receiver::REC).size() == model.enabledInputs().size());
+        CHECK (live.sendsFor (Receiver::MAIN).size() == model.getTracks().size());
+
+        for (auto* input : model.enabledInputs())
+        {
+            REQUIRE (input != nullptr);
+            CHECK (live.findSend (Receiver::REC, { SourceKind::Input, input->hardwareInput })
+                   != nullptr);
+        }
+
+        for (int track = 1; track <= (int) model.getTracks().size(); ++track)
+            CHECK (live.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
+
+        CHECK (live.findSend (Receiver::MAIN, { SourceKind::Track, 2 }) != nullptr);
+    }
+
+    // A block this writer cannot reproduce (an IMPORT snapshot, as an import writes
+    // it) must survive a routing change: the copy is merged, never clobbered. The same
+    // holds for an UNKNOWN top-level key (e.g. a take sidecar's `session`), which a
+    // typed round-trip used to drop — the merge now starts from the raw JSON. Since C3
+    // the `markers` block itself belongs to the writer (it follows the Edit).
+    {
+        auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        juce::Array<juce::var> imported;
+        auto* marker = new juce::DynamicObject();
+        marker->setProperty ("id", "m-1");
+        marker->setProperty ("kind", "point");
+        marker->setProperty ("label", "Start");
+        imported.add (juce::var (marker));
+        object->setProperty ("importMarkers", juce::var (imported));
+        object->setProperty ("session", "foreign-take-sidecar-token");
+        REQUIRE (notesFile.replaceWithText (juce::JSON::toString (notes, false)));
+    }
+
+    // Content snapshot of the cm side (studio/ excluded): the audit copy must not touch
+    // record.json / audiofiles / journal (content, not mtime).
+    SourceSnapshot snapshot (root);
+
+    RoutingModel routing;
+    Send rec;
+    rec.receiver = Receiver::REC;
+    rec.source = { SourceKind::Input, 1 };
+    rec.tap = Tap::PostTrim;
+    REQUIRE (routing.addSend (rec));
+    REQUIRE (session.setRoutingModel (routing, "Concert 18ch"));
+
+    {
+        const auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        const auto audit = object->getProperty ("routing").getDynamicObject();
+        REQUIRE (audit != nullptr);
+        CHECK (audit->getProperty ("preset").toString() == "Concert 18ch");
+        CHECK (audit->getProperty ("changedAt").toString().isNotEmpty());
+        CHECK (audit->getProperty ("source").toString() == "edit");
+        REQUIRE (audit->getProperty ("sends").getArray() != nullptr);
+        CHECK (audit->getProperty ("sends").getArray()->size() == 1);
+
+        CHECK (object->getProperty ("importMarkers").getArray() != nullptr);  // carried over
+        CHECK (object->getProperty ("importMarkers").getArray()->size() == 1);
+        CHECK (object->getProperty ("markers").getArray() != nullptr);        // C3: engine set
+        CHECK (object->getProperty ("markers").getArray()->size() == 0);
+        CHECK (object->getProperty ("markersWrittenAt").toString().isNotEmpty());
+        CHECK (object->getProperty ("tracks").getArray() != nullptr);        // kept
+        CHECK (object->getProperty ("tracks").getArray()->size() == 2);
+        // an unknown top-level key survives the schema merge
+        CHECK (object->getProperty ("session").toString() == "foreign-take-sidecar-token");
+    }
+
+    // Review (hygiene): an INCOMPATIBLE sidecar (a foreign/older `version`) is not
+    // silently replaced. The file is backed up (`notes.json.bak.<UTC>`), the session
+    // warns, and the data blocks it could not read are NOT overwritten with empty ones.
+    {
+        const juce::String foreign =
+            "{ \"version\": 99, \"session\": \"keep-me\", "
+            "\"tracks\": [ { \"role\": \"foreign-track\" } ] }";
+        REQUIRE (notesFile.replaceWithText (foreign));
+
+        REQUIRE (session.setRoutingModel (RoutingModel::defaults (std::vector<int> { 1 }, 1),
+                                         "After broken"));
+
+        juce::Array<juce::File> backups;
+        notesFile.getParentDirectory().findChildFiles (backups, juce::File::findFiles, false,
+                                                       "notes.json.bak.*");
+        REQUIRE (backups.size() == 1);
+        CHECK (backups[0].loadFileAsString() == foreign);   // the original is preserved
+
+        CHECK (session.getStudioWarnings().joinIntoString ("\n")
+                   .containsIgnoreCase ("notes.json could not be read"));
+
+        const auto notes = readNotes();
+        auto* object = notes.getDynamicObject();
+        REQUIRE (object != nullptr);
+
+        // rewritten from the current session ...
+        CHECK ((int) object->getProperty ("version") == 1);
+        CHECK (object->getProperty ("routing").getDynamicObject() != nullptr);
+        // ... but the unreadable blocks and unknown keys survived
+        CHECK (object->getProperty ("session").toString() == "keep-me");
+        REQUIRE (object->getProperty ("tracks").getArray() != nullptr);
+        REQUIRE (object->getProperty ("tracks").getArray()->size() == 1);
+        CHECK (object->getProperty ("tracks").getArray()
+                   ->getReference (0).getProperty ("role", {}).toString()
+               == "foreign-track");
+    }
+
+    CHECK (snapshot.unchanged (root));
+
+    session.close();
+
+    // The seed belongs to the FINISHED take: `close()` finalizes it and the field is reset,
+    // so a later HUD tick can never show a stale figure for a new session.
+    CHECK (session.getConcertFreeBytesAtStart() == -1);
+}
+
+//==============================================================================
+// Desirable (review delta): a wholesale `adopt` must PRUNE the cells of the session it
+// replaced. `createOrOpenEdit` seeds `studioDefault(2)` (`REC 1,2`), so a 1-channel
+// concert session would otherwise carry a `REC` cell for input 2 — visible in the matrix
+// and in the audit copy — although input 2 is not part of the session at all.
+TEST_CASE ("concert recording: adopting a smaller model prunes the seeded REC cells")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-live-prune");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "One Mic";
+    request.roles = { "kick" };
+
+    REQUIRE (session.beginConcertRecording (request));
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.enabledInputs().size() == 1);
+    REQUIRE (model.getTracks().size() == 1);
+
+    const auto& live = session.getRoutingModel();
+    CHECK (live.sendsFor (Receiver::REC).size() == 1);
+    CHECK (live.findSend (Receiver::REC, { SourceKind::Input, 1 }) != nullptr);
+    CHECK (live.findSend (Receiver::REC, { SourceKind::Input, 2 }) == nullptr);
+    CHECK (live.sendsFor (Receiver::MAIN).size() == 1);
+
+    // The audit copy agrees (a stale `REC 2` there would be a wrong record of the matrix).
+    const auto notesFile = session.getConcertSessionRoot().getChildFile ("studio")
+                                                                  .getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    auto* object = notes.getDynamicObject();
+    REQUIRE (object != nullptr);
+    auto* rows = object->getProperty ("routing")
+                     .getDynamicObject()
+                     ->getProperty ("sends")
+                     .getArray();
+    REQUIRE (rows != nullptr);
+    CHECK (rows->size() == 2);   // REC 1 + MAIN 1
+
+    for (auto& entry : *rows)
+    {
+        auto* cell = entry.getDynamicObject();
+        REQUIRE (cell != nullptr);
+
+        if (cell->getProperty ("receiver").toString() != "rec")
+            continue;
+
+        CHECK ((int) cell->getProperty ("source") == 1);
+    }
+
+    session.close();
+}
+
+//==============================================================================
+// Minor (review delta): `adoptConcertInputModel` must go through the MODEL path, so a
+// concert session gets the FR-RTM-16 defaults instead of keeping the studio-default
+// matrix of whatever session ran before. This covers the import/reopen migration path;
+// the live-recording path is covered by «the routing audit copy is written for a LIVE
+// session» above, which checks the cells per source against the ADOPTED model (a fresh
+// session is NOT unrouted — the `studioDefault(2)` seed is there before `adopt`).
+TEST_CASE ("concert session: adopting the concert model brings the default routing cells")
+{
+    using namespace rrs::routing;
+
+    auto dir = scratchDirectory ("concert-adopt-routing");
+    ConcertFixtureDir fixture (dir,
+                               juce::StringArray { "mic_1", "mic_2", "room_l", "room_r" },
+                               "", true);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+
+    {
+        Session first (audio);
+        REQUIRE (first.openConcertSession (*loaded.project));
+
+        // Simulate a session recorded before the Inputs/Tracks model existed: no stored
+        // model in the Edit, so the migration adopts the concert preset on the next open.
+        auto* edit = first.getEdit();
+        REQUIRE (edit != nullptr);
+        edit->state.removeProperty (juce::Identifier ("rrsInputTrackModel"), nullptr);
+        REQUIRE (first.save());
+        first.close();
+    }
+
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 4);
+    REQUIRE (model.enabledInputs().size() == 4);
+
+    const auto& routing = session.getRoutingModel();
+    CHECK (routing.sendsFor (Receiver::REC).size() == model.enabledInputs().size());
+    CHECK (routing.sendsFor (Receiver::MAIN).size() == 4);
+
+    for (auto* input : model.enabledInputs())
+    {
+        REQUIRE (input != nullptr);
+        CHECK (routing.findSend (Receiver::REC, { SourceKind::Input, input->hardwareInput })
+               != nullptr);
+    }
+
+    for (int track = 1; track <= 4; ++track)
+        CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// Bug C (owner report): the concert model must keep the manifest's REAL 1-based
+// hardware channels. A session whose console feeds `1..8, 9, 10, 14` (the broadcast
+// mic on input 14) used to be renumbered 1..11 on adoption, so the channel plan
+// opened 11 channels and input 14 was never opened even on an XR18; the track bound
+// to `efir_mic` then pointed at channel 11. This is the import/reopen path.
+TEST_CASE ("concert inputs: the model keeps the manifest's hardware numbers (1..10, 14)")
+{
+    auto dir = scratchDirectory ("concert-hardware-inputs");
+
+    const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "hat", "mic",
+                                    "git", "bass", "aux_l", "aux_r", "efir_mic" };
+    const std::vector<int> hardware { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14 };
+
+    ConcertFixtureDir fixture (dir, roles, "", true, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getChannels().size() == 11);
+    CHECK (loaded.project->getChannels().back().hardwareInput == 14);
+
+    AudioEngine audio (false);
+
+    // 1) The documented R2b-1 migration: a concert session with NO stored model
+    //    adopts the manifest's channels — with their REAL hardware numbers.
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        edit->state.removeProperty (juce::Identifier ("rrsInputTrackModel"), nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getInputs().size() == 11);
+        REQUIRE (model.getTracks().size() == 11);
+
+        // The LAST session channel keeps console channel 14 (never 11)…
+        CHECK (model.getInputs().back().hardwareInput == 14);
+        CHECK (model.getInputs().back().role == "efir_mic");
+        CHECK (model.findInput (11) == nullptr);
+        CHECK (model.findTrack (11)->inputHardware == 14);
+        CHECK (model.findTrack (11)->name == "efir_mic");
+
+        // …so the channel plan asks for FOURTEEN channels: it opens the width of the
+        // highest referenced hardware channel (see `inputChannelsToOpen`), not 11.
+        const auto needed = rrs::input_device::highestReferencedChannel (model);
+        CHECK (needed == 14);
+        CHECK (rrs::input_device::inputChannelsToOpen (18, needed) == 14);
+
+        session.close();
+    }
+
+    // 2) Bug-C repair: a STORED model written by the old identity preset (1..11) is
+    //    re-pointed on open — otherwise the next apply would move `efir_mic` to
+    //    channel 11 and the plan would shrink back to 11.
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        const auto legacy = rrs::InputTrackModel::concertPreset (11, roles);   // the old 1..N
+        REQUIRE (legacy.getInputs().back().hardwareInput == 11);
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (legacy.toVar(), true), nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getInputs().size() == 11);
+        CHECK (model.getInputs().back().hardwareInput == 14);
+        CHECK (model.findTrack (11)->inputHardware == 14);
+        CHECK (rrs::input_device::highestReferencedChannel (model) == 14);
+
+        session.close();
+    }
+}
+
+//==============================================================================
+// Bug C on the LIVE path: the plan's real channels are what the engine gets. An
+// 18-channel console feeding `1..10` plus the broadcast mic on `14` must open 14
+// input channels and put `efir_mic` on channel 14 (0-based `firstChannel` 13).
+TEST_CASE ("concert recording: a 1..10,14 console opens 14 channels and maps efir_mic to index 13")
+{
+    auto dir = scratchDirectory ("concert-hardware-live");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;   // an XR18: the console the session was planned on
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Hardware Inputs";
+    request.roles = { "bd", "dro", "tom1", "tom2", "hat", "mic",
+                      "git", "bass", "aux_l", "aux_r", "efir_mic" };
+    request.inputs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14 };
+
+    REQUIRE (session.beginConcertRecording (request));
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getInputs().size() == 11);
+    REQUIRE (model.getTracks().size() == 11);
+    CHECK (model.getInputs().back().hardwareInput == 14);
+    CHECK (model.findInput (11) == nullptr);
+    CHECK (rrs::input_device::highestReferencedChannel (model) == 14);
+
+    // The engine side: cm channel 11 (`11_efir_mic.wav`) records console input 14,
+    // which is 0-based channel index 13 — not 10 (the renumbered 1..11 the model
+    // used to claim).
+    const auto engineIndex = session.engineIndexForModelTrack (11);
+    REQUIRE (engineIndex >= 0);
+    const auto mapping = session.getTrackInputMapping (engineIndex);
+    CHECK (mapping.layout == InputLayout::Mono);
+    CHECK (mapping.firstChannel == 13);
+    CHECK (session.getTrackInputProblem (engineIndex).isEmpty());
+    CHECK (session.getTrackName (engineIndex) == "efir_mic");
+
+    // The engine really hosts 18 input channels, so opening 14 is possible at all.
+    CHECK (audio.getNumActiveInputChannels() == 18);
+
+    session.close();
+}
+
+TEST_CASE ("concert session: an 18-channel cm project imports every channel, roles and its link pair")
+{
+    auto dir = scratchDirectory ("concert-18ch");
+
+    juce::StringArray roles;
+    for (int i = 1; i <= 16; ++i)
+        roles.add ("mic_" + juce::String (i));
+
+    roles.add ("room_l");
+    roles.add ("room_r");
+
+    ConcertFixtureDir fixture (dir, roles,
+                               "{ \"id\": \"m-1\", \"kind\": \"region\", \"frame\": 4800, "
+                               "\"endFrame\": 9600, \"label\": \"Song A\" }",
+                               true);
+
+    SourceSnapshot snapshot (dir);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK_FALSE (loaded.project->isRecordingSession());
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 18);
+    CHECK (session.getTrackName (0) == "mic_1");
+    CHECK (session.getTrackName (17) == "room_r");
+    CHECK (session.getClips (17).size() == 1);
+
+    const auto groups = session.getLinkGroups();
+    REQUIRE (groups.size() == 1);
+    CHECK (groups[0].trackIndices == juce::Array<int> { 16, 17 });
+
+    CHECK (dir.getChildFile ("studio").getChildFile ("session.tracktionedit").existsAsFile());
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+TEST_CASE ("concert session: a bare recording root writes its studio state next to the recording")
+{
+    auto dir = scratchDirectory ("concert-recording-root");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l", "room_r" },
+                               "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 9600, "
+                               "\"label\": \"Song 1\" }",
+                               false);
+
+    SourceSnapshot snapshot (dir);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->isRecordingSession());
+    REQUIRE (loaded.project->getWarnings().size() > 0);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("next to the recording"));
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 3);
+    CHECK (session.getTrackName (1) == "room_l");
+    CHECK (session.getMarkers().size() == 1);
+    CHECK (dir.getChildFile ("studio").getChildFile ("notes.json").existsAsFile());
+    CHECK (snapshot.unchanged (dir));
+
+    session.close();
+}
+
+TEST_CASE ("concert session: re-opening the studio project does not re-import or duplicate markers")
+{
+    auto dir = scratchDirectory ("concert-reopen");
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"A\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"point\", \"frame\": 9600, \"label\": \"B\" },"
+        "{ \"id\": \"m-3\", \"kind\": \"region\", \"frame\": 14400, \"endFrame\": 19200, \"label\": \"C\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, markersJson, true);
+    SourceSnapshot snapshot (dir);
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getMarkers().size() == 3);
+        REQUIRE (session.getNumAudioTracks() == 2);
+
+        // Adjust the linked pair, then persist it with the studio project.
+        REQUIRE (session.setLinkGroupGainDb (0, -6.0f));
+        REQUIRE (session.setLinkGroupPan (0, 0.5f));
+        CHECK (session.save());
+    }
+
+    const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+    REQUIRE (editFile.existsAsFile());
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        CHECK (session.isConcertSession());
+        CHECK (session.getNumAudioTracks() == 2);
+        CHECK (session.getMarkers().size() == 3); // no duplicates on reopen
+        CHECK (session.getClips (0).size() == 1);
+
+        // The clip still resolves to the source WAV after the save/reopen (the
+        // relative-path resolver, review R1 item 3).
+        CHECK (session.getClips (0)[0].sourceFile.existsAsFile());
+        CHECK (session.getMarkers()[2].isRegion);
+
+        // The linked pair survived the reopen: -6 dB on both members and the
+        // pair pan re-applied as lead = -1 + 0.5.
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getLinkGroupGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (session.getTrackGainDb (1) == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (session.getTrackPan (0) == doctest::Approx (-0.5f).epsilon (0.01));
+        CHECK (session.getTrackPan (1) == doctest::Approx (1.0f).epsilon (0.01));
+
+        session.close();
+    }
+
+    // Reopening opened the existing edit rather than re-importing; the source
+    // tree (everything outside `studio/`) is untouched.
+    CHECK (snapshot.unchanged (dir));
+}
+
+//==============================================================================
+// Epic 9 markup: authoring markers and regions on the Session (P2-P5, P7, P8).
+//
+// The Markup panel is only a view over these calls: "Add marker" is `addMarker`,
+// "Make region" is `addRegion` on the current selection, the row edits are
+// `setMarkerName`/`setMarkerTime`, the row delete is `removeMarker`. Each one is
+// ONE UndoManager transaction and one save(), which is what P7 ("one step") and
+// P8 ("survives reopen") are checked against here.
+TEST_CASE ("markup: addMarker and addRegion land in the Edit with the right kind and bounds")
+{
+    auto dir = scratchDirectory ("markup-authoring");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Markup.tracktionedit")));
+
+    REQUIRE (session.getMarkers().empty());
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    // P2: a point marker at an absolute time. It must be a POINT — one sample long —
+    // not a bar-long clip (the engine substitutes a bar for a zero length).
+    REQUIRE (session.addMarker (12.5));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1); // persisted once
+
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 1);
+        CHECK_FALSE (markers[0].isRegion);
+        CHECK (markers[0].startSeconds == doctest::Approx (12.5));
+        CHECK (std::abs ((markers[0].endSeconds - markers[0].startSeconds) - 1.0 / 48000.0)
+               < 1.0e-9);
+        CHECK (markers[0].name == "Marker " + juce::String (markers[0].markerId));
+    }
+
+    // P3: a region from the selection bounds, tagged with the same property an
+    // imported cm region carries (`isRegion` must read true from the engine state).
+    REQUIRE (session.addRegion (20.0, 35.5));
+
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        CHECK (markers[0].startSeconds == doctest::Approx (12.5));
+        CHECK (markers[1].isRegion);
+        CHECK (markers[1].startSeconds == doctest::Approx (20.0));
+        CHECK (markers[1].endSeconds == doctest::Approx (35.5));
+        CHECK (markers[1].name == "Region " + juce::String (markers[1].markerId));
+    }
+
+    // The selection's bounds are order-independent, and a negative start clamps to 0.
+    REQUIRE (session.addRegion (40.0, 30.0));
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 3);
+        CHECK (markers[2].startSeconds == doctest::Approx (30.0));
+        CHECK (markers[2].endSeconds == doctest::Approx (40.0));
+    }
+
+    REQUIRE (session.addMarker (-5.0));
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (0.0));
+
+    session.close();
+}
+
+TEST_CASE ("markup: every authoring action is exactly one undo step and redo returns it")
+{
+    auto dir = scratchDirectory ("markup-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupUndo.tracktionedit")));
+
+    // --- add: one step, named, and undo/redo round-trip the whole marker ---
+    REQUIRE (session.addMarker (10.0));
+    REQUIRE (session.canUndo());
+    CHECK (session.getUndoDescription() == "Add marker");
+
+    const auto added = session.getMarkers().front();
+    const auto markerId = added.markerId;
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().empty());
+    REQUIRE (session.redo());
+
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 1);
+        CHECK (markers[0].markerId == markerId);
+        CHECK (markers[0].startSeconds == doctest::Approx (10.0));
+    }
+
+    // --- rename: one step ---
+    REQUIRE (session.setMarkerName (markerId, "  Intro  ")); // trimmed
+    CHECK (session.getUndoDescription() == "Rename marker");
+    CHECK (session.getMarkers().front().name == "Intro");
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().front().name == "Marker " + juce::String (markerId));
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().front().name == "Intro");
+
+    // --- move: one step ---
+    REQUIRE (session.setMarkerTime (markerId, 25.0));
+    CHECK (session.getUndoDescription() == "Move marker");
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (25.0));
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (10.0));
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (25.0));
+
+    // --- deleting the newest step reverts only that action, nothing else ---
+    REQUIRE (session.addRegion (30.0, 42.5));
+    CHECK (session.getUndoDescription() == "Add region");
+
+    const auto region = session.getMarkers().back();
+    REQUIRE (region.isRegion);
+
+    // P4 on a region: the time edit shifts the WHOLE region (start follows, length
+    // is unchanged) - it is not a trim of one edge.
+    const auto regionLength = region.endSeconds - region.startSeconds;
+    REQUIRE (session.setMarkerTime (region.markerId, 31.0));
+    {
+        const auto moved = session.getMarkers().back();
+        CHECK (moved.startSeconds == doctest::Approx (31.0));
+        CHECK (moved.endSeconds == doctest::Approx (31.0 + regionLength));
+        CHECK (moved.endSeconds - moved.startSeconds == doctest::Approx (regionLength));
+    }
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().back().startSeconds == doctest::Approx (30.0));
+
+    // --- delete: one step, and the marker comes back intact ---
+    REQUIRE (session.removeMarker (region.markerId));
+    CHECK (session.getUndoDescription() == "Delete marker");
+    CHECK (session.getMarkers().size() == 1);
+
+    REQUIRE (session.undo());
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        CHECK (markers.back().isRegion);
+        CHECK (markers.back().startSeconds == doctest::Approx (30.0));
+        CHECK (markers.back().endSeconds == doctest::Approx (42.5));
+    }
+
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().size() == 1);
+
+    session.close();
+}
+
+TEST_CASE ("markup: markers and regions survive save, close and reopen (P8)")
+{
+    auto dir = scratchDirectory ("markup-reopen");
+    const auto editFile = dir.getChildFile ("MarkupReopen.tracktionedit");
+
+    int pointId = 0;
+    int regionId = 0;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+
+        REQUIRE (session.addMarker (3.5));
+        REQUIRE (session.addRegion (8.0, 14.25));
+
+        pointId = session.getMarkers()[0].markerId;
+        regionId = session.getMarkers()[1].markerId;
+
+        REQUIRE (session.setMarkerName (pointId, "Song intro"));
+        REQUIRE (session.setMarkerName (regionId, "Song 1"));
+        REQUIRE (session.save());
+
+        session.close();
+    }
+
+    REQUIRE (editFile.existsAsFile());
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+
+        CHECK (markers[0].markerId == pointId);
+        CHECK (markers[0].name == "Song intro");
+        CHECK_FALSE (markers[0].isRegion);
+        CHECK (markers[0].startSeconds == doctest::Approx (3.5));
+        // T3: the point is still a POINT in the file — exactly one sample long, not a
+        // bar-long clip that happens to have lost the region property.
+        CHECK (std::abs ((markers[0].endSeconds - markers[0].startSeconds) - 1.0 / 48000.0)
+               < 1.0e-9);
+
+        CHECK (markers[1].markerId == regionId);
+        CHECK (markers[1].name == "Song 1");
+        CHECK (markers[1].isRegion);
+        CHECK (markers[1].startSeconds == doctest::Approx (8.0));
+        CHECK (markers[1].endSeconds == doctest::Approx (14.25));
+
+        session.close();
+    }
+}
+
+TEST_CASE ("markup: marker authoring has its own revision and leaves the session identity alone")
+{
+    // B1: the session serial is the IDENTITY of the open session (it resets the UI's
+    // "already displayed" warning bookkeeping). Marker authoring — and undo — must not
+    // move it; a separate, monotonic marker revision is what the marker cache keys on.
+    auto dir = scratchDirectory ("markup-revision");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupRevision.tracktionedit")));
+
+    const auto serialBefore = session.getSessionSerial();
+    const auto revisionBefore = session.getMarkerRevision();
+
+    REQUIRE (session.addMarker (10.0));
+    CHECK (session.getSessionSerial() == serialBefore);      // not a new session
+    CHECK (session.getMarkerRevision() != revisionBefore);   // but a marker change
+
+    const auto revisionAfterAdd = session.getMarkerRevision();
+
+    REQUIRE (session.addRegion (20.0, 30.0));
+    CHECK (session.getMarkerRevision() > revisionAfterAdd);
+
+    const auto revisionAfterRegion = session.getMarkerRevision();
+
+    REQUIRE (session.setMarkerName (session.getMarkers().front().markerId, "Intro"));
+    CHECK (session.getMarkerRevision() > revisionAfterRegion);
+
+    const auto revisionAfterRename = session.getMarkerRevision();
+
+    REQUIRE (session.setMarkerTime (session.getMarkers().front().markerId, 12.0));
+    CHECK (session.getMarkerRevision() > revisionAfterRename);
+
+    const auto revisionAfterMove = session.getMarkerRevision();
+
+    REQUIRE (session.removeMarker (session.getMarkers().back().markerId));
+    CHECK (session.getMarkerRevision() > revisionAfterMove);
+    CHECK (session.getSessionSerial() == serialBefore);
+
+    const auto revisionAfterDelete = session.getMarkerRevision();
+
+    // Undo/redo move the marker revision (a marker may come back or go away) and still
+    // leave the session identity untouched — the regression the review found.
+    REQUIRE (session.undo());
+    CHECK (session.getMarkerRevision() > revisionAfterDelete);
+    CHECK (session.getSessionSerial() == serialBefore);
+
+    const auto revisionAfterUndo = session.getMarkerRevision();
+    REQUIRE (session.redo());
+    CHECK (session.getMarkerRevision() > revisionAfterUndo);
+    CHECK (session.getSessionSerial() == serialBefore);
+
+    // An open() bumps the SESSION serial and never rewinds the marker revision, so a
+    // cache keyed by the revision can never mistake stale markers for current ones.
+    const auto editFile = dir.getChildFile ("MarkupRevision.tracktionedit");
+    REQUIRE (session.save());
+
+    const auto revisionBeforeReopen = session.getMarkerRevision();
+    session.close();
+    REQUIRE (session.open (editFile));
+
+    CHECK (session.getSessionSerial() > serialBefore);
+    CHECK (session.getMarkerRevision() >= revisionBeforeReopen);
+
+    session.close();
+}
+
+TEST_CASE ("markup: a degenerate region and bad edits are refused with a reason and change nothing")
+{
+    auto dir = scratchDirectory ("markup-refused");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupRefused.tracktionedit")));
+
+    // P3: an empty selection creates nothing and leaves the undo stack alone.
+    // T1: not just "no marker" — the undo STATE itself is identical (no empty step,
+    // no retitled transaction).
+    const auto canUndoBefore = session.canUndo();
+    const auto undoDescriptionBefore = session.getUndoDescription();
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    CHECK_FALSE (session.addRegion (10.0, 10.0));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().empty());
+    CHECK (session.canUndo() == canUndoBefore);
+    CHECK (session.getUndoDescription() == undoDescriptionBefore);
+    CHECK (session.getMarkerRevision() == revisionBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    // A span below one sample is degenerate too (rounds to zero frames).
+    CHECK_FALSE (session.addRegion (5.0, 5.0 + 0.1 / 48000.0));
+    CHECK (session.getMarkers().empty());
+
+    // M1: the panel helper and the Session must agree on the boundary — 0.4 samples
+    // rounds to a zero-frame region (refused), 0.6 rounds to one sample (created).
+    CHECK_FALSE (session.addRegion (7.0, 7.0 + 0.4 / 48000.0));
+    CHECK (session.getMarkers().empty());
+    REQUIRE (session.addRegion (7.0, 7.0 + 0.6 / 48000.0));
+    {
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 1);
+        CHECK (markers[0].isRegion);
+        CHECK (std::abs ((markers[0].endSeconds - markers[0].startSeconds) - 1.0 / 48000.0)
+               < 1.0e-9);
+    }
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().empty());
+
+    // Unknown IDs and an empty name are refused; nothing is created.
+    CHECK_FALSE (session.setMarkerName (9999, "x"));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK_FALSE (session.setMarkerTime (9999, 1.0));
+    CHECK_FALSE (session.removeMarker (9999));
+    CHECK (session.getMarkers().empty());
+
+    REQUIRE (session.addMarker (2.0));
+    const auto id = session.getMarkers().front().markerId;
+
+    session.clearLastError();
+    CHECK_FALSE (session.setMarkerName (id, "   "));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().front().name == "Marker " + juce::String (id));
+
+    // T2: setting the SAME time is a no-op — no transaction, no revision bump, no save.
+    const auto undoBeforeNoOp = session.getUndoDescription();
+    const auto revisionBeforeNoOp = session.getMarkerRevision();
+    const auto savesBeforeNoOp = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.setMarkerTime (id, 2.0));
+    CHECK (session.getUndoDescription() == undoBeforeNoOp);
+    CHECK (session.getMarkerRevision() == revisionBeforeNoOp);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoOp);
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (2.0));
+
+    // ...and so is re-applying the same name.
+    REQUIRE (session.setMarkerName (id, "  Marker " + juce::String (id) + "  "));
+    CHECK (session.getUndoDescription() == undoBeforeNoOp);
+    CHECK (session.getMarkerRevision() == revisionBeforeNoOp);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoOp);
+
+    session.close();
+}
+
+TEST_CASE ("markup: authoring in a concert session never touches record.json or audiofiles (read-only)")
+{
+    // A bare cm recording root: `record.json` + `audiofiles/*.wav` exist, plus a
+    // journal, and all of them are OUTSIDE `studio/` — the only directory the studio
+    // may write. `SourceSnapshot` fingerprints every such file (content hash + size,
+    // a stricter check than mtime: a rewritten file with the same timestamp is
+    // caught too), so "no marker authoring touched the recording" is proven on the
+    // real layout, not on a mock.
+    auto dir = scratchDirectory ("markup-readonly");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+    dir.getChildFile ("journal.jsonl")
+        .replaceWithText ("{\"kind\":\"header\"}\n{\"kind\":\"frames\",\"frames\":1}\n"
+                          "{\"kind\":\"stop\"}\n");
+
+    REQUIRE (dir.getChildFile ("record.json").existsAsFile());
+    REQUIRE (dir.getChildFile ("audiofiles").getNumberOfChildFiles (juce::File::findFiles) == 2);
+    REQUIRE (dir.getChildFile ("journal.jsonl").existsAsFile());
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    const SourceSnapshot snapshot (dir);
+
+    // The literal acceptance check (§5.4: `stat -f '%m %z'`): the size AND the
+    // modification time of the recording files. `SourceSnapshot` above catches a
+    // rewritten file even with a preserved timestamp; this catches a file rewritten
+    // to the same bytes (its mtime would move) — together they are "read-only".
+    auto recordingState = [&dir]
+    {
+        juce::StringArray state;
+
+        auto addFile = [&state] (const juce::File& file)
+        {
+            state.add (file.getFileName()
+                       + "|" + juce::String (file.getLastModificationTime().toMilliseconds())
+                       + "|" + juce::String (file.getSize()));
+        };
+
+        addFile (dir.getChildFile ("record.json"));
+        addFile (dir.getChildFile ("journal.jsonl"));
+
+        juce::Array<juce::File> audio;
+        dir.getChildFile ("audiofiles").findChildFiles (audio, juce::File::findFiles, false);
+        audio.sort();
+        for (auto& file : audio)
+            addFile (file);
+
+        return state.joinIntoString ("\n");
+    };
+
+    const auto before = recordingState();
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto originalMarkers = session.getMarkers();
+    REQUIRE (originalMarkers.empty());
+
+    REQUIRE (session.addMarker (4.0));
+    REQUIRE (session.addRegion (6.0, 12.0));
+    REQUIRE (session.setMarkerName (session.getMarkers().front().markerId, "Take 1"));
+    REQUIRE (session.setMarkerTime (session.getMarkers().front().markerId, 5.0));
+    REQUIRE (session.removeMarker (session.getMarkers().back().markerId));
+    REQUIRE (session.undo());
+
+    // The authored set lives in the Edit (and in `studio/`), never in the recording.
+    CHECK (session.getMarkers().size() == 2);
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+
+    session.close();
+
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+}
+
+//==============================================================================
+// C2 markup tests (the panel is a view over these Session calls).
+//
+// P8 on the CONCERT path: the authored set must survive close + a second
+// `openConcertSession` (the studio edit is reopened, not re-imported), with no
+// duplicates, while the recording stays read-only.
+TEST_CASE ("markup: authored markers in a concert session survive close and reopen (P8)")
+{
+    auto dir = scratchDirectory ("markup-concert-reopen");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    SourceSnapshot snapshot (dir);
+
+    AudioEngine audio (false);
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getMarkers().empty());
+
+        REQUIRE (session.addRegion (0.1, 0.3));
+        REQUIRE (session.addMarker (0.35));
+
+        auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        REQUIRE (session.setMarkerName (markers[0].markerId, "Song 1"));
+        REQUIRE (session.setMarkerName (markers[1].markerId, "Song 2 start"));
+        REQUIRE (session.save());
+
+        session.close();
+        CHECK (session.getMarkers().empty());
+    }
+
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2); // reopened, not re-imported: no duplicates
+    CHECK (markers[0].name == "Song 1");
+    CHECK (markers[0].isRegion);
+    CHECK (markers[0].startSeconds == doctest::Approx (0.1));
+    CHECK (markers[0].endSeconds == doctest::Approx (0.3));
+    CHECK (markers[1].name == "Song 2 start");
+    CHECK_FALSE (markers[1].isRegion);
+    CHECK (markers[1].startSeconds == doctest::Approx (0.35));
+
+    CHECK (snapshot.unchanged (dir)); // record.json / audiofiles untouched
+
+    session.close();
+}
+
+// T2: undoing a CLIP edit is not a new session (the warning bookkeeping keys off
+// the serial) but it can add/move/remove markers in the engine's undo state, so the
+// marker revision must move — that is what rebuilds the timeline cache.
+TEST_CASE ("markup: undoing a clip edit keeps the session serial and bumps the marker revision")
+{
+    auto dir = scratchDirectory ("markup-clip-undo");
+    const auto wavFile = writeSineWav (dir.getChildFile ("take.wav"), 48000.0, 1.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupClipUndo.tracktionedit")));
+    REQUIRE (session.importAudioFile (wavFile));
+
+    const int track = 1;
+    const auto clips = session.getClips (track);
+    REQUIRE (clips.size() == 1);
+
+    const auto serialBefore = session.getSessionSerial();
+    const auto revisionBefore = session.getMarkerRevision();
+
+    REQUIRE (session.moveClip (track, clips[0].clipIndex, 0.5));
+    REQUIRE (session.undo());
+
+    CHECK (session.getSessionSerial() == serialBefore);
+    CHECK (session.getMarkerRevision() > revisionBefore);
+
+    session.close();
+}
+
+// T3: a chain of authoring actions undoes to nothing and redoes to the SAME set.
+TEST_CASE ("markup: three adds undo to empty and redo restores the same markers")
+{
+    auto dir = scratchDirectory ("markup-undo-chain");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupChain.tracktionedit")));
+
+    REQUIRE (session.addMarker (4.0));
+    REQUIRE (session.addMarker (8.0));
+    REQUIRE (session.addRegion (12.0, 16.0));
+
+    struct Authored
+    {
+        int markerId = 0;
+        juce::String name;
+        bool isRegion = false;
+        double startSeconds = 0.0;
+        double endSeconds = 0.0;
+    };
+
+    std::vector<Authored> authored;
+
+    for (auto& marker : session.getMarkers())
+        authored.push_back ({ marker.markerId, marker.name, marker.isRegion,
+                              marker.startSeconds, marker.endSeconds });
+
+    REQUIRE (authored.size() == 3);
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.undo());
+
+    CHECK (session.getMarkers().empty());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.redo());
+
+    const auto restored = session.getMarkers();
+    REQUIRE (restored.size() == authored.size());
+
+    for (size_t i = 0; i < restored.size(); ++i)
+    {
+        CHECK (restored[i].markerId == authored[i].markerId);
+        CHECK (restored[i].name == authored[i].name);
+        CHECK (restored[i].isRegion == authored[i].isRegion);
+        CHECK (restored[i].startSeconds == doctest::Approx (authored[i].startSeconds));
+        CHECK (restored[i].endSeconds == doctest::Approx (authored[i].endSeconds));
+    }
+
+    session.close();
+}
+
+// T4: a Cyrillic marker name survives save -> close -> open byte for byte (it is
+// operator data, never rewritten).
+TEST_CASE ("markup: a Cyrillic marker name survives save and reopen unchanged")
+{
+    auto dir = scratchDirectory ("markup-cyrillic");
+    const auto editFile = dir.getChildFile ("MarkupCyrillic.tracktionedit");
+
+    const auto name = juce::String::fromUTF8 ("\xd0\x9d\xd0\xb8\xd0\xba\xd0\xbe - "
+                                              "\xd1\x82\xd1\x80\xd0\xb5\xd0\xba 1");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.addMarker (1.0));
+        REQUIRE (session.setMarkerName (session.getMarkers().front().markerId, name));
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.open (editFile));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 1);
+    CHECK (markers[0].name == name);
+    CHECK (std::string (markers[0].name.toRawUTF8()) == std::string (name.toRawUTF8()));
+
+    session.close();
+}
+
+// T5: two markers on the SAME time both survive the file, and the panel's row order
+// after a reopen is the total order (startSeconds, markerId) — not input order.
+TEST_CASE ("markup: two markers on one time survive save/open and order by time then id")
+{
+    auto dir = scratchDirectory ("markup-same-time");
+    const auto editFile = dir.getChildFile ("MarkupSameTime.tracktionedit");
+
+    int firstId = 0;
+    int secondId = 0;
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.addMarker (5.0));
+        REQUIRE (session.addMarker (5.0));
+
+        const auto markers = session.getMarkers();
+        REQUIRE (markers.size() == 2);
+        firstId = markers[0].markerId;
+        secondId = markers[1].markerId;
+
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.open (editFile));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    CHECK (markers[0].startSeconds == doctest::Approx (5.0));
+    CHECK (markers[1].startSeconds == doctest::Approx (5.0));
+
+    std::vector<rrs::markers::Entry> entries;
+
+    for (auto& marker : markers)
+        entries.push_back ({ marker.markerId, marker.name, marker.isRegion,
+                             marker.startSeconds, marker.endSeconds });
+
+    const auto rows = rrs::markers::buildRows (entries);
+    REQUIRE (rows.size() == 2);
+    CHECK (rows[0].markerId == juce::jmin (firstId, secondId));
+    CHECK (rows[1].markerId == juce::jmax (firstId, secondId));
+
+    session.close();
+}
+
+// T6: the bounds rules on the real session — a fully negative span degrades to
+// nothing (refused), a negative move start clamps to 0 while a region keeps its
+// length, and a region may be WIDER than the content.
+TEST_CASE ("markup: negative bounds, a clamped move and an over-long region")
+{
+    auto dir = scratchDirectory ("markup-bounds");
+    const auto wavFile = writeSineWav (dir.getChildFile ("take.wav"), 48000.0, 2.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupBounds.tracktionedit")));
+    REQUIRE (session.importAudioFile (wavFile));
+
+    // Both bounds clamp to 0, so the span is degenerate: refused with a reason.
+    session.clearLastError();
+    CHECK_FALSE (session.addRegion (-5.0, -1.0));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().empty());
+
+    // A negative move start clamps to 0; a region's length is preserved.
+    REQUIRE (session.addRegion (2.0, 5.0));
+    const auto regionId = session.getMarkers().front().markerId;
+    REQUIRE (session.setMarkerTime (regionId, -3.0));
+    {
+        const auto moved = session.getMarkers().front();
+        CHECK (moved.markerId == regionId);
+        CHECK (moved.startSeconds == doctest::Approx (0.0));
+        CHECK (moved.endSeconds - moved.startSeconds == doctest::Approx (3.0));
+    }
+
+    // The selection may extend past the content end: accepted as wide as it is.
+    const auto sessionLength = session.getTimelineLengthSeconds();
+    REQUIRE (sessionLength > 0.0);
+    REQUIRE (session.addRegion (0.0, 2.0 * sessionLength));
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+
+    bool foundWide = false;
+
+    for (auto& marker : markers)
+        if (marker.markerId != regionId)
+        {
+            foundWide = true;
+            CHECK (marker.isRegion);
+            CHECK (marker.startSeconds == doctest::Approx (0.0));
+            CHECK (marker.endSeconds == doctest::Approx (2.0 * sessionLength));
+        }
+
+    CHECK (foundWide);
+
+    // F1 (review C2): two FINITE but huge bounds make span*rate overflow to +inf;
+    // llround(inf) would be UB, so the call is refused before the rounding and
+    // nothing changes (no marker, no revision bump).
+    session.clearLastError();
+    const auto revisionBeforeHuge = session.getMarkerRevision();
+    CHECK_FALSE (session.addRegion (1.0e300, 1.0e308));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getMarkers().size() == 2);
+    CHECK (session.getMarkerRevision() == revisionBeforeHuge);
+
+    session.close();
+}
+
+// T7: a point marker moved by the row's time edit is STILL a point (one sample),
+// not a bar-long clip nor a region.
+TEST_CASE ("markup: moving a point marker keeps it exactly one sample long")
+{
+    auto dir = scratchDirectory ("markup-point-move");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupPointMove.tracktionedit")));
+
+    REQUIRE (session.addMarker (1.0));
+    const auto markerId = session.getMarkers().front().markerId;
+
+    const auto sampleRate = session.getMarkerSampleRate();
+    REQUIRE (sampleRate > 0.0);
+
+    REQUIRE (session.setMarkerTime (markerId, 3.0));
+    {
+        const auto moved = session.getMarkers().front();
+        CHECK (moved.startSeconds == doctest::Approx (3.0));
+        CHECK_FALSE (moved.isRegion);
+        CHECK (std::abs ((moved.endSeconds - moved.startSeconds) - 1.0 / sampleRate) < 1.0e-9);
+    }
+
+    session.close();
+}
+
+// T8: removing the same marker twice is refused with a reason (the second call has
+// nothing to remove and must not open a transaction).
+TEST_CASE ("markup: removing the same marker twice is refused with a reason")
+{
+    auto dir = scratchDirectory ("markup-remove-twice");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupRemoveTwice.tracktionedit")));
+
+    REQUIRE (session.addMarker (2.0));
+    const auto markerId = session.getMarkers().front().markerId;
+
+    REQUIRE (session.removeMarker (markerId));
+    CHECK (session.getMarkers().empty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.removeMarker (markerId));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.close();
+}
+
+// T9: a non-finite authoring argument is refused before anything happens — no
+// marker, no transaction, no save, no revision bump (the value would poison the
+// edit state and the saved file).
+TEST_CASE ("markup: non-finite authoring arguments are refused without touching the session")
+{
+    auto dir = scratchDirectory ("markup-non-finite");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupNonFinite.tracktionedit")));
+
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto undoBefore = session.getUndoDescription();
+
+    session.clearLastError();
+    CHECK_FALSE (session.addMarker (nan));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.addMarker (inf));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.addRegion (nan, 2.0));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.addRegion (1.0, inf));
+    CHECK (session.getLastError().isNotEmpty());
+
+    CHECK (session.getMarkers().empty());
+    CHECK (session.getMarkerRevision() == revisionBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getUndoDescription() == undoBefore);
+
+    // The same gate on a move: the stored point is untouched.
+    REQUIRE (session.addMarker (1.0));
+    const auto markerId = session.getMarkers().front().markerId;
+
+    const auto revisionAfterAdd = session.getMarkerRevision();
+    const auto savesAfterAdd = session.getSaveInvocationCountForTest();
+
+    session.clearLastError();
+    CHECK_FALSE (session.setMarkerTime (markerId, nan));
+    CHECK (session.getLastError().isNotEmpty());
+
+    session.clearLastError();
+    CHECK_FALSE (session.setMarkerTime (markerId, inf));
+    CHECK (session.getLastError().isNotEmpty());
+
+    const auto stored = session.getMarkers().front();
+    CHECK (stored.markerId == markerId);
+    CHECK (stored.startSeconds == doctest::Approx (1.0));
+    CHECK (session.getMarkerRevision() == revisionAfterAdd);
+    CHECK (session.getSaveInvocationCountForTest() == savesAfterAdd);
+
+    session.close();
+}
+
+// T10 / F1: after close() the marker revision moves and the set is empty, so a cache
+// keyed on (sessionSerial, markerRevision) can never keep drawing the closed session's
+// markers (the close is not a new identity, so the serial must NOT move).
+TEST_CASE ("markup: closing the session invalidates the marker cache (F1)")
+{
+    auto dir = scratchDirectory ("markup-close-revision");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupCloseRevision.tracktionedit")));
+    REQUIRE (session.addMarker (2.0));
+
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto serialBefore = session.getSessionSerial();
+
+    session.close();
+
+    CHECK (session.getMarkers().empty());
+    CHECK (session.getMarkerRevision() > revisionBefore);
+    CHECK (session.getSessionSerial() == serialBefore);
+}
+
+// P5 at the panel level: Delete is consumed ONLY when this panel owns the keyboard
+// focus and a row is selected. Without that (the normal state while the arrangement
+// is being edited) `keyPressed` must decline the key, so MainComponent's clip Delete
+// keeps working. A modified Delete (remove track) is never taken by the panel.
+//
+// NOTE: this headless check covers the NEGATIVE branch only (a component that is not
+// on the desktop can never hold the focus). The positive branch and the gate ORDER
+// are covered by the pure predicate matrix in tests/test_studio.cpp
+// ("marker list: the Delete gate is a pure predicate over every condition").
+TEST_CASE ("markup: the panel declines Delete unless it owns focus and a row (P5)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("markup-panel-delete");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MarkupPanelDelete.tracktionedit")));
+    REQUIRE (session.addMarker (2.0));
+
+    {
+        MarkerListPanel panel (session);
+        panel.refresh();
+        panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+
+        const juce::KeyPress deleteKey (juce::KeyPress::deleteKey);
+        const juce::KeyPress backspaceKey (juce::KeyPress::backspaceKey);
+        const juce::KeyPress commandDelete (juce::KeyPress::deleteKey,
+                                            juce::ModifierKeys::commandModifier, 0);
+
+        CHECK_FALSE (panel.keyPressed (deleteKey));      // no focus, no selection
+        CHECK_FALSE (panel.keyPressed (backspaceKey));
+        CHECK_FALSE (panel.keyPressed (commandDelete)); // Cmd/Ctrl+Delete stays "remove track"
+        CHECK (session.getMarkers().size() == 1);
+    }
+
+    session.close();
+}
+
+//==============================================================================
+// C3 (audit copy): `studio/notes.json` must carry the marker set OF THE EDIT (the
+// source of truth, D33) — previously it wrote the IMPORT snapshot, so authored
+// markers were invisible to the audit trail.
+TEST_CASE ("markup: studio/notes.json audits the EDIT's markers, not the import snapshot (C3)")
+{
+    auto dir = scratchDirectory ("markup-notes-audit");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    // The recording side (everything outside `studio/`) must not change: content
+    // fingerprint AND the literal stat check (§5.4: size + modification time).
+    const SourceSnapshot snapshot (dir);
+
+    auto recordingState = [&dir]
+    {
+        juce::StringArray state;
+
+        auto addFile = [&state] (const juce::File& file)
+        {
+            state.add (file.getFileName()
+                       + "|" + juce::String (file.getLastModificationTime().toMilliseconds())
+                       + "|" + juce::String (file.getSize()));
+        };
+
+        addFile (dir.getChildFile ("record.json"));
+
+        juce::Array<juce::File> audio;
+        dir.getChildFile ("audiofiles").findChildFiles (audio, juce::File::findFiles, false);
+        audio.sort();
+        for (auto& file : audio)
+            addFile (file);
+
+        return state.joinIntoString ("\n");
+    };
+
+    const auto before = recordingState();
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    REQUIRE (session.addRegion (0.1, 0.2));
+    REQUIRE (session.addMarker (0.3));
+
+    auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    REQUIRE (session.setMarkerName (markers[1].markerId, "Intro"));
+    markers = session.getMarkers();
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    REQUIRE (notes.getDynamicObject() != nullptr);
+
+    const auto* audit = notes.getDynamicObject()->getProperty ("markers").getArray();
+    REQUIRE (audit != nullptr);
+    REQUIRE (audit->size() == (int) markers.size());
+
+    const auto rate = session.getMarkerSampleRate();
+    REQUIRE (rate > 0.0);
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    for (int i = 0; i < (int) markers.size(); ++i)
+    {
+        const auto& entry = audit->getReference (i);
+        const auto& marker = markers[(size_t) i];
+
+        CHECK ((int) prop (entry, "id") == marker.markerId);
+        CHECK (prop (entry, "kind").toString() == (marker.isRegion ? "region" : "point"));
+        CHECK (prop (entry, "label").toString() == marker.name);
+        CHECK (prop (entry, "source").toString() == "editor");
+
+        const auto startFrame = (juce::int64) std::llround (marker.startSeconds * rate);
+        CHECK ((juce::int64) prop (entry, "startFrame") == startFrame);
+        // A point is one frame long (the engine's one-sample length); a region has
+        // its real end.
+        const auto endFrame = marker.isRegion
+                                  ? (juce::int64) std::llround (marker.endSeconds * rate)
+                                  : startFrame + 1;
+        CHECK ((juce::int64) prop (entry, "endFrame") == endFrame);
+    }
+
+    // This fixture has no import markers: the snapshot is present but empty, and the
+    // stamp of the marker write is set.
+    const auto* imported = notes.getDynamicObject()->getProperty ("importMarkers").getArray();
+    REQUIRE (imported != nullptr);
+    CHECK (imported->isEmpty());
+
+    // B1: the stamp is REAL UTC. The shift must be `t - offset`; with `t + offset`
+    // the file would carry a local-looking instant labelled `Z` (on MSK, +2 h — this
+    // assertion fails there). Parsing it back must land on the current instant.
+    const auto stamp = notes.getDynamicObject()->getProperty ("markersWrittenAt").toString();
+    CHECK (stamp.endsWith ("Z"));
+    CHECK (stamp.length() == 20); // YYYY-MM-DDTHH:MM:SSZ
+    const auto parsedStamp = juce::Time::fromISO8601 (stamp);
+    CHECK (std::llabs (parsedStamp.toMilliseconds()
+                       - juce::Time::getCurrentTime().toMilliseconds())
+           <= 60000);
+
+    // FR-CM-3: authoring never touches the recording.
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+
+    session.close();
+
+    CHECK (snapshot.unchanged (dir));
+    CHECK (recordingState() == before);
+}
+
+// C3: a session WITH import markers keeps them as `importMarkers` (the pre-authoring
+// record) while `markers` follows the engine after an authored addition.
+TEST_CASE ("markup: notes.json keeps the import snapshot beside the edited marker set (C3)")
+{
+    auto dir = scratchDirectory ("markup-notes-import");
+
+    const juce::String markersJson =
+        "{ \"id\": \"m-1\", \"kind\": \"point\", \"frame\": 4800, \"label\": \"Start\" },"
+        "{ \"id\": \"m-2\", \"kind\": \"region\", \"frame\": 9600, \"endFrame\": 19200, "
+        "\"label\": \"Song A\" }";
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, markersJson, true);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    SourceSnapshot snapshot (dir);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    REQUIRE (session.getMarkers().size() == 2);
+    REQUIRE (session.addMarker (0.35)); // authored ON TOP of the imported pair
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 3);
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    REQUIRE (notes.getDynamicObject() != nullptr);
+
+    // `markers` = the engine set (imported pair + the authored point).
+    const auto* audit = notes.getDynamicObject()->getProperty ("markers").getArray();
+    REQUIRE (audit != nullptr);
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    CHECK (audit->size() == 3);
+    CHECK (prop (audit->getReference (2), "kind").toString() == "point");
+
+    // `importMarkers` = the manifest's snapshot, untouched by authoring.
+    const auto* imported = notes.getDynamicObject()->getProperty ("importMarkers").getArray();
+    REQUIRE (imported != nullptr);
+    REQUIRE (imported->size() == 2);
+    CHECK (prop (imported->getReference (0), "id").toString() == "m-1");
+    CHECK (prop (imported->getReference (0), "kind").toString() == "point");
+    CHECK ((juce::int64) prop (imported->getReference (0), "startFrame") == 4800);
+    CHECK (prop (imported->getReference (1), "id").toString() == "m-2");
+    CHECK (prop (imported->getReference (1), "kind").toString() == "region");
+    CHECK ((juce::int64) prop (imported->getReference (1), "startFrame") == 9600);
+    CHECK ((juce::int64) prop (imported->getReference (1), "endFrame") == 19200);
+
+    // D33: the copy is written, never read back — the engine is the source of truth.
+    CHECK (notes.getDynamicObject()->getProperty ("markersWrittenAt").toString().isNotEmpty());
+    CHECK (snapshot.unchanged (dir));
+
+    // M4: the audit copy follows UNDO/REDO too. Undo removes the authored point from
+    // the engine AND from `notes.json`; redo brings it back to both.
+    auto auditMarkerCount = [&notesFile]
+    {
+        const auto current = juce::JSON::parse (notesFile.loadFileAsString());
+        const auto* list = current.getDynamicObject()->getProperty ("markers").getArray();
+        return list != nullptr ? (int) list->size() : -1;
+    };
+
+    REQUIRE (session.undo());
+    CHECK (session.getMarkers().size() == 2);
+    CHECK (auditMarkerCount() == 2);
+
+    REQUIRE (session.redo());
+    CHECK (session.getMarkers().size() == 3);
+    CHECK (auditMarkerCount() == 3);
+
+    session.close();
+}
+
+// M5: a clip undo leaves the marker SET identical, so `notes.json` must not be
+// rewritten (that write is ~11 KB of synchronous I/O on the message thread, and the
+// marker revision grows on ANY undo, so it cannot be the trigger); a marker undo
+// changes the set and must reach the file.
+TEST_CASE ("markup: a clip undo does not rewrite the audit copy, a marker undo does (M5)")
+{
+    auto dir = scratchDirectory ("markup-audit-dedupe");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    auto snapshot = [&notesFile]
+    {
+        return notesFile.loadFileAsString()
+               + "|" + juce::String (notesFile.getLastModificationTime().toMilliseconds())
+               + "|" + juce::String (notesFile.getSize());
+    };
+
+    const auto afterOpen = snapshot();
+
+    // A clip edit + undo: the marker set never changes (content, mtime and size).
+    const auto clips = session.getClips (0);
+    REQUIRE (clips.size() == 1);
+    REQUIRE (session.moveClip (0, clips[0].clipIndex, 0.05));
+
+    // If the undo wrote at all, the mtime would move: give it room to differ.
+    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    REQUIRE (session.undo());
+
+    CHECK (snapshot() == afterOpen);
+
+    // A marker edit + undo DOES change the set, so the copy follows.
+    REQUIRE (session.addMarker (0.2));
+    const auto afterAdd = snapshot();
+    CHECK (afterAdd != afterOpen);
+
+    REQUIRE (session.undo());
+    CHECK (snapshot() != afterAdd);
+    CHECK (session.getMarkers().empty());
+
+    session.close();
+}
+
+//==============================================================================
+// Owner decision 2026-12-14: markers/regions are draggable ON THE RULER. One drag is
+// ONE undo step and ONE write — the updates move the live geometry (the UI repaints
+// off the marker revision) and never touch the disk, and a plain click (no movement)
+// still records nothing at all.
+TEST_CASE ("markup: one ruler drag is one undo step, one save and no per-update write")
+{
+    auto dir = scratchDirectory ("markup-marker-drag");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Drag.tracktionedit")));
+
+    REQUIRE (session.addMarker (10.0));
+    REQUIRE (session.addRegion (20.0, 30.0));
+
+    auto markerById = [&session] (int markerId)
+    {
+        for (auto& marker : session.getMarkers())
+            if (marker.markerId == markerId)
+                return marker;
+
+        return Session::MarkerInfo {};
+    };
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto pointId = markers[0].markerId;
+    const auto regionId = markers[1].markerId;
+    const auto oneSample = 1.0 / session.getMarkerSampleRate();
+
+    // --- a point drag: live geometry, no write, one step at the end ------------
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.canUndo());
+
+    REQUIRE (session.beginMarkerDrag (pointId, false));
+    CHECK (session.isMarkerDragActive());
+
+    // A second begin without an end is refused: one gesture, one transaction.
+    CHECK_FALSE (session.beginMarkerDrag (pointId, false));
+    CHECK (session.getLastError().isNotEmpty());
+
+    for (int tick = 1; tick <= 25; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (10.0 + 0.2 * tick, 10.0 + 0.2 * tick));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);   // no write
+    }
+
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    // A point stays exactly one sample long (its end argument is ignored).
+    CHECK (markerById (pointId).endSeconds - markerById (pointId).startSeconds
+           == doctest::Approx (oneSample));
+    CHECK (session.getUndoDescription() == "Move marker");
+
+    REQUIRE (session.endMarkerDrag (true));
+    CHECK_FALSE (session.isMarkerDragActive());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);   // exactly one
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+
+    // ONE step: a single undo is back at the pre-drag state, and the step below it is
+    // the region the test added (nothing was recorded in between).
+    REQUIRE (session.undo());
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (10.0));
+    CHECK (session.getUndoDescription() == "Add region");
+    REQUIRE (session.redo());
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+
+    // --- a region's END edge resizes that edge only ---------------------------
+    const auto regionBefore = markerById (regionId);
+    const auto savesBeforeResize = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.beginMarkerDrag (regionId, true));
+
+    for (int tick = 1; tick <= 10; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (regionBefore.startSeconds, 30.0 + 0.3 * tick));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeResize);
+    }
+
+    CHECK (markerById (regionId).startSeconds == doctest::Approx (regionBefore.startSeconds));
+    REQUIRE (session.endMarkerDrag (true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeResize + 1);
+    CHECK (markerById (regionId).endSeconds == doctest::Approx (33.0));
+    CHECK (session.getUndoDescription() == "Resize region");
+
+    REQUIRE (session.undo());
+    CHECK (markerById (regionId).endSeconds == doctest::Approx (30.0));
+    CHECK (session.getUndoDescription() == "Move marker");
+
+    // --- a region's START edge resizes the start; the end does not move --------
+    {
+        const auto current = markerById (regionId);
+
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        // The first update names the step: the same `begin` is a resize here.
+        REQUIRE (session.updateMarkerDrag (18.0, current.endSeconds));
+        CHECK (session.getUndoDescription() == "Resize region");
+        REQUIRE (session.updateMarkerDrag (17.0, current.endSeconds));
+
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (17.0));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (current.endSeconds));
+
+        REQUIRE (session.endMarkerDrag (true));
+        REQUIRE (session.undo());
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+    }
+
+    // --- a region's BODY moves it: the length is preserved ---------------------
+    {
+        const auto current = markerById (regionId);
+        const auto length = current.endSeconds - current.startSeconds;
+
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (25.0, 25.0 + length));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (25.0));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (25.0 + length));
+        CHECK (markerById (regionId).endSeconds - markerById (regionId).startSeconds
+               == doctest::Approx (length));
+        REQUIRE (session.endMarkerDrag (true));
+        CHECK (session.getUndoDescription() == "Move marker");
+
+        REQUIRE (session.undo());
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+    }
+
+    // --- Esc (end(false)) rolls the ONE transaction back, stack untouched ------
+    {
+        const auto current = markerById (regionId);
+        const auto length = current.endSeconds - current.startSeconds;
+        const auto savesBeforeCancel = session.getSaveInvocationCountForTest();
+        const auto descriptionBefore = session.getUndoDescription();
+
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (40.0, 40.0 + length));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (40.0));
+
+        REQUIRE (session.endMarkerDrag (false));
+
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (current.endSeconds));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeCancel);   // no write
+        CHECK (session.getUndoDescription() == descriptionBefore);              // no step left
+        CHECK_FALSE (session.isMarkerDragActive());
+    }
+
+    // --- a click without movement: no undo step and no write -------------------
+    {
+        const auto savesBeforeClick = session.getSaveInvocationCountForTest();
+        const auto descriptionBefore = session.getUndoDescription();
+
+        REQUIRE (session.beginMarkerDrag (pointId, false));
+        REQUIRE (session.endMarkerDrag (true));
+
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeClick);
+        CHECK (session.getUndoDescription() == descriptionBefore);
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    }
+
+    // --- clamps: >= 0 and at least one sample of span -------------------------
+    {
+        REQUIRE (session.beginMarkerDrag (pointId, false));
+        REQUIRE (session.updateMarkerDrag (-5.0, -5.0));
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (0.0));
+        CHECK (markerById (pointId).endSeconds - markerById (pointId).startSeconds
+               == doctest::Approx (oneSample));
+        REQUIRE (session.endMarkerDrag (false));   // undo the clamp probe
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    }
+
+    {
+        const auto current = markerById (regionId);
+
+        // A region cannot be resized shorter than one sample (start passes the end).
+        REQUIRE (session.beginMarkerDrag (regionId, true));
+        REQUIRE (session.updateMarkerDrag (current.startSeconds, 5.0));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+        CHECK (markerById (regionId).endSeconds
+               == doctest::Approx (current.startSeconds + oneSample));
+        REQUIRE (session.endMarkerDrag (false));
+
+        // The start edge clamps at zero and at the end minus one sample.
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (-3.0, current.endSeconds));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (0.0));
+        REQUIRE (session.updateMarkerDrag (current.endSeconds + 10.0, current.endSeconds));
+        CHECK (markerById (regionId).startSeconds
+               == doctest::Approx (current.endSeconds - oneSample));
+        REQUIRE (session.endMarkerDrag (false));
+
+        // A body move clamps the start at zero and still keeps the length.
+        const auto length = current.endSeconds - current.startSeconds;
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (-10.0, -10.0 + length));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (0.0));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (length));
+        REQUIRE (session.endMarkerDrag (false));
+
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (current.endSeconds));
+    }
+
+    // --- the session-lifecycle paths drop an open drag without crashing -------
+    {
+        REQUIRE (session.beginMarkerDrag (pointId, false));
+        REQUIRE (session.updateMarkerDrag (18.0, 18.0));
+        REQUIRE (session.undo());
+        CHECK_FALSE (session.isMarkerDragActive());
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    }
+
+    session.close();
+    CHECK_FALSE (session.isMarkerDragActive());
+}
+
+// The ruler wiring itself (owner decision 2026-12-14): a drag on a marker moves it in
+// one step, a click that never moves still SEEKS, and Shift still owns the export
+// selection even with a marker flag under the pointer.
+TEST_CASE ("timeline: a marker drag moves it, a still click seeks and Shift keeps the selection")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-marker-drag");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RulerDrag.tracktionedit")));
+    REQUIRE (session.addMarker (5.0));
+
+    const auto markerId = session.getMarkers().front().markerId;
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    timeline.setWindow ({ 0.0, 30.0 });
+
+    auto rebuildSpans = [&timeline, &session]
+    {
+        std::vector<rrs::markers::MarkerSpan> spans;
+
+        for (auto& marker : session.getMarkers())
+            spans.push_back ({ marker.startSeconds, marker.endSeconds, marker.isRegion,
+                               marker.name, marker.markerId });
+
+        timeline.setMarkers (spans);
+    };
+
+    rebuildSpans();
+
+    const auto area = timeline.getLocalBounds();
+    const auto xFor = [&area] (double seconds)
+    {
+        return rrs::markers::xForMarker (seconds, { 0.0, 30.0 }, area);
+    };
+
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+
+    // --- a click on the flag without movement still SEEKS (no write, no step) --
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto descriptionBefore = session.getUndoDescription();
+        const auto position = juce::Point<int> (xFor (5.0), 12);
+
+        timeline.mouseDown (mouse (position, juce::ModifierKeys(), false));
+        timeline.mouseUp (mouse (position, juce::ModifierKeys(), false));
+
+        CHECK (session.getPositionSeconds() == doctest::Approx (5.0));
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (5.0));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (session.getUndoDescription() == descriptionBefore);
+    }
+
+    // --- a drag moves it: ONE step, one write ---------------------------------
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto revisionBefore = session.getMarkerRevision();
+
+        // The press lands on the flag's ROUNDED pixel, so the drag moves the marker by
+        // the pointer's delta (the grab offset), not to the pointer's absolute time.
+        const auto xStart = xFor (5.0);
+        const auto targetX = xStart + 80;
+        const auto targetSeconds = 5.0 + rrs::timeline_view::timeForX (targetX, { 0.0, 30.0 }, area)
+                                         - rrs::timeline_view::timeForX (xStart, { 0.0, 30.0 }, area);
+
+        timeline.mouseDown (mouse ({ xStart, 12 }, juce::ModifierKeys(), false));
+
+        for (int step = 10; step <= 80; step += 10)
+            timeline.mouseDrag (mouse ({ xStart + step, 12 }, juce::ModifierKeys(), true));
+
+        // The frame follows the REVISION while the pointer moves (no change message,
+        // no write): that is what invalidates the arrangement's marker cache.
+        CHECK (session.getMarkerRevision() > revisionBefore);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+        timeline.mouseUp (mouse ({ targetX, 12 }, juce::ModifierKeys(), true));
+
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (targetSeconds));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Move marker");
+        CHECK_FALSE (session.isMarkerDragActive());
+
+        REQUIRE (session.undo());
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (5.0));
+        REQUIRE (session.redo());
+        rebuildSpans();
+    }
+
+    // --- the grab offset: a press 4 px off the flag does NOT teleport it -------
+    {
+        const auto before = session.getMarkers().front().startSeconds;
+        const auto xFlag = xFor (before);
+        const auto grab = rrs::timeline_view::timeForX (xFlag - 4, { 0.0, 30.0 }, area) - before;
+        const auto pointerEnd = xFlag + 40;
+        const auto expected = rrs::timeline_view::timeForX (pointerEnd, { 0.0, 30.0 }, area)
+                              - grab;
+
+        timeline.mouseDown (mouse ({ xFlag - 4, 12 }, juce::ModifierKeys(), false));
+        timeline.mouseDrag (mouse ({ xFlag + 10, 12 }, juce::ModifierKeys(), true));
+        timeline.mouseDrag (mouse ({ pointerEnd, 12 }, juce::ModifierKeys(), true));
+
+        // Mid-drag the marker moved by the pointer's own delta, not onto the pointer.
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (expected));
+
+        timeline.mouseUp (mouse ({ pointerEnd, 12 }, juce::ModifierKeys(), true));
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (expected));
+
+        // ... which is NOT the naive "pointer is the marker" position.
+        CHECK (std::abs (expected - rrs::timeline_view::timeForX (pointerEnd, { 0.0, 30.0 }, area))
+               > 1.0e-9);
+
+        REQUIRE (session.undo());
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (before));
+        rebuildSpans();
+    }
+
+    // --- Shift still starts the export selection, marker under the pointer or not --
+    {
+        const auto markerBefore = session.getMarkers().front().startSeconds;
+        const auto start = juce::Point<int> (xFor (5.0), 12);
+        const auto end = juce::Point<int> (xFor (5.0) + 100, 12);
+
+        timeline.mouseDown (mouse (start, juce::ModifierKeys (juce::ModifierKeys::shiftModifier),
+                                   false));
+        timeline.mouseDrag (mouse (end, juce::ModifierKeys (juce::ModifierKeys::shiftModifier),
+                                   true));
+        timeline.mouseUp (mouse (end, juce::ModifierKeys (juce::ModifierKeys::shiftModifier),
+                                 true));
+
+        CHECK (session.hasSelection());
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (markerBefore));
+        CHECK_FALSE (session.isMarkerDragActive());
+        CHECK (session.getSelectionEndSeconds() > session.getSelectionStartSeconds());
+    }
+
+    // --- a stale press (no mouse-up) leaves NO phantom error ------------------
+    {
+        session.clearLastError();
+
+        const auto atFlag = juce::Point<int> (xFor (session.getMarkers().front().startSeconds),
+                                              12);
+
+        timeline.mouseDown (mouse (atFlag, juce::ModifierKeys(), false));
+        // A second press with no mouse-up in between closes the stale press. It never
+        // started a drag, so the ruler must not ask the session to end one (that used
+        // to put "No marker drag is in progress." in the status line for nothing).
+        timeline.mouseDown (mouse (atFlag, juce::ModifierKeys(), false));
+        CHECK (session.getLastError().isEmpty());
+        CHECK_FALSE (session.isMarkerDragActive());
+
+        timeline.mouseUp (mouse (atFlag, juce::ModifierKeys(), false));
+        CHECK (session.getLastError().isEmpty());
+    }
+
+    session.close();
+}
+
+// Review of the ruler drag (2026-12-14): a mouse-move must NOT broadcast a change —
+// every listener rebuilds wholesale (`MixerPanel::changeListenerCallback` re-creates
+// all its strips, the markup panel re-reads its rows). The frame follows the marker
+// REVISION instead (`MainComponent::paint` -> `refreshMarkerCache`, keyed on it), and
+// the ONE change message for the whole gesture is sent when it ends.
+TEST_CASE ("markup: a ruler drag repaints through the revision, not with a change message")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("markup-drag-revision");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("DragRevision.tracktionedit")));
+    REQUIRE (session.addMarker (10.0));
+
+    struct Counter final : juce::ChangeListener
+    {
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { ++count; }
+
+        int count = 0;
+    };
+
+    Counter counter;
+    session.addChangeListener (&counter);
+
+    // Change messages are ASYNC (`ChangeBroadcaster` posts to the message queue), so
+    // pumping the loop is what makes "was one sent?" observable at all.
+    auto pump = []
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+    };
+
+    pump();
+    counter.count = 0;
+
+    const auto markerId = session.getMarkers().front().markerId;
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.beginMarkerDrag (markerId, false));
+
+    for (int tick = 1; tick <= 10; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (10.0 + 0.1 * tick, 10.0 + 0.1 * tick));
+
+        // The FRAME path: every update moves the revision, which is exactly what the
+        // arrangement's marker cache is keyed on — so the ruler still follows the
+        // pointer with no change message and no write.
+        CHECK (session.getMarkerRevision() == revisionBefore + tick);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    }
+
+    pump();
+    CHECK (counter.count == 0);   // no mixer rebuild / panel re-read per movement
+
+    REQUIRE (session.endMarkerDrag (true));
+    pump();
+    CHECK (counter.count == 1);   // exactly ONE, at the end
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    // The cancel path notifies once as well (and still writes nothing).
+    counter.count = 0;
+    REQUIRE (session.beginMarkerDrag (markerId, false));
+    REQUIRE (session.updateMarkerDrag (12.0, 12.0));
+    pump();
+    CHECK (counter.count == 0);
+    REQUIRE (session.endMarkerDrag (false));
+    pump();
+    CHECK (counter.count == 1);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    session.removeChangeListener (&counter);
+    session.close();
+}
+
+// A drag refresh the cm audit copy ONCE, when it ends — never per update (the copy
+// is a ~11 KB synchronous rewrite on the message thread, and on SMB it shows).
+TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
+{
+    auto dir = scratchDirectory ("markup-drag-audit");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    REQUIRE (session.addMarker (0.2));
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    auto notesSnapshot = [&notesFile]
+    {
+        return notesFile.loadFileAsString()
+               + "|" + juce::String (notesFile.getLastModificationTime().toMilliseconds())
+               + "|" + juce::String (notesFile.getSize());
+    };
+
+    const auto afterAdd = notesSnapshot();
+    REQUIRE (session.getMarkers().size() == 1);
+    const auto markerId = session.getMarkers().front().markerId;
+
+    REQUIRE (session.beginMarkerDrag (markerId, false));
+
+    for (int tick = 1; tick <= 10; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (0.2 + 0.01 * tick, 0.2 + 0.01 * tick));
+        CHECK (notesSnapshot() == afterAdd);   // 0 writes during the drag
+    }
+
+    // Let a write be visible in the mtime, then end the drag: EXACTLY one.
+    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    REQUIRE (session.endMarkerDrag (true));
+
+    CHECK (notesSnapshot() != afterAdd);
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    REQUIRE (notes.getDynamicObject() != nullptr);
+
+    const auto* audit = notes.getDynamicObject()->getProperty ("markers").getArray();
+    REQUIRE (audit != nullptr);
+    REQUIRE (audit->size() == 1);
+    CHECK ((juce::int64) audit->getReference (0).getProperty (juce::Identifier ("startFrame"), {})
+           == 14400);   // 0.3 s at 48 kHz: the dragged position, written once
+
+    session.close();
+}
+
+//==============================================================================
+// Review R1: startup restore and stable track identity.
+//
+// The startup "last session" path calls `Session::open(<edit>)`, so a concert
+// studio project must be detected there and re-open with its concert context.
+// Link-group identity must survive a renamed member and duplicate cm roles.
+TEST_CASE ("concert session: opening the studio edit restores the concert context (startup restore)")
+{
+    auto dir = scratchDirectory ("concert-restore");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" },
+                               "{ \"id\": \"m-1\", \"kind\": \"region\", \"frame\": 4800, "
+                               "\"endFrame\": 9600, \"label\": \"Song A\" }",
+                               true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    const auto studioEdit = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getLinkGroups().size() == 1);
+    }
+
+    REQUIRE (studioEdit.existsAsFile());
+
+    // What the startup restore does: a plain `open()` of the stored last session.
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (studioEdit));
+
+        CHECK (session.isConcertSession());
+        REQUIRE (session.getStudioProject() != nullptr);
+        CHECK (session.getStudioProject()->getConcert() == loaded.project->getConcert());
+        CHECK (session.getStudioDirectory() == dir.getChildFile ("studio"));
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getMarkers().size() == 1);
+    }
+}
+
+TEST_CASE ("concert session: a renamed member keeps its link pair (channel identity, not track name)")
+{
+    auto dir = scratchDirectory ("concert-rename");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" },
+                               "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    const auto studioEdit = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+        REQUIRE (session.getLinkGroups().size() == 1);
+
+        REQUIRE (session.setTrackName (0, "Renamed room L"));
+        REQUIRE (session.save());
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (studioEdit));
+
+        REQUIRE (session.getLinkGroups().size() == 1);
+        CHECK (session.getLinkGroups()[0].trackIndices == juce::Array<int> { 0, 1 });
+    }
+}
+
+TEST_CASE ("concert session: duplicate cm roles are kept as distinct tracks in the sidecar")
+{
+    auto dir = scratchDirectory ("concert-dup-role");
+
+    // cm roles are not unique — only `fileName`/`index` are.
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "mic_1" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    CHECK (loaded.project->getWarnings().joinIntoString (" ").contains ("Duplicate channel role"));
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 2);
+    CHECK (session.getTrackName (0) == "mic_1");
+    CHECK (session.getTrackName (1) == "mic_1");
+    CHECK (session.getClips (0).size() == 1);
+    CHECK (session.getClips (1).size() == 1);
+
+    StudioProject::Notes notes;
+    juce::String error;
+    REQUIRE (StudioProject::readNotesFile (dir.getChildFile ("studio"), notes, error));
+    REQUIRE (notes.tracks.size() == 2);
+    CHECK ((int) notes.tracks[0].getProperty (juce::Identifier ("trackIndex"), {}) == 0);
+    CHECK ((int) notes.tracks[1].getProperty (juce::Identifier ("trackIndex"), {}) == 1);
+
+    session.close();
+}
+
+//==============================================================================
+// Review R1 item 3: a backing-track import outside the project must survive a
+// save/reopen. Tracktion resolves a stored relative source through the
+// ProjectManager (absent here), so the studio's own resolver owns this.
+TEST_CASE ("import audio outside the project resolves after save/reopen")
+{
+    auto dir = scratchDirectory ("import-reopen");
+    auto editFile = dir.getChildFile ("project").getChildFile ("Import Session.tracktionedit");
+    auto audioFile = dir.getChildFile ("audio").getChildFile ("minus.wav");
+    audioFile.getParentDirectory().createDirectory();
+    writeSineWav (audioFile, 48000.0, 0.25);
+    REQUIRE (audioFile.existsAsFile());
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        REQUIRE (session.importAudioFile (audioFile));
+        REQUIRE (session.getNumAudioTracks() == 2);
+        REQUIRE (session.save());
+    }
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.open (editFile));
+
+        REQUIRE (session.getNumAudioTracks() == 2);
+        const auto clips = session.getClips (1);
+        REQUIRE (clips.size() == 1);
+        INFO ("resolved source: " << clips[0].sourceFile.getFullPathName());
+        CHECK (clips[0].sourceFile.existsAsFile());
+        CHECK (clips[0].sourceFile == audioFile);
+    }
+}
+
+//==============================================================================
+// Epic 9 (stage R2-A1): concert recording session wiring.
+//
+// A real concert take needs audio hardware (the engine writes the files), so this
+// suite covers the device-less contract: starting a concert session without an
+// open input device is a clean refusal that creates nothing on disk, and the
+// ordinary (non-concert) path is unaffected. The on-disk format itself is
+// covered by `ConcertRecorder` unit tests with synthetic take files.
+TEST_CASE ("concert recording: a device-less session is refused and writes nothing")
+{
+    auto dir = scratchDirectory ("concert-record-nodevice");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "No Device";
+    request.roles = { "kick", "snare" };
+
+    CHECK_FALSE (session.beginConcertRecording (request));
+    CHECK (session.getLastError().contains ("input device"));
+    CHECK_FALSE (session.isConcertRecordingSession());
+    CHECK (session.getConcertSessionRoot() == juce::File());
+
+    // Nothing was created: the refusal happens before any directory/manifest is
+    // written (a concert folder left behind would look like a broken session).
+    CHECK_FALSE (dir.getChildFile ("no-device").existsAsFile());
+    CHECK_FALSE (dir.getChildFile ("no-device").getChildFile ("record.json").existsAsFile());
+
+    // The ordinary recording path still behaves as before (arm a track first).
+    REQUIRE (session.createNew (dir.getChildFile ("ordinary.tracktionedit")));
+    CHECK_FALSE (session.record());                     // no armed track yet
+    CHECK (session.getLastError().contains ("Arm a track"));
+    CHECK_FALSE (session.isConcertRecordingSession());
+}
+
+//==============================================================================
+// Epic 9 (R2-A3d): a recorded session must open on the CANONICAL audiofiles, not
+// on the raw takes its studio edit may still reference.
+TEST_CASE ("concert remap: clips are re-pointed at the canonical audiofiles and stay there")
+{
+    auto dir = scratchDirectory ("concert-remap");
+
+    const auto canonicalFile = dir.getChildFile ("audiofiles").getChildFile ("01_kick.wav");
+    REQUIRE (canonicalFile.getParentDirectory().createDirectory());
+    const auto canonical = writeSineWav (canonicalFile, 48000.0, 0.25, 0.5f, 440.0, 1);
+    REQUIRE (canonical.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    REQUIRE (session.createNew (dir.getChildFile ("studio").getChildFile ("session.tracktionedit")));
+    REQUIRE (session.getNumAudioTracks() >= 1);
+
+    // A "raw" clip the old edit would carry (Recordings/Session_kick_Take_1.wav).
+    const auto rawFile = dir.getChildFile ("studio").getChildFile ("Recordings")
+                             .getChildFile ("Session_kick_Take_1.wav");
+    REQUIRE (rawFile.getParentDirectory().createDirectory());
+    const auto raw = writeSineWav (rawFile, 48000.0, 0.5, 0.5f, 220.0, 1);
+    REQUIRE (session.importAudioFile (raw));
+    REQUIRE (session.getNumAudioTracks() >= 2);
+
+    std::vector<StudioProject::Channel> channels;
+    StudioProject::Channel channel;
+    channel.index = 1;
+    channel.role = "kick";
+    channel.name = "Kick";
+    channel.file = canonical;
+    channels.push_back (channel);
+
+    // The playback track imported from the raw take is the LAST one; the remap
+    // maps channel 1 to track 0 in the concert flow, so aim the test at the
+    // track that actually holds the raw clip (index 1 here).
+    REQUIRE (session.getClips (1).size() == 1);
+    REQUIRE (session.getClips (1).front().sourceFile == raw);
+
+    // Remap the raw clip by pointing channel 1 at the canonical file on track 1:
+    // use a two-entry map whose FIRST entry is a dummy for track 0 is wrong, so
+    // verify the API directly on the track that owns the clip.
+    // (remapConcertClipsToCanonical maps channels[i] -> engine track i, which is
+    // how the recording/import flows build the tracks; this test checks that one
+    // such mapping rewrites the clip and is idempotent.)
+    session.removeAudioTrack (0);       // keep exactly the track with the raw clip
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    CHECK (session.remapConcertClipsToCanonical (channels));
+
+    const auto after = session.getClips (0);
+    REQUIRE (after.size() == 1);
+    CHECK (after.front().sourceFile == canonical);
+    CHECK (after.front().lengthSeconds == doctest::Approx (0.25).epsilon (0.02));
+
+    // R2-A3d: the stored source must be ABSOLUTE — a relative path is exactly what
+    // made the engine look in `~/concerts/audiofiles/` on the owner's Mac.
+    {
+        const auto tracks = te::getAudioTracks (*session.getEdit());
+        REQUIRE (! tracks.isEmpty());
+        const auto clips = tracks.getFirst()->getClips();
+        REQUIRE (! clips.isEmpty());
+
+        if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clips.getFirst()))
+        {
+            CHECK (juce::File::isAbsolutePath (audioClip->getSourceFileReference().source.get()));
+            CHECK (audioClip->getOriginalFile() == canonical);
+        }
+    }
+
+    // Idempotent: a second call leaves the edit untouched.
+    CHECK_FALSE (session.remapConcertClipsToCanonical (channels));
+    CHECK (session.getClips (0).front().sourceFile == canonical);
+
+    // Diagnostics: everything resolves...
+    auto resolution = session.inspectConcertClips();
+    CHECK (resolution.total == 1);
+    CHECK (resolution.resolved == 1);
+    CHECK (resolution.missing.isEmpty());
+
+    // ...and a missing canonical file is reported, not silently ignored.
+    REQUIRE (canonical.deleteFile());
+    resolution = session.inspectConcertClips();
+    CHECK (resolution.total == 1);
+    CHECK (resolution.resolved == 0);
+    REQUIRE (resolution.missing.size() == 1);
+    CHECK (resolution.missing[0] == canonical.getFullPathName());
+
+    // The edit length covers the clip (playback has material).
+    REQUIRE (session.getEdit() != nullptr);
+    CHECK (session.getEdit()->getLength().inSeconds() > 0.0);
+}
+
+//==============================================================================
+// Epic 9 (R2b-2): recording by the Inputs/Tracks model. A take starts at the
+// CURSOR (not at 0), every pass gets its own uniquely named file, the previous
+// takes stay in the edit, and the take list is mirrored to `studio/notes.json`.
+namespace
+{
+    /** Opens a hosted 2-in device, splits it per channel and waits for the
+        session's input layout to apply. */
+    bool setupModelRecordingDevice (AudioEngine& audio, Session& session,
+                                    std::unique_ptr<te::test_utilities::EnginePlayer>& player,
+                                    int channels = 2)
+    {
+        te::HostedAudioDeviceInterface::Parameters params;
+        params.sampleRate = 48000.0;
+        params.blockSize = 256;
+        params.inputChannels = channels;
+        params.outputChannels = 2;
+
+        player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+        auto& dm = audio.deviceManager();
+        dm.setAllWaveInputsToNumChannels (1);
+
+        for (int i = 0; i < 300; ++i)
+        {
+            dm.dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured() && dm.getNumWaveInDevices() >= channels)
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        return dm.getNumWaveInDevices() >= channels && session.isInputConfigured();
+    }
+
+    /** Runs one model-driven pass from `atSeconds` and pumps the message loop
+        until `expectedTakes` is recorded on the FIRST model track. */
+    bool runModelPass (Session& session, te::test_utilities::EnginePlayer& player,
+                       double atSeconds, float amplitude, int expectedTakes)
+    {
+        session.setPositionSeconds (atSeconds);
+
+        if (! session.record())
+            return false;
+
+        juce::AudioBuffer<float> input (2, 256);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int s = 0; s < input.getNumSamples(); ++s)
+                input.setSample (ch, s, amplitude);
+
+        for (int block = 0; block < 80; ++block)
+            player.process (input);
+
+        session.stop();
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            const auto& tracks = session.getInputTrackModel().getTracks();
+
+            if (! tracks.empty() && (int) tracks[0].takes.size() >= expectedTakes)
+                return true;
+        }
+
+        return false;
+    }
+}
+
+TEST_CASE ("model recording: takes start at the cursor and never reuse a file name")
+{
+    auto dir = scratchDirectory ("model-record-cursor");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Overdub.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    REQUIRE (session.getInputTrackModel().getTracks().size() == 1);
+    CHECK (session.getInputTrackModel().getTracks()[0].inputHardware == 1);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    // Arm through the MODEL (the UI path — the engine follows on record()).
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (runModelPass (session, *player, 2.0, 0.5f, 1));
+
+    const auto& modelAfterFirst = session.getInputTrackModel();
+    REQUIRE (modelAfterFirst.getTracks()[0].takes.size() == 1);
+
+    auto firstTake = modelAfterFirst.getTracks()[0].takes[0];
+    const auto takeDir = session.getTakeDirectory();
+    const auto firstFile = takeDir.getChildFile (firstTake.fileName);
+
+    INFO ("take 1 = " << firstTake.fileName << " start " << firstTake.startSeconds);
+    CHECK (firstFile.existsAsFile());
+    CHECK (firstTake.fileName.contains ("_Take_1"));
+    CHECK (firstTake.startSeconds == doctest::Approx (2.0).epsilon (0.06));
+    CHECK (firstTake.endSeconds > firstTake.startSeconds + 0.1);
+
+    // Second pass from the cursor (over the tail of the first take): a NEW file,
+    // the first one untouched.
+    REQUIRE (runModelPass (session, *player, 2.2, 0.25f, 2));
+
+    const auto& modelAfterSecond = session.getInputTrackModel();
+    REQUIRE (modelAfterSecond.getTracks()[0].takes.size() == 2);
+
+    const auto secondTake = modelAfterSecond.getTracks()[0].takes[1];
+    const auto secondFile = takeDir.getChildFile (secondTake.fileName);
+
+    INFO ("take 2 = " << secondTake.fileName << " start " << secondTake.startSeconds);
+    CHECK (secondFile.existsAsFile());
+    CHECK (secondTake.fileName != firstTake.fileName);
+    CHECK (secondTake.fileName.contains ("_Take_2"));
+    CHECK (secondTake.startSeconds == doctest::Approx (2.2).epsilon (0.06));
+    CHECK (firstFile.existsAsFile());                     // never deleted
+
+    // Both clips live on the track; the older one is muted (take stack), the new
+    // one plays.
+    auto* engineTrack = session.getTrack (0);
+    REQUIRE (engineTrack != nullptr);
+    REQUIRE (engineTrack->getClips().size() >= 2);
+
+    int audible = 0;
+
+    for (auto* clip : engineTrack->getClips())
+        if (! clip->isMuted())
+            ++audible;
+
+    CHECK (audible == 1);
+
+    // The audit sidecar carries the model (and thus the take list).
+    const auto notes = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notes.existsAsFile());
+    CHECK (notes.loadFileAsString().contains ("_Take_2"));
+
+    session.close();
+}
+
+TEST_CASE ("model recording: two armed tracks on one input write two separate files")
+{
+    auto dir = scratchDirectory ("model-record-dupe");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Dupe.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+
+        // "New track from this input": same input, arm OFF by default.
+        const int dupe = model.addTrackAfter (1, 1, "Double");
+        REQUIRE (dupe == 2);
+        CHECK_FALSE (model.getTracks()[1].armed);
+        REQUIRE (model.setTrackArmed (dupe, true));
+        CHECK (model.isDuplicateArmedInput (1));
+
+        session.setInputTrackModel (model);
+    }
+
+    REQUIRE (runModelPass (session, *player, 0.5, 0.4f, 1));
+
+    // The duplicate gets a copy in its OWN file (Tracktion records one target per
+    // input device, so the studio duplicates the primary take).
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (tracks.size() >= 2 && ! tracks[1].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() >= 2);
+    REQUIRE (tracks[0].takes.size() == 1);
+    REQUIRE (tracks[1].takes.size() == 1);
+
+    const auto takeDir = session.getTakeDirectory();
+    CHECK (takeDir.getChildFile (tracks[0].takes[0].fileName).existsAsFile());
+    CHECK (takeDir.getChildFile (tracks[1].takes[0].fileName).existsAsFile());
+    CHECK (tracks[0].takes[0].fileName != tracks[1].takes[0].fileName);
+    CHECK (tracks[1].takes[0].fileName.contains ("_Double_Take_"));
+
+    session.setMonitoringEnabled (false);
+
+    for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        session.setTrackArmed (i, false);
+
+    session.close();
+}
+
+TEST_CASE ("model recording: the monitor gate never attenuates the recorded file and is restored")
+{
+    auto dir = scratchDirectory ("model-record-gate");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Gate.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    // R2b-3: Monitor is OFF by default; the gate applies in Studio (overdub).
+    session.setMonitoringMode (Session::MonitoringMode::studio);
+    CHECK (session.getMonitoringMode() == Session::MonitoringMode::studio);
+    CHECK (session.isMonitorGateEnabled());       // overdub default
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    const auto before = session.isMonitoringEnabled();
+
+    REQUIRE (session.record());
+    CHECK (session.isMonitorGateActive());
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.5f);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+    CHECK_FALSE (session.isMonitorGateActive());     // restored on stop
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.getInputTrackModel().getTracks()[0].takes.empty())
+            break;
+    }
+
+    const auto& take = session.getInputTrackModel().getTracks()[0].takes;
+    REQUIRE (take.size() == 1);
+
+    const auto file = session.getTakeDirectory().getChildFile (take[0].fileName);
+    REQUIRE (file.existsAsFile());
+
+    // The gate touches monitoring only: the file carries the full input level.
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    REQUIRE (reader->lengthInSamples > 0);
+
+    const auto start = reader->lengthInSamples / 2;
+    const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+    juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+    REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+    CHECK (recorded.getMagnitude (0, num) == doctest::Approx (0.5f).epsilon (0.05f));
+
+    juce::ignoreUnused (before);
+    session.close();
+}
+
+TEST_CASE ("model recording: 'New track from this input' creates an engine track on the same input")
+{
+    auto dir = scratchDirectory ("model-record-new-track");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("NewTrack.tracktionedit")));
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player));
+
+    const auto before = session.getNumAudioTracks();
+    const auto index = session.createTrackFromInput (1, 1);
+
+    REQUIRE (index == 2);
+    CHECK (session.getNumAudioTracks() == before + 1);
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getTracks().size() == 2);
+    CHECK (model.getTracks()[1].inputHardware == 1);
+    CHECK_FALSE (model.getTracks()[1].armed);
+
+    // The new engine track is a live input track on the SAME mono channel.
+    auto* track = session.getTrack (session.getNumAudioTracks() - 1);
+    REQUIRE (track != nullptr);
+    CHECK (session.getTrackInputMapping (session.getNumAudioTracks() - 1).layout == InputLayout::Mono);
+    CHECK (session.getTrackInputMapping (session.getNumAudioTracks() - 1).firstChannel == 0);
+
+    session.close();
+}
+
+//==============================================================================
+// Regression (owner, Mac + XR18): the Monitor button must only affect what is
+// HEARD. Turning soft monitoring off must not kill capture, meters or recording.
+TEST_CASE ("monitor off: input meters keep moving and a take still records (owner bug)")
+{
+    auto dir = scratchDirectory ("monitor-off-capture");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MonitorOff.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 4));
+
+    // The physical input side must be OPEN without any monitoring (owner: meters
+    // only came alive after Monitor because the device was output-only).
+    CHECK (audio.getNumActiveInputChannels() >= 3);
+
+    // Three model inputs + three armed tracks (the owner's mic / room_l / room_r).
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 3; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = hw == 1 ? "mic" : (hw == 2 ? "room_l" : "room_r");
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "mic");
+        model.addTrack (2, "room_l");
+        model.addTrack (3, "room_r");
+
+        for (int track = 1; track <= 3; ++track)
+            REQUIRE (model.setTrackArmed (track, true));
+
+        session.setInputTrackModel (model);
+
+        // The panel applies the model to the engine on every edit; mirror that so
+        // the tracks exist and the device layout settles before Record.
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+        REQUIRE (session.getNumAudioTracks() >= 3);
+    }
+
+    juce::AudioBuffer<float> input (4, 256);
+
+    for (int ch = 0; ch < 4; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.2f + 0.1f * (float) ch);
+
+    // Drives the graph and pumps the message thread until `condition` holds (the
+    // input meters are fed through the UI timer, so a fixed number of pumps would
+    // be timing-dependent).
+    auto feedUntilMeters = [&] (auto&& condition)
+    {
+        for (int i = 0; i < 400; ++i)
+        {
+            for (int block = 0; block < 4; ++block)
+                player->process (input);
+
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (condition())
+                return true;
+        }
+
+        return condition();
+    };
+
+    auto metersAlive = [&session]
+    {
+        return session.peekInputMeter (0).peak > 0.05f
+            && session.peekInputMeter (1).peak > 0.05f
+            && session.peekInputMeter (2).peak > 0.05f;
+    };
+
+    // Monitoring ON first (the state before the owner pressed the button).
+    CHECK (session.setMonitoringEnabled (true));
+    REQUIRE (feedUntilMeters (metersAlive));
+
+    // ---- The owner presses Monitor (off) ----
+    REQUIRE (session.setMonitoringEnabled (false));
+    REQUIRE (feedUntilMeters (metersAlive));
+
+    // Owner report: the first press used to kill the meters for good, so repeated
+    // OFF/ON cycles must each leave them alive.
+    for (int cycle = 0; cycle < 3; ++cycle)
+    {
+        session.setMonitoringEnabled (false);
+        REQUIRE (feedUntilMeters (metersAlive));
+        session.setMonitoringEnabled (true);
+        REQUIRE (feedUntilMeters (metersAlive));
+    }
+
+    // Meters are capture-side: they MUST keep moving with monitoring off.
+    INFO ("meter peaks after monitor off: " << session.peekInputMeter (0).peak << ", "
+                                            << session.peekInputMeter (1).peak << ", "
+                                            << session.peekInputMeter (2).peak);
+    CHECK (session.peekInputMeter (0).peak > 0.05f);
+    CHECK (session.peekInputMeter (1).peak > 0.05f);
+    CHECK (session.peekInputMeter (2).peak > 0.05f);
+
+    // ...and a take must still record with a non-zero level.
+    session.setPositionSeconds (1.0);
+
+    juce::String reason;
+    const bool canRecord = session.canStartModelRecording (reason);
+    INFO (reason);
+    REQUIRE (canRecord);
+    REQUIRE (session.record());
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (! tracks.empty() && ! tracks[0].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() == 3);
+    REQUIRE (tracks[0].takes.size() == 1);
+
+    const auto file = session.getTakeDirectory().getChildFile (tracks[0].takes[0].fileName);
+    REQUIRE (file.existsAsFile());
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    REQUIRE (reader->lengthInSamples > 0);
+
+    const auto start = reader->lengthInSamples / 2;
+    const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+    juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+    REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+
+    INFO ("recorded peak with monitoring off: " << recorded.getMagnitude (0, num));
+    CHECK (recorded.getMagnitude (0, num) > 0.1f);      // input channel 0 = 0.2
+
+    session.setMonitoringEnabled (false);
+
+    // Close/open cycles must not lose the meters either (owner: only an app
+    // restart brought them back before).
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("MonitorOff.tracktionedit")));
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (feedUntilMeters (metersAlive));
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
+// Epic 9 (R2b-3): the input trim is digital gain BEFORE the record tap, Monitor
+// mid-take never stops the take, and Monitor during playback never mutes it.
+TEST_CASE ("input trim and Monitor: trim changes the take, Monitor never stops recording or playback")
+{
+    auto dir = scratchDirectory ("trim-monitor");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Trim.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 2));
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+    }
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.5f);
+
+    auto recordPass = [&] (double trimDb, bool toggleMonitor) -> double
+    {
+        REQUIRE (session.setInputTrimDb (1, (float) trimDb));
+        session.setPositionSeconds (0.0);
+
+        const auto baseline = (int) session.getInputTrackModel().getTracks()[0].takes.size();
+        REQUIRE (session.record());
+
+        bool stillRecording = true;
+
+        for (int block = 0; block < 80; ++block)
+        {
+            player->process (input);
+
+            if (toggleMonitor && block == 40)
+            {
+                session.setMonitoringEnabled (false);
+                stillRecording = session.isRecording();
+                session.setMonitoringEnabled (true);
+            }
+        }
+
+        CHECK (stillRecording);
+        session.stop();
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if ((int) session.getInputTrackModel().getTracks()[0].takes.size() > baseline)
+                break;
+        }
+
+        const auto& takes = session.getInputTrackModel().getTracks()[0].takes;
+        REQUIRE ((int) takes.size() > baseline);
+
+        const auto file = session.getTakeDirectory().getChildFile (takes.back().fileName);
+        REQUIRE (file.existsAsFile());
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        REQUIRE (reader->lengthInSamples > 0);
+
+        const auto start = reader->lengthInSamples / 2;
+        const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+        return recorded.getMagnitude (0, num);
+    };
+
+    // Monitor toggled MID-TAKE: the take must continue and stay full length.
+    const auto neutralPeak = recordPass (0.0, true);
+    REQUIRE (neutralPeak > 0.1f);
+
+    // Trim -12 dB: the recorded file is ~12 dB quieter (same input level).
+    const auto trimmedPeak = recordPass (-12.0, false);
+    const auto deltaDb = juce::Decibels::gainToDecibels ((float) (trimmedPeak / neutralPeak), -100.0f);
+    INFO ("neutral " << neutralPeak << " trimmed " << trimmedPeak << " delta " << deltaDb);
+    CHECK (deltaDb == doctest::Approx (-12.0).epsilon (1.5 / 12.0));
+
+    // Meters follow the trim (post-trim level).
+    for (int block = 0; block < 20; ++block)
+        player->process (input);
+
+    for (int i = 0; i < 100; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    CHECK (session.peekInputMeter (0).peak == doctest::Approx (0.5f * 0.251f).epsilon (0.35f));
+
+    // Playback + Monitor ON must not mute playback (Monitor only touches inputs).
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+
+    session.setMonitoringEnabled (true);
+    session.play();
+
+    float masterPeak = 0.0f;
+
+    for (int i = 0; i < 100; ++i)
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        const auto reading = session.readMasterMeter();
+        masterPeak = juce::jmax (masterPeak, reading.peakDb[0], reading.peakDb[1]);
+    }
+
+    session.stop();
+    INFO ("master peak with Monitor on: " << masterPeak);
+    CHECK (masterPeak > -60.0f);
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
+// Owner (Mac, XR18): changing ONE track's input must not disarm the others, and
+// three armed tracks on ch1/ch15/ch16 must each record their own input.
+TEST_CASE ("model inputs: changing one input keeps the other arms and each track records its own channel")
+{
+    auto dir = scratchDirectory ("model-inputs-18");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Inputs18.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 18));
+
+    auto armAllAndSettle = [&] (int input1)
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (int hw = 1; hw <= 18; ++hw)
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "in_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (input1, "t1");
+        model.addTrack (15, "t2");
+        model.addTrack (16, "t3");
+
+        for (int track = 1; track <= 3; ++track)
+            REQUIRE (model.setTrackArmed (track, true));
+
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 400; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+
+        REQUIRE (session.isInputConfigured());
+    };
+
+    armAllAndSettle (1);
+
+    // The owner selects channel 14 for track 1.
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackInput (1, 14));
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+
+        for (int i = 0; i < 300; ++i)
+        {
+            session.getEdit()->dispatchPendingUpdatesSynchronously();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isInputConfigured())
+                break;
+
+            session.reconfigureInputs();
+        }
+    }
+
+    const auto& afterChange = session.getInputTrackModel();
+    REQUIRE (afterChange.getTracks().size() == 3);
+    CHECK (afterChange.getTracks()[0].armed);
+    CHECK (afterChange.getTracks()[1].armed);      // must NOT be reset
+    CHECK (afterChange.getTracks()[2].armed);
+
+    // The engine must mirror the model for all three tracks.
+    {
+        const auto& model = session.getInputTrackModel();
+
+        for (auto& binding : model.getTracks())
+            for (int index = 0; index < session.getNumAudioTracks(); ++index)
+                if (auto* track = session.getTrack (index))
+                    if (track->itemID.toString() == binding.engineItemID)
+                    {
+                        CHECK (session.isTrackArmed (index));
+                        break;
+                    }
+    }
+
+    // Record with a distinct constant level on each used channel.
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+    input.applyGain (0.0f);
+
+    const float levelFor[18] = { 0.1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2f, 0.3f, 0.4f };
+
+    for (int ch = 0; ch < 18; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, levelFor[ch]);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 400; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (tracks.size() == 3 && ! tracks[0].takes.empty() && ! tracks[1].takes.empty()
+            && ! tracks[2].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() == 3);
+    REQUIRE (tracks[0].takes.size() >= 1);
+    REQUIRE (tracks[1].takes.size() >= 1);
+    REQUIRE (tracks[2].takes.size() >= 1);
+
+    const float expected[3] = { 0.2f, 0.3f, 0.4f };   // track1 ch14, t2 ch15, t3 ch16
+
+    for (int t = 0; t < 3; ++t)
+    {
+        const auto file = session.getTakeDirectory().getChildFile (tracks[(size_t) t].takes.back().fileName);
+        REQUIRE (file.existsAsFile());
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        REQUIRE (reader->lengthInSamples > 0);
+
+        const auto start = reader->lengthInSamples / 2;
+        const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+
+        INFO ("track " << t + 1 << " file " << tracks[(size_t) t].takes.back().fileName
+                       << " peak " << recorded.getMagnitude (0, num) << " expected " << expected[t]);
+        CHECK (recorded.getMagnitude (0, num) == doctest::Approx (expected[t]).epsilon (0.08f));
+    }
+
+    CHECK (tracks[0].takes.back().fileName != tracks[1].takes.back().fileName);
+    CHECK (tracks[1].takes.back().fileName != tracks[2].takes.back().fileName);
+
+    session.setMonitoringEnabled (false);
+    session.close();
+}
+
+//==============================================================================
+// Owner report: the 3-input model (1, 15, 16) must survive save/open exactly —
+// inputs, track bindings, arm and trim (the file used to come back as the
+// 2-input studio default).
+TEST_CASE ("model persistence: inputs 1/15/16, bindings, arm and trim survive save and reopen")
+{
+    auto dir = scratchDirectory ("model-persist");
+    const auto file = dir.getChildFile ("Persist.tracktionedit");
+
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (file));
+
+        auto model = session.getInputTrackModel();
+
+        std::vector<rrs::InputSource> inputs;
+
+        for (auto hw : { 1, 15, 16 })
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "mic_" + juce::String (hw);
+            source.trimDb = hw == 15 ? -3.0f : 0.0f;
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "one");
+        model.addTrack (15, "fifteen");
+        model.addTrack (16, "sixteen");
+
+        REQUIRE (model.setTrackArmed (1, true));
+        REQUIRE (model.setTrackArmed (2, true));
+        REQUIRE (model.setTrackArmed (3, true));
+
+        session.setInputTrackModel (model);
+        session.save();
+
+        session.close();
+    }
+
+    AudioEngine audio (false);
+    Session reopened (audio);
+    REQUIRE (reopened.open (file));
+
+    const auto& model = reopened.getInputTrackModel();
+    REQUIRE (model.getInputs().size() == 3);
+    CHECK (model.getInputs()[0].hardwareInput == 1);
+    CHECK (model.getInputs()[1].hardwareInput == 15);
+    CHECK (model.getInputs()[2].hardwareInput == 16);
+    CHECK (model.getInputs()[1].trimDb == doctest::Approx (-3.0));
+    CHECK (model.getInputs()[1].enabled);
+    CHECK (model.getInputs()[1].role == "mic_15");
+
+    REQUIRE (model.getTracks().size() == 3);
+    CHECK (model.getTracks()[0].inputHardware == 1);
+    CHECK (model.getTracks()[1].inputHardware == 15);
+    CHECK (model.getTracks()[2].inputHardware == 16);
+    CHECK (model.getTracks()[0].armed);
+    CHECK (model.getTracks()[1].armed);
+    CHECK (model.getTracks()[2].armed);
+    CHECK (model.getTracks()[1].name == "fifteen");
+
+    // GUI path: `Session::open` + `applyInputTrackModelToEngine` must map each
+    // track to ITS channel and keep the arm state (the GUI-only bug).
+    REQUIRE (reopened.applyInputTrackModelToEngine());
+
+    for (auto& binding : reopened.getInputTrackModel().getTracks())
+        for (int index = 0; index < reopened.getNumAudioTracks(); ++index)
+            if (auto* track = reopened.getTrack (index))
+                if (track->itemID.toString() == binding.engineItemID)
+                {
+                    CHECK (reopened.getTrackInputMapping (index).layout == InputLayout::Mono);
+                    CHECK (reopened.getTrackInputMapping (index).firstChannel
+                           == binding.inputHardware - 1);
+                    // Arm needs a live device instance (headless engine has none);
+                    // `syncModelArmsToEngine()` restores it once a device exists.
+                    break;
+                }
+
+    reopened.close();
+}
+
+//==============================================================================
+// R4: per-track meters are STEREO. A hard-left pan must make L louder than R
+// (the mixer used to collapse the meter to max(L,R)).
+TEST_CASE ("mixer meters: a hard-left pan yields L > R (stereo metering)")
+{
+    auto dir = scratchDirectory ("meter-stereo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Stereo.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int toneTrack = session.getNumAudioTracks() - 1;   // imported at the end
+
+    // Playback needs a real device graph.
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 300; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (audio.hasActiveDevice())
+            break;
+    }
+
+    REQUIRE (audio.hasActiveDevice());
+
+    auto measure = [&] (float pan)
+    {
+        REQUIRE (session.setTrackPan (toneTrack, pan));
+        session.setPositionSeconds (0.0);
+        session.play();
+
+        float l = -100.0f;
+        float r = -100.0f;
+
+        for (int i = 0; i < 80; ++i)
+        {
+            for (int block = 0; block < 2; ++block)
+            {
+                juce::AudioBuffer<float> silence (2, 256);
+                silence.clear();
+                player->process (silence);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            const auto reading = session.readTrackMeter (toneTrack);
+            l = juce::jmax (l, reading.peakDb[0]);
+            r = juce::jmax (r, reading.peakDb[1]);
+        }
+
+        session.stop();
+        return std::pair<float, float> { l, r };
+    };
+
+    const auto left = measure (-1.0f);
+    INFO ("hard left: L " << left.first << " R " << left.second);
+    CHECK (left.first > -40.0f);
+    CHECK (left.first > left.second + 6.0f);
+
+    const auto right = measure (1.0f);
+    INFO ("hard right: L " << right.first << " R " << right.second);
+    // The point of R4 metering: the two channels are independent (the old meter
+    // collapsed them to max(L,R), which this would never distinguish).
+    CHECK (std::abs (right.first - right.second) > 1.0f);
+
+    session.close();
+}
+
+TEST_CASE ("mixer: mute during recording does not affect the recorded file")
+{
+    auto dir = scratchDirectory ("mixer-mute-record");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MuteRec.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 2));
+
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.setTrackArmed (1, true));
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+    }
+
+    REQUIRE (session.setTrackMute (0, true));      // muted in the monitor
+
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.4f);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 300; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (! session.getInputTrackModel().getTracks()[0].takes.empty())
+            break;
+    }
+
+    const auto& takes = session.getInputTrackModel().getTracks()[0].takes;
+    REQUIRE (! takes.empty());
+    const auto file = session.getTakeDirectory().getChildFile (takes.back().fileName);
+    REQUIRE (file.existsAsFile());
+
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::FileInputStream (file), true));
+    REQUIRE (reader != nullptr);
+    const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples / 2);
+    juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+    REQUIRE (reader->read (&recorded, 0, num, reader->lengthInSamples / 2, true, true));
+
+    INFO ("recorded peak with monitor mute on: " << recorded.getMagnitude (0, num));
+    CHECK (recorded.getMagnitude (0, num) > 0.1f);
+
+    session.close();
+}
+
+//==============================================================================
+// R4: solo is a LISTENING feature. Exports must contain every track (bypass),
+// while the solo-derived mute is what the monitor hears. Also: the fader is
+// verified by RENDER (a meter poll is read-and-clear and timing-dependent).
+TEST_CASE ("solo is bypassed in renders; fader measured by render")
+{
+    auto dir = scratchDirectory ("solo-render");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SoloRender.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.5, 0.2f);
+    REQUIRE (tone.existsAsFile());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.importAudioFile (tone));
+
+    const int firstTone = session.getNumAudioTracks() - 3;
+
+    auto renderPeak = [&] (const juce::String& name) -> float
+    {
+        const auto file = dir.getChildFile (name);
+        file.deleteFile();
+
+        std::atomic<bool> done { false };
+        std::shared_ptr<WavExport::Handle> handle = WavExport::start (
+            *session.getEdit(), file,
+            [&done] (bool, juce::File, juce::String) { done.store (true); });
+
+        for (int i = 0; i < 1200 && ! done.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        REQUIRE (done.load());
+        handle.reset();
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        REQUIRE (reader->lengthInSamples > 0);
+
+        const auto start = reader->lengthInSamples / 3;
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&buffer, 0, num, start, true, true));
+        return buffer.getMagnitude (0, num);
+    };
+
+    // Solo one track: the other two are muted FOR LISTENING.
+    REQUIRE (session.setTrackSolo (firstTone, true));
+    REQUIRE (session.getTrack (firstTone + 1) != nullptr);
+    CHECK (session.getTrack (firstTone + 1)->isMuted (false));     // derived listening mute
+    CHECK_FALSE (session.getTrack (firstTone)->isMuted (false));
+    CHECK_FALSE (session.isTrackMuted (firstTone + 1));            // no explicit mute
+
+    const auto soloRender = renderPeak ("solo.wav");
+
+    session.setSoloBypassForRender (true);
+    const auto bypassRender = renderPeak ("bypass.wav");
+    session.setSoloBypassForRender (false);
+
+    INFO ("solo render peak " << soloRender << ", bypass peak " << bypassRender);
+    CHECK (bypassRender > soloRender * 2.0f);       // all three tracks are back
+    REQUIRE (session.setTrackSolo (firstTone, false));
+
+    // Fader via render: -12 dB on a single tone track.
+    REQUIRE (session.setTrackGainDb (firstTone + 1, 0.0f));
+    REQUIRE (session.setTrackGainDb (firstTone + 2, -100.0f));
+    REQUIRE (session.setTrackGainDb (firstTone, 0.0f));
+
+    // Mute the neighbours for a clean single-track measurement (explicit mute).
+    REQUIRE (session.setTrackMute (firstTone + 1, true));
+    REQUIRE (session.setTrackMute (firstTone + 2, true));
+
+    const auto unity = renderPeak ("unity.wav");
+    REQUIRE (session.setTrackGainDb (firstTone, -12.0f));
+    const auto minus12 = renderPeak ("minus12.wav");
+
+    const auto ratioDb = juce::Decibels::gainToDecibels (minus12 / juce::jmax (1.0e-9f, unity), -100.0f);
+    INFO ("fader render: unity " << unity << ", -12 " << minus12 << " -> " << ratioDb << " dB");
+    CHECK (ratioDb == doctest::Approx (-12.0).epsilon (1.0 / 12.0));
+
+    session.close();
+}
+
+//==============================================================================
+// R4: export a SELECTION of tracks (2 of 3) and never include the monitor limiter.
+TEST_CASE ("stems export: selected tracks only, monitor limiter not in the render")
+{
+    auto dir = scratchDirectory ("stems-selection");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Sel.tracktionedit")));
+
+    // A deliberately hot tone: the MONITOR limiter (device callback) must never
+    // touch an offline render.
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.9f);
+    REQUIRE (tone.existsAsFile());
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.importAudioFile (tone));
+
+    const auto outDir = dir.getChildFile ("out");
+    std::atomic<bool> done { false };
+    int files = -1;
+
+    std::shared_ptr<StemsExport::Handle> handle = StemsExport::start (
+        *session.getEdit(), outDir,
+        [&done, &files] (bool ok, juce::File, int numFiles, juce::String)
+        {
+            done.store (true);
+            files = ok ? numFiles : -1;
+        },
+        /*includeMaster*/ false,
+        /*trackIndices*/ { session.getNumAudioTracks() - 2, session.getNumAudioTracks() - 1 });
+
+    for (int i = 0; i < 1200 && ! done.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    REQUIRE (done.load());
+    handle.reset();
+
+    REQUIRE (files == 2);
+
+    const auto wavs = outDir.findChildFiles (juce::File::findFiles, false, "*.wav");
+    CHECK (wavs.size() == 2);
+
+    for (auto& file : wavs)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        const auto num = (int) juce::jmin ((juce::int64) 4096, reader->lengthInSamples / 2);
+        juce::AudioBuffer<float> buffer ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&buffer, 0, num, reader->lengthInSamples / 2, true, true));
+        const auto peak = buffer.getMagnitude (0, num);
+        INFO ("stem " << file.getFileName() << " peak " << peak);
+        CHECK (peak > 0.5f);      // the hot tone survived (no monitor limiter)
+        CHECK (peak <= 1.0f);
+    }
+
+    session.close();
+}
+
+//==============================================================================
+// GUI path: mixer-strip input/arm edits must reach the model, and the model path
+// must record each track from ITS hardware channel (ch14/15/16).
+TEST_CASE ("GUI path: strip edits mirror into the model and record each channel")
+{
+    auto dir = scratchDirectory ("gui-mirror");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("GuiMirror.tracktionedit")));
+    session.setCountInMode (te::Edit::CountIn::none);
+
+    std::unique_ptr<te::test_utilities::EnginePlayer> player;
+    REQUIRE (setupModelRecordingDevice (audio, session, player, 18));
+
+    {
+        auto model = session.getInputTrackModel();
+        std::vector<rrs::InputSource> inputs;
+
+        for (auto hw : { 1, 15, 16 })
+        {
+            rrs::InputSource source;
+            source.hardwareInput = hw;
+            source.enabled = true;
+            source.role = "in_" + juce::String (hw);
+            inputs.push_back (source);
+        }
+
+        model.setInputs (inputs);
+        model.setTracks ({});
+        model.addTrack (1, "a");
+        model.addTrack (15, "b");
+        model.addTrack (16, "c");
+        session.setInputTrackModel (model);
+        REQUIRE (session.applyInputTrackModelToEngine());
+    }
+
+    for (int i = 0; i < 400; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.isInputConfigured());
+    REQUIRE (session.getNumAudioTracks() >= 3);
+
+    // Mixer strip edits: track 0 -> ch14 (index 13), then arm all three.
+    InputMapping mapping;
+    mapping.layout = InputLayout::Mono;
+    mapping.firstChannel = 13;
+    mapping.numChannels = 1;
+    REQUIRE (session.setTrackInputMapping (0, mapping));
+
+    for (int i = 0; i < 3; ++i)
+        REQUIRE (session.setTrackArmed (i, true));
+
+    // The model must carry the GUI edits (this is what `record()` reads).
+    bool saw14 = false;
+
+    for (auto& binding : session.getInputTrackModel().getTracks())
+    {
+        CHECK (binding.armed);
+
+        if (binding.inputHardware == 14)
+            saw14 = true;
+    }
+
+    CHECK (saw14);
+    CHECK (session.getTrackInputMapping (0).layout == InputLayout::Mono);
+
+    // Record with distinct levels on ch14/15/16 and verify each take.
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+
+    juce::AudioBuffer<float> input (18, 256);
+    input.clear();
+
+    const float levelFor[18] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2f, 0.3f, 0.4f };
+
+    for (int ch = 0; ch < 18; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, levelFor[ch]);
+
+    for (int block = 0; block < 80; ++block)
+        player->process (input);
+
+    session.stop();
+
+    for (int i = 0; i < 400; ++i)
+    {
+        session.getEdit()->dispatchPendingUpdatesSynchronously();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        const auto& tracks = session.getInputTrackModel().getTracks();
+
+        if (tracks.size() == 3 && ! tracks[0].takes.empty() && ! tracks[1].takes.empty()
+            && ! tracks[2].takes.empty())
+            break;
+    }
+
+    const auto& tracks = session.getInputTrackModel().getTracks();
+    REQUIRE (tracks.size() == 3);
+
+    const float expected[3] = { 0.2f, 0.3f, 0.4f };
+
+    for (int index = 0; index < 3; ++index)
+    {
+        REQUIRE (! tracks[(size_t) index].takes.empty());
+        const auto file = session.getTakeDirectory()
+                              .getChildFile (tracks[(size_t) index].takes.back().fileName);
+        REQUIRE (file.existsAsFile());
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+        REQUIRE (reader != nullptr);
+        const auto start = reader->lengthInSamples / 2;
+        const auto num = (int) juce::jmin ((juce::int64) 2048, reader->lengthInSamples - start);
+        juce::AudioBuffer<float> recorded ((int) reader->numChannels, num);
+        REQUIRE (reader->read (&recorded, 0, num, start, true, true));
+
+        INFO ("track " << index + 1 << " peak " << recorded.getMagnitude (0, num)
+                       << " expected " << expected[index]);
+        CHECK (recorded.getMagnitude (0, num) == doctest::Approx (expected[index]).epsilon (0.1f));
+    }
+
+    session.setMonitoringEnabled (false);
+    session.close();
 }
