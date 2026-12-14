@@ -12,11 +12,14 @@
 //   * a plugin whose (vendor, name) is already in a track's chain is SKIPPED, so
 //     re-running the same recipe does not stack duplicates.
 //
-// Failures are collected (one `error: …` line each) and the recipe is then NOT saved:
-// the fader/pan/mute/send state of a failed run is not written to the project. (The
-// structural steps `createCueMix`/`insertPlugin` persist themselves through their
-// existing Session API — that is pre-existing behaviour, not something this layer
-// adds.) On success the caller's one `save()` + audit copy is done here.
+// Failures are collected (one `error: …` line each). Every PLUGIN is resolved in a
+// read-only pass BEFORE the first mutation, so a required plugin that is not installed
+// aborts the run with NOTHING written (a partially applied mix on disk is the bug this
+// ordering exists to prevent). A failure that still happens after a STRUCTURAL step
+// (creating a bus, routing a return, inserting a plugin — those Session calls save the
+// project themselves) honestly reports `warning: the project was saved before the
+// failure`; the recipe's own final save (faders/pans/sends) does not run then. On
+// success the caller's one `save()` + audit copy is done here.
 //
 // Message thread only. Nothing here touches the audio thread or the cm `raw/`.
 

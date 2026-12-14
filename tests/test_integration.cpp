@@ -15837,6 +15837,162 @@ TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
 }
 
 //==============================================================================
+// Review B1: two `EditRenderer`s on one Edit share the in-process plugins, so the
+// Markup panel asks the owner first and refuses (loudly) while another export owns it.
+// It also owns only ITS busy flag: a stale one can never clear somebody else's render.
+TEST_CASE ("region export: the Markup panel refuses while another export owns the Edit")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("export-region-busy");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Busy.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.6);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+    REQUIRE (session.addRegion (0.02, 0.12));
+
+    const auto markerId = session.getMarkers().front().markerId;
+    const auto outDir = rrs::regionexport::defaultOutDirectory (session);
+
+    MarkerListPanel panel (session);
+    panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+
+    juce::String lastNotice;
+    bool lastWasError = false;
+    panel.setNoticeCallback ([&] (const juce::String& text, bool isError)
+                             {
+                                 lastNotice = text;
+                                 lastWasError = isError;
+                             });
+
+    // --- another export owns the Edit: no plan, no folder, no save ------------
+    panel.canStartRender = [] { return false; };
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    panel.exportRegion (markerId);
+
+    CHECK (lastNotice == "Another export is running.");
+    CHECK (lastWasError);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK_FALSE (outDir.isDirectory());
+    CHECK (session.getMarkers().front().startSeconds == doctest::Approx (0.02));
+
+    // --- as soon as the owner says yes, exactly one file is rendered ----------
+    panel.canStartRender = [] { return true; };
+
+    int busyEvents = 0;
+    bool busySeen = false;
+    panel.onRenderBusy = [&] (bool busy)
+    {
+        ++busyEvents;
+        busySeen = busy;
+    };
+
+    panel.exportRegion (markerId);
+
+    CHECK (busyEvents == 2);      // busy on, then off
+    CHECK_FALSE (busySeen);       // ... and the LAST event cleared it
+    CHECK (lastNotice.contains ("Exported 24-bit WAV"));
+    REQUIRE (outDir.isDirectory());
+
+    juce::Array<juce::File> rendered;
+    outDir.findChildFiles (rendered, juce::File::findFiles, false, "*.wav");
+    CHECK (rendered.size() == 1);
+}
+
+// Review B2: the render callback can arrive AFTER `renderOne` returned (WavExport
+// restores the metronome with `callAsync`). Reference captures were a use-after-free;
+// the shared state makes a timed-out region fail ALONE - no stray error on the next.
+TEST_CASE ("region export: a timed-out render fails alone and writes nothing")
+{
+    auto dir = scratchDirectory ("export-region-timeout");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Timeout.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.8);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+    REQUIRE (session.addRegion (0.02, 0.12));
+    REQUIRE (session.addRegion (0.30, 0.42));
+
+    const auto outDir = dir.getChildFile ("Renders");
+
+    // A zero budget gives up before the first poll, for EVERY region.
+    const auto outcome = rrs::regionexport::exportMarkedRegions (session, outDir, {}, 0);
+
+    REQUIRE (outcome.written.empty());
+    REQUIRE (outcome.errors.size() == 2);
+    CHECK (outcome.errors[0].startsWith ("error: 01_"));
+    CHECK (outcome.errors[0].contains ("timed out"));
+    CHECK (outcome.errors[1].startsWith ("error: 02_"));
+    CHECK (outcome.errors[1].contains ("timed out"));
+}
+
+// Review M1: `createCueMix`/`insertPlugin`/`setTrackOutputToDefault` SAVE on their own,
+// so "a failed apply writes nothing" only holds if every plugin is resolved BEFORE the
+// first mutation. A required plugin that is missing must leave the edit byte-identical.
+TEST_CASE ("mix recipe: a required plugin that is missing writes NOTHING")
+{
+    auto dir = scratchDirectory ("mix-recipe-atomic");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const auto editFile = session.getEditFile();
+    REQUIRE (editFile.existsAsFile());
+
+    const auto before = editFile.loadFileAsString();
+    const auto beforeMs = editFile.getLastModificationTime().toMilliseconds();
+
+    rrs::PluginHost host (audio.engine());
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+    recipe.masterGainDb = -3.0;
+    recipe.tracks.push_back ({ 1, -31.7, -0.4, std::nullopt, std::nullopt });
+    recipe.plugins.push_back ({ 1, { "NoSuchVendor", "NoSuchComp", false } });
+
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host);
+
+    CHECK_FALSE (outcome.ok);
+    REQUIRE_FALSE (outcome.errors.isEmpty());
+    CHECK (outcome.errors[0].contains ("not in the scanned list"));
+    // The faders were not even touched in memory (nothing ran before the miss).
+    CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+
+    // ... and the project on disk was not rewritten.
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == beforeMs);
+    CHECK (editFile.loadFileAsString() == before);
+
+    // A recipe that only MISSES an optional plugin still applies (warning), so the
+    // atomicity above is not "nothing ever works".
+    rrs::mixrecipe::Recipe optional = recipe;
+    optional.plugins[0].plugin.optional = true;
+
+    const auto applied = rrs::mixrecipe::apply (session, optional, host);
+
+    CHECK (applied.ok);
+    CHECK (applied.tracks == 1);
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-31.7f));
+}
+
 // Headless `--apply-mix` used to resolve plugins against an EMPTY list (the GUI scans,
 // a headless run does not), so an installed VST3 was reported as "not in the scanned
 // list". The scan is now run before resolving - but only when the recipe names a
@@ -16018,6 +16174,10 @@ TEST_CASE ("mix recipe: a JSON recipe applies, repeats without duplicates and sp
     CHECK (second.sends == 1);
     CHECK (second.plugins == 0);
     CHECK (session.getTrackPlugins (0).empty());    // nothing was inserted twice either
+    // M3: the two plugin misses again, PLUS the note that the bus already existed
+    // (its output is left alone rather than silently re-routed).
+    CHECK (second.warnings.size() == 3);
+    CHECK (second.warnings[2].contains ("existed"));
 
     // --- a NON-optional miss fails the run (exit 1 in the CLI) -----------------
     {
@@ -16197,7 +16357,7 @@ TEST_CASE ("region export: the marked regions render into the output folder only
     CHECK_FALSE (dir.getChildFile ("studio").getChildFile ("Renders").isDirectory());
 }
 
-// // Review R1: startup restore and stable track identity.
+// Review R1: startup restore and stable track identity.
 //
 // The startup "last session" path calls `Session::open(<edit>)`, so a concert
 // studio project must be detected there and re-open with its concert context.

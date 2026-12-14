@@ -61,8 +61,12 @@ namespace rrs
         };
 
         /** The marked REGIONS of `session` in timeline order (points excluded), as the
-            exporter sees them. */
-        std::vector<RegionSpan> regionsFromSession (const Session& session);
+            exporter sees them. A degenerate span (`end <= start`, a corrupted
+            `edits.markers` entry) is SKIPPED — it would otherwise be read by
+            `WavExportRange` as "the whole session" — and reported through `warnings`
+            (optional) as `warning: skipped (empty region) ...`. */
+        std::vector<RegionSpan> regionsFromSession (const Session& session,
+                                                    juce::StringArray* warnings = nullptr);
 
         /** `<root>/studio/Renders` — the concert/recording studio directory when the
             session has one, else the `<session dir>/studio/Renders` sibling used by the
@@ -83,13 +87,17 @@ namespace rrs
         /** Renders `plans` one by one, synchronously (the message loop is pumped, so
             the UI keeps painting and the renderer's completion arrives). `onWritten`
             runs once per file. A refusal (no session, a take recording) lands in
-            `errors` and writes nothing. */
+            `errors` and writes nothing.
+
+            `timeoutMs` < 0 uses the per-region default (generous, duration-based); a
+            value >= 0 overrides it (0 renders nothing and reports the timeout, which
+            is how the timeout path is tested). */
         Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
-                               const Progress& onWritten = {});
+                               const Progress& onWritten = {}, int timeoutMs = -1);
 
         /** The headless shape of the same call: every marked region of the session
             into `outDir`. Zero regions is NOT an error (nothing is created). */
         Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
-                                     const Progress& onWritten = {});
+                                     const Progress& onWritten = {}, int timeoutMs = -1);
     }
 }

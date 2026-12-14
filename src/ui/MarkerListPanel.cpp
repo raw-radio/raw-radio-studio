@@ -587,6 +587,14 @@ namespace rrs
         if (renderingRegion)
             return;
 
+        // Ask the owner BEFORE anything is planned (planning creates the folder): a
+        // running export owns the Edit and its plugins.
+        if (canStartRender != nullptr && ! canStartRender())
+        {
+            report ("Another export is running.", true);
+            return;
+        }
+
         if (session.getEdit() == nullptr)
         {
             report ("Open a session before exporting.", true);

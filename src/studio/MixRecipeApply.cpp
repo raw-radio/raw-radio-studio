@@ -86,6 +86,16 @@ namespace rrs::mixrecipe
             // The run is about to resolve plugins (and then exit): do not leave a probe
             // in flight. Whatever was found so far stays usable.
             host.cancelScan();
+
+            // `cancelScan` is COOPERATIVE — the worker can still be appending to the
+            // known list while we read it. Give it a bounded grace period (pumping the
+            // same loop) before the list is consulted.
+            const auto grace = juce::Time::getMillisecondCounterHiRes() + 2000.0;
+
+            while (host.isScanning() && juce::Time::getMillisecondCounterHiRes() < grace)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+            outcome.found = host.getNumKnownPlugins();
             outcome.result = ScanResult::timedOut;
             return outcome;
         }
@@ -106,9 +116,113 @@ namespace rrs::mixrecipe
 
         const auto numTracks = session.getNumAudioTracks();
 
+        //==============================================================================
+        // PHASE 1 - resolve every plugin, read-only.
+        //
+        // `createCueMix`, `setTrackOutputToDefault` and `insertPlugin` SAVE the project
+        // themselves, so a required plugin discovered missing half way through would
+        // already have written the faders. Resolution happens first for that reason:
+        // a miss here returns before the first Session call.
+        struct PluginPlan
+        {
+            enum class Target
+            {
+                track,
+                busReturn
+            };
+
+            Target target = Target::track;
+            int trackIndex = 0;   ///< Target::track
+            int busIndex = 0;     ///< Target::busReturn (into `recipe.buses`)
+            PluginRef reference;
+            juce::String where;
+            std::optional<juce::PluginDescription> description;
+            bool alreadyThere = false;
+        };
+
+        std::vector<PluginPlan> pluginPlans;
+
+        auto planPlugin = [&] (PluginPlan plan, bool alreadyThere)
+        {
+            plan.alreadyThere = alreadyThere;
+
+            if (! alreadyThere)
+                plan.description = findKnownPlugin (host, plan.reference);
+
+            if (! alreadyThere && ! plan.description.has_value())
+            {
+                const auto message = plan.where + ": plugin " + quoted (plan.reference.vendor)
+                                     + " / " + quoted (plan.reference.name)
+                                     + " is not in the scanned list";
+
+                (plan.reference.optional ? outcome.warnings : outcome.errors)
+                    .add ((plan.reference.optional ? "warning: " : "error: ") + message);
+            }
+
+            pluginPlans.push_back (std::move (plan));
+        };
+
+        for (int i = 0; i < (int) recipe.plugins.size(); ++i)
+        {
+            const auto& entry = recipe.plugins[(size_t) i];
+            const auto where = "plugins[" + juce::String (i) + "]";
+            const auto trackIndex = entry.trackIndex - 1;
+
+            if (trackIndex < 0 || trackIndex >= numTracks)
+            {
+                outcome.errors.add ("error: " + where + ": there is no track "
+                                    + juce::String (entry.trackIndex));
+                continue;
+            }
+
+            PluginPlan plan;
+            plan.target = PluginPlan::Target::track;
+            plan.trackIndex = trackIndex;
+            plan.reference = entry.plugin;
+            plan.where = where;
+            planPlugin (std::move (plan), alreadyHosts (session, trackIndex, entry.plugin));
+        }
+
+        for (int b = 0; b < (int) recipe.buses.size(); ++b)
+        {
+            const auto& bus = recipe.buses[(size_t) b];
+            const auto cue = findBus (session, bus.name);
+            const auto returnTrack = cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
+
+            for (int p = 0; p < (int) bus.plugins.size(); ++p)
+            {
+                PluginPlan plan;
+                plan.target = PluginPlan::Target::busReturn;
+                plan.busIndex = b;
+                plan.reference = bus.plugins[(size_t) p];
+                plan.where = "buses[" + juce::String (b) + "].plugins["
+                             + juce::String (p) + "]";
+
+                planPlugin (std::move (plan),
+                            returnTrack >= 0
+                                && alreadyHosts (session, returnTrack,
+                                                 bus.plugins[(size_t) p]));
+            }
+        }
+
+        if (! outcome.errors.isEmpty())
+        {
+            // A required plugin (or an impossible track) is missing: nothing has been
+            // touched yet, so nothing is written either.
+            outcome.ok = false;
+            return outcome;
+        }
+
+        //==============================================================================
+        // PHASE 2 - mutate. `structuralWrite` records that an existing Session call has
+        // already persisted the project (they save themselves); that is what the
+        // honest warning below is about.
+        bool structuralWrite = false;
+
         // The master fader first: every later step is relative to the same mix.
-        if (recipe.masterGainDb.has_value())
-            session.setMasterGainDb ((float) *recipe.masterGainDb);
+        if (recipe.masterGainDb.has_value()
+            && ! session.setMasterGainDb ((float) *recipe.masterGainDb))
+            outcome.errors.add ("error: the master fader could not be set");
 
         // --- per-track fader / pan / mute / solo -----------------------------------
         for (int i = 0; i < (int) recipe.tracks.size(); ++i)
@@ -148,39 +262,6 @@ namespace rrs::mixrecipe
             ++outcome.tracks;
         }
 
-        /** Inserts `reference` on `trackIndex` unless the chain already hosts it.
-            `optional: true` turns a miss/refusal into a `warning: …` line; otherwise
-            it is an `error: …` and the recipe fails. */
-        auto insertReference = [&] (int trackIndex, const PluginRef& reference,
-                                    const juce::String& where)
-        {
-            if (alreadyHosts (session, trackIndex, reference))
-                return;   // idempotent: the plugin is already in this chain
-
-            const auto known = findKnownPlugin (host, reference);
-
-            if (! known.has_value())
-            {
-                const auto message = where + ": plugin " + quoted (reference.vendor) + " / "
-                                     + quoted (reference.name) + " is not in the scanned list";
-
-                (reference.optional ? outcome.warnings : outcome.errors)
-                    .add ((reference.optional ? "warning: " : "error: ") + message);
-                return;
-            }
-
-            if (! session.insertPlugin (trackIndex, *known))
-            {
-                const auto message = where + ": " + session.getLastError();
-
-                (reference.optional ? outcome.warnings : outcome.errors)
-                    .add ((reference.optional ? "warning: " : "error: ") + message);
-                return;
-            }
-
-            ++outcome.plugins;
-        };
-
         // --- buses (cue mixes) ----------------------------------------------------
         for (int i = 0; i < (int) recipe.buses.size(); ++i)
         {
@@ -188,10 +269,12 @@ namespace rrs::mixrecipe
             const auto where = "buses[" + juce::String (i) + "]";
 
             auto cueIndex = findBus (session, bus.name);
+            const auto existed = cueIndex >= 0;
 
-            if (cueIndex < 0)
+            if (! existed)
             {
                 cueIndex = session.createCueMix (bus.name);
+                structuralWrite = true;
 
                 if (cueIndex < 0)
                 {
@@ -208,16 +291,24 @@ namespace rrs::mixrecipe
                 continue;
             }
 
-            // A MIX bus returns to the master: `createCueMix` prefers a free hardware
-            // output pair (a monitoring cue), which would leave it out of the mix.
-            session.setTrackOutputToDefault (info.returnTrackIndex);
+            if (existed)
+            {
+                // Never re-route a bus the operator already had behind their back.
+                outcome.warnings.add ("warning: bus \"" + bus.name
+                                      + "\" existed (its output was left unchanged)");
+            }
+            else
+            {
+                // A MIX bus returns to the master: `createCueMix` prefers a free
+                // hardware output pair (a monitoring cue), which is not part of a mix.
+                session.setTrackOutputToDefault (info.returnTrackIndex);
+                structuralWrite = true;
+            }
 
-            if (bus.returnGainDb.has_value())
-                session.setTrackGainDb (info.returnTrackIndex, (float) *bus.returnGainDb);
-
-            for (int p = 0; p < (int) bus.plugins.size(); ++p)
-                insertReference (info.returnTrackIndex, bus.plugins[(size_t) p],
-                                 where + ".plugins[" + juce::String (p) + "]");
+            if (bus.returnGainDb.has_value()
+                && ! session.setTrackGainDb (info.returnTrackIndex, (float) *bus.returnGainDb))
+                outcome.errors.add ("error: " + where + ": the return fader could not be set: "
+                                    + session.getLastError());
 
             ++outcome.buses;   // created OR reused: the same recipe converges
         }
@@ -263,21 +354,39 @@ namespace rrs::mixrecipe
             ++outcome.sends;
         }
 
-        // --- track plugins (last: a plugin on a bus is a return-chain insert) ------
-        for (int i = 0; i < (int) recipe.plugins.size(); ++i)
+        // --- the resolved plugins (last: a bus insert needs its return track) ------
+        for (auto& plan : pluginPlans)
         {
-            const auto& entry = recipe.plugins[(size_t) i];
-            const auto where = "plugins[" + juce::String (i) + "]";
-            const auto trackIndex = entry.trackIndex - 1;
+            if (plan.alreadyThere || ! plan.description.has_value())
+                continue;
 
-            if (trackIndex < 0 || trackIndex >= numTracks)
+            auto trackIndex = plan.trackIndex;
+
+            if (plan.target == PluginPlan::Target::busReturn)
             {
-                outcome.errors.add ("error: " + where + ": there is no track "
-                                    + juce::String (entry.trackIndex));
+                const auto& bus = recipe.buses[(size_t) plan.busIndex];
+                const auto cue = findBus (session, bus.name);
+                trackIndex = cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
+
+                if (trackIndex < 0)
+                {
+                    outcome.errors.add ("error: " + plan.where + ": the bus "
+                                        + quoted (bus.name) + " disappeared");
+                    continue;
+                }
+            }
+
+            if (session.insertPlugin (trackIndex, *plan.description))
+            {
+                structuralWrite = true;
+                ++outcome.plugins;
                 continue;
             }
 
-            insertReference (trackIndex, entry.plugin, where);
+            const auto message = plan.where + ": " + session.getLastError();
+
+            (plan.reference.optional ? outcome.warnings : outcome.errors)
+                .add ((plan.reference.optional ? "warning: " : "error: ") + message);
         }
 
         outcome.ok = outcome.errors.isEmpty();
@@ -287,6 +396,12 @@ namespace rrs::mixrecipe
             // ONE write for the whole recipe + the audit copy, the normal path.
             session.save();
             session.writeMarkerAuditCopy();
+        }
+        else if (structuralWrite)
+        {
+            // Those Session calls save by themselves: the project on disk is NOT the
+            // pre-run one, and saying otherwise would be a lie.
+            outcome.warnings.add ("warning: the project was saved before the failure");
         }
 
         return outcome;

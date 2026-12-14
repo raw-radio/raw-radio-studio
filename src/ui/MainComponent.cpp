@@ -191,14 +191,14 @@ namespace rrs
         markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
                                           { showStatus (message, isError); });
 
-        // Owner request 2026-12-14: the Markup row can render its region. The render
-        // reads the Edit on the message thread and tears the playback context down,
-        // so the session is locked for its duration exactly like a full/region export
-        // (`exportInProgress` already guards New/Open, the other export paths, the
-        // transport buttons and the clip drags).
+        // Owner request 2026-12-14: the Markup row can render its region. Two
+        // `EditRenderer`s on one Edit share the in-process plugins, so every render is
+        // SERIALISED through `anyExportBusy()`: the panel asks before it starts, and it
+        // owns only its own flag (it can never clear somebody else's render).
+        markerListPanel.canStartRender = [this] { return ! anyExportBusy(); };
         markerListPanel.onRenderBusy = [this] (bool busy)
         {
-            exportInProgress = busy;
+            regionExportInProgress = busy;
             refreshTransportUi();
             repaint();
         };
@@ -426,7 +426,7 @@ namespace rrs
         importButton.onClick    = [this] { importAudioFile(); };
         normaliseButton.onClick = [this]
         {
-            if (exportInProgress || session.getEdit() == nullptr)
+            if (anyExportBusy() || session.getEdit() == nullptr)
                 return;
 
             Session::NormaliseResult result;
@@ -488,7 +488,7 @@ namespace rrs
         };
         addTrackButton.onClick  = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             const auto index = session.addAudioTrack();
@@ -523,7 +523,7 @@ namespace rrs
         };
         removeTrackButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             // Remove the *selected* track (any track, not just the last): a track
@@ -542,7 +542,7 @@ namespace rrs
         // Epic 5: add a MIDI/instrument track.
         midiTrackButton.onClick = [this]
         {
-            if (exportInProgress || session.getEdit() == nullptr)
+            if (anyExportBusy() || session.getEdit() == nullptr)
                 return;
 
             const auto index = session.addMidiTrack();
@@ -568,7 +568,7 @@ namespace rrs
         {
             // The panel is disabled during export; guard the callback too so an
             // unsolicited device-manager change cannot race the render thread.
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             session.reconfigureInputs();
@@ -632,7 +632,7 @@ namespace rrs
 
         armButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             // Arm the selected lane when one is selected (input or MIDI); fall
@@ -651,7 +651,7 @@ namespace rrs
 
         monitorButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             const bool wantOn = monitorButton.getToggleState();
@@ -718,7 +718,7 @@ namespace rrs
 
         metronomeButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             session.setMetronomeEnabled (metronomeButton.getToggleState());
@@ -726,7 +726,7 @@ namespace rrs
 
         countInBox.onChange = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             const auto mode = (te::Edit::CountIn) juce::jmax (0, countInBox.getSelectedId() - 1);
@@ -745,7 +745,7 @@ namespace rrs
 
         recordButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             if (session.isRecording())
@@ -758,7 +758,7 @@ namespace rrs
 
         playButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             // Never a silent Play: without an open audio device nothing can sound
@@ -781,7 +781,7 @@ namespace rrs
 
         stopButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             session.stop();
@@ -790,7 +790,7 @@ namespace rrs
 
         goToStartButton.onClick = [this]
         {
-            if (exportInProgress)
+            if (anyExportBusy())
                 return;
 
             session.goToStart();
@@ -847,7 +847,7 @@ namespace rrs
         // While a render holds the `Edit*`, nothing may replace or mutate it:
         // New/Open would reset the Edit (use-after-free on the render thread)
         // and the transport/Save would race it. Disable them all for the duration.
-        const bool busy = exportInProgress || stemsInProgress;
+        const bool busy = anyExportBusy();
 
         // While a render holds the `Edit*`, the device panel must be inert:
         // applying a device change runs session.reconfigureInputs(), which
@@ -1034,7 +1034,7 @@ namespace rrs
 
     void MainComponent::openPianoRoll()
     {
-        if (exportInProgress || session.getEdit() == nullptr)
+        if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
         int track = -1;
@@ -1277,7 +1277,7 @@ namespace rrs
 
     void MainComponent::newSession()
     {
-        if (exportInProgress || stemsInProgress)
+        if (anyExportBusy())
             return;
 
         confirmUnsavedChanges ("New session", [this]
@@ -1315,7 +1315,7 @@ namespace rrs
 
     void MainComponent::openSession()
     {
-        if (exportInProgress || stemsInProgress)
+        if (anyExportBusy())
             return;
 
         confirmUnsavedChanges ("Open session", [this]
@@ -1349,7 +1349,7 @@ namespace rrs
 
     void MainComponent::showConcertMenu()
     {
-        if (exportInProgress || stemsInProgress)
+        if (anyExportBusy())
             return;
 
         juce::PopupMenu menu;
@@ -1373,7 +1373,7 @@ namespace rrs
 
     void MainComponent::openConcertSession()
     {
-        if (exportInProgress || stemsInProgress)
+        if (anyExportBusy())
             return;
 
         confirmUnsavedChanges ("Open concert session", [this]
@@ -1454,7 +1454,7 @@ namespace rrs
 
     void MainComponent::recordConcertSession()
     {
-        if (exportInProgress || stemsInProgress || session.isRecording())
+        if (anyExportBusy() || session.isRecording())
             return;
 
         confirmUnsavedChanges ("Record concert session", [this]
@@ -1616,7 +1616,7 @@ namespace rrs
 
     void MainComponent::closeSession()
     {
-        if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
+        if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
         juce::Component::SafePointer<MainComponent> safe (this);
@@ -1681,7 +1681,7 @@ namespace rrs
 
     void MainComponent::saveSession()
     {
-        if (exportInProgress || session.getEdit() == nullptr)
+        if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
         if (session.save())
@@ -1692,7 +1692,7 @@ namespace rrs
 
     void MainComponent::saveSessionAs()
     {
-        if (exportInProgress || session.getEdit() == nullptr)
+        if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
         const auto currentFile = session.getEditFile();
@@ -1739,7 +1739,7 @@ namespace rrs
 
     void MainComponent::importAudioFile()
     {
-        if (exportInProgress)
+        if (anyExportBusy())
             return;
 
         if (session.getEdit() == nullptr)
@@ -1790,7 +1790,7 @@ namespace rrs
     {
         // Defense-in-depth: never start a WAV export while a stems batch (or
         // another WAV export) is already consuming the Edit.
-        if (exportInProgress || stemsInProgress)
+        if (anyExportBusy())
             return;
 
         if (session.getEdit() == nullptr)
@@ -1834,7 +1834,7 @@ namespace rrs
     {
         // DD: never start a WAV render while a stems batch (or another render)
         // is already consuming the Edit.
-        if (exportInProgress || stemsInProgress)
+        if (anyExportBusy())
             return;
 
         if (session.getEdit() == nullptr)
@@ -1897,7 +1897,7 @@ namespace rrs
     void MainComponent::beginWavExport (const juce::File& file, WavExport::RenderRange range,
                                         const juce::String& statusText)
     {
-        if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
+        if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
         // Lock the session for the duration of the render: New/Open would reset
@@ -2023,7 +2023,7 @@ namespace rrs
 
     void MainComponent::exportStems()
     {
-        if (exportInProgress || stemsInProgress || session.getEdit() == nullptr)
+        if (anyExportBusy() || session.getEdit() == nullptr)
         {
             if (session.getEdit() == nullptr)
                 showStatus ("Open a session before exporting.", true);
@@ -4205,7 +4205,7 @@ namespace rrs
         refreshTimelineWindow();
         const auto& window = currentTimelineWindow();
 
-        if (exportInProgress)
+        if (anyExportBusy())
             return;
 
         grabKeyboardFocus();
@@ -4741,7 +4741,7 @@ namespace rrs
             if (isRepeat (code))
                 return true;
 
-            if (exportInProgress)
+            if (anyExportBusy())
                 return true;
 
             if (session.isPlaying())

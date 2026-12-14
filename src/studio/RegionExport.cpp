@@ -11,23 +11,42 @@ namespace rrs::regionexport
 {
     namespace
     {
-        /** Renders one planned region through the shared `WavExport` and waits for it
-            while pumping the message loop (the renderer's callback arrives there).
-            The deadline is generous — a region takes a fraction of its own duration —
-            and only exists so a wedged render cannot hang the app forever. */
-        bool renderOne (tracktion::Edit& edit, const PlannedRegion& planned,
-                        CompletedRegion& completed, juce::String& error)
+        /** State shared with the render callback. The callback can arrive through a
+            DEFERRED message (`WavExport` restores the metronome with `callAsync`), i.e.
+            AFTER `renderOne` returned and its stack frame died. Reference captures here
+            were a use-after-free, so the lambda takes the shared pointer BY VALUE: the
+            state outlives whichever comes last. */
+        struct RenderState
         {
             std::atomic<bool> finished { false };
             bool succeeded = false;
             juce::String message;
+        };
+
+        /** Wait budget for one region (ms): generous by default — a region renders in a
+            fraction of its own duration — and overridable so the timeout path is
+            testable. `0` gives up before the first poll. */
+        int waitBudgetMs (double durationSeconds, int timeoutMs)
+        {
+            if (timeoutMs >= 0)
+                return timeoutMs;
+
+            return (int) (30000.0 + durationSeconds * 3000.0);
+        }
+
+        /** Renders one planned region through the shared `WavExport` and waits for it
+            while pumping the message loop (the renderer's callback arrives there). */
+        bool renderOne (tracktion::Edit& edit, const PlannedRegion& planned,
+                        CompletedRegion& completed, juce::String& error, int timeoutMs)
+        {
+            const auto state = std::make_shared<RenderState>();
 
             auto handle = WavExport::start (edit, planned.destination,
-                                            [&] (bool success, juce::File, juce::String text)
+                                            [state] (bool success, juce::File, juce::String text)
                                             {
-                                                succeeded = success;
-                                                message = text;
-                                                finished.store (true);
+                                                state->succeeded = success;
+                                                state->message = text;
+                                                state->finished.store (true);
                                             },
                                             /*suppressMetronome*/ true,
                                             { planned.region.startSeconds,
@@ -42,16 +61,28 @@ namespace rrs::regionexport
             const auto duration = juce::jmax (0.0, planned.region.endSeconds
                                                        - planned.region.startSeconds);
             const auto deadline = juce::Time::getMillisecondCounterHiRes()
-                                  + 30000.0 + duration * 3000.0;
+                                  + (double) waitBudgetMs (duration, timeoutMs);
 
-            while (! finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
-                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            while (! state->finished.load()
+                   && juce::Time::getMillisecondCounterHiRes() < deadline)
+            {
+                // A quit request makes the loop return FALSE and stop dispatching: a
+                // hot spin to the deadline would then look like a render timeout on a
+                // perfectly normal exit.
+                if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (20))
+                {
+                    handle.reset();   // cancels the render
+                    error = "the app is quitting";
+                    return false;
+                }
+            }
 
             handle.reset();
 
-            if (! finished.load() || ! succeeded)
+            if (! state->finished.load() || ! state->succeeded)
             {
-                error = message.isNotEmpty() ? message : juce::String ("the render timed out");
+                error = state->message.isNotEmpty() ? state->message
+                                                    : juce::String ("the render timed out");
                 return false;
             }
 
@@ -61,15 +92,33 @@ namespace rrs::regionexport
         }
     }
 
-    std::vector<RegionSpan> regionsFromSession (const Session& session)
+    std::vector<RegionSpan> regionsFromSession (const Session& session,
+                                                juce::StringArray* warnings)
     {
         std::vector<RegionSpan> regions;
 
         // `getMarkers()` is already ordered by time; only real ranges are regions.
         for (auto& marker : session.getMarkers())
-            if (marker.isRegion)
-                regions.push_back ({ marker.startSeconds, marker.endSeconds, marker.name,
-                                     marker.markerId });
+        {
+            if (! marker.isRegion)
+                continue;
+
+            const RegionSpan span { marker.startSeconds, marker.endSeconds, marker.name,
+                                    marker.markerId };
+
+            // A corrupted marker (end <= start) would be read by `WavExportRange` as
+            // "the whole session": skip it loudly instead of rendering hours into one
+            // file.
+            if (! isExportableRegion (span))
+            {
+                if (warnings != nullptr)
+                    warnings->add ("warning: skipped (empty region) "" + span.label + """);
+
+                continue;
+            }
+
+            regions.push_back (span);
+        }
 
         return regions;
     }
@@ -131,7 +180,7 @@ namespace rrs::regionexport
     }
 
     Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
-                           const Progress& onWritten)
+                           const Progress& onWritten, int timeoutMs)
     {
         Outcome outcome;
 
@@ -163,7 +212,7 @@ namespace rrs::regionexport
             CompletedRegion completed;
             juce::String error;
 
-            if (! renderOne (*session.getEdit(), planned, completed, error))
+            if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs))
             {
                 outcome.errors.add ("error: " + planned.destination.getFileName() + ": " + error);
                 continue;
@@ -187,9 +236,9 @@ namespace rrs::regionexport
     }
 
     Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
-                                 const Progress& onWritten)
+                                 const Progress& onWritten, int timeoutMs)
     {
         return exportPlanned (session, planAll (regionsFromSession (session), outDir),
-                              onWritten);
+                              onWritten, timeoutMs);
     }
 }

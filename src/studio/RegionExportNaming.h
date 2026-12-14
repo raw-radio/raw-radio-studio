@@ -42,6 +42,14 @@ namespace rrs::regionexport
     /** Longest label kept in a file name. */
     inline constexpr int maxLabelLength = 64;
 
+    /** True when the region has a real span. `WavExportRange` reads `end <= start` as
+        "the WHOLE session", so a corrupted marker (`edits.markers` with end <= start)
+        must never reach the renderer - that would render hours into one file. */
+    inline bool isExportableRegion (const RegionSpan& region) noexcept
+    {
+        return region.endSeconds > region.startSeconds + 1.0e-9;
+    }
+
     /** Name used when the marker has nothing usable to say. */
     inline constexpr char fallbackRegionLabel[] = "region";
 

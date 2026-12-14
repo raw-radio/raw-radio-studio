@@ -6121,7 +6121,8 @@ namespace rrs
     }
 
     bool Session::insertPlugin (int trackIndex, const juce::PluginDescription& description, int pluginIndex)
-    {        auto* track = getTrack (trackIndex);
+    {
+        auto* track = getTrack (trackIndex);
 
         if (edit == nullptr || track == nullptr)
         {

@@ -84,9 +84,16 @@ namespace rrs
             One click, no dialog. Point markers are refused. */
         void exportRegion (int markerId);
 
+        /** Asks the OWNER whether a render may start: another export (a full session
+            export, a stems batch) may already own the Edit, and two `EditRenderer`s on
+            one Edit would share the in-process plugins. The panel never guesses - it
+            asks and obeys, and a refusal is reported, never silent. */
+        std::function<bool()> canStartRender;
+
         /** Render busy flag: while a region is rendering the panel disables its export
-            buttons and Add/Make, and MainComponent locks the session (New/Open/other
-            exports must not tear down the Edit the renderer is reading). */
+            buttons and Add/Make, and the owner locks the session for the duration
+            (New/Open and the other export paths must not tear down the Edit the
+            renderer is reading). The panel owns only ITS flag. */
         std::function<void (bool busy)> onRenderBusy;
 
         /** Overlay size requested by the panel; `MainComponent::resized()` reads these

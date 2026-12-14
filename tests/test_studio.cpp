@@ -2331,6 +2331,13 @@ TEST_CASE ("region export: names are numbered, sanitised and collision-free")
     juce::StringArray fresh;
     CHECK (uniqueFileName (baseFileName (3, sanitizeLabel ("Song A/B")), fresh)
            == "03_Song_A_B.wav");
+
+    // Review C2: a degenerate region must never reach the renderer - `WavExportRange`
+    // reads `end <= start` as "the WHOLE session", i.e. hours into one file.
+    CHECK (isExportableRegion ({ 1.0, 2.0, "A", 0 }));
+    CHECK_FALSE (isExportableRegion ({ 1.0, 1.0, "A", 0 }));
+    CHECK_FALSE (isExportableRegion ({ 2.0, 1.0, "A", 0 }));
+    CHECK_FALSE (isExportableRegion ({ 1.0, 1.0 + 1.0e-12, "A", 0 }));   // sub-tolerance
 }
 
 // Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is
