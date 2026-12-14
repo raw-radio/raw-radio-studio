@@ -5,11 +5,15 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.2
-> **Last updated:** 2026-12-13 (Epic 9 markup stage — **FR-CM-8 added, a requirement change**: the
-> studio authors markers/regions from a `Markup` **list panel**, the Edit state is the source of truth
-> and `<cm-project>/studio/notes.json` the audit copy (D27/D33), ruler gestures unchanged; changelog
-> 1.14.2.) Previously, 2026-12-11 (Epic 9 R4b Inputs panel — **FR-RTM-10 revised, a requirement change**:
+> **Document version:** 1.14.3
+> **Last updated:** 2026-12-14 (Epic 9 markup stage — **FR-CM-8 revised, a requirement change**: the
+> authoring set now includes a **drag on the ruler** (a point flag, a region's edges and a region's
+> body) next to the `Markup` list panel; seek/scrub, `Shift`+drag and the 5 px flag click are
+> unchanged, one drag is one undo step and one write, `Esc` cancels it; owner decision 2026-12-14.
+> changelog 1.14.3.) Previously, 2026-12-13 (Epic 9 markup stage — **FR-CM-8 added**: the studio
+> authored markers/regions from a `Markup` **list panel**, the Edit state the source of truth and
+> `<cm-project>/studio/notes.json` the audit copy (D27/D33); changelog 1.14.2.) Previously, 2026-12-11
+> (Epic 9 R4b Inputs panel — **FR-RTM-10 revised, a requirement change**:
 > the duplicate `→ Track ▾` selector is **gone** from the Inputs row, which now shows a read-only
 > `IN NN`; the `IN → TRK` relation is edited in **one place** — the track row's `Input ▾` (owner
 > decision 2026-12-11); changelog 1.14.1.) Previously, 2026-12-10 (Epic 9 R4b — **v1 delivery facts, no requirement change beyond FR-RTM-4**:
@@ -436,7 +440,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-CM-5 | Detect a changed source session (marker set / `record.json` mtime) and offer a **markers-only re-import**; never silently rewrite the mix. | [target] | open (R1 follow-up) |
 | FR-CM-6 | A stereo pair of channel roles (`room_l` + `room_r`, `board_l` + `board_r`) imports as a **linked mono pair** (FR-MM-5) with one fader/pan/automation set. The name convention is the *import default only* — the pairing itself is explicit metadata. | [hard] | delivered (R1 model; pair UI in R4) |
 | FR-CM-7 | Show the source provenance read-only in the UI (slug, concert title, sample rate, channel count, recording start). Never editable. | [target] | delivered (R1) |
-| FR-CM-8 | **Authoring markup in the studio.** Markers and regions are authored from a **`Markup` list panel**, not from ruler gestures: *Add marker* places a point at the playhead, *Make region* turns the current selection into a region, a row edits its name/time inline (Enter applies, Esc/focus loss cancels), a row deletes its marker, a click on a row moves the playhead. The **Edit state is the source of truth** (`edit->getMarkerManager()`); the audit copy is `<cm-project>/studio/notes.json` — `markers` is the Edit's set, `importMarkers` the import snapshot, `markersWrittenAt` a UTC stamp (D27/D33) — and `record.json`/`journal.jsonl`/`audiofiles/` stay read-only (FR-CM-3). One `UndoManager` transaction per action. The **ruler gestures do not change**: click/drag = seek/scrub, `Shift`+drag = `FR-EXP-2` selection, a click within 5 px of a flag moves the playhead. | [hard] | delivered (Epic 9 markup stage; owner acceptance pending) |
+| FR-CM-8 | **Authoring markup in the studio.** Markers and regions are authored in a **`Markup` list panel** — *Add marker* places a point at the playhead, *Make region* turns the current selection into a region, a row edits its name/time inline (Enter applies, Esc/focus loss cancels), a row deletes its marker, a click on a row moves the playhead — **and on the ruler**: a point marker's **flag** is dragged, a **region's edges** resize it and its **body** moves it (move keeps the length, a point stays exactly one sample, clamps ≥ 0 and ≥ 1 sample of span). Lanes keep their clip gestures. A press that never passes the drag threshold is still a **seek** (the 5 px flag zone, resolved on release); click/drag on empty ruler stay **seek/scrub**, `Shift`+drag stays the `FR-EXP-2` export selection. One drag is **one `UndoManager` transaction**, **one save and one audit write at the end** (nothing on disk while the drag is live); `Esc` cancels it by rolling that one step back — no new undo step, and the cancelled drag stays on the redo stack (known behaviour). The **Edit state is the source of truth** (`edit->getMarkerManager()`); the audit copy is `<cm-project>/studio/notes.json` — `markers` is the Edit's set, `importMarkers` the import snapshot, `markersWrittenAt` a UTC stamp (D27/D33) — and `record.json`/`journal.jsonl`/`audiofiles/` stay read-only (FR-CM-3). | [hard] | delivered (Epic 9 markup stage + ruler drag; owner acceptance pending) |
 
 > **FR-CM-8 — delivered in the Epic 9 markup stage; owner acceptance pending.** `Session` gains
 > `addMarker`/`addRegion`/`setMarkerName`/`setMarkerTime`/`removeMarker` (one undo step each, refused
@@ -451,6 +455,20 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 > `--verify` legitimately red. Commits `9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`,
 > `7d2bf2a`; review `approve` on `7d2bf2a`; tests in the existing binaries
 > (`grep -c add_test CMakeLists.txt` stays **12**); [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h.
+>
+> **FR-CM-8 — ruler drag (owner decision 2026-12-14; commits `a90782e`, `a1e4077`).** The pure
+> `ui/MarkerLayout.h` gained the hit-test the gesture needs (`flag` / `regionStart` / `regionEnd` /
+> `regionBody`, nearest wins, edges outside the window are not hittable) while staying **rendering +
+> hit-testing only**; the gesture itself is `ui/Timeline.cpp` over `Session::beginMarkerDrag` /
+> `updateMarkerDrag` / `endMarkerDrag` — the session holds the **marker id and the press-time geometry,
+> never the clip**, so undo/redo/close drop an unfinished drag. A press keeps the **grab offset**
+> (5 px capture, 3 px drag threshold), so the object never jumps under the cursor; `updateMarkerDrag`
+> writes no disk, no audit entry and posts no change message (the ruler and the lanes repaint off
+> `getMarkerRevision()` — a change message would rebuild the mixer and the `Markup` rows at mouse-move
+> rate, which is why the panel shows the new time on release). Known limits: a region moves only from a
+> body at least 10 px wide (a narrower one is grabbed by its edges), a region that starts left of the
+> window cannot be grabbed by its left edge, a drag past the window edge stops at the edge (no
+> auto-scroll), and `Esc` leaves the rolled-back step on the redo stack.
 
 > **FR-CM-1…4 / FR-CM-6 / FR-CM-7 — delivered in Epic 9 stage R1 and accepted on the real session.**
 > `StudioProject` parses the
@@ -1809,7 +1827,8 @@ R4/R5/R6 and **R4b** carry a written implementation contract
 [§3.13](#313-mastering-delivery-and-reference-ab-stage-r6-planned),
 [§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned); spec **1.14.0**);
 the R2 soak gate is not passed; the **markup stage** — authoring markers/regions, **FR-CM-8** — is
-**delivered** (`9a11826` … `7d2bf2a`, review `approve` on `7d2bf2a`, owner acceptance pending).**
+**delivered** (`9a11826` … `7d2bf2a`, review `approve` on `7d2bf2a`, owner acceptance pending), and
+since 2026-12-14 it includes a **drag on the ruler** (`a90782e`, `a1e4077`).**
 Live status, limitations and the
 open items by stage are tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md). This epic turns the studio
 into the end-to-end host for concert sessions: capture ([§3.10](#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open)) and mixing/mastering
@@ -1830,7 +1849,7 @@ recording second.
 | Stage | Scope | Requirements |
 |-------|-------|--------------|
 | **R1 — Import** | read-only `record.json` v3 → mono tracks + markers/named regions; `<cm-project>/studio/` persistence; linked `*_l`/`*_r` pairs. **Delivered & accepted** on `lissa-day-041226` ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6). | FR-CM-1…7 |
-| **Markup — authoring** | markers/regions authored in a `Markup` **list panel** (add at the playhead, make a region from the selection, inline name/time edit, delete, row click → playhead); the **Edit is the source of truth**, `studio/notes.json` the audit copy (D27/D33); one undo step per action; ruler gestures unchanged. **Delivered** — `9a11826` … `7d2bf2a`, `approve` on `7d2bf2a`, owner acceptance pending ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h). | **FR-CM-8** |
+| **Markup — authoring** | markers/regions authored in a `Markup` **list panel** (add at the playhead, make a region from the selection, inline name/time edit, delete, row click → playhead) **and by a drag on the ruler** (point flag, region edges, region body; seek/scrub, `Shift`+drag and the 5 px flag click unchanged); the **Edit is the source of truth**, `studio/notes.json` the audit copy (D27/D33); one drag = one undo step = one write, `Esc` cancels; one undo step per panel action. **Delivered** — `9a11826` … `7d2bf2a` plus the ruler drag `a90782e`/`a1e4077`, `approve` on `7d2bf2a`, owner acceptance pending ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h). | **FR-CM-8** |
 | **R2 — Record** | native 18–32 channel capture into a cm-compatible session: `record.json` v3 + `journal.jsonl` + `audiofiles/`, preallocation/disk-guard/fsync, channel-length equality, device-loss auto-stop, RF64 repair, per-channel meters/arming, role presets, record UI. **R2-A delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §2); open: runtime recovery from the journal, `cm-record verify\|repair` wrapper, `xrun` UI counter, schema check in CI and the soak gate ([§4.9](#49-recording-soak-parity--gate)). | FR-CAP-1…27, NFR-CAP-1…5 |
 | **R2b — Overdub (owner stage)** | Inputs/Tracks model (enabled inputs, unbounded tracks, track→input, duplicate takes), two panels, takes recorded from the cursor with unique names, Monitor `Console`/`Studio` + input gate, digital input trim, always-live meters, monitoring safety. **Delivered** ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3). | FR-CAP-19, FR-CAP-23…27, FR-MM-5 (model) |
 | **R3 — Performance & zoom (SLA)** | session sizes of stage-R2/R1 material open and stay responsive: open ≤ 10 s, first audio ≤ 2 s, 60 fps zoom/scroll, non-blocking peak scan with progress. **In progress** — user zoom/follow view (`TimelineViewState`, persisted, never re-fitted on growth) and `--bench-project` delivered 2026-12-08; peak cache, scan progress and the 56-minute SLA numbers open. | NFR-MM-1…4, FR-MM-14, FR-EXP reuse |
@@ -1887,7 +1906,9 @@ only (D31).
 > are **drawn** since `87aa730` (ruler band/flag/label, lane line/underlay, flag click → playhead) and
 > **authored** since the markup stage (`9a11826` … `7d2bf2a`, **FR-CM-8** — the `Markup` list panel, one
 > undo step per action, the Edit as the source of truth and `studio/notes.json` as the audit copy;
-> review `approve` on `7d2bf2a`, owner acceptance pending), while
+> review `approve` on `7d2bf2a`, owner acceptance pending), plus the **ruler drag** since
+> `a90782e`/`a1e4077` (owner decision 2026-12-14: a point flag, a region's edges and its body, one
+> drag = one undo step = one write, `Esc` cancels; the panel updates its rows on release), while
 > region **scope** is open
 > ([`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4h). What *does* not exist yet has its written
 > contract —
@@ -2243,6 +2264,35 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.3] — 2026-12-14 — FR-CM-8 revised: markup is also authored by a drag on the ruler
+
+- **Changed [FR-CM-8](#392-concert-master-session-import-contract) — a requirement change, owner
+  decision 2026-12-14.** The authoring set of the markup stage no longer stops at the `Markup` list
+  panel: a **point marker's flag** is dragged on the ruler, a **region's edges** resize it and a
+  **region's body** moves it. A press that never passes the drag threshold is still a **seek** (the
+  same 5 px flag zone, resolved on release), click/drag on empty ruler stay **seek/scrub**, `Shift`+drag
+  stays the `FR-EXP-2` export selection, and the lanes keep their clip gestures. One drag is **one
+  `UndoManager` transaction, one save and one audit write at its end** — nothing is written to disk
+  while the drag is live, and `Esc` rolls that one step back without creating a new undo step (the
+  cancelled drag stays on the redo stack — known behaviour). The grab offset is preserved, so the
+  object never jumps under the cursor; clamps are ≥ 0 and ≥ 1 sample of span, a region move keeps its
+  length, a point stays one sample. The earlier wording "ruler gestures do not change" now covers only
+  seek/scrub, the export selection and the 5 px flag click.
+- **Delivery note (ruler drag).** `a90782e` — the hit-test (`ui/MarkerLayout.h`: flag / region start /
+  region end / region body, nearest wins, an edge outside the window is not hittable, a region thinner
+  than 10 px offers no body), `Session::beginMarkerDrag` / `updateMarkerDrag` / `endMarkerDrag`
+  (marker id + press-time geometry, never the clip; close/open/undo/redo drop an unfinished drag);
+  `a1e4077` — the drag repaints through `getMarkerRevision()` instead of a change message (a change
+  message rebuilt the mixer and the `Markup` rows at mouse-move rate, so the panel now shows the new
+  time on release), the grab offset, and no phantom "no marker drag is in progress" from a press that
+  never moved. Review verdict not recorded in the docs yet; **owner acceptance on a packaged build is
+  pending**. No new CTest (`grep -c add_test CMakeLists.txt` stays 12).
+- **Known limits of the gesture:** a drag past the window edge stops at the edge (no auto-scroll), a
+  region that starts left of the visible window cannot be grabbed by its left edge, and the `Markup`
+  rows follow on release only.
+- **No code, dependency or licensing change in this document update; no other requirement amended.**
+  Bumped document version to **1.14.3**.
 
 ### [1.14.2] — 2026-12-13 — Epic 9 markup stage: FR-CM-8, marker/region authoring in the studio
 

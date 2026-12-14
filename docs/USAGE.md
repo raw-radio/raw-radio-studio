@@ -338,6 +338,17 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 5. **Monitor and Gate** (panel header): `Console` = the performer is heard through the desk only
    (default); `Studio` = the studio soft monitor is on. **Gate** keeps the armed inputs out of the
    soft monitor while a take rolls, so the voice is not doubled. The gate never affects the file.
+6. **`Arm` on an unavailable channel does not lie.** If the device does not expose the channel a track
+   is mapped to, the arm is **rolled back** in the model and the status line states the concrete
+   reason — e.g. "Input channel 2 is not available: the current device has only 1 input." The track
+   stays unarmed instead of showing a live record chip on a channel that captures nothing. An
+   asynchronous device rebuild (interface swap, reconnect) is not a refusal and rolls nothing back.
+7. **Input numbers come from the manifest.** In a concert session `IN NN` is the **physical** console
+   channel, not a row ordinal: a session whose channels are `1..10` and `14` (the broadcast mic
+   `efir_mic` on channel 14) shows `IN 14` and opens **14** channels on an 18-channel card — the track
+   records channel 14, not 11. (The very first open of a project with no `studio/` still starts from
+   the studio default — two inputs, one track; known limitation,
+   [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4i.)
 
 ---
 
@@ -366,6 +377,12 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 - **Every row is fed, on-screen or not.** Levels are shown for **all** rows, including those below the
   fold: the bar is correct the moment the row is scrolled into view, and a row that scrolls out does
   not keep a frozen value (`0a3d9ee`).
+- **What a mixer strip shows** (owner decision 2026-12-14, `110747d`): in **playback** a strip shows the
+  **track's output** (fader/mute included — what you hear). The **live input** (post-trim) is shown
+  **only while the track is being recorded**: `Arm` is on, an input is mapped and that channel really
+  exists on the current device. An unarmed, unmapped or off-device input paints the track's output
+  instead of a dead bar. Previously the live input was painted always, so a concert session opened for
+  mixing showed "busy" input strips while the sound came from somewhere else.
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
@@ -435,7 +452,7 @@ survive the rename.
 > build: toolbar action **Open concert session** (or headless
 > `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
 > regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. Markers and regions are
-> **drawn and authored** (the `Markup` panel, §14); the cm project's `.tracktionedit`/audio are never
+> **drawn and authored** (the `Markup` panel and a drag on the ruler, §14); the cm project's `.tracktionedit`/audio are never
 > edited, the markup audit is `studio/notes.json` only. **Not yet
 > implemented:** region-as-scope (focus/solo/zoom-to-region/render by region), the link-pair mixer UI,
 > automation, the master plugin
@@ -506,9 +523,23 @@ rows as **time / name / length**: `Add marker` places a point marker at the play
 the current selection into a region (disabled on an empty selection), **Enter** applies an inline name/time
 edit and **Esc** (or focus loss) cancels it, a row deletes its marker (`Delete` fires only while the panel
 owns focus and a row is selected), and a click on a row moves the playhead there. Every action is **one
-undo step**. Ruler gestures are unchanged: click/drag = seek/scrub, `Shift`+drag = the export selection.
-State lives in the Edit (`.tracktionedit`); `studio/notes.json` is the audit copy (`markers` from the
+undo step**. State lives in the Edit (`.tracktionedit`); `studio/notes.json` is the audit copy (`markers` from the
 Edit, `importMarkers` the import snapshot) and `record.json`/`audiofiles/` are never touched.
+
+**Dragging on the ruler** (the second authoring path; it works in a concert session too).
+
+- **What drags:** a point marker's **flag** moves it; a region's **edges** resize it (the opposite edge
+  stays put); a region's **body** moves the whole region and keeps its length.
+- **Cursors:** `↔` over a region edge, `✋` over a flag or a region body.
+- **A click that does not move** a flag still seeks (5 px tolerance, resolved on release); click/drag on
+  the **empty** ruler are still seek/scrub; `Shift`+drag is still the export selection — **none of these
+  changed**. On the lanes the gesture is still a clip gesture.
+- **One drag = one undo step** and **one write** at its end: nothing goes to disk while you drag. **Esc**
+  cancels (the marker returns to where it was, no new undo step; the cancelled drag stays on the redo
+  stack — deliberate).
+- **Limits:** a drag past the window edge stops at the edge (no auto-scroll); a region narrower than
+  **10 px** is grabbed by its edges only (it has no body); a region that starts left of the visible window
+  cannot be grabbed by its left edge; the `Markup` panel shows the new time **after** you release the mouse.
 
 **During a recording the view is a ribbon.** The playhead is held at ~**85 %** of the viewport and the
 window **pans left continuously** — no page jumps, the scale does not change. A manual zoom or scroll

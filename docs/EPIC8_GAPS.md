@@ -502,12 +502,16 @@ caches (`Session::peekTrackMeter` / `peekMasterMeter`).
 This makes metering independent of the mixer's state (expanded / manually collapsed / auto-hidden /
 `ui.mixerCollapsed=true` at startup) — collapsing the mixer no longer freezes the meters.
 
-**What a strip shows (owner clarification 2026-12-12).** An **input** strip is a channel
-**voltmeter**: it paints the live hardware input only (`Session::peekInputMeter`, channel trim already
-applied by the raw input tap — what is actually recorded), never the track's playback output; playback is
-metered by the output strips. A normal track, or an input track with no mapping (`layout == None`), paints
-its output (`peekTrackMeter`). The **master** reading is measured **pre-fader** (the master
-`LevelMeterPlugin` renders before `getMasterVolumePlugin()`), so the strip, the right-hand `MASTER` panel
+**What a strip shows (owner decision 2026-12-14, supersedes the 2026-12-12 clarification — `110747d`).**
+A strip in **playback** paints the **track's output** (`Session::peekTrackMeter`) — that is what the
+engineer hears, and folding it into an input strip was what made a concert session's record tracks look
+dead and hid a muted track's silence. The live hardware input (`Session::peekInputMeter`, channel trim
+already applied by the raw input tap — what is actually recorded) is painted **only** for an input strip
+that is **armed on a mapping the device really covers**: `layout != InputLayout::None`,
+`getNumInputChannels() > 0`, `getTrackInputProblem(trackIndex)` empty and `isTrackArmed(trackIndex)`
+(`MixerStripMeter::metersLiveInput`); an unarmed, unmapped or off-device input shows its output. The
+**master** reading is measured **pre-fader** (the master `LevelMeterPlugin` renders before
+`getMasterVolumePlugin()`), so the strip, the right-hand `MASTER` panel
 and the compact `OUT L/R` bars add `getMasterGainDb()` (mute floors it) — lowering the master fader now
 moves the VU, and both stereo channels stay live (`MixerStripMeter::masterReading`).
 

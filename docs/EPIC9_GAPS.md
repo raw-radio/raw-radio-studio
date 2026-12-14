@@ -21,9 +21,11 @@
 > feed the take writer yet** (§5.4b R4b-9) — the model/cleanup code and S1 are accepted, six
 > post-approve follow-ups (NEW-1…NEW-6) are open, and the stage acceptance (R4b-6) is still open; **the
 > Epic 9 markup stage is delivered** — markers/regions are authored in the studio (`9a11826` …
-> `7d2bf2a`, **`approve` on `7d2bf2a`**, owner acceptance pending; §5.4h, FR-CM-8); spec **1.14.2**
-> adds **FR-CM-8** (authoring in a `Markup` list panel, the Edit as the source of truth, the audit copy
-> in `studio/notes.json`) and, since **1.14.1**, states the v1
+> `7d2bf2a`, **`approve` on `7d2bf2a`**, owner acceptance pending; §5.4h, FR-CM-8); spec **1.14.3**
+> carries **FR-CM-8** (authoring in a `Markup` list panel, the Edit as the source of truth, the audit copy
+> in `studio/notes.json`) and **reaches the ruler** on 2026-12-14 (`a90782e`/`a1e4077`: a point flag, a
+> region's edges and its body are dragged; seek/scrub, `Shift`+drag and the 5 px flag click unchanged;
+> review verdict not recorded yet) and, since **1.14.1**, states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
 > the R4b Inputs-panel requirement (FR-RTM-10: the `IN→TRK` relation is edited in one place) on top of
 > **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
@@ -470,17 +472,23 @@ studio output back into the microphones; the PA howled. Lessons, now encoded in 
 
 These are deliberate/deferred, not defects to be re-discovered.
 
-### 4.1 R1 (unchanged)
+### 4.1 R1 (the list is unchanged since R1; the status lines follow the code)
 
-1. **Markers and regions are drawn (`87aa730`) and authored (markup stage); region-as-scope is not.**
+1. **Markers and regions are drawn (`87aa730`), authored (markup stage) and dragged on the ruler.**
    The timeline **paints** what the engine holds (`Session::getMarkers()`): a region band / flag with its
    label on the ruler, a line or an underlay on the lanes, and a click within 5 px of a flag moves the
    playhead. Authoring (create / rename / time-edit / delete) is delivered through the `Markup` panel and
-   the `Session` API — **FR-CM-8**, §5.4h — and the ruler gestures are unchanged. Still open: region as
-   **scope** (focus/solo/metering/A-B/render — R4-5, `FR-MM-4`/`FR-MX-7`), zoom-to-region wired to a UI
-   action, and snap/grid (Epic 8 phase 4).
-2. **Meters** are two-channel per track/master, drawn as one `max(L,R)` bar. Per-track stereo meters
-   are R4-1; the **per-input** meters of R2/R2b are a separate, delivered subsystem.
+   the `Session` API — **FR-CM-8**, §5.4h — and since `a90782e`/`a1e4077` a point's flag, a region's
+   edges and a region's body are **dragged** on the ruler (seek/scrub, `Shift`+drag and the 5 px flag
+   click unchanged). Still open: region as **scope** (focus/solo/metering/A-B/render — R4-5,
+   `FR-MM-4`/`FR-MX-7`), zoom-to-region wired to a UI action, and snap/grid (Epic 8 phase 4).
+2. **Meters.** The **per-input** meters of R2/R2b are their own, already delivered subsystem (every
+   channel of every device, `0e2c47b`). Mixer-strip metering follows the **play-back rule** (owner
+   decision 2026-12-14, `110747d`): a strip in playback shows the **track's output**
+   (`peekTrackMeter`), and the live hardware input (`peekInputMeter`, trim included) is shown **only**
+   for an input track that is **armed** on a mapping the device really covers (`layout != None`,
+   `getNumInputChannels() > 0`, `getTrackInputProblem(i)` empty) — an unarmed, unmapped or off-device
+   input paints its output instead.
 3. **No UI for link groups** (`getLinkGroups()` / `setLinkGroupGainDb()` exist; R4-2).
 4. **`studio/Renders/` is not created** (first use is R6-7).
 5. **`notes.json` is rewritten on every open** — it is an audit sidecar, not mix state.
@@ -770,17 +778,20 @@ the install. None of them is fixed here; a **small package is in progress**.
 | **NEW-5** | `saveAs()` does not clear `routingSavePending` (one redundant rewrite) | **FR-RTM-14** |
 | **NEW-6** | The "five rows" wording in a test disagrees with `InputTrackLayout.h` | tests |
 
-### 5.4h Markers and regions — rendering and authoring **delivered**, region scope open
+### 5.4h Markers and regions — rendering, authoring and the ruler drag **delivered**, region scope open
 
-**Delivered.** `87aa730` paints imported cm markers/regions on the ruler and the lanes (the timeline only
-displays them; a flag click moves the playhead); the **markup stage** (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`,
-`c255fa5`, `7d2bf2a`) adds **authoring** — FR-CM-8 — through the `Markup` list panel and the `Session`
-API, with the audit copy in `<cm-project>/studio/notes.json`.
+**Delivered.** `87aa730` paints imported cm markers/regions on the ruler and the lanes (at that commit
+the timeline only displays them; a flag click moves the playhead); the **markup stage** (`9a11826`,
+`43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`) adds **authoring** — FR-CM-8 — through the
+`Markup` list panel and the `Session` API, with the audit copy in `<cm-project>/studio/notes.json`;
+`a90782e`/`a1e4077` add a **drag on the ruler** (owner decision 2026-12-14, FR-CM-8 revised in spec
+1.14.3).
 
 | Item | Requirement | Status |
 |------|-------------|--------|
 | Marker/region **rendering** (`ui/MarkerLayout.h`, ruler + lanes, 5 px flag hit) | FR-CM-2 (import half) | **delivered** (`87aa730`) |
 | Marker/region **authoring** — create at the playhead / from the selection, inline name+time edit, delete from a row, click a row → playhead (`src/ui/MarkerListPanel.{h,cpp}`, pure `src/ui/MarkerListModel.h`) | **FR-CM-8** (`STUDIO_SPEC.md` §3.9.2) | **delivered** (`9a11826` … `7d2bf2a`; **`approve` on `7d2bf2a`**, owner acceptance pending) |
+| Marker/region **drag on the ruler** — a point's flag moves it, a region's edges resize it, a region's body moves it; a still click still seeks, empty-ruler seek/scrub and `Shift`+drag unchanged (`ui/Timeline.cpp` over `Session::begin/update/endMarkerDrag`, hit-test in `ui/MarkerLayout.h`) | **FR-CM-8** (spec 1.14.3) | **delivered** (`a90782e`, `a1e4077`; review verdict not recorded yet) |
 | Marker set **persisted** in the Edit (`.tracktionedit`) and **audited** in `studio/notes.json` — `markers` from the **Edit**, `importMarkers` the import snapshot, `markersWrittenAt` UTC | FR-CM-4, FR-CM-8 (D27/D33) | **delivered** (`c255fa5`, `7d2bf2a`) |
 | Marker/region **scope** (focus, solo, next/prev, zoom-to-region, render by region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
 
@@ -794,6 +805,34 @@ from `sessionSerial` (authoring no longer moves the session identity, and undo/r
 revision, so the timeline's marker cache cannot keep stale rows); `7d2bf2a` stamps `markersWrittenAt`
 in real UTC (`t − offset`) and validates the CLI times **before** opening anything.
 
+**Ruler drag (`a90782e`, `a1e4077`).** The gesture is `ui/Timeline.cpp` over three `Session` calls:
+`beginMarkerDrag(markerId, fromEnd)` opens **one** `UndoManager` transaction named `Move marker` /
+`Resize region`, `updateMarkerDrag(start, end)` applies the geometry **without touching the disk**
+(no save, no audit write, no change message — the ruler and the lanes repaint off
+`getMarkerRevision()`, because a change message rebuilt the mixer and the `Markup` rows at
+mouse-move rate), and `endMarkerDrag(commit)` does **one** `save()` + one audit write (or, on `Esc`,
+rolls that one step back and writes nothing). The session keeps the **marker id and the press-time
+geometry, never the clip**, so close/open/undo/redo drop an unfinished drag; `Timeline::keyPressed`
+routes `Esc` to the ruler while a drag is open, and a ruler that goes disabled mid-gesture cancels
+instead of persisting. A press keeps the **grab offset** (5 px capture zone shared with
+`markers::hitTest`, 3 px drag threshold), so the flag/edge never jumps under the cursor; a press that
+never passes the threshold is a plain seek on release (a region **body** click seeks at the pointer).
+Clamps: start ≥ 0, a region keeps ≥ 1 sample of span, a region **move** keeps its length, a point
+stays exactly one sample. The hit-test (`MarkerLayout.h`, still **rendering + hit-testing only**)
+offers a flag first, then region edges (start before end on a tie), then bodies, nearest wins; an
+edge whose time lies outside the window is **not hittable** (no blind editing), a region thinner than
+**10 px** offers no body (its edges still grab it), and a region that started left of the window has
+no reachable left edge.
+
+**Limitations of the drag (verified in the code).**
+- A drag past the window edge **stops at the edge**: there is no auto-scroll while dragging.
+- The `Markup` panel shows the new time only **after the mouse is released** (deliberate: the rows are
+  rebuilt from a change message, which a live drag does not post).
+- `Esc` rolls the single step back **through `UndoManager::undo()`**, so the cancelled drag stays on
+  the **redo stack** — a later redo restores the position the user cancelled (known behaviour, not a
+  contract).
+- The gesture exists on the **ruler only**; lanes keep their clip gestures (Epic 4).
+
 **Headless (layer H).** `--open-project <dir> --add-marker <seconds>` / `--add-region <start:end>`:
 **seconds only** (the panel's `MM:SS` grammar is deliberately not the CLI grammar), each flag is one
 Session API call and one undo step, and the combination with `--verify` is a usage error (**exit 2**);
@@ -805,8 +844,6 @@ are fine (`tests/check_open_project_verify.py` covers authoring + the subsequent
 **Limitations (verified in the code).**
 - `--verify` on a session where an imported marker was **moved or deleted** is *legitimately red* —
   it re-checks the import against the engine, not the authored set.
-- No drag-on-the-ruler authoring and no drag of a flag/region edge: those gestures stay seek/scrub,
-  `Shift`+drag (`FR-EXP-2`) and the 5 px flag click; a time change is typed into the row.
 - The undo contract is per **action**, not a batch: eight `--add-*` flags are eight undo
   steps.
 - `markersWrittenAt` is a write stamp, not a schema version: files written before it existed read as an
@@ -820,6 +857,15 @@ lands in the Edit with the right kind/bounds, one undo step + redo per action, s
 Cyrillic names, `(time, id)` order, non-finite/negative/over-long refusals, a clip undo bumps only the
 marker revision, a concert session stays read-only, `notes.json` audits the Edit and keeps the import
 snapshot); both green in the local macOS Release run on `7d2bf2a`. Gate 2 passed on `7d2bf2a`.
+
+The drag added six cases — `markers: the ruler hit-test grabs flags, region edges and bodies` and
+`markers: a drag keeps the grab offset, so a flag never jumps` (unit, `tests/test_studio.cpp`), and
+`markup: one ruler drag is one undo step, one save and no per-update write`,
+`timeline: a marker drag moves it, a still click seeks and Shift keeps the selection`,
+`markup: a ruler drag repaints through the revision, not with a change message` and
+`markup: a ruler drag refreshes studio/notes.json once, at its end` (integration,
+`tests/test_integration.cpp`). The case/assertion counts of that run are **not measured into this doc
+yet** — the local fast set covers only the device-free binaries.
 
 **Authoring is allowed inside a concert session** (owner decision 2026-12-13): the concert session *is* a
 studio session, and the studio is the source of the authored marker set. The earlier objection — that the
@@ -841,6 +887,44 @@ mouse-up/discrete action; the same
 package also fixed **timeline follow** (a zoom/pan during a take adopts the operator's span and keeps
 following the head, `followSuppressed` removed). Input meters cover **every** channel of every device
 (`0e2c47b`).
+
+**Play-back meter rule, honest arm, manifest input numbers (`110747d`, comment in `3c981de`).** Three
+drift fixes from the installed build, covered by four integration cases and one unit subcase.
+
+- **A strip in playback shows the track's output.** `MixerStripMeter::readStrip` paints
+  `Session::peekTrackMeter` unless the track is an **input** strip that is **armed on a mapping the
+  device really covers** — `layout != InputLayout::None`, `getNumInputChannels() > 0`,
+  `getTrackInputProblem(trackIndex)` empty, `isTrackArmed(trackIndex)` (`MixerStripMeter.cpp`
+  `metersLiveInput`). Only then does it paint the live hardware input (`peekInputMeter`, channel trim
+  already applied by the raw tap). The master bus is untouched (`masterReading`). Before this, every
+  input strip was a voltmeter, so a concert session opened for mixing showed dead strips on silent
+  record tracks and hid a muted track's silence (owner decision 2026-12-14: "микшер — выход трека в
+  плейбеке, вход — только при записи").
+- **An arm the engine refuses stops lying.** `applyInputTrackModelToEngine` used to keep the model's
+  `armed` when `setTrackArmed` refused (the chip looked live, nothing was captured, and every later
+  apply re-armed the same dead input). Now the refusal **rolls the intent back** in the model — together
+  with every model track on that same dead input, because a duplicate take needs the same channel — and
+  reports the concrete planner verdict («Input channel 2 is not available: the current device has only
+  1 input.») through `lastError`/the panel notice, so the notice and the chip can never disagree. An
+  **asynchronous device rebuild** is not a refusal and does not roll anything back.
+- **Concert inputs keep the manifest's hardware numbers.** `StudioProject` now reads
+  `channels[].hardwareInput`; `InputTrackModel::concertPreset(const std::vector<int>&, roles)` builds the
+  rails over the **real 1-based device channels**, so a console feeding `1..10, 14` (`efir_mic` on
+  channel 14) yields inputs `1..10` and `14` instead of `1..11` — the channel plan opens **14** channels
+  on an 18-channel card and the `efir_mic` track records channel 14 (engine index 13), not 11.
+  `repairLegacyConcertInputs(hardwareInputs)` re-points a model stored by the old identity preset
+  **on open** (idempotent: only when the model is provably that preset's output — one input and one
+  track per session channel, both numbered `1..N` — and the manifest really differs, so an edited model
+  or a genuinely 1:1 session is never touched) and adds the studio warning «Input numbers were taken
+  from the session manifest…».
+
+**Follow-up (verified in the code, not fixed):** a **first** import of a concert project with no
+`studio/` still seeds `studioDefault(2)` — `createOrOpenEdit` seeds it while the concert tracks do not
+exist yet (`isConcertRecordingSession()`/`hasPlaybackOnlyTracks()` are both false at that moment), so the
+`inputTrackModel.isEmpty()` branch that would `adoptConcertInputModel(hardwareInputs, roles)` is skipped,
+and the later `repairLegacyConcertInputs` correctly no-ops on a studio default. The panel therefore shows
+the two-input studio default on that first open, and the manifest numbering reaches the model only
+through the recording path or a re-open of a model that was built that way.
 
 The review of `2145a60..cb97db9` returned **`changes requested`** (the first write-up named M1/M2/M3). The delta review of
 **`cb97db9..8ed2175`** gave **`approve` on `8ed2175`** — no blockers, no majors: **M1/M3/M4/M7** are
@@ -931,7 +1015,7 @@ quarantine removed; previous installation (`0a3d9ee`) kept above.
 | P1 — **model ↔ engine reconcile**: `syncModelWithEngineInputTracks()` binds by `engineItemID`/hardware and `prunePhantomModelTracks()` drops identical phantoms (`cb97db9`), but `modelBindingForEngineTrack()` still has an **ordinal fallback** that can pair an armed engine track with an unrelated model track — an identity-only reconcile is open | FR-RTM-10, R2b | open — partial in `cb97db9` |
 | P1 — **mandatory `engineItemID`** for an input-model track (today an unbound model row is legal) | R2b | open — an unbound row survives only as a deferred/pending apply (`isRecording() \|\| pendingModelApply`) or inside a concert session; any other unbound row is pruned by `prunePhantomModelTracks()` (`99a5f16`), concert rails are protected by the session guard |
 | P1 — **volume/pan of the model row reach the engine track** (today the row's fader/pan update the model and are persisted, the engine track is not driven) | FR-MM-5, R2b | open |
-| P2 — **`InputSource::armed`**: the input row's `Arm` is persisted in the model, while recording arms **tracks** (`Session::startModelTake` checks an armed track); one arm notion or two — undecided | FR-RTM-10, R2b | open — needs an owner decision |
+| P2 — **`InputSource::armed`**: the input row's `Arm` is persisted in the model, while recording arms **tracks** (`Session::startModelTake` checks an armed track); one arm notion or two — undecided. Since `110747d` an arm the engine refuses is **rolled back in the model with the reason**, so the two notions no longer disagree silently | FR-RTM-10, R2b | open — needs an owner decision |
 
 ### 5.5 R5 — automation (fader + pan)
 
