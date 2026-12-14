@@ -25,7 +25,9 @@
 > carries **FR-CM-8** (authoring in a `Markup` list panel, the Edit as the source of truth, the audit copy
 > in `studio/notes.json`) and **reaches the ruler** on 2026-12-14 (`a90782e`/`a1e4077`: a point flag, a
 > region's edges and its body are dragged; seek/scrub, `Shift`+drag and the 5 px flag click unchanged;
-> review verdict not recorded yet) and, since **1.14.1**, states the v1
+> **gate 3: `approve` on `a1e4077`** — `a90782e` came back as `approve with comments`, its ⚠1/⚠3/⚠4 are
+> closed in `a1e4077`, ⚠2 accepted as known behaviour; **gate 2: Release/ASan 12/12 on `a1e4077`**), and,
+> since **1.14.1**, states the v1
 > delivery facts (FR-RTM-4 single input tap, `MON` bus as the intended only input monitoring path) and
 > the R4b Inputs-panel requirement (FR-RTM-10: the `IN→TRK` relation is edited in one place) on top of
 > **1.13.0**, which **corrected the output-protection contract** (FR-CAP-27/FR-LIM: master plugin,
@@ -791,7 +793,7 @@ the timeline only displays them; a flag click moves the playhead); the **markup 
 |------|-------------|--------|
 | Marker/region **rendering** (`ui/MarkerLayout.h`, ruler + lanes, 5 px flag hit) | FR-CM-2 (import half) | **delivered** (`87aa730`) |
 | Marker/region **authoring** — create at the playhead / from the selection, inline name+time edit, delete from a row, click a row → playhead (`src/ui/MarkerListPanel.{h,cpp}`, pure `src/ui/MarkerListModel.h`) | **FR-CM-8** (`STUDIO_SPEC.md` §3.9.2) | **delivered** (`9a11826` … `7d2bf2a`; **`approve` on `7d2bf2a`**, owner acceptance pending) |
-| Marker/region **drag on the ruler** — a point's flag moves it, a region's edges resize it, a region's body moves it; a still click still seeks, empty-ruler seek/scrub and `Shift`+drag unchanged (`ui/Timeline.cpp` over `Session::begin/update/endMarkerDrag`, hit-test in `ui/MarkerLayout.h`) | **FR-CM-8** (spec 1.14.3) | **delivered** (`a90782e`, `a1e4077`; review verdict not recorded yet) |
+| Marker/region **drag on the ruler** — a point's flag moves it, a region's edges resize it, a region's body moves it; a still click still seeks, empty-ruler seek/scrub and `Shift`+drag unchanged (`ui/Timeline.cpp` over `Session::begin/update/endMarkerDrag`, hit-test in `ui/MarkerLayout.h`) | **FR-CM-8** (spec 1.14.3) | **delivered** (`a90782e`, `a1e4077`; **`approve` on `a1e4077`**, gate 2 **12/12**) |
 | Marker set **persisted** in the Edit (`.tracktionedit`) and **audited** in `studio/notes.json` — `markers` from the **Edit**, `importMarkers` the import snapshot, `markersWrittenAt` UTC | FR-CM-4, FR-CM-8 (D27/D33) | **delivered** (`c255fa5`, `7d2bf2a`) |
 | Marker/region **scope** (focus, solo, next/prev, zoom-to-region, render by region) | FR-MM-4, **FR-MX-7** | open — R4-5 |
 
@@ -833,6 +835,20 @@ no reachable left edge.
   contract).
 - The gesture exists on the **ruler only**; lanes keep their clip gestures (Epic 4).
 
+**Review and gates (2026-12-14).** Independent `code-reviewer`, every verdict pinned to a commit:
+`a90782e` — **`approve with comments`** (⚠1 a change message on every mouse move, ⚠3 a phantom
+`lastError`, ⚠4 the grab offset — **all closed in `a1e4077`**; ⚠2 `Esc` leaves the cancelled step on the
+redo stack — **accepted as known behaviour**); `a1e4077` — **`approve`**. The same review round covered the
+meters/inputs package `110747d`/`3c981de` — §5.4i. Gate 2 ran on `a1e4077` (its
+code is identical to the docs HEAD `7a4789e`; tree copied with `rsync -a --no-times` into an isolated
+directory, HEAD verified by sha256): **Release 12/12, ASan 12/12**, 10 target TUs recompiled in both
+configurations, Release 270 s / ASan 281 s. **CI (gate 4) and the owner's acceptance (gate 5) stay open.**
+
+**Case counts — measured on this tree** (macOS Release, local smoke; canonical numbers are the Linux gate 2
+`ctest` 12/12): unit **167 cases / 26 462 assertions**, integration **215 / 4 410**, 0 failed and
+0 skipped in both. Filters: `-tc="marker list:*"` → **8 / 115**, `-tc="markers:*"` → **3 / 79** (unit);
+`-tc="markup:*"` → **23 / 612** (integration, was 20 / 375 before the drag).
+
 **Headless (layer H).** `--open-project <dir> --add-marker <seconds>` / `--add-region <start:end>`:
 **seconds only** (the panel's `MM:SS` grammar is deliberately not the CLI grammar), each flag is one
 Session API call and one undo step, and the combination with `--verify` is a usage error (**exit 2**);
@@ -864,8 +880,8 @@ The drag added six cases — `markers: the ruler hit-test grabs flags, region ed
 `timeline: a marker drag moves it, a still click seeks and Shift keeps the selection`,
 `markup: a ruler drag repaints through the revision, not with a change message` and
 `markup: a ruler drag refreshes studio/notes.json once, at its end` (integration,
-`tests/test_integration.cpp`). The case/assertion counts of that run are **not measured into this doc
-yet** — the local fast set covers only the device-free binaries.
+`tests/test_integration.cpp`). Counts of this tree are in the «Review and gates» block above (`markup:*`
+now **23 cases / 612 assertions**).
 
 **Authoring is allowed inside a concert session** (owner decision 2026-12-13): the concert session *is* a
 studio session, and the studio is the source of the authored marker set. The earlier objection — that the
@@ -925,6 +941,14 @@ exist yet (`isConcertRecordingSession()`/`hasPlaybackOnlyTracks()` are both fals
 and the later `repairLegacyConcertInputs` correctly no-ops on a studio default. The panel therefore shows
 the two-input studio default on that first open, and the manifest numbering reaches the model only
 through the recording path or a re-open of a model that was built that way.
+
+**Review of this package (2026-12-14).** `110747d` — **`approve with comments`** (no blockers): the
+then-stale `MixerPanel.cpp` comment was closed in **`3c981de`** (**`approve`**), the `EPIC8_GAPS.md` strip
+rule drift in `7a4789e`, and the third point stays a **follow-up**: `repairLegacyConcertInputs` rewrites the
+input rails only — it **does not touch the routing matrix** (the stored `routing.sends[]` keeps whatever
+the old model left there), and nothing guards the window where the **device map changes** while the repair
+runs (a stored model re-pointed during a device rebuild is untested). Gate 2 for the package ran on
+`a1e4077`, see §5.4h.
 
 The review of `2145a60..cb97db9` returned **`changes requested`** (the first write-up named M1/M2/M3). The delta review of
 **`cb97db9..8ed2175`** gave **`approve` on `8ed2175`** — no blockers, no majors: **M1/M3/M4/M7** are
