@@ -214,11 +214,13 @@ namespace rrs
             // master readings. The mixer only peeks them, so collapsing or
             // hiding the mixer can never freeze the meters.
             //
-            // An INPUT strip is a channel voltmeter: it shows the live signal
-            // coming INTO the channel (trim included), never the track's playback
-            // output — playback is metered by its own output strips. A track with
-            // no clips thus keeps a live input strip moving (the old output-only
-            // read made it look dead). Unassigned input tracks show their output.
+            // A play-back strip shows the TRACK OUTPUT (the strip IS that track, so
+            // folding the fader/mute in is what the engineer hears). Only an INPUT
+            // strip that is armed AND has a mapped, on-device channel shows the live
+            // signal coming into the channel instead (trim included) — an unarmed,
+            // unmapped or off-device input can only be heard through playback, so it
+            // shows the output as well (the old always-live read made silent inputs
+            // look dead and hid a muted track's silence).
             const auto reading = mixer_meter::readStrip (session, strip.trackIndex, strip.isInput);
             auto& visual = meters[i];
 
