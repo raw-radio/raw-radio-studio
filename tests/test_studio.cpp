@@ -2239,6 +2239,47 @@ TEST_CASE ("markers: the ruler hit-test grabs flags, region edges and bodies")
     }
 }
 
+// Review of the ruler drag (2026-12-14): the grab zone is 5 px wide, so a press is
+// almost never exactly on a flag/edge. The drag keeps that offset — otherwise the
+// very first update would teleport the marker onto the pointer (the "moved by up to
+// 5 px" bug), and every later pixel would be off by the same amount.
+TEST_CASE ("markers: a drag keeps the grab offset, so a flag never jumps")
+{
+    using namespace rrs::markers;
+    using rrs::timeline_view::Window;
+
+    const juce::Rectangle<int> area { 112, 0, 888, 28 };
+    const Window window { 0.0, 30.0 };
+
+    const auto xFlag = xForMarker (5.0, window, area);
+    const auto secondsPerPx = 30.0 / (double) (area.getWidth() - 2 * rrs::timeline_view::hInset);
+
+    // Pressed 4 px LEFT of the flag (inside the 5 px zone): the pointer sits BEFORE
+    // the edge, so the offset is negative.
+    const auto offset = grabOffsetSeconds (5.0, window, area, xFlag - 4);
+    CHECK (offset < 0.0);
+
+    // At the press the edge is STILL where it was (no jump at drag start) ...
+    CHECK (draggedSeconds (xFlag - 4, window, area, offset) == doctest::Approx (5.0));
+    CHECK (xForMarker (draggedSeconds (xFlag - 4, window, area, offset), window, area)
+           == xFlag);
+
+    // ... and moving the pointer 40 px right moves the edge by exactly 40 px of time
+    // (the 4 px the press missed the flag by is preserved, not absorbed).
+    CHECK (draggedSeconds (xFlag + 36, window, area, offset)
+           - draggedSeconds (xFlag - 4, window, area, offset)
+           == doctest::Approx (40.0 * secondsPerPx).epsilon (1.0e-9));
+
+    // The regression guard: WITHOUT the offset the same press teleports the edge onto
+    // the pointer (exactly the 4 px the click missed the flag by).
+    CHECK (xForMarker (draggedSeconds (xFlag - 4, window, area, 0.0), window, area)
+           == xFlag - 4);
+
+    // A press on the flag carries (almost) no offset: the flag's x is a ROUNDED
+    // pixel, so "within one pixel of time" is the honest bound.
+    CHECK (std::abs (grabOffsetSeconds (5.0, window, area, xFlag)) < secondsPerPx);
+}
+
 //==============================================================================
 // Owner bug (Mac + XR18): the device was opened with JUCE's DEFAULT input count
 // (2), so inputs 14/15/16 never reached the callback — dead meters and the wrong

@@ -86,6 +86,10 @@ namespace rrs
             int markerId = 0;
             double originalStart = 0.0;
             double originalEnd = 0.0;
+            /** Distance (seconds) from the pointer to the grabbed edge at the press:
+                the 5 px grab zone is wider than a pixel, so without it the first
+                update would move the marker to wherever the pointer is. */
+            double grabOffsetSeconds = 0.0;
             int downX = 0;
             bool dragging = false;
 

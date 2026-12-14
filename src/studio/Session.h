@@ -340,10 +340,17 @@ namespace rrs
         //            "Resize region") and remembers the geometry the drag started
         //            from. A second `begin` before `end` is refused (no nested drags,
         //            no second transaction);
-        //   update — moves the geometry live for the repaint (`++markerRevision` +
-        //            change message) and writes NOTHING: no `save()`, no audit copy;
-        //   end    — `commit` persists once (`save()` + one audit-copy refresh),
-        //            `!commit` (Esc) rolls exactly the drag's one transaction back.
+        //   update — moves the geometry live (`++markerRevision` ONLY) and writes
+        //            NOTHING: no `save()`, no audit copy, no change message. A change
+        //            message makes every listener rebuild wholesale (the mixer
+        //            re-creates its strips) — it is sent once, in `end`, instead. The
+        //            ruler repaints off the revision: `MainComponent::paint` refreshes
+        //            its marker cache keyed on it. The markup panel may therefore show
+        //            the old time until the mouse is released (accepted: the ruler
+        //            wins over the re-read on every mouse-move);
+        //   end    — `commit` persists once (`save()` + one audit-copy refresh + one
+        //            change message), `!commit` (Esc) rolls exactly the drag's one
+        //            transaction back.
         // A drag that never moved anything records no undo step and writes no file,
         // so a plain click stays a click.
         //

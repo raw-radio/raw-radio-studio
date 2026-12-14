@@ -2989,10 +2989,14 @@ namespace rrs
 
         markerDrag.changed = true;
 
-        // Live repaint only: the marker cache rebuilds off the revision, and the
-        // disk is untouched until `endMarkerDrag (true)` (one save, one audit entry).
+        // Live repaint only, and NOT through a change message: every listener rebuilds
+        // wholesale (the mixer re-creates all its strips, the markup panel re-reads its
+        // rows), which is far too heavy for a mouse-move rate. The ruler repaints off
+        // `getMarkerRevision()` — `MainComponent::paint` calls `refreshMarkerCache()`,
+        // which is keyed on it, and the frame timer repaints the ruler and the lanes
+        // anyway. The disk stays untouched until `endMarkerDrag` (one save, one audit
+        // entry, ONE change message).
         ++markerRevision;
-        sendChangeMessage();
         return true;
     }
 

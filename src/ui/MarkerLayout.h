@@ -80,6 +80,31 @@ namespace rrs::markers
         return timeline_view::xForTime (seconds, window, area);
     }
 
+    // --- Grab offset of a drag (owner review of the ruler drag, 2026-12-14) --------
+    //
+    // The grab zone is a 5 px half-width, so a press almost never lands exactly on the
+    // flag/edge. Mapping the pointer to a time and moving the marker THERE would
+    // teleport it by up to 5 px the instant the drag starts; the offset between the
+    // pointer and the grabbed edge is therefore remembered at the press and subtracted
+    // from every update, so the object stays under the cursor.
+
+    /** Time distance (seconds) from the grabbed marker edge to the pointer at the
+        press (`downX`). Positive when the press was right of the edge. */
+    inline double grabOffsetSeconds (double edgeSeconds, timeline_view::Window window,
+                                     juce::Rectangle<int> area, int downX) noexcept
+    {
+        return timeline_view::timeForX (downX, window, area) - edgeSeconds;
+    }
+
+    /** The edge time a drag at `x` asks for, given the offset captured at the press:
+        the inverse of `grabOffsetSeconds`, so `draggedSeconds (downX, ...)` returns the
+        edge the user grabbed (no jump) and later x values move it 1:1 with the pointer. */
+    inline double draggedSeconds (int x, timeline_view::Window window,
+                                  juce::Rectangle<int> area, double grabOffset) noexcept
+    {
+        return timeline_view::timeForX (x, window, area) - grabOffset;
+    }
+
     /** Label text: the marker's own name when it has one, else its start as `m:ss`
         (ASCII only — the UI gate rejects anything else). */
     inline juce::String labelFor (const MarkerSpan& span)

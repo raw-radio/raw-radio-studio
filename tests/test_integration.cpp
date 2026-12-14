@@ -15599,13 +15599,24 @@ TEST_CASE ("timeline: a marker drag moves it, a still click seeks and Shift keep
     // --- a drag moves it: ONE step, one write ---------------------------------
     {
         const auto savesBefore = session.getSaveInvocationCountForTest();
-        const auto targetX = xFor (5.0) + 80;
-        const auto targetSeconds = rrs::timeline_view::timeForX (targetX, { 0.0, 30.0 }, area);
+        const auto revisionBefore = session.getMarkerRevision();
 
-        timeline.mouseDown (mouse ({ xFor (5.0), 12 }, juce::ModifierKeys(), false));
+        // The press lands on the flag's ROUNDED pixel, so the drag moves the marker by
+        // the pointer's delta (the grab offset), not to the pointer's absolute time.
+        const auto xStart = xFor (5.0);
+        const auto targetX = xStart + 80;
+        const auto targetSeconds = 5.0 + rrs::timeline_view::timeForX (targetX, { 0.0, 30.0 }, area)
+                                         - rrs::timeline_view::timeForX (xStart, { 0.0, 30.0 }, area);
+
+        timeline.mouseDown (mouse ({ xStart, 12 }, juce::ModifierKeys(), false));
 
         for (int step = 10; step <= 80; step += 10)
-            timeline.mouseDrag (mouse ({ xFor (5.0) + step, 12 }, juce::ModifierKeys(), true));
+            timeline.mouseDrag (mouse ({ xStart + step, 12 }, juce::ModifierKeys(), true));
+
+        // The frame follows the REVISION while the pointer moves (no change message,
+        // no write): that is what invalidates the arrangement's marker cache.
+        CHECK (session.getMarkerRevision() > revisionBefore);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
 
         timeline.mouseUp (mouse ({ targetX, 12 }, juce::ModifierKeys(), true));
 
@@ -15617,6 +15628,34 @@ TEST_CASE ("timeline: a marker drag moves it, a still click seeks and Shift keep
         REQUIRE (session.undo());
         CHECK (session.getMarkers().front().startSeconds == doctest::Approx (5.0));
         REQUIRE (session.redo());
+        rebuildSpans();
+    }
+
+    // --- the grab offset: a press 4 px off the flag does NOT teleport it -------
+    {
+        const auto before = session.getMarkers().front().startSeconds;
+        const auto xFlag = xFor (before);
+        const auto grab = rrs::timeline_view::timeForX (xFlag - 4, { 0.0, 30.0 }, area) - before;
+        const auto pointerEnd = xFlag + 40;
+        const auto expected = rrs::timeline_view::timeForX (pointerEnd, { 0.0, 30.0 }, area)
+                              - grab;
+
+        timeline.mouseDown (mouse ({ xFlag - 4, 12 }, juce::ModifierKeys(), false));
+        timeline.mouseDrag (mouse ({ xFlag + 10, 12 }, juce::ModifierKeys(), true));
+        timeline.mouseDrag (mouse ({ pointerEnd, 12 }, juce::ModifierKeys(), true));
+
+        // Mid-drag the marker moved by the pointer's own delta, not onto the pointer.
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (expected));
+
+        timeline.mouseUp (mouse ({ pointerEnd, 12 }, juce::ModifierKeys(), true));
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (expected));
+
+        // ... which is NOT the naive "pointer is the marker" position.
+        CHECK (std::abs (expected - rrs::timeline_view::timeForX (pointerEnd, { 0.0, 30.0 }, area))
+               > 1.0e-9);
+
+        REQUIRE (session.undo());
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (before));
         rebuildSpans();
     }
 
@@ -15639,6 +15678,101 @@ TEST_CASE ("timeline: a marker drag moves it, a still click seeks and Shift keep
         CHECK (session.getSelectionEndSeconds() > session.getSelectionStartSeconds());
     }
 
+    // --- a stale press (no mouse-up) leaves NO phantom error ------------------
+    {
+        session.clearLastError();
+
+        const auto atFlag = juce::Point<int> (xFor (session.getMarkers().front().startSeconds),
+                                              12);
+
+        timeline.mouseDown (mouse (atFlag, juce::ModifierKeys(), false));
+        // A second press with no mouse-up in between closes the stale press. It never
+        // started a drag, so the ruler must not ask the session to end one (that used
+        // to put "No marker drag is in progress." in the status line for nothing).
+        timeline.mouseDown (mouse (atFlag, juce::ModifierKeys(), false));
+        CHECK (session.getLastError().isEmpty());
+        CHECK_FALSE (session.isMarkerDragActive());
+
+        timeline.mouseUp (mouse (atFlag, juce::ModifierKeys(), false));
+        CHECK (session.getLastError().isEmpty());
+    }
+
+    session.close();
+}
+
+// Review of the ruler drag (2026-12-14): a mouse-move must NOT broadcast a change —
+// every listener rebuilds wholesale (`MixerPanel::changeListenerCallback` re-creates
+// all its strips, the markup panel re-reads its rows). The frame follows the marker
+// REVISION instead (`MainComponent::paint` -> `refreshMarkerCache`, keyed on it), and
+// the ONE change message for the whole gesture is sent when it ends.
+TEST_CASE ("markup: a ruler drag repaints through the revision, not with a change message")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("markup-drag-revision");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("DragRevision.tracktionedit")));
+    REQUIRE (session.addMarker (10.0));
+
+    struct Counter final : juce::ChangeListener
+    {
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { ++count; }
+
+        int count = 0;
+    };
+
+    Counter counter;
+    session.addChangeListener (&counter);
+
+    // Change messages are ASYNC (`ChangeBroadcaster` posts to the message queue), so
+    // pumping the loop is what makes "was one sent?" observable at all.
+    auto pump = []
+    {
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+    };
+
+    pump();
+    counter.count = 0;
+
+    const auto markerId = session.getMarkers().front().markerId;
+    const auto revisionBefore = session.getMarkerRevision();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.beginMarkerDrag (markerId, false));
+
+    for (int tick = 1; tick <= 10; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (10.0 + 0.1 * tick, 10.0 + 0.1 * tick));
+
+        // The FRAME path: every update moves the revision, which is exactly what the
+        // arrangement's marker cache is keyed on — so the ruler still follows the
+        // pointer with no change message and no write.
+        CHECK (session.getMarkerRevision() == revisionBefore + tick);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    }
+
+    pump();
+    CHECK (counter.count == 0);   // no mixer rebuild / panel re-read per movement
+
+    REQUIRE (session.endMarkerDrag (true));
+    pump();
+    CHECK (counter.count == 1);   // exactly ONE, at the end
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    // The cancel path notifies once as well (and still writes nothing).
+    counter.count = 0;
+    REQUIRE (session.beginMarkerDrag (markerId, false));
+    REQUIRE (session.updateMarkerDrag (12.0, 12.0));
+    pump();
+    CHECK (counter.count == 0);
+    REQUIRE (session.endMarkerDrag (false));
+    pump();
+    CHECK (counter.count == 1);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    session.removeChangeListener (&counter);
     session.close();
 }
 

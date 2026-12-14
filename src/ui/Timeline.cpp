@@ -62,7 +62,7 @@ namespace rrs
     // their clip gestures; a click that never moves still seeks.
     void Timeline::startMarkerPress (const rrs::markers::Hit& hit, const juce::MouseEvent& e)
     {
-        if (! juce::isPositiveAndBelow (hit.index, (int) markers.size()))
+        if (! isEnabled() || ! juce::isPositiveAndBelow (hit.index, (int) markers.size()))
             return;
 
         const auto& span = markers[(size_t) hit.index];
@@ -71,18 +71,34 @@ namespace rrs
         if (span.markerId <= 0)
             return;
 
+        // Which edge the pointer grabbed: the flag/a region's start track the start,
+        // an end edge tracks the end, a region body tracks the start (it moves).
+        const auto edgeSeconds = hit.kind == rrs::markers::Hit::Kind::regionEnd
+                                     ? span.endSeconds
+                                     : span.startSeconds;
+
         markerPress = MarkerPress {};
         markerPress.hit = hit;
         markerPress.markerId = span.markerId;
         markerPress.originalStart = span.startSeconds;
         markerPress.originalEnd = span.endSeconds;
         markerPress.downX = e.getPosition().x;
+
+        // The grab zone is 5 px wide, so the press is almost never exactly on the
+        // flag/edge: keep that distance, or the first update would teleport the
+        // marker under the cursor by up to 5 px.
+        markerPress.grabOffsetSeconds = rrs::markers::grabOffsetSeconds (
+            edgeSeconds, window, getLocalBounds(), markerPress.downX);
     }
 
     void Timeline::dragMarkerTo (int x)
     {
+        if (! isEnabled())
+            return;
+
         const auto bounds = getLocalBounds();
-        const auto time = timeForX (x, window, bounds);
+        const auto time = rrs::markers::draggedSeconds (x, window, bounds,
+                                                        markerPress.grabOffsetSeconds);
 
         switch (markerPress.hit.kind)
         {
@@ -102,12 +118,10 @@ namespace rrs
 
             case rrs::markers::Hit::Kind::regionBody:
             {
-                // Move: keep the grab offset and the region's length.
-                const auto downTime = timeForX (markerPress.downX, window, bounds);
+                // Move: the length the press found is preserved.
                 const auto length = markerPress.originalEnd - markerPress.originalStart;
-                const auto start = markerPress.originalStart + (time - downTime);
 
-                session.updateMarkerDrag (start, start + length);
+                session.updateMarkerDrag (time, time + length);
                 break;
             }
 
@@ -132,8 +146,9 @@ namespace rrs
         if (press.dragging)
         {
             // One save + one audit entry for the whole drag (or the rollback of its
-            // one transaction when the gesture was cancelled).
-            session.endMarkerDrag (commit);
+            // one transaction when the gesture was cancelled). A ruler that went
+            // disabled mid-gesture cancels instead of persisting the drag.
+            session.endMarkerDrag (commit && isEnabled());
             repaint();
             return;
         }
@@ -176,10 +191,14 @@ namespace rrs
 
         // A stale gesture (no mouse-up, e.g. the window lost the pointer) is closed
         // before a new one starts, so the session can never be left mid-transaction.
-        // A never-moved press records nothing, so closing it writes nothing.
+        // ONLY a started drag owns a session transaction — a press that never moved
+        // must not call `endMarkerDrag`, or it raises a phantom "no marker drag is in
+        // progress" into the status line for nothing.
         if (markerPress.active())
         {
-            session.endMarkerDrag (markerPress.dragging);
+            if (markerPress.dragging)
+                session.endMarkerDrag (true);
+
             markerPress = MarkerPress {};
         }
 
@@ -187,7 +206,7 @@ namespace rrs
         // move/resize as soon as the pointer travels past the drag threshold. Shift is
         // checked FIRST so the export selection (FR-EXP-2) always works, marker under
         // the pointer or not.
-        if (! e.mods.isShiftDown() && session.getEdit() != nullptr)
+        if (isEnabled() && ! e.mods.isShiftDown() && session.getEdit() != nullptr)
         {
             const auto hit = rrs::markers::hitTest (markers, window, getLocalBounds(),
                                                    e.getPosition().x);
@@ -228,6 +247,17 @@ namespace rrs
     {
         if (markerPress.active())
         {
+            // Defensive, like `seekFromX`: a ruler that was disabled under the gesture
+            // must not keep editing — close its transaction by CANCELING it.
+            if (! isEnabled())
+            {
+                if (markerPress.dragging)
+                    session.endMarkerDrag (false);
+
+                markerPress = MarkerPress {};
+                return;
+            }
+
             if (! markerPress.dragging)
             {
                 if (std::abs (e.getPosition().x - markerPress.downX) < dragThresholdPx)
