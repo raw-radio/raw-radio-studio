@@ -925,6 +925,8 @@ namespace rrs
         inputsTracksPanel.setEnabled (! busy);
         markerListPanel.setEnabled (! busy);
         pianoRoll.setEnabled (! busy);
+        routingPanel.setEnabled (! busy);
+        pluginBrowser.setEnabled (! busy);
 
         // Epic 4: keep the arrangement edit actions in step with undo state and
         // the selected clip.

@@ -33,6 +33,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "BuiltinEffects.h"
+
 #include <cmath>
 #include <initializer_list>
 #include <optional>
@@ -49,13 +51,25 @@ namespace rrs::mixrecipe
     inline constexpr double minPan = -1.0;
     inline constexpr double maxPan = 1.0;
 
-    /** A plugin by exact identity (`manufacturerName` + `name` in JUCE's terms). */
+    /** One plugin: either an EXTERNAL plugin by exact identity (`manufacturerName` +
+        `name` in JUCE's terms) or a BUILT-IN effect by its studio type id. The two are
+        mutually exclusive - a recipe that names both is a mistake, not a preference. */
     struct PluginRef
     {
         juce::String vendor;
         juce::String name;
+
         /** `true`: a missing plugin is a warning; `false` (the default): a failure. */
         bool optional = false;
+
+        /** A built-in effect id (`builtin::effects()`): "reverb", "eq", ... */
+        juce::String builtin;
+
+        /** Built-in parameters to set, in the parameter's OWN units, by id or by exact
+            name (case-insensitive). Only valid with `builtin`. */
+        std::vector<std::pair<juce::String, double>> params;
+
+        bool isBuiltin() const noexcept { return builtin.isNotEmpty(); }
     };
 
     /** One `tracks[]` entry: the 1-based track plus whichever fields it sets. */
@@ -108,12 +122,16 @@ namespace rrs::mixrecipe
         a mix that touches no plugin must not pay for (or wait on) a scan. */
     inline bool needsPluginScan (const Recipe& recipe) noexcept
     {
-        if (! recipe.plugins.empty())
-            return true;
+        // A BUILT-IN effect needs no scan at all: it ships with the engine, so a recipe
+        // that only uses built-ins must not pay for (or wait on) a plugin scan.
+        for (auto& entry : recipe.plugins)
+            if (! entry.plugin.isBuiltin())
+                return true;
 
         for (auto& bus : recipe.buses)
-            if (! bus.plugins.empty())
-                return true;
+            for (auto& reference : bus.plugins)
+                if (! reference.isBuiltin())
+                    return true;
 
         return false;
     }
@@ -209,7 +227,7 @@ namespace rrs::mixrecipe
                 const auto key = properties.getName (i).toString();
 
                 if (key == "vendor" || key == "name" || key == "optional"
-                    || extraKeys.contains (key))
+                    || key == "builtin" || key == "params" || extraKeys.contains (key))
                     continue;
 
                 return key;
@@ -221,17 +239,85 @@ namespace rrs::mixrecipe
         if (unknown.isNotEmpty())
             return detail::setError (error, where, "unknown key \"" + unknown + "\"");
 
-        const auto vendor = object->getProperty ("vendor").toString().trim();
+        const auto hasBuiltin = object->hasProperty ("builtin");
+        const auto hasVendor = object->hasProperty ("vendor");
+        const auto hasName = object->hasProperty ("name");
 
-        if (vendor.isEmpty())
-            return detail::setError (error, where + ".vendor", "missing or empty");
+        if (hasBuiltin && (hasVendor || hasName))
+            return detail::setError (error, where,
+                                     "builtin cannot be combined with vendor/name");
 
-        const auto name = object->getProperty ("name").toString().trim();
+        if (! hasBuiltin && ! (hasVendor && hasName))
+            return detail::setError (error, where,
+                                     "needs either builtin or vendor + name");
 
-        if (name.isEmpty())
-            return detail::setError (error, where + ".name", "missing or empty");
+        PluginRef reference;
 
-        bool optional = false;
+        if (hasBuiltin)
+        {
+            if (! object->getProperty ("builtin").isString())
+                return detail::setError (error, where + ".builtin", "must be a string");
+
+            const auto typeId = object->getProperty ("builtin").toString().trim();
+            const auto* type = rrs::builtin::find (typeId);
+
+            if (type == nullptr)
+                return detail::setError (error, where + ".builtin",
+                                         "unknown built-in \"" + typeId + "\" (available: "
+                                             + rrs::builtin::availableIds() + ")");
+
+            reference.builtin = type->typeId;
+
+            if (object->hasProperty ("params"))
+            {
+                auto* params = object->getProperty ("params").getDynamicObject();
+
+                if (params == nullptr)
+                    return detail::setError (error, where + ".params", "must be an object");
+
+                const auto& properties = params->getProperties();
+
+                for (int i = 0; i < properties.size(); ++i)
+                {
+                    const auto key = properties.getName (i).toString().trim();
+                    double value = 0.0;
+
+                    if (key.isEmpty())
+                        return detail::setError (error, where + ".params",
+                                                 "a parameter name cannot be empty");
+
+                    if (! detail::readNumber (properties.getValueAt (i), value))
+                        return detail::setError (error, where + ".params." + key,
+                                                 "not a number");
+
+                    reference.params.emplace_back (key, value);
+                }
+            }
+        }
+        else
+        {
+            const auto vendor = object->getProperty ("vendor").toString().trim();
+            const auto name = object->getProperty ("name").toString().trim();
+
+            if (vendor.isEmpty())
+                return detail::setError (error, where + ".vendor", "missing or empty");
+
+            if (name.isEmpty())
+                return detail::setError (error, where + ".name", "missing or empty");
+
+            // `.toString()` on a NUMBER would accept it; an empty check above rejects it,
+            // but a number that stringifies to "1" would pass — so require a string.
+            if (! object->getProperty ("vendor").isString()
+                || ! object->getProperty ("name").isString())
+                return detail::setError (error, where, "vendor/name must be strings");
+
+            if (object->hasProperty ("params"))
+                return detail::setError (error, where + ".params",
+                                         "only a built-in effect takes params");
+
+            reference.vendor = vendor;
+            reference.name = name;
+        }
 
         if (object->hasProperty ("optional"))
         {
@@ -240,17 +326,10 @@ namespace rrs::mixrecipe
             if (! flag.isBool())
                 return detail::setError (error, where + ".optional", "must be true or false");
 
-            optional = (bool) flag;
+            reference.optional = (bool) flag;
         }
 
-        // `.toString()` on a NUMBER would accept it; an empty check above rejects it,
-        // but a number that stringifies to "1" would pass — so require a string.
-        if (! object->getProperty ("vendor").isString() || ! object->getProperty ("name").isString())
-            return detail::setError (error, where, "vendor/name must be strings");
-
-        out.vendor = vendor;
-        out.name = name;
-        out.optional = optional;
+        out = std::move (reference);
         return true;
     }
 
@@ -520,7 +599,8 @@ namespace rrs::mixrecipe
 
                     if (auto unknown = detail::firstUnknownKey (*object,
                                                                 { "trackIndex", "vendor",
-                                                                  "name", "optional" });
+                                                                  "name", "optional", "builtin",
+                                                                  "params" });
                         unknown.isNotEmpty())
                         return detail::setError (error, where,
                                                  "unknown key \"" + unknown + "\"");

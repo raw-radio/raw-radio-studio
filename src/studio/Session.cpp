@@ -2,6 +2,8 @@
 
 #include "Session.h"
 
+#include "BuiltinEffects.h"
+
 #include "AppPaths.h"
 #include "AudioImport.h"
 #include "GainStageHints.h"
@@ -6118,6 +6120,229 @@ namespace rrs
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name });
 
         return plugins;
+    }
+
+
+    //==============================================================================
+    // Built-in (Tracktion) effects. Same FX-zone placement rule as an external insert
+    // (`insertPlugin`): user FX live between the pre-FX tap and the post-FX makeup/
+    // fader, so the FX/F meters and the fader order stay honest.
+    namespace
+    {
+        /** The track's built-in effect at `builtinIndex` (index AMONG built-ins), or
+            nullptr. The engine's own volume/pan/level/gain-stage nodes are excluded by
+            the catalogue lookup, so they can never be addressed as "built-ins". */
+        te::Plugin* builtinEffectAt (te::AudioTrack& track, int builtinIndex)
+        {
+            int seen = 0;
+
+            for (auto* plugin : track.pluginList)
+            {
+                if (plugin == nullptr || dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
+                    continue;
+
+                if (rrs::builtin::findByXmlTypeName (plugin->getPluginType()) == nullptr)
+                    continue;
+
+                if (seen == builtinIndex)
+                    return plugin;
+
+                ++seen;
+            }
+
+            return nullptr;
+        }
+
+        std::vector<Session::BuiltinParameterInfo> collectBuiltinParameters (te::Plugin& plugin)
+        {
+            std::vector<Session::BuiltinParameterInfo> parameters;
+
+            for (auto* parameter : plugin.getAutomatableParameters())
+            {
+                if (parameter == nullptr)
+                    continue;
+
+                const auto range = parameter->getValueRange();
+
+                Session::BuiltinParameterInfo info;
+                info.paramID = parameter->paramID;
+                info.name = parameter->getParameterName();
+                info.minValue = range.getStart();
+                info.maxValue = range.getEnd();
+                info.defaultValue = parameter->getDefaultValue()
+                                        .value_or (parameter->getCurrentValue());
+                info.currentValue = parameter->getCurrentValue();
+                parameters.push_back (std::move (info));
+            }
+
+            return parameters;
+        }
+    }
+
+    std::vector<Session::BuiltinPluginInfo> Session::getTrackBuiltinPlugins (int trackIndex) const
+    {
+        std::vector<BuiltinPluginInfo> builtins;
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return builtins;
+
+        for (auto* plugin : track->pluginList)
+        {
+            if (plugin == nullptr || dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
+                continue;
+
+            if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
+                builtins.push_back ({ type->typeId, plugin->getPluginType(),
+                                      (int) builtins.size() });
+        }
+
+        return builtins;
+    }
+
+    bool Session::insertBuiltinPlugin (int trackIndex, const juce::String& typeId,
+                                       juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+        {
+            error = "No such track.";
+            lastError = error;
+            return false;
+        }
+
+        const auto* type = rrs::builtin::find (typeId);
+
+        if (type == nullptr)
+        {
+            error = "Unknown built-in effect \"" + typeId + "\" (available: "
+                    + rrs::builtin::availableIds() + ")";
+            lastError = error;
+            return false;
+        }
+
+        auto plugin = edit->getPluginCache().createNewPlugin (type->xmlTypeName, {});
+
+        if (plugin == nullptr)
+        {
+            error = "Could not create the built-in effect: " + type->displayName;
+            lastError = error;
+            return false;
+        }
+
+        ensureTrackGainStagePlugins();
+
+        int pluginIndex = track->pluginList.size();
+
+        if (auto* pre = findGainStagePlugin (trackIndex, 0); pre != nullptr
+            || findGainStagePlugin (trackIndex, 1) != nullptr
+            || findGainStagePlugin (trackIndex, 2) != nullptr)
+        {
+            auto* upperPlugin = findGainStagePlugin (trackIndex, 1);
+
+            if (upperPlugin == nullptr)
+                upperPlugin = findGainStagePlugin (trackIndex, 2);
+
+            const int lower = pre != nullptr ? track->pluginList.indexOf (pre) + 1 : 0;
+            const int upper = upperPlugin != nullptr ? track->pluginList.indexOf (upperPlugin)
+                                                     : track->pluginList.size();
+            pluginIndex = rrs::gainstage::fxInsertIndex (lower, upper, upper);
+        }
+
+        // Exactly ONE undo step for the insert (the plugin's state joins the track's).
+        edit->getUndoManager().beginNewTransaction ("Insert built-in effect");
+        track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
+    std::vector<Session::BuiltinParameterInfo> Session::getBuiltinPluginParameters (
+        int trackIndex, int pluginIndex) const
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return {};
+
+        if (auto* plugin = builtinEffectAt (*track, pluginIndex))
+            return collectBuiltinParameters (*plugin);
+
+        return {};
+    }
+
+    std::vector<Session::BuiltinParameterInfo> Session::getBuiltinEffectParameters (
+        const juce::String& typeId) const
+    {
+        if (edit == nullptr)
+            return {};
+
+        const auto* type = rrs::builtin::find (typeId);
+
+        if (type == nullptr)
+            return {};
+
+        // A SCRATCH instance: created in the plugin cache, never inserted into a track,
+        // so the Edit's tree (and the project on disk) is untouched. It only exists to
+        // read the parameter catalogue before anything is mutated.
+        auto plugin = edit->getPluginCache().createNewPlugin (type->xmlTypeName, {});
+
+        if (plugin == nullptr)
+            return {};
+
+        return collectBuiltinParameters (*plugin);
+    }
+
+    bool Session::setBuiltinPluginParameter (int trackIndex, int pluginIndex,
+                                             const juce::String& nameOrId, float value,
+                                             juce::String& error)
+    {
+        error.clear();
+
+        auto* track = getTrack (trackIndex);
+        auto* plugin = track != nullptr ? builtinEffectAt (*track, pluginIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = "No such built-in effect.";
+            lastError = error;
+            return false;
+        }
+
+        const auto wanted = nameOrId.trim();
+
+        for (auto* parameter : plugin->getAutomatableParameters())
+        {
+            if (parameter == nullptr)
+                continue;
+
+            if (! parameter->paramID.equalsIgnoreCase (wanted)
+                && ! parameter->getParameterName().equalsIgnoreCase (wanted))
+                continue;
+
+            const auto range = parameter->getValueRange();
+            parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
+                                     juce::sendNotification);
+            lastError.clear();
+            return true;
+        }
+
+        error = "Unknown parameter \"" + wanted + "\"";
+        lastError = error;
+        return false;
     }
 
     bool Session::insertPlugin (int trackIndex, const juce::PluginDescription& description, int pluginIndex)

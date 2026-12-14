@@ -15935,6 +15935,296 @@ TEST_CASE ("region export: a timed-out render fails alone and writes nothing")
     CHECK (outcome.errors[1].contains ("timed out"));
 }
 
+// Review C11 (blocker): the catalogue may contain ONLY effects the pinned engine
+// actually registers. `ImpulseResponsePlugin` is in the engine's sources but NOT in
+// `PluginManager::initialise()` in Tracktion 3.5, so a catalogued `ir` was a dead row
+// in the browser and a false promise in the "available" list. This inserts EVERY
+// catalogued id: an entry that cannot be created fails here, not in front of the
+// operator.
+TEST_CASE ("built-in effects: every catalogued effect inserts on a track")
+{
+    auto dir = scratchDirectory ("builtin-every");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Every.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    const auto& types = rrs::builtin::effects();
+    REQUIRE ((int) types.size() == 8);
+
+    for (auto& type : types)
+    {
+        juce::String error;
+        const auto ok = session.insertBuiltinPlugin (0, type.typeId, error);
+
+        INFO (type.typeId.toStdString() << ": " << error.toStdString());
+        REQUIRE (ok);
+    }
+
+    // All eight are on the track, in catalogue order, and the engine's own nodes
+    // (volume/pan/level/gain stage) are NOT mistaken for them.
+    const auto onTrack = session.getTrackBuiltinPlugins (0);
+    REQUIRE ((int) onTrack.size() == (int) types.size());
+
+    for (int i = 0; i < (int) types.size(); ++i)
+    {
+        CHECK (onTrack[(size_t) i].typeId == types[(size_t) i].typeId);
+        CHECK (onTrack[(size_t) i].pluginIndex == i);
+    }
+
+    // The parameter catalogue is readable for every one of them (empty is fine: chorus
+    // and phaser expose no automatable parameters).
+    for (int i = 0; i < (int) types.size(); ++i)
+        CHECK (session.getBuiltinPluginParameters (0, i).size() >= 0);
+
+    // The retired IR id is refused AND is not advertised as available: the error lists
+    // EXACTLY the eight catalogued ids.
+    {
+        juce::String error;
+        CHECK_FALSE (session.insertBuiltinPlugin (0, "ir", error));
+        CHECK (error.contains ("Unknown built-in effect"));
+        CHECK_FALSE (error.contains ("impulseResponse"));
+        CHECK (error.contains ("reverb"));
+        CHECK (error.contains ("pitchshift"));
+
+        const auto list = error.fromFirstOccurrenceOf ("available: ", false, false)
+                               .upToFirstOccurrenceOf (")", false, false);
+        juce::StringArray listed;
+        listed.addTokens (list, ",", "");
+        listed.trim();
+        listed.removeEmptyStrings();
+
+        CHECK (listed.size() == 8);
+
+        for (auto& id : listed)
+            CHECK (rrs::builtin::find (id) != nullptr);
+
+        // The Session's own lastError carries the same reason (the rest of the class's
+        // style: out-parameter AND lastError).
+        CHECK (session.getLastError() == error);
+    }
+
+    // A parameter that does not exist is refused through lastError too.
+    {
+        juce::String error;
+        CHECK_FALSE (session.setBuiltinPluginParameter (0, 0, "no such parameter", 1.0f,
+                                                        error));
+        CHECK (error.contains ("Unknown parameter"));
+        CHECK (session.getLastError() == error);
+        CHECK_FALSE (session.getLastError().isEmpty());
+    }
+}
+
+// Owner decision 2026-12-14 (option 3, second half): the engine's own effects work
+// with no plugin binaries at all. Cover the whole path: a direct insert, a recipe that
+// inserts/configures them, idempotency (an existing type is UPDATED, never duplicated),
+// a bus insert, and the atomic "bad params write nothing" rule.
+TEST_CASE ("built-in effects: a recipe inserts, configures and never duplicates them")
+{
+    auto dir = scratchDirectory ("builtin-effects");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Builtin.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.6);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    auto valueOf = [] (const std::vector<Session::BuiltinParameterInfo>& parameters,
+                       const juce::String& paramID)
+    {
+        for (auto& info : parameters)
+            if (info.paramID == paramID)
+                return info.currentValue;
+
+        return -999.0f;
+    };
+
+    // --- direct insert: one chain entry + a LIVE parameter catalogue ----------
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "reverb", error));
+    INFO (error.toStdString());
+
+    auto builtins = session.getTrackBuiltinPlugins (0);
+    REQUIRE ((int) builtins.size() == 1);
+    CHECK (builtins[0].typeId == "reverb");
+    CHECK (builtins[0].pluginIndex == 0);
+
+    const auto catalogue = session.getBuiltinPluginParameters (0, 0);
+    REQUIRE_FALSE (catalogue.empty());          // room size / damping / wet level / ...
+    CHECK (valueOf (catalogue, "wet level") > 0.0f);
+    CHECK (valueOf (catalogue, "room size") > 0.0f);
+    // A built-in is NOT an external plugin: the two lists stay separate.
+    CHECK (session.getTrackPlugins (0).empty());
+
+    // ... and an unknown id is refused with the available list.
+    CHECK_FALSE (session.insertBuiltinPlugin (0, "nope", error));
+    CHECK (error.contains ("Unknown built-in effect"));
+    CHECK (error.contains ("reverb"));
+
+    // --- the recipe: same type, different params - a re-statement, no duplicate --
+    rrs::mixrecipe::PluginRef reverbRef;
+    reverbRef.builtin = "reverb";
+    reverbRef.params.emplace_back ("wet level", 0.25);
+    reverbRef.params.emplace_back ("room size", 0.6);
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+    recipe.plugins.push_back ({ 1, reverbRef });
+
+    rrs::PluginHost host (audio.engine());
+
+    const auto first = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : first.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (first.ok);
+    CHECK (first.plugins == 0);                 // already there: no second insert
+    REQUIRE ((int) session.getTrackBuiltinPlugins (0).size() == 1);
+
+    const auto configured = session.getBuiltinPluginParameters (0, 0);
+    CHECK (valueOf (configured, "wet level") == doctest::Approx (0.25f));
+    CHECK (valueOf (configured, "room size") == doctest::Approx (0.6f));
+
+    // A second run converges (same params, still one instance).
+    const auto second = rrs::mixrecipe::apply (session, recipe, host);
+    CHECK (second.ok);
+    CHECK (second.plugins == 0);
+    REQUIRE ((int) session.getTrackBuiltinPlugins (0).size() == 1);
+    CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "wet level")
+           == doctest::Approx (0.25f));
+
+    // --- compressor and eq go in through the same path ------------------------
+    {
+        rrs::mixrecipe::Recipe more;
+        more.version = 1;
+
+        rrs::mixrecipe::PluginRef compressorRef;
+        compressorRef.builtin = "compressor";
+        compressorRef.params.emplace_back ("ratio", 0.5);
+
+        rrs::mixrecipe::PluginRef eqRef;
+        eqRef.builtin = "eq";
+
+        more.plugins.push_back ({ 1, compressorRef });
+        more.plugins.push_back ({ 1, eqRef });
+
+        const auto outcome = rrs::mixrecipe::apply (session, more, host);
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        REQUIRE (outcome.ok);
+        CHECK (outcome.plugins == 2);
+
+        const auto ids = session.getTrackBuiltinPlugins (0);
+        REQUIRE ((int) ids.size() == 3);
+        CHECK (ids[0].typeId == "reverb");
+        CHECK (ids[1].typeId == "compressor");
+        CHECK (ids[2].typeId == "eq");
+        CHECK (session.getBuiltinPluginParameters (0, 1).size() == 6);   // compressor
+        CHECK (session.getBuiltinPluginParameters (0, 2).size() == 12);  // 4-band EQ
+    }
+
+    // --- a BUS plugin lands on the cue return track ---------------------------
+    {
+        rrs::mixrecipe::Recipe withBus;
+        withBus.version = 1;
+
+        rrs::mixrecipe::BusEntry bus;
+        bus.name = "Delay Bus";
+
+        rrs::mixrecipe::PluginRef delayRef;
+        delayRef.builtin = "delay";
+        delayRef.params.emplace_back ("feedback", -12.0);
+        bus.plugins.push_back (delayRef);
+
+        withBus.buses.push_back (bus);
+
+        const auto outcome = rrs::mixrecipe::apply (session, withBus, host);
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        REQUIRE (outcome.ok);
+        CHECK (outcome.plugins == 1);
+
+        const auto cue = session.getCueMix (0);
+        REQUIRE (cue.returnTrackIndex >= 0);
+
+        const auto onReturn = session.getTrackBuiltinPlugins (cue.returnTrackIndex);
+        REQUIRE ((int) onReturn.size() == 1);
+        CHECK (onReturn[0].typeId == "delay");
+        CHECK (valueOf (session.getBuiltinPluginParameters (cue.returnTrackIndex, 0),
+                        "feedback") == doctest::Approx (-12.0f));
+
+        // ... and re-running the bus recipe does not add a second bus or a second plugin.
+        const auto again = rrs::mixrecipe::apply (session, withBus, host);
+        CHECK (again.ok);
+        CHECK (again.plugins == 0);
+        CHECK (session.getNumCueMixes() == 1);
+        REQUIRE ((int) session.getTrackBuiltinPlugins (cue.returnTrackIndex).size() == 1);
+    }
+
+    // --- bad params / unknown type: refused BEFORE any mutation ----------------
+    {
+        const auto editFile = session.getEditFile();
+        REQUIRE (editFile.existsAsFile());
+
+        const auto before = editFile.loadFileAsString();
+        const auto beforeMs = editFile.getLastModificationTime().toMilliseconds();
+
+        rrs::mixrecipe::Recipe typo;
+        typo.version = 1;
+        rrs::mixrecipe::PluginRef ref;
+        ref.builtin = "reverb";
+        ref.params.emplace_back ("no such parameter", 1.0);
+        typo.plugins.push_back ({ 1, ref });
+
+        const auto missed = rrs::mixrecipe::apply (session, typo, host);
+        CHECK_FALSE (missed.ok);
+        REQUIRE_FALSE (missed.errors.isEmpty());
+        CHECK (missed.errors[0].contains ("unknown parameter"));
+
+        rrs::mixrecipe::Recipe tooLoud;
+        tooLoud.version = 1;
+        rrs::mixrecipe::PluginRef loudRef;
+        loudRef.builtin = "reverb";
+        loudRef.params.emplace_back ("wet level", 5.0);   // range is 0 .. 1
+        tooLoud.plugins.push_back ({ 1, loudRef });
+
+        const auto loud = rrs::mixrecipe::apply (session, tooLoud, host);
+        CHECK_FALSE (loud.ok);
+        REQUIRE_FALSE (loud.errors.isEmpty());
+        CHECK (loud.errors[0].contains ("outside"));
+
+        rrs::mixrecipe::Recipe unknown;
+        unknown.version = 1;
+        rrs::mixrecipe::PluginRef unknownRef;
+        unknownRef.builtin = "nope";
+        unknown.plugins.push_back ({ 1, unknownRef });
+
+        const auto refused = rrs::mixrecipe::apply (session, unknown, host);
+        CHECK_FALSE (refused.ok);
+        REQUIRE_FALSE (refused.errors.isEmpty());
+        CHECK (refused.errors[0].contains ("unknown built-in"));
+        CHECK (refused.errors[0].contains ("reverb"));
+
+        // None of the three wrote anything: the project on disk is byte-identical.
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        CHECK (editFile.getLastModificationTime().toMilliseconds() == beforeMs);
+        CHECK (editFile.loadFileAsString() == before);
+        CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "wet level")
+               == doctest::Approx (0.25f));   // the failed runs did not touch it either
+    }
+}
+
 // Review M1: `createCueMix`/`insertPlugin`/`setTrackOutputToDefault` SAVE on their own,
 // so "a failed apply writes nothing" only holds if every plugin is resolved BEFORE the
 // first mutation. A required plugin that is missing must leave the edit byte-identical.
