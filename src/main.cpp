@@ -914,6 +914,22 @@ namespace
         if (! verify && applyMix)
         {
             rrs::PluginHost pluginHost (audio.engine());
+
+            // A fresh headless engine has an EMPTY known-plugin list (only the GUI
+            // fills it by scanning), so a recipe that names plugins would resolve
+            // nothing and an `optional` plugin would silently vanish. Scan FIRST, and
+            // only when the recipe actually names one: a mix without plugins must not
+            // pay for (or wait on) a scan. `--verify` never reaches here.
+            const auto scan = rrs::mixrecipe::ensurePluginsScanned (
+                pluginHost, rrs::mixrecipe::needsPluginScan (mixRecipe));
+
+            if (scan.result != rrs::mixrecipe::ScanResult::notNeeded)
+                std::cout << "plugins scanned: " << scan.found << std::endl;
+
+            if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
+                std::cout << "  warning: the plugin scan did not finish within "
+                          << scan.timeoutMs << " ms; plugin lookups may miss" << std::endl;
+
             const auto mixOutcome = rrs::mixrecipe::apply (session, mixRecipe, pluginHost);
 
             for (auto& warning : mixOutcome.warnings)

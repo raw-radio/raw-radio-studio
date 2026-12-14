@@ -39,6 +39,12 @@ namespace rrs
         /** True while a scan is running. */
         bool isScanning() const noexcept            { return isThreadRunning(); }
 
+        /** How many scans this host has STARTED (a no-op call while one is already
+            running does not count). Diagnostic/test hook: a code path that must not
+            scan (a mix recipe naming no plugin) is checked on this counter, not on
+            time. */
+        int getScanInvocationCount() const noexcept { return scanInvocationCount; }
+
         /** Overall scan progress in [0, 1], or -1 when no scan is running. */
         float getProgress() const noexcept          { return progress.load(); }
 
@@ -90,6 +96,7 @@ namespace rrs
         tracktion::Engine& engine;
 
         std::atomic<float> progress { -1.0f };
+        std::atomic<int> scanInvocationCount { 0 };
         bool rescan = false;
         CompletionCallback completion;
         mutable juce::CriticalSection nameLock;

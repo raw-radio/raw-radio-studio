@@ -49,6 +49,51 @@ namespace rrs::mixrecipe
         }
     }
 
+    ScanOutcome ensurePluginsScanned (PluginHost& host, bool needed, int timeoutMs)
+    {
+        ScanOutcome outcome;
+        outcome.timeoutMs = timeoutMs;
+
+        if (! needed)
+        {
+            // No plugin in the recipe: do not start (or wait on) anything.
+            outcome.found = host.getNumKnownPlugins();
+            return outcome;
+        }
+
+        if (timeoutMs <= 0)
+        {
+            // A budget that cannot cover the wait: report the miss instead of leaving a
+            // probe thread behind. (This is also the deterministic timeout path in tests.)
+            outcome.result = ScanResult::timedOut;
+            outcome.found = host.getNumKnownPlugins();
+            return outcome;
+        }
+
+        host.startScan (/*rescanExisting*/ false);
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + (double) timeoutMs;
+
+        // The scanner reports through the message loop; pumping it is exactly how the
+        // offline render waits, so a headless run and the GUI wait the same way.
+        while (host.isScanning() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        outcome.found = host.getNumKnownPlugins();
+
+        if (host.isScanning())
+        {
+            // The run is about to resolve plugins (and then exit): do not leave a probe
+            // in flight. Whatever was found so far stays usable.
+            host.cancelScan();
+            outcome.result = ScanResult::timedOut;
+            return outcome;
+        }
+
+        outcome.result = ScanResult::completed;
+        return outcome;
+    }
+
     Outcome apply (Session& session, const Recipe& recipe, PluginHost& host)
     {
         Outcome outcome;

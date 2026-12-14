@@ -45,6 +45,35 @@ namespace rrs
             juce::StringArray errors;
         };
 
+        /** How the pre-apply plugin scan went. */
+        enum class ScanResult
+        {
+            notNeeded,   ///< the recipe names no plugin: NOTHING was started.
+            completed,   ///< a scan ran to the end (it may legitimately find nothing).
+            timedOut     ///< the budget ran out (or there was none): lookups may miss.
+        };
+
+        struct ScanOutcome
+        {
+            ScanResult result = ScanResult::notNeeded;
+            int found = 0;        ///< known plugins after the attempt.
+            int timeoutMs = 0;    ///< the budget this attempt used.
+        };
+
+        /** Guarantees the plugin list is populated before a recipe is resolved.
+
+            A fresh headless engine has an EMPTY known-plugin list (only the GUI fills
+            it by scanning), so without this every name lookup misses and an
+            `optional` plugin is silently skipped. Scans ONLY when `needed` (see
+            `mixrecipe::needsPluginScan`), waits by pumping the message loop (the
+            scanner reports through it) for at most `timeoutMs`, and cancels a scan it
+            could not wait for. `timeoutMs <= 0` reports `timedOut` WITHOUT starting a
+            scan: a budget that cannot cover the wait must not leave a probe thread
+            behind (and keeps the timeout path deterministic in tests). Never fails the
+            run by itself — a miss is the caller's `optional`/required decision. */
+        ScanOutcome ensurePluginsScanned (PluginHost& host, bool needed,
+                                          int timeoutMs = 30000);
+
         /** Applies `recipe` to `session`, looking plugins up in `host`'s scanned list.
             Persists once (save + audit copy) on success only. */
         Outcome apply (Session& session, const Recipe& recipe, PluginHost& host);

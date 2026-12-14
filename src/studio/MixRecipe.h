@@ -103,6 +103,21 @@ namespace rrs::mixrecipe
         std::vector<TrackPluginEntry> plugins;
     };
 
+    /** True when the recipe NAMES at least one plugin (a track insert or a bus), i.e.
+        resolving it needs the scanned plugin list. The headless path scans only then —
+        a mix that touches no plugin must not pay for (or wait on) a scan. */
+    inline bool needsPluginScan (const Recipe& recipe) noexcept
+    {
+        if (! recipe.plugins.empty())
+            return true;
+
+        for (auto& bus : recipe.buses)
+            if (! bus.plugins.empty())
+                return true;
+
+        return false;
+    }
+
     namespace detail
     {
         inline bool setError (juce::String& error, const juce::String& where,

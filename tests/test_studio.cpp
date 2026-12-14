@@ -2458,6 +2458,40 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects (R"({ "version": 1, "buses": "Reverb" })", "must be an array");
 }
 
+// Headless apply-mix must scan the plugin list first, but ONLY when the recipe names a
+// plugin (a scan walks every plugin directory). The decision is pure and covered here.
+TEST_CASE ("mix recipe: only a recipe that names a plugin needs the scan")
+{
+    using namespace rrs::mixrecipe;
+
+    CHECK_FALSE (needsPluginScan (Recipe {}));
+
+    // Faders, pans, mute, a bus and a send: still no plugin anywhere.
+    Recipe plain;
+    plain.version = 1;
+    plain.masterGainDb = -3.0;
+    plain.tracks.push_back ({ 1, -6.0, std::nullopt, std::nullopt, std::nullopt });
+    plain.buses.push_back ({ "Reverb", -8.0, {} });
+    plain.sends.push_back ({ 2, "Reverb", -10.0, true });
+    CHECK_FALSE (needsPluginScan (plain));
+
+    // A plugin on a BUS needs it just as much as one on a track.
+    auto busWithPlugin = plain;
+    busWithPlugin.buses[0].plugins.push_back ({ "Vendor", "Hall", true });
+    CHECK (needsPluginScan (busWithPlugin));
+
+    Recipe trackPlugin;
+    trackPlugin.version = 1;
+    trackPlugin.plugins.push_back ({ 1, { "Vendor", "Comp", false } });
+    CHECK (needsPluginScan (trackPlugin));
+
+    // ... and an empty `plugins` array is still nothing to resolve.
+    Recipe emptyList;
+    emptyList.version = 1;
+    emptyList.buses.push_back ({ "Reverb", std::nullopt, {} });
+    CHECK_FALSE (needsPluginScan (emptyList));
+}
+
 //==============================================================================
 // Owner bug (Mac + XR18): the device was opened with JUCE's DEFAULT input count
 // (2), so inputs 14/15/16 never reached the callback — dead meters and the wrong

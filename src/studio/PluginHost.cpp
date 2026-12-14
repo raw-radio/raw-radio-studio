@@ -51,6 +51,8 @@ namespace rrs
         if (isThreadRunning())
             return;
 
+        scanInvocationCount.fetch_add (1);
+
         rescan = rescanExisting;
         completion = std::move (callback);
         progress.store (0.0f);

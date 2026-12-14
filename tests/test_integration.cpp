@@ -15837,6 +15837,78 @@ TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
 }
 
 //==============================================================================
+// Headless `--apply-mix` used to resolve plugins against an EMPTY list (the GUI scans,
+// a headless run does not), so an installed VST3 was reported as "not in the scanned
+// list". The scan is now run before resolving - but only when the recipe names a
+// plugin, which this checks on the host's counter (not on time), and a scan that
+// cannot run still leaves the `optional` decision to the recipe.
+TEST_CASE ("mix recipe: the scan runs only when the recipe names a plugin")
+{
+    auto dir = scratchDirectory ("mix-scan");
+
+    AudioEngine audio (false);
+    rrs::PluginHost host (audio.engine());
+
+    const auto startedBefore = host.getScanInvocationCount();
+
+    // --- a recipe WITHOUT plugins must not start a scan at all ------------------
+    {
+        rrs::mixrecipe::Recipe plain;
+        plain.version = 1;
+        plain.masterGainDb = -3.0;
+        plain.tracks.push_back ({ 1, -6.0, std::nullopt, std::nullopt, std::nullopt });
+
+        REQUIRE_FALSE (rrs::mixrecipe::needsPluginScan (plain));
+
+        const auto skipped = rrs::mixrecipe::ensurePluginsScanned (
+            host, rrs::mixrecipe::needsPluginScan (plain));
+
+        CHECK (skipped.result == rrs::mixrecipe::ScanResult::notNeeded);
+        CHECK (host.getScanInvocationCount() == startedBefore);   // nothing was started
+    }
+
+    // --- a plugin recipe with NO budget reports a timeout, without a probe ------
+    rrs::mixrecipe::Recipe optionalPlugin;
+    optionalPlugin.version = 1;
+    optionalPlugin.plugins.push_back ({ 1, { "NoSuchVendor", "NoSuchComp", true } });
+    REQUIRE (rrs::mixrecipe::needsPluginScan (optionalPlugin));
+
+    const auto timedOut = rrs::mixrecipe::ensurePluginsScanned (
+        host, rrs::mixrecipe::needsPluginScan (optionalPlugin), /*timeoutMs*/ 0);
+
+    CHECK (timedOut.result == rrs::mixrecipe::ScanResult::timedOut);
+    CHECK (host.getScanInvocationCount() == startedBefore);   // no scan was started
+    CHECK (timedOut.found == host.getNumKnownPlugins());
+
+    // --- a missed OPTIONAL plugin is a warning, the run continues --------------
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Scan.tracktionedit")));
+
+    const auto optionalOutcome = rrs::mixrecipe::apply (session, optionalPlugin, host);
+
+    for (auto& error : optionalOutcome.errors)
+        INFO (error.toStdString());
+
+    CHECK (optionalOutcome.ok);
+    CHECK (optionalOutcome.warnings.size() == 1);
+    CHECK (optionalOutcome.warnings[0].startsWith ("warning: "));
+    CHECK (optionalOutcome.plugins == 0);
+    CHECK (session.getTrackPlugins (0).empty());
+
+    // --- the same miss on a REQUIRED plugin fails the run ----------------------
+    rrs::mixrecipe::Recipe requiredPlugin = optionalPlugin;
+    requiredPlugin.plugins[0].plugin.optional = false;
+
+    const auto requiredOutcome = rrs::mixrecipe::apply (session, requiredPlugin, host);
+
+    CHECK_FALSE (requiredOutcome.ok);
+    REQUIRE_FALSE (requiredOutcome.errors.isEmpty());
+    CHECK (requiredOutcome.errors[0].startsWith ("error: "));
+    CHECK (requiredOutcome.errors[0].contains ("not in the scanned list"));
+    CHECK (requiredOutcome.warnings.isEmpty());
+    CHECK (session.getTrackPlugins (0).empty());
+}
+
 // Owner request 2026-12-14: the mix applies from a JSON recipe, headlessly and
 // REPEATABLY - the same file run twice must converge (no second bus, no duplicated
 // plugin), and the cm recording stays read-only.
