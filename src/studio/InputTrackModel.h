@@ -100,6 +100,21 @@ namespace rrs
         static InputTrackModel concertPreset (int hardwareInputs,
                                               const juce::StringArray& roles = {});
 
+        /** Concert preset over an EXPLICIT hardware map: `hardwareInputs` are the
+            real 1-based device channels of the session, in SESSION order (channel 1
+            of the plan first). `roles[i]` names session channel `i + 1`, exactly like
+            the `NN_<role>.wav` numbering of the cm manifest.
+
+            This is the SAME preset with honest numbering: a cm session whose
+            manifest feeds `1..10, 14` (a console channel 14 for the broadcast mic)
+            keeps input 14 as input 14 instead of renumbering it to 11, so the input
+            channel plan opens 14 channels on a device that has them and a track
+            mapped to 14 is a track on channel 14, not on 11. Duplicate/out-of-range
+            values are clamped to 1..32; a repeated channel becomes a second track on
+            the same input (a supported duplicate take), never a silent drop. */
+        static InputTrackModel concertPreset (const std::vector<int>& hardwareInputs,
+                                              const juce::StringArray& roles = {});
+
         /** Studio default: `min(hardwareInputs, 2)` inputs enabled and ONE track
             bound to the first enabled input. */
         static InputTrackModel studioDefault (int hardwareInputs);
@@ -216,6 +231,15 @@ namespace rrs
             the owner sees at a glance that a channel is already in use (duplicate
             takes stay selectable — they are a supported flow). */
         juce::String tracksUsingInputLabel (int hardwareInput) const;
+
+        /** Bug-C repair for a STORED model written by the old identity concert
+            preset: `hardwareInputs` are the manifest's real 1-based channels in
+            session order. The rewrite happens ONLY when the model is provably that
+            preset's output — one input and one track per session channel, both
+            numbered `1..N` in order — and the manifest really differs, so a model the
+            owner edited (or a genuinely 1:1 session) is never touched. Silent
+            otherwise. Returns true when something changed. */
+        bool repairLegacyConcertInputs (const std::vector<int>& hardwareInputs);
 
         bool isEmpty() const noexcept { return inputs.empty() && tracks.empty(); }
 

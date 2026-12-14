@@ -2106,17 +2106,47 @@ namespace rrs
 
         // R2b-1 migration: an existing concert session (recorded before the
         // Inputs/Tracks model existed) gets all its channels as enabled inputs and
-        // one track per input, exactly like a fresh concert preset.
+        // one track per input, exactly like a fresh concert preset — with the REAL
+        // 1-based device channels of the manifest (`hardwareInput`; a manifest
+        // without the field falls back to the channel ordinal, i.e. identity).
         if (persist && inputTrackModel.isEmpty())
         {
             juce::StringArray roles;
+            std::vector<int> hardwareInputs;
 
             for (auto& channel : project.getChannels())
+            {
                 roles.add (channel.role);
+                hardwareInputs.push_back (channel.hardwareInput > 0 ? channel.hardwareInput
+                                                                    : channel.index);
+            }
 
-            adoptConcertInputModel ((int) project.getChannels().size(), roles);
+            adoptConcertInputModel (hardwareInputs, roles);
             storeInputTrackModelInEdit();
             save();
+        }
+        else if (persist && ! inputTrackModel.isEmpty())
+        {
+            // Bug-C repair for a model stored by the OLD identity preset: it numbered
+            // the session channels 1..11 even though the console fed `efir_mic` from
+            // input 14, so the channel plan opened 11 channels and the next apply
+            // would have moved the track to channel 11. Re-point it at the manifest's
+            // real channels (no-op unless the model is provably that preset's output).
+            std::vector<int> hardwareInputs;
+
+            for (auto& channel : project.getChannels())
+                hardwareInputs.push_back (channel.hardwareInput > 0 ? channel.hardwareInput
+                                                                    : channel.index);
+
+            if (inputTrackModel.repairLegacyConcertInputs (hardwareInputs))
+            {
+                storeInputTrackModelInEdit();
+                save();
+                addStudioWarning ("Input numbers were taken from the session manifest: the "
+                                  "model was numbered 1..N by an older build.");
+                std::cerr << "[session] input model re-pointed at the manifest's hardware "
+                             "inputs" << std::endl;
+            }
         }
 
         // R2-A3d: a playback-only session must be audible: keep/reopen the audio
@@ -3622,11 +3652,16 @@ namespace rrs
 
         {
             juce::StringArray roles;
+            std::vector<int> hardwareInputs;
 
             for (auto& channel : plan.getChannels())
+            {
                 roles.add (channel.role);
+                hardwareInputs.push_back (channel.hardwareInput > 0 ? channel.hardwareInput
+                                                                    : channel.index);
+            }
 
-            adoptConcertInputModel ((int) plan.getChannels().size(), roles);
+            adoptConcertInputModel (hardwareInputs, roles);
         }
 
         if (! concertPairs.empty())
@@ -8083,11 +8118,23 @@ namespace rrs
 
     void Session::adoptConcertInputModel (int channels, const juce::StringArray& roles)
     {
+        const auto count = juce::jlimit (0, 32, channels);
+        std::vector<int> hardwareInputs;
+
+        for (int i = 1; i <= count; ++i)
+            hardwareInputs.push_back (i);
+
+        adoptConcertInputModel (hardwareInputs, roles);
+    }
+
+    void Session::adoptConcertInputModel (const std::vector<int>& hardwareInputs,
+                                          const juce::StringArray& roles)
+    {
         // Route through the SAME path as the panel: adopting the concert model brings
         // the default routing cells (FR-RTM-16), so a concert session does not keep the
         // studio-default matrix (`REC 1..2` / `MAIN 1`) of the previous session. This
         // used to assign the model directly and skip every default.
-        const auto model = InputTrackModel::concertPreset (channels, roles);
+        const auto model = InputTrackModel::concertPreset (hardwareInputs, roles);
 
         if (edit == nullptr)
         {
@@ -8101,9 +8148,9 @@ namespace rrs
         // must go: a fresh session is seeded with `studioDefault(2)` (`REC 1,2` +
         // `MAIN 1`), so a take with FEWER channels (e.g. one) would otherwise keep
         // `REC 2` in the matrix and in the audit although input 2 is not part of this
-        // session. (Adopted inputs are numbered 1..N — `InputTrackModel` has no sparse
-        // hardware numbering, so a plan built on inputs 17/18 is not represented in the
-        // model at all; that is a separate, pre-existing limitation.) Disabling an input
+        // session. (Adopted inputs keep their REAL 1-based device channels — a cm
+        // manifest feeding 1..10, 14 yields inputs 1..10 and 14, so the channel plan
+        // opens 14 channels and the track on 14 records channel 14.) Disabling an input
         // keeps its cell (that is a user decision) — removing it does not.
         pruneRoutingToModel();
     }
@@ -8958,6 +9005,7 @@ namespace rrs
 
         auto& tracks = inputTrackModel.getTracks();
         std::set<juce::String> claimed;
+        std::set<int> refusedMappings;   // 1-based model tracks whose channel was refused
 
         for (auto& track : tracks)
             if (track.engineItemID.isNotEmpty())
@@ -9034,8 +9082,21 @@ namespace rrs
             }
 
             if (readTrackMapping (engineIndex) != mapping)
+            {
                 if (setTrackInputMapping (engineIndex, mapping))
                     changed = true;
+                else if (mapping.layout != InputLayout::None)
+                {
+                    // The planner REFUSED the channel (off this device, occupied by
+                    // another span). The engine track keeps its PREVIOUS channel, so
+                    // arming it "for" this model input would put a live record target
+                    // on the wrong hardware channel (bug B's second face). Remember it;
+                    // the arming pass below refuses/rolls such an arm back, and
+                    // `setTrackInputMapping` already left the concrete reason in
+                    // `lastError`.
+                    refusedMappings.insert (binding.index);
+                }
+            }
 
             if (binding.name.isNotEmpty() && track->getName() != binding.name)
             {
@@ -9066,6 +9127,34 @@ namespace rrs
 
         refreshInputTrimGains();
 
+        bool armRefused = false;
+        juce::String refusalReason;   // first concrete reason, survives a later clear
+
+        // A rollback is only honest when there is a LIVE input side to judge against:
+        // Tracktion rebuilds its wave-input list ASYNCHRONOUSLY after every device
+        // change, and a closed device has no channels at all — both are "not yet", not
+        // "never", so in those states the model keeps the owner's intent and the timer
+        // retries (exactly what `beginConcertRecording` relies on).
+        const bool canJudgeRefusal = audio.getNumActiveInputChannels() > 0
+                                     && ! edit->getAllInputDevices().isEmpty();
+
+        // A model track whose channel the planner refused (above) keeps the engine
+        // track on its OLD channel: an arm there would put the record target on the
+        // wrong hardware channel, so the intent is rolled back instead of landed
+        // (bug B). This runs BEFORE the per-input primaries are picked, so a duplicate
+        // armed track on the same input still becomes the one the engine arms.
+        if (canJudgeRefusal)
+            for (auto& binding : tracks)
+                if (binding.armed && refusedMappings.count (binding.index) > 0)
+                {
+                    binding.armed = false;
+                    armRefused = true;
+                    changed = true;
+
+                    if (refusalReason.isEmpty())
+                        refusalReason = lastError;
+                }
+
         // Arming: Tracktion gives one input device ONE record target, so only the
         // FIRST armed model track per input is armed in the engine; duplicate
         // armed tracks on that input get a copy of the take at capture time.
@@ -9091,15 +9180,59 @@ namespace rrs
                     found != armedTargetByInput.end())
                     shouldEngineArm = found->second == binding.index;
 
-            if (isTrackArmed (engineIndex) != shouldEngineArm)
-                if (setTrackArmed (engineIndex, shouldEngineArm))
-                    changed = true;
+            if (isTrackArmed (engineIndex) == shouldEngineArm)
+                continue;
+
+            if (setTrackArmed (engineIndex, shouldEngineArm))
+            {
+                changed = true;
+                continue;
+            }
+
+            if (! shouldEngineArm || ! canJudgeRefusal)
+                continue;
+
+            // A model `armed` the engine really cannot honour is a LIE: the panel
+            // showed a live record chip on a track that captured nothing, and every
+            // later apply re-armed the same dead input (bug B). Roll the intent back —
+            // together with every model track on that same dead input, since a
+            // duplicate take needs that channel — and report the concrete reason.
+            // `getTrackInputProblem()` is the same planner verdict the arm chip uses
+            // ("Input channel 2 is not available: the current device has only 1
+            // input."), so the notice and the chip can never disagree.
+            const auto problem = getTrackInputProblem (engineIndex);
+
+            if (problem.isNotEmpty())
+                lastError = problem;
+
+            if (refusalReason.isEmpty())
+                refusalReason = problem.isNotEmpty() ? problem : lastError;
+
+            binding.armed = false;
+
+            for (auto& other : tracks)
+                if (other.armed && other.inputHardware == binding.inputHardware)
+                    other.armed = false;
+
+            armRefused = true;
+            changed = true;
         }
 
         if (changed)
         {
             storeInputTrackModelInEdit();
             sendChangeMessage();
+        }
+
+        // A refused arm is a failed apply: the caller (the Inputs/Tracks panel)
+        // surfaces `lastError` and rebuilds from the model, so the chip follows the
+        // rolled-back state instead of the click.
+        if (armRefused)
+        {
+            if (refusalReason.isNotEmpty())
+                lastError = refusalReason;
+
+            return false;
         }
 
         return true;
@@ -9471,6 +9604,8 @@ namespace rrs
             if (binding.armed && binding.inputHardware > 0)
                 armedTargetByInput.emplace (binding.inputHardware, binding.index);
 
+        bool armRefused = false;
+
         for (auto& binding : inputTrackModel.getTracks())
         {
             if (binding.engineItemID.isEmpty())
@@ -9496,8 +9631,41 @@ namespace rrs
                     found != armedTargetByInput.end())
                     shouldArm = found->second == binding.index;
 
-            if (isTrackArmed (engineIndex) != shouldArm)
-                setTrackArmed (engineIndex, shouldArm);
+            if (isTrackArmed (engineIndex) == shouldArm)
+                continue;
+
+            if (setTrackArmed (engineIndex, shouldArm))
+                continue;
+
+            if (! shouldArm)
+                continue;
+
+            // Same rule as `applyInputTrackModelToEngine` (bug B): a refusal that a
+            // real input device explains is permanent, so the model must not keep
+            // claiming an arm that records nothing. A closed device or an empty
+            // wave-input list is "not yet", never a refusal — the next pass retries.
+            if (audio.getNumActiveInputChannels() <= 0
+                || edit->getAllInputDevices().isEmpty())
+                continue;
+
+            const auto problem = getTrackInputProblem (engineIndex);
+
+            if (problem.isNotEmpty())
+                lastError = problem;
+
+            binding.armed = false;
+
+            for (auto& other : inputTrackModel.getTracks())
+                if (other.armed && other.inputHardware == binding.inputHardware)
+                    other.armed = false;
+
+            armRefused = true;
+        }
+
+        if (armRefused)
+        {
+            storeInputTrackModelInEdit();
+            sendChangeMessage();
         }
     }
 

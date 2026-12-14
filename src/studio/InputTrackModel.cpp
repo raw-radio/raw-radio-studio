@@ -25,21 +25,42 @@ namespace rrs
     InputTrackModel InputTrackModel::concertPreset (int hardwareInputs,
                                                     const juce::StringArray& roles)
     {
-        InputTrackModel model;
+        // Identity map: device channels 1..N feed session channels 1..N (the studio
+        // default and every preset that selects all inputs in order).
         const auto count = juce::jlimit (0, 32, hardwareInputs);
+        std::vector<int> inputs;
 
         for (int i = 1; i <= count; ++i)
+            inputs.push_back (i);
+
+        return concertPreset (inputs, roles);
+    }
+
+    InputTrackModel InputTrackModel::concertPreset (const std::vector<int>& hardwareInputs,
+                                                    const juce::StringArray& roles)
+    {
+        InputTrackModel model;
+
+        for (size_t i = 0; i < hardwareInputs.size(); ++i)
         {
+            // 1-based, clamped like `setInputs()` does: the model's ceiling is 32
+            // physical channels. The list is NOT de-duplicated — a repeated channel
+            // is a second track on the same input (duplicate take), which the model
+            // and the recorder support; `setInputs()` sorts, we keep the session
+            // order here (roles pair by position, not by channel number).
+            const int hardwareInput = juce::jlimit (1, 32, hardwareInputs[i]);
+            const auto role = roleFor (roles, (int) i + 1);
+
             InputSource input;
-            input.hardwareInput = i;
+            input.hardwareInput = hardwareInput;
             input.enabled = true;
-            input.role = roleFor (roles, i);
+            input.role = role;
             model.inputs.push_back (input);
 
             TrackBinding track;
-            track.index = i;
-            track.name = input.role;
-            track.inputHardware = i;
+            track.index = (int) i + 1;
+            track.name = role;
+            track.inputHardware = hardwareInput;
             model.tracks.push_back (track);
         }
 
@@ -583,6 +604,45 @@ namespace rrs
                 label << (label.isEmpty() ? "" : ", ") << "TRK " << track.index;
 
         return label;
+    }
+
+    //==============================================================================
+    bool InputTrackModel::repairLegacyConcertInputs (const std::vector<int>& hardwareInputs)
+    {
+        const auto count = (int) inputs.size();
+
+        if (count <= 0 || (int) hardwareInputs.size() != count || (int) tracks.size() != count)
+            return false;
+
+        // The old `concertPreset()` signature: input and track `i` both pointed at
+        // device channel `i + 1`, in session order. Anything else is the owner's
+        // decision (or a newer manifest) and must be left alone.
+        for (int i = 0; i < count; ++i)
+        {
+            if (inputs[(size_t) i].hardwareInput != i + 1)
+                return false;
+
+            if (tracks[(size_t) i].inputHardware != i + 1)
+                return false;
+        }
+
+        bool differs = false;
+
+        for (int i = 0; i < count; ++i)
+            if (juce::jlimit (1, 32, hardwareInputs[(size_t) i]) != i + 1)
+                differs = true;
+
+        if (! differs)
+            return false;   // a genuine 1:1 session: nothing to repair
+
+        for (int i = 0; i < count; ++i)
+        {
+            const int hardwareInput = juce::jlimit (1, 32, hardwareInputs[(size_t) i]);
+            inputs[(size_t) i].hardwareInput = hardwareInput;
+            tracks[(size_t) i].inputHardware = hardwareInput;
+        }
+
+        return true;
     }
 
     //==============================================================================

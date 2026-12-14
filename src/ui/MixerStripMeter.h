@@ -4,15 +4,21 @@
 // read-and-clear meter through `Session::peekTrackMeter` — the cache
 // MainComponent pumps at ~30 Hz. That is the level of the track's OUTPUT.
 //
-// An INPUT strip is a channel VOLTMETER: it must show the live hardware signal
-// coming INTO the channel, not the track's playback output. Playback is already
-// visible on its own output meters, and a record track with no clips has a silent
-// output — the old output-only reading made every input strip look dead while the
-// hardware input was live (owner: "у нас есть вольтметры на каналах, которые и
-// так показывают уровень сигнала при воспроизведении"). So:
-//   * `isInput` with an assigned mapping -> the INPUT only;
-//   * a normal track, or an unassigned (`layout == None`) input track -> the
-//     track's OUTPUT (`peekTrackMeter`).
+// An INPUT strip is a channel VOLTMETER only while that channel is being
+// RECORDED; everywhere else it follows the track's output. Playback is what the
+// mixer is for, and a record track with no clips has a silent output — the
+// old input-only reading made every strip look dead the moment a concert session
+// was opened for mixing (owner decision 2026-12-14: "микшер: выход трека в
+// плейбеке, вход — только при записи"). The rule is therefore:
+//   * master bus            -> `masterReading()`;
+//   * input strip that is ARMED on a mapping the device really covers
+//                           -> the live INPUT (plus the channel trim);
+//   * everything else (not armed, unassigned `layout == None`, no input device,
+//     or a channel outside the device) -> the track's OUTPUT (`peekTrackMeter`).
+// "Covered by the device" is `getTrackInputProblem(trackIndex).isEmpty()` — the
+// same planner verdict the arm chip uses — never the clamped channel the input
+// tap would fall back to: an off-device channel captures nothing, so its strip
+// must not paint channel 1 as if it were that input.
 //
 // The input reading already carries the channel's digital TRIM: the raw device tap
 // (`InputTap`) scales every sample by the model trim before pushing the level, so
@@ -50,9 +56,9 @@ namespace rrs
             mute floor when the master is muted. Never clears an engine meter. */
         Session::MeterReading masterReading (const Session& session);
 
-        /** The reading a strip paints: the master bus for `trackIndex < 0`,
-            otherwise the live input when `isInput` (and assigned), else the track's
-            output level. Never clears an engine meter. */
+        /** The reading a strip paints: the master bus for `trackIndex < 0`, the
+            live INPUT while the track is armed on a device-covered mapping, else the
+            track's OUTPUT level. Never clears an engine meter. */
         Session::MeterReading readStrip (const Session& session, int trackIndex, bool isInput);
 
 #if RRS_STUDIO_TEST_HOOKS

@@ -520,8 +520,18 @@ namespace rrs
 
         /** Builds the concert preset (all inputs enabled 1:1, one track each) from
             the recorder plan's channels. Used by `beginConcertRecording` and as
-            the migration for an existing concert session with no model yet. */
+            the migration for an existing concert session with no model yet.
+            Identity numbering (device channels 1..`channels`). */
         void adoptConcertInputModel (int channels, const juce::StringArray& roles);
+
+        /** Same, but with the REAL 1-based device channels of the session
+            (`hardwareInput` from `record.json`, one entry per session channel, in
+            session order). A cm session feeding `1..10, 14` keeps input 14 — the
+            channel plan then opens 14 channels on a device that has them instead of
+            stopping at 11, and the track bound to 14 records channel 14. The track
+            mapping stays 0-based (`InputLayout::Mono` `firstChannel = hw - 1`). */
+        void adoptConcertInputModel (const std::vector<int>& hardwareInputs,
+                                     const juce::StringArray& roles);
 
         //==============================================================================
         // Recording by the Inputs/Tracks model (Epic 9, stage R2b-2)

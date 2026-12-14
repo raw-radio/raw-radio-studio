@@ -367,6 +367,15 @@ namespace rrs
                 if (! readString (entry, "name", channel.name) || channel.name.isEmpty())
                     channel.name = channel.role;
 
+                // `hardwareInput` is OPTIONAL (an older cm manifest / a stereo entry
+                // has none): 0 means "unknown", the caller falls back to the channel
+                // ordinal. It is metadata only — the WAV path never depends on it.
+                juce::int64 hardwareInput = 0;
+
+                if (readInt (entry, "hardwareInput", hardwareInput)
+                    && hardwareInput >= 1 && hardwareInput <= 32)
+                    channel.hardwareInput = (int) hardwareInput;
+
                 if (! usedRoles.insert (channel.role.toLowerCase()).second)
                     project.warnings.add ("Duplicate channel role \"" + channel.role
                                           + "\"; tracks are matched by channel index, not by name.");

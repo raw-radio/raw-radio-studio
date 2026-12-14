@@ -5716,6 +5716,47 @@ TEST_CASE ("Inputs/Tracks model: concert preset, sharing and the one-armed-track
         CHECK (model.getTracks()[3].name == "room_r");
     }
 
+    SUBCASE ("the concert preset keeps the REAL hardware channels of the manifest")
+    {
+        // Bug C: a cm session whose console channels are 1..8, 9, 10 and 14 (the
+        // broadcast mic on input 14) used to be renumbered 1..11, so the channel plan
+        // opened 11 channels and nothing ever reached input 14.
+        const std::vector<int> hardware { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14 };
+        const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "hat", "mic",
+                                        "git", "bass", "aux_l", "aux_r", "efir_mic" };
+
+        const auto model = InputTrackModel::concertPreset (hardware, roles);
+
+        REQUIRE (model.getInputs().size() == 11);
+        REQUIRE (model.getTracks().size() == 11);
+
+        // Inputs keep the hardware numbers (the last one is 14, not 11)…
+        CHECK (model.getInputs().back().hardwareInput == 14);
+        CHECK (model.getInputs().back().role == "efir_mic");
+        CHECK (model.findInput (11) == nullptr);
+
+        // …and the track bound to `efir_mic` sits on input 14, so its 0-based track
+        // mapping is channel index 13 (the engine's `firstChannel`).
+        const auto* efir = model.findTrack (11);
+        REQUIRE (efir != nullptr);
+        CHECK (efir->name == "efir_mic");
+        CHECK (efir->inputHardware == 14);
+        CHECK (efir->inputHardware - 1 == 13);
+        CHECK (model.validate().ok);
+
+        // Channel plan: the width comes from the HIGHEST hardware channel, so this
+        // session opens 14 channels on an 18-channel console (never 11).
+        const auto needed = rrs::input_device::highestReferencedChannel (model);
+        CHECK (needed == 14);
+        CHECK (rrs::input_device::inputChannelsToOpen (18, needed) == 14);
+        CHECK (rrs::input_device::inputChannelsToOpen (1, needed) == 1);   // 1-channel mic
+
+        // An identity preset is unchanged by the explicit form (1:1 layout, the
+        // band/board presets keep their numbering).
+        std::vector<int> identity { 1, 2, 3, 4 };
+        CHECK (InputTrackModel::concertPreset (identity, roles) == InputTrackModel::concertPreset (4, roles));
+    }
+
     SUBCASE ("the studio default enables 1..2 inputs and one track")
     {
         const auto two = InputTrackModel::studioDefault (2);

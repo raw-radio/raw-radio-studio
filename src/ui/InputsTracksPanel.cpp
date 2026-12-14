@@ -895,22 +895,24 @@ namespace rrs
     }
 
     //==============================================================================
-    void InputsTracksPanel::applyModel (const InputTrackModel& model)
+    bool InputsTracksPanel::applyModel (const InputTrackModel& model)
     {
         if (rebuilding)
-            return;
+            return true;
 
         session.setInputTrackModel (model);
 
         // Item 5: a deferred/refused apply (mid-take) must be visible, not swallowed.
-        if (! session.applyInputTrackModelToEngine())
-            if (session.getLastError().isNotEmpty())
-                report (session.getLastError(), true);
+        bool applied = session.applyInputTrackModelToEngine();
+
+        if (! applied && session.getLastError().isNotEmpty())
+            report (session.getLastError(), true);
 
         // Discrete action end: exactly ONE session write here (the model setter itself
         // no longer saves — `setInputTrackModel` runs per slider step).
         session.save();
         refreshStructure();
+        return applied;
     }
 
     void InputsTracksPanel::onInputEnabled (int hardwareInput, bool shouldEnable)
@@ -1315,7 +1317,13 @@ namespace rrs
         const auto* armedTrack = model.findTrack (trackIndex);
         const int hardwareInput = armedTrack != nullptr ? armedTrack->inputHardware : 0;
 
-        applyModel (model);
+        // A REFUSED arm (the channel is outside the current device, or no input
+        // device is open yet) is rolled back by the session and explained in
+        // `lastError`: `applyModel` reports it and rebuilds the rows, so the chip
+        // shows the state that really records instead of the click (bug B). Stop
+        // here — the duplicate check below reads the model we just handed over.
+        if (! applyModel (model))
+            return;
 
         if (shouldArm && model.isDuplicateArmedInput (hardwareInput))
             report ("TRK " + juce::String (trackIndex)

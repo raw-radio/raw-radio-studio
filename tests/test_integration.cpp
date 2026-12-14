@@ -50,6 +50,7 @@ int main (int argc, char** argv)
 #include "studio/AudioEngine.h"
 #include "studio/AudioImport.h"
 #include "studio/DeviceError.h"
+#include "studio/InputChannelPlan.h"
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
@@ -8655,13 +8656,13 @@ TEST_CASE ("gain-stage taps are channel-agnostic: the declared output follows th
 }
 
 //==============================================================================
-// Epic 8/M (owner report): the MIXER STRIP meters. An input strip is a channel
-// VOLTMETER: it shows the live INPUT (trim included), not the track's playback
-// output — playback has its own output meters, and a record track with no clips
-// has a silent output (the old output-only read made every input strip look dead
-// while the hardware input was live). An unassigned track (`layout == None`)
-// keeps showing its OUTPUT, so a live hardware meter never leaks into it.
-TEST_CASE ("mixer strips: an input strip meters the LIVE INPUT, not the track output")
+// Epic 8/M (owner report) + owner decision 2026-12-14: the MIXER STRIP meters. An
+// input strip is a channel VOLTMETER only while that channel is being RECORDED. In
+// playback it follows the track's OUTPUT like every other strip — a mixer opened
+// for mixing must show what is heard, and a record track with no clips is silent.
+// An unassigned track (`layout == None`) keeps showing its OUTPUT too, so a live
+// hardware meter never leaks into a strip that records nothing.
+TEST_CASE ("mixer strips: playback follows the track output; only an armed input meters the live channel")
 {
     auto dir = scratchDirectory ("mixer-strip-input");
 
@@ -8698,19 +8699,25 @@ TEST_CASE ("mixer strips: an input strip meters the LIVE INPUT, not the track ou
     REQUIRE (session.setTrackInputMapping (0, mono));
     CHECK (session.getTrackInputProblem (0).isEmpty());
 
-    // Pump the track meter once, exactly like MainComponent's 30 Hz pump. The
-    // track has no clips, so its OUTPUT is silence — the old strip read this and
-    // stayed dark while the input was hot.
-    session.readTrackMeter (0);
-    CHECK (session.peekTrackMeter (0).peakDb[0] < -60.0f);
-    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
-
     // A hot block on hardware channel 1: peak 0.5 → -6.02 dBFS.
     static float monoBlock[256];
     for (auto& sample : monoBlock)
         sample = 0.5f;
 
     float* const monoChannels[1] = { monoBlock };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
+
+    // PLAYBACK (not armed): the strip follows the track OUTPUT — silence here —
+    // even though the hardware input is live. The old reading painted the input on
+    // every strip, so a concert session opened for mixing looked like 11 live VUs.
+    session.readTrackMeter (0);
+    CHECK (session.peekTrackMeter (0).peakDb[0] < -60.0f);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+    CHECK (session.peekInputMeter (0).peak > 0.4f);   // the input itself is hot
+
+    // ARM it (a device-covered channel): the same strip now meters the live INPUT.
+    REQUIRE (session.setTrackArmed (0, true));
+    CHECK (session.isTrackArmed (0));
     session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (monoChannels, 1, 256));
 
     const auto inputStripDb = mixer_meter::mixerMeterDbForTest (session, 0);
@@ -8736,11 +8743,13 @@ TEST_CASE ("mixer strips: an input strip meters the LIVE INPUT, not the track ou
     }
     REQUIRE (session.setInputTrimDb (1, 0.0f, false, /*persist*/ false));
 
-    // A stereo mapping meters the MAX of the pair (a loud right side alone).
+    // A stereo mapping meters the MAX of the pair (a loud right side alone). The
+    // arm survives the mapping change (the model is re-asserted after it).
     InputMapping stereo;
     stereo.layout = InputLayout::Stereo;
     stereo.firstChannel = 0;
     REQUIRE (session.setTrackInputMapping (0, stereo));
+    REQUIRE (session.isTrackArmed (0));
 
     static float pairLeft[256], pairRight[256];
 
@@ -8757,6 +8766,12 @@ TEST_CASE ("mixer strips: an input strip meters the LIVE INPUT, not the track ou
     INFO ("stereo input strip " << stereoStripDb << " dB");
     CHECK (stereoStripDb == doctest::Approx (-6.02f).epsilon (0.02));
 
+    // Disarm (back to playback): the live input must not leak into the strip.
+    REQUIRE (session.setTrackArmed (0, false));
+    session.readTrackMeter (0);
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
+    CHECK (session.peekInputMeter (1).peak > 0.4f);   // the input itself is still hot
+
     // Unassigned (layout None, a valid RT-4 state): the strip falls back to the
     // track OUTPUT only — the still-live hardware meter must not leak into it.
     InputMapping unassigned;
@@ -8766,6 +8781,126 @@ TEST_CASE ("mixer strips: an input strip meters the LIVE INPUT, not the track ou
     CHECK (mixer_meter::mixerMeterDbForTest (session, 0) < -60.0f);
     CHECK (session.peekInputMeter (1).peak > 0.4f); // the input itself is still hot
 
+    session.close();
+}
+
+//==============================================================================
+// Bug B (owner report): arming a channel the current device does not have used to
+// leave `armed = true` in the model while the engine refused it — the panel showed a
+// live record chip, the strip painted a clamped channel and the plan kept counting
+// the channel. The refusal is now rolled back in the model with the concrete reason,
+// through the EXACT UI path the chip click takes (`InputsTracksPanel::onTrackArmed`).
+// Bug C's metre rule is asserted here too: because the arm never lands, the strip
+// stays on the track OUTPUT even though hardware channel 1 is hot.
+TEST_CASE ("arm: a channel the device does not have stays disarmed in the model and the strip")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("arm-refused");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ArmRefused.tracktionedit")));
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 1;    // the built-in mic: ONE channel (the owner's case)
+    params.outputChannels = 2;
+
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    REQUIRE (session.getInputTrackIndices().contains (0));
+
+    // A session recorded on the console, reopened on a one-channel device: track 0
+    // is wired to console channel 4 (0-based index 3), which this device lacks.
+    {
+        auto* track = session.getTrack (0);
+        REQUIRE (track != nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputTrack"), true, nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputFirstChannel"), 3, nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputNumChannels"), 1, nullptr);
+        track->state.setProperty (juce::Identifier ("rrsInputLayout"), "mono", nullptr);
+    }
+
+    session.reconfigureInputs();
+    CHECK (session.getTrackInputProblem (0).contains ("not available"));
+
+    // The model can still NAME that channel (it is device-free): bind TRK 1 to it.
+    {
+        auto model = session.getInputTrackModel();
+        REQUIRE (model.ensureInputEnabled (4) != nullptr);
+        REQUIRE (model.setTrackInput (1, 4));
+        session.setInputTrackModel (model);
+    }
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    bool lastNoticeIsError = false;
+    panel.setNoticeCallback ([&lastNotice, &lastNoticeIsError] (const juce::String& message,
+                                                               bool isError)
+                             {
+                                 lastNotice = message;
+                                 lastNoticeIsError = isError;
+                             });
+
+    // The owner clicks Arm: the model accepts the intent …
+    panel.onTrackArmed (1, true);
+
+    // … and the engine refuses it. That must not leave a green chip behind.
+    CHECK (lastNoticeIsError);
+    CHECK (lastNotice.contains ("not available"));
+
+    const auto* binding = session.getInputTrackModel().findTrack (1);
+    REQUIRE (binding != nullptr);
+    CHECK (binding->inputHardware == 4);
+    CHECK_FALSE (binding->armed);                                  // rolled back
+
+    const auto engineIndex = session.engineIndexForModelTrack (1);
+    REQUIRE (engineIndex >= 0);
+    CHECK_FALSE (session.isTrackArmed (engineIndex));               // engine agrees
+
+    // The strip is NOT a live voltmeter for a channel that captures nothing: a hot
+    // hardware channel 1 must not appear on a strip whose input is channel 4.
+    session.readTrackMeter (engineIndex);
+    CHECK (session.peekTrackMeter (engineIndex).peakDb[0] < -60.0f);
+
+    static float hotBlock[256];
+    for (auto& sample : hotBlock)
+        sample = 0.5f;
+
+    float* const hotChannels[1] = { hotBlock };
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (hotChannels, 1, 256));
+    CHECK (session.peekInputMeter (0).peak > 0.4f);                 // input 1 IS hot
+    CHECK (mixer_meter::mixerMeterDbForTest (session, engineIndex) < -60.0f);
+
+    // A DEVICE-COVERED channel on the same session arms normally (the rollback above
+    // must not have broken the good case): point TRK 1 at hardware channel 1 through
+    // the SAME handlers the widgets call, then arm it.
+    panel.onTrackInput (1, 1);
+    CHECK (session.getTrackInputProblem (0).isEmpty());
+
+    panel.onTrackArmed (1, true);
+    REQUIRE (session.getInputTrackModel().findTrack (1)->armed);
+    CHECK (session.isTrackArmed (0));
+    session.acceptInputBuffer (choc::buffer::createChannelArrayView<float> (hotChannels, 1, 256));
+    CHECK (mixer_meter::mixerMeterDbForTest (session, 0) == doctest::Approx (-6.02f).epsilon (0.02));
+
+    session.setTrackArmed (0, false);
     session.close();
 }
 
@@ -13123,13 +13258,15 @@ TEST_CASE ("WV screenshot fixture (RRS_WV_FIXTURE=<dir>)")
 // `studio/` sidecar — and that the source session is byte-for-byte untouched.
 namespace
 {
-    juce::String concertChannelJson (int index, const juce::String& role)
+    juce::String concertChannelJson (int index, const juce::String& role,
+                                     int hardwareInput = -1)
     {
         const auto fileName = juce::String (index).paddedLeft ('0', 2) + "_" + role + ".wav";
 
         return "{ \"index\": " + juce::String (index)
              + ", \"role\": \"" + role + "\", \"name\": \"" + role
-             + "\", \"hardwareInput\": " + juce::String (index)
+             + "\", \"hardwareInput\": "
+             + juce::String (hardwareInput > 0 ? hardwareInput : index)
              + ", \"fileName\": \"" + fileName + "\" }";
     }
 
@@ -13149,7 +13286,7 @@ namespace
     {
         ConcertFixtureDir (const juce::File& root, const juce::StringArray& roles,
                            const juce::String& markersJson, bool asProject,
-                           double seconds = 0.4)
+                           double seconds = 0.4, const std::vector<int>& inputs = {})
         {
             if (asProject)
                 root.getChildFile ("session.json")
@@ -13166,7 +13303,8 @@ namespace
             {
                 const auto fileName = juce::String (i + 1).paddedLeft ('0', 2) + "_" + roles[i] + ".wav";
                 writeSineWav (audioDir.getChildFile (fileName), 48000.0, seconds, 0.1f, 220.0, 1);
-                channels.add (concertChannelJson (i + 1, roles[i]));
+                channels.add (concertChannelJson (i + 1, roles[i],
+                                                  inputs.empty() ? -1 : inputs[(size_t) i]));
                 files.add (concertFileJson (i + 1, roles[i]));
             }
 
@@ -13752,6 +13890,153 @@ TEST_CASE ("concert session: adopting the concert model brings the default routi
 
     for (int track = 1; track <= 4; ++track)
         CHECK (routing.findSend (Receiver::MAIN, { SourceKind::Track, track }) != nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+// Bug C (owner report): the concert model must keep the manifest's REAL 1-based
+// hardware channels. A session whose console feeds `1..8, 9, 10, 14` (the broadcast
+// mic on input 14) used to be renumbered 1..11 on adoption, so the channel plan
+// opened 11 channels and input 14 was never opened even on an XR18; the track bound
+// to `efir_mic` then pointed at channel 11. This is the import/reopen path.
+TEST_CASE ("concert inputs: the model keeps the manifest's hardware numbers (1..10, 14)")
+{
+    auto dir = scratchDirectory ("concert-hardware-inputs");
+
+    const juce::StringArray roles { "bd", "dro", "tom1", "tom2", "hat", "mic",
+                                    "git", "bass", "aux_l", "aux_r", "efir_mic" };
+    const std::vector<int> hardware { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14 };
+
+    ConcertFixtureDir fixture (dir, roles, "", true, 0.4, hardware);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+    REQUIRE (loaded.project->getChannels().size() == 11);
+    CHECK (loaded.project->getChannels().back().hardwareInput == 14);
+
+    AudioEngine audio (false);
+
+    // 1) The documented R2b-1 migration: a concert session with NO stored model
+    //    adopts the manifest's channels — with their REAL hardware numbers.
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        edit->state.removeProperty (juce::Identifier ("rrsInputTrackModel"), nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getInputs().size() == 11);
+        REQUIRE (model.getTracks().size() == 11);
+
+        // The LAST session channel keeps console channel 14 (never 11)…
+        CHECK (model.getInputs().back().hardwareInput == 14);
+        CHECK (model.getInputs().back().role == "efir_mic");
+        CHECK (model.findInput (11) == nullptr);
+        CHECK (model.findTrack (11)->inputHardware == 14);
+        CHECK (model.findTrack (11)->name == "efir_mic");
+
+        // …so the channel plan asks for FOURTEEN channels: it opens the width of the
+        // highest referenced hardware channel (see `inputChannelsToOpen`), not 11.
+        const auto needed = rrs::input_device::highestReferencedChannel (model);
+        CHECK (needed == 14);
+        CHECK (rrs::input_device::inputChannelsToOpen (18, needed) == 14);
+
+        session.close();
+    }
+
+    // 2) Bug-C repair: a STORED model written by the old identity preset (1..11) is
+    //    re-pointed on open — otherwise the next apply would move `efir_mic` to
+    //    channel 11 and the plan would shrink back to 11.
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+
+        const auto legacy = rrs::InputTrackModel::concertPreset (11, roles);   // the old 1..N
+        REQUIRE (legacy.getInputs().back().hardwareInput == 11);
+        edit->state.setProperty (juce::Identifier ("rrsInputTrackModel"),
+                                 juce::JSON::toString (legacy.toVar(), true), nullptr);
+        REQUIRE (session.save());
+        session.close();
+    }
+
+    {
+        Session session (audio);
+        REQUIRE (session.openConcertSession (*loaded.project));
+
+        const auto& model = session.getInputTrackModel();
+        REQUIRE (model.getInputs().size() == 11);
+        CHECK (model.getInputs().back().hardwareInput == 14);
+        CHECK (model.findTrack (11)->inputHardware == 14);
+        CHECK (rrs::input_device::highestReferencedChannel (model) == 14);
+
+        session.close();
+    }
+}
+
+//==============================================================================
+// Bug C on the LIVE path: the plan's real channels are what the engine gets. An
+// 18-channel console feeding `1..10` plus the broadcast mic on `14` must open 14
+// input channels and put `efir_mic` on channel 14 (0-based `firstChannel` 13).
+TEST_CASE ("concert recording: a 1..10,14 console opens 14 channels and maps efir_mic to index 13")
+{
+    auto dir = scratchDirectory ("concert-hardware-live");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 18;   // an XR18: the console the session was planned on
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Hardware Inputs";
+    request.roles = { "bd", "dro", "tom1", "tom2", "hat", "mic",
+                      "git", "bass", "aux_l", "aux_r", "efir_mic" };
+    request.inputs = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14 };
+
+    REQUIRE (session.beginConcertRecording (request));
+
+    const auto& model = session.getInputTrackModel();
+    REQUIRE (model.getInputs().size() == 11);
+    REQUIRE (model.getTracks().size() == 11);
+    CHECK (model.getInputs().back().hardwareInput == 14);
+    CHECK (model.findInput (11) == nullptr);
+    CHECK (rrs::input_device::highestReferencedChannel (model) == 14);
+
+    // The engine side: cm channel 11 (`11_efir_mic.wav`) records console input 14,
+    // which is 0-based channel index 13 — not 10 (the renumbered 1..11 the model
+    // used to claim).
+    const auto engineIndex = session.engineIndexForModelTrack (11);
+    REQUIRE (engineIndex >= 0);
+    const auto mapping = session.getTrackInputMapping (engineIndex);
+    CHECK (mapping.layout == InputLayout::Mono);
+    CHECK (mapping.firstChannel == 13);
+    CHECK (session.getTrackInputProblem (engineIndex).isEmpty());
+    CHECK (session.getTrackName (engineIndex) == "efir_mic");
+
+    // The engine really hosts 18 input channels, so opening 14 is possible at all.
+    CHECK (audio.getNumActiveInputChannels() == 18);
 
     session.close();
 }

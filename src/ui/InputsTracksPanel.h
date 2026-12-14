@@ -153,7 +153,7 @@ namespace rrs
         int engineIndexForModel (int modelIndex);
         std::vector<int> modelToEngineCache;
         int modelToEngineCount = -1;
-        void applyModel (const InputTrackModel&);   // persists through the session
+        bool applyModel (const InputTrackModel&);   // persists through the session; false when the apply was refused
         /** `IN 09  kick  — used by TRK 2` (menu) / `IN 09 kick · TRK 2` (combo). */
         static juce::String inputChoiceLabel (const InputTrackModel& model, int hardwareInput,
                                               bool forMenu);

@@ -61,6 +61,12 @@ namespace rrs
             double lengthSeconds = 0.0;
             int numChannels = 0;            ///< Source channels (1 = mono, 2 = stereo).
             double sampleRate = 0.0;
+            /** `channels[].hardwareInput` — the REAL 1-based device channel the
+                recorder captured (cm keeps the console channel number even when the
+                session channels are numbered 1..N: `11_efir_mic.wav` may come from
+                input 14). 0 when the manifest has no such field (an older manifest,
+                or a stereo pair entry): the caller then falls back to `index`. */
+            int hardwareInput = 0;
         };
 
         /** One `edits.markers[]` entry. `kind` is `"point"` or `"region"`;
