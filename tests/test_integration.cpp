@@ -15935,6 +15935,90 @@ TEST_CASE ("region export: a timed-out render fails alone and writes nothing")
     CHECK (outcome.errors[1].contains ("timed out"));
 }
 
+// Review C11 (blocker): the catalogue may contain ONLY effects the pinned engine
+// actually registers. `ImpulseResponsePlugin` is in the engine's sources but NOT in
+// `PluginManager::initialise()` in Tracktion 3.5, so a catalogued `ir` was a dead row
+// in the browser and a false promise in the "available" list. This inserts EVERY
+// catalogued id: an entry that cannot be created fails here, not in front of the
+// operator.
+TEST_CASE ("built-in effects: every catalogued effect inserts on a track")
+{
+    auto dir = scratchDirectory ("builtin-every");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Every.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    const auto& types = rrs::builtin::effects();
+    REQUIRE ((int) types.size() == 8);
+
+    for (auto& type : types)
+    {
+        juce::String error;
+        const auto ok = session.insertBuiltinPlugin (0, type.typeId, error);
+
+        INFO (type.typeId.toStdString() << ": " << error.toStdString());
+        REQUIRE (ok);
+    }
+
+    // All eight are on the track, in catalogue order, and the engine's own nodes
+    // (volume/pan/level/gain stage) are NOT mistaken for them.
+    const auto onTrack = session.getTrackBuiltinPlugins (0);
+    REQUIRE ((int) onTrack.size() == (int) types.size());
+
+    for (int i = 0; i < (int) types.size(); ++i)
+    {
+        CHECK (onTrack[(size_t) i].typeId == types[(size_t) i].typeId);
+        CHECK (onTrack[(size_t) i].pluginIndex == i);
+    }
+
+    // The parameter catalogue is readable for every one of them (empty is fine: chorus
+    // and phaser expose no automatable parameters).
+    for (int i = 0; i < (int) types.size(); ++i)
+        CHECK (session.getBuiltinPluginParameters (0, i).size() >= 0);
+
+    // The retired IR id is refused AND is not advertised as available: the error lists
+    // EXACTLY the eight catalogued ids.
+    {
+        juce::String error;
+        CHECK_FALSE (session.insertBuiltinPlugin (0, "ir", error));
+        CHECK (error.contains ("Unknown built-in effect"));
+        CHECK_FALSE (error.contains ("impulseResponse"));
+        CHECK (error.contains ("reverb"));
+        CHECK (error.contains ("pitchshift"));
+
+        const auto list = error.fromFirstOccurrenceOf ("available: ", false, false)
+                               .upToFirstOccurrenceOf (")", false, false);
+        juce::StringArray listed;
+        listed.addTokens (list, ",", "");
+        listed.trim();
+        listed.removeEmptyStrings();
+
+        CHECK (listed.size() == 8);
+
+        for (auto& id : listed)
+            CHECK (rrs::builtin::find (id) != nullptr);
+
+        // The Session's own lastError carries the same reason (the rest of the class's
+        // style: out-parameter AND lastError).
+        CHECK (session.getLastError() == error);
+    }
+
+    // A parameter that does not exist is refused through lastError too.
+    {
+        juce::String error;
+        CHECK_FALSE (session.setBuiltinPluginParameter (0, 0, "no such parameter", 1.0f,
+                                                        error));
+        CHECK (error.contains ("Unknown parameter"));
+        CHECK (session.getLastError() == error);
+        CHECK_FALSE (session.getLastError().isEmpty());
+    }
+}
+
 // Owner decision 2026-12-14 (option 3, second half): the engine's own effects work
 // with no plugin binaries at all. Cover the whole path: a direct insert, a recipe that
 // inserts/configures them, idempotency (an existing type is UPDATED, never duplicated),

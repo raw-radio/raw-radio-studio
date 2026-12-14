@@ -2364,7 +2364,10 @@ TEST_CASE ("built-in effects: the studio catalogue is stable and complete")
 {
     using namespace rrs::builtin;
 
-    CHECK (effects().size() == 9);
+    // EIGHT: the IR plugin is in the engine's sources but not REGISTERED by the pinned
+    // PluginManager, so it must not be catalogued (review C11 - a dead row in the browser
+    // and a promise the "available" list could not keep).
+    CHECK (effects().size() == 8);
 
     juce::StringArray ids, displayNames, xmlNames;
 
@@ -2384,14 +2387,17 @@ TEST_CASE ("built-in effects: the studio catalogue is stable and complete")
 
     // The ids a recipe may name (stable; never renumbered or reused).
     for (auto id : { "reverb", "delay", "chorus", "phaser", "eq", "compressor",
-                     "lowpass", "pitchshift", "ir" })
+                     "lowpass", "pitchshift" })
         CHECK (ids.contains (id));
+
+    CHECK_FALSE (ids.contains ("ir"));
+    CHECK (find ("ir") == nullptr);
 
     // The engine's plugin type names, pinned exactly (a rename upstream breaks here).
     CHECK (find ("eq")->xmlTypeName == "4bandEq");
     CHECK (find ("pitchshift")->xmlTypeName == "pitchShifter");
-    CHECK (find ("ir")->xmlTypeName == "impulseResponse");
     CHECK (find ("lowpass")->xmlTypeName == "lowpass");
+    CHECK (findByXmlTypeName ("impulseResponse") == nullptr);   // not registered upstream
 
     // Ids are case-insensitive and trimmed; an unknown one is nullptr (not a guess).
     CHECK (find ("REVERB") != nullptr);
@@ -2405,8 +2411,10 @@ TEST_CASE ("built-in effects: the studio catalogue is stable and complete")
     CHECK (findByXmlTypeName ("level") == nullptr);
 
     CHECK (availableIds().contains ("reverb"));
-    CHECK (availableIds().contains ("ir"));
+    CHECK (availableIds().contains ("pitchshift"));
     CHECK (availableIds().contains (", "));
+    CHECK_FALSE (availableIds().contains ("ir"));
+    CHECK_FALSE (availableIds().contains ("impulse"));
 }
 
 // Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is

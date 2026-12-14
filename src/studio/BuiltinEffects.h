@@ -7,6 +7,12 @@
 // here - it comes from the live plugin (`Session::getBuiltinPluginParameters` /
 // `getBuiltinEffectParameters`), so it can never drift from the pinned engine.
 //
+// ONLY EFFECTS THE PINNED ENGINE ACTUALLY REGISTERS BELONG HERE. `ImpulseResponsePlugin`
+// is in the engine's sources but NOT in `PluginManager::initialise()` in Tracktion 3.5:
+// `createNewPlugin ("impulseResponse", ...)` returns a null Ptr, so listing it would put
+// a dead row in the browser and in the "available" list of every error message. The
+// integration suite inserts EVERY id below to keep that from happening again.
+//
 // Pure: no engine, no GUI, unit-tested.
 
 #pragma once
@@ -25,8 +31,8 @@ namespace rrs::builtin
         juce::String xmlTypeName; ///< The engine's plugin type (te::XxxPlugin::xmlTypeName).
     };
 
-    /** The nine effects, in browser order. Ids are stable: a recipe written today keeps
-        working (they are never renumbered or reused). */
+    /** The eight effects the pinned engine registers, in browser order. Ids are stable:
+        a recipe written today keeps working (they are never renumbered or reused). */
     inline const std::vector<EffectType>& effects()
     {
         static const std::vector<EffectType> catalogue
@@ -39,7 +45,6 @@ namespace rrs::builtin
             { "compressor",  "Compressor",       "compressor" },
             { "lowpass",     "Low-pass filter",  "lowpass" },
             { "pitchshift",  "Pitch shift",      "pitchShifter" },
-            { "ir",          "Convolution (IR)", "impulseResponse" },
         };
 
         return catalogue;

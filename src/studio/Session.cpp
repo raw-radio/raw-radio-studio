@@ -6208,6 +6208,7 @@ namespace rrs
         if (edit == nullptr)
         {
             error = "No open session.";
+            lastError = error;
             return false;
         }
 
@@ -6216,6 +6217,7 @@ namespace rrs
         if (track == nullptr)
         {
             error = "No such track.";
+            lastError = error;
             return false;
         }
 
@@ -6225,6 +6227,7 @@ namespace rrs
         {
             error = "Unknown built-in effect \"" + typeId + "\" (available: "
                     + rrs::builtin::availableIds() + ")";
+            lastError = error;
             return false;
         }
 
@@ -6233,6 +6236,7 @@ namespace rrs
         if (plugin == nullptr)
         {
             error = "Could not create the built-in effect: " + type->displayName;
+            lastError = error;
             return false;
         }
 
@@ -6314,6 +6318,7 @@ namespace rrs
         if (plugin == nullptr)
         {
             error = "No such built-in effect.";
+            lastError = error;
             return false;
         }
 
@@ -6331,10 +6336,12 @@ namespace rrs
             const auto range = parameter->getValueRange();
             parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
                                      juce::sendNotification);
+            lastError.clear();
             return true;
         }
 
         error = "Unknown parameter \"" + wanted + "\"";
+        lastError = error;
         return false;
     }
 
