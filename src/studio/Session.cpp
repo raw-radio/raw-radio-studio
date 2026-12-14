@@ -452,6 +452,10 @@ namespace rrs
         // finalize its manifest first so the folder is never left "recording".
         endConcertRecording();
 
+        // A drag belongs to the Edit that is about to be replaced: forget it (it
+        // holds a marker ID, never a clip pointer, so there is nothing to unwind).
+        cancelMarkerDrag();
+
         endRecordPassMutes();
         inputLevels.reset();
         deviceInputLevels.reset();
@@ -2820,6 +2824,231 @@ namespace rrs
         // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
         // must stay visible (a successful save clears it itself).
         afterMarkerEdit();
+        return true;
+    }
+
+    //==============================================================================
+    // Ruler drag (owner decision 2026-12-14): ONE transaction for the whole drag,
+    // live geometry without a write, one save + one audit refresh at the end.
+    void Session::cancelMarkerDrag() noexcept
+    {
+        markerDrag = MarkerDrag {};
+    }
+
+    bool Session::beginMarkerDrag (int markerId, bool fromEnd)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        if (markerDrag.active)
+        {
+            // One drag at a time: a second transaction would make the undo step
+            // ambiguous (and the first drag's original geometry would be lost).
+            lastError = "A marker drag is already in progress.";
+            return false;
+        }
+
+        auto* marker = findMarkerClip (markerId);
+
+        if (marker == nullptr)
+        {
+            lastError = "No such marker.";
+            return false;
+        }
+
+        MarkerDrag drag;
+        drag.active = true;
+        drag.markerId = markerId;
+        drag.fromEnd = fromEnd;
+        // Same classification `getMarkers()` uses, so the drag agrees with what the
+        // panel and the ruler call a region.
+        drag.isRegion = marker->state.hasProperty (idStudioRegion)
+                        || marker->getPosition().getLength().inSeconds()
+                               > 1.5 / getMarkerSampleRate();
+        drag.originalStart = marker->getPosition().getStart().inSeconds();
+        drag.originalEnd = drag.originalStart
+                           + marker->getPosition().getLength().inSeconds();
+
+        // JUCE creates the transaction object on the FIRST recorded change, so a
+        // click that never calls `updateMarkerDrag` leaves no undo step behind. A
+        // gesture on a region's END edge is a resize by definition; the other cases
+        // are renamed by the first update (a region's start edge resizes, its body
+        // moves).
+        edit->getUndoManager().beginNewTransaction (drag.isRegion && fromEnd ? "Resize region"
+                                                                            : "Move marker");
+
+        markerDrag = drag;
+        clearLastError();
+        return true;
+    }
+
+    bool Session::updateMarkerDrag (double startSeconds, double endSeconds)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        if (! markerDrag.active)
+        {
+            lastError = "No marker drag is in progress.";
+            return false;
+        }
+
+        auto* marker = findMarkerClip (markerDrag.markerId);
+
+        if (marker == nullptr)
+        {
+            // The marker died under the drag (undo/close in another window): forget
+            // the gesture instead of writing to a stale ID.
+            cancelMarkerDrag();
+            lastError = "No such marker.";
+            return false;
+        }
+
+        if (! std::isfinite (startSeconds) || ! std::isfinite (endSeconds))
+        {
+            lastError = "The marker position is not a finite number.";
+            return false;
+        }
+
+        const auto sampleRate = getMarkerSampleRate();
+        const auto oneSample = 1.0 / sampleRate;
+
+        enum class Mode { move, resizeStart, resizeEnd };
+
+        auto mode = Mode::move;
+
+        if (markerDrag.isRegion)
+        {
+            if (markerDrag.fromEnd)
+            {
+                mode = Mode::resizeEnd;
+            }
+            else if (std::abs (endSeconds - markerDrag.originalEnd) <= 0.5 * oneSample)
+            {
+                // The caller kept the original end, so this is the START edge: the
+                // end stays put (a resize, not a move of the whole region).
+                mode = Mode::resizeStart;
+            }
+        }
+
+        const auto originalLength = markerDrag.originalEnd - markerDrag.originalStart;
+
+        auto newStart = markerDrag.originalStart;
+        auto newEnd = markerDrag.originalEnd;
+
+        switch (mode)
+        {
+            case Mode::move:
+                // A point and a region body both keep their length; only the start
+                // of a point is used (`endSeconds` is ignored for it by contract).
+                newStart = juce::jmax (0.0, startSeconds);
+                newEnd = newStart + originalLength;
+                break;
+
+            case Mode::resizeStart:
+                newStart = juce::jlimit (0.0, markerDrag.originalEnd - oneSample,
+                                         startSeconds);
+                break;
+
+            case Mode::resizeEnd:
+                // At least one sample of span, and the start never moves.
+                newEnd = juce::jmax (markerDrag.originalStart + oneSample, endSeconds);
+                break;
+        }
+
+        const auto nowStart = marker->getPosition().getStart().inSeconds();
+        const auto nowEnd = nowStart + marker->getPosition().getLength().inSeconds();
+
+        if (std::abs (newStart - nowStart) < 1.0e-9 && std::abs (newEnd - nowEnd) < 1.0e-9)
+            return true;   // nothing moved: no action, no repaint
+
+        // The first real change names the drag's ONE step (a region's start edge is
+        // a resize even though `begin` could not know it).
+        edit->getUndoManager().setCurrentTransactionName (mode == Mode::move ? "Move marker"
+                                                                             : "Resize region");
+
+        if (mode == Mode::resizeEnd)
+        {
+            // preserveSync=true leaves the offset alone; only the end moves.
+            marker->setEnd (te::TimePosition::fromSeconds (newEnd), true);
+        }
+        else
+        {
+            // preserveSync=true matches how the import places markers (absolute);
+            // keepLength moves a region AS A WHOLE, and trims the start edge when the
+            // gesture is a resize (the end then stays exactly where it was).
+            marker->setStart (te::TimePosition::fromSeconds (newStart), true,
+                              mode == Mode::move);
+        }
+
+        markerDrag.changed = true;
+
+        // Live repaint only: the marker cache rebuilds off the revision, and the
+        // disk is untouched until `endMarkerDrag (true)` (one save, one audit entry).
+        ++markerRevision;
+        sendChangeMessage();
+        return true;
+    }
+
+    bool Session::endMarkerDrag (bool commit)
+    {
+        if (! markerDrag.active)
+        {
+            lastError = "No marker drag is in progress.";
+            return false;
+        }
+
+        const auto drag = markerDrag;
+        cancelMarkerDrag();   // never leaves a drag open, whatever happens below
+
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        if (! drag.changed)
+        {
+            // A click without movement: no transaction was created (nothing to undo)
+            // and nothing was written.
+            clearLastError();
+            return true;
+        }
+
+        if (! commit)
+        {
+            // Esc: roll exactly the drag's one transaction back. The undo manager is
+            // used directly (not `Session::undo()`), so a cancel writes neither the
+            // edit nor the audit copy — the disk still holds the pre-drag state.
+            if (! edit->getUndoManager().undo())
+            {
+                lastError = "Could not cancel the marker drag.";
+                return false;
+            }
+
+            ++markerRevision;
+            sendChangeMessage();
+            clearLastError();
+            return true;
+        }
+
+        // One drag = one write and one audit refresh (the updates wrote nothing).
+        ++markerRevision;
+        save();
+        writeMarkerAuditCopy();
+
+        // Seal the step: the UndoManager keeps appending to the current set until a
+        // new transaction starts, so a later edit that does not open one itself could
+        // otherwise become part of this drag and be undone with it.
+        edit->getUndoManager().beginNewTransaction();
+
+        sendChangeMessage();
         return true;
     }
 
@@ -5301,6 +5530,9 @@ namespace rrs
         if (edit == nullptr || ! edit->getUndoManager().canUndo())
             return false;
 
+        // An undo under an open drag would pop a step the drag did not write: drop
+        // the drag first (an ID, not a pointer — nothing dangles).
+        cancelMarkerDrag();
         edit->undo();
         edit->restartPlayback();
         // An undone action may have added, moved or removed a marker, and the timeline
@@ -5323,6 +5555,8 @@ namespace rrs
         if (edit == nullptr || ! edit->getUndoManager().canRedo())
             return false;
 
+        // See undo(): a redo under an open drag must not leave the gesture armed.
+        cancelMarkerDrag();
         edit->redo();
         edit->restartPlayback();
         // See undo(): a redone marker edit has to reach the timeline's marker cache.
@@ -7626,6 +7860,9 @@ namespace rrs
         // The selection is transient UI state tied to the Edit: clear it before
         // the early-out so a later open/new never sees stale region bounds.
         clearSelection();
+
+        // An unfinished ruler drag dies with the session (it holds a marker ID).
+        cancelMarkerDrag();
 
         if (edit == nullptr)
             return;

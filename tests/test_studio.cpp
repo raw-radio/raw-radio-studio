@@ -2111,6 +2111,134 @@ TEST_CASE ("markers: placement follows the shared timeline window")
             CHECK ((int) character < 128);
 }
 
+// Owner decision 2026-12-14: the ruler's markers are grabbable — a point's flag
+// moves it, a region's edge resizes it and a region's body moves it. The hit-test is
+// pure (no component, no engine), and it uses the SAME x map the painter draws with,
+// so the zone a click grabs is exactly the zone the user sees.
+TEST_CASE ("markers: the ruler hit-test grabs flags, region edges and bodies")
+{
+    using namespace rrs::markers;
+    using rrs::timeline_view::Window;
+
+    const juce::Rectangle<int> area { 112, 0, 888, 28 };
+    const Window window { 0.0, 30.0 };           // 0 s .. 30 s
+
+    MarkerSpan point;
+    point.startSeconds = 5.0;
+    point.markerId = 7;
+
+    MarkerSpan region;
+    region.startSeconds = 12.0;
+    region.endSeconds = 20.0;
+    region.isRegion = true;
+    region.markerId = 8;
+
+    const std::vector<MarkerSpan> spans { point, region };
+
+    const auto xPoint = xForMarker (point.startSeconds, window, area);
+    const auto xStart = xForMarker (region.startSeconds, window, area);
+    const auto xEnd = xForMarker (region.endSeconds, window, area);
+
+    // A point flag: hit dead-on and at the tolerance edge, a miss one pixel past it.
+    {
+        const auto hit = hitTest (spans, window, area, xPoint);
+        CHECK (hit.kind == Hit::Kind::pointFlag);
+        CHECK (hit.index == 0);
+        CHECK (hit.isMarker());
+
+        CHECK (hitTest (spans, window, area, xPoint + hitTolerancePx).kind
+               == Hit::Kind::pointFlag);
+        CHECK (hitTest (spans, window, area, xPoint - hitTolerancePx).kind
+               == Hit::Kind::pointFlag);
+        CHECK (hitTest (spans, window, area, xPoint + hitTolerancePx + 1).kind
+               == Hit::Kind::none);
+        CHECK_FALSE (hitTest (spans, window, area, xPoint + hitTolerancePx + 1).isMarker());
+    }
+
+    // A region's edges resize their own boundary; the body in between moves it.
+    {
+        CHECK (hitTest (spans, window, area, xStart).kind == Hit::Kind::regionStart);
+        CHECK (hitTest (spans, window, area, xStart).index == 1);
+        CHECK (hitTest (spans, window, area, xEnd).kind == Hit::Kind::regionEnd);
+        CHECK (hitTest (spans, window, area, xEnd).index == 1);
+
+        const auto middle = (xStart + xEnd) / 2;
+        CHECK (hitTest (spans, window, area, middle).kind == Hit::Kind::regionBody);
+        CHECK (hitTest (spans, window, area, middle).index == 1);
+        // The body zone stops one tolerance short of each edge (the edges own it).
+        CHECK (hitTest (spans, window, area, xStart + hitTolerancePx).kind
+               == Hit::Kind::regionStart);
+        CHECK (hitTest (spans, window, area, xEnd - hitTolerancePx).kind
+               == Hit::Kind::regionEnd);
+    }
+
+    // Priority: a point flag INSIDE a region body still wins (the flag is drawn on
+    // top, so it must be the thing that is grabbed).
+    {
+        MarkerSpan inside = point;
+        inside.startSeconds = 16.0;
+        inside.markerId = 9;
+
+        const auto hit = hitTest ({ inside, region }, window, area,
+                                  xForMarker (16.0, window, area));
+        CHECK (hit.kind == Hit::Kind::pointFlag);
+        CHECK (hit.index == 0);
+    }
+
+    // A narrow region (< 2x tolerance) offers edges only: its body is never reported,
+    // so a click that close to a boundary always resizes instead of moving it.
+    {
+        MarkerSpan narrow;
+        narrow.startSeconds = 10.0;
+        narrow.endSeconds = 10.1;
+        narrow.isRegion = true;
+        narrow.markerId = 10;
+
+        const auto x1 = xForMarker (narrow.startSeconds, window, area);
+        const auto x2 = xForMarker (narrow.endSeconds, window, area);
+        REQUIRE (x2 > x1);
+        REQUIRE (x2 - x1 < 2 * hitTolerancePx);
+
+        CHECK (hitTest ({ narrow }, window, area, (x1 + x2) / 2).kind
+               != Hit::Kind::regionBody);
+        CHECK (hitTest ({ narrow }, window, area, x1).kind == Hit::Kind::regionStart);
+        CHECK (hitTest ({ narrow }, window, area, x2).kind == Hit::Kind::regionEnd);
+    }
+
+    // A marker outside the window is not hittable (the painter culls it too), and a
+    // region edge exactly ON the window boundary stays hittable.
+    {
+        MarkerSpan outside;
+        outside.startSeconds = 120.0;
+        outside.endSeconds = 130.0;
+        outside.isRegion = true;
+        outside.markerId = 11;
+
+        CHECK_FALSE (hitTest ({ outside }, window, area, area.getRight() - 20).isMarker());
+
+        MarkerSpan boundary;
+        boundary.startSeconds = 25.0;
+        boundary.endSeconds = 30.0;   // ends exactly on the window's right edge
+        boundary.isRegion = true;
+        boundary.markerId = 12;
+
+        CHECK (hitTest ({ boundary }, window, area, xForMarker (30.0, window, area)).kind
+               == Hit::Kind::regionEnd);
+        // ... and one past the boundary (its end is off-window) is no longer an edge.
+        MarkerSpan past = boundary;
+        past.endSeconds = 31.0;
+        CHECK (hitTest ({ past }, window, area,
+                        area.getRight() - rrs::timeline_view::hInset).kind
+               != Hit::Kind::regionEnd);
+    }
+
+    // An empty ruler is "none" (the caller keeps its seek/scrub).
+    {
+        CHECK (hitTest ({}, window, area, area.getCentreX()).kind == Hit::Kind::none);
+        CHECK (hitTest ({}, window, area, 0).index == -1);
+    }
+}
+
 //==============================================================================
 // Owner bug (Mac + XR18): the device was opened with JUCE's DEFAULT input count
 // (2), so inputs 14/15/16 never reached the callback — dead meters and the wrong

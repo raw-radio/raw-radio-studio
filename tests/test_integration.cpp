@@ -15321,6 +15321,386 @@ TEST_CASE ("markup: a clip undo does not rewrite the audit copy, a marker undo d
 }
 
 //==============================================================================
+// Owner decision 2026-12-14: markers/regions are draggable ON THE RULER. One drag is
+// ONE undo step and ONE write — the updates move the live geometry (the UI repaints
+// off the marker revision) and never touch the disk, and a plain click (no movement)
+// still records nothing at all.
+TEST_CASE ("markup: one ruler drag is one undo step, one save and no per-update write")
+{
+    auto dir = scratchDirectory ("markup-marker-drag");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Drag.tracktionedit")));
+
+    REQUIRE (session.addMarker (10.0));
+    REQUIRE (session.addRegion (20.0, 30.0));
+
+    auto markerById = [&session] (int markerId)
+    {
+        for (auto& marker : session.getMarkers())
+            if (marker.markerId == markerId)
+                return marker;
+
+        return Session::MarkerInfo {};
+    };
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto pointId = markers[0].markerId;
+    const auto regionId = markers[1].markerId;
+    const auto oneSample = 1.0 / session.getMarkerSampleRate();
+
+    // --- a point drag: live geometry, no write, one step at the end ------------
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.canUndo());
+
+    REQUIRE (session.beginMarkerDrag (pointId, false));
+    CHECK (session.isMarkerDragActive());
+
+    // A second begin without an end is refused: one gesture, one transaction.
+    CHECK_FALSE (session.beginMarkerDrag (pointId, false));
+    CHECK (session.getLastError().isNotEmpty());
+
+    for (int tick = 1; tick <= 25; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (10.0 + 0.2 * tick, 10.0 + 0.2 * tick));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);   // no write
+    }
+
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    // A point stays exactly one sample long (its end argument is ignored).
+    CHECK (markerById (pointId).endSeconds - markerById (pointId).startSeconds
+           == doctest::Approx (oneSample));
+    CHECK (session.getUndoDescription() == "Move marker");
+
+    REQUIRE (session.endMarkerDrag (true));
+    CHECK_FALSE (session.isMarkerDragActive());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);   // exactly one
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+
+    // ONE step: a single undo is back at the pre-drag state, and the step below it is
+    // the region the test added (nothing was recorded in between).
+    REQUIRE (session.undo());
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (10.0));
+    CHECK (session.getUndoDescription() == "Add region");
+    REQUIRE (session.redo());
+    CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+
+    // --- a region's END edge resizes that edge only ---------------------------
+    const auto regionBefore = markerById (regionId);
+    const auto savesBeforeResize = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.beginMarkerDrag (regionId, true));
+
+    for (int tick = 1; tick <= 10; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (regionBefore.startSeconds, 30.0 + 0.3 * tick));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeResize);
+    }
+
+    CHECK (markerById (regionId).startSeconds == doctest::Approx (regionBefore.startSeconds));
+    REQUIRE (session.endMarkerDrag (true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeResize + 1);
+    CHECK (markerById (regionId).endSeconds == doctest::Approx (33.0));
+    CHECK (session.getUndoDescription() == "Resize region");
+
+    REQUIRE (session.undo());
+    CHECK (markerById (regionId).endSeconds == doctest::Approx (30.0));
+    CHECK (session.getUndoDescription() == "Move marker");
+
+    // --- a region's START edge resizes the start; the end does not move --------
+    {
+        const auto current = markerById (regionId);
+
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        // The first update names the step: the same `begin` is a resize here.
+        REQUIRE (session.updateMarkerDrag (18.0, current.endSeconds));
+        CHECK (session.getUndoDescription() == "Resize region");
+        REQUIRE (session.updateMarkerDrag (17.0, current.endSeconds));
+
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (17.0));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (current.endSeconds));
+
+        REQUIRE (session.endMarkerDrag (true));
+        REQUIRE (session.undo());
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+    }
+
+    // --- a region's BODY moves it: the length is preserved ---------------------
+    {
+        const auto current = markerById (regionId);
+        const auto length = current.endSeconds - current.startSeconds;
+
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (25.0, 25.0 + length));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (25.0));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (25.0 + length));
+        CHECK (markerById (regionId).endSeconds - markerById (regionId).startSeconds
+               == doctest::Approx (length));
+        REQUIRE (session.endMarkerDrag (true));
+        CHECK (session.getUndoDescription() == "Move marker");
+
+        REQUIRE (session.undo());
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+    }
+
+    // --- Esc (end(false)) rolls the ONE transaction back, stack untouched ------
+    {
+        const auto current = markerById (regionId);
+        const auto length = current.endSeconds - current.startSeconds;
+        const auto savesBeforeCancel = session.getSaveInvocationCountForTest();
+        const auto descriptionBefore = session.getUndoDescription();
+
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (40.0, 40.0 + length));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (40.0));
+
+        REQUIRE (session.endMarkerDrag (false));
+
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (current.endSeconds));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeCancel);   // no write
+        CHECK (session.getUndoDescription() == descriptionBefore);              // no step left
+        CHECK_FALSE (session.isMarkerDragActive());
+    }
+
+    // --- a click without movement: no undo step and no write -------------------
+    {
+        const auto savesBeforeClick = session.getSaveInvocationCountForTest();
+        const auto descriptionBefore = session.getUndoDescription();
+
+        REQUIRE (session.beginMarkerDrag (pointId, false));
+        REQUIRE (session.endMarkerDrag (true));
+
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeClick);
+        CHECK (session.getUndoDescription() == descriptionBefore);
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    }
+
+    // --- clamps: >= 0 and at least one sample of span -------------------------
+    {
+        REQUIRE (session.beginMarkerDrag (pointId, false));
+        REQUIRE (session.updateMarkerDrag (-5.0, -5.0));
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (0.0));
+        CHECK (markerById (pointId).endSeconds - markerById (pointId).startSeconds
+               == doctest::Approx (oneSample));
+        REQUIRE (session.endMarkerDrag (false));   // undo the clamp probe
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    }
+
+    {
+        const auto current = markerById (regionId);
+
+        // A region cannot be resized shorter than one sample (start passes the end).
+        REQUIRE (session.beginMarkerDrag (regionId, true));
+        REQUIRE (session.updateMarkerDrag (current.startSeconds, 5.0));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+        CHECK (markerById (regionId).endSeconds
+               == doctest::Approx (current.startSeconds + oneSample));
+        REQUIRE (session.endMarkerDrag (false));
+
+        // The start edge clamps at zero and at the end minus one sample.
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (-3.0, current.endSeconds));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (0.0));
+        REQUIRE (session.updateMarkerDrag (current.endSeconds + 10.0, current.endSeconds));
+        CHECK (markerById (regionId).startSeconds
+               == doctest::Approx (current.endSeconds - oneSample));
+        REQUIRE (session.endMarkerDrag (false));
+
+        // A body move clamps the start at zero and still keeps the length.
+        const auto length = current.endSeconds - current.startSeconds;
+        REQUIRE (session.beginMarkerDrag (regionId, false));
+        REQUIRE (session.updateMarkerDrag (-10.0, -10.0 + length));
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (0.0));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (length));
+        REQUIRE (session.endMarkerDrag (false));
+
+        CHECK (markerById (regionId).startSeconds == doctest::Approx (current.startSeconds));
+        CHECK (markerById (regionId).endSeconds == doctest::Approx (current.endSeconds));
+    }
+
+    // --- the session-lifecycle paths drop an open drag without crashing -------
+    {
+        REQUIRE (session.beginMarkerDrag (pointId, false));
+        REQUIRE (session.updateMarkerDrag (18.0, 18.0));
+        REQUIRE (session.undo());
+        CHECK_FALSE (session.isMarkerDragActive());
+        CHECK (markerById (pointId).startSeconds == doctest::Approx (15.0));
+    }
+
+    session.close();
+    CHECK_FALSE (session.isMarkerDragActive());
+}
+
+// The ruler wiring itself (owner decision 2026-12-14): a drag on a marker moves it in
+// one step, a click that never moves still SEEKS, and Shift still owns the export
+// selection even with a marker flag under the pointer.
+TEST_CASE ("timeline: a marker drag moves it, a still click seeks and Shift keeps the selection")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("timeline-marker-drag");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RulerDrag.tracktionedit")));
+    REQUIRE (session.addMarker (5.0));
+
+    const auto markerId = session.getMarkers().front().markerId;
+
+    rrs::Timeline timeline (session);
+    timeline.setSize (800, rrs::Timeline::preferredHeight);
+    timeline.setWindow ({ 0.0, 30.0 });
+
+    auto rebuildSpans = [&timeline, &session]
+    {
+        std::vector<rrs::markers::MarkerSpan> spans;
+
+        for (auto& marker : session.getMarkers())
+            spans.push_back ({ marker.startSeconds, marker.endSeconds, marker.isRegion,
+                               marker.name, marker.markerId });
+
+        timeline.setMarkers (spans);
+    };
+
+    rebuildSpans();
+
+    const auto area = timeline.getLocalBounds();
+    const auto xFor = [&area] (double seconds)
+    {
+        return rrs::markers::xForMarker (seconds, { 0.0, 30.0 }, area);
+    };
+
+    auto mouse = [&timeline] (juce::Point<int> position, juce::ModifierKeys mods, bool dragged)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position.toFloat(), mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &timeline, &timeline, juce::Time::getCurrentTime(),
+                                 position.toFloat(), juce::Time::getCurrentTime(), 1, dragged);
+    };
+
+    // --- a click on the flag without movement still SEEKS (no write, no step) --
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto descriptionBefore = session.getUndoDescription();
+        const auto position = juce::Point<int> (xFor (5.0), 12);
+
+        timeline.mouseDown (mouse (position, juce::ModifierKeys(), false));
+        timeline.mouseUp (mouse (position, juce::ModifierKeys(), false));
+
+        CHECK (session.getPositionSeconds() == doctest::Approx (5.0));
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (5.0));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (session.getUndoDescription() == descriptionBefore);
+    }
+
+    // --- a drag moves it: ONE step, one write ---------------------------------
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto targetX = xFor (5.0) + 80;
+        const auto targetSeconds = rrs::timeline_view::timeForX (targetX, { 0.0, 30.0 }, area);
+
+        timeline.mouseDown (mouse ({ xFor (5.0), 12 }, juce::ModifierKeys(), false));
+
+        for (int step = 10; step <= 80; step += 10)
+            timeline.mouseDrag (mouse ({ xFor (5.0) + step, 12 }, juce::ModifierKeys(), true));
+
+        timeline.mouseUp (mouse ({ targetX, 12 }, juce::ModifierKeys(), true));
+
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (targetSeconds));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Move marker");
+        CHECK_FALSE (session.isMarkerDragActive());
+
+        REQUIRE (session.undo());
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (5.0));
+        REQUIRE (session.redo());
+        rebuildSpans();
+    }
+
+    // --- Shift still starts the export selection, marker under the pointer or not --
+    {
+        const auto markerBefore = session.getMarkers().front().startSeconds;
+        const auto start = juce::Point<int> (xFor (5.0), 12);
+        const auto end = juce::Point<int> (xFor (5.0) + 100, 12);
+
+        timeline.mouseDown (mouse (start, juce::ModifierKeys (juce::ModifierKeys::shiftModifier),
+                                   false));
+        timeline.mouseDrag (mouse (end, juce::ModifierKeys (juce::ModifierKeys::shiftModifier),
+                                   true));
+        timeline.mouseUp (mouse (end, juce::ModifierKeys (juce::ModifierKeys::shiftModifier),
+                                 true));
+
+        CHECK (session.hasSelection());
+        CHECK (session.getMarkers().front().startSeconds == doctest::Approx (markerBefore));
+        CHECK_FALSE (session.isMarkerDragActive());
+        CHECK (session.getSelectionEndSeconds() > session.getSelectionStartSeconds());
+    }
+
+    session.close();
+}
+
+// A drag refresh the cm audit copy ONCE, when it ends — never per update (the copy
+// is a ~11 KB synchronous rewrite on the message thread, and on SMB it shows).
+TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
+{
+    auto dir = scratchDirectory ("markup-drag-audit");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", false);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    REQUIRE (session.addMarker (0.2));
+
+    const auto notesFile = dir.getChildFile ("studio").getChildFile ("notes.json");
+    REQUIRE (notesFile.existsAsFile());
+
+    auto notesSnapshot = [&notesFile]
+    {
+        return notesFile.loadFileAsString()
+               + "|" + juce::String (notesFile.getLastModificationTime().toMilliseconds())
+               + "|" + juce::String (notesFile.getSize());
+    };
+
+    const auto afterAdd = notesSnapshot();
+    REQUIRE (session.getMarkers().size() == 1);
+    const auto markerId = session.getMarkers().front().markerId;
+
+    REQUIRE (session.beginMarkerDrag (markerId, false));
+
+    for (int tick = 1; tick <= 10; ++tick)
+    {
+        REQUIRE (session.updateMarkerDrag (0.2 + 0.01 * tick, 0.2 + 0.01 * tick));
+        CHECK (notesSnapshot() == afterAdd);   // 0 writes during the drag
+    }
+
+    // Let a write be visible in the mtime, then end the drag: EXACTLY one.
+    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    REQUIRE (session.endMarkerDrag (true));
+
+    CHECK (notesSnapshot() != afterAdd);
+
+    const auto notes = juce::JSON::parse (notesFile.loadFileAsString());
+    REQUIRE (notes.getDynamicObject() != nullptr);
+
+    const auto* audit = notes.getDynamicObject()->getProperty ("markers").getArray();
+    REQUIRE (audit != nullptr);
+    REQUIRE (audit->size() == 1);
+    CHECK ((juce::int64) audit->getReference (0).getProperty (juce::Identifier ("startFrame"), {})
+           == 14400);   // 0.3 s at 48 kHz: the dragged position, written once
+
+    session.close();
+}
+
+//==============================================================================
 // Review R1: startup restore and stable track identity.
 //
 // The startup "last session" path calls `Session::open(<edit>)`, so a concert

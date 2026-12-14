@@ -592,7 +592,11 @@ namespace rrs
         rrs::timeline_view::Window timelineWindow { 0.0, 1.0 };
 
         /** cm markers/regions, cached from the session (rebuilt only when the session
-            or the marker revision changes — never per frame) and mirrored to the ruler. */
+            or the marker revision changes — never per frame) and mirrored to the ruler.
+            Each span carries its engine `markerId`, so the ruler's drag hit-test can
+            hand the grabbed marker straight back to the Session's drag API. A live
+            drag repaints through the same marker revision, so there is no per-frame
+            session I/O. */
         std::vector<rrs::markers::MarkerSpan> markerSpans;
         int markerCacheSerial = -1;
         int markerCacheRevision = -1;

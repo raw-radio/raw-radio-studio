@@ -8,8 +8,10 @@
 // marks. Positions are pure maths — unit-tested without a component, allocation-free
 // except the small result vector the caller explicitly asks for.
 //
-// Scope: RENDERING ONLY. Creating/dragging/renaming markers and writing them back to
-// the Edit / `edits.markers` / `studio/markers.json` is a later stage.
+// Scope: RENDERING + HIT-TESTING. The ruler hit-test (`hitTest`) says which part of
+// a marker a click grabbed (its flag, a region's edge or a region's body), so a drag
+// can move/resize it; creating/renaming and writing the result back to the Edit is
+// the Session's job (`beginMarkerDrag`/`updateMarkerDrag`/`endMarkerDrag`).
 
 #pragma once
 
@@ -31,6 +33,9 @@ namespace rrs::markers
         double endSeconds = 0.0;
         bool isRegion = false;
         juce::String name;
+        /** The engine marker id (`Session::MarkerInfo::markerId`), so a hit can be
+            handed back to the authoring API. Not part of the placement maths. */
+        int markerId = 0;
 
         bool isRange() const noexcept
         {
@@ -105,6 +110,125 @@ namespace rrs::markers
             return {};
 
         return text.substring (0, maxChars - 2) + "..";
+    }
+
+    /** Half-width (px) of the ruler's grab zone: the same 5 px the click-to-seek on
+        a marker flag always used, now shared by the hit-test and the drag. */
+    inline constexpr int hitTolerancePx = 5;
+
+    /** What a click on the RULER grabbed. `index` points back into the caller's span
+        vector; `none` means "not a marker" (the ruler keeps its seek/scrub). */
+    struct Hit
+    {
+        enum class Kind
+        {
+            none,
+            pointFlag,
+            regionStart,
+            regionEnd,
+            regionBody
+        };
+
+        Kind kind = Kind::none;
+        int index = -1;
+
+        bool isMarker() const noexcept { return kind != Kind::none; }
+    };
+
+    /** Pure 1-D hit-test of the ruler strip at `x`. Priority is FLAG first, then a
+        region's EDGES, then its BODY, so a narrow region is still grabbable by its
+        edges (its body is not offered when it is thinner than 2x `hitTolerancePx`)
+        and a flag packed against a region never loses to the region's band.
+
+        Geometry is the SAME `xForMarker` map the painter uses, so the zone a click
+        hits is exactly the zone the user sees. An edge whose time is outside the
+        window is NOT hittable even though `xForTime` would clamp it onto the strip
+        border (dragging an edge the user cannot see would edit blind), while an
+        edge that lands exactly ON the window boundary stays hittable. Nearest wins;
+        a tie keeps the earlier marker (and, within one region, its start edge). */
+    inline Hit hitTest (const std::vector<MarkerSpan>& spans, timeline_view::Window window,
+                        juce::Rectangle<int> area, int x) noexcept
+    {
+        Hit hit;
+        const auto windowEnd = window.originSeconds + window.spanSeconds;
+
+        auto bestDistance = hitTolerancePx + 1;
+
+        auto take = [&hit, &bestDistance] (Hit::Kind kind, int index, int distance)
+        {
+            if (distance <= hitTolerancePx && distance < bestDistance)
+            {
+                hit.kind = kind;
+                hit.index = index;
+                bestDistance = distance;
+            }
+        };
+
+        // 1. Point-marker flags (regions draw no flag: their edges are offered below).
+        for (int i = 0; i < (int) spans.size(); ++i)
+        {
+            const auto& span = spans[(size_t) i];
+
+            if (span.isRange() || ! inWindow (span, window))
+                continue;
+
+            take (Hit::Kind::pointFlag, i,
+                  std::abs (xForMarker (span.startSeconds, window, area) - x));
+        }
+
+        if (hit.isMarker())
+            return hit;
+
+        auto edgeInWindow = [window, windowEnd] (double seconds)
+        {
+            return seconds >= window.originSeconds - 1.0e-9 && seconds <= windowEnd + 1.0e-9;
+        };
+
+        // 2. Region edges: the start is offered before the end on a tie.
+        for (int i = 0; i < (int) spans.size(); ++i)
+        {
+            const auto& span = spans[(size_t) i];
+
+            if (! span.isRange() || ! inWindow (span, window))
+                continue;
+
+            if (edgeInWindow (span.startSeconds))
+                take (Hit::Kind::regionStart, i,
+                      std::abs (xForMarker (span.startSeconds, window, area) - x));
+
+            if (edgeInWindow (span.endSeconds))
+                take (Hit::Kind::regionEnd, i,
+                      std::abs (xForMarker (span.endSeconds, window, area) - x));
+        }
+
+        if (hit.isMarker())
+            return hit;
+
+        // 3. Region bodies: a band thinner than twice the tolerance offers no body.
+        const auto bodyInset = hitTolerancePx;
+
+        for (int i = 0; i < (int) spans.size(); ++i)
+        {
+            const auto& span = spans[(size_t) i];
+
+            if (! span.isRange() || ! inWindow (span, window))
+                continue;
+
+            const auto startX = xForMarker (span.startSeconds, window, area);
+            const auto endX = xForMarker (span.endSeconds, window, area);
+
+            if (endX - startX < 2 * bodyInset)
+                continue;
+
+            if (x >= startX + bodyInset && x <= endX - bodyInset)
+            {
+                hit.kind = Hit::Kind::regionBody;
+                hit.index = i;
+                return hit;
+            }
+        }
+
+        return hit;
     }
 
     /** One drawable marker: where its flag/line sits, and the label slot (already cut

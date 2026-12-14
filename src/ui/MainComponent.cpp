@@ -3700,7 +3700,7 @@ namespace rrs
 
         for (auto& marker : session.getMarkers())
             markerSpans.push_back ({ marker.startSeconds, marker.endSeconds,
-                                     marker.isRegion, marker.name });
+                                     marker.isRegion, marker.name, marker.markerId });
 
         // The ruler keeps its own copy so its paint path does no session I/O (and no
         // per-frame allocation). Pushed only when the session or the marker set changes.

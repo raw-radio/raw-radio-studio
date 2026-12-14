@@ -15,7 +15,12 @@ namespace rrs
         : session (sessionRef)
     {
         setTooltip ("Click or drag to move the playhead. Shift-drag to select a "
-                    "region, then use Export region.");
+                    "region, then use Export region. Drag a marker flag to move it, "
+                    "a region edge to resize it or a region body to move it.");
+        // Esc must reach the ruler while a marker drag is open (it cancels the
+        // gesture); every key the ruler does not use still bubbles to the
+        // arrangement, so Space/F/Home keep working while the ruler has focus.
+        setWantsKeyboardFocus (true);
     }
 
     //==============================================================================
@@ -51,26 +56,150 @@ namespace rrs
         repaint();
     }
 
+    //==============================================================================
+    // Marker gestures on the ruler (owner decision 2026-12-14): a point marker's flag
+    // drags it, a region's edge resizes it and a region's body moves it. Lanes keep
+    // their clip gestures; a click that never moves still seeks.
+    void Timeline::startMarkerPress (const rrs::markers::Hit& hit, const juce::MouseEvent& e)
+    {
+        if (! juce::isPositiveAndBelow (hit.index, (int) markers.size()))
+            return;
+
+        const auto& span = markers[(size_t) hit.index];
+
+        // No engine ID means nothing to author: behave like a click on empty ruler.
+        if (span.markerId <= 0)
+            return;
+
+        markerPress = MarkerPress {};
+        markerPress.hit = hit;
+        markerPress.markerId = span.markerId;
+        markerPress.originalStart = span.startSeconds;
+        markerPress.originalEnd = span.endSeconds;
+        markerPress.downX = e.getPosition().x;
+    }
+
+    void Timeline::dragMarkerTo (int x)
+    {
+        const auto bounds = getLocalBounds();
+        const auto time = timeForX (x, window, bounds);
+
+        switch (markerPress.hit.kind)
+        {
+            case rrs::markers::Hit::Kind::pointFlag:
+                // A point is one sample long: the session ignores the end.
+                session.updateMarkerDrag (time, time);
+                break;
+
+            case rrs::markers::Hit::Kind::regionStart:
+                // Resize the start edge: the end stays exactly where the press found it.
+                session.updateMarkerDrag (time, markerPress.originalEnd);
+                break;
+
+            case rrs::markers::Hit::Kind::regionEnd:
+                session.updateMarkerDrag (markerPress.originalStart, time);
+                break;
+
+            case rrs::markers::Hit::Kind::regionBody:
+            {
+                // Move: keep the grab offset and the region's length.
+                const auto downTime = timeForX (markerPress.downX, window, bounds);
+                const auto length = markerPress.originalEnd - markerPress.originalStart;
+                const auto start = markerPress.originalStart + (time - downTime);
+
+                session.updateMarkerDrag (start, start + length);
+                break;
+            }
+
+            case rrs::markers::Hit::Kind::none:
+                break;
+        }
+
+        repaint();
+    }
+
+    void Timeline::finishMarkerPress (bool commit)
+    {
+        if (! markerPress.active())
+        {
+            markerPress = MarkerPress {};
+            return;
+        }
+
+        const auto press = markerPress;
+        markerPress = MarkerPress {};
+
+        if (press.dragging)
+        {
+            // One save + one audit entry for the whole drag (or the rollback of its
+            // one transaction when the gesture was cancelled).
+            session.endMarkerDrag (commit);
+            repaint();
+            return;
+        }
+
+        if (! commit)
+        {
+            repaint();
+            return;
+        }
+
+        // A click without movement: seek to the grabbed marker edge, exactly like
+        // the click-to-seek the ruler always had. A region BODY click is a plain
+        // seek at the pointer (nothing was grabbed that could be jumped to).
+        switch (press.hit.kind)
+        {
+            case rrs::markers::Hit::Kind::pointFlag:
+            case rrs::markers::Hit::Kind::regionStart:
+                session.setPositionSeconds (press.originalStart);
+                break;
+
+            case rrs::markers::Hit::Kind::regionEnd:
+                session.setPositionSeconds (press.originalEnd);
+                break;
+
+            default:
+                seekFromX (press.downX);
+                break;
+        }
+
+        repaint();
+    }
+
+    //==============================================================================
     void Timeline::mouseDown (const juce::MouseEvent& e)
     {
-        // A plain click ON a marker flag jumps the playhead to it (the flag is drawn
-        // exactly where `xForMarker` says, so the hit zone is its own 5 px). Shift is
-        // left alone: it starts a region selection, marker under the pointer or not.
-        if (! e.mods.isShiftDown())
+        // Esc must reach the ruler while a drag is open. A component that is not on
+        // screen yet (headless tests) has no focus to take.
+        if (isShowing())
+            grabKeyboardFocus();
+
+        // A stale gesture (no mouse-up, e.g. the window lost the pointer) is closed
+        // before a new one starts, so the session can never be left mid-transaction.
+        // A never-moved press records nothing, so closing it writes nothing.
+        if (markerPress.active())
         {
-            const auto bounds = getLocalBounds();
-            const auto hitZone = 5;
+            session.endMarkerDrag (markerPress.dragging);
+            markerPress = MarkerPress {};
+        }
 
-            for (auto& span : markers)
+        // A plain press ON a marker remembers it: it becomes a seek on mouse-up and a
+        // move/resize as soon as the pointer travels past the drag threshold. Shift is
+        // checked FIRST so the export selection (FR-EXP-2) always works, marker under
+        // the pointer or not.
+        if (! e.mods.isShiftDown() && session.getEdit() != nullptr)
+        {
+            const auto hit = rrs::markers::hitTest (markers, window, getLocalBounds(),
+                                                   e.getPosition().x);
+
+            if (hit.isMarker())
             {
-                if (! rrs::markers::inWindow (span, window))
-                    continue;
+                startMarkerPress (hit, e);
 
-                if (std::abs (rrs::markers::xForMarker (span.startSeconds, window, bounds)
-                              - e.getPosition().x) <= hitZone)
+                if (markerPress.active())
                 {
-                    session.setPositionSeconds (span.startSeconds);
-                    repaint();
+                    scrubbing = false;
+                    selecting = false;
                     return;
                 }
             }
@@ -97,6 +226,30 @@ namespace rrs
 
     void Timeline::mouseDrag (const juce::MouseEvent& e)
     {
+        if (markerPress.active())
+        {
+            if (! markerPress.dragging)
+            {
+                if (std::abs (e.getPosition().x - markerPress.downX) < dragThresholdPx)
+                    return;   // still a click: nothing was written, nothing moved
+
+                // One transaction for the gesture; a refusal (the marker vanished
+                // under the press) leaves this as a plain click.
+                if (! session.beginMarkerDrag (markerPress.markerId,
+                                               markerPress.hit.kind
+                                                   == rrs::markers::Hit::Kind::regionEnd))
+                {
+                    markerPress = MarkerPress {};
+                    return;
+                }
+
+                markerPress.dragging = true;
+            }
+
+            dragMarkerTo (e.getPosition().x);
+            return;
+        }
+
         if (selecting)
         {
             session.setSelectionSeconds (selectAnchorSeconds,
@@ -111,8 +264,55 @@ namespace rrs
 
     void Timeline::mouseUp (const juce::MouseEvent&)
     {
+        if (markerPress.active())
+        {
+            finishMarkerPress (true);
+            scrubbing = false;
+            selecting = false;
+            return;
+        }
+
         scrubbing = false;
         selecting = false;
+    }
+
+    void Timeline::mouseMove (const juce::MouseEvent& e)
+    {
+        auto kind = rrs::markers::Hit::Kind::none;
+
+        if (session.getEdit() != nullptr)
+            kind = rrs::markers::hitTest (markers, window, getLocalBounds(),
+                                          e.getPosition().x).kind;
+
+        switch (kind)
+        {
+            case rrs::markers::Hit::Kind::regionStart:
+            case rrs::markers::Hit::Kind::regionEnd:
+                setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+                break;
+
+            case rrs::markers::Hit::Kind::pointFlag:
+            case rrs::markers::Hit::Kind::regionBody:
+                setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+                break;
+
+            case rrs::markers::Hit::Kind::none:
+                setMouseCursor (juce::MouseCursor::NormalCursor);
+                break;
+        }
+    }
+
+    bool Timeline::keyPressed (const juce::KeyPress& key)
+    {
+        // Esc cancels an open drag: the session rolls its one transaction back and
+        // the marker returns to where the press found it (no undo step, no write).
+        if (key == juce::KeyPress::escapeKey && markerPress.active())
+        {
+            finishMarkerPress (false);
+            return true;
+        }
+
+        return false;
     }
 
     //==============================================================================

@@ -46,6 +46,8 @@ namespace rrs
         void mouseDown (const juce::MouseEvent&) override;
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        bool keyPressed (const juce::KeyPress&) override;
 
         /** X at which `seconds` sits for `window` — the arrangement's window, which is
             frozen while a take records (JIT). Shared with MainComponent, so the lane
@@ -70,6 +72,38 @@ namespace rrs
 
     private:
         void seekFromX (int x);
+
+        /** How far the pointer must travel before a press on a marker becomes a drag
+            (owner rule: a click that stays put is still a seek). */
+        static constexpr int dragThresholdPx = 3;
+
+        /** The marker gesture in flight. `hit` is the pure `markers::hitTest` result,
+            remembered with the geometry the press STARTED from (the session moves the
+            live geometry, so re-reading it per event would feed back the drag). */
+        struct MarkerPress
+        {
+            rrs::markers::Hit hit;
+            int markerId = 0;
+            double originalStart = 0.0;
+            double originalEnd = 0.0;
+            int downX = 0;
+            bool dragging = false;
+
+            bool active() const noexcept { return hit.isMarker(); }
+        };
+
+        MarkerPress markerPress;
+
+        /** Remembers `hit` for the press (only a marker with a real engine ID is
+            draggable, so a stale/anonymous span still behaves like empty ruler). */
+        void startMarkerPress (const rrs::markers::Hit& hit, const juce::MouseEvent&);
+
+        /** Pushes the drag to the session for `x` (one live update, no write). */
+        void dragMarkerTo (int x);
+
+        /** Ends the gesture: a real drag commits/cancels through the session, a
+            click that never moved seeks (exactly like the old marker click). */
+        void finishMarkerPress (bool commit);
 
         /** A "nice" ruler tick spacing (seconds) that keeps labels legible for
             the available width. */

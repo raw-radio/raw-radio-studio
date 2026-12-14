@@ -333,6 +333,36 @@ namespace rrs
             Undo brings the marker back with its name, kind and bounds. */
         bool removeMarker (int markerId);
 
+        // --- Dragging a marker/region on the ruler (owner decision 2026-12-14) ----
+        //
+        // One drag = ONE undo step and ONE write, like a clip edit:
+        //   begin  — opens a single `UndoManager` transaction ("Move marker" /
+        //            "Resize region") and remembers the geometry the drag started
+        //            from. A second `begin` before `end` is refused (no nested drags,
+        //            no second transaction);
+        //   update — moves the geometry live for the repaint (`++markerRevision` +
+        //            change message) and writes NOTHING: no `save()`, no audit copy;
+        //   end    — `commit` persists once (`save()` + one audit-copy refresh),
+        //            `!commit` (Esc) rolls exactly the drag's one transaction back.
+        // A drag that never moved anything records no undo step and writes no file,
+        // so a plain click stays a click.
+        //
+        // Kinds and clamps: a POINT keeps its one-sample length (its `endSeconds`
+        // argument is ignored); a drag begun on a region's END edge resizes that edge
+        // only; otherwise a region RESIZES its start when `endSeconds` still matches
+        // the original end (edge drag) and MOVES — original length preserved — when it
+        // does not. Everything is clamped to >= 0 and to at least one sample of span.
+        //
+        // Message-thread only. `close()`, `open()` (any session replacement), `undo()`
+        // and `redo()` drop an unfinished drag, so a marker removed under it can never
+        // leave a dangling pointer (the state holds the ID, never the clip).
+        bool beginMarkerDrag (int markerId, bool fromEnd);
+        bool updateMarkerDrag (double startSeconds, double endSeconds);
+        bool endMarkerDrag (bool commit);
+
+        /** True while a ruler drag is open (diagnostic / test hook). */
+        bool isMarkerDragActive() const noexcept { return markerDrag.active; }
+
         /** Writes/refreshes the cm audit copy (`<root>/studio/notes.json`) from the
             current session: `markers` is the EDIT's set, `importMarkers` the import
             snapshot, `markersWrittenAt` a UTC stamp. Concert/recording sessions only
@@ -1833,6 +1863,29 @@ namespace rrs
             undo/redo that deletes it, or when the Edit is replaced — never keep it
             across any of those. */
         tracktion::MarkerClip* findMarkerClip (int markerId) const;
+
+        /** The open ruler drag. Holds the ID (never the clip) plus the geometry the
+            drag started from, so an undo/close under it only has to forget the drag.
+            `changed` is what tells a plain click (no transaction was even created)
+            apart from a real move, so `endMarkerDrag` neither saves nor undoes for a
+            click that moved nothing. */
+        struct MarkerDrag
+        {
+            bool active = false;
+            int markerId = 0;
+            bool fromEnd = false;
+            bool isRegion = false;
+            bool changed = false;
+            double originalStart = 0.0;
+            double originalEnd = 0.0;
+        };
+
+        MarkerDrag markerDrag;
+
+        /** Forgets an unfinished drag WITHOUT touching the Edit: the caller owns the
+            undo decision (`endMarkerDrag` cancels) and the session-replacement paths
+            (`close`/`open`/`undo`/`redo`) just drop it. */
+        void cancelMarkerDrag() noexcept;
 
         /** Shared tail of every marker authoring call: bump the marker revision (the
             timeline rebuilds its marker cache off it — `MainComponent::refreshMarkerCache`),
