@@ -35,6 +35,7 @@
 #include "studio/LastDirectoryStore.h"
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
+#include "studio/RegionExportNaming.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
@@ -2278,6 +2279,57 @@ TEST_CASE ("markers: a drag keeps the grab offset, so a flag never jumps")
     // A press on the flag carries (almost) no offset: the flag's x is a ROUNDED
     // pixel, so "within one pixel of time" is the honest bound.
     CHECK (std::abs (grabOffsetSeconds (5.0, window, area, xFlag)) < secondsPerPx);
+}
+
+// Owner request 2026-12-14: marked regions export directly, and the headless run and
+// the Markup row action must agree on the file name - so the rule is pure
+// (`studio/RegionExportNaming.h`) and covered here without a session or a GUI.
+TEST_CASE ("region export: names are numbered, sanitised and collision-free")
+{
+    using namespace rrs::regionexport;
+
+    // Numbering: one-based, padded to two digits (wider past 99).
+    CHECK (baseFileName (1, "Intro") == "01_Intro");
+    CHECK (baseFileName (10, "Intro") == "10_Intro");
+    CHECK (baseFileName (100, "Intro") == "100_Intro");
+
+    // A space, an illegal file-name character and a control code all become ONE
+    // underscore; runs collapse and the separator is trimmed off the ends.
+    CHECK (sanitizeLabel ("  Intro  ") == "Intro");
+    CHECK (sanitizeLabel ("Song A / B") == "Song_A_B");
+    CHECK (sanitizeLabel ("a // b") == "a_b");
+    CHECK (sanitizeLabel ("12:30 live") == "12_30_live");
+    CHECK (sanitizeLabel ("a\\b:c*d?e\"f<g>h|i") == "a_b_c_d_e_f_g_h_i");
+    CHECK (sanitizeLabel ("a\tb") == "a_b");
+    CHECK (sanitizeLabel ("a\nb") == "a_b");
+
+    // Unicode is PRESERVED: a Cyrillic title stays readable (and its separators work).
+    const auto cyrillic = juce::String::fromUTF8 ("\xd0\x92\xd1\x81\xd1\x82\xd1\x83\xd0\xbf\xd0\xbb\xd0\xb5\xd0\xbd\xd0\xb8\xd0\xb5");
+    CHECK (sanitizeLabel (cyrillic) == cyrillic);
+    CHECK (sanitizeLabel (cyrillic + " / " + cyrillic) == cyrillic + "_" + cyrillic);
+
+    // Nothing usable falls back to "region".
+    CHECK (sanitizeLabel ("") == juce::String (fallbackRegionLabel));
+    CHECK (sanitizeLabel ("   ") == juce::String (fallbackRegionLabel));
+    CHECK (sanitizeLabel ("///") == juce::String (fallbackRegionLabel));
+
+    // A runaway cm title is capped and never keeps a dangling separator.
+    const auto longLabel = sanitizeLabel (juce::String::repeatedString ("Chorus ", 40));
+    CHECK (longLabel.length() <= maxLabelLength);
+    CHECK_FALSE (longLabel.endsWithChar ('_'));
+
+    // Collisions inside ONE export run get -2, -3, ... before the extension.
+    juce::StringArray used;
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel ("Chorus")), used) == "01_Chorus.wav");
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel ("Chorus")), used) == "01_Chorus-2.wav");
+    CHECK (uniqueFileName (baseFileName (1, sanitizeLabel ("Chorus")), used) == "01_Chorus-3.wav");
+    // A different index is a different name, not a collision.
+    CHECK (uniqueFileName (baseFileName (2, sanitizeLabel ("Chorus")), used) == "02_Chorus.wav");
+
+    // The full rule, end to end: `NN_<label>.wav`.
+    juce::StringArray fresh;
+    CHECK (uniqueFileName (baseFileName (3, sanitizeLabel ("Song A/B")), fresh)
+           == "03_Song_A_B.wav");
 }
 
 //==============================================================================

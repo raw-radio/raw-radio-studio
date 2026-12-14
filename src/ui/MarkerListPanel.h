@@ -79,6 +79,16 @@ namespace rrs
         void deleteRow (int markerId);
         bool isRowSelected (int markerId) const noexcept { return markerId != 0 && markerId == selectedId; }
 
+        /** Owner request 2026-12-14: render THIS region to a 24-bit WAV in
+            `<root>/studio/Renders` (same code path and names as `--export-regions`).
+            One click, no dialog. Point markers are refused. */
+        void exportRegion (int markerId);
+
+        /** Render busy flag: while a region is rendering the panel disables its export
+            buttons and Add/Make, and MainComponent locks the session (New/Open/other
+            exports must not tear down the Edit the renderer is reading). */
+        std::function<void (bool busy)> onRenderBusy;
+
         /** Overlay size requested by the panel; `MainComponent::resized()` reads these
             (narrower/shorter than the plugin/routing overlays, so less of the
             arrangement is covered). */
@@ -98,6 +108,9 @@ namespace rrs
         void removeMarkerById (int markerId);
         void report (const juce::String&, bool isError = false);
         void selectRow (int markerId);
+        /** Enters/leaves the "a region is rendering" state: the export buttons and
+            Add/Make are disabled and the session lock is published. */
+        void setRenderBusy (bool busy);
         /** True while a row's inline editor has the keyboard focus. */
         bool inlineEditActive() const;
         int indexOfRow (int markerId) const;
@@ -134,6 +147,9 @@ namespace rrs
         int cachedRevision = -1;
 
         std::function<void (const juce::String&, bool isError)> onNotice;
+
+        /** True while a region render is in flight (export/Add/Make stay disabled). */
+        bool renderingRegion = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MarkerListPanel)
     };

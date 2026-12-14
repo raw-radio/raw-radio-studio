@@ -191,6 +191,18 @@ namespace rrs
         markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
                                           { showStatus (message, isError); });
 
+        // Owner request 2026-12-14: the Markup row can render its region. The render
+        // reads the Edit on the message thread and tears the playback context down,
+        // so the session is locked for its duration exactly like a full/region export
+        // (`exportInProgress` already guards New/Open, the other export paths, the
+        // transport buttons and the clip drags).
+        markerListPanel.onRenderBusy = [this] (bool busy)
+        {
+            exportInProgress = busy;
+            refreshTransportUi();
+            repaint();
+        };
+
         // Epic 5 piano-roll editor overlay.
         addChildComponent (pianoRoll);
         pianoRoll.onClose = [this] { pianoRoll.setVisible (false); };

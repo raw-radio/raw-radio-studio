@@ -19,6 +19,7 @@
 #include "studio/AudioEngine.h"
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
+#include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "ui/TimelineViewState.h"
 #include "studio/WavExport.h"
@@ -84,6 +85,12 @@ namespace
     //                                         authoring flags add markers/regions
     //                                         through the Session API (C3; never with
     //                                         `--verify`, that is exit 2).
+    //     `--export-regions [<dir>]`          with `--open-project`: render every
+    //                                         MARKED region to a 24-bit WAV in <dir>
+    //                                         (default `<root>/studio/Renders`), one
+    //                                         `exported: n/N <path> <s>s` line each,
+    //                                         then `regions exported: N` (exit 1 if a
+    //                                         region failed; never with `--verify`).
     //
     // They deliberately reuse `rrs::AudioEngine` (the same Tracktion
     // Engine + DeviceManager path the GUI uses), so a green self-test means the
@@ -777,7 +784,8 @@ namespace
           the same path the UI action takes. */
     int runOpenConcertProject (const juce::String& path, bool verify,
                                const std::vector<double>& addMarkers,
-                               const std::vector<std::pair<double, double>>& addRegions)
+                               const std::vector<std::pair<double, double>>& addRegions,
+                               bool exportRegions, const juce::File& exportRegionsDir)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -906,6 +914,35 @@ namespace
 
             for (auto& warning : session.getStudioWarnings())
                 std::cout << "  warning: " << warning << std::endl;
+
+            // Owner request 2026-12-14: render every MARKED region straight from the
+            // open session (`--export-regions`). Same code as the Markup panel's row
+            // action, so the names and the render agree by construction. A region's
+            // failure is reported and the batch continues; the exit code still says
+            // something went wrong.
+            if (exportRegions)
+            {
+                const auto total = (int) rrs::regionexport::regionsFromSession (session).size();
+                const auto outDir = exportRegionsDir != juce::File()
+                                        ? exportRegionsDir
+                                        : rrs::regionexport::defaultOutDirectory (session);
+
+                const auto outcome = rrs::regionexport::exportMarkedRegions (
+                    session, outDir,
+                    [total] (const rrs::regionexport::CompletedRegion& done)
+                    {
+                        std::cout << "exported: " << done.plan.index << "/" << total << " "
+                                  << done.plan.destination.getFullPathName() << " "
+                                  << juce::String (done.seconds, 3) << "s" << std::endl;
+                    });
+
+                for (auto& error : outcome.errors)
+                    std::cerr << error << std::endl;
+
+                std::cout << "regions exported: " << (int) outcome.written.size() << std::endl;
+
+                return outcome.errors.isEmpty() ? 0 : 1;
+            }
 
             return 0;
         }
@@ -2399,6 +2436,14 @@ int main (int argc, char* argv[])
         return runSelfTestRecord (secondsText, outputPath, deviceSubstring, multitrack);
     }
 
+    // `--export-regions` renders the marked regions of an OPENED session, so without
+    // `--open-project` there is nothing to export: a usage error, not a silent no-op.
+    if (args.contains ("--export-regions") && ! args.contains ("--open-project"))
+    {
+        std::cerr << "error: --export-regions needs --open-project <project-or-recording-dir>\n";
+        return 2;
+    }
+
     if (args.contains ("--open-project"))
     {
         const auto index = args.indexOf ("--open-project");
@@ -2406,9 +2451,12 @@ int main (int argc, char* argv[])
         const juce::String usage =
             "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
             "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
+            "                [--export-regions [<dir>]]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
-            "                               seconds only (e.g. 12.5 or 0.5:3.25)\n";
+            "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
+            "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
+            "                               (default <root>/studio/Renders; needs --open-project)\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).
@@ -2440,6 +2488,28 @@ int main (int argc, char* argv[])
         }
 
         const auto verify = args.contains ("--verify");
+
+        // Owner request 2026-12-14: `--export-regions [<dir>]` renders every marked
+        // region of the opened session. It WRITES, so `--verify` (strictly read-only)
+        // refuses it with a usage error before anything is opened.
+        const bool exportRegions = args.contains ("--export-regions");
+        juce::File exportRegionsDir;
+
+        if (exportRegions)
+        {
+            if (verify)
+            {
+                std::cerr << "error: --verify cannot be combined with --export-regions\n"
+                          << usage;
+                return 2;
+            }
+
+            const auto exportIndex = args.indexOf ("--export-regions");
+
+            if (exportIndex + 1 < args.size() && ! args[exportIndex + 1].startsWith ("--"))
+                exportRegionsDir = juce::File::getCurrentWorkingDirectory()
+                                       .getChildFile (args[exportIndex + 1]);
+        }
 
         // C3: authoring flags WRITE into the project; `--verify` is strictly
         // read-only, so the combination is a usage error (exit 2), not a write.
@@ -2488,7 +2558,8 @@ int main (int argc, char* argv[])
             regions.emplace_back (start, end);
         }
 
-        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions);
+        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions,
+                                     exportRegions, exportRegionsDir);
     }
 
     if (args.contains ("--selftest-concert-session"))

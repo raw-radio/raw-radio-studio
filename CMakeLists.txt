@@ -213,6 +213,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/LastDirectoryStore.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
+    src/studio/RegionExport.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
     src/studio/StudioProject.cpp
@@ -403,6 +404,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/RoutingModel.cpp
     src/studio/PluginHost.cpp
     src/studio/PluginPresets.cpp
+    src/studio/RegionExport.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
     src/studio/StudioProject.cpp

@@ -53,6 +53,7 @@ int main (int argc, char** argv)
 #include "studio/InputChannelPlan.h"
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
+#include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
 #include "studio/RoutingModel.h"
@@ -15835,7 +15836,116 @@ TEST_CASE ("markup: a ruler drag refreshes studio/notes.json once, at its end")
 }
 
 //==============================================================================
-// Review R1: startup restore and stable track identity.
+// Owner request 2026-12-14: a marked region exports directly. `--export-regions` and
+// the Markup row action share `rrs::regionexport`, so this covers both: two regions
+// in, two 24-bit WAVs out, in the requested folder and NOWHERE else.
+TEST_CASE ("region export: the marked regions render into the output folder only")
+{
+    auto dir = scratchDirectory ("export-marked-regions");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Marked Regions.tracktionedit")));
+
+    // Zero regions is NOT an error, and it does not even create the folder.
+    {
+        const auto emptyOut = dir.getChildFile ("Nothing");
+        const auto none = rrs::regionexport::exportMarkedRegions (session, emptyOut);
+
+        CHECK (none.errors.isEmpty());
+        CHECK (none.written.empty());
+        CHECK_FALSE (emptyOut.isDirectory());
+    }
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    REQUIRE (session.addRegion (0.02, 0.12));   // 0.10 s
+    REQUIRE (session.addRegion (0.40, 0.65));   // 0.25 s
+
+    // The default folder is the session's sidecar one (a concert session reads its cm
+    // `studio/`, an ordinary session the `<session dir>/studio` sibling).
+    CHECK (rrs::regionexport::defaultOutDirectory (session)
+               == dir.getChildFile ("studio").getChildFile ("Renders"));
+
+    const auto regions = rrs::regionexport::regionsFromSession (session);
+    REQUIRE ((int) regions.size() == 2);
+    CHECK (regions[0].startSeconds == doctest::Approx (0.02));
+    CHECK (regions[0].markerId != 0);
+    CHECK (regions[1].endSeconds == doctest::Approx (0.65));
+
+    auto listing = [&dir]
+    {
+        juce::Array<juce::File> files;
+        dir.findChildFiles (files, juce::File::findFiles, true);
+
+        juce::StringArray names;
+
+        for (auto& file : files)
+            names.add (file.getRelativePathFrom (dir));
+
+        names.sort (true);
+        return names;
+    };
+
+    const auto before = listing();
+    const auto outDir = dir.getChildFile ("Renders");
+
+    int progressCount = 0;
+    const auto outcome = rrs::regionexport::exportMarkedRegions (
+        session, outDir,
+        [&progressCount] (const rrs::regionexport::CompletedRegion&) { ++progressCount; });
+
+    for (auto& error : outcome.errors)
+        INFO (error.toStdString());
+
+    REQUIRE (outcome.errors.isEmpty());
+    REQUIRE ((int) outcome.written.size() == 2);
+    CHECK (progressCount == 2);
+
+    // Names: `NN_<label>.wav`, the numbering in timeline order.
+    CHECK (outcome.written[0].plan.destination.getFileName().startsWith ("01_"));
+    CHECK (outcome.written[1].plan.destination.getFileName().startsWith ("02_"));
+    CHECK (outcome.written[0].plan.destination.getFileName().endsWith (".wav"));
+    CHECK (outcome.written[0].plan.destination.isAChildOf (outDir));
+    // An authored region is named "Region <id>": the label is sanitised, not dropped.
+    CHECK (outcome.written[0].plan.destination.getFileName().contains ("Region"));
+
+    // 24 bit, session rate, and the REGION's length (not the session's).
+    const double expectedSeconds[2] = { 0.10, 0.25 };
+
+    for (int i = 0; i < (int) outcome.written.size(); ++i)
+    {
+        const auto& done = outcome.written[(size_t) i];
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (done.plan.destination), true));
+        REQUIRE (reader != nullptr);
+
+        const auto seconds = (double) reader->lengthInSamples / reader->sampleRate;
+
+        CHECK ((int) reader->bitsPerSample == rrs::WavExport::bitDepth);
+        CHECK (reader->sampleRate == doctest::Approx (AudioEngine::defaultSampleRate));
+        CHECK (std::abs (seconds - expectedSeconds[i]) <= 0.05);
+        CHECK (done.seconds == doctest::Approx (expectedSeconds[i]).epsilon (0.2));
+    }
+
+    // Exactly the two WAVs appeared, INSIDE the requested folder: the exporter wrote
+    // nothing next to the project (a cm `raw/` stays read-only for it).
+    const auto after = listing();
+    CHECK ((int) after.size() == (int) before.size() + 2);
+
+    for (int i = 0; i < after.size(); ++i)
+        if (! before.contains (after[i]))
+            CHECK (after[i].startsWith ("Renders/"));
+
+    // The default folder was never created by this run (the caller passed its own).
+    CHECK_FALSE (dir.getChildFile ("studio").getChildFile ("Renders").isDirectory());
+}
+
+// // Review R1: startup restore and stable track identity.
 //
 // The startup "last session" path calls `Session::open(<edit>)`, so a concert
 // studio project must be detected there and re-open with its concert context.
