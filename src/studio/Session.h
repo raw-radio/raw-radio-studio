@@ -1142,6 +1142,56 @@ namespace rrs
 
         std::vector<PluginIdentity> getTrackPlugins (int trackIndex) const;
 
+        // --- Built-in (Tracktion) effects ----------------------------------------
+        //
+        // The engine's own effects need no binaries, so a mix can be built on a machine
+        // with nothing installed (and a recipe stays reproducible). The catalogue
+        // (stable ids + names) is `studio/BuiltinEffects.h`; the PARAMETERS are read
+        // from the live plugin, so they always match the pinned engine.
+        //
+        // `pluginIndex` in this block is the index AMONG the track's built-in effects
+        // (0-based, chain order) - NOT the external-plugin index of `getPluginInfo`.
+        struct BuiltinPluginInfo
+        {
+            juce::String typeId;      ///< "reverb", "eq", ...
+            juce::String xmlTypeName; ///< the engine's plugin type name
+            int pluginIndex = -1;     ///< index among this track's built-ins
+        };
+
+        std::vector<BuiltinPluginInfo> getTrackBuiltinPlugins (int trackIndex) const;
+
+        /** Inserts a built-in effect into the track's FX zone as ONE undo step, then
+            saves and notifies. An unknown `typeId` is refused with `error` (which
+            lists what is available) and changes nothing. */
+        bool insertBuiltinPlugin (int trackIndex, const juce::String& typeId,
+                                  juce::String& error);
+
+        /** One parameter of a built-in effect, in the parameter's OWN units. */
+        struct BuiltinParameterInfo
+        {
+            juce::String paramID;   ///< `AutomatableParameter::paramID`
+            juce::String name;      ///< human name (`getParameterName`)
+            float minValue = 0.0f;
+            float maxValue = 0.0f;
+            float defaultValue = 0.0f;
+            float currentValue = 0.0f;  ///< the live value (a scratch instance: default)
+        };
+
+        /** The parameter catalogue of the built-in at `pluginIndex` on `trackIndex`. */
+        std::vector<BuiltinParameterInfo> getBuiltinPluginParameters (int trackIndex,
+                                                                     int pluginIndex) const;
+
+        /** The same catalogue for a TYPE, from a scratch instance that is never
+            inserted: this is how a mix recipe validates `params` BEFORE it mutates
+            anything. Empty when the type is unknown or cannot be created. */
+        std::vector<BuiltinParameterInfo> getBuiltinEffectParameters (const juce::String& typeId) const;
+
+        /** Sets one parameter by id or by name (case-insensitive), clamped to the
+            parameter's own range. False + `error` when it does not exist. */
+        bool setBuiltinPluginParameter (int trackIndex, int pluginIndex,
+                                        const juce::String& nameOrId, float value,
+                                        juce::String& error);
+
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
             getLastError() set when the plugin cannot be created. */

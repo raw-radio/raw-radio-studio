@@ -2,6 +2,8 @@
 
 #include "PluginBrowser.h"
 
+#include "studio/BuiltinEffects.h"
+
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 
@@ -87,6 +89,23 @@ namespace rrs
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         statusLabel.setJustificationType (juce::Justification::centredLeft);
+
+        builtinLabel.setText ("Built-in", juce::dontSendNotification);
+        builtinLabel.setFont (brand::uiRegular (12.0f));
+        builtinLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+        builtinLabel.setTooltip ("The engine's own effects - no plugin binaries needed");
+        builtinBox.setTooltip ("Built-in effects (Tracktion): insert one on the track above");
+
+        for (int i = 0; i < (int) rrs::builtin::effects().size(); ++i)
+            builtinBox.addItem (rrs::builtin::effects()[(size_t) i].displayName, i + 1);
+
+        builtinBox.setSelectedId (1, juce::dontSendNotification);
+        insertBuiltinButton.setTooltip ("Insert the selected built-in effect on the track");
+        insertBuiltinButton.onClick = [this] { insertSelectedBuiltin(); };
+
+        addAndMakeVisible (builtinLabel);
+        addAndMakeVisible (builtinBox);
+        addAndMakeVisible (insertBuiltinButton);
 
         scanButton.setTooltip ("Scan plugin folders (out of process)");
         refreshButton.setTooltip ("Refresh the list from the known plugins");
@@ -263,6 +282,15 @@ namespace rrs
 
         auto listActions = area.removeFromBottom (listActionH);
         area.removeFromBottom (gap); // keeps Scan/Refresh off the list border
+
+        // Built-in effects row: above the list actions, under the known-plugin list.
+        auto builtinRow = area.removeFromBottom (rowH);
+        area.removeFromBottom (gap);
+        builtinLabel.setBounds (builtinRow.removeFromLeft (fieldLabelW));
+        builtinRow.removeFromLeft (gap);
+        insertBuiltinButton.setBounds (builtinRow.removeFromRight (120));
+        builtinRow.removeFromRight (gap);
+        builtinBox.setBounds (builtinRow);
 
         knownList.setBounds (area);
 
@@ -617,6 +645,35 @@ namespace rrs
         else
         {
             statusLabel.setText (session.getLastError(), juce::dontSendNotification);
+        }
+
+        updateStatus();
+    }
+
+    void PluginBrowser::insertSelectedBuiltin()
+    {
+        const auto index = selectedTrackIndex();
+        const auto& types = rrs::builtin::effects();
+        const auto row = builtinBox.getSelectedId() - 1;
+
+        if (index < 0 || ! juce::isPositiveAndBelow (row, (int) types.size()))
+        {
+            updateStatus();
+            return;
+        }
+
+        const auto& type = types[(size_t) row];
+        juce::String error;
+
+        if (session.insertBuiltinPlugin (index, type.typeId, error))
+        {
+            refreshTrackPlugins();
+            statusLabel.setText ("Inserted built-in: " + type.displayName,
+                                 juce::dontSendNotification);
+        }
+        else
+        {
+            statusLabel.setText (error, juce::dontSendNotification);
         }
 
         updateStatus();

@@ -156,15 +156,80 @@ namespace rrs::mixrecipe
             int busIndex = 0;     ///< Target::busReturn (into `recipe.buses`)
             PluginRef reference;
             juce::String where;
-            std::optional<juce::PluginDescription> description;
+            std::optional<juce::PluginDescription> description;   ///< external only
+            juce::String builtinTypeId;                           ///< built-in only
+            std::vector<std::pair<juce::String, float>> params;   ///< resolved ids
             bool alreadyThere = false;
         };
 
         std::vector<PluginPlan> pluginPlans;
 
+        auto findParameter = [] (const std::vector<Session::BuiltinParameterInfo>& catalogue,
+                                 const juce::String& key)
+            -> const Session::BuiltinParameterInfo*
+        {
+            for (auto& info : catalogue)
+                if (info.paramID.equalsIgnoreCase (key) || info.name.equalsIgnoreCase (key))
+                    return &info;
+
+            return nullptr;
+        };
+
         auto planPlugin = [&] (PluginPlan plan, bool alreadyThere)
         {
             plan.alreadyThere = alreadyThere;
+
+            if (plan.reference.isBuiltin())
+            {
+                plan.builtinTypeId = plan.reference.builtin;
+
+                // A hand-built Recipe may bypass the parser: refuse an unknown type with
+                // the list of what exists (the parser says the same).
+                if (rrs::builtin::find (plan.builtinTypeId) == nullptr)
+                {
+                    outcome.errors.add ("error: " + plan.where + ": unknown built-in "
+                                        + quoted (plan.builtinTypeId) + " (available: "
+                                        + rrs::builtin::availableIds() + ")");
+                    return;
+                }
+
+                // Validate `params` against the TYPE's own catalogue (a scratch instance,
+                // nothing inserted): a typo, a wrong type or an out-of-range value fails
+                // BEFORE the first mutation - the same rule as a missing plugin.
+                const auto catalogue = session.getBuiltinEffectParameters (plan.builtinTypeId);
+
+                if (catalogue.empty() && ! plan.reference.params.empty())
+                    outcome.errors.add ("error: " + plan.where + ": built-in "
+                                        + quoted (plan.builtinTypeId)
+                                        + " reports no parameters");
+
+                for (auto& [key, value] : plan.reference.params)
+                {
+                    const auto* info = findParameter (catalogue, key);
+
+                    if (info == nullptr)
+                    {
+                        outcome.errors.add ("error: " + plan.where + ".params: unknown parameter "
+                                            + quoted (key) + " for built-in "
+                                            + quoted (plan.builtinTypeId));
+                        continue;
+                    }
+
+                    if (value < (double) info->minValue || value > (double) info->maxValue)
+                    {
+                        outcome.errors.add ("error: " + plan.where + ".params." + key + ": "
+                                            + juce::String (value, 4) + " is outside "
+                                            + juce::String (info->minValue, 4) + " .. "
+                                            + juce::String (info->maxValue, 4));
+                        continue;
+                    }
+
+                    plan.params.emplace_back (info->paramID, (float) value);
+                }
+
+                pluginPlans.push_back (std::move (plan));
+                return;
+            }
 
             if (! alreadyThere)
                 plan.description = findKnownPlugin (host, plan.reference);
@@ -200,7 +265,21 @@ namespace rrs::mixrecipe
             plan.trackIndex = trackIndex;
             plan.reference = entry.plugin;
             plan.where = where;
-            planPlugin (std::move (plan), alreadyHosts (session, trackIndex, entry.plugin));
+
+            bool alreadyThere = false;
+
+            if (entry.plugin.isBuiltin())
+            {
+                for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+                    if (info.typeId == entry.plugin.builtin)
+                        alreadyThere = true;
+            }
+            else
+            {
+                alreadyThere = alreadyHosts (session, trackIndex, entry.plugin);
+            }
+
+            planPlugin (std::move (plan), alreadyThere);
         }
 
         for (int b = 0; b < (int) recipe.buses.size(); ++b)
@@ -218,10 +297,24 @@ namespace rrs::mixrecipe
                 plan.where = "buses[" + juce::String (b) + "].plugins["
                              + juce::String (p) + "]";
 
-                planPlugin (std::move (plan),
-                            returnTrack >= 0
-                                && alreadyHosts (session, returnTrack,
-                                                 bus.plugins[(size_t) p]));
+                bool alreadyThere = false;
+
+                if (returnTrack >= 0)
+                {
+                    if (bus.plugins[(size_t) p].isBuiltin())
+                    {
+                        for (auto& info : session.getTrackBuiltinPlugins (returnTrack))
+                            if (info.typeId == bus.plugins[(size_t) p].builtin)
+                                alreadyThere = true;
+                    }
+                    else
+                    {
+                        alreadyThere = alreadyHosts (session, returnTrack,
+                                                     bus.plugins[(size_t) p]);
+                    }
+                }
+
+                planPlugin (std::move (plan), alreadyThere);
             }
         }
 
@@ -377,9 +470,6 @@ namespace rrs::mixrecipe
         // --- the resolved plugins (last: a bus insert needs its return track) ------
         for (auto& plan : pluginPlans)
         {
-            if (plan.alreadyThere || ! plan.description.has_value())
-                continue;
-
             auto trackIndex = plan.trackIndex;
 
             if (plan.target == PluginPlan::Target::busReturn)
@@ -395,6 +485,60 @@ namespace rrs::mixrecipe
                     continue;
                 }
             }
+
+            // --- built-in effects ------------------------------------------------
+            if (plan.reference.isBuiltin())
+            {
+                if (! plan.alreadyThere)
+                {
+                    juce::String error;
+
+                    if (! session.insertBuiltinPlugin (trackIndex, plan.builtinTypeId, error))
+                    {
+                        (plan.reference.optional ? outcome.warnings : outcome.errors)
+                            .add ((plan.reference.optional ? "warning: " : "error: ")
+                                  + plan.where + ": " + error);
+                        continue;
+                    }
+
+                    structuralWrite = true;
+                    ++outcome.plugins;
+                }
+
+                if (plan.params.empty())
+                    continue;
+
+                // Params apply on EVERY run: an existing built-in is UPDATED, never
+                // duplicated - that is what makes re-applying a recipe converge.
+                int builtinIndex = -1;
+
+                for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+                    if (info.typeId == plan.builtinTypeId)
+                    {
+                        builtinIndex = info.pluginIndex;
+                        break;
+                    }
+
+                if (builtinIndex < 0)
+                {
+                    outcome.errors.add ("error: " + plan.where + ": the built-in disappeared");
+                    continue;
+                }
+
+                for (auto& [paramId, value] : plan.params)
+                {
+                    juce::String error;
+
+                    if (! session.setBuiltinPluginParameter (trackIndex, builtinIndex, paramId,
+                                                             value, error))
+                        outcome.errors.add ("error: " + plan.where + ".params: " + error);
+                }
+
+                continue;
+            }
+
+            if (plan.alreadyThere || ! plan.description.has_value())
+                continue;
 
             if (session.insertPlugin (trackIndex, *plan.description))
             {

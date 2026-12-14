@@ -38,6 +38,7 @@
 #include "studio/PluginSelection.h"
 #include "studio/RegionExportNaming.h"
 #include "studio/MixRecipe.h"
+#include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
 #include "studio/WavRepair.h"
@@ -2355,6 +2356,59 @@ TEST_CASE ("region export: the skipped-region warning names the region")
     CHECK_FALSE (warning.contains ("span.label"));
 }
 
+// Owner decision 2026-12-14 (option 3, second half): the pinned engine's OWN effects
+// need no binaries, so a mix can be built where nothing is installed. The catalogue is
+// pure data (stable recipe ids) and is what both the browser and the recipe validate
+// against - a Tracktion rename upstream must fail HERE, not silently in a mix.
+TEST_CASE ("built-in effects: the studio catalogue is stable and complete")
+{
+    using namespace rrs::builtin;
+
+    CHECK (effects().size() == 9);
+
+    juce::StringArray ids, displayNames, xmlNames;
+
+    for (auto& type : effects())
+    {
+        CHECK (type.typeId.isNotEmpty());
+        CHECK (type.displayName.isNotEmpty());
+        CHECK (type.xmlTypeName.isNotEmpty());
+        CHECK_FALSE (ids.contains (type.typeId));
+        CHECK_FALSE (displayNames.contains (type.displayName));
+        CHECK_FALSE (xmlNames.contains (type.xmlTypeName));
+
+        ids.add (type.typeId);
+        displayNames.add (type.displayName);
+        xmlNames.add (type.xmlTypeName);
+    }
+
+    // The ids a recipe may name (stable; never renumbered or reused).
+    for (auto id : { "reverb", "delay", "chorus", "phaser", "eq", "compressor",
+                     "lowpass", "pitchshift", "ir" })
+        CHECK (ids.contains (id));
+
+    // The engine's plugin type names, pinned exactly (a rename upstream breaks here).
+    CHECK (find ("eq")->xmlTypeName == "4bandEq");
+    CHECK (find ("pitchshift")->xmlTypeName == "pitchShifter");
+    CHECK (find ("ir")->xmlTypeName == "impulseResponse");
+    CHECK (find ("lowpass")->xmlTypeName == "lowpass");
+
+    // Ids are case-insensitive and trimmed; an unknown one is nullptr (not a guess).
+    CHECK (find ("REVERB") != nullptr);
+    CHECK (find (" reverb ")->typeId == "reverb");
+    CHECK (find ("nope") == nullptr);
+
+    // Type names are unique, and the engine's own nodes are NOT built-in effects.
+    CHECK (findByXmlTypeName ("4bandEq")->typeId == "eq");
+    CHECK (findByXmlTypeName ("volume") == nullptr);
+    CHECK (findByXmlTypeName ("auxsend") == nullptr);
+    CHECK (findByXmlTypeName ("level") == nullptr);
+
+    CHECK (availableIds().contains ("reverb"));
+    CHECK (availableIds().contains ("ir"));
+    CHECK (availableIds().contains (", "));
+}
+
 // Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is
 // STRICT on purpose (a silently misapplied mix is worse than a refusal): wrong schema
 // version, a coerced number, an out-of-range value, a typo in a key and a 0-based track
@@ -2478,6 +2532,54 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects (R"({ "version": 1, "tracks": [ { "index": 1, "mute": 1 } ] })", "mute");
     rejects (R"({ "version": 1, "tracks": [ { "index": 1, "solo": "yes" } ] })", "solo");
     rejects (R"({ "version": 1, "buses": "Reverb" })", "must be an array");
+
+    // --- built-in effects: `builtin` XOR vendor/name, params only for built-ins ---
+    {
+        const auto json = R"({ "version": 1,
+            "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                           "params": { "wet level": 0.25, "room size": 0.6 } } ] })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+
+        REQUIRE (recipe.plugins.size() == 1);
+        const auto& reference = recipe.plugins[0].plugin;
+
+        CHECK (reference.isBuiltin());
+        CHECK (reference.builtin == "reverb");
+        CHECK_FALSE (reference.optional);
+        CHECK (reference.vendor.isEmpty());
+        REQUIRE (reference.params.size() == 2);
+        CHECK (reference.params[0].first == "wet level");
+        CHECK (reference.params[0].second == doctest::Approx (0.25));
+    }
+
+    // A bus plugin takes `builtin` the same way (no trackIndex inside the bus list).
+    {
+        const auto json = R"({ "version": 1,
+            "buses": [ { "name": "R", "plugins": [ { "builtin": "delay" } ] } ] })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        CHECK (recipe.buses[0].plugins[0].builtin == "delay");
+    }
+
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                              "vendor": "V", "name": "N" } ] })",
+             "cannot be combined");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "builtin": "nope" } ] })",
+             "unknown built-in");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1 } ] })",
+             "needs either builtin");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "params": { "x": 1 } } ] })",
+             "only a built-in");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                              "params": { "wet level": "loud" } } ] })",
+             "not a number");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                              "params": [] } ] })",
+             "must be an object");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "builtin": true } ] })",
+             "must be a string");
 }
 
 // Headless apply-mix must scan the plugin list first, but ONLY when the recipe names a
@@ -2512,6 +2614,23 @@ TEST_CASE ("mix recipe: only a recipe that names a plugin needs the scan")
     emptyList.version = 1;
     emptyList.buses.push_back ({ "Reverb", std::nullopt, {} });
     CHECK_FALSE (needsPluginScan (emptyList));
+
+    // A BUILT-IN effect ships with the engine: it needs no scan at all.
+    Recipe builtinOnly;
+    builtinOnly.version = 1;
+    PluginRef builtinRef;
+    builtinRef.builtin = "reverb";
+    builtinOnly.plugins.push_back ({ 1, builtinRef });
+    CHECK_FALSE (needsPluginScan (builtinOnly));
+
+    Recipe busBuiltin;
+    busBuiltin.version = 1;
+    busBuiltin.buses.push_back ({ "Reverb", std::nullopt, { builtinRef } });
+    CHECK_FALSE (needsPluginScan (busBuiltin));
+
+    // ... while one external next to it does.
+    busBuiltin.buses[0].plugins.push_back ({ "Vendor", "Comp", true, {}, {} });
+    CHECK (needsPluginScan (busBuiltin));
 }
 
 // Review B1: ONE definition of "an offline render owns the Edit" is shared by every
@@ -2556,10 +2675,12 @@ TEST_CASE ("edit lock: every panel that writes to the Edit is on the lock list")
     for (auto* panel : lockedPanels)
         listed.add (panel);
 
-    CHECK (listed.size() == 3);
+    CHECK (listed.size() == 5);
     CHECK (listed.contains ("inputs-tracks"));   // input/track model + save
     CHECK (listed.contains ("markup"));          // marker/region authoring + save
     CHECK (listed.contains ("piano-roll"));      // MIDI edits + save
+    CHECK (listed.contains ("routing"));         // sends/submixes + save
+    CHECK (listed.contains ("plugins"));         // insert/remove/presets + save
 }
 
 //==============================================================================

@@ -48,6 +48,11 @@ namespace rrs
             {
                 juce::Label::mouseUp (event);
 
+                // A disabled panel (an offline render owns the Edit) must not act: the
+                // parent's setEnabled() does not swallow events a child handles itself.
+                if (! isEnabled())
+                    return;
+
                 if (event.mouseWasClicked() && onClick != nullptr)
                     onClick();
             }
@@ -185,6 +190,10 @@ namespace rrs
             moves the playhead. */
         void mouseDown (const juce::MouseEvent&) override
         {
+            // Same rule as the labels: disabled means inert (a render owns the Edit).
+            if (! isEnabled())
+                return;
+
             grabKeyboardFocus();
             panel.onRowClicked (markerId);
         }

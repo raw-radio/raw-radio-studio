@@ -71,6 +71,7 @@ namespace rrs
         void updateStatus();
 
         void insertSelected();
+        void insertSelectedBuiltin();
         void openSelectedTrackPlugin();
         void removeSelectedTrackPlugin();
         void savePresetClicked();
@@ -98,6 +99,13 @@ namespace rrs
         juce::ComboBox presetBox;
         juce::Label presetNameLabel;
         juce::TextEditor presetName;
+
+        // The engine's OWN effects: no binaries, always available (a mix can be built on
+        // a machine with nothing installed). Insert only - parameters are authored by a
+        // mix recipe (`--apply-mix`), v1 has no parameter editor here.
+        juce::Label builtinLabel;
+        juce::ComboBox builtinBox;
+        BrandButton insertBuiltinButton { "Insert built-in" };
 
         BrandButton scanButton { "Scan", BrandButton::Style::Primary };
         BrandButton refreshButton { "Refresh" };
