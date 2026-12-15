@@ -242,6 +242,16 @@ constexpr int sceneWidth = 46;
             repaint();
         }
 
+        /** The live-scene ACTIVE region (mode ON): an accent bar on the left edge. */
+        void setActiveRegion (bool shouldBeActive)
+        {
+            if (activeRegion == shouldBeActive)
+                return;
+
+            activeRegion = shouldBeActive;
+            repaint();
+        }
+
         bool isEditing() const noexcept
         {
             return (nameEditor != nullptr && nameEditor->isEditing())
@@ -266,6 +276,13 @@ constexpr int sceneWidth = 46;
             {
                 g.setColour (brand::bgElevated);
                 g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 4.0f);
+            }
+
+            if (activeRegion)
+            {
+                // The region whose scene is live right now ("Scenes follow regions").
+                g.setColour (brand::accent);
+                g.fillRect (0, 2, 2, getHeight() - 4);
             }
 
             if (hasScene && ! sceneBounds.isEmpty())
@@ -307,6 +324,7 @@ constexpr int sceneWidth = 46;
         juce::String name;
         bool isRegion = false;
         bool hasScene = false;
+        bool activeRegion = false;
         juce::Rectangle<int> sceneBounds;
 
         ClickLabel timeLabel, nameLabel, lengthLabel;
@@ -325,6 +343,19 @@ constexpr int sceneWidth = 46;
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         statusLabel.setJustificationType (juce::Justification::centredLeft);
+
+        scenesToggle.setTooltip ("Scenes follow regions: each region keeps its own mix; "
+                                 "switching regions applies its scene and edits auto-save "
+                                 "into it");
+        scenesToggle.setColour (juce::ToggleButton::textColourId, brand::textSecondary);
+        scenesToggle.setColour (juce::ToggleButton::tickColourId, brand::accent);
+        scenesToggle.setColour (juce::ToggleButton::tickDisabledColourId, brand::border);
+        scenesToggle.onClick = [this]
+        {
+            if (onSceneModeToggled != nullptr)
+                onSceneModeToggled (scenesToggle.getToggleState());
+        };
+        addAndMakeVisible (scenesToggle);
 
         addMarkerButton.setTooltip ("Add a point marker at the playhead");
         makeRegionButton.setTooltip ("Make a region from the current selection "
@@ -408,7 +439,33 @@ constexpr int sceneWidth = 46;
         // P3: the selection can appear/disappear without any session change message
         // (Shift+drag on the ruler), so the gate is re-evaluated on a cheap tick.
         if (isShowing())
+        {
             updateRegionButton();
+            syncSceneUi();
+        }
+    }
+
+    void MarkerListPanel::syncSceneUi()
+    {
+        const auto mode = sceneModeProvider != nullptr && sceneModeProvider();
+        const auto active = mode && activeRegionProvider != nullptr ? activeRegionProvider()
+                                                                     : 0;
+
+        if (mode != showedSceneMode)
+        {
+            showedSceneMode = mode;
+            scenesToggle.setToggleState (mode, juce::dontSendNotification);
+        }
+
+        if (active != showedActiveRegion)
+        {
+            showedActiveRegion = active;
+
+            for (int i = 0; i < (int) rowComponents.size() && i < (int) rows.size(); ++i)
+                if (rowComponents[(size_t) i] != nullptr)
+                    rowComponents[(size_t) i]->setActiveRegion (rows[(size_t) i].markerId
+                                                                == active);
+        }
     }
 
     void MarkerListPanel::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -474,6 +531,8 @@ constexpr int sceneWidth = 46;
         addMarkerButton.setBounds (actionRow.removeFromLeft (120));
         actionRow.removeFromLeft (8);
         makeRegionButton.setBounds (actionRow.removeFromLeft (130));
+        actionRow.removeFromLeft (12);
+        scenesToggle.setBounds (actionRow.removeFromLeft (juce::jmin (210, actionRow.getWidth())));
 
         bounds.removeFromTop (8);
         headerRow = bounds.removeFromTop (16);
@@ -570,11 +629,20 @@ constexpr int sceneWidth = 46;
             content.removeChildComponent (row.get());
 
         rowComponents.clear();
+        const auto activeNow = (sceneModeProvider != nullptr && sceneModeProvider()
+                                && activeRegionProvider != nullptr)
+                                   ? activeRegionProvider()
+                                   : 0;
+        showedActiveRegion = activeNow;
+        showedSceneMode = sceneModeProvider != nullptr && sceneModeProvider();
+        scenesToggle.setToggleState (showedSceneMode, juce::dontSendNotification);
+
         for (auto& row : rows)
         {
             auto component = std::make_unique<Row> (*this, row.markerId);
             component->setData (row, isRowSelected (row.markerId),
                                 row.isRegion && markerHasScene (row.markerId));
+            component->setActiveRegion (row.markerId == activeNow);
             component->setExportEnabled (! renderingRegion);
             content.addAndMakeVisible (*component);
             rowComponents.push_back (std::move (component));
@@ -849,6 +917,9 @@ constexpr int sceneWidth = 46;
 
         rebuildRows();
         report ("Stored mix scene on region \"" + markerLabel (markerId) + "\".");
+
+        if (onSceneActionDone != nullptr)
+            onSceneActionDone();
     }
 
     void MarkerListPanel::applySceneToRegion (int markerId)
@@ -866,6 +937,9 @@ constexpr int sceneWidth = 46;
 
         rebuildRows();
         report ("Applied mix scene to region \"" + markerLabel (markerId) + "\".");
+
+        if (onSceneActionDone != nullptr)
+            onSceneActionDone();
     }
 
     void MarkerListPanel::clearSceneFromRegion (int markerId)
@@ -883,6 +957,9 @@ constexpr int sceneWidth = 46;
 
         rebuildRows();
         report ("Cleared mix scene on region \"" + markerLabel (markerId) + "\".");
+
+        if (onSceneActionDone != nullptr)
+            onSceneActionDone();
     }
 
     void MarkerListPanel::copySceneFromRegion (int markerId)
@@ -925,6 +1002,9 @@ constexpr int sceneWidth = 46;
 
         rebuildRows();
         report ("Pasted scene to region \"" + markerLabel (markerId) + "\".");
+
+        if (onSceneActionDone != nullptr)
+            onSceneActionDone();
     }
 
     void MarkerListPanel::pasteSceneToGroup (int markerId)
@@ -1268,6 +1348,11 @@ constexpr int sceneWidth = 46;
 
         // P6: the row moves the playhead (for a region, to its start).
         session.setPositionSeconds (rows[(size_t) index].startSeconds);
+
+        // Live region scenes: a REGION row is an explicit switch target (the owner
+        // switches only when the "Scenes follow regions" mode is ON).
+        if (rows[(size_t) index].isRegion && onRegionRowSelected != nullptr)
+            onRegionRowSelected (markerId);
     }
 
     //==============================================================================

@@ -33,6 +33,7 @@
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/EditActionLock.h"
+#include "studio/RegionSceneController.h"
 #include "ui/FxPanel.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListPanel.h"
@@ -149,6 +150,11 @@ namespace rrs
             busy/metronome state shared by full-session and region export
             (FR-EXP-1/2). Caller must have checked the edit exists and is not
             already rendering. */
+        /** Writes the active region's pending edits into its mix scene ("Scenes follow
+            regions" mode). Called before every save/close/export so a render never
+            starts (and a project never closes) with an unsaved scene edit. */
+        void flushRegionScenes();
+
         void beginWavExport (const juce::File& file, WavExport::RenderRange range,
                              const juce::String& statusText,
                              WavExport::Mastering mastering = rrs::defaultMastering());
@@ -626,6 +632,10 @@ namespace rrs
             drag repaints through the same marker revision, so there is no per-frame
             session I/O. */
         std::vector<rrs::markers::MarkerSpan> markerSpans;
+
+        /** Live region scenes: owns the "Scenes follow regions" mode, the active
+            region and the auto-save (no GUI code in the controller). */
+        rrs::RegionSceneController sceneController { session };
         int markerCacheSerial = -1;
         int markerCacheRevision = -1;
         void refreshMarkerCache();

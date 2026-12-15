@@ -121,6 +121,17 @@ namespace rrs
         std::function<void (const juce::String& title,
                             std::function<void (const juce::File&)> onChosen)> chooseDirectory;
 
+        /** Live region scenes ("Scenes follow regions", owner request R7). The panel
+            only DISPLAYS the toggle and the active-region badge; the controller (owned
+            by MainComponent) answers and acts. */
+        std::function<bool()> sceneModeProvider;
+        std::function<void (bool)> onSceneModeToggled;
+        std::function<int()> activeRegionProvider;
+        /** A REGION row was clicked: the owner switches the live scene when enabled. */
+        std::function<void (int markerId)> onRegionRowSelected;
+        /** A manual scene action changed the mix: the controller adopts the state. */
+        std::function<void()> onSceneActionDone;
+
         /** Overlay size requested by the panel; `MainComponent::resized()` reads these
             (narrower/shorter than the plugin/routing overlays, so less of the
             arrangement is covered). */
@@ -158,6 +169,10 @@ namespace rrs
         /** Enters/leaves the "a region is rendering" state: the export buttons and
             Add/Make are disabled and the session lock is published. */
         void setRenderBusy (bool busy);
+
+        /** Pulls the toggle + active-row highlight from the providers (cheap; called
+            on the panel's timer tick and after a rebuild). */
+        void syncSceneUi();
         /** True while a row's inline editor has the keyboard focus. */
         bool inlineEditActive() const;
         int indexOfRow (int markerId) const;
@@ -179,6 +194,9 @@ namespace rrs
         int pendingSelectionIndex = -1;
 
         juce::Label statusLabel;
+        juce::ToggleButton scenesToggle { "Scenes follow regions" };
+        bool showedSceneMode = false;
+        int showedActiveRegion = 0;
         BrandButton addMarkerButton { "Add marker", BrandButton::Style::Primary };
         BrandButton makeRegionButton { "Make region" };
         BrandButton closeButton { "Close" };

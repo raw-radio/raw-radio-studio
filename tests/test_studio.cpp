@@ -38,6 +38,7 @@
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
 #include "studio/RegionExportNaming.h"
+#include "studio/RegionMixScene.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
 #include "studio/RegionMixScene.h"
@@ -2357,6 +2358,33 @@ TEST_CASE ("region export: the skipped-region warning names the region")
     CHECK (warning.contains ("Chorus"));
     CHECK (warning.endsWith ("\""));
     CHECK_FALSE (warning.contains ("span.label"));
+}
+
+// Owner request 2026-12-15 (R7): the live region scenes follow the playhead - the
+// "region at a time" lookup is pure, so its edges are pinned here.
+TEST_CASE ("live scenes: the playhead lands in the region that covers it")
+{
+    using namespace rrs::mixscene;
+
+    // A [0, 1), B [1, 2) (touching A), C [3, 4) (gap [2, 3)), D point-like [5, 5.5).
+    const std::vector<RegionWindow> regions { { 11, 0.0, 1.0 }, { 22, 1.0, 2.0 },
+                                              { 33, 3.0, 4.0 }, { 44, 5.0, 5.5 } };
+
+    CHECK (regionAt (regions, 0.0) == 11);     // at the start: inside
+    CHECK (regionAt (regions, 0.5) == 11);     // inside
+    CHECK (regionAt (regions, 1.0) == 22);     // touching boundary: the LATER region
+    CHECK (regionAt (regions, 1.5) == 22);
+    CHECK (regionAt (regions, 2.0) == 0);      // at the end: outside (half-open)
+    CHECK (regionAt (regions, 2.5) == 0);      // gap between B and C
+    CHECK (regionAt (regions, 3.0) == 33);
+    CHECK (regionAt (regions, 3.99) == 33);
+    CHECK (regionAt (regions, 4.0) == 0);
+    CHECK (regionAt (regions, 5.0) == 44);
+    CHECK (regionAt (regions, 5.5) == 0);
+    CHECK (regionAt (regions, 100.0) == 0);
+    CHECK (regionAt (regions, -1.0) == 0);     // before everything
+
+    CHECK (regionAt ({}, 1.0) == 0);
 }
 
 // Owner request 2026-12-15: the region/range/track selection of the export flags is

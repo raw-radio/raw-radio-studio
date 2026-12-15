@@ -206,6 +206,11 @@ namespace rrs
         markerListPanel.canStartRender = [this] { return ! anyExportBusy(); };
         markerListPanel.onRenderBusy = [this] (bool busy)
         {
+            // The active region's pending scene edits are written BEFORE the render
+            // takes the Edit (the controller is paused while any render is busy).
+            if (busy)
+                flushRegionScenes();
+
             regionExportInProgress = busy;
             refreshTransportUi();
             repaint();
@@ -243,6 +248,39 @@ namespace rrs
                                           onChosen (result);
                                   });
         };
+
+        // Live region scenes (R7): the controller owns the mode, the active region and
+        // the auto-save; the panel only shows the toggle/badge and forwards the clicks.
+        // Nothing mutates the Edit while a render owns it (`anyExportBusy`).
+        sceneController.onNotice = [this] (const juce::String& message, bool isError)
+        {
+            showStatus (message, isError);
+        };
+        sceneController.isBusy = [this] { return anyExportBusy(); };
+
+        markerListPanel.sceneModeProvider = [this] { return sceneController.isSceneModeEnabled(); };
+        markerListPanel.activeRegionProvider = [this] { return sceneController.getActiveRegionId(); };
+
+        markerListPanel.onSceneModeToggled = [this] (bool shouldEnable)
+        {
+            juce::String error;
+
+            if (! sceneController.setSceneModeEnabled (shouldEnable, error) && error.isNotEmpty())
+                showStatus (error, true);
+
+            refreshTransportUi();
+            repaint();
+        };
+
+        markerListPanel.onRegionRowSelected = [this] (int markerId)
+        {
+            juce::String error;
+
+            if (! sceneController.switchToRegion (markerId, error) && error.isNotEmpty())
+                showStatus (error, true);
+        };
+
+        markerListPanel.onSceneActionDone = [this] { sceneController.noteExternalStateChange(); };
 
         // Epic 5 piano-roll editor overlay.
         addChildComponent (pianoRoll);
@@ -1341,8 +1379,18 @@ namespace rrs
             [this] { quitConfirmPending = false; });
     }
 
+    void MainComponent::flushRegionScenes()
+    {
+        juce::String error;
+
+        if (! sceneController.flush (error) && error.isNotEmpty())
+            showStatus (error, true);
+    }
+
     void MainComponent::newSession()
     {
+        flushRegionScenes();
+
         if (anyExportBusy())
             return;
 
@@ -1381,6 +1429,7 @@ namespace rrs
 
     void MainComponent::openSession()
     {
+        flushRegionScenes();
         if (anyExportBusy())
             return;
 
@@ -1682,6 +1731,7 @@ namespace rrs
 
     void MainComponent::closeSession()
     {
+        flushRegionScenes();
         if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
@@ -1748,6 +1798,7 @@ namespace rrs
 
     void MainComponent::saveSession()
     {
+        flushRegionScenes();
         if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
@@ -1759,6 +1810,7 @@ namespace rrs
 
     void MainComponent::saveSessionAs()
     {
+        flushRegionScenes();
         if (anyExportBusy() || session.getEdit() == nullptr)
             return;
 
@@ -1855,6 +1907,7 @@ namespace rrs
 
     void MainComponent::exportSession()
     {
+        flushRegionScenes();
         // Defense-in-depth: never start a WAV export while a stems batch (or
         // another WAV export) is already consuming the Edit.
         if (anyExportBusy())
@@ -1899,6 +1952,7 @@ namespace rrs
 
     void MainComponent::exportRegion()
     {
+        flushRegionScenes();
         // DD: never start a WAV render while a stems batch (or another render)
         // is already consuming the Edit.
         if (anyExportBusy())
@@ -2091,6 +2145,7 @@ namespace rrs
 
     void MainComponent::exportStems()
     {
+        flushRegionScenes();
         if (anyExportBusy() || session.getEdit() == nullptr)
         {
             if (session.getEdit() == nullptr)
@@ -2676,6 +2731,11 @@ namespace rrs
     //==============================================================================
     void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     {
+        // Live region scenes: an operator edit (a fader, a send, ...) schedules the
+        // debounced auto-save into the active region's scene. Ignored while our own
+        // scene apply / a render is in flight.
+        sceneController.notifySessionChanged();
+
         // The track/clip set changed (Epic 8 phase 2): forget the live takes when
         // recording stopped, create the thumbnails we need OFF the paint path, and
         // drop the stale ones. (LW-2/M1: `liveThumbnails` is cleared in
@@ -2969,6 +3029,10 @@ namespace rrs
     {
         if (stemsHandle != nullptr)
             stemsProgressValue = (double) stemsHandle->getProgress();
+
+        // Live region scenes: follow the playhead into another region and run the
+        // debounced auto-save (cheap no-op when the mode is off / a render is busy).
+        sceneController.tick();
 
         // LW-2/M1: once nothing is recording the cached live-take thumbnails are
         // dead - drop them here (guaranteed to run, so a take's Ptr can never linger
