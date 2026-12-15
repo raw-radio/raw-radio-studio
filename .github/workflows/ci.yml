@@ -68,7 +68,7 @@ jobs:
         include:
           - os: macos-latest
             runs-on: [self-hosted, macos]
-            parallel: 6
+            parallel: 8
           - os: ubuntu-24.04
             runs-on: [self-hosted, linux, x64]
             parallel: 12
@@ -97,11 +97,16 @@ jobs:
 
       - name: Configure ccache directory (self-hosted)
         # Persistent across runs: the runner's $HOME/.cache lives on the
-        # machine, while $GITHUB_WORKSPACE is re-created per run.
+        # machine, while $GITHUB_WORKSPACE is re-created per run. The Mac gets a
+        # bigger cap (10G): its first run is cold and its Release objects are
+        # the expensive ones to re-make.
         shell: bash
         run: |
           echo "CCACHE_DIR=${HOME}/.cache/ccache" >> "${GITHUB_ENV}"
           mkdir -p "${HOME}/.cache/ccache"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            echo "CCACHE_MAXSIZE=10G" >> "${GITHUB_ENV}"
+          fi
 
       - name: Verify JUCE build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -145,7 +150,9 @@ jobs:
       - name: Reset ccache statistics
         run: |
           ccache --version | head -1
+          echo "CCACHE_DIR=${CCACHE_DIR} CCACHE_MAXSIZE=${CCACHE_MAXSIZE}"
           ccache --zero-stats
+          ccache -s
 
       - name: Show pinned dependency revisions
         run: git submodule status
@@ -176,36 +183,57 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
-      - name: Build
-        # Bound parallelism per machine (`matrix.parallel`): the Linux box has 12
-        # cores and is dedicated to builds; the Mac is the owner's working
-        # machine, so it builds at 6 jobs, at background QoS (`taskpolicy -b`)
-        # and at a low nice value — the machine stays usable while it compiles.
-        # (The amalgamated Tracktion Engine and JUCE translation units are large
-        # — unbounded `--parallel` has been observed to OOM.)
-        shell: bash
-        run: |
-          if [[ "${RUNNER_OS}" == "macOS" ]]; then
-            taskpolicy -b nice -n 10 cmake --build build --config Release --parallel ${{ matrix.parallel }}
-          else
-            cmake --build build --config Release --parallel ${{ matrix.parallel }}
-          fi
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        # Self-hosted Mac = the owner's working machine: 8 jobs on 10 cores and
+        # `nice -n 10` keep it usable while it compiles. `taskpolicy -b` is NOT
+        # used: background QoS throttled the build to ~60% CPU and stretched the
+        # first run past 46 minutes. 45 min ceiling so a stuck build cannot hang
+        # the job.
+        timeout-minutes: 45
+        run: nice -n 10 cmake --build build --config Release --parallel ${{ matrix.parallel }}
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        # 12 cores on the 105 box, dedicated to builds. Bound parallelism: the
+        # amalgamated Tracktion Engine and JUCE translation units are large and
+        # have been observed to OOM with unbounded `--parallel`.
+        run: cmake --build build --config Release --parallel ${{ matrix.parallel }}
 
       - name: Report ccache statistics
         # Diagnostics only: never let a stats failure redden an otherwise green
         # job (e.g. if ccache was never installed because a prior step failed).
         if: always()
-        run: ccache --show-stats --verbose 2>/dev/null || ccache --show-stats || true
+        run: |
+          echo "CCACHE_DIR=${CCACHE_DIR}"
+          ccache -s 2>/dev/null || true
+          ccache --show-stats --verbose 2>/dev/null || ccache --show-stats || true
 
       - name: Smoke test (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 5
         run: '"build/raw_radio_studio_artefacts/Release/raw-radio-studio.app/Contents/MacOS/raw-radio-studio" --version'
 
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
         run: build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
 
+      - name: Run the fast test set (macOS)
+        if: runner.os == 'macOS'
+        # Full ctest on a Mac is not a gate: the headless integration binary
+        # blocks without a CoreAudio context (docs/DEVELOPMENT.md §1), so the
+        # Mac runs exactly the fast, device-free set that
+        # `scripts/local-macos-build.sh --test` runs (same -R regex: the doctest
+        # unit binary + concert_check_helpers + ui_ascii). Per-test timeout 600 s
+        # and a 15 min step ceiling so a hung test cannot hang the job; the
+        # full suite (incl. the integration binary) runs on the Linux leg only.
+        timeout-minutes: 15
+        run: >
+          ctest --test-dir build -C Release --output-on-failure --timeout 600
+          -R '^(raw_radio_studio_tests|raw_radio_studio_concert_check_helpers|raw_radio_studio_ui_ascii)$'
+
       - name: Run unit tests (CTest)
+        if: runner.os == 'Linux'
         run: ctest --test-dir build -C Release --output-on-failure
 
       # --- Packaging --------------------------------------------------------
@@ -213,6 +241,7 @@ jobs:
 
       - name: Package macOS .dmg (unsigned)
         if: runner.os == 'macOS'
+        timeout-minutes: 10
         run: |
           bash packaging/macos/make-dmg.sh \
             "build/raw_radio_studio_artefacts/Release/raw-radio-studio.app" \
@@ -338,7 +367,9 @@ jobs:
       - name: Reset ccache statistics
         run: |
           ccache --version | head -1
+          echo "CCACHE_DIR=${CCACHE_DIR} CCACHE_MAXSIZE=${CCACHE_MAXSIZE}"
           ccache --zero-stats
+          ccache -s
 
       - name: Configure (ASan)
         run: >
