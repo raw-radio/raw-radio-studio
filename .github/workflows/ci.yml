@@ -1,5 +1,11 @@
 name: CI
 
+# Policy (owner decision, 2026-12-15): CI is **manual / release only**. It runs on
+# `workflow_dispatch` and on a `v*` release tag — not on pushes to `main` and not
+# on pull requests. The canonical gate is the local loop: a local macOS build /
+# smoke check plus gate 2 (Release + ASan `ctest`) on the Linux build machine
+# (see docs/DEVELOPMENT.md §1); CI is optional and does not block a merge.
+#
 # Epic 0: configure + build the JUCE + Tracktion Engine application on macOS and
 # Ubuntu, then produce UNSIGNED release artifacts (STUDIO_SPEC §8.2/§8.3):
 #   * macOS  -> raw-radio-studio-<version>-macos-arm64.dmg
@@ -20,7 +26,7 @@ name: CI
 # is guaranteed to be useless after a dependency bump. restore-keys walk back to
 # an OS-only key so a branch still salvages another branch's cache.
 #
-# On branch/PR/dispatch runs the artifacts are uploaded with
+# On manual (`workflow_dispatch`) runs the artifacts are uploaded with
 # actions/upload-artifact only. Pushing a `v*` tag additionally runs the
 # `release` job, which publishes the artifacts (with a sha256 `checksums.txt`)
 # to a GitHub Release — the release-automation half of Epic 6 (§8.3; the
@@ -29,10 +35,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
