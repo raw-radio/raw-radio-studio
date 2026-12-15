@@ -1189,6 +1189,46 @@ undo/redo, audit copy and reopen from the Edit`, `mix scenes: region render appl
 restores the base mix`, `mix scenes: Markup panel scene actions store, apply, copy and paste by group`
 [файл: `grep TEST_CASE tests/test_integration.cpp`].
 
+### 5.4l Live region scenes and the automation fader trim **delivered** (2026-12-15)
+
+> **Commits** `58f0a49`, `ea6a72a` (merge `e354ccc`); `e368593`, `bec17cf` (merge `5ef016a`).
+> No new spec requirement IDs (delivery note in `STUDIO_SPEC.md` 1.14.6); review verdict / gate 2 for
+> these two packages are **not recorded** yet.
+
+- **Live region scenes** (`58f0a49`, `ea6a72a`): `RegionSceneController` + `RegionMixScene.h` — the
+  «Scenes follow regions» mode. While it is ON the **active region follows the playhead**
+  (`regionAt`, half-open `[start, end)`) or the region clicked in the `Markup` list. Switching regions
+  first **auto-saves** the previous region's edits into its scene when the mix differs from what was
+  last applied/stored, then **applies** the new region's scene — or the captured **base mix** when the
+  region has no scene yet. Edits made while a region is active are auto-saved after an 800 ms debounce
+  (tick + flush), so the next switch brings the right mix. `ea6a72a`: a removed region does not drop
+  its live scene state, and an unchanged mix is not captured on every tick.
+- **Fader trims the track volume automation** (`e368593`, `bec17cf`): `Session::offsetTrackVolumeAutomation
+  (trackIndex, deltaDb, error, persist)` moves **every point** of the track's volume curve by the same
+  dB (in fader-position space, clamped −60…+12 dB; time and shape kept; one undo transaction `Offset
+  track volume automation`). What the mixer **fader** does when a curve exists: the drag is **one
+  gesture** — `beginTrackVolumeAutomationGesture` on mouse-down, each move joins the single undo
+  transaction with **no save, no change message and no `restartPlayback()`** (a full graph rebuild per
+  mouse-move clicked), `updateToFollowCurve` follows the curve — and `endTrackVolumeAutomationGesture`
+  writes **once** on mouse-up (save + change message; an empty gesture writes nothing). Works during
+  playback. `persist=false` is honoured by clear / set / offset automation (used by `MixRecipeApply` on
+  a render snapshot / live scene switch). The recipe `automation: [{trackIndex, points: []}]` now
+  **clears** the track's volume automation (previously refused).
+
+**State of `~/concerts/concert-2026-12-12` after the owner's GUI pass (2026-12-15):** scenes for **8
+regions** in `studio/mix/regions/1..8.json` and the Edit property `rrsMixScenes` (the owner set levels in
+the GUI — live scenes, autosave); Group 1 scenes (1–3) carry `automation: [{trackIndex: 6, points: []}]`
+(clear the vocal curve); Aftershock scenes 4–6 — one automation point each, 7–8 (songs 5 and 6) — **8
+points** each; the stray built-in reverb/delay were removed — in the pre-scenes backup
+`studio/session.tracktionedit.bak-before-scenes` there is one `<PLUGIN type="reverb">` and one
+`type="delay"`, in the current `session.tracktionedit` **none**. **Release render:** `studio/Renders/release/` — 8 WAV
+24-bit/48 kHz + `<name>.report.json` (R6 mastering defaults −13.5 / TP −1.0, `scene` recorded, all
+`scene` ids 1–8) + `mp3/` (MP3 320 + ID3 `title`/`artist`/`album`/`track`) + `checksums.txt`; measured
+integrated LUFS: 01 −20.0, 02 −18.2, 03 −18.6, 04 −19.6, 05 −19.0, 06 −22.2, 07 −19.7, 08 −19.0, **TP
+−1.0 dBTP on all eight**. **Known limitation:** the true-peak limit is a gain **hold-back**, so with
+peaks near the ceiling the −13.5 LUFS target is not reached — that needs the limiter (FR-MST-2 note /
+A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -1204,7 +1244,9 @@ restores the base mix`, `mix scenes: Markup panel scene actions store, apply, co
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /
 > `getTrackVolumeAutomation`, one undo transaction per curve, `automation[]` in the mix recipe. It is
 > **not** stage R5: no pan automation, no `read/touch/latch/write`, no write-on-move, no automation
-> lane UI, no master/pair curves — tasks below stay open (R5-1 is partial).
+> lane UI, no master/pair curves — tasks below stay open (R5-1 is partial). **Later (2026-12-15,
+> §5.4l):** the mixer fader trims the track's curve (one drag = one gesture/undo/save, during
+> playback) and `automation: [{trackIndex, points: []}]` clears the curve.
 
 | Task | Requirement | Status |
 |------|-------------|--------|

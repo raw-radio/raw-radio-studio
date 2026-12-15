@@ -113,6 +113,16 @@ on a packaged build is still pending.
   `Linear` / `GainToDb` / `InverseRatio` / `Percent`, typical/neutral in raw units, fallback); one undo
   transaction per change, a drag gesture is one undo + one save, `persist=false` respected.
 
+- **Live region scenes** (`58f0a49`, `ea6a72a`): the active region follows the playhead (`regionAt`,
+  half-open `[start, end)`) or the `Markup` click; switching regions auto-saves the previous region's
+  edits into its scene (when the mix differs) and applies the new region's scene — or the captured base
+  mix; edits auto-save after an 800 ms debounce; a removed region keeps its live scene state.
+- **Fader trims the track volume automation** (`e368593`, `bec17cf`): `Session::offsetTrackVolumeAutomation`
+  moves every point of a track's volume curve by the same dB (clamped −60…+12 dB, shape and time kept);
+  a fader drag over a curve is **one gesture** — one undo transaction, one save on mouse-up, no
+  `restartPlayback()` per move — and works during playback. `automation: [{trackIndex, points: []}]`
+  in a recipe now clears the track's volume automation; `persist=false` is honoured by clear/set/offset.
+
 ### Changed
 
 - **A mixer strip in playback shows the track's output** (`110747d`): `MixerStripMeter::readStrip`

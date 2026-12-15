@@ -5,8 +5,16 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.5
-> **Last updated:** 2026-12-15 (Epic 9 — **delivery note, no requirement change**: the **R6
+> **Document version:** 1.14.6
+> **Last updated:** 2026-12-15 (Epic 9 — **delivery note, no requirement change**: **live region
+> scenes** (the active region follows the playhead; switching regions auto-saves the previous region's
+> edits and applies the new scene or the base mix; 800 ms debounce autosave), the **fader trims the
+> track volume automation** (`offsetTrackVolumeAutomation`; one drag = one gesture/undo/save, during
+> playback) and `automation: [{trackIndex, points: []}]` clears the curve; the release render of
+> `concert-2026-12-12` was made (`studio/Renders/release/` — 8 WAV + `.report.json` + `mp3/` +
+> `checksums.txt`; measured −18.2…−22.2 LUFS, TP −1.0 dBTP — the true-peak hold-back cannot reach
+> −13.5 LUFS without a limiter). changelog 1.14.6.) Previously, 2026-12-15 (Epic 9 — **delivery note,
+> no requirement change**: the **R6
 > mastering render** (`WavExport::Mastering` → `Renderer::Parameters`, `.report.json`, `--measure`,
 > `--export-session`, `--normalise-lufs`/`--true-peak`/`--plain-render`, master built-in effects via
 > `masterPlugins[]`), **range / stems / multitrack export** (`--export-multitrack`, `--export-stems`,
@@ -2290,6 +2298,25 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.6] — 2026-12-15 — Epic 9: live region scenes, the automation fader trim, the release render (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **Live region scenes** (`58f0a49`,
+  `ea6a72a`, merge `e354ccc`): the active region follows the playhead (`regionAt`, half-open
+  `[start, end)`) or the `Markup` click; switching regions auto-saves the previous region's edits
+  (when the mix differs) and applies the new region's scene — or the captured base mix — and edits
+  auto-save after an 800 ms debounce. **Fader trims the track volume automation** (`e368593`,
+  `bec17cf`, merge `5ef016a`): `Session::offsetTrackVolumeAutomation`; a fader drag over a curve is
+  one gesture (one undo transaction, one save on mouse-up, no graph rebuild per move — works during
+  playback); `persist=false` is honoured by clear/set/offset automation; recipe
+  `automation: [{trackIndex, points: []}]` **clears** the curve. **Release render** of
+  `concert-2026-12-12`: `studio/Renders/release/` — 8 WAV 24/48 + `<name>.report.json` (R6 defaults
+  −13.5 / TP −1.0, `scene` recorded) + `mp3/` (MP3 320 + ID3) + `checksums.txt`; measured −18.2…−22.2
+  LUFS, **TP −1.0 dBTP** on all eight — the true-peak limit is a gain hold-back, not a limiter, so
+  −13.5 LUFS is not reached at peaks near the ceiling (known). Statuses are unchanged from 1.14.5;
+  follow-ups and the next-session queue — [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) §5b,
+  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4l.
+- Bumped document version to **1.14.6**.
 
 ### [1.14.5] — 2026-12-15 — Epic 9: R6 mastering render, range/stems export, region mix scenes, FX panel (delivery note; no requirement change)
 
