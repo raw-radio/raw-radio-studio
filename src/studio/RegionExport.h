@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "studio/RegionExportNaming.h"
+#include "studio/WavExport.h"
 
 namespace rrs
 {
@@ -91,13 +92,19 @@ namespace rrs
 
             `timeoutMs` < 0 uses the per-region default (generous, duration-based); a
             value >= 0 overrides it (0 renders nothing and reports the timeout, which
-            is how the timeout path is tested). */
+            is how the timeout path is tested).
+
+            `mastering` is passed through to `WavExport` (default: a PLAIN render, the
+            behaviour every earlier caller was written against); `defaultMastering()`
+            is the spec's -13.5 LUFS / -1.0 dBTP pass. */
         Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
-                               const Progress& onWritten = {}, int timeoutMs = -1);
+                               const Progress& onWritten = {}, int timeoutMs = -1,
+                               WavExportMastering mastering = {});
 
         /** The headless shape of the same call: every marked region of the session
             into `outDir`. Zero regions is NOT an error (nothing is created). */
         Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
-                                     const Progress& onWritten = {}, int timeoutMs = -1);
+                                     const Progress& onWritten = {}, int timeoutMs = -1,
+                                     WavExportMastering mastering = {});
     }
 }

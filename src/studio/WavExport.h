@@ -35,13 +35,66 @@ namespace rrs
             full-session default). */
         double endSeconds = -1.0;
 
+        /** Optional: the marked region's label, used ONLY for the render report
+            (FR-MST-6). Empty for a session export or an unnamed selection. */
+        juce::String label;
+
         bool isFullSession() const noexcept  { return endSeconds <= startSeconds; }
+    };
+
+    /** Mastering-render options (FR-MST-1/2/4/5), mapped 1:1 onto the engine's
+        `Renderer::Parameters` - no DSP of our own (NG9):
+        `shouldNormaliseByLUFS`, `normaliseToLevelDb`, `limitTruePeak`,
+        `truePeakCeilingDb`, `ditheringEnabled`.
+
+        Defaults are the PLAIN render (normalisation off): the old behaviour every
+        existing caller and test was written against. `limitTruePeak` only acts in LUFS
+        mode and means what the engine means by it - the gain is HELD BACK so the true
+        peak stays under the ceiling even when that lands the result quieter than the
+        loudness target (the spec's intent: the ceiling wins over the target). */
+    struct WavExportMastering
+    {
+        bool normaliseByLUFS = false;
+        float normaliseToLevelDb = -13.5f;
+        bool limitTruePeak = true;
+        float truePeakCeilingDb = -1.0f;
+        bool dither = false;
+
+        bool isMastering() const noexcept { return normaliseByLUFS; }
+    };
+
+    /** The mastering defaults of the spec (FR-MST-2): normalise to -13.5 LUFS with a
+        -1.0 dBTP ceiling, no dither. What the export buttons and the headless CLI use
+        unless the operator overrides it (or asks for `--plain-render`). */
+    inline constexpr WavExportMastering defaultMastering() noexcept
+    {
+        WavExportMastering options;
+        options.normaliseByLUFS = true;
+        return options;
+    }
+
+    /** What the engine's own meter (`te::LoudnessMeter`, EBU R128/BS.1770) reported for
+        a rendered file (FR-MST-1). */
+    struct WavFileMeasurements
+    {
+        bool valid = false;
+        double durationSeconds = 0.0;
+        double sampleRate = 0.0;
+        int bitDepth = 0;
+        int numChannels = 0;
+        float integratedLufs = 0.0f;
+        float truePeakDb = 0.0f;
+        float samplePeakDb = 0.0f;
+        float loudnessRangeLu = 0.0f;
+        juce::String error;
     };
 
     class WavExport
     {
     public:
         using RenderRange = WavExportRange;
+        using Mastering = WavExportMastering;
+        using Measurements = WavFileMeasurements;
 
         /** Export bit depth fixed by the spec (FR-EXP-1 / NFR-A-1). */
         static constexpr int bitDepth = 24;
@@ -114,9 +167,18 @@ namespace rrs
             still runs offline/faster-than-realtime and honours the full mixer. */
         static std::shared_ptr<Handle>
             start (tracktion::Edit& edit, const juce::File& destination, CompletionCallback,
-                   bool suppressMetronome = true, RenderRange range = {});
+                   bool suppressMetronome = true, RenderRange range = {},
+                   Mastering mastering = {});
 
         /** Suggested default export path for a session file. */
         static juce::File defaultDestinationFor (const juce::File& editFile);
+
+        /** `<name>.report.json` next to `wavFile` (FR-MST-6). */
+        static juce::File reportFileFor (const juce::File& wavFile);
+
+        /** Streams a WAV through the engine's `te::LoudnessMeter` (the same loop the
+            engine's own renderer uses) and returns its readings. Reads the file: call
+            it off the audio callback. WAV only. */
+        static Measurements measureFile (const juce::File& file);
     };
 }
