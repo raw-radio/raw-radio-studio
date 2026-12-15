@@ -233,6 +233,7 @@ target_sources(raw_radio_studio PRIVATE
     src/ui/PluginBrowser.cpp
     src/ui/MarkerListPanel.cpp
     src/ui/RoutingPanel.cpp
+    src/ui/FxPanel.cpp
     src/ui/Timeline.cpp
     src/ui/BrandButton.cpp
     src/ui/BrandLookAndFeel.cpp

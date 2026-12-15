@@ -33,6 +33,7 @@
 #include "ui/PianoRollPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/EditActionLock.h"
+#include "ui/FxPanel.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/MeterPanel.h"
@@ -289,6 +290,7 @@ namespace rrs
             Remove track can target a track that currently has no clips (owner
             bug fix). `trackIndex` out of range clears the selection. */
         void selectTrack (int trackIndex);
+        void openFxPanel (int trackIndex);
         Session::ClipInfo clipInfoFor (int trackIndex, int clipIndex) const;
         juce::Rectangle<int> clipRectFor (int trackIndex, const Session::ClipInfo&) const;
         /** Returns the topmost clip at `position` in `lane`, or -1. */
@@ -355,6 +357,9 @@ namespace rrs
         PluginBrowser pluginBrowser { pluginHost, session };
         RoutingPanel routingPanel { session };
 
+        /** Per-track FX overlay (built-in effects, parameters, guidance). */
+        FxPanel fxPanel { session };
+
         /** Epic 9 markup: the marker/region list. It AUTHORS through the Session;
             the ruler only keeps drawing them (gestures unchanged). */
         MarkerListPanel markerListPanel { session };
@@ -388,6 +393,7 @@ namespace rrs
         BrandButton stemsButton { "Export stems" };
         BrandButton pluginsButton { "Plugins" };
         BrandButton routingButton { "Routing" };
+        BrandButton fxButton { "FX" };
         BrandButton markupButton { "Markup" };
         BrandButton addTrackButton { "Add track" }, removeTrackButton { "Remove track" };
         BrandButton midiTrackButton { "MIDI track" };

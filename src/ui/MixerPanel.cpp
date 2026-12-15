@@ -134,6 +134,11 @@ namespace rrs
 
                 if (c.isInput)
                     c.trim = trimRow.reduced (1, 1);
+
+                // FX chip row: reserved on every track strip so the faders stay
+                // aligned; opens the per-track FX panel.
+                auto fxRow = inner.removeFromTop (14);
+                c.fx = fxRow.reduced (1, 1);
             }
 
             c.meter = inner.removeFromRight (12);
@@ -506,6 +511,7 @@ namespace rrs
         if (! strip.isMaster)
         {
             drawChip (strip.solo, "S", soloed, brand::warning);
+            drawChip (strip.fx, "FX", false, brand::accent);
         }
         else
         {
@@ -627,6 +633,14 @@ namespace rrs
                 dragTarget = DragTarget::Trim;
                 dragIndex = (int) i;
                 mouseDrag (e);
+                return;
+            }
+
+            if (! strip.isMaster && strip.fx.contains (e.getPosition()))
+            {
+                if (onOpenFx != nullptr)
+                    onOpenFx (strip.trackIndex);
+
                 return;
             }
 

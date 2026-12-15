@@ -9,8 +9,9 @@
 //   * the panels that mutate the Edit THEMSELVES are disabled as a whole in
 //     `refreshTransportUi`: the Inputs/Tracks panel (input/track model + save), the
 //     Markup overlay (marker/region authoring + save), the piano-roll overlay (MIDI
-//     edits), the routing panel (sends/submixes + save) and the plugin browser
-//     (insert/remove/presets + save) - see `lockedPanels`;
+//     edits), the routing panel (sends/submixes + save), the plugin browser
+//     (insert/remove/presets + save) and the per-track FX panel (built-in
+//     insert/remove/parameter edits + save) - see `lockedPanels`;
 //   * the timeline, mixer, device panel and the transport controls are disabled too.
 //
 // The decision is a pure function so it is unit-tested (the GUI components are not
@@ -31,9 +32,9 @@ namespace rrs::editlock
     /** The child panels disabled as a WHOLE while a render owns the Edit. They keep
         painting and reading their models - only clicks stop. Kept as data so a unit
         test can assert none of them silently drops out of the lock. */
-    inline constexpr std::array<const char*, 5> lockedPanels { "inputs-tracks", "markup",
+    inline constexpr std::array<const char*, 6> lockedPanels { "inputs-tracks", "markup",
                                                               "piano-roll", "routing",
-                                                              "plugins" };
+                                                              "plugins", "fx" };
 
     /** True while ANY offline render owns the Edit: a full/session export, a stems
         batch, or the Markup panel's single-region render. */

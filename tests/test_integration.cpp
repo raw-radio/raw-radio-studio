@@ -66,6 +66,7 @@ int main (int argc, char** argv)
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/ClipWaveformDraw.h"
+#include "ui/EffectGuidance.h"
 #include "ui/LiveTakeThumbnails.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
@@ -16457,6 +16458,204 @@ TEST_CASE ("built-in effects: a recipe inserts, configures and never duplicates 
         CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "wet level")
                == doctest::Approx (0.25f));   // the failed runs did not touch it either
     }
+}
+
+// FX guidance: the live engine catalogue is the source of ranges/defaults; every
+// live parameter must resolve to an explicit guidance entry and its typical window
+// and neutral value must sit inside the live [min, max].
+TEST_CASE ("built-in effects: every live parameter has guidance inside its range")
+{
+    auto dir = scratchDirectory ("fx-guidance-live");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Guidance.tracktionedit")));
+
+    for (auto& type : rrs::builtin::effects())
+    {
+        INFO (type.typeId.toStdString());
+
+        const auto* explicitList = rrs::fxguide::guidanceFor (type.typeId);
+        REQUIRE (explicitList != nullptr);
+
+        const auto parameters = session.getBuiltinEffectParameters (type.typeId);
+
+        for (auto& info : parameters)
+        {
+            INFO (info.paramID.toStdString() << " / " << info.name.toStdString());
+
+            bool explicitEntry = false;
+
+            for (auto& entry : *explicitList)
+                if (entry.key.equalsIgnoreCase (info.paramID)
+                    || entry.key.equalsIgnoreCase (info.name))
+                    explicitEntry = true;
+
+            CHECK (explicitEntry);
+
+            const auto guidance = rrs::fxguide::resolve (type.typeId, info.paramID, info.name);
+            CHECK (guidance.label.isNotEmpty());
+            CHECK (guidance.hasTypical);
+            CHECK (guidance.hasNeutral);
+
+            if (guidance.hasTypical)
+            {
+                CHECK (guidance.typicalLow <= guidance.typicalHigh);
+                CHECK (guidance.typicalLow >= info.minValue - 1.0e-4f);
+                CHECK (guidance.typicalHigh <= info.maxValue + 1.0e-4f);
+            }
+
+            if (guidance.hasNeutral)
+            {
+                CHECK (guidance.neutral >= info.minValue - 1.0e-4f);
+                CHECK (guidance.neutral <= info.maxValue + 1.0e-4f);
+            }
+
+            CHECK (info.minValue <= info.defaultValue);
+            CHECK (info.defaultValue <= info.maxValue);
+            CHECK (std::isfinite (guidance.toDisplay (info.minValue)));
+            CHECK (std::isfinite (guidance.toDisplay (info.maxValue)));
+        }
+    }
+}
+
+// FX panel support: removing a built-in is ONE undo step, leaves the other
+// built-ins in their relative order, and the external-plugin API cannot address a
+// built-in (the two namespaces stay separate).
+TEST_CASE ("built-in effects: remove is one undo step and keeps the chain order")
+{
+    auto dir = scratchDirectory ("builtin-remove");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Remove.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (0, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (0, "delay", error));
+
+    auto ids = [&]
+    {
+        std::vector<juce::String> out;
+
+        for (auto& builtin : session.getTrackBuiltinPlugins (0))
+            out.push_back (builtin.typeId);
+
+        return out;
+    };
+
+    auto list = ids();
+    REQUIRE ((int) list.size() == 3);
+    CHECK (list[0] == "eq");
+    CHECK (list[1] == "reverb");
+    CHECK (list[2] == "delay");
+
+    // Invalid indices are refused with an error (out-param + lastError), nothing changed.
+    CHECK_FALSE (session.removeBuiltinPlugin (0, 9, error));
+    CHECK (error.contains ("No such built-in effect"));
+    CHECK (session.getLastError() == error);
+    CHECK_FALSE (session.removeBuiltinPlugin (7, 0, error));
+    CHECK ((int) ids().size() == 3);
+
+    // Remove the middle built-in: one undo step, indices re-pack, order kept.
+    REQUIRE (session.removeBuiltinPlugin (0, 1, error));
+    list = ids();
+    REQUIRE ((int) list.size() == 2);
+    CHECK (list[0] == "eq");
+    CHECK (list[1] == "delay");
+    CHECK (session.getTrackBuiltinPlugins (0)[0].pluginIndex == 0);
+    CHECK (session.getTrackBuiltinPlugins (0)[1].pluginIndex == 1);
+    CHECK (session.getUndoDescription() == "Remove built-in effect");
+
+    // The external-plugin path never addresses a built-in (separate namespaces).
+    CHECK_FALSE (session.removePlugin (0, 0));
+    CHECK (session.getLastError().contains ("No such plugin"));
+    CHECK ((int) ids().size() == 2);
+
+    // Undo restores it in its original slot; redo removes it again.
+    REQUIRE (session.undo());
+    list = ids();
+    REQUIRE ((int) list.size() == 3);
+    CHECK (list[0] == "eq");
+    CHECK (list[1] == "reverb");
+    CHECK (list[2] == "delay");
+
+    REQUIRE (session.redo());
+    list = ids();
+    REQUIRE ((int) list.size() == 2);
+    CHECK (list[0] == "eq");
+    CHECK (list[1] == "delay");
+}
+
+// FX panel support: a parameter change is one undo transaction; a slider drag
+// (beginBuiltinParameterGesture -> live joins -> endBuiltinParameterGesture) is also
+// one step and writes the session once on release.
+TEST_CASE ("built-in effects: a parameter change and a drag are one undo step")
+{
+    auto dir = scratchDirectory ("builtin-param-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ParamUndo.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "reverb", error));
+
+    auto valueOf = [&] (const juce::String& paramId)
+    {
+        for (auto& info : session.getBuiltinPluginParameters (0, 0))
+            if (info.paramID.equalsIgnoreCase (paramId))
+                return info.currentValue;
+
+        return -999.0f;
+    };
+
+    const auto initialWet = valueOf ("wet level");
+    CHECK (initialWet > 0.0f);
+
+    REQUIRE (session.setBuiltinPluginParameter (0, 0, "wet level", 0.25f, error));
+    CHECK (valueOf ("wet level") == doctest::Approx (0.25f));
+    CHECK (session.getUndoDescription() == "Set built-in effect parameter");
+
+    REQUIRE (session.undo());
+    CHECK (valueOf ("wet level") == doctest::Approx (initialWet));
+
+    REQUIRE (session.redo());
+    CHECK (valueOf ("wet level") == doctest::Approx (0.25f));
+
+    // Drag gesture: live updates record into one transaction, persisted once on end.
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto initialRoom = valueOf ("room size");
+
+    session.beginBuiltinParameterGesture();
+    REQUIRE (session.setBuiltinPluginParameter (0, 0, "wet level", 0.4f, error, true));
+    REQUIRE (session.setBuiltinPluginParameter (0, 0, "wet level", 0.6f, error, true));
+    REQUIRE (session.setBuiltinPluginParameter (0, 0, "room size", 0.7f, error, true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (valueOf ("wet level") == doctest::Approx (0.6f));
+    CHECK (valueOf ("room size") == doctest::Approx (0.7f));
+
+    session.endBuiltinParameterGesture();
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Set built-in effect parameter");
+
+    REQUIRE (session.undo());
+    CHECK (valueOf ("wet level") == doctest::Approx (0.25f));
+    CHECK (valueOf ("room size") == doctest::Approx (initialRoom));
+
+    // A refused parameter change starts no transaction and leaves the value alone.
+    const auto descriptionBefore = session.getUndoDescription();
+    CHECK_FALSE (session.setBuiltinPluginParameter (0, 0, "no such parameter", 0.5f, error));
+    CHECK (session.getUndoDescription() == descriptionBefore);
 }
 
 // FR-MM-8 (R6): the master bus takes the same BUILT-IN effects (a compressor/EQ there

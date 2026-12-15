@@ -152,6 +152,7 @@ namespace rrs
                               &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
                               &stemsButton, &pluginsButton, &routingButton, &markupButton,
+                              &fxButton,
                               &addTrackButton, &removeTrackButton,
                               &midiTrackButton, &pianoRollButton,
                               &settingsButton, &aboutButton,
@@ -184,6 +185,13 @@ namespace rrs
                         + "\" for the instrument - your input track and its monitoring are untouched.");
         };
         routingPanel.onClose = [this] { routingPanel.setVisible (false); };
+
+        addChildComponent (fxPanel);
+        fxPanel.onClose = [this] { fxPanel.setVisible (false); };
+        fxPanel.onNotice = [this] (const juce::String& message, bool isError)
+        {
+            showStatus (message, isError);
+        };
 
         // Epic 9 markup: the overlay authors markers/regions; refusals and invalid
         // inline edits go to the status line (the same channel the Inputs panel uses).
@@ -324,6 +332,10 @@ namespace rrs
         routingButton.setIconName ("headphones");
         routingButton.setIconOnly (true);
         routingButton.setTooltip ("Routing & software cue mixes (outputs, sends, submixes)");
+        fxButton.setIconName ("arrows-horizontal");
+        fxButton.setIconOnly (true);
+        fxButton.setTooltip ("Track FX: built-in effects, parameter guidance and hosted plugins "
+                             "(also the FX chip on each mixer strip)");
         // Epic 9 markup: the marker/region list. The ruler keeps seek/scrub and
         // Shift+drag selection; this is where markup is authored and edited.
         markupButton.setIconName ("bookmark-simple");
@@ -413,6 +425,7 @@ namespace rrs
         mixerPanel.onCollapsedChanged = [this] { persistUiState(); resized(); repaint(); };
         // The mixer routes e.g. "why can't I arm this?" to the status line (RT-4 M2).
         mixerPanel.onStatus = [this] (const juce::String& message, bool isError) { showStatus (message, isError); };
+        mixerPanel.onOpenFx = [this] (int trackIndex) { openFxPanel (trackIndex); };
 
         // Owner decision R-B: the lane-height switcher is a compact icon-dropdown
         // at the right edge of the edit row (not inside the sidebar).
@@ -508,6 +521,10 @@ namespace rrs
                 routingPanel.refresh();
 
             toggleOverlay (routingPanel);
+        };
+        fxButton.onClick = [this]
+        {
+            openFxPanel (selectedTrackIndex >= 0 ? selectedTrackIndex : 0);
         };
         markupButton.onClick = [this]
         {
@@ -891,9 +908,12 @@ namespace rrs
         for (auto* button : { &saveButton, &saveAsButton, &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
                               &stemsButton, &pluginsButton, &routingButton, &markupButton,
+                              &fxButton,
                               &armButton, &recordButton, &playButton, &stopButton, &goToStartButton,
                               &monitorButton, &metronomeButton })
             button->setEnabled (hasEdit && ! busy);
+
+        fxButton.setEnabled (hasEdit && ! busy && session.getNumAudioTracks() > 0);
 
         // FR-EXP-2: region actions require a live selection.
         exportRegionButton.setEnabled (hasEdit && ! busy && session.hasSelection());
@@ -904,6 +924,7 @@ namespace rrs
         {
             pluginBrowser.setVisible (false);
             routingPanel.setVisible (false);
+            fxPanel.setVisible (false);
             pianoRoll.setVisible (false);
             markerListPanel.setVisible (false);
         }
@@ -959,6 +980,7 @@ namespace rrs
         markerListPanel.setEnabled (! busy);
         pianoRoll.setEnabled (! busy);
         routingPanel.setEnabled (! busy);
+        fxPanel.setEnabled (! busy);
         pluginBrowser.setEnabled (! busy);
 
         // Epic 4: keep the arrangement edit actions in step with undo state and
@@ -1145,6 +1167,7 @@ namespace rrs
         pianoRoll.open (track, clip);
         pluginBrowser.setVisible (false);
         routingPanel.setVisible (false);
+        fxPanel.setVisible (false);
         markerListPanel.setVisible (false);
         pianoRoll.toFront (false);
         resized();
@@ -1690,6 +1713,7 @@ namespace rrs
             // `Session::close()`).
             self->markerListPanel.setVisible (false);
             self->markerListPanel.clear();
+            self->fxPanel.setVisible (false);
 
             // The closed session's rows must not survive into the next one (they would
             // be stale shells until the next open rebuild) — review P0 #1.
@@ -2229,6 +2253,7 @@ namespace rrs
 
         pluginBrowser.setVisible (false);
         routingPanel.setVisible (false);
+        fxPanel.setVisible (false);
         pianoRoll.setVisible (false);
         markerListPanel.setVisible (false);
 
@@ -3621,7 +3646,8 @@ namespace rrs
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
-        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible())
+        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible()
+            || fxPanel.isVisible())
         {
             auto overlay = getLocalBounds().reduced (20);
             const auto w = juce::jmin (780, overlay.getWidth());
@@ -3629,6 +3655,10 @@ namespace rrs
             auto r = juce::Rectangle<int> (w, h).withCentre (overlay.getCentre());
             pluginBrowser.setBounds (r);
             routingPanel.setBounds (r);
+            fxPanel.setBounds (juce::Rectangle<int> (
+                                   juce::jmin (FxPanel::preferredWidth, overlay.getWidth()),
+                                   juce::jmin (FxPanel::preferredHeight, overlay.getHeight()))
+                                   .withCentre (overlay.getCentre()));
 
             // F3 (review C2): the Markup list has its own PREFERRED size (narrower and
             // shorter than the browser/routing panels — it covers less of the
@@ -4010,6 +4040,41 @@ namespace rrs
         pluginBrowser.setTargetTrack (selectedTrackIndex);
         refreshEditButtons();
         repaint();
+    }
+
+    void MainComponent::openFxPanel (int trackIndex)
+    {
+        if (session.getEdit() == nullptr || anyExportBusy())
+            return;
+
+        const auto numTracks = session.getNumAudioTracks();
+
+        if (numTracks <= 0)
+        {
+            showStatus ("Add a track before editing FX.", true);
+            return;
+        }
+
+        const auto target = juce::jlimit (0, numTracks - 1, trackIndex);
+
+        if (fxPanel.isVisible() && fxPanel.getTrackIndex() == target)
+        {
+            fxPanel.setVisible (false);
+            return;
+        }
+
+        fxPanel.setTrack (target);
+        fxPanel.refresh();
+
+        if (fxPanel.isVisible())
+        {
+            // A different track while the overlay is open: switch and stay up.
+            fxPanel.toFront (false);
+            resized();
+            return;
+        }
+
+        toggleOverlay (fxPanel);
     }
 
     void MainComponent::commitClipDrag()
@@ -5830,7 +5895,7 @@ namespace rrs
             { &closeButton, 1 }, { &importButton, 1 }, { &normaliseButton, 1 },
             { &exportButton, 1 }, { &exportRegionButton, 1 }, { &clearRegionButton, 1 },
             { &stemsButton, 1 }, { &pluginsButton, 1 }, { &routingButton, 1 },
-            { &markupButton, 1 },
+            { &fxButton, 1 }, { &markupButton, 1 },
             { &addTrackButton, 1 }, { &removeTrackButton, 1 },
             { &midiTrackButton, 1 }, { &pianoRollButton, 1 },
             { &settingsButton, 2 }, { &aboutButton, 2 } };
