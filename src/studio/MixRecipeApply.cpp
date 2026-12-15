@@ -148,7 +148,8 @@ namespace rrs::mixrecipe
             enum class Target
             {
                 track,
-                busReturn
+                busReturn,
+                master
             };
 
             Target target = Target::track;
@@ -316,6 +317,26 @@ namespace rrs::mixrecipe
 
                 planPlugin (std::move (plan), alreadyThere);
             }
+        }
+
+        // Master-bus built-ins (FR-MM-8): the same resolution and validation, targeted
+        // at the master plugin list.
+        for (int i = 0; i < (int) recipe.masterPlugins.size(); ++i)
+        {
+            const auto& reference = recipe.masterPlugins[(size_t) i];
+
+            PluginPlan plan;
+            plan.target = PluginPlan::Target::master;
+            plan.reference = reference;
+            plan.where = "masterPlugins[" + juce::String (i) + "]";
+
+            bool alreadyThere = false;
+
+            for (auto& info : session.getMasterBuiltinPlugins())
+                if (info.typeId == reference.builtin)
+                    alreadyThere = true;
+
+            planPlugin (std::move (plan), alreadyThere);
         }
 
         // Volume automation is validated here too: the parser refuses a malformed JSON,
@@ -496,6 +517,56 @@ namespace rrs::mixrecipe
                                         + quoted (bus.name) + " disappeared");
                     continue;
                 }
+            }
+
+            // --- master-bus built-in effects (no track) ---------------------------
+            if (plan.target == PluginPlan::Target::master)
+            {
+                if (! plan.alreadyThere)
+                {
+                    juce::String error;
+
+                    if (! session.insertMasterBuiltinPlugin (plan.builtinTypeId, error))
+                    {
+                        (plan.reference.optional ? outcome.warnings : outcome.errors)
+                            .add ((plan.reference.optional ? "warning: " : "error: ")
+                                  + plan.where + ": " + error);
+                        continue;
+                    }
+
+                    structuralWrite = true;
+                    ++outcome.plugins;
+                }
+
+                if (plan.params.empty())
+                    continue;
+
+                int masterIndex = -1;
+
+                for (auto& info : session.getMasterBuiltinPlugins())
+                    if (info.typeId == plan.builtinTypeId)
+                    {
+                        masterIndex = info.pluginIndex;
+                        break;
+                    }
+
+                if (masterIndex < 0)
+                {
+                    outcome.errors.add ("error: " + plan.where
+                                        + ": the master built-in disappeared");
+                    continue;
+                }
+
+                for (auto& [paramId, value] : plan.params)
+                {
+                    juce::String error;
+
+                    if (! session.setMasterBuiltinPluginParameter (masterIndex, paramId, value,
+                                                                   error))
+                        outcome.errors.add ("error: " + plan.where + ".params: " + error);
+                }
+
+                continue;
             }
 
             // --- built-in effects ------------------------------------------------

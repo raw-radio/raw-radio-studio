@@ -135,6 +135,10 @@ namespace rrs::mixrecipe
         std::vector<SendEntry> sends;
         std::vector<TrackPluginEntry> plugins;
         std::vector<AutomationEntry> automation;
+
+        /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8). No external
+            plugins on the master in v1, so only `builtin` + `params` exist here. */
+        std::vector<PluginRef> masterPlugins;
     };
 
     /** Empty when `entry` is usable on a session with `numAudioTracks` tracks, else
@@ -414,7 +418,7 @@ namespace rrs::mixrecipe
         if (auto unknown = detail::firstUnknownKey (*root,
                                                     { "version", "masterGainDb", "tracks",
                                                       "buses", "sends", "plugins",
-                                                      "automation" });
+                                                      "automation", "masterPlugins" });
             unknown.isNotEmpty())
             return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
 
@@ -801,6 +805,81 @@ namespace rrs::mixrecipe
             else
             {
                 return detail::setError (error, "automation", "must be an array");
+            }
+        }
+
+        // --- masterPlugins (built-in effects on the master bus, FR-MM-8) -----------
+        if (root->hasProperty ("masterPlugins"))
+        {
+            const auto masterPlugins = root->getProperty ("masterPlugins");
+
+            if (const auto* array = masterPlugins.getArray())
+            {
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("masterPlugins", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object, { "builtin",
+                                                                          "params" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\""
+                                                 " (master entries take builtin + params only)");
+
+                    if (! object->hasProperty ("builtin")
+                        || ! object->getProperty ("builtin").isString())
+                        return detail::setError (error, where + ".builtin",
+                                                 "missing or not a string");
+
+                    const auto typeId = object->getProperty ("builtin").toString().trim();
+                    const auto* type = rrs::builtin::find (typeId);
+
+                    if (type == nullptr)
+                        return detail::setError (error, where + ".builtin",
+                                                 "unknown built-in \"" + typeId
+                                                     + "\" (available: "
+                                                     + rrs::builtin::availableIds() + ")");
+
+                    PluginRef reference;
+                    reference.builtin = type->typeId;
+
+                    if (object->hasProperty ("params"))
+                    {
+                        auto* params = object->getProperty ("params").getDynamicObject();
+
+                        if (params == nullptr)
+                            return detail::setError (error, where + ".params",
+                                                     "must be an object");
+
+                        const auto& properties = params->getProperties();
+
+                        for (int p = 0; p < properties.size(); ++p)
+                        {
+                            const auto key = properties.getName (p).toString().trim();
+                            double value = 0.0;
+
+                            if (key.isEmpty())
+                                return detail::setError (error, where + ".params",
+                                                         "a parameter name cannot be empty");
+
+                            if (! detail::readNumber (properties.getValueAt (p), value))
+                                return detail::setError (error, where + ".params." + key,
+                                                         "not a number");
+
+                            reference.params.emplace_back (key, value);
+                        }
+                    }
+
+                    out.masterPlugins.push_back (std::move (reference));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "masterPlugins", "must be an array");
             }
         }
 

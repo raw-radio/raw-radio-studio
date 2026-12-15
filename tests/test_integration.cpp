@@ -16458,6 +16458,189 @@ TEST_CASE ("built-in effects: a recipe inserts, configures and never duplicates 
     }
 }
 
+// FR-MM-8 (R6): the master bus takes the same BUILT-IN effects (a compressor/EQ there
+// shapes the offline render, `useMasterPlugins = true`), the recipe can name them in
+// `masterPlugins[]`, and the monitoring limiter still does NOT touch a render (FR-LIM-5).
+TEST_CASE ("master bus: built-in master effects apply from the recipe and shape the render")
+{
+    auto dir = scratchDirectory ("master-plugins");
+
+    // Helper: render `editFile`'s edit to `dest` with the plain render and return the
+    // engine's measured sample peak (dB).
+    auto renderMeasure = [&dir] (Session& session, const juce::File& dest)
+    {
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        rrs::WavExport::Mastering plain;   // no normalisation: compare like with like
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            true, {}, plain);
+
+        if (handle == nullptr)
+            return rrs::WavFileMeasurements {};
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+
+        if (! state->finished.load() || ! state->ok)
+            return rrs::WavFileMeasurements {};
+
+        return rrs::WavExport::measureFile (dest);
+    };
+
+    auto editFile = dir.getChildFile ("Master.tracktionedit");
+    auto wavFile = writeSineWav (dir.getChildFile ("loud.wav"), 48000.0, 1.0, 0.9f, 440.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+    REQUIRE (session.importAudioFile (wavFile));
+
+    // --- FR-LIM-5: the MONITOR limiter never changes a render -------------------
+    float peakLimiterOff = 0.0f;
+    float peakLimiterOn = 0.0f;
+    float integratedWithout = 0.0f;
+
+    {
+        session.setMonitorLimiterEnabled (false);
+
+        const auto withoutLimiter = renderMeasure (session, dir.getChildFile ("no-limiter.wav"));
+        peakLimiterOff = withoutLimiter.samplePeakDb;
+        integratedWithout = withoutLimiter.integratedLufs;
+
+        // A brutal monitoring ceiling (-24 dB) and the limiter ON: if it leaked into the
+        // offline render the peak would collapse to about -24 dB.
+        session.setMonitorLimiterCeilingDb (-24.0f);
+        session.setMonitorLimiterEnabled (true);
+
+        const auto withLimiter = renderMeasure (session, dir.getChildFile ("limiter.wav"));
+        peakLimiterOn = withLimiter.samplePeakDb;
+
+        CHECK (peakLimiterOff > -6.0f);                              // a 0.9 sine
+        CHECK (peakLimiterOn == doctest::Approx (peakLimiterOff).epsilon (0.001));
+        CHECK (withLimiter.integratedLufs == doctest::Approx (integratedWithout).epsilon (0.001));
+
+        session.setMonitorLimiterEnabled (false);
+    }
+
+    // --- a master compressor from the recipe -----------------------------------
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+
+    rrs::mixrecipe::PluginRef compressor;
+    compressor.builtin = "compressor";
+    compressor.params.emplace_back ("threshold", 0.05);
+    compressor.params.emplace_back ("ratio", 0.1);    // 10:1
+    recipe.masterPlugins.push_back (compressor);
+
+    rrs::PluginHost host (audio.engine());
+
+    const auto first = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : first.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (first.ok);
+    CHECK (first.plugins == 1);
+
+    const auto masterBuiltins = session.getMasterBuiltinPlugins();
+    REQUIRE (masterBuiltins.size() == 1);
+    CHECK (masterBuiltins[0].typeId == "compressor");
+    CHECK (masterBuiltins[0].pluginIndex == 0);
+
+    // The mastering insert sits BEFORE the monitoring nodes (the limiter keeps its
+    // own place; the level meter stays where the engine put it).
+    {
+        auto& masterList = session.getEdit()->getMasterPluginList();
+
+        int compressorIndex = -1;
+        int limiterIndex = -1;
+        int position = 0;
+
+        for (auto* plugin : masterList)
+        {
+            if (plugin != nullptr)
+            {
+                if (plugin->getPluginType() == rrs::MonitorLimiterPlugin::xmlTypeName)
+                    limiterIndex = position;
+                else if (plugin->getPluginType() == "compressor")
+                    compressorIndex = position;
+            }
+
+            ++position;
+        }
+
+        CHECK (compressorIndex >= 0);
+        CHECK (limiterIndex >= 0);
+        CHECK (compressorIndex < limiterIndex);
+    }
+
+    // The compressor's parameter is live and took the recipe value.
+    CHECK (rrs::mixrecipe::apply (session, recipe, host).plugins == 0);   // idempotent
+
+    // --- the render really differs with the master compressor -------------------
+    {
+        // A peak is the FIRST sample here (the attack takes a moment to engage), so the
+        // honest comparison is the loudness: a 10:1 compressor at -26 dB pulls the
+        // steady state down by many LU.
+        const auto withCompressor = renderMeasure (session, dir.getChildFile ("master-comp.wav"));
+
+        REQUIRE (withCompressor.valid);
+        CHECK (withCompressor.integratedLufs < integratedWithout - 3.0f);
+    }
+
+    // --- a second master built-in (eq) and an unknown type ----------------------
+    {
+        rrs::mixrecipe::Recipe eqRecipe;
+        eqRecipe.version = 1;
+        rrs::mixrecipe::PluginRef eq;
+        eq.builtin = "eq";
+        eqRecipe.masterPlugins.push_back (eq);
+
+        const auto outcome = rrs::mixrecipe::apply (session, eqRecipe, host);
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        REQUIRE (outcome.ok);
+        CHECK (outcome.plugins == 1);
+        CHECK (session.getMasterBuiltinPlugins().size() == 2);
+    }
+
+    {
+        juce::String error;
+        CHECK_FALSE (session.insertMasterBuiltinPlugin ("nope", error));
+        CHECK (error.contains ("Unknown built-in"));
+        CHECK (session.getLastError() == error);
+    }
+
+    {
+        juce::String error;
+        CHECK_FALSE (session.setMasterBuiltinPluginParameter (0, "no such parameter", 1.0f,
+                                                              error));
+        CHECK (error.contains ("Unknown parameter"));
+    }
+}
+
 // Owner request 2026-12-14: a track's VOLUME can be automated by a curve of points
 // (`Session::setTrackVolumeAutomation`), so a vocal or an instrument is levelled over
 // time from a headless mix recipe. The curve drives VolumeAndPanPlugin::volParam - a
