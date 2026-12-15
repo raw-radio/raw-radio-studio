@@ -19,9 +19,12 @@
 #include "studio/AudioEngine.h"
 #include "studio/MixRecipe.h"
 #include "studio/MixRecipeApply.h"
+#include "studio/ExportSelection.h"
+#include "studio/MultitrackExport.h"
 #include "studio/PluginHost.h"
 #include "studio/TimeStretch.h"
 #include "studio/RegionExport.h"
+#include "studio/StemsExport.h"
 #include "studio/Session.h"
 #include "ui/TimelineViewState.h"
 #include "studio/WavExport.h"
@@ -872,13 +875,34 @@ namespace
         return 0;
     }
 
+    /** Everything the `--open-project` run was asked to export after opening. */
+    struct CliExportRequest
+    {
+        bool exportRegions = false;
+        juce::File regionsDir;
+        juce::String applyMixPath;
+        juce::File exportSessionFile;
+        rrs::WavExportMastering mastering;
+
+        // `--export-multitrack <dir>` (raw slices) / `--export-stems <dir>` (processed).
+        juce::File multitrackDir;
+        juce::File stemsDir;
+        bool includeMaster = false;
+
+        // Shared selection: `--region <index|label>` OR `--range <a:b>` (empty = whole).
+        juce::String regionSelector;
+        bool hasRange = false;
+        double rangeStart = 0.0;
+        double rangeEnd = -1.0;
+
+        // `--tracks 1,2,7` (1-based audio tracks; empty = every track with audio).
+        std::vector<int> trackNumbers;
+    };
+
     int runOpenConcertProject (const juce::String& path, bool verify,
                                const std::vector<double>& addMarkers,
                                const std::vector<std::pair<double, double>>& addRegions,
-                               bool exportRegions, const juce::File& exportRegionsDir,
-                               const juce::String& applyMixPath,
-                               const juce::File& exportSessionFile,
-                               const rrs::WavExportMastering& mastering)
+                               const CliExportRequest& request)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -944,12 +968,12 @@ namespace
         // exit 2 and touches nothing); applying continues on `optional` plugin misses
         // as warnings and returns 1 on a real refusal. Order: mix, then export.
         rrs::mixrecipe::Recipe mixRecipe;
-        bool applyMix = applyMixPath.isNotEmpty();
+        bool applyMix = request.applyMixPath.isNotEmpty();
 
         if (applyMix)
         {
             const auto mixFile = juce::File::getCurrentWorkingDirectory()
-                                     .getChildFile (applyMixPath);
+                                     .getChildFile (request.applyMixPath);
 
             if (! mixFile.existsAsFile())
             {
@@ -1085,16 +1109,153 @@ namespace
             // something went wrong.
             // Full-session render first, then the marked regions (both may be asked
             // for in one run; the session export runs with the same mastering options).
-            if (exportSessionFile != juce::File())
+            if (request.exportSessionFile != juce::File())
             {
-                const auto sessionResult = renderSessionHeadless (session, exportSessionFile,
-                                                                  mastering);
+                const auto sessionResult = renderSessionHeadless (session, request.exportSessionFile,
+                                                                  request.mastering);
 
                 if (sessionResult != 0)
                     return sessionResult;
             }
 
-            if (exportRegions)
+            // --- selection shared by --export-multitrack / --export-stems -----------
+            double selectionStart = 0.0;
+            double selectionEnd = -1.0;
+
+            if (request.regionSelector.isNotEmpty())
+            {
+                const auto regions = rrs::multitrack::regionsForSelection (session);
+                const auto regionIndex = rrs::exportsel::resolveRegion (regions,
+                                                                        request.regionSelector);
+
+                if (regionIndex < 0)
+                {
+                    std::cerr << "error: unknown region \"" << request.regionSelector
+                              << "\" (a 1-based number or the exact label; the session has "
+                              << (int) regions.size() << " region(s))" << std::endl;
+                    return 2;
+                }
+
+                selectionStart = regions[(size_t) regionIndex].startSeconds;
+                selectionEnd = regions[(size_t) regionIndex].endSeconds;
+            }
+            else if (request.hasRange)
+            {
+                selectionStart = request.rangeStart;
+                selectionEnd = request.rangeEnd;
+            }
+
+            std::vector<int> selectedTracks;
+
+            for (auto number : request.trackNumbers)
+                selectedTracks.push_back (number - 1);
+
+            for (auto index : selectedTracks)
+                if (index < 0 || index >= session.getNumAudioTracks())
+                {
+                    std::cerr << "error: --tracks: track " << (index + 1)
+                              << " does not exist (1.." << session.getNumAudioTracks() << ")"
+                              << std::endl;
+                    return 2;
+                }
+
+            // Raw multitrack: a bit-exact slice of the source clips per track (no
+            // render, no processing). Non-audio / empty tracks are reported by the
+            // exporter and skipped (exit 1 at the end).
+            if (request.multitrackDir != juce::File())
+            {
+                const auto outcome = rrs::multitrack::exportRange (session,
+                                                                   request.multitrackDir,
+                                                                   selectionStart,
+                                                                   selectionEnd,
+                                                                   selectedTracks);
+                const auto total = (int) outcome.written.size();
+                int done = 0;
+
+                for (auto& exported : outcome.written)
+                    std::cout << "exported: " << ++done << "/" << total << " "
+                              << exported.file.getFullPathName() << " "
+                              << juce::String (exported.seconds, 3) << "s" << std::endl;
+
+                for (auto& error : outcome.errors)
+                    std::cerr << error << std::endl;
+
+                std::cout << "tracks exported: " << total << std::endl;
+
+                if (! outcome.errors.isEmpty())
+                    return 1;
+            }
+
+            // Processed stems (pre-master by default): the engine's own render queue,
+            // waited synchronously by pumping the message loop.
+            if (request.stemsDir != juce::File())
+            {
+                struct State
+                {
+                    std::atomic<bool> finished { false };
+                    bool ok = false;
+                    int files = 0;
+                    juce::String message;
+                };
+
+                const auto state = std::make_shared<State>();
+
+                rrs::StemsExport::Range stemsRange;
+                stemsRange.startSeconds = selectionStart;
+                stemsRange.endSeconds = selectionEnd;
+
+                auto handle = rrs::StemsExport::start (
+                    *session.getEdit(), request.stemsDir,
+                    [state] (bool ok, juce::File, int files, juce::String text)
+                    {
+                        state->ok = ok;
+                        state->files = files;
+                        state->message = text;
+                        state->finished.store (true);
+                    },
+                    request.includeMaster, selectedTracks, stemsRange);
+
+                if (handle == nullptr)
+                {
+                    std::cerr << "error: could not start the stems render" << std::endl;
+                    return 1;
+                }
+
+                const auto deadline = juce::Time::getMillisecondCounterHiRes() + 300000.0
+                                      + session.getTimelineLengthSeconds() * 3000.0;
+                bool quitting = false;
+
+                while (! state->finished.load()
+                       && juce::Time::getMillisecondCounterHiRes() < deadline)
+                {
+                    if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (20))
+                    {
+                        quitting = true;
+                        break;
+                    }
+
+                    std::cout << "exporting stems: "
+                              << juce::roundToInt (handle->getProgress() * 100.0f) << "%\r"
+                              << std::flush;
+                }
+
+                std::cout << "\n" << std::flush;
+                handle.reset();
+
+                if (quitting || ! state->finished.load() || ! state->ok)
+                {
+                    std::cerr << "error: stems export failed: "
+                              << (quitting ? juce::String ("the app is quitting")
+                                           : state->message) << std::endl;
+                    return 1;
+                }
+
+                std::cout << "exported: stems " << request.stemsDir.getFullPathName() << " ("
+                          << state->files << " files)" << std::endl;
+                std::cout << "stems exported: " << state->files << std::endl;
+            }
+
+            if (request.exportRegions)
             {
                 // A corrupted marker is skipped (and said so), never rendered: the span
                 // would otherwise be read as "the whole session".
@@ -1102,8 +1263,8 @@ namespace
                 const auto regions = rrs::regionexport::regionsFromSession (session,
                                                                             &regionWarnings);
                 const auto total = (int) regions.size();
-                const auto outDir = exportRegionsDir != juce::File()
-                                        ? exportRegionsDir
+                const auto outDir = request.regionsDir != juce::File()
+                                        ? request.regionsDir
                                         : rrs::regionexport::defaultOutDirectory (session);
 
                 for (auto& warning : regionWarnings)
@@ -1117,7 +1278,7 @@ namespace
                                   << done.plan.destination.getFullPathName() << " "
                                   << juce::String (done.seconds, 3) << "s" << std::endl;
                     },
-                    /*timeoutMs*/ -1, mastering);
+                    /*timeoutMs*/ -1, request.mastering);
 
                 for (auto& error : outcome.errors)
                     std::cerr << error << std::endl;
@@ -2711,6 +2872,14 @@ int main (int argc, char* argv[])
         return 2;
     }
 
+    if ((args.contains ("--export-multitrack") || args.contains ("--export-stems"))
+        && ! args.contains ("--open-project"))
+    {
+        std::cerr << "error: --export-multitrack/--export-stems need "
+                     "--open-project <project-or-recording-dir>" << std::endl;
+        return 2;
+    }
+
     if (args.contains ("--open-project"))
     {
         const auto index = args.indexOf ("--open-project");
@@ -2721,6 +2890,8 @@ int main (int argc, char* argv[])
             "                [--apply-mix <file.json>] [--export-regions [<dir>]]\n"
             "                [--export-session <file.wav>] [--normalise-lufs <x>]\n"
             "                [--true-peak <x>] [--plain-render]\n"
+            "                [--export-multitrack <dir>] [--export-stems <dir> [--include-master]]\n"
+            "                [--region <n|label> | --range <a:b>] [--tracks 1,2,7]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
@@ -2731,7 +2902,12 @@ int main (int argc, char* argv[])
             "  --export-session <file.wav>: render the WHOLE session to one 24-bit WAV\n"
             "  --normalise-lufs <x>:        integrated LUFS target (default -13.5)\n"
             "  --true-peak <x>:             true-peak ceiling in dBTP (default -1.0)\n"
-            "  --plain-render:              no normalisation / true-peak limiting\n";
+            "  --plain-render:              no normalisation / true-peak limiting\n"
+            "  --export-multitrack <dir>:   raw slice of the tracks' source clips (per track)\n"
+            "  --export-stems <dir>:        processed stems (pre-master; --include-master adds\n"
+            "                               the master mix)\n"
+            "  --region <n|label> | --range <a:b>: the span for --export-multitrack/--stems\n"
+            "                               (needs --open-project); --tracks 1,2,7 picks tracks\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).
@@ -2911,6 +3087,115 @@ int main (int argc, char* argv[])
             mastering.truePeakCeilingDb = (float) truePeakValue;
         }
 
+        CliExportRequest request;
+        request.exportRegions = exportRegions;
+        request.regionsDir = exportRegionsDir;
+        request.applyMixPath = applyMixPath;
+        request.exportSessionFile = exportSessionFile;
+        request.mastering = mastering;
+
+        const bool exportMultitrack = args.contains ("--export-multitrack");
+        const bool exportStems = args.contains ("--export-stems");
+        const bool includeMaster = args.contains ("--include-master");
+        const bool hasRegionFlag = args.contains ("--region");
+        const bool hasRangeFlag = args.contains ("--range");
+        const bool hasTracksFlag = args.contains ("--tracks");
+
+        if (verify && (exportMultitrack || exportStems || includeMaster || hasRegionFlag
+                       || hasRangeFlag || hasTracksFlag))
+        {
+            std::cerr << "error: --verify cannot be combined with an export flag "
+                         "(--export-multitrack/--export-stems/--region/--range/--tracks/"
+                         "--include-master)\n" << usage;
+            return 2;
+        }
+
+        if (exportMultitrack && exportStems)
+        {
+            std::cerr << "error: --export-multitrack and --export-stems are separate runs\n"
+                      << usage;
+            return 2;
+        }
+
+        if (includeMaster && ! exportStems)
+        {
+            std::cerr << "error: --include-master only applies to --export-stems\n" << usage;
+            return 2;
+        }
+
+        if ((hasRegionFlag || hasRangeFlag || hasTracksFlag) && ! exportMultitrack && ! exportStems)
+        {
+            std::cerr << "error: --region/--range/--tracks only apply to --export-multitrack "
+                         "or --export-stems\n" << usage;
+            return 2;
+        }
+
+        if (exportMultitrack)
+        {
+            const auto dir = valueAfter ("--export-multitrack");
+
+            if (dir.isEmpty())
+            {
+                std::cerr << "error: --export-multitrack needs a directory\n" << usage;
+                return 2;
+            }
+
+            request.multitrackDir = juce::File::getCurrentWorkingDirectory().getChildFile (dir);
+        }
+
+        if (exportStems)
+        {
+            const auto dir = valueAfter ("--export-stems");
+
+            if (dir.isEmpty())
+            {
+                std::cerr << "error: --export-stems needs a directory\n" << usage;
+                return 2;
+            }
+
+            request.stemsDir = juce::File::getCurrentWorkingDirectory().getChildFile (dir);
+        }
+
+        request.includeMaster = includeMaster;
+
+        if (hasRegionFlag && hasRangeFlag)
+        {
+            std::cerr << "error: --region and --range are mutually exclusive\n" << usage;
+            return 2;
+        }
+
+        if (hasRegionFlag)
+        {
+            request.regionSelector = valueAfter ("--region");
+
+            if (request.regionSelector.isEmpty())
+            {
+                std::cerr << "error: --region needs a 1-based region number or a label\n"
+                          << usage;
+                return 2;
+            }
+        }
+
+        if (hasRangeFlag)
+        {
+            if (! rrs::exportsel::parseRange (valueAfter ("--range"), request.rangeStart,
+                                              request.rangeEnd))
+            {
+                std::cerr << "error: --range needs <start:end> in seconds with end > start\n"
+                          << usage;
+                return 2;
+            }
+
+            request.hasRange = true;
+        }
+
+        if (hasTracksFlag
+            && ! rrs::exportsel::parseTrackList (valueAfter ("--tracks"), request.trackNumbers))
+        {
+            std::cerr << "error: --tracks needs 1-based track numbers, e.g. 1,2,7\n" << usage;
+            return 2;
+        }
+
         // C3: authoring flags WRITE into the project; `--verify` is strictly
         // read-only, so the combination is a usage error (exit 2), not a write.
         if (verify && (! markerTexts.isEmpty() || ! regionTexts.isEmpty()))
@@ -2958,9 +3243,7 @@ int main (int argc, char* argv[])
             regions.emplace_back (start, end);
         }
 
-        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions,
-                                     exportRegions, exportRegionsDir, applyMixPath,
-                                     exportSessionFile, mastering);
+        return runOpenConcertProject (args[index + 1], verify, markerTimes, regions, request);
     }
 
     if (args.contains ("--selftest-concert-session"))

@@ -54,6 +54,7 @@ int main (int argc, char** argv)
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/MixRecipeApply.h"
+#include "studio/MultitrackExport.h"
 #include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
@@ -16638,6 +16639,321 @@ TEST_CASE ("master bus: built-in master effects apply from the recipe and shape 
         CHECK_FALSE (session.setMasterBuiltinPluginParameter (0, "no such parameter", 1.0f,
                                                               error));
         CHECK (error.contains ("Unknown parameter"));
+    }
+}
+
+// Owner request 2026-12-15: hand the musicians their song as RAW material — a bit-exact
+// slice of every selected track's source clips over a range, one 24-bit WAV per track
+// (`MultitrackExport`). No render, no processing: the samples must equal the source.
+TEST_CASE ("multitrack export: a range slice is bit-exact per track, with gaps as silence")
+{
+    auto dir = scratchDirectory ("multitrack-export");
+
+    // Distinct, easy-to-identify sources: sample i = (i % 997) / 1000, both channels.
+    auto writePattern = [&dir] (const juce::String& name, double seconds)
+    {
+        auto file = dir.getChildFile (name);
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                      .withSampleRate (48000.0)
+                                                      .withNumChannels (2)
+                                                      .withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+
+        const int numSamples = (int) (48000.0 * seconds);
+        juce::AudioBuffer<float> buffer (2, numSamples);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < numSamples; ++i)
+                buffer.setSample (ch, i, (float) ((i + ch * 13) % 997) / 1000.0f);
+
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, numSamples));
+        writer.reset();
+        return file;
+    };
+
+    // Reads a WAV as RAW integer samples (the stored fixed-point values, 24-bit
+    // left-aligned in 32 bits) - the comparison has to be on the stored ints, because a
+    // float round-trip can move a sample by one LSB.
+    auto readAllInts = [] (const juce::File& file)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            formats.createReaderFor (std::make_unique<juce::FileInputStream> (file)));
+        REQUIRE (reader != nullptr);
+
+        const int channels = (int) reader->numChannels;
+        const int samples = (int) reader->lengthInSamples;
+        auto buffer = std::make_shared<std::vector<std::vector<int>>> (
+            (size_t) channels, std::vector<int> ((size_t) samples, 0));
+
+        std::vector<int*> pointers;
+
+        for (int ch = 0; ch < channels; ++ch)
+            pointers.push_back ((*buffer)[(size_t) ch].data());
+
+        reader->read (pointers.data(), channels, 0, samples, false);
+        return buffer;
+    };
+
+    auto sourceA = writePattern ("a.wav", 1.0);
+    auto sourceB = writePattern ("b.wav", 1.0);
+    auto sourceC = writePattern ("c.wav", 1.0);
+    REQUIRE (sourceA.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Multi.tracktionedit")));
+    // `createNew` leaves one EMPTY default track (0); each import appends its own.
+    REQUIRE (session.getNumAudioTracks() == 1);
+    REQUIRE (session.importAudioFile (sourceA));   // track 1: one clip [0, 1.0)
+    REQUIRE (session.importAudioFile (sourceB));   // track 2: split + gap (below)
+    REQUIRE (session.importAudioFile (sourceC));   // track 3: one clip [0, 1.0)
+
+    constexpr int trackA = 1;
+    constexpr int trackB = 2;
+    constexpr int trackC = 3;
+
+    REQUIRE (session.getNumAudioTracks() == 4);
+
+    // Track B becomes two clips with a gap: [0, 0.3) from the start and [0.6, 0.9)
+    // from 0.6 s into the source (split at 0.3, trim the second clip's start to 0.6).
+    REQUIRE (session.splitClip (trackB, 0, 0.3));
+    {
+        const auto clips = session.getClips (trackB);
+        REQUIRE (clips.size() == 2);
+        REQUIRE (session.trimClipStart (trackB, 1, 0.6));
+    }
+
+    // A MIDI track is NOT raw audio: excluded by default, an error when asked for.
+    const auto midiTrack = session.addMidiTrack ("Synth");
+    REQUIRE (midiTrack >= 0);
+
+    // The empty default track (0) has no audio, so it is not in the default selection.
+    const auto defaults = rrs::multitrack::defaultTracks (session);
+    CHECK (defaults == std::vector<int> { trackA, trackB, trackC });
+
+    const auto outDir = dir.getChildFile ("raw");
+    const auto outcome = rrs::multitrack::exportRange (session, outDir, 0.2, 0.7, {});
+
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (outcome.errors.isEmpty());
+    REQUIRE (outcome.written.size() == 3);
+
+    // 24-bit, session rate, length = llround(0.7*sr) - llround(0.2*sr) = 24000 samples.
+    const auto startSample = (juce::int64) std::llround (0.2 * 48000.0);
+    const auto endSample = (juce::int64) std::llround (0.7 * 48000.0);
+    const auto expectedSamples = (int) (endSample - startSample);
+
+    CHECK (expectedSamples == 24000);
+
+    for (int i = 0; i < (int) outcome.written.size(); ++i)
+    {
+        const auto& done = outcome.written[(size_t) i];
+        INFO (done.file.getFileName().toStdString());
+
+        CHECK (done.file.getFileName().startsWith (juce::String (i + 1).paddedLeft ('0', 2) + "_"));
+        CHECK (done.sampleRate == 48000);
+        CHECK (done.channels == 2);
+        CHECK (done.seconds == doctest::Approx (0.5));
+
+        const auto written = readAllInts (done.file);
+        CHECK ((int) (*written)[0].size() == expectedSamples);
+    }
+
+    // --- track A: the slice is the source's own frames, BIT FOR BIT --------------
+    {
+        const auto source = readAllInts (sourceA);
+        const auto written = readAllInts (outcome.written[0].file);
+
+        int mismatches = 0;
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < expectedSamples; ++i)
+                if ((*written)[(size_t) ch][(size_t) i]
+                    != (*source)[(size_t) ch][(size_t) (startSample + i)])
+                    ++mismatches;
+
+        CHECK (mismatches == 0);
+    }
+
+    // --- track B: clip 1 covers [0.2, 0.3), then SILENCE, then clip 2 [0.6, 0.7) --
+    {
+        const auto source = readAllInts (sourceB);
+        const auto written = readAllInts (outcome.written[1].file);
+
+        int mismatches = 0;
+
+        for (int i = 0; i < expectedSamples; ++i)
+        {
+            const auto t = (double) (startSample + i) / 48000.0;
+            int expected = 0;
+
+            if (t < 0.3)
+                expected = (*source)[0][(size_t) (startSample + i)];   // clip 1: source t
+            else if (t >= 0.6)
+                expected = (*source)[0][(size_t) (startSample + i)];   // clip 2: offset 0.6 -> source t
+
+            if ((*written)[0][(size_t) i] != expected)
+                ++mismatches;
+        }
+
+        CHECK (mismatches == 0);
+
+        // The gap really is silence.
+        CHECK ((*written)[0][6000] == 0);      // t = 0.325
+        CHECK ((*written)[0][15000] == 0);     // t = 0.5125
+    }
+
+    // --- explicit --tracks: only the asked track, numbered from 01 --------------
+    {
+        const auto one = rrs::multitrack::exportRange (session, dir.getChildFile ("one"), 0.2, 0.7,
+                                                       { trackB, trackB });
+
+        REQUIRE (one.errors.isEmpty());
+        REQUIRE (one.written.size() == 1);
+        CHECK (one.written[0].trackIndex == trackB);
+        CHECK (one.written[0].file.getFileName().startsWith ("01_b"));
+    }
+
+    // --- a MIDI track or an unknown index is reported, the rest still exports ----
+    {
+        const auto mixed = rrs::multitrack::exportRange (session, dir.getChildFile ("mixed"),
+                                                         0.2, 0.7, { trackA, midiTrack, 99 });
+
+        CHECK_FALSE (mixed.errors.isEmpty());
+        CHECK ((int) mixed.written.size() == 1);       // track A still exported
+        CHECK (mixed.errors.joinIntoString (" ").contains ("not an audio track"));
+        CHECK (mixed.errors.joinIntoString (" ").contains ("does not exist"));
+    }
+
+    // --- no range = the whole session (the last clip's end) ---------------------
+    {
+        const auto whole = rrs::multitrack::exportRange (session, dir.getChildFile ("whole"),
+                                                        0.0, -1.0, { trackA });
+
+        REQUIRE (whole.errors.isEmpty());
+        REQUIRE (whole.written.size() == 1);
+        CHECK (whole.written[0].seconds == doctest::Approx (1.0));
+    }
+}
+
+// Owner request 2026-12-15: processed stems (pre-master) over a REGION/RANGE and a
+// track selection, through the engine's own `RenderSpecification::time`.
+TEST_CASE ("stems export: a range renders only the selected tracks over the span")
+{
+    auto dir = scratchDirectory ("stems-range");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StemsRange.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("A.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    auto toneB = writeSineWav (dir.getChildFile ("B.wav"), 48000.0, 1.0, 0.25f, 880.0);
+    REQUIRE (session.importAudioFile (toneA));   // track 1
+    REQUIRE (session.importAudioFile (toneB));   // track 2
+    REQUIRE (session.setTrackName (1, "StemA"));
+    REQUIRE (session.setTrackName (2, "StemB"));
+
+    auto runRange = [&] (const juce::File& outDir, bool includeMaster,
+                         const std::vector<int>& tracks, double start, double end,
+                         int& numFiles)
+    {
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            int files = 0;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        rrs::StemsExport::Range range;
+        range.startSeconds = start;
+        range.endSeconds = end;
+
+        auto handle = rrs::StemsExport::start (
+            *session.getEdit(), outDir,
+            [state] (bool ok, juce::File, int files, juce::String text)
+            {
+                state->ok = ok;
+                state->files = files;
+                state->message = text;
+                state->finished.store (true);
+            },
+            includeMaster, tracks, range);
+
+        if (handle == nullptr)
+            return false;
+
+        for (int i = 0; i < 1600 && ! state->finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        handle.reset();
+        numFiles = state->files;
+
+        if (! state->ok)
+            INFO ("stems error: " << state->message.toStdString());
+
+        return state->finished.load() && state->ok;
+    };
+
+    auto wavLength = [] (const juce::File& file)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+
+        if (reader == nullptr || reader->sampleRate <= 0.0)
+            return 0.0;
+
+        return (double) reader->lengthInSamples / reader->sampleRate;
+    };
+
+    // --- only track 1 over [0.25, 0.75): ONE file, 0.5 s long --------------------
+    {
+        const auto outDir = dir.getChildFile ("one");
+        int files = 0;
+        REQUIRE (runRange (outDir, false, { 1 }, 0.25, 0.75, files));
+        CHECK (files == 1);
+
+        auto wavs = outDir.findChildFiles (juce::File::findFiles, false, "*.wav");
+        REQUIRE (wavs.size() == 1);
+        CHECK (wavs[0].getFileName().containsIgnoreCase ("StemA"));
+        CHECK (wavLength (wavs[0]) == doctest::Approx (0.5).epsilon (0.02));
+    }
+
+    // --- both tracks + the master mix: 3 files, each 0.5 s -----------------------
+    {
+        const auto outDir = dir.getChildFile ("all");
+        int files = 0;
+        REQUIRE (runRange (outDir, true, {}, 0.25, 0.75, files));
+        CHECK (files == 3);
+
+        auto wavs = outDir.findChildFiles (juce::File::findFiles, false, "*.wav");
+        REQUIRE (wavs.size() == 3);
+
+        for (auto& wav : wavs)
+            CHECK (wavLength (wav) == doctest::Approx (0.5).epsilon (0.02));
+    }
+
+    // --- no range = the whole session (1.0 s), and only the asked track ----------
+    {
+        const auto outDir = dir.getChildFile ("whole");
+        int files = 0;
+        REQUIRE (runRange (outDir, false, { 2 }, 0.0, -1.0, files));
+        CHECK (files == 1);
+
+        auto wavs = outDir.findChildFiles (juce::File::findFiles, false, "*.wav");
+        REQUIRE (wavs.size() == 1);
+        CHECK (wavs[0].getFileName().containsIgnoreCase ("StemB"));
+        CHECK (wavLength (wavs[0]) == doctest::Approx (1.0).epsilon (0.02));
     }
 }
 

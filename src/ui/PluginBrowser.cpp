@@ -68,7 +68,7 @@ namespace rrs
         kindBox.setSelectedId (1, juce::dontSendNotification);
         kindBox.setTooltip ("Effects: the track insert chain. Instruments: the MIDI track's "
                             "instrument slot (synths/samplers).");
-        kindBox.onChange = [this] { refreshKnownList(); updateStatus(); };
+        kindBox.onChange = [this] { statusNotice.clear(); refreshKnownList(); updateStatus(); };
         search.setTextToShowWhenEmpty ("Search plugins (name, maker, format)", brand::textTertiary);
         search.setFont (brand::uiRegular (14.0f));
         search.onTextChange = [this] { refreshKnownList(); };
@@ -121,6 +121,7 @@ namespace rrs
         // the stale pendingTargetTrack and silently move the insert elsewhere.
         trackBox.onChange = [this]
         {
+            statusNotice.clear();
             pendingTargetTrack = selectedTrackIndex();
             refreshTrackPlugins();
             updateStatus();
@@ -139,6 +140,7 @@ namespace rrs
             if (host.isScanning())
                 return;
 
+            statusNotice.clear();
             scanning = true;
             updateStatus();
 
@@ -153,7 +155,7 @@ namespace rrs
                                 }
                             });
         };
-        refreshButton.onClick = [this] { refreshKnownList(); updateStatus(); };
+        refreshButton.onClick = [this] { statusNotice.clear(); refreshKnownList(); updateStatus(); };
         insertButton.onClick = [this] { insertSelected(); };
         openButton.onClick = [this] { openSelectedTrackPlugin(); };
         removeButton.onClick = [this] { removeSelectedTrackPlugin(); };
@@ -366,12 +368,23 @@ namespace rrs
 
         if (numTracks > 0)
         {
+            // Nothing from the timeline and nothing remembered: the FIRST AUDIO track
+            // (a MIDI track or a cue return is not a sensible default for an insert).
+            auto firstAudio = 0;
+
+            for (int i = 0; i < numTracks; ++i)
+                if (! session.isMidiTrack (i) && ! session.isCueReturnTrack (i))
+                {
+                    firstAudio = i;
+                    break;
+                }
+
             int idToSelect = previousId;
 
             if (juce::isPositiveAndBelow (requested, numTracks))
                 idToSelect = requested + 1;
             else if (! juce::isPositiveAndBelow (previousId - 1, numTracks))
-                idToSelect = 1;
+                idToSelect = firstAudio + 1;
 
             trackBox.setSelectedId (idToSelect, juce::dontSendNotification);
         }
@@ -525,10 +538,22 @@ namespace rrs
         updatePresetControls();
     }
 
+    void PluginBrowser::setStatusNotice (const juce::String& text)
+    {
+        statusNotice = text;
+        updateStatus();
+    }
+
     void PluginBrowser::updateStatus()
     {
         const auto index = selectedTrackIndex();
         juce::String text;
+
+        if (statusNotice.isNotEmpty())
+        {
+            statusLabel.setText (statusNotice, juce::dontSendNotification);
+            return;
+        }
 
         if (scanning || host.isScanning())
         {
@@ -656,9 +681,16 @@ namespace rrs
         const auto& types = rrs::builtin::effects();
         const auto row = builtinBox.getSelectedId() - 1;
 
-        if (index < 0 || ! juce::isPositiveAndBelow (row, (int) types.size()))
+        if (! juce::isPositiveAndBelow (row, (int) types.size()))
         {
-            updateStatus();
+            setStatusNotice ("Select a built-in effect first");
+            return;
+        }
+
+        // No silent exits: an insert without a target says WHY it did nothing.
+        if (index < 0)
+        {
+            setStatusNotice ("Select a track first");
             return;
         }
 
@@ -668,15 +700,13 @@ namespace rrs
         if (session.insertBuiltinPlugin (index, type.typeId, error))
         {
             refreshTrackPlugins();
-            statusLabel.setText ("Inserted built-in: " + type.displayName,
-                                 juce::dontSendNotification);
+            setStatusNotice ("Inserted built-in: " + type.displayName
+                             + " -> " + session.getTrackName (index));
         }
         else
         {
-            statusLabel.setText (error, juce::dontSendNotification);
+            setStatusNotice ("Built-in insert failed: " + error);
         }
-
-        updateStatus();
     }
 
     void PluginBrowser::openSelectedTrackPlugin()

@@ -35,8 +35,10 @@
 #include <memory>
 #include <vector>
 
+#include "studio/StemsExport.h"
 #include "ui/BrandButton.h"
 #include "ui/MarkerListModel.h"
+#include "ui/TrackSelectDialog.h"
 
 namespace rrs
 {
@@ -84,6 +86,12 @@ namespace rrs
             One click, no dialog. Point markers are refused. */
         void exportRegion (int markerId);
 
+        /** The region row's export MENU: mix (stereo WAV, mastering defaults),
+            multitrack (raw slice of the sources) or stems (processed, pre-master). */
+        void showExportMenu (int markerId, juce::Component* anchor);
+        void exportMultitrackRegion (int markerId);
+        void exportStemsRegion (int markerId);
+
         /** Asks the OWNER whether a render may start: another export (a full session
             export, a stems batch) may already own the Edit, and two `EditRenderer`s on
             one Edit would share the in-process plugins. The panel never guesses - it
@@ -95,6 +103,12 @@ namespace rrs
             (New/Open and the other export paths must not tear down the Edit the
             renderer is reading). The panel owns only ITS flag. */
         std::function<void (bool busy)> onRenderBusy;
+
+        /** The owner supplies the folder chooser (with its remembered directory and
+            the platform's native dialog). `onChosen` gets the directory, or an invalid
+            File when the operator cancelled. */
+        std::function<void (const juce::String& title,
+                            std::function<void (const juce::File&)> onChosen)> chooseDirectory;
 
         /** Overlay size requested by the panel; `MainComponent::resized()` reads these
             (narrower/shorter than the plugin/routing overlays, so less of the
@@ -115,6 +129,17 @@ namespace rrs
         void removeMarkerById (int markerId);
         void report (const juce::String&, bool isError = false);
         void selectRow (int markerId);
+
+        /** A region row's span by marker id (false when it is gone/empty). */
+        bool regionSpan (int markerId, double& startSeconds, double& endSeconds) const;
+        /** Busy + edit checks shared by the three exports. */
+        bool exportsAllowed();
+        /** The track list dialog (tracks with audio in the region pre-ticked). */
+        void askTracksAndExport (int markerId, const juce::File& directory, bool stems);
+        void runMultitrack (int markerId, const juce::File& directory,
+                            const std::vector<int>& tracks);
+        void runStems (int markerId, const juce::File& directory,
+                       const std::vector<int>& tracks);
         /** Enters/leaves the "a region is rendering" state: the export buttons and
             Add/Make are disabled and the session lock is published. */
         void setRenderBusy (bool busy);
@@ -157,6 +182,12 @@ namespace rrs
 
         /** True while a region render is in flight (export/Add/Make stay disabled). */
         bool renderingRegion = false;
+
+        /** Async stems batch of a region export: handle (for Cancel + progress) and the
+            value the progress bar polls from the panel's timer. */
+        std::shared_ptr<StemsExport::Handle> stemsHandle;
+        std::unique_ptr<juce::AlertWindow> stemsProgressWindow;
+        double stemsProgressValue = 0.0;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MarkerListPanel)
     };

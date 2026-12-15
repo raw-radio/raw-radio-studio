@@ -12,6 +12,7 @@
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 
+#include "studio/MultitrackExport.h"
 #include "studio/RegionExport.h"
 #include "studio/Session.h"
 
@@ -167,8 +168,8 @@ namespace rrs
             exportButton.setIconName ("download-simple");
             exportButton.setIconSize (14);
             exportButton.setIconOnly (true, 22);
-            exportButton.setTooltip ("Export this region to 24-bit WAV");
-            exportButton.onClick = [this] { panel.exportRegion (markerId); };
+            exportButton.setTooltip ("Export this region (mix / multitrack / stems)");
+            exportButton.onClick = [this] { panel.showExportMenu (markerId, &exportButton); };
             exportButton.setVisible (false);
             addAndMakeVisible (exportButton);
 
@@ -378,6 +379,9 @@ namespace rrs
 
     void MarkerListPanel::timerCallback()
     {
+        if (stemsHandle != nullptr)
+            stemsProgressValue = (double) stemsHandle->getProgress();
+
         // P3: the selection can appear/disappear without any session change message
         // (Shift+drag on the ruler), so the gate is re-evaluated on a cheap tick.
         if (isShowing())
@@ -670,6 +674,300 @@ namespace rrs
         if (! outcome.written.empty())
             report ("Exported 24-bit WAV: "
                     + outcome.written.front().plan.destination.getFullPathName());
+    }
+
+    //==============================================================================
+    // Region export menu: mix (above) / raw multitrack / processed stems.
+    void MarkerListPanel::showExportMenu (int markerId, juce::Component* anchor)
+    {
+        juce::PopupMenu menu;
+        menu.addItem (1, "Export mix (24-bit WAV)");
+        menu.addItem (2, "Export multitrack...");
+        menu.addItem (3, "Export stems...");
+
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
+                            [safe, markerId] (int result)
+                            {
+                                if (safe == nullptr || result == 0)
+                                    return;
+
+                                if (result == 1)
+                                    safe->exportRegion (markerId);
+                                else if (result == 2)
+                                    safe->exportMultitrackRegion (markerId);
+                                else if (result == 3)
+                                    safe->exportStemsRegion (markerId);
+                            });
+    }
+
+    bool MarkerListPanel::regionSpan (int markerId, double& startSeconds, double& endSeconds) const
+    {
+        for (auto& marker : session.getMarkers())
+            if (marker.markerId == markerId && marker.isRegion)
+            {
+                startSeconds = marker.startSeconds;
+                endSeconds = marker.endSeconds;
+                return endSeconds > startSeconds;
+            }
+
+        return false;
+    }
+
+    bool MarkerListPanel::exportsAllowed()
+    {
+        if (renderingRegion)
+            return false;
+
+        if (canStartRender != nullptr && ! canStartRender())
+        {
+            report ("Another export is running.", true);
+            return false;
+        }
+
+        if (session.getEdit() == nullptr)
+        {
+            report ("Open a session before exporting.", true);
+            return false;
+        }
+
+        return true;
+    }
+
+    void MarkerListPanel::exportMultitrackRegion (int markerId)
+    {
+        if (! exportsAllowed())
+            return;
+
+        double start = 0.0;
+        double end = 0.0;
+
+        if (! regionSpan (markerId, start, end))
+        {
+            report ("This region is empty and cannot be exported.", true);
+            return;
+        }
+
+        if (chooseDirectory == nullptr)
+        {
+            report ("Choose a folder first (not available here).", true);
+            return;
+        }
+
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        chooseDirectory ("Export multitrack (choose a folder)",
+                         [safe, markerId] (const juce::File& directory)
+                         {
+                             if (safe != nullptr && directory != juce::File())
+                                 safe->askTracksAndExport (markerId, directory, /*stems*/ false);
+                         });
+    }
+
+    void MarkerListPanel::exportStemsRegion (int markerId)
+    {
+        if (! exportsAllowed())
+            return;
+
+        double start = 0.0;
+        double end = 0.0;
+
+        if (! regionSpan (markerId, start, end))
+        {
+            report ("This region is empty and cannot be exported.", true);
+            return;
+        }
+
+        if (chooseDirectory == nullptr)
+        {
+            report ("Choose a folder first (not available here).", true);
+            return;
+        }
+
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        chooseDirectory ("Export stems (choose a folder)",
+                         [safe, markerId] (const juce::File& directory)
+                         {
+                             if (safe != nullptr && directory != juce::File())
+                                 safe->askTracksAndExport (markerId, directory, /*stems*/ true);
+                         });
+    }
+
+    void MarkerListPanel::askTracksAndExport (int markerId, const juce::File& directory, bool stems)
+    {
+        double start = 0.0;
+        double end = 0.0;
+
+        if (! regionSpan (markerId, start, end))
+            return;
+
+        juce::StringArray names;
+        std::vector<bool> initial;
+        std::vector<int> engineIndices;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            if (session.isMidiTrack (i) || session.isCueReturnTrack (i))
+                continue;
+
+            bool hasAudio = false;
+
+            for (auto& clip : session.getClips (i))
+                if (clip.isWave && clip.startSeconds < end
+                    && clip.startSeconds + clip.lengthSeconds > start)
+                {
+                    hasAudio = true;
+                    break;
+                }
+
+            const auto name = session.getTrackName (i);
+            names.add (juce::String (i + 1) + ". " + (name.isNotEmpty() ? name : juce::String ("Track")));
+            initial.push_back (hasAudio);
+            engineIndices.push_back (i);
+        }
+
+        if (names.isEmpty())
+        {
+            report ("No audio tracks to export.", true);
+            return;
+        }
+
+        auto dialog = std::make_unique<TrackSelectDialog> (names, initial);
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        dialog->onAccept = [safe, engineIndices, markerId, directory, stems]
+                           (const std::vector<int>& chosen)
+        {
+            if (safe == nullptr)
+                return;
+
+            std::vector<int> tracks;
+
+            for (auto index : chosen)
+                if (juce::isPositiveAndBelow (index, (int) engineIndices.size()))
+                    tracks.push_back (engineIndices[(size_t) index]);
+
+            if (tracks.empty())
+            {
+                safe->report ("No tracks selected.", true);
+                return;
+            }
+
+            if (! safe->exportsAllowed())
+                return;
+
+            if (stems)
+                safe->runStems (markerId, directory, tracks);
+            else
+                safe->runMultitrack (markerId, directory, tracks);
+        };
+
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned (dialog.release());
+        options.dialogTitle = stems ? "Export stems" : "Export multitrack";
+        options.dialogBackgroundColour = brand::bgPanel;
+        options.componentToCentreAround = this;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.escapeKeyTriggersCloseButton = true;
+        options.launchAsync();
+    }
+
+    void MarkerListPanel::runMultitrack (int markerId, const juce::File& directory,
+                                         const std::vector<int>& tracks)
+    {
+        double start = 0.0;
+        double end = 0.0;
+
+        if (! regionSpan (markerId, start, end))
+            return;
+
+        setRenderBusy (true);
+        report ("Exporting multitrack (" + juce::String ((int) tracks.size()) + " tracks)...");
+
+        const auto outcome = rrs::multitrack::exportRange (session, directory, start, end,
+                                                           tracks);
+
+        setRenderBusy (false);
+
+        if (! outcome.errors.isEmpty())
+        {
+            report (outcome.errors[0], true);
+            return;
+        }
+
+        report ("Exported " + juce::String ((int) outcome.written.size()) + " track(s) to "
+                + directory.getFullPathName());
+    }
+
+    void MarkerListPanel::runStems (int markerId, const juce::File& directory,
+                                    const std::vector<int>& tracks)
+    {
+        double start = 0.0;
+        double end = 0.0;
+
+        if (! regionSpan (markerId, start, end) || session.getEdit() == nullptr)
+            return;
+
+        setRenderBusy (true);
+        stemsProgressValue = 0.0;
+        report ("Exporting stems (" + juce::String ((int) tracks.size()) + " tracks)...");
+
+        rrs::StemsExport::Range range;
+        range.startSeconds = start;
+        range.endSeconds = end;
+
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        stemsHandle = rrs::StemsExport::start (
+            *session.getEdit(), directory,
+            [safe] (bool ok, juce::File resultDirectory, int files, juce::String error)
+            {
+                auto* self = safe.getComponent();
+
+                if (self == nullptr)
+                    return;
+
+                self->stemsHandle.reset();
+
+                if (self->stemsProgressWindow != nullptr)
+                {
+                    self->stemsProgressWindow->exitModalState (0);
+                    self->stemsProgressWindow.reset();
+                }
+
+                self->setRenderBusy (false);
+
+                if (ok)
+                    self->report ("Exported " + juce::String (files) + " stem(s) to "
+                                  + resultDirectory.getFullPathName());
+                else
+                    self->report ("Stems export failed: " + error, true);
+            },
+            /*includeMaster*/ false, tracks, range);
+
+        if (stemsHandle != nullptr)
+        {
+            auto* progress = new juce::AlertWindow ("Exporting stems",
+                                                    "Writing per-track stems...",
+                                                    juce::MessageBoxIconType::NoIcon);
+            progress->addCustomComponent (new juce::ProgressBar (stemsProgressValue));
+            progress->addButton ("Cancel", 0);
+
+            juce::Component::SafePointer<MarkerListPanel> safeProgress (this);
+            progress->enterModalState (true,
+                juce::ModalCallbackFunction::create (
+                    [safeProgress] (int)
+                    {
+                        if (safeProgress != nullptr && safeProgress->stemsHandle != nullptr)
+                            safeProgress->stemsHandle->cancel();
+                    }),
+                false);
+
+            stemsProgressWindow.reset (progress);
+        }
     }
 
     void MarkerListPanel::report (const juce::String& message, bool isError)
