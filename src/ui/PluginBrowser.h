@@ -72,6 +72,9 @@ namespace rrs
 
         void insertSelected();
         void insertSelectedBuiltin();
+        /** A one-off status line that survives the 5 Hz `updateStatus()` refresh (it is
+            cleared by the next user action). */
+        void setStatusNotice (const juce::String& text);
         void openSelectedTrackPlugin();
         void removeSelectedTrackPlugin();
         void savePresetClicked();
@@ -117,6 +120,7 @@ namespace rrs
         BrandButton closeButton { "Close" };
 
         juce::Array<juce::PluginDescription> known;
+        juce::String statusNotice;
         bool scanning = false;
 
         /** Timeline-selection sync target (see setTargetTrack). -1 = none. */
