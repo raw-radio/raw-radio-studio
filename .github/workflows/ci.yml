@@ -28,7 +28,7 @@ name: CI
 # build — which never change as long as the submodule pinning does not. ccache is
 # wired in as the CMake compiler launcher (`-DCMAKE_CXX_COMPILER_LAUNCHER=...`,
 # injected on the command line so CMakeLists.txt stays untouched) and its
-# directory is a persistent per-runner directory inside `runner.tool_cache` —
+# directory is a persistent per-runner directory under `$HOME/.cache` —
 # no actions/cache (the cloud cache is pointless on a self-hosted runner: the
 # objects are already on local disk between runs). ccache is content-addressed:
 # a stale entry can only *miss*, never produce a wrong object, so no keying is
@@ -74,11 +74,11 @@ jobs:
             parallel: 12
 
     env:
-      # ccache configuration, shared by both matrix legs. CCACHE_DIR is a
-      # persistent per-runner directory (runner.tool_cache survives between
-      # runs) — no actions/cache on self-hosted runners; the remaining knobs are
+      # ccache configuration, shared by both matrix legs. CCACHE_DIR itself is
+      # set to a persistent per-runner directory ($HOME/.cache/ccache) by the
+      # first step — the `runner` context is not available in a job-level env
+      # block. No actions/cache on self-hosted runners; the remaining knobs are
       # the standard CI set — see the header comment.
-      CCACHE_DIR: ${{ runner.tool_cache }}/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "true"
       CCACHE_COMPRESS: "true"
@@ -94,6 +94,14 @@ jobs:
           # submodule uses an SSH URL and is deliberately NOT used — we pin JUCE
           # ourselves as a separate top-level submodule. See DEPENDENCIES.md.
           submodules: true
+
+      - name: Configure ccache directory (self-hosted)
+        # Persistent across runs: the runner's $HOME/.cache lives on the
+        # machine, while $GITHUB_WORKSPACE is re-created per run.
+        shell: bash
+        run: |
+          echo "CCACHE_DIR=${HOME}/.cache/ccache" >> "${GITHUB_ENV}"
+          mkdir -p "${HOME}/.cache/ccache"
 
       - name: Verify JUCE build dependencies (Linux)
         if: runner.os == 'Linux'
@@ -283,10 +291,10 @@ jobs:
     # even un-instrumented; a generous ceiling avoids a premature kill.
     timeout-minutes: 60
     env:
-      # Same ccache setup as `build`, but a separate persistent directory: the
-      # instrumented RelWithDebInfo objects are keyed differently by ccache
-      # anyway, and an isolated dir keeps `ccache --show-stats` readable.
-      CCACHE_DIR: ${{ runner.tool_cache }}/ccache-asan
+      # Same ccache setup as `build`, but a separate persistent directory
+      # (set by the first step: $HOME/.cache/ccache-asan): the instrumented
+      # RelWithDebInfo objects are keyed differently by ccache anyway, and an
+      # isolated dir keeps `ccache --show-stats` readable.
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "true"
       CCACHE_COMPRESS: "true"
@@ -299,6 +307,12 @@ jobs:
         with:
           # Non-recursive on purpose: see the build job / DEPENDENCIES.md.
           submodules: true
+
+      - name: Configure ccache directory (self-hosted)
+        shell: bash
+        run: |
+          echo "CCACHE_DIR=${HOME}/.cache/ccache-asan" >> "${GITHUB_ENV}"
+          mkdir -p "${HOME}/.cache/ccache-asan"
 
       - name: Verify JUCE build dependencies (Linux)
         # Self-hosted runner: deps are provisioned on the machine (no passwordless
