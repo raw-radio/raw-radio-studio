@@ -14,17 +14,26 @@ name: CI
 # Pinned dependencies are checked out as git submodules at exact commits
 # (non-recursive, see DEPENDENCIES.md).
 #
+# Self-hosted runners (2026-12-15): both legs run on the project's own machines
+# instead of GitHub-hosted images — the Linux jobs on the 105 box
+# (`[self-hosted, linux, x64]`, 12 cores, hosted via a user systemd service) and
+# the macOS job on the Mac (`[self-hosted, macos]`, hosted via a LaunchAgent).
+# The toolchain and the JUCE dev packages are provisioned on those machines; the
+# workflow only *verifies* them and fails with the exact missing list — it does
+# not try to `apt-get` or `brew install` (the runner user has no passwordless
+# sudo, and the Mac is the owner's working machine).
+#
 # Compilation caching (ccache). The incremental win of CI comes almost entirely
 # from the pinned JUCE + Tracktion Engine translation units — the bulk of the
 # build — which never change as long as the submodule pinning does not. ccache is
 # wired in as the CMake compiler launcher (`-DCMAKE_CXX_COMPILER_LAUNCHER=...`,
 # injected on the command line so CMakeLists.txt stays untouched) and its
-# directory is persisted between runs with actions/cache. ccache is
-# content-addressed: a stale cache can only *miss*, never produce a wrong
-# object, so the key is only a best-effort fingerprint (submodule pinning +
-# CMakeLists.txt/DEPENDENCIES.md + branch) used to avoid restoring a cache that
-# is guaranteed to be useless after a dependency bump. restore-keys walk back to
-# an OS-only key so a branch still salvages another branch's cache.
+# directory is a persistent per-runner directory inside `runner.tool_cache` —
+# no actions/cache (the cloud cache is pointless on a self-hosted runner: the
+# objects are already on local disk between runs). ccache is content-addressed:
+# a stale entry can only *miss*, never produce a wrong object, so no keying is
+# needed. `CCACHE_BASEDIR` keeps absolute paths in the objects relative to the
+# workspace so a fresh `_work` checkout still hits.
 #
 # On manual (`workflow_dispatch`) runs the artifacts are uploaded with
 # actions/upload-artifact only. Pushing a `v*` tag additionally runs the
@@ -48,24 +57,33 @@ permissions:
 jobs:
   build:
     name: build + package (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # `matrix.os` keeps the platform the job label has always carried (it is the
+    # reporting key); `matrix.runs-on` picks the self-hosted machine and
+    # `matrix.parallel` bounds the build: 12 cores on the Linux box, 6 on the Mac
+    # (the Mac is the owner's working machine — see the Build step).
+    runs-on: ${{ matrix.runs-on }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - macos-latest
-          - ubuntu-24.04
+        include:
+          - os: macos-latest
+            runs-on: [self-hosted, macos]
+            parallel: 6
+          - os: ubuntu-24.04
+            runs-on: [self-hosted, linux, x64]
+            parallel: 12
 
     env:
-      # ccache configuration, shared by both matrix legs. CCACHE_DIR lives inside
-      # the workspace so actions/cache can persist it with a single path; the
-      # remaining knobs are the standard CI set — see the header comment.
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      # ccache configuration, shared by both matrix legs. CCACHE_DIR is a
+      # persistent per-runner directory (runner.tool_cache survives between
+      # runs) — no actions/cache on self-hosted runners; the remaining knobs are
+      # the standard CI set — see the header comment.
+      CCACHE_DIR: ${{ runner.tool_cache }}/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "true"
       CCACHE_COMPRESS: "true"
       CCACHE_COMPRESSLEVEL: "6"
-      CCACHE_MAXSIZE: "2G"
+      CCACHE_MAXSIZE: "5G"
       CCACHE_SLOPPINESS: "time_macros,include_file_ctime,include_file_mtime"
 
     steps:
@@ -77,63 +95,44 @@ jobs:
           # ourselves as a separate top-level submodule. See DEPENDENCIES.md.
           submodules: true
 
-      - name: Fingerprint pinned dependencies
-        id: deps
-        shell: bash
-        # The commit SHAs live in the git tree (gitlinks), not in .gitmodules, so
-        # read them from `git submodule status` rather than hashing a file. This
-        # hash only decides *which* cache we try to restore — ccache itself
-        # guarantees correctness (content-addressed keys).
-        run: echo "pins=$(git submodule status | git hash-object --stdin | cut -c1-16)" >> "${GITHUB_OUTPUT}"
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ matrix.os }}-${{ steps.deps.outputs.pins }}-${{ hashFiles('CMakeLists.txt', 'DEPENDENCIES.md', '.gitmodules') }}-${{ github.ref_name }}
-          restore-keys: |
-            ccache-${{ matrix.os }}-${{ steps.deps.outputs.pins }}-${{ hashFiles('CMakeLists.txt', 'DEPENDENCIES.md', '.gitmodules') }}-
-            ccache-${{ matrix.os }}-${{ steps.deps.outputs.pins }}-
-            ccache-${{ matrix.os }}-
-
-      - name: Install JUCE build dependencies (Linux)
+      - name: Verify JUCE build dependencies (Linux)
         if: runner.os == 'Linux'
+        # Self-hosted: the runner user has no passwordless sudo, so the dev
+        # packages are provisioned on the machine by ops. Verify them and fail
+        # with the exact missing list instead of trying to apt-get.
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            ccache \
-            libasound2-dev \
-            libfreetype6-dev \
-            libfontconfig1-dev \
-            libgl1-mesa-dev \
-            libx11-dev \
-            libx11-xcb-dev \
-            libxext-dev \
-            libxinerama-dev \
-            libxrandr-dev \
-            libxcursor-dev \
-            libxcomposite-dev \
-            libxi-dev \
-            libxfixes-dev \
-            libwebkit2gtk-4.1-dev \
-            dpkg-dev \
-            fakeroot
-
-      - name: Install ccache (macOS)
-        if: runner.os == 'macOS'
-        # The macOS runner image ships Homebrew but not ccache, so install it
-        # (guarded: a no-op if the image ever starts bundling it). Auto-update is
-        # disabled — HOMEBREW_NO_AUTO_UPDATE keeps this to a bottle install.
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          if command -v ccache >/dev/null 2>&1; then
-            echo "ccache already available: $(command -v ccache)"
-          else
-            brew install ccache
+          missing=()
+          for m in alsa freetype2 fontconfig gl x11 x11-xcb xext xinerama xrandr \
+                   xcursor xcomposite xi xfixes gtk+-3.0 webkit2gtk-4.1; do
+            pkg-config --exists "$m" || missing+=("pkg-config:$m")
+          done
+          for c in cmake make g++ ccache dpkg-deb fakeroot; do
+            command -v "$c" >/dev/null 2>&1 || missing+=("cmd:$c")
+          done
+          if (( ${#missing[@]} )); then
+            echo "error: missing build dependencies on this self-hosted runner:" >&2
+            printf '  %s\n' "${missing[@]}" >&2
+            exit 1
           fi
+          echo "build dependencies OK ($(cmake --version | head -1), $(ccache --version | head -1))"
+
+      - name: Verify build tools (macOS)
+        if: runner.os == 'macOS'
+        # Self-hosted Mac: ccache/cmake come from Homebrew (the runner's .env
+        # puts /opt/homebrew/bin on PATH); do not brew-install from a job.
+        shell: bash
+        run: |
+          missing=()
+          for c in cmake make c++ ccache git; do
+            command -v "$c" >/dev/null 2>&1 || missing+=("cmd:$c")
+          done
+          if (( ${#missing[@]} )); then
+            echo "error: missing build tools on this self-hosted runner:" >&2
+            printf '  %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+          echo "build tools OK ($(cmake --version | head -1), $(ccache --version | head -1))"
 
       - name: Reset ccache statistics
         run: |
@@ -170,10 +169,19 @@ jobs:
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        # Bound parallelism: the amalgamated Tracktion Engine and JUCE translation
-        # units are large and have been observed to OOM with unbounded `--parallel`
-        # on resource-limited runners.
-        run: cmake --build build --config Release --parallel 2
+        # Bound parallelism per machine (`matrix.parallel`): the Linux box has 12
+        # cores and is dedicated to builds; the Mac is the owner's working
+        # machine, so it builds at 6 jobs, at background QoS (`taskpolicy -b`)
+        # and at a low nice value — the machine stays usable while it compiles.
+        # (The amalgamated Tracktion Engine and JUCE translation units are large
+        # — unbounded `--parallel` has been observed to OOM.)
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            taskpolicy -b nice -n 10 cmake --build build --config Release --parallel ${{ matrix.parallel }}
+          else
+            cmake --build build --config Release --parallel ${{ matrix.parallel }}
+          fi
 
       - name: Report ccache statistics
         # Diagnostics only: never let a stats failure redden an otherwise green
@@ -270,20 +278,20 @@ jobs:
   # --------------------------------------------------------------------------
   asan:
     name: asan (linux)
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64]
     # ASan roughly doubles build/link time and the integration binary runs ~73 s
     # even un-instrumented; a generous ceiling avoids a premature kill.
     timeout-minutes: 60
     env:
-      # Same ccache setup as `build`, but a separate directory/cache key: the
+      # Same ccache setup as `build`, but a separate persistent directory: the
       # instrumented RelWithDebInfo objects are keyed differently by ccache
       # anyway, and an isolated dir keeps `ccache --show-stats` readable.
-      CCACHE_DIR: ${{ github.workspace }}/.ccache-asan
+      CCACHE_DIR: ${{ runner.tool_cache }}/ccache-asan
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "true"
       CCACHE_COMPRESS: "true"
       CCACHE_COMPRESSLEVEL: "6"
-      CCACHE_MAXSIZE: "2G"
+      CCACHE_MAXSIZE: "5G"
       CCACHE_SLOPPINESS: "time_macros,include_file_ctime,include_file_mtime"
     steps:
       - name: Checkout (with pinned submodules)
@@ -292,41 +300,26 @@ jobs:
           # Non-recursive on purpose: see the build job / DEPENDENCIES.md.
           submodules: true
 
-      - name: Fingerprint pinned dependencies
-        id: deps
+      - name: Verify JUCE build dependencies (Linux)
+        # Self-hosted runner: deps are provisioned on the machine (no passwordless
+        # sudo); verify instead of apt-get. Same check as the `build` job's
+        # Linux leg.
         shell: bash
-        run: echo "pins=$(git submodule status | git hash-object --stdin | cut -c1-16)" >> "${GITHUB_OUTPUT}"
-
-      - name: Restore ccache (ASan)
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-asan-${{ steps.deps.outputs.pins }}-${{ hashFiles('CMakeLists.txt', 'DEPENDENCIES.md', '.gitmodules') }}-${{ github.ref_name }}
-          restore-keys: |
-            ccache-asan-${{ steps.deps.outputs.pins }}-${{ hashFiles('CMakeLists.txt', 'DEPENDENCIES.md', '.gitmodules') }}-
-            ccache-asan-${{ steps.deps.outputs.pins }}-
-            ccache-asan-
-
-      - name: Install JUCE build dependencies (Linux)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            ccache \
-            libasound2-dev \
-            libfreetype6-dev \
-            libfontconfig1-dev \
-            libgl1-mesa-dev \
-            libx11-dev \
-            libx11-xcb-dev \
-            libxext-dev \
-            libxinerama-dev \
-            libxrandr-dev \
-            libxcursor-dev \
-            libxcomposite-dev \
-            libxi-dev \
-            libxfixes-dev \
-            libwebkit2gtk-4.1-dev
+          missing=()
+          for m in alsa freetype2 fontconfig gl x11 x11-xcb xext xinerama xrandr \
+                   xcursor xcomposite xi xfixes gtk+-3.0 webkit2gtk-4.1; do
+            pkg-config --exists "$m" || missing+=("pkg-config:$m")
+          done
+          for c in cmake make g++ ccache; do
+            command -v "$c" >/dev/null 2>&1 || missing+=("cmd:$c")
+          done
+          if (( ${#missing[@]} )); then
+            echo "error: missing build dependencies on this self-hosted runner:" >&2
+            printf '  %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+          echo "build dependencies OK ($(cmake --version | head -1), $(ccache --version | head -1))"
 
       - name: Reset ccache statistics
         run: |
@@ -347,10 +340,9 @@ jobs:
         # build of it keeps that path instrumented too (its own TUs only — the
         # JUCE/Tracktion module objects are already built for the integration
         # target, so the added cost is a few UI translation units plus the
-        # final link). ASan/RelWithDebInfo TUs are large; bound parallelism to
-        # avoid OOM on standard runners (same rationale as the Release job).
+        # final link). The Linux box has 12 cores (self-hosted), so all of them.
         run: >
-          cmake --build build-asan --parallel 2
+          cmake --build build-asan --parallel 12
           --target raw_radio_studio raw_radio_studio_tests raw_radio_studio_integration_tests
 
       - name: Report ccache statistics (ASan)
@@ -381,7 +373,9 @@ jobs:
     needs: [build, asan]
     # Never fire on PRs/branches/dispatch — only a `v*` tag deploys.
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    # Self-hosted Linux leg; it needs `gh` (provisioned in ~/.local/bin) and GNU
+    # coreutils (`sha256sum`, `find -printf`, `mapfile` in bash).
+    runs-on: [self-hosted, linux, x64]
     permissions:
       # Required to create/update the Release. The token is provided by Actions
       # (github.token / GITHUB_TOKEN); no PAT or extra secret is used.
