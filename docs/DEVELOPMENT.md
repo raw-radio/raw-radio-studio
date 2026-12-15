@@ -12,17 +12,22 @@ gate** (owner decision): the loop is local — gate 1 (the change), a local buil
 (`scripts/local-macos-build.sh --test`), gate 2 (Release + ASan `ctest` on the Linux build machine),
 gate 3 (`approve`) and the owner's acceptance — then the merge. CI runs only on demand
 (`workflow_dispatch`) or on a release tag (`v*`); it does not run on pushes to `main` or on pull
-requests, and it does not block a merge.
+requests, and it does not block a merge. CI is **optional but recommended**: one
+`gh workflow run ci.yml --ref main` (`workflow_dispatch`) run per candidate is the recommended
+cross-platform evidence (Linux + macOS + packaging + ASan on clean environments; fast and free on the
+self-hosted runners — see the Notes), while a red optional run is a finding to look at, not an
+automatic merge block.
 
 **This question is closed (owner decision, 2026-12-15). Do not re-open it and do not add CI as a
-merge/acceptance gate again; CI is optional evidence only.**
+merge/acceptance gate again; CI is optional evidence only — recommended: one `workflow_dispatch` run
+per candidate.**
 
 | # | Gate | Who | Evidence |
 |---|------|-----|----------|
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |
 | 2 | **Local gates**: full `ctest` on the dedicated Linux build machine in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) — the canonical numbers | author | CTest output (12 CTests green in both builds; see `README.md` §Tests) |
 | 3 | **Code review — `approve`** by an independent reviewer (`code-reviewer`), never the author of the change | reviewer | review verdict naming the reviewed commit |
-| 4 | **CI — optional** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), on **self-hosted runners** (the 105 box and the Mac — see the Notes). Runs only on `workflow_dispatch` or a `v*` release tag (**never** on pushes to `main` or on PRs); **not required** for the owner's acceptance or for the merge (owner decision, 2026-12-15). Run one when the package goes to a release or a cross-platform confirmation is wanted | pipeline (optional) | CI run of the candidate, if one was run |
+| 4 | **CI — optional, recommended** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), on **self-hosted runners** (the 105 box and the Mac — see the Notes). Runs only on `workflow_dispatch` or a `v*` release tag (**never** on pushes to `main` or on PRs); **not required** for the owner's acceptance or for the merge (owner decision, 2026-12-15). **Recommended: one `workflow_dispatch` run per candidate** (`gh workflow run ci.yml --ref main`); also run one when the package goes to a release or a cross-platform confirmation is wanted | pipeline (optional, recommended) | CI run of the candidate, if one was run |
 | 5 | **Owner acceptance** on the Mac / real hardware with the packaged build | owner | recorded in `docs/EPIC*_GAPS.md` |
 | 6 | **Commit / merge** (DCO `-s` on every commit); a tag only at the end of the plan's stage sequence | author | git |
 
@@ -75,16 +80,26 @@ Notes:
   waiting time (and repeated macOS-runner capacity failures) without adding evidence. The loop is:
   `scripts/local-macos-build.sh --test` (the ~3 s fast set) as a smoke, `packaging/macos/make-dmg.sh`
   for an **unsigned dmg of the same kind CI builds**, and gate 2 for the canonical numbers. CI
-  (`workflow_dispatch`, or a `v*` tag for a release) is run on demand, not per candidate.
+  (`workflow_dispatch`, or a `v*` tag for a release) is **recommended** — one dispatch run per
+  candidate, fast and free on the self-hosted runners — but it is not a gate: the merge does not wait
+  for it.
 - **Install artefacts.** If the candidate is built by CI, install its artefact; if it is built
   locally, install the local dmg and record its `sha256` in the docs/handoff, so the acceptance names
   exactly what was installed. Unsigned either way (notarisation is deferred).
 - **The merge condition (owner decision, 2026-12-15):** CI is not a gate. A package is merged when
   gate 2 is green on the Linux machine, the review says `approve` (gate 3) and the owner has accepted
-  it (gate 5) — a CI run is optional evidence, not a prerequisite, and a red optional CI run is a
-  finding to look at, not an automatic block.
-**Optional CI: self-hosted runners (owner decision, 2026-12-15 — closed; do not re-open it and do
-not change the CI layout without the owner).**
+  it (gate 5) — recommended: one `workflow_dispatch` CI run per candidate (`gh workflow run ci.yml
+  --ref main`), but it is optional evidence, not a prerequisite; a red optional CI run is a finding to
+  look at, not an automatic block.
+**CI: self-hosted runners (owner decision, 2026-12-15 — optional but recommended per candidate;
+closed; do not re-open it and do not change the CI layout without the owner).**
+
+- **Recommended use.** Before a merge / acceptance, one `gh workflow run ci.yml --ref main`
+  (`workflow_dispatch`) on the candidate — watch it with `gh run watch <run-id>`, logs
+  `gh run view <run-id> --log`, artifacts `gh run download <run-id>`. On the self-hosted runners it is
+  fast and free, and it yields **Linux + macOS + packaging + ASan** evidence on clean environments
+  (`49495080809`: macOS **1m47s**, Linux **5m17s**, ASan **5m36s** → ~6 min warm). It is **not** a
+  gate: the merge condition is gate 2 + review + owner acceptance above.
 
 - **Machines.** Both legs of [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) run on the
   project's own machines, not on GitHub-hosted images. Linux jobs (`build` + package, `asan`,
@@ -138,7 +153,8 @@ A task is done only when **every** box below is ticked. A stage is done when all
       tolerances, channel lengths) is covered by unit tests; a fixed bug has a test that fails
       before it.
 - [ ] **Code review: `approve`** (§3) — the verdict names the reviewed commit.
-- [ ] **CI (optional)** — `workflow_dispatch` or a release tag (`v*`) only; **not required** for the
+- [ ] **CI (optional, recommended)** — `workflow_dispatch` or a release tag (`v*`) only; **recommended:
+      one dispatch run per candidate** (`gh workflow run ci.yml --ref main`), **not required** for the
       merge or the acceptance (owner decision, 2026-12-15, §1) — tick it as N/A when no CI run was
       made. If a run is made, it is green on the final candidate (`build` + `asan`). If the candidate
       was built locally, its dmg `sha256` is recorded.
@@ -157,13 +173,13 @@ A task is done only when **every** box below is ticked. A stage is done when all
       recorded.
 - [ ] Nothing was tagged, published or announced beyond what the plan allows.
 
-**Running the optional CI (when you want it — it is never a prerequisite).** Trigger a run by hand
-with `gh workflow run ci.yml --ref main` (a pushed `v*` tag triggers it on its own for a release).
-Watch it and read the evidence from the CLI: `gh run list --workflow=ci.yml`, `gh run watch <run-id>`,
-`gh run view <run-id> --log` (or `--log-failed`), and download the packaged artifacts with
-`gh run download <run-id>`; the macOS `.dmg` and the Linux `.deb`/`.AppImage` come from the `build`
-job, the `release` job only runs for a `v*` tag. The **macOS job runs the fast, device-free test set
-only** (`raw_radio_studio_tests`, `raw_radio_studio_concert_check_helpers`,
+**Running the optional CI (recommended: one dispatch run per candidate; never a prerequisite).**
+Trigger a run by hand with `gh workflow run ci.yml --ref main` (a pushed `v*` tag triggers it on its
+own for a release). Watch it and read the evidence from the CLI: `gh run list --workflow=ci.yml`,
+`gh run watch <run-id>`, `gh run view <run-id> --log` (or `--log-failed`), and download the packaged
+artifacts with `gh run download <run-id>`; the macOS `.dmg` and the Linux `.deb`/`.AppImage` come from
+the `build` job, the `release` job only runs for a `v*` tag. The **macOS job runs the fast,
+device-free test set only** (`raw_radio_studio_tests`, `raw_radio_studio_concert_check_helpers`,
 `raw_radio_studio_ui_ascii`); the full `ctest` — and the `asan` job — run on the Linux 105 box. A run
 is evidence, not a gate (§1): a red optional run is a finding to look at, not a merge block. The
 policy and the runner layout are closed (owner decision, 2026-12-15).

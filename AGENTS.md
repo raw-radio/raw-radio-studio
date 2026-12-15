@@ -55,13 +55,16 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   in seconds. `--test-all` is the full `ctest` (`CTEST_TIMEOUT`, default 900 s): on a Mac the headless
   integration binary cannot create a CoreAudio context and blocks in `DeviceManager::addContext`
   until the timeout.
-- **CI is optional (owner decision 2026-12-15; the earlier "final gate" rule is superseded).** CI runs
-  only on `workflow_dispatch` or a `v*` tag — never on PR/push to `main` — and does not gate a merge
-  (see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1). Both legs are **self-hosted**: Linux
+- **CI is optional but recommended (owner decision 2026-12-15; the earlier "final gate" rule is
+  superseded).** CI runs only on `workflow_dispatch` or a `v*` tag — never on PR/push to `main` —
+  and does not gate a merge (see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1). **Recommended:**
+  one dispatch run per candidate — `gh workflow run ci.yml --ref main`, then `gh run watch <id>`;
+  warm ~6 min total (macOS 1m47s, ubuntu 5m17s, asan 5m36s), gives Linux + macOS + packaging + ASan
+  on clean environments; a red optional run is a finding, not a block. Both legs are **self-hosted**: Linux
   (`[self-hosted, linux, x64]`) on the 105 box — user systemd service, runner in `~/actions-runner`,
   no `sudo`, 12 cores / 62 GB, ~42 GiB free on `/home` — and macOS (`[self-hosted, macos]`) on the
   Mac — LaunchAgent, runner in `~/actions-runner`. Trigger with `gh workflow run ci.yml --ref main`;
-  logs `gh run view <id> --log`, artifacts `gh run download <id>`. ccache lives on the runner disks:
+  watch `gh run watch <id>`, logs `gh run view <id> --log`, artifacts `gh run download <id>`. ccache lives on the runner disks:
   `$HOME/.cache/ccache` (mac 10G, linux 5G) and `$HOME/.cache/ccache-asan` (5G) — `CCACHE_DIR` is set
   from `$GITHUB_ENV` in a step; no `actions/cache`, no `apt-get`/`brew install`. The macOS leg builds
   with Command Line Tools (**no `Xcode.app`**, no `xcodebuild`) and runs **only the fast set**

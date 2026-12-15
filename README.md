@@ -263,11 +263,14 @@ ctest --test-dir build -C Release --output-on-failure
 Hardware-dependent behaviour (recording, monitoring, cue separation on a real
 multi-out interface) is verified manually.
 
-## CI (optional)
+## CI (optional, recommended)
 
 CI is **optional evidence, not a merge or acceptance gate** (owner decision, 2026-12-15 —
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1): the canonical gate is the local Release + ASan
-`ctest` on the Linux build machine. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on
+`ctest` on the Linux build machine. It is **recommended**: one `gh workflow run ci.yml --ref main`
+(`workflow_dispatch`) run per candidate — on the self-hosted runners it is fast and free (~6 min
+warm: macOS 1m47s, ubuntu 5m17s, ASan 5m36s) and gives Linux + macOS + packaging + ASan on clean
+environments; a red optional run is a finding, not an automatic block. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on
 **self-hosted runners** — the project's own machines, with GitHub only as the orchestrator:
 
 - **Linux jobs** (`build` + package, `asan`, `release`) — the **105 box**, labels
@@ -287,8 +290,8 @@ runner disk (`$HOME/.cache/ccache`: 10G cap on the Mac, 5G on Linux; the ASan le
 The macOS job runs the **fast, device-free test set only** (`raw_radio_studio_tests`,
 `raw_radio_studio_concert_check_helpers`, `raw_radio_studio_ui_ascii`, `--timeout 600`); the full
 `ctest` runs on the Linux leg, ASan is Linux-only. Run one with
-`gh workflow run ci.yml --ref main`, read it with `gh run view <id> --log`, fetch artifacts with
-`gh run download <id>`. Watch the 105 disk (~42 GiB free on `/home`) and the ccache caps. A
+`gh workflow run ci.yml --ref main` (recommended: one per candidate), watch it with `gh run watch
+<id>`, read it with `gh run view <id> --log`, fetch artifacts with `gh run download <id>`. Watch the 105 disk (~42 GiB free on `/home`) and the ccache caps. A
 warm-ccache run (`49495080809`) took macOS **1m47s**, Linux **5m17s**, ASan **5m36s**.
 
 ## Documentation
@@ -322,8 +325,8 @@ and the [`DCO`](DCO) text.
 
 Every change package — a commit or a series — must pass a **code review with an
 `approve`** before a build is installed or the next stage starts. The gate order
-(local Release + ASan `ctest` → review → owner acceptance → commit/merge; CI is optional
-evidence — see the CI section above) and the definition-of-done checklist are in
+(local Release + ASan `ctest` → review → owner acceptance → commit/merge; CI is optional but
+recommended — see the CI section above) and the definition-of-done checklist are in
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## License
