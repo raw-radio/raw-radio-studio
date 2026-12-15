@@ -37,18 +37,24 @@ namespace rrs
         return {};
     }
 
+    bool RegionSceneController::regionExists (int markerId) const
+    {
+        if (markerId <= 0 || session.getEdit() == nullptr)
+            return false;
+
+        for (auto& marker : session.getMarkers())
+            if (marker.markerId == markerId && marker.isRegion)
+                return true;
+
+        return false;
+    }
+
     int RegionSceneController::getPlayheadRegionId() const
     {
         if (session.getEdit() == nullptr)
             return 0;
 
         return mixscene::regionAt (regions(), session.getPositionSeconds());
-    }
-
-    void RegionSceneController::resetForSessionChange()
-    {
-        lastSessionSerial = -1;
-        syncSession();
     }
 
     void RegionSceneController::syncSession()
@@ -78,7 +84,10 @@ namespace rrs
         {
             baseJson = json;
             lastCapturedJson = json;
-            activeRegionId = getPlayheadRegionId();
+            // NOT the playhead's region: nothing was applied yet, and highlighting a
+            // region whose scene is not the live mix would be a lie. `tick()` switches
+            // (and applies) on its next pass.
+            activeRegionId = 0;
         }
     }
 
@@ -126,6 +135,7 @@ namespace rrs
         activeRegionId = getPlayheadRegionId();
         dirty = false;
         lastChangeMs = 0.0;
+        lastStoreFailed = false;
         return true;
     }
 
@@ -169,10 +179,25 @@ namespace rrs
         }
 
         if (! session.setMixScene (activeRegionId, json, error))
+        {
+            // The region was REMOVED under us (deleted / undone): there is nowhere to
+            // write the edit, so drop the active region instead of failing forever on
+            // every tick. Not an error.
+            if (! regionExists (activeRegionId))
+            {
+                activeRegionId = 0;
+                dirty = false;
+                lastStoreFailed = false;
+                error.clear();
+                return true;
+            }
+
             return false;
+        }
 
         lastCapturedJson = json;
         dirty = false;
+        lastStoreFailed = false;
         return true;
     }
 
@@ -190,9 +215,23 @@ namespace rrs
         if (markerId == activeRegionId)
             return true;
 
-        // 1) the region we are leaving: auto-save its edits into its scene first.
-        if (activeRegionId != 0 && ! storeActiveRegionNow (error))
-            return false;
+        // 1) the region we are leaving: auto-save its edits into its scene first. A
+        //    failed store (e.g. the region vanished) must NEVER block the switch: the
+        //    operator asked to go somewhere else - report it once and carry on.
+        if (activeRegionId != 0)
+        {
+            juce::String storeError;
+
+            if (! storeActiveRegionNow (storeError))
+            {
+                notice ("Could not auto-save the previous region's scene: " + storeError,
+                        true);
+                dirty = false;
+
+                if (! regionExists (activeRegionId))
+                    activeRegionId = 0;
+            }
+        }
 
         // 2) the region we are entering: its scene, or the captured base mix.
         const auto sceneJson = session.getMixSceneRecipeJson (markerId);
@@ -205,6 +244,7 @@ namespace rrs
         activeRegionId = markerId;
         dirty = false;
         lastChangeMs = 0.0;
+        lastStoreFailed = false;
 
         // "Last captured" is the CAPTURE of the state we just applied, not the raw
         // target JSON: a stored scene may be PARTIAL (two fields), while a capture is
@@ -269,6 +309,7 @@ namespace rrs
                 baseJson = json;
 
             dirty = false;
+            lastStoreFailed = false;
         }
     }
 
@@ -296,20 +337,21 @@ namespace rrs
             return;   // the switch already flushed the previous region
         }
 
-        // 2) Debounced auto-save of the active region's edits. The compare is on the
-        //    captured JSON, so a change message we caused ourselves (or a state that
-        //    came back to the stored one) never schedules a write.
+        // 2) Debounced auto-save of the active region's edits. ONLY a change
+        //    notification arms this (`notifySessionChanged`): the mix is NOT captured
+        //    on every frame - a 30 Hz snapshot of the whole mix was pure overhead.
+        if (! dirty)
+            return;
+
         juce::String current;
         juce::String captureError;
 
         if (! session.captureMixStateAsRecipeJson (current, captureError))
             return;
 
-        const auto now = juce::Time::getMillisecondCounterHiRes();
-
         if (current == lastCapturedJson)
         {
-            dirty = false;
+            dirty = false;   // the state came back to what was last applied/stored
             return;
         }
 
@@ -323,19 +365,18 @@ namespace rrs
             return;
         }
 
-        if (! dirty)
-        {
-            dirty = true;
-            lastChangeMs = now;
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+
+        if (now - lastChangeMs < autoSaveDebounceMs)
             return;
-        }
 
-        if (now - lastChangeMs >= autoSaveDebounceMs)
-        {
-            juce::String storeError;
+        juce::String storeError;
+        const auto stored = storeActiveRegionNow (storeError);
 
-            if (! storeActiveRegionNow (storeError))
-                notice ("Scene auto-save failed: " + storeError, true);
-        }
+        // One notice per failure episode, not one per tick.
+        if (! stored && ! lastStoreFailed)
+            notice ("Scene auto-save failed: " + storeError, true);
+
+        lastStoreFailed = ! stored;
     }
 }

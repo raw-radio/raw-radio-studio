@@ -17176,6 +17176,105 @@ TEST_CASE ("live region scenes: the active region follows the playhead and edits
     }
 }
 
+// Review follow-up: the active region can be REMOVED under a live-scene controller
+// (deleted / undone). The controller must not stick on it, must not spam a notice on
+// every tick, and the next region the playhead enters must take over. A render being
+// busy still pauses everything.
+TEST_CASE ("live region scenes: a removed active region does not stall the controller")
+{
+    auto dir = scratchDirectory ("live-scenes-removed-region");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Removed.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));      // A
+    REQUIRE (session.addRegion (1.0, 2.0));      // B
+    REQUIRE (session.addRegion (2.5, 3.5));      // C
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 3);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+    const auto regionC = markers[2].markerId;
+
+    rrs::RegionSceneController controller (session);
+
+    juce::StringArray notices;
+    controller.onNotice = [&notices] (const juce::String& text, bool) { notices.add (text); };
+
+    bool busy = false;
+    controller.isBusy = [&busy] { return busy; };
+
+    session.setPositionSeconds (0.5);
+    juce::String error;
+
+    REQUIRE (controller.setSceneModeEnabled (true, error));
+    CHECK (controller.getActiveRegionId() == regionA);
+
+    // 1) an edit makes A dirty, then A is REMOVED under the controller; a flush must
+    //    drop the vanished active region as a clean no-op (no error, no notice).
+    session.setTrackGainDb (0, -5.0f);
+    controller.notifySessionChanged();
+    REQUIRE (session.removeMarker (regionA));
+
+    const auto noticesBeforeFlush = notices.size();
+
+    REQUIRE (controller.flush (error));
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (notices.size() == noticesBeforeFlush);
+
+    // 2) ... and the tick loop stays quiet (no notice spam, no repeated writes).
+    for (int i = 0; i < 5; ++i)
+        controller.tick();
+
+    CHECK (notices.size() == noticesBeforeFlush);
+    CHECK (controller.getActiveRegionId() == 0);
+
+    // 3) a render owns the Edit: the playhead switch waits.
+    busy = true;
+    session.setPositionSeconds (1.5);            // now inside B
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == 0);
+
+    // 4) busy ends: the next tick switches to B (no scene -> the base mix).
+    busy = false;
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));   // base
+
+    // 5) a dirty active region removed right before an explicit switch: the switch
+    //    must NOT be blocked by the failed store of the vanished region.
+    session.setTrackGainDb (0, -8.0f);
+    controller.notifySessionChanged();
+    REQUIRE (session.removeMarker (regionB));
+
+    REQUIRE (controller.switchToRegion (regionC, error));
+    CHECK (controller.getActiveRegionId() == regionC);
+
+    // 6) the same through the debounced tick path: edit C, remove C, let the debounce
+    //    elapse -> the tick drops it, and nothing is repeated afterwards.
+    session.setTrackGainDb (0, -4.0f);
+    controller.notifySessionChanged();
+    REQUIRE (session.removeMarker (regionC));
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (900));
+    controller.tick();
+
+    CHECK (controller.getActiveRegionId() == 0);
+
+    const auto noticesAfterDrop = notices.size();
+
+    for (int i = 0; i < 5; ++i)
+        controller.tick();
+
+    CHECK (notices.size() == noticesAfterDrop);
+
+    // No regions left: nothing switches, nothing crashes.
+    CHECK (session.getMixScenes().empty());
+    session.close();
+}
+
 // Owner request 2026-12-15: hand the musicians their song as RAW material — a bit-exact
 // slice of every selected track's source clips over a range, one 24-bit WAV per track
 // (`MultitrackExport`). No render, no processing: the samples must equal the source.

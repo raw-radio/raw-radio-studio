@@ -41,7 +41,6 @@
 #include "studio/RegionMixScene.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
-#include "studio/RegionMixScene.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"

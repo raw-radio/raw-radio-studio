@@ -10,7 +10,11 @@
 //     no scene yet;
 //   * edits made while a region is active are auto-saved into its scene after a short
 //     debounce (`tick` + `flush`), so the next switch brings them back;
-//   * a region WITHOUT a scene lives on the base mix until its first edit creates one.
+//   * a region WITHOUT a scene lives on the base mix until its first edit creates one;
+//   * a removed active region is dropped silently (there is nowhere to write its edit)
+//     and the next region the playhead enters takes over;
+//   * `tick()` only CAPTURES the mix when a change was notified (`dirty`) - it never
+//     snapshots the whole mix at the frame rate.
 //
 // The mode is OFF by default (the panel's toggle turns it on): with it off the
 // session behaves exactly as before. Turning it on captures the current mix as the
@@ -101,9 +105,6 @@ namespace rrs
             auto-save does not immediately rewrite the active region's scene. */
         void noteExternalStateChange();
 
-        /** Session replaced/closed: forget the per-session state; in scene mode the
-            base is captured again on the next use. */
-        void resetForSessionChange();
 
         /** Test/diagnostic: the captured BASE recipe JSON (empty when off). */
         const juce::String& getBaseRecipeJson() const noexcept   { return baseJson; }
@@ -117,6 +118,8 @@ namespace rrs
 
         juce::String regionLabel (int markerId) const;
         std::vector<mixscene::RegionWindow> regions() const;
+        /** True while `markerId` is still a marked REGION on the open edit. */
+        bool regionExists (int markerId) const;
 
         /** Applies `recipeJson` with `persist = false` and sets `lastCapturedJson`. */
         bool applyRecipe (const juce::String& recipeJson, juce::String& error);
@@ -140,6 +143,9 @@ namespace rrs
             `lastChangeMs`. */
         bool dirty = false;
         double lastChangeMs = 0.0;
+        /** Last auto-save attempt failed: the notice is raised on the transition only,
+            so a tick loop cannot spam the status line. */
+        bool lastStoreFailed = false;
 
         int lastSessionSerial = -1;
 
