@@ -58,6 +58,9 @@ namespace rrs
             cannot be armed — RT-4 M2). */
         std::function<void (const juce::String& message, bool isError)> onStatus;
 
+        /** Per-track FX panel: fired by the "FX" chip on a track strip. */
+        std::function<void (int trackIndex)> onOpenFx;
+
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void timerCallback() override;
@@ -69,6 +72,7 @@ namespace rrs
             juce::Rectangle<int> arm;   ///< Track: record-arm chip (FR-REC-2). Unused on master.
             juce::Rectangle<int> input; ///< Track: input-mapping chip (FR-REC-3). Unused on master.
             juce::Rectangle<int> trim;  ///< Track: record trim (FR-REC-4). Input tracks only.
+            juce::Rectangle<int> fx;    ///< Track: FX panel chip. Unused on master.
             juce::Rectangle<int> meter;
             juce::Rectangle<int> level; ///< Dedicated gain readout row ABOVE the fader (BUG A).
             juce::Rectangle<int> fader;

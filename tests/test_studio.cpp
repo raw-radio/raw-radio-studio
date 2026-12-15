@@ -19,6 +19,7 @@
 #include "studio/InputLevels.h"
 #include "ui/StemSelection.h"
 #include "ui/EditActionLock.h"
+#include "ui/EffectGuidance.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
 #include "ui/TimelineMapping.h"
@@ -2481,6 +2482,94 @@ TEST_CASE ("built-in effects: the studio catalogue is stable and complete")
     CHECK_FALSE (availableIds().contains ("impulse"));
 }
 
+// FX guidance catalogue: every built-in type has an entry, the human conversions
+// round-trip, and every explicit typical/neutral value is sane (independent of the
+// live engine ranges, which the integration test checks against the real plugin).
+TEST_CASE ("fx guidance: every built-in has norms and conversions round-trip")
+{
+    using namespace rrs::fxguide;
+
+    CHECK (catalogue().size() == rrs::builtin::effects().size());
+
+    for (auto& type : rrs::builtin::effects())
+    {
+        const auto* list = guidanceFor (type.typeId);
+        REQUIRE (list != nullptr);
+
+        for (auto& entry : *list)
+        {
+            CHECK (entry.key.isNotEmpty());
+            CHECK (entry.label.isNotEmpty());
+            CHECK (entry.hint.isNotEmpty());
+            CHECK (std::isfinite (entry.typicalLow));
+            CHECK (std::isfinite (entry.typicalHigh));
+            CHECK (entry.typicalLow <= entry.typicalHigh);
+            CHECK (std::isfinite (entry.neutral));
+        }
+    }
+
+    // Chorus and Phaser expose no automatable parameters in the pinned engine.
+    REQUIRE (guidanceFor ("chorus") != nullptr);
+    REQUIRE (guidanceFor ("phaser") != nullptr);
+    CHECK (guidanceFor ("chorus")->empty());
+    CHECK (guidanceFor ("phaser")->empty());
+
+    for (auto id : { "reverb", "delay", "eq", "compressor", "lowpass", "pitchshift" })
+    {
+        const auto* list = guidanceFor (id);
+        REQUIRE (list != nullptr);
+        CHECK_FALSE (list->empty());
+    }
+
+    // compressor threshold: linear gain <-> dB
+    const auto threshold = resolve ("compressor", "threshold", "Threshold");
+    CHECK (threshold.scale == Scale::GainToDb);
+    CHECK (threshold.toDisplay (0.5f) == doctest::Approx (-6.0206f).epsilon (0.001));
+    for (float raw : { 0.01f, 0.05f, 0.25f, 0.5f, 1.0f })
+        CHECK (threshold.fromDisplay (threshold.toDisplay (raw))
+               == doctest::Approx (raw).epsilon (0.0001));
+    CHECK (threshold.format (dbToGain (-18.0f)).contains ("dB"));
+
+    // compressor ratio: 1/raw <-> "N:1"
+    const auto ratio = resolve ("compressor", "ratio", "Ratio");
+    CHECK (ratio.scale == Scale::InverseRatio);
+    CHECK (ratio.toDisplay (0.25f) == doctest::Approx (4.0f));
+    for (float raw : { 0.1f, 0.25f, 0.5f, 0.8f })
+        CHECK (ratio.fromDisplay (ratio.toDisplay (raw))
+               == doctest::Approx (raw).epsilon (0.0001));
+    CHECK (ratio.format (0.5f) == "2.0:1");
+    CHECK (ratio.format (0.0f).contains ("INF"));
+    CHECK (formatTypical (ratio) == "2.0:1 - 4.0:1");
+
+    // delay mix: proportion <-> percent
+    const auto mix = resolve ("delay", "mix proportion", "Mix proportion");
+    CHECK (mix.scale == Scale::Percent);
+    CHECK (mix.toDisplay (0.3f) == doctest::Approx (30.0f));
+    CHECK (mix.fromDisplay (mix.toDisplay (0.3f)) == doctest::Approx (0.3f));
+
+    // linear identity
+    const auto freq = resolve ("lowpass", "frequency", "Frequency");
+    CHECK (freq.scale == Scale::Linear);
+    CHECK (freq.toDisplay (4000.0f) == doctest::Approx (4000.0f));
+    CHECK (freq.fromDisplay (4000.0f) == doctest::Approx (4000.0f));
+
+    // EQ keys match the engine's displayed names (the paramIDs carry an old
+    // "Low-pass"/"High-pass" typo for the shelves; resolve checks both).
+    CHECK (resolve ("eq", "Low-pass freq", "Low-shelf freq").label == "Low shelf freq");
+    CHECK (resolve ("eq", "High-pass gain", "High-shelf gain").label == "High shelf gain");
+
+    // Neutral override vs live default, and the fallback for unknown params.
+    CHECK (neutralFor (threshold, 0.77f) == doctest::Approx (threshold.neutral));
+    CHECK (neutralFor (threshold, 0.77f) != doctest::Approx (0.77f));
+
+    const auto fallback = resolve ("reverb", "mystery", "Mystery");
+    CHECK (fallback.label == "Mystery");
+    CHECK_FALSE (fallback.hasTypical);
+    CHECK_FALSE (fallback.hasNeutral);
+    CHECK (fallback.hint.isEmpty());
+    CHECK (neutralFor (fallback, 0.42f) == doctest::Approx (0.42f));
+}
+
 // Owner request 2026-12-14: a mix applies headlessly from a JSON recipe. The parser is
 // STRICT on purpose (a silently misapplied mix is worse than a refusal): wrong schema
 // version, a coerced number, an out-of-range value, a typo in a key and a 0-based track
@@ -2831,12 +2920,13 @@ TEST_CASE ("edit lock: every panel that writes to the Edit is on the lock list")
     for (auto* panel : lockedPanels)
         listed.add (panel);
 
-    CHECK (listed.size() == 5);
+    CHECK (listed.size() == 6);
     CHECK (listed.contains ("inputs-tracks"));   // input/track model + save
     CHECK (listed.contains ("markup"));          // marker/region authoring + save
     CHECK (listed.contains ("piano-roll"));      // MIDI edits + save
     CHECK (listed.contains ("routing"));         // sends/submixes + save
     CHECK (listed.contains ("plugins"));         // insert/remove/presets + save
+    CHECK (listed.contains ("fx"));              // built-in insert/remove/params + save
 }
 
 //==============================================================================

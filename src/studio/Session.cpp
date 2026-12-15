@@ -29,6 +29,43 @@ namespace rrs
 {
     namespace te = tracktion;
 
+    /** One built-in parameter change as an undo action. The engine's attached
+        CachedValue records the state-property change in the same transaction (its
+        perform() runs inside us), while this action makes undo/redo refresh the
+        LIVE automatable parameter (Reverb/Delay/Low-pass do not listen for the
+        property change, so their atomic value would otherwise stay stale). */
+    struct BuiltinParameterUndoAction final : public juce::UndoableAction
+    {
+        BuiltinParameterUndoAction (Session& sessionToUse, bool masterList, int track,
+                                    int builtin, juce::String id, float oldValueToUse,
+                                    float newValueToUse)
+            : session (&sessionToUse), master (masterList), trackIndex (track),
+              builtinIndex (builtin), paramId (std::move (id)), oldValue (oldValueToUse),
+              newValue (newValueToUse)
+        {
+        }
+
+        bool perform() override { return apply (newValue); }
+        bool undo() override    { return apply (oldValue); }
+        int getSizeInUnits() override { return (int) sizeof (*this) + 64; }
+
+        Session* session = nullptr;
+        bool master = false;
+        int trackIndex = -1;
+        int builtinIndex = -1;
+        juce::String paramId;
+        float oldValue = 0.0f;
+        float newValue = 0.0f;
+
+    private:
+        bool apply (float value)
+        {
+            return session != nullptr
+                   && session->applyBuiltinParameterDirect (trackIndex, builtinIndex, master,
+                                                            paramId, value);
+        }
+    };
+
     namespace
     {
         // Per-track state properties. Stored on the Track's ValueTree so the
@@ -6988,6 +7025,46 @@ namespace rrs
         return true;
     }
 
+    bool Session::removeBuiltinPlugin (int trackIndex, int builtinIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+        {
+            error = "No such track.";
+            lastError = error;
+            return false;
+        }
+
+        auto* plugin = builtinEffectAt (*track, builtinIndex);
+
+        if (plugin == nullptr)
+        {
+            error = "No such built-in effect.";
+            lastError = error;
+            return false;
+        }
+
+        // ONE undo step: the plugin's state leaves the track's ValueTree.
+        edit->getUndoManager().beginNewTransaction ("Remove built-in effect");
+        plugin->deleteFromParent();
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
     std::vector<Session::BuiltinParameterInfo> Session::getBuiltinPluginParameters (
         int trackIndex, int pluginIndex) const
     {
@@ -7024,9 +7101,80 @@ namespace rrs
         return collectBuiltinParameters (*plugin);
     }
 
+    bool Session::applyBuiltinParameterDirect (int trackIndex, int pluginIndex, bool master,
+                                               const juce::String& nameOrId, float value)
+    {
+        if (edit == nullptr)
+            return false;
+
+        te::Plugin* plugin = nullptr;
+
+        if (master)
+        {
+            plugin = builtinEffectInList (edit->getMasterPluginList(), pluginIndex);
+        }
+        else if (auto* track = getTrack (trackIndex))
+        {
+            plugin = builtinEffectAt (*track, pluginIndex);
+        }
+
+        if (plugin == nullptr)
+            return false;
+
+        const auto wanted = nameOrId.trim();
+
+        for (auto* parameter : plugin->getAutomatableParameters())
+        {
+            if (parameter == nullptr)
+                continue;
+
+            if (! parameter->paramID.equalsIgnoreCase (wanted)
+                && ! parameter->getParameterName().equalsIgnoreCase (wanted))
+                continue;
+
+            const auto range = parameter->getValueRange();
+            parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
+                                     juce::sendNotification);
+            return true;
+        }
+
+        return false;
+    }
+
+    void Session::beginBuiltinParameterGesture (const juce::String& transactionName)
+    {
+        builtinGestureActive = false;
+        builtinGestureDirty = false;
+
+        if (edit == nullptr)
+            return;
+
+        edit->getUndoManager().beginNewTransaction (transactionName);
+        builtinGestureActive = true;
+    }
+
+    void Session::endBuiltinParameterGesture()
+    {
+        if (! builtinGestureActive)
+            return;
+
+        builtinGestureActive = false;
+
+        if (! builtinGestureDirty || edit == nullptr)
+        {
+            builtinGestureDirty = false;
+            return;
+        }
+
+        builtinGestureDirty = false;
+        save();
+        sendChangeMessage();
+    }
+
     bool Session::setBuiltinPluginParameter (int trackIndex, int pluginIndex,
                                              const juce::String& nameOrId, float value,
-                                             juce::String& error)
+                                             juce::String& error, bool joinGesture,
+                                             bool persist)
     {
         error.clear();
 
@@ -7052,8 +7200,33 @@ namespace rrs
                 continue;
 
             const auto range = parameter->getValueRange();
-            parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
-                                     juce::sendNotification);
+            const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);
+            const auto oldValue = parameter->getCurrentValue();
+
+            if (oldValue == clamped)
+            {
+                lastError.clear();
+                return true;
+            }
+
+            const bool inGesture = joinGesture && builtinGestureActive;
+
+            if (! inGesture)
+                edit->getUndoManager().beginNewTransaction ("Set built-in effect parameter");
+
+            edit->getUndoManager().perform (new BuiltinParameterUndoAction (
+                *this, false, trackIndex, pluginIndex, parameter->paramID, oldValue, clamped));
+
+            if (inGesture)
+            {
+                builtinGestureDirty = true;
+            }
+            else if (persist)
+            {
+                save();
+                sendChangeMessage();
+            }
+
             lastError.clear();
             return true;
         }
@@ -7151,7 +7324,8 @@ namespace rrs
     }
 
     bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
-                                                   float value, juce::String& error)
+                                                   float value, juce::String& error,
+                                                   bool persist)
     {
         error.clear();
 
@@ -7183,8 +7357,25 @@ namespace rrs
                 continue;
 
             const auto range = parameter->getValueRange();
-            parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
-                                     juce::sendNotification);
+            const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);
+            const auto oldValue = parameter->getCurrentValue();
+
+            if (oldValue == clamped)
+            {
+                lastError.clear();
+                return true;
+            }
+
+            edit->getUndoManager().beginNewTransaction ("Set master built-in effect parameter");
+            edit->getUndoManager().perform (new BuiltinParameterUndoAction (
+                *this, true, -1, pluginIndex, parameter->paramID, oldValue, clamped));
+
+            if (persist)
+            {
+                save();
+                sendChangeMessage();
+            }
+
             lastError.clear();
             return true;
         }

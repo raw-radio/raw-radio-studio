@@ -1253,6 +1253,11 @@ namespace rrs
         bool insertBuiltinPlugin (int trackIndex, const juce::String& typeId,
                                   juce::String& error);
 
+        /** Removes the built-in effect at `builtinIndex` (index AMONG the track's
+            built-ins, chain order) as ONE undo step, then saves and notifies. The
+            other built-ins keep their relative order. */
+        bool removeBuiltinPlugin (int trackIndex, int builtinIndex, juce::String& error);
+
         /** One parameter of a built-in effect, in the parameter's OWN units. */
         struct BuiltinParameterInfo
         {
@@ -1274,10 +1279,22 @@ namespace rrs
         std::vector<BuiltinParameterInfo> getBuiltinEffectParameters (const juce::String& typeId) const;
 
         /** Sets one parameter by id or by name (case-insensitive), clamped to the
-            parameter's own range. False + `error` when it does not exist. */
+            parameter's own range. False + `error` when it does not exist. One
+            undo step ("Set built-in effect parameter") per call, except when
+            joining an open drag gesture (see beginBuiltinParameterGesture).
+            `persist = false` skips BOTH the save and the change notification (the
+            transient recipe/scene path; the caller saves once at the end). */
         bool setBuiltinPluginParameter (int trackIndex, int pluginIndex,
                                         const juce::String& nameOrId, float value,
-                                        juce::String& error);
+                                        juce::String& error, bool joinGesture = false,
+                                        bool persist = true);
+
+        /** Opens one undo transaction for a slider drag: subsequent
+            setBuiltinPluginParameter(..., joinGesture = true) calls record into
+            it without saving, and endBuiltinParameterGesture() writes once. */
+        void beginBuiltinParameterGesture (const juce::String& transactionName
+                                           = "Set built-in effect parameter");
+        void endBuiltinParameterGesture();
 
         // --- Master-bus built-in effects (FR-MM-8) --------------------------------
         //
@@ -1297,9 +1314,11 @@ namespace rrs
         bool insertMasterBuiltinPlugin (const juce::String& typeId, juce::String& error);
 
         /** Sets one parameter of a master built-in by id or by name (case-insensitive),
-            clamped to its range. False + `error` when it does not exist. */
+            clamped to its range. False + `error` when it does not exist.
+            `persist = false` skips both the save and the change notification. */
         bool setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
-                                              float value, juce::String& error);
+                                              float value, juce::String& error,
+                                              bool persist = true);
 
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
@@ -1766,6 +1785,12 @@ namespace rrs
             "track 0 is the record track" fallback (and the input bootstrap in
             `configureTracks`) must not fire for such a session. */
         bool hasPlaybackOnlyTracks() const;
+
+        /** Applies one built-in parameter value directly (no transaction, no
+            save) - used by the parameter undo action's perform/undo/redo. */
+        bool applyBuiltinParameterDirect (int trackIndex, int pluginIndex, bool master,
+                                          const juce::String& nameOrId, float value);
+        friend struct BuiltinParameterUndoAction;
 
         /** Builds the concert Edit body: clears the default track, adds one
             playback track per channel with a whole-file clip, imports markers and
@@ -2508,6 +2533,10 @@ namespace rrs
         std::vector<std::pair<int, int>> concertDeviceBitDepths;
 
         juce::String lastError;
+
+        /** True while a UI slider drag owns one built-in-parameter undo step. */
+        bool builtinGestureActive = false;
+        bool builtinGestureDirty = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
     };
