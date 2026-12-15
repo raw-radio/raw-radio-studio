@@ -37,9 +37,16 @@ namespace rrs::regionexport
         /** Renders one planned region through the shared `WavExport` and waits for it
             while pumping the message loop (the renderer's callback arrives there). */
         bool renderOne (tracktion::Edit& edit, const PlannedRegion& planned,
-                        CompletedRegion& completed, juce::String& error, int timeoutMs)
+                        CompletedRegion& completed, juce::String& error, int timeoutMs,
+                        WavExportMastering mastering)
         {
             const auto state = std::make_shared<RenderState>();
+
+            // The range CARRIES the label so the render report names the region.
+            WavExportRange range;
+            range.startSeconds = planned.region.startSeconds;
+            range.endSeconds = planned.region.endSeconds;
+            range.label = planned.region.label;
 
             auto handle = WavExport::start (edit, planned.destination,
                                             [state] (bool success, juce::File, juce::String text)
@@ -48,9 +55,7 @@ namespace rrs::regionexport
                                                 state->message = text;
                                                 state->finished.store (true);
                                             },
-                                            /*suppressMetronome*/ true,
-                                            { planned.region.startSeconds,
-                                              planned.region.endSeconds });
+                                            /*suppressMetronome*/ true, range, mastering);
 
             if (handle == nullptr)
             {
@@ -180,7 +185,7 @@ namespace rrs::regionexport
     }
 
     Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
-                           const Progress& onWritten, int timeoutMs)
+                           const Progress& onWritten, int timeoutMs, WavExportMastering mastering)
     {
         Outcome outcome;
 
@@ -212,7 +217,7 @@ namespace rrs::regionexport
             CompletedRegion completed;
             juce::String error;
 
-            if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs))
+            if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs, mastering))
             {
                 outcome.errors.add ("error: " + planned.destination.getFileName() + ": " + error);
                 continue;
@@ -236,9 +241,10 @@ namespace rrs::regionexport
     }
 
     Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
-                                 const Progress& onWritten, int timeoutMs)
+                                 const Progress& onWritten, int timeoutMs,
+                                 WavExportMastering mastering)
     {
         return exportPlanned (session, planAll (regionsFromSession (session), outDir),
-                              onWritten, timeoutMs);
+                              onWritten, timeoutMs, mastering);
     }
 }

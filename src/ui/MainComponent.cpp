@@ -1905,7 +1905,8 @@ namespace rrs
     }
 
     void MainComponent::beginWavExport (const juce::File& file, WavExport::RenderRange range,
-                                        const juce::String& statusText)
+                                        const juce::String& statusText,
+                                        WavExport::Mastering mastering)
     {
         if (anyExportBusy() || session.getEdit() == nullptr)
             return;
@@ -1967,7 +1968,7 @@ namespace rrs
                 else
                     self->showStatus ("Export failed: " + error, true);
             },
-            true, range);
+            true, range, mastering);
     }
 
     namespace

@@ -6301,14 +6301,15 @@ namespace rrs
     // fader, so the FX/F meters and the fader order stay honest.
     namespace
     {
-        /** The track's built-in effect at `builtinIndex` (index AMONG built-ins), or
-            nullptr. The engine's own volume/pan/level/gain-stage nodes are excluded by
-            the catalogue lookup, so they can never be addressed as "built-ins". */
-        te::Plugin* builtinEffectAt (te::AudioTrack& track, int builtinIndex)
+        /** The built-in effect at `builtinIndex` (index AMONG built-ins) of a plugin
+            list, or nullptr. The engine's own volume/pan/level/gain-stage nodes are
+            excluded by the catalogue lookup, so they can never be addressed as
+            "built-ins". */
+        te::Plugin* builtinEffectInList (te::PluginList& list, int builtinIndex)
         {
             int seen = 0;
 
-            for (auto* plugin : track.pluginList)
+            for (auto* plugin : list)
             {
                 if (plugin == nullptr || dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
                     continue;
@@ -6323,6 +6324,11 @@ namespace rrs
             }
 
             return nullptr;
+        }
+
+        te::Plugin* builtinEffectAt (te::AudioTrack& track, int builtinIndex)
+        {
+            return builtinEffectInList (track.pluginList, builtinIndex);
         }
 
         std::vector<Session::BuiltinParameterInfo> collectBuiltinParameters (te::Plugin& plugin)
@@ -6490,6 +6496,126 @@ namespace rrs
         if (plugin == nullptr)
         {
             error = "No such built-in effect.";
+            lastError = error;
+            return false;
+        }
+
+        const auto wanted = nameOrId.trim();
+
+        for (auto* parameter : plugin->getAutomatableParameters())
+        {
+            if (parameter == nullptr)
+                continue;
+
+            if (! parameter->paramID.equalsIgnoreCase (wanted)
+                && ! parameter->getParameterName().equalsIgnoreCase (wanted))
+                continue;
+
+            const auto range = parameter->getValueRange();
+            parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
+                                     juce::sendNotification);
+            lastError.clear();
+            return true;
+        }
+
+        error = "Unknown parameter \"" + wanted + "\"";
+        lastError = error;
+        return false;
+    }
+
+    std::vector<Session::BuiltinPluginInfo> Session::getMasterBuiltinPlugins() const
+    {
+        std::vector<BuiltinPluginInfo> builtins;
+
+        if (edit == nullptr)
+            return builtins;
+
+        for (auto* plugin : edit->getMasterPluginList())
+        {
+            if (plugin == nullptr || dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
+                continue;
+
+            if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
+                builtins.push_back ({ type->typeId, plugin->getPluginType(),
+                                      (int) builtins.size() });
+        }
+
+        return builtins;
+    }
+
+    bool Session::insertMasterBuiltinPlugin (const juce::String& typeId, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        const auto* type = rrs::builtin::find (typeId);
+
+        if (type == nullptr)
+        {
+            error = "Unknown built-in effect \"" + typeId + "\" (available: "
+                    + rrs::builtin::availableIds() + ")";
+            lastError = error;
+            return false;
+        }
+
+        auto plugin = edit->getPluginCache().createNewPlugin (type->xmlTypeName, {});
+
+        if (plugin == nullptr)
+        {
+            error = "Could not create the built-in effect: " + type->displayName;
+            lastError = error;
+            return false;
+        }
+
+        // The monitor limiter is LAST in the master chain; a mastering insert goes
+        // BEFORE it (and `ensureMasterLimiterPlugin` keeps its own bookkeeping sane).
+        ensureMasterLimiterPlugin();
+
+        auto& list = edit->getMasterPluginList();
+        int insertIndex = 0;
+
+        for (auto* existing : list)
+        {
+            if (existing != nullptr
+                && existing->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
+                break;
+
+            ++insertIndex;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Insert master built-in effect");
+        list.insertPlugin (plugin, insertIndex, nullptr);
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
+                                                   float value, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* plugin = builtinEffectInList (edit->getMasterPluginList(), pluginIndex);
+
+        if (plugin == nullptr)
+        {
+            error = "No such master built-in effect.";
             lastError = error;
             return false;
         }

@@ -16019,6 +16019,239 @@ TEST_CASE ("built-in effects: every catalogued effect inserts on a track")
     }
 }
 
+// FR-MST-1/2/4/6 (R6): the mastering render is the ENGINE's own pass (LUFS
+// normalisation + true-peak ceiling, `Renderer::Parameters`) and the report beside the
+// WAV carries the ENGINE'S meter readings (`te::LoudnessMeter`). No DSP of our own (NG9).
+TEST_CASE ("mastering render: LUFS target, true-peak ceiling and the render report")
+{
+    auto dir = scratchDirectory ("mastering-render");
+
+    auto prop = [] (const juce::var& value, const char* name)
+    {
+        return value.getProperty (juce::Identifier (name), {});
+    };
+
+    // Renders `src` as a one-clip session into `dest` and waits (pumping the loop the
+    // way the CLI does; the shared state makes a late completion harmless).
+    auto renderSession = [&dir] (const juce::File& src, const juce::File& dest,
+                                 rrs::WavExport::Mastering mastering,
+                                 const rrs::WavExport::RenderRange& range, juce::String& errorOut)
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+
+        if (! session.createNew (dir.getChildFile (dest.getFileNameWithoutExtension()
+                                                   + ".tracktionedit"))
+            || ! session.importAudioFile (src))
+        {
+            errorOut = session.getLastError();
+            return false;
+        }
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            /*suppressMetronome*/ true, range, mastering);
+
+        if (handle == nullptr)
+        {
+            errorOut = "could not start the render";
+            return false;
+        }
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+        errorOut = state->message;
+        return state->finished.load() && state->ok;
+    };
+
+    // --- a steady sine: the LUFS target is hit, the ceiling does NOT interfere ------
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    {
+        const auto dest = dir.getChildFile ("tone-master.wav");
+        juce::String error;
+
+        REQUIRE (renderSession (tone, dest, rrs::defaultMastering(), {}, error));
+        INFO (error.toStdString());
+
+        const auto reportFile = rrs::WavExport::reportFileFor (dest);
+        REQUIRE (reportFile.existsAsFile());
+
+        const auto report = juce::JSON::parse (reportFile.loadFileAsString());
+        REQUIRE (report.getDynamicObject() != nullptr);
+
+        CHECK (prop (report, "scope").toString() == "session");
+        CHECK (prop (report, "file").toString() == dest.getFullPathName());
+        CHECK ((int) prop (report, "bitDepth") == rrs::WavExport::bitDepth);
+        CHECK ((double) prop (report, "sampleRate") == doctest::Approx (48000.0));
+        CHECK ((double) prop (report, "durationSeconds") == doctest::Approx (2.0).epsilon (0.02));
+        CHECK (prop (report, "studioVersion").toString().isNotEmpty());
+        CHECK (prop (report, "utcDate").toString().endsWith ("Z"));
+        CHECK (prop (report, "masterChain").isArray());
+
+        const auto targets = prop (report, "targets");
+        CHECK ((bool) prop (targets, "normaliseByLUFS"));
+        CHECK ((double) prop (targets, "normaliseToLevelDb") == doctest::Approx (-13.5));
+        CHECK ((bool) prop (targets, "limitTruePeak"));
+        CHECK ((double) prop (targets, "truePeakCeilingDb") == doctest::Approx (-1.0));
+        CHECK_FALSE ((bool) prop (targets, "dither"));
+
+        const auto measured = prop (report, "measured");
+        const auto lufs = (double) prop (measured, "integratedLufs");
+        const auto truePeak = (double) prop (measured, "truePeakDb");
+        const auto samplePeak = (double) prop (measured, "samplePeakDb");
+
+        CHECK (lufs == doctest::Approx (-13.5).epsilon (0.03));       // within ~0.4 LU
+        CHECK (truePeak <= -1.0 + 0.1);
+        CHECK (samplePeak <= truePeak + 0.1);
+
+        // The CLI `--measure` path reads the same engine meter.
+        const auto measuredAgain = rrs::WavExport::measureFile (dest);
+        REQUIRE (measuredAgain.valid);
+        CHECK (measuredAgain.integratedLufs == doctest::Approx ((float) lufs).epsilon (0.001));
+        CHECK (measuredAgain.sampleRate == doctest::Approx (48000.0));
+        CHECK (measuredAgain.bitDepth == 24);
+        CHECK_FALSE (rrs::WavExport::measureFile (dir.getChildFile ("nope.wav")).valid);
+    }
+
+    // --- a peaky burst track: reaching -13.5 LUFS would need a peak ABOVE the ceiling,
+    //     so the engine HOLDS THE GAIN BACK (the ceiling wins over the target) --------
+    {
+        auto burst = dir.getChildFile ("burst.wav");
+
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (burst);
+            auto writer = wav.createWriterFor (stream,
+                                               juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate (48000.0)
+                                                   .withNumChannels (2)
+                                                   .withBitsPerSample (24));
+            REQUIRE (writer != nullptr);
+
+            const int numSamples = 48000 * 2;
+            juce::AudioBuffer<float> buffer (2, numSamples);
+            buffer.clear();
+
+            // A quiet bed (-30 dBFS) with a full-scale impulse every half second: every
+            // block passes the loudness gates, the loudness sits near the bed, yet the
+            // peak is at 0 dBFS. Reaching -13.5 LUFS would need ~+19 dB of gain, so the
+            // engine HOLDS THE GAIN BACK at the ceiling (the ceiling wins over the
+            // target) and the result lands far below it.
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const auto bed = 0.03f * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                                           * 440.0 * (double) i / 48000.0);
+                const auto spike = (i % 24000 == 1000) ? 1.0f : 0.0f;
+                const auto value = juce::jmax (juce::jmin (bed + spike, 1.0f), -1.0f);
+
+                buffer.setSample (0, i, value);
+                buffer.setSample (1, i, value);
+            }
+
+            REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, numSamples));
+            writer.reset();
+        }
+
+        const auto dest = dir.getChildFile ("burst-master.wav");
+        juce::String error;
+
+        REQUIRE (renderSession (burst, dest, rrs::defaultMastering(), {}, error));
+        INFO (error.toStdString());
+
+        const auto report = juce::JSON::parse (
+            rrs::WavExport::reportFileFor (dest).loadFileAsString());
+        REQUIRE (report.getDynamicObject() != nullptr);
+
+        const auto measured = prop (report, "measured");
+        const auto lufs = (double) prop (measured, "integratedLufs");
+        const auto truePeak = (double) prop (measured, "truePeakDb");
+
+        // The target was NOT reached (it was held back) and the peak sits at the ceiling.
+        CHECK (lufs < -13.5 - 0.5);
+        CHECK (truePeak <= -1.0 + 0.1);
+    }
+
+    // --- a plain render `--plain-render`: no normalisation, the report says so ------
+    {
+        const auto dest = dir.getChildFile ("tone-plain.wav");
+        juce::String error;
+
+        rrs::WavExport::Mastering plain;
+        REQUIRE (renderSession (tone, dest, plain, {}, error));
+        INFO (error.toStdString());
+
+        const auto report = juce::JSON::parse (
+            rrs::WavExport::reportFileFor (dest).loadFileAsString());
+        const auto targets = prop (report, "targets");
+        CHECK_FALSE ((bool) prop (targets, "normaliseByLUFS"));
+
+        // The source is a 0.5-amplitude sine: its own loudness, not -13.5 LUFS.
+        const auto lufs = (double) prop (prop (report, "measured"), "integratedLufs");
+        CHECK (std::abs (lufs - (-13.5)) > 1.0);
+    }
+
+    // --- a marked REGION render carries the region block in its report --------------
+    {
+        auto regionDir = scratchDirectory ("mastering-region");
+
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (regionDir.getChildFile ("Region.tracktionedit")));
+
+        auto wavFile = writeSineWav (regionDir.getChildFile ("tone.wav"), 48000.0, 1.0);
+        REQUIRE (session.importAudioFile (wavFile));
+        REQUIRE (session.addRegion (0.1, 0.8));
+
+        const auto outcome = rrs::regionexport::exportMarkedRegions (
+            session, regionDir.getChildFile ("Renders"), {}, -1, rrs::defaultMastering());
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        REQUIRE (outcome.errors.isEmpty());
+        REQUIRE (outcome.written.size() == 1);
+
+        const auto& done = outcome.written[0];
+        const auto reportFile = rrs::WavExport::reportFileFor (done.plan.destination);
+        REQUIRE (reportFile.existsAsFile());
+
+        const auto report = juce::JSON::parse (reportFile.loadFileAsString());
+        REQUIRE (report.getDynamicObject() != nullptr);
+
+        CHECK (prop (report, "scope").toString() == "region");
+
+        const auto region = prop (report, "region");
+        CHECK ((double) prop (region, "start") == doctest::Approx (0.1));
+        CHECK ((double) prop (region, "end") == doctest::Approx (0.8));
+        CHECK (prop (region, "label").toString() == done.plan.region.label);
+
+        const auto targets = prop (report, "targets");
+        CHECK ((bool) prop (targets, "normaliseByLUFS"));
+        CHECK ((double) prop (targets, "normaliseToLevelDb") == doctest::Approx (-13.5));
+    }
+}
+
 // Owner decision 2026-12-14 (option 3, second half): the engine's own effects work
 // with no plugin binaries at all. Cover the whole path: a direct insert, a recipe that
 // inserts/configures them, idempotency (an existing type is UPDATED, never duplicated),
@@ -16222,6 +16455,189 @@ TEST_CASE ("built-in effects: a recipe inserts, configures and never duplicates 
         CHECK (editFile.loadFileAsString() == before);
         CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "wet level")
                == doctest::Approx (0.25f));   // the failed runs did not touch it either
+    }
+}
+
+// FR-MM-8 (R6): the master bus takes the same BUILT-IN effects (a compressor/EQ there
+// shapes the offline render, `useMasterPlugins = true`), the recipe can name them in
+// `masterPlugins[]`, and the monitoring limiter still does NOT touch a render (FR-LIM-5).
+TEST_CASE ("master bus: built-in master effects apply from the recipe and shape the render")
+{
+    auto dir = scratchDirectory ("master-plugins");
+
+    // Helper: render `editFile`'s edit to `dest` with the plain render and return the
+    // engine's measured sample peak (dB).
+    auto renderMeasure = [&dir] (Session& session, const juce::File& dest)
+    {
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        rrs::WavExport::Mastering plain;   // no normalisation: compare like with like
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->ok = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            true, {}, plain);
+
+        if (handle == nullptr)
+            return rrs::WavFileMeasurements {};
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 120000.0;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+
+        if (! state->finished.load() || ! state->ok)
+            return rrs::WavFileMeasurements {};
+
+        return rrs::WavExport::measureFile (dest);
+    };
+
+    auto editFile = dir.getChildFile ("Master.tracktionedit");
+    auto wavFile = writeSineWav (dir.getChildFile ("loud.wav"), 48000.0, 1.0, 0.9f, 440.0);
+    REQUIRE (wavFile.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+    REQUIRE (session.importAudioFile (wavFile));
+
+    // --- FR-LIM-5: the MONITOR limiter never changes a render -------------------
+    float peakLimiterOff = 0.0f;
+    float peakLimiterOn = 0.0f;
+    float integratedWithout = 0.0f;
+
+    {
+        session.setMonitorLimiterEnabled (false);
+
+        const auto withoutLimiter = renderMeasure (session, dir.getChildFile ("no-limiter.wav"));
+        peakLimiterOff = withoutLimiter.samplePeakDb;
+        integratedWithout = withoutLimiter.integratedLufs;
+
+        // A brutal monitoring ceiling (-24 dB) and the limiter ON: if it leaked into the
+        // offline render the peak would collapse to about -24 dB.
+        session.setMonitorLimiterCeilingDb (-24.0f);
+        session.setMonitorLimiterEnabled (true);
+
+        const auto withLimiter = renderMeasure (session, dir.getChildFile ("limiter.wav"));
+        peakLimiterOn = withLimiter.samplePeakDb;
+
+        CHECK (peakLimiterOff > -6.0f);                              // a 0.9 sine
+        CHECK (peakLimiterOn == doctest::Approx (peakLimiterOff).epsilon (0.001));
+        CHECK (withLimiter.integratedLufs == doctest::Approx (integratedWithout).epsilon (0.001));
+
+        session.setMonitorLimiterEnabled (false);
+    }
+
+    // --- a master compressor from the recipe -----------------------------------
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+
+    rrs::mixrecipe::PluginRef compressor;
+    compressor.builtin = "compressor";
+    compressor.params.emplace_back ("threshold", 0.05);
+    compressor.params.emplace_back ("ratio", 0.1);    // 10:1
+    recipe.masterPlugins.push_back (compressor);
+
+    rrs::PluginHost host (audio.engine());
+
+    const auto first = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : first.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (first.ok);
+    CHECK (first.plugins == 1);
+
+    const auto masterBuiltins = session.getMasterBuiltinPlugins();
+    REQUIRE (masterBuiltins.size() == 1);
+    CHECK (masterBuiltins[0].typeId == "compressor");
+    CHECK (masterBuiltins[0].pluginIndex == 0);
+
+    // The mastering insert sits BEFORE the monitoring nodes (the limiter keeps its
+    // own place; the level meter stays where the engine put it).
+    {
+        auto& masterList = session.getEdit()->getMasterPluginList();
+
+        int compressorIndex = -1;
+        int limiterIndex = -1;
+        int position = 0;
+
+        for (auto* plugin : masterList)
+        {
+            if (plugin != nullptr)
+            {
+                if (plugin->getPluginType() == rrs::MonitorLimiterPlugin::xmlTypeName)
+                    limiterIndex = position;
+                else if (plugin->getPluginType() == "compressor")
+                    compressorIndex = position;
+            }
+
+            ++position;
+        }
+
+        CHECK (compressorIndex >= 0);
+        CHECK (limiterIndex >= 0);
+        CHECK (compressorIndex < limiterIndex);
+    }
+
+    // The compressor's parameter is live and took the recipe value.
+    CHECK (rrs::mixrecipe::apply (session, recipe, host).plugins == 0);   // idempotent
+
+    // --- the render really differs with the master compressor -------------------
+    {
+        // A peak is the FIRST sample here (the attack takes a moment to engage), so the
+        // honest comparison is the loudness: a 10:1 compressor at -26 dB pulls the
+        // steady state down by many LU.
+        const auto withCompressor = renderMeasure (session, dir.getChildFile ("master-comp.wav"));
+
+        REQUIRE (withCompressor.valid);
+        CHECK (withCompressor.integratedLufs < integratedWithout - 3.0f);
+    }
+
+    // --- a second master built-in (eq) and an unknown type ----------------------
+    {
+        rrs::mixrecipe::Recipe eqRecipe;
+        eqRecipe.version = 1;
+        rrs::mixrecipe::PluginRef eq;
+        eq.builtin = "eq";
+        eqRecipe.masterPlugins.push_back (eq);
+
+        const auto outcome = rrs::mixrecipe::apply (session, eqRecipe, host);
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        REQUIRE (outcome.ok);
+        CHECK (outcome.plugins == 1);
+        CHECK (session.getMasterBuiltinPlugins().size() == 2);
+    }
+
+    {
+        juce::String error;
+        CHECK_FALSE (session.insertMasterBuiltinPlugin ("nope", error));
+        CHECK (error.contains ("Unknown built-in"));
+        CHECK (session.getLastError() == error);
+    }
+
+    {
+        juce::String error;
+        CHECK_FALSE (session.setMasterBuiltinPluginParameter (0, "no such parameter", 1.0f,
+                                                              error));
+        CHECK (error.contains ("Unknown parameter"));
     }
 }
 
@@ -16820,14 +17236,28 @@ TEST_CASE ("region export: the marked regions render into the output folder only
         CHECK (done.seconds == doctest::Approx (expectedSeconds[i]).epsilon (0.2));
     }
 
-    // Exactly the two WAVs appeared, INSIDE the requested folder: the exporter wrote
-    // nothing next to the project (a cm `raw/` stays read-only for it).
+    // Exactly the two WAVs (and their two FR-MST-6 render reports) appeared, INSIDE the
+    // requested folder: the exporter wrote nothing next to the project (a cm `raw/`
+    // stays read-only for it).
     const auto after = listing();
-    CHECK ((int) after.size() == (int) before.size() + 2);
+    CHECK ((int) after.size() == (int) before.size() + 4);
+
+    int newWavs = 0;
+    int newReports = 0;
 
     for (int i = 0; i < after.size(); ++i)
         if (! before.contains (after[i]))
+        {
             CHECK (after[i].startsWith ("Renders/"));
+
+            if (after[i].endsWith (".wav"))
+                ++newWavs;
+            else if (after[i].endsWith (".report.json"))
+                ++newReports;
+        }
+
+    CHECK (newWavs == 2);
+    CHECK (newReports == 2);
 
     // The default folder was never created by this run (the caller passed its own).
     CHECK_FALSE (dir.getChildFile ("studio").getChildFile ("Renders").isDirectory());

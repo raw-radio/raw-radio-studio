@@ -3,6 +3,11 @@
 #include "WavExport.h"
 
 #include "AudioEngine.h"
+#include "BuiltinEffects.h"
+
+#ifndef RAW_RADIO_STUDIO_VERSION
+ #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
+#endif
 
 namespace rrs
 {
@@ -18,9 +23,129 @@ namespace rrs
         return directory.getChildFile (base + " mix.wav");
     }
 
+    juce::File WavExport::reportFileFor (const juce::File& wavFile)
+    {
+        return wavFile.getSiblingFile (wavFile.getFileNameWithoutExtension() + ".report.json");
+    }
+
+    WavExport::Measurements WavExport::measureFile (const juce::File& file)
+    {
+        Measurements result;
+
+        if (! file.existsAsFile())
+        {
+            result.error = "File does not exist: " + file.getFullPathName();
+            return result;
+        }
+
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wav.createReaderFor (new juce::FileInputStream (file), true));
+
+        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+        {
+            result.error = "Could not read the WAV file: " + file.getFullPathName();
+            return result;
+        }
+
+        result.sampleRate = reader->sampleRate;
+        result.bitDepth = (int) reader->bitsPerSample;
+        result.numChannels = (int) reader->numChannels;
+        result.durationSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+
+        // The ENGINE's meter (EBU R128 / BS.1770: integrated loudness + 4x-oversampled
+        // true peak), streamed in blocks exactly like the engine's own renderer measures
+        // a rendered file. NG9: no analyser of our own.
+        constexpr int blockSize = 16384;
+        const auto channels = juce::jmax (1, (int) reader->numChannels);
+
+        te::LoudnessMeter meter;
+        meter.prepare (reader->sampleRate, channels, blockSize);
+
+        juce::AudioBuffer<float> buffer (channels, blockSize);
+
+        for (juce::int64 position = 0; position < reader->lengthInSamples;)
+        {
+            const auto samples = (int) juce::jmin ((juce::int64) blockSize,
+                                                   reader->lengthInSamples - position);
+            reader->read (&buffer, 0, samples, position, true, channels > 1);
+            meter.process (buffer.getArrayOfReadPointers(), channels, samples);
+            position += samples;
+        }
+
+        meter.flush();
+
+        const auto readings = meter.getReadings();
+
+        result.integratedLufs = readings.integratedLufs;
+        result.truePeakDb = readings.truePeakDb;
+        result.samplePeakDb = readings.samplePeakDb;
+        result.loudnessRangeLu = readings.loudnessRangeLu;
+        result.valid = true;
+        return result;
+    }
+
+    namespace
+    {
+        /** FR-MST-6: the render report next to the WAV. Pure bookkeeping - the numbers
+            are the ENGINE's readings; the chain is what was in the master list. */
+        void writeRenderReport (const juce::File& wavFile, const WavExportRange& range,
+                                const WavExportMastering& mastering,
+                                const juce::Array<juce::var>& masterChain)
+        {
+            const auto measurements = WavExport::measureFile (wavFile);
+
+            if (! measurements.valid)
+                return;
+
+            juce::DynamicObject::Ptr root (new juce::DynamicObject());
+            root->setProperty ("file", wavFile.getFullPathName());
+            root->setProperty ("scope", range.isFullSession() ? "session" : "region");
+
+            if (! range.isFullSession())
+            {
+                juce::DynamicObject::Ptr region (new juce::DynamicObject());
+                region->setProperty ("label", range.label);
+                region->setProperty ("start", range.startSeconds);
+                region->setProperty ("end", range.endSeconds);
+                root->setProperty ("region", juce::var (region.get()));
+            }
+
+            root->setProperty ("sampleRate", measurements.sampleRate);
+            root->setProperty ("bitDepth", measurements.bitDepth);
+            root->setProperty ("durationSeconds", measurements.durationSeconds);
+
+            juce::DynamicObject::Ptr measured (new juce::DynamicObject());
+            measured->setProperty ("integratedLufs", measurements.integratedLufs);
+            measured->setProperty ("truePeakDb", measurements.truePeakDb);
+            measured->setProperty ("samplePeakDb", measurements.samplePeakDb);
+            root->setProperty ("measured", juce::var (measured.get()));
+
+            juce::DynamicObject::Ptr targets (new juce::DynamicObject());
+            targets->setProperty ("normaliseByLUFS", mastering.normaliseByLUFS);
+            targets->setProperty ("normaliseToLevelDb", mastering.normaliseToLevelDb);
+            targets->setProperty ("limitTruePeak", mastering.limitTruePeak);
+            targets->setProperty ("truePeakCeilingDb", mastering.truePeakCeilingDb);
+            targets->setProperty ("dither", mastering.dither);
+            root->setProperty ("targets", juce::var (targets.get()));
+
+            root->setProperty ("masterChain", juce::var (masterChain));
+            root->setProperty ("studioVersion", RAW_RADIO_STUDIO_VERSION);
+
+            // Real UTC ("...Z"): `toISO8601` would format LOCAL time with a UTC label.
+            const auto now = juce::Time::getCurrentTime();
+            const juce::Time shifted (now.toMilliseconds()
+                                      - juce::int64 (now.getUTCOffsetSeconds()) * 1000);
+            root->setProperty ("utcDate", shifted.formatted ("%Y-%m-%dT%H:%M:%SZ"));
+
+            WavExport::reportFileFor (wavFile)
+                .replaceWithText (juce::JSON::toString (juce::var (root.get()), true));
+        }
+    }
+
     std::shared_ptr<WavExport::Handle>
         WavExport::start (te::Edit& edit, const juce::File& destination, CompletionCallback callback,
-                          bool suppressMetronome, RenderRange range)
+                          bool suppressMetronome, RenderRange range, Mastering mastering)
     {
         // Liveness token shared with every deferred completion path. The returned
         // Handle owns it; cancelling the handle (explicitly or from its destructor)
@@ -89,6 +214,46 @@ namespace rrs
         params.usePlugins         = true;
         params.useMasterPlugins   = true;
 
+        // FR-MST-1/2/4/5: the innovations engine's mastering pass, nothing of our own
+        // (NG9). The values are recorded verbatim in the render report, so a file can
+        // always say what it was asked for.
+        params.shouldNormaliseByLUFS = mastering.normaliseByLUFS;
+        params.normaliseToLevelDb    = mastering.normaliseToLevelDb;
+        params.limitTruePeak         = mastering.limitTruePeak;
+        params.truePeakCeilingDb     = mastering.truePeakCeilingDb;
+        params.ditheringEnabled      = mastering.dither;
+
+        // The master chain as it stands NOW (a deferred completion must not touch the
+        // Edit): the monitor-only limiter and the level meter do not shape audio and
+        // are left out of the report's chain.
+        juce::Array<juce::var> masterChain;
+
+        for (auto* plugin : edit.getMasterPluginList().getPlugins())
+        {
+            if (plugin == nullptr)
+                continue;
+
+            const auto type = plugin->getPluginType();
+
+            if (type == "rrsMonitorLimiter" || type == te::LevelMeterPlugin::xmlTypeName)
+                continue;
+
+            juce::DynamicObject::Ptr entry (new juce::DynamicObject());
+            entry->setProperty ("name", plugin->getName());
+
+            juce::String vendor;
+
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                vendor = external->desc.manufacturerName;
+
+            entry->setProperty ("vendor", vendor);
+
+            if (rrs::builtin::findByXmlTypeName (type) != nullptr)
+                entry->setProperty ("builtin", true);
+
+            masterChain.add (juce::var (entry.get()));
+        }
+
         // When no audio device is open (export can be triggered headless or after
         // the device was closed) Tracktion's DeviceManager::getSampleRate() does
         // NOT return 0 — it returns a 44100 Hz placeholder — so a `<= 0` test
@@ -117,18 +282,26 @@ namespace rrs
 
         auto handle = te::EditRenderer::render (
             params,
-            [callback, destination, restoreMetronome] (tl::expected<juce::File, std::string> result)
+            [callback, destination, restoreMetronome, range, mastering, masterChain]
+            (tl::expected<juce::File, std::string> result)
             {
                 const bool success = result.has_value();
                 const auto file = success ? result.value() : destination;
                 const auto error = success ? juce::String() : juce::String (result.error());
 
-                juce::MessageManager::callAsync ([callback, success, file, error, restoreMetronome]
+                juce::MessageManager::callAsync ([callback, success, file, error, restoreMetronome,
+                                                  range, mastering, masterChain]
                                                  {
                                                      // Restore before the caller's callback so the
                                                      // Session/UI sees the click back in its original
                                                      // state by the time it reacts to the export.
                                                      restoreMetronome();
+
+                                                     // FR-MST-6: the report belongs to a SUCCESSFUL
+                                                     // render (a failed one has no audio to measure).
+                                                     if (success)
+                                                         writeRenderReport (file, range, mastering,
+                                                                            masterChain);
 
                                                      if (callback)
                                                          callback (success, file, error);

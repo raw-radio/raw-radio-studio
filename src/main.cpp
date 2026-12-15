@@ -91,12 +91,19 @@ namespace
     //                                         (`<vendor> | <name> | <format>`, sorted)
     //                                         so a mix recipe can be authored by hand;
     //                                         no session is needed.
+    //     `--measure <file.wav>`              stream a WAV through the engine's loudness
+    //                                         meter and print the readings as JSON.
     //     `--apply-mix <file.json>`           with `--open-project`: apply a v1 mix
     //                                         recipe (faders, pans, mute/solo, cue
     //                                         buses + sends, plugin inserts, master
     //                                         gain) through the Session API; prints
     //                                         `mix applied: N tracks, M buses, ...`
     //                                         (exit 1 on a refusal, 2 on a bad JSON).
+    //     `--export-session <file.wav> [--normalise-lufs <x>] [--true-peak <x>] [--plain-render]`
+    //                                         with `--open-project`: render the whole
+    //                                         session (mastering defaults -13.5 LUFS /
+    //                                         -1.0 dBTP; `--plain-render` = old render);
+    //                                         the same options apply to `--export-regions`.
     //     `--export-regions [<dir>]`          with `--open-project`: render every
     //                                         MARKED region to a 24-bit WAV in <dir>
     //                                         (default `<root>/studio/Renders`), one
@@ -794,11 +801,84 @@ namespace
           `--add-marker <seconds>` / `--add-region <start:end>` flags (each one
           authoring operation through the Session API), then print a human summary -
           the same path the UI action takes. */
+    // Headless full-session render (FR-MST-3): the same `WavExport` the GUI uses, with
+    // the mastering options, waiting by pumping the message loop (the completion is a
+    // deferred message; the state it fills is SHARED so a late callback cannot write
+    // into a dead stack frame).
+    int renderSessionHeadless (rrs::Session& session, const juce::File& destination,
+                               const rrs::WavExportMastering& mastering)
+    {
+        if (session.getEdit() == nullptr)
+        {
+            std::cerr << "error: no open session" << std::endl;
+            return 1;
+        }
+
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool succeeded = false;
+            juce::String message;
+        };
+
+        const auto state = std::make_shared<State>();
+
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), destination,
+            [state] (bool ok, juce::File, juce::String text)
+            {
+                state->succeeded = ok;
+                state->message = text;
+                state->finished.store (true);
+            },
+            /*suppressMetronome*/ true, {}, mastering);
+
+        if (handle == nullptr)
+        {
+            std::cerr << "error: could not start the offline render" << std::endl;
+            return 1;
+        }
+
+        const auto duration = juce::jmax (0.0, session.getTimelineLengthSeconds());
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 30000.0 + duration * 3000.0;
+        bool quitting = false;
+
+        while (! state->finished.load() && juce::Time::getMillisecondCounterHiRes() < deadline)
+            if (! juce::MessageManager::getInstance()->runDispatchLoopUntil (20))
+            {
+                quitting = true;
+                break;
+            }
+
+        handle.reset();
+
+        if (quitting || ! state->finished.load() || ! state->succeeded)
+        {
+            std::cerr << "error: " << (quitting ? juce::String ("the app is quitting")
+                                                : (state->message.isNotEmpty()
+                                                       ? state->message
+                                                       : juce::String ("the render timed out")))
+                      << std::endl;
+            return 1;
+        }
+
+        // The file's OWN duration (a session can hold silence past its last clip, and
+        // the timeline length has a 10 s floor) - the same number the report carries.
+        const auto written = rrs::WavExport::measureFile (destination);
+
+        std::cout << "exported: session " << destination.getFullPathName() << " "
+                  << juce::String (written.valid ? written.durationSeconds : duration, 3)
+                  << "s" << std::endl;
+        return 0;
+    }
+
     int runOpenConcertProject (const juce::String& path, bool verify,
                                const std::vector<double>& addMarkers,
                                const std::vector<std::pair<double, double>>& addRegions,
                                bool exportRegions, const juce::File& exportRegionsDir,
-                               const juce::String& applyMixPath)
+                               const juce::String& applyMixPath,
+                               const juce::File& exportSessionFile,
+                               const rrs::WavExportMastering& mastering)
     {
         const juce::ScopedJuceInitialiser_GUI juceInit;
 
@@ -1003,6 +1083,17 @@ namespace
             // action, so the names and the render agree by construction. A region's
             // failure is reported and the batch continues; the exit code still says
             // something went wrong.
+            // Full-session render first, then the marked regions (both may be asked
+            // for in one run; the session export runs with the same mastering options).
+            if (exportSessionFile != juce::File())
+            {
+                const auto sessionResult = renderSessionHeadless (session, exportSessionFile,
+                                                                  mastering);
+
+                if (sessionResult != 0)
+                    return sessionResult;
+            }
+
             if (exportRegions)
             {
                 // A corrupted marker is skipped (and said so), never rendered: the span
@@ -1025,7 +1116,8 @@ namespace
                         std::cout << "exported: " << done.plan.index << "/" << total << " "
                                   << done.plan.destination.getFullPathName() << " "
                                   << juce::String (done.seconds, 3) << "s" << std::endl;
-                    });
+                    },
+                    /*timeoutMs*/ -1, mastering);
 
                 for (auto& error : outcome.errors)
                     std::cerr << error << std::endl;
@@ -2580,6 +2672,45 @@ int main (int argc, char* argv[])
         return 0;
     }
 
+    // FR-MST-1 measure helper: stream a WAV through the ENGINE's loudness meter and
+    // print its readings as JSON. No session, no device: the file is the whole input.
+    if (args.contains ("--measure"))
+    {
+        const auto index = args.indexOf ("--measure");
+
+        if (index + 1 >= args.size() || args[index + 1].startsWith ("--"))
+        {
+            std::cerr << "error: usage: --measure <file.wav>" << std::endl;
+            return 2;
+        }
+
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (args[index + 1]);
+        const auto measured = rrs::WavExport::measureFile (file);
+
+        if (! measured.valid)
+        {
+            std::cerr << "error: " << measured.error << std::endl;
+            return 1;
+        }
+
+        juce::DynamicObject::Ptr root (new juce::DynamicObject());
+        root->setProperty ("integratedLufs", measured.integratedLufs);
+        root->setProperty ("loudnessRangeLu", measured.loudnessRangeLu);
+        root->setProperty ("truePeakDb", measured.truePeakDb);
+        root->setProperty ("samplePeakDb", measured.samplePeakDb);
+        root->setProperty ("durationSeconds", measured.durationSeconds);
+        std::cout << juce::JSON::toString (juce::var (root.get()), true) << std::endl;
+        return 0;
+    }
+
+    // `--export-session` renders the whole opened session: it is a session flag.
+    if (args.contains ("--export-session") && ! args.contains ("--open-project"))
+    {
+        std::cerr << "error: --export-session needs --open-project <project-or-recording-dir>"
+                  << std::endl;
+        return 2;
+    }
+
     if (args.contains ("--open-project"))
     {
         const auto index = args.indexOf ("--open-project");
@@ -2588,13 +2719,19 @@ int main (int argc, char* argv[])
             "error: usage: --open-project <project-or-recording-dir> [--verify]\n"
             "                [--add-marker <seconds>]... [--add-region <start:end>]... \n"
             "                [--apply-mix <file.json>] [--export-regions [<dir>]]\n"
+            "                [--export-session <file.wav>] [--normalise-lufs <x>]\n"
+            "                [--true-peak <x>] [--plain-render]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
             "  --apply-mix <file.json>:     apply a v1 mix recipe (faders, pans, mute/solo,\n"
             "                               buses+sends, plugins, master gain) after opening\n"
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
-            "                               (default <root>/studio/Renders; needs --open-project)\n";
+            "                               (default <root>/studio/Renders; needs --open-project)\n"
+            "  --export-session <file.wav>: render the WHOLE session to one 24-bit WAV\n"
+            "  --normalise-lufs <x>:        integrated LUFS target (default -13.5)\n"
+            "  --true-peak <x>:             true-peak ceiling in dBTP (default -1.0)\n"
+            "  --plain-render:              no normalisation / true-peak limiting\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).
@@ -2633,6 +2770,36 @@ int main (int argc, char* argv[])
         const bool exportRegions = args.contains ("--export-regions");
         juce::File exportRegionsDir;
         juce::String applyMixPath;
+
+        // FR-MST-2/3: mastering render options (`--export-regions` and
+        // `--export-session`). The defaults are the SPEC's mastering pass (-13.5 LUFS
+        // with a -1.0 dBTP ceiling); `--plain-render` restores the old plain render.
+        const bool exportSession = args.contains ("--export-session");
+        juce::File exportSessionFile;
+        const bool plainRender = args.contains ("--plain-render");
+        const bool hasNormalise = args.contains ("--normalise-lufs");
+        const bool hasTruePeak = args.contains ("--true-peak");
+        double normaliseValue = -13.5;
+        double truePeakValue = -1.0;
+
+        auto parseFiniteNumber = [] (const juce::String& text, double& out)
+        {
+            const auto trimmed = text.trim().toStdString();
+
+            if (trimmed.empty())
+                return false;
+
+            char* end = nullptr;
+            errno = 0;
+            const double value = std::strtod (trimmed.c_str(), &end);
+
+            if (end == trimmed.c_str() || *end != '\0' || errno == ERANGE
+                || ! std::isfinite (value))
+                return false;
+
+            out = value;
+            return true;
+        };
 
         // Both flags take an OPTIONAL-OR-REQUIRED value with the SAME rule: the value
         // is the token IMMEDIATELY after the flag and only when it is not another flag.
@@ -2680,6 +2847,68 @@ int main (int argc, char* argv[])
 
             if (dir.isNotEmpty())
                 exportRegionsDir = juce::File::getCurrentWorkingDirectory().getChildFile (dir);
+        }
+
+        if (verify && (exportSession || plainRender || hasNormalise || hasTruePeak))
+        {
+            std::cerr << "error: --verify cannot be combined with a render/mastering flag "
+                         "(--export-session/--normalise-lufs/--true-peak/--plain-render)\n"
+                      << usage;
+            return 2;
+        }
+
+        if (plainRender && (hasNormalise || hasTruePeak))
+        {
+            std::cerr << "error: --plain-render cannot be combined with "
+                         "--normalise-lufs/--true-peak\n" << usage;
+            return 2;
+        }
+
+        if (exportSession)
+        {
+            const auto path = valueAfter ("--export-session");
+
+            if (path.isEmpty())
+            {
+                std::cerr << "error: --export-session needs a .wav file\n" << usage;
+                return 2;
+            }
+
+            exportSessionFile = juce::File::getCurrentWorkingDirectory().getChildFile (path);
+
+            if (! exportSessionFile.hasFileExtension ("wav"))
+                exportSessionFile = exportSessionFile.withFileExtension ("wav");
+        }
+
+        if (hasNormalise && (! parseFiniteNumber (valueAfter ("--normalise-lufs"), normaliseValue)
+                             || normaliseValue > 0.0 || normaliseValue < -70.0))
+        {
+            std::cerr << "error: --normalise-lufs needs a target in -70 .. 0 LUFS\n" << usage;
+            return 2;
+        }
+
+        if (hasTruePeak && (! parseFiniteNumber (valueAfter ("--true-peak"), truePeakValue)
+                            || truePeakValue > 0.0 || truePeakValue < -30.0))
+        {
+            std::cerr << "error: --true-peak needs a ceiling in -30 .. 0 dBTP\n" << usage;
+            return 2;
+        }
+
+        rrs::WavExportMastering mastering = rrs::defaultMastering();
+
+        if (plainRender)
+        {
+            mastering.normaliseByLUFS = false;
+            mastering.limitTruePeak = false;
+        }
+
+        if (hasNormalise)
+            mastering.normaliseToLevelDb = (float) normaliseValue;
+
+        if (hasTruePeak)
+        {
+            mastering.limitTruePeak = true;
+            mastering.truePeakCeilingDb = (float) truePeakValue;
         }
 
         // C3: authoring flags WRITE into the project; `--verify` is strictly
@@ -2730,7 +2959,8 @@ int main (int argc, char* argv[])
         }
 
         return runOpenConcertProject (args[index + 1], verify, markerTimes, regions,
-                                     exportRegions, exportRegionsDir, applyMixPath);
+                                     exportRegions, exportRegionsDir, applyMixPath,
+                                     exportSessionFile, mastering);
     }
 
     if (args.contains ("--selftest-concert-session"))

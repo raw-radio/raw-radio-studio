@@ -655,7 +655,9 @@ namespace rrs
         report ("Exporting region " + juce::String (index) + " (24-bit WAV): "
                 + plan.destination.getFileName());
 
-        const auto outcome = rrs::regionexport::exportPlanned (session, { plan });
+        // Same mastering defaults as the main Export buttons (FR-MST-2) and the CLI.
+        const auto outcome = rrs::regionexport::exportPlanned (session, { plan }, {}, -1,
+                                                               rrs::defaultMastering());
 
         setRenderBusy (false);
 

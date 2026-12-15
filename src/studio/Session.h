@@ -1225,6 +1225,24 @@ namespace rrs
                                         const juce::String& nameOrId, float value,
                                         juce::String& error);
 
+        // --- Master-bus built-in effects (FR-MM-8) --------------------------------
+        //
+        // The same catalogue as the track inserts, on the Edit's MASTER plugin list:
+        // a compressor or an EQ on the master shapes the offline render too
+        // (`Renderer::Parameters::useMasterPlugins`), which is what a mastering chain
+        // needs. `pluginIndex` is the index AMONG the master's built-ins.
+        std::vector<BuiltinPluginInfo> getMasterBuiltinPlugins() const;
+
+        /** Inserts a built-in effect into the master chain BEFORE the monitor limiter
+            (which stays last), as ONE undo step, then saves and notifies. An unknown
+            `typeId` is refused with `error` (listing what is available). */
+        bool insertMasterBuiltinPlugin (const juce::String& typeId, juce::String& error);
+
+        /** Sets one parameter of a master built-in by id or by name (case-insensitive),
+            clamped to its range. False + `error` when it does not exist. */
+        bool setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
+                                              float value, juce::String& error);
+
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
             getLastError() set when the plugin cannot be created. */

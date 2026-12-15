@@ -2595,6 +2595,36 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects (R"({ "version": 1, "automation": [ { "trackIndex": 4, "points": [
                  { "time": 0.0, "db": 0.0 } ] } ] })", "outside 1 .. 3");
 
+    // --- masterPlugins: BUILT-IN effects on the master bus (FR-MM-8) -------------
+    {
+        const auto json = R"({ "version": 1,
+            "masterPlugins": [ { "builtin": "compressor",
+                                 "params": { "threshold": 0.1, "ratio": 0.2 } },
+                               { "builtin": "eq" } ] })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        REQUIRE (recipe.masterPlugins.size() == 2);
+        CHECK (recipe.masterPlugins[0].builtin == "compressor");
+        REQUIRE (recipe.masterPlugins[0].params.size() == 2);
+        CHECK (recipe.masterPlugins[0].params[0].first == "threshold");
+        CHECK (recipe.masterPlugins[0].params[0].second == doctest::Approx (0.1));
+        CHECK (recipe.masterPlugins[1].builtin == "eq");
+        CHECK (recipe.masterPlugins[1].params.empty());
+    }
+
+    rejects (R"({ "version": 1, "masterPlugins": [ { "builtin": "nope" } ] })",
+             "unknown built-in");
+    rejects (R"({ "version": 1, "masterPlugins": [ { "vendor": "V", "name": "N" } ] })",
+             "master entries take builtin + params only");
+    rejects (R"({ "version": 1, "masterPlugins": [ { "builtin": "compressor", "optional": true } ] })",
+             "master entries take builtin + params only");
+    rejects (R"({ "version": 1, "masterPlugins": [ { "params": {} } ] })", "missing");
+    rejects (R"({ "version": 1, "masterPlugins": [ { "builtin": "compressor", "params": [] } ] })",
+             "must be an object");
+    rejects (R"({ "version": 1, "masterPlugins": [ { "builtin": "compressor",
+                 "params": { "threshold": "hot" } } ] })", "not a number");
+    rejects (R"({ "version": 1, "masterPlugins": {} })", "must be an array");
+
     // --- built-in effects: `builtin` XOR vendor/name, params only for built-ins ---
     {
         const auto json = R"({ "version": 1,

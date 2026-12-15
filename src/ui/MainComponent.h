@@ -149,7 +149,8 @@ namespace rrs
             (FR-EXP-1/2). Caller must have checked the edit exists and is not
             already rendering. */
         void beginWavExport (const juce::File& file, WavExport::RenderRange range,
-                             const juce::String& statusText);
+                             const juce::String& statusText,
+                             WavExport::Mastering mastering = rrs::defaultMastering());
 
         /** Shows `panel` centred (hiding the other overlay first) or hides it
             when already visible. */
