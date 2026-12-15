@@ -684,6 +684,17 @@ namespace rrs
             {
                 dragTarget = DragTarget::Fader;
                 dragIndex = (int) i;
+
+                // A track with a volume automation curve that is PLAYING back: the
+                // fader trims the curve (the engine re-reads it every block, so a plain
+                // gain change would snap back). Paused / no curve / master: unchanged.
+                faderDragTrimsCurve = ! strip.isMaster && session.isPlaying()
+                                      && ! session.getTrackVolumeAutomation (strip.trackIndex).empty();
+                faderDragBaseDb = strip.isMaster ? session.getMasterGainDb()
+                                                 : session.getTrackGainDb (strip.trackIndex);
+                faderDragAppliedDeltaDb = 0.0f;
+                faderCurveDirty = false;
+
                 mouseDrag (e);
                 return;
             }
@@ -711,10 +722,34 @@ namespace rrs
             const auto t = mixer_layout::faderPosAtY (strip.fader, (float) pos.y);
             const auto db = fader::level.posToDb (t);
 
-            if (strip.isMaster)
+            if (faderDragTrimsCurve)
+            {
+                // INCREMENTAL: the desired total offset is (pointer dB - value at drag
+                // start); only the part not applied yet is sent, so the curve is never
+                // shifted twice.
+                const auto wanted = db - faderDragBaseDb;
+                const auto step = wanted - faderDragAppliedDeltaDb;
+
+                if (std::abs (step) > 0.001f)
+                {
+                    juce::String error;
+
+                    if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
+                                                             /*persist*/ false))
+                    {
+                        faderDragAppliedDeltaDb += step;
+                        faderCurveDirty = true;
+                    }
+                }
+            }
+            else if (strip.isMaster)
+            {
                 session.setMasterGainDb (db);
+            }
             else
+            {
                 session.setTrackGainDb (strip.trackIndex, db);
+            }
         }
         else if (dragTarget == DragTarget::Pan)
         {
@@ -755,6 +790,14 @@ namespace rrs
             trimDragDirty = false;
         }
 
+        // Same rule for a fader drag that trimmed a volume automation curve.
+        if (dragTarget == DragTarget::Fader && faderCurveDirty)
+        {
+            session.save();
+            faderCurveDirty = false;
+        }
+
+        faderDragTrimsCurve = false;
         dragTarget = DragTarget::None;
         dragIndex = -1;
     }

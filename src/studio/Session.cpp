@@ -6686,6 +6686,85 @@ namespace rrs
         return true;
     }
 
+    bool Session::offsetTrackVolumeAutomation (int trackIndex, float deltaDb,
+                                               juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setVolumeAutomationError (error, lastError, "No open session.");
+
+        if (! std::isfinite (deltaDb))
+            return setVolumeAutomationError (error, lastError,
+                                             "The offset is not a finite number.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setVolumeAutomationError (error, lastError, "No such track.");
+
+        auto* parameter = trackVolumeParameter (*track);
+
+        if (parameter == nullptr)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume parameter.");
+
+        auto& curve = parameter->getCurve();
+        const auto count = curve.getNumPoints();
+
+        if (count <= 0)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume automation to trim.");
+
+        // Read every point FIRST (the curve is rewritten in the same transaction).
+        struct ShiftedPoint
+        {
+            te::EditPosition time;
+            float value = 0.0f;
+            float shape = 0.0f;
+        };
+
+        std::vector<ShiftedPoint> shifted;
+        shifted.reserve ((size_t) count);
+
+        for (int i = 0; i < count; ++i)
+        {
+            const auto stored = curve.getPoint (i);
+            const auto db = (double) te::volumeFaderPositionToDB (stored.value)
+                            + (double) deltaDb;
+            const auto clamped = (float) juce::jlimit ((double) minAutomationGainDb,
+                                                       (double) maxAutomationGainDb, db);
+
+            shifted.push_back ({ stored.time,
+                                 te::decibelsToVolumeFaderPosition (clamped),
+                                 stored.curve });
+        }
+
+        auto* um = &edit->getUndoManager();
+
+        // ONE undo step for the trim: clear + add share the transaction.
+        um->beginNewTransaction ("Offset track volume automation");
+        curve.clear (um);
+
+        for (auto& point : shifted)
+            curve.addPoint (point.time, point.value, point.shape, um);
+
+        curve.bypass = false;
+
+        // The fader follows the curve at the playhead right away (the engine reads it
+        // on the next block during playback).
+        parameter->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+
+        if (persist)
+            save();
+
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
     std::vector<Session::VolumeAutomationPoint> Session::getTrackVolumeAutomation (
         int trackIndex) const
     {

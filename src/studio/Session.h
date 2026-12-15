@@ -1187,6 +1187,18 @@ namespace rrs
         /** Removes the track's volume automation curve (one undo step). */
         bool clearTrackVolumeAutomation (int trackIndex, juce::String& error);
 
+        /** TRIMS the track's whole volume automation curve by `deltaDb`: every point
+            moves by the same dB (in fader-position space, clamped to -60..+12 dB) and
+            keeps its time and shape. This is what the mixer FADER does during playback:
+            the engine reads the curve and would otherwise override a plain
+            `setTrackGainDb` on the next block, so the fader "snapped back". ONE undo
+            transaction ("Offset track volume automation"); `persist` (default true)
+            saves the edit - a drag passes false and saves once on release. No curve
+            (0 points), an unknown track or a non-finite delta is refused with `error`
+            (and `lastError`) and changes nothing. */
+        bool offsetTrackVolumeAutomation (int trackIndex, float deltaDb, juce::String& error,
+                                          bool persist = true);
+
         /** The curve as points in seconds with dB back from the fader position. Empty
             when the track has no automation. Read-only. */
         std::vector<VolumeAutomationPoint> getTrackVolumeAutomation (int trackIndex) const;

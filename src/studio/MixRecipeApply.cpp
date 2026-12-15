@@ -658,7 +658,15 @@ namespace rrs::mixrecipe
 
             juce::String error;
 
-            if (! session.setTrackVolumeAutomation (entry.trackIndex - 1, points, error))
+            // An EMPTY points list CLEARS the track's volume automation (a song's scene
+            // without a curve must remove one another song's scene left behind).
+            const auto applied = points.empty()
+                                     ? session.clearTrackVolumeAutomation (entry.trackIndex - 1,
+                                                                           error)
+                                     : session.setTrackVolumeAutomation (entry.trackIndex - 1,
+                                                                         points, error);
+
+            if (! applied)
             {
                 outcome.errors.add ("error: " + where + ": " + error);
                 continue;

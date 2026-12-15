@@ -126,6 +126,17 @@ namespace rrs
             every mouse-move. */
         bool trimDragDirty = false;
 
+        /** FADER drag on a track that has a volume automation curve while the transport
+            is PLAYING: the engine reads the curve and would override a plain
+            `setTrackGainDb` on the next block (the fader "snapped back"), so the drag
+            TRIMS the curve by the pointer's delta instead (Session::
+            offsetTrackVolumeAutomation, incremental from the value the drag started
+            at). One save on mouse-up, like the trim drag. */
+        bool faderDragTrimsCurve = false;
+        float faderDragBaseDb = 0.0f;          ///< fader value when the drag started
+        float faderDragAppliedDeltaDb = 0.0f;  ///< curve offset already applied this drag
+        bool faderCurveDirty = false;          ///< trimmed without saving yet
+
         /** Timestamp of the previous meter update, for dt-based ballistics. */
         double lastMeterMs = 0.0;
 
