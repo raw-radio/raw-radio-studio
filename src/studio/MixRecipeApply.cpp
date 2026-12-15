@@ -124,7 +124,8 @@ namespace rrs::mixrecipe
         return outcome;
     }
 
-    Outcome apply (Session& session, const Recipe& recipe, PluginHost& host)
+    Outcome apply (Session& session, const Recipe& recipe, PluginHost& host,
+                   ApplyOptions options)
     {
         Outcome outcome;
 
@@ -482,13 +483,15 @@ namespace rrs::mixrecipe
 
             bool applied = true;
 
-            if (send.enabled.has_value())
-                applied = session.setCueSendEnabled (trackIndex, cueIndex, *send.enabled)
-                          && applied;
-
+            // Level first: `setCueSendLevelDb` creates a send and enables it, so a
+            // captured DISABLED send must be disabled AFTER the level is restored.
             if (send.levelDb.has_value())
                 applied = session.setCueSendLevelDb (trackIndex, cueIndex,
                                                      (float) *send.levelDb)
+                          && applied;
+
+            if (send.enabled.has_value())
+                applied = session.setCueSendEnabled (trackIndex, cueIndex, *send.enabled)
                           && applied;
 
             if (! applied)
@@ -664,9 +667,12 @@ namespace rrs::mixrecipe
 
         if (outcome.ok)
         {
-            // ONE write for the whole recipe + the audit copy, the normal path.
-            session.save();
-            session.writeMarkerAuditCopy();
+            if (options.persist)
+            {
+                // ONE write for the whole recipe + the audit copy, the normal path.
+                session.save();
+                session.writeMarkerAuditCopy();
+            }
         }
         else if (structuralWrite)
         {

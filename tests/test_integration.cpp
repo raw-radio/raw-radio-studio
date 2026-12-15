@@ -19145,3 +19145,500 @@ TEST_CASE ("GUI path: strip edits mirror into the model and record each channel"
     session.setMonitoringEnabled (false);
     session.close();
 }
+
+//==============================================================================
+// Per-region mix scenes (owner request): Edit is the source of truth (D33), the
+// `<studio>/mix/regions/<markerId>.json` file is an audit copy and `notes.json`
+// is never touched. One undo transaction per operation; undo/redo keep the audit
+// copy in sync; reopen reads the Edit, not the audit copy.
+TEST_CASE ("mix scenes: set/get/clear, undo/redo, audit copy and reopen from the Edit")
+{
+    auto dir = scratchDirectory ("mix-scenes-session");
+    const auto editFile = dir.getChildFile ("Scenes.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    REQUIRE (session.addRegion (0.5, 1.5));
+    const auto regionMarkerId = session.getMarkers().back().markerId;
+    REQUIRE (session.setMarkerName (regionMarkerId, "Song A - Intro"));
+    REQUIRE (session.addMarker (2.0));   // point marker: not a scene target
+    const auto pointMarkerId = session.getMarkers().back().markerId;
+
+    const auto studio = dir.getChildFile ("studio");
+    const auto notesFile = studio.getChildFile ("notes.json");
+    const auto auditDir = studio.getChildFile ("mix").getChildFile ("regions");
+    const auto auditFile = auditDir.getChildFile (juce::String (regionMarkerId) + ".json");
+
+    auto notesSnapshot = [&notesFile]
+    {
+        return notesFile.existsAsFile()
+                   ? notesFile.loadFileAsString() + "|"
+                         + juce::String (notesFile.getLastModificationTime().toMilliseconds())
+                   : juce::String ("<missing>");
+    };
+
+    const auto notesBefore = notesSnapshot();
+    juce::String error;
+
+    // Only marked regions are listed; no scene yet, and applying one is refused.
+    {
+        const auto scenes = session.getMixScenes();
+        REQUIRE (scenes.size() == 1);
+        CHECK (scenes[0].markerId == regionMarkerId);
+        CHECK (scenes[0].label == "Song A - Intro");
+        CHECK_FALSE (scenes[0].hasScene);
+        CHECK_FALSE (session.applyMixSceneToSession (regionMarkerId, error));
+        CHECK (error.contains ("No mix scene"));
+    }
+
+    const auto scene1 = juce::String (
+        R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": -6.0 } ] })");
+    const auto scene2 = juce::String (
+        R"({ "version": 1, "masterGainDb": -2.5, "tracks": [ { "index": 1, "gainDb": -12.0, "pan": 0.25 } ] })");
+
+    // Bad JSON and a point marker are refused BEFORE any mutation/write.
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        CHECK_FALSE (session.setMixScene (regionMarkerId, "{ nope", error));
+        CHECK (error.isNotEmpty());
+        CHECK_FALSE (session.setMixScene (pointMarkerId, scene1, error));
+        CHECK (error.contains ("No such region"));
+        CHECK (session.getMixSceneRecipeJson (regionMarkerId).isEmpty());
+        CHECK_FALSE (auditFile.existsAsFile());
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (notesSnapshot() == notesBefore);
+    }
+
+    // set -> one save, stored in the Edit, audit copy written, notes untouched.
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.setMixScene (regionMarkerId, scene1, error));
+        INFO (error.toStdString());
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getMixSceneRecipeJson (regionMarkerId) == scene1);
+        REQUIRE (session.getMixScenes().size() == 1);
+        CHECK (session.getMixScenes()[0].hasScene);
+        REQUIRE (auditFile.existsAsFile());
+        CHECK (auditFile.loadFileAsString() == scene1);
+        CHECK (editFile.loadFileAsString().contains ("rrsMixScenes"));
+        CHECK (notesSnapshot() == notesBefore);
+    }
+
+    // undo removes the scene AND the audit copy; redo brings both back.
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId).isEmpty());
+    CHECK_FALSE (session.getMixScenes()[0].hasScene);
+    CHECK_FALSE (auditFile.existsAsFile());
+    CHECK (notesSnapshot() == notesBefore);
+
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId) == scene1);
+    CHECK (auditFile.loadFileAsString() == scene1);
+
+    // Replacing the scene is one step; undo restores BOTH the scene and its copy.
+    REQUIRE (session.setMixScene (regionMarkerId, scene2, error));
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId) == scene2);
+    CHECK (auditFile.loadFileAsString() == scene2);
+    CHECK (notesSnapshot() == notesBefore);
+
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId) == scene1);
+    CHECK (auditFile.loadFileAsString() == scene1);
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId) == scene2);
+    CHECK (auditFile.loadFileAsString() == scene2);
+
+    // clear -> one step + audit file removed; undo/redo round-trip it.
+    REQUIRE (session.clearMixScene (regionMarkerId, error));
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId).isEmpty());
+    CHECK_FALSE (auditFile.existsAsFile());
+    CHECK (notesSnapshot() == notesBefore);
+
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId) == scene2);
+    CHECK (auditFile.loadFileAsString() == scene2);
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (regionMarkerId).isEmpty());
+    CHECK_FALSE (auditFile.existsAsFile());
+    CHECK (notesSnapshot() == notesBefore);
+    REQUIRE (session.undo());
+
+    session.close();
+
+    // Reopen reads the Edit, NOT the audit copy: corrupt the copy first.
+    REQUIRE (auditFile.existsAsFile());
+    REQUIRE (auditFile.replaceWithText ("not a recipe at all"));
+
+    {
+        AudioEngine reopenedAudio (false);
+        Session reopened (reopenedAudio);
+        REQUIRE (reopened.open (editFile));
+
+        CHECK (reopened.getMixSceneRecipeJson (regionMarkerId) == scene2);
+        REQUIRE (reopened.getMixScenes().size() == 1);
+        CHECK (reopened.getMixScenes()[0].hasScene);
+
+        // Re-storing the same JSON is a no-op that repairs the audit copy.
+        juce::String reopenError;
+        REQUIRE (reopened.setMixScene (regionMarkerId, scene2, reopenError));
+        CHECK (auditFile.loadFileAsString() == scene2);
+
+        const auto notesBeforeClear = notesSnapshot();
+        REQUIRE (reopened.clearMixScene (regionMarkerId, reopenError));
+        CHECK (reopened.getMixSceneRecipeJson (regionMarkerId).isEmpty());
+        CHECK_FALSE (auditFile.existsAsFile());
+        CHECK (notesSnapshot() == notesBeforeClear);
+
+        reopened.close();
+    }
+}
+
+// `captureMixStateAsRecipeJson` -> `MixRecipeApply` must restore the mix fields the
+// recipe schema can express: faders/pans/mute/solo, sends, buses/return gain, track
+// and master built-ins with parameters, volume automation and master gain.
+TEST_CASE ("mix scenes: captureMixStateAsRecipeJson restores the mix through apply")
+{
+    auto dir = scratchDirectory ("mix-scenes-capture");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Capture.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("A.wav"), 48000.0, 0.5, 0.5f, 440.0);
+    auto toneB = writeSineWav (dir.getChildFile ("B.wav"), 48000.0, 0.5, 0.25f, 880.0);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    const int trackA = 1;   // importAudioFile adds a track after the default input track
+    const int trackB = 2;
+    juce::String error;
+
+    REQUIRE (session.setTrackGainDb (trackA, -6.0f));
+    REQUIRE (session.setTrackPan (trackA, -0.5f));
+    REQUIRE (session.setTrackMute (trackA, true));
+    REQUIRE (session.setTrackSolo (trackA, true));
+    REQUIRE (session.setTrackGainDb (trackB, -12.0f));
+    REQUIRE (session.setTrackPan (trackB, 0.25f));
+    REQUIRE (session.setMasterGainDb (-3.0f));
+
+    REQUIRE (session.createCueMix ("Reverb") == 0);
+    const auto cue = session.getCueMix (0);
+    const int returnTrack = cue.returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+    REQUIRE (session.setTrackGainDb (returnTrack, -9.0f));
+
+    REQUIRE (session.insertBuiltinPlugin (trackA, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (returnTrack, "reverb", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    auto chooseParam = [&] (const std::vector<Session::BuiltinParameterInfo>& catalogue)
+    {
+        for (auto& info : catalogue)
+            if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+                return info;
+
+        return Session::BuiltinParameterInfo {};
+    };
+
+    const auto trackParam = chooseParam (session.getBuiltinPluginParameters (trackA, 0));
+    REQUIRE (trackParam.paramID.isNotEmpty());
+    const auto trackParamValue = trackParam.minValue + 0.37f * (trackParam.maxValue - trackParam.minValue);
+    REQUIRE (session.setBuiltinPluginParameter (trackA, 0, trackParam.paramID, trackParamValue, error));
+
+    const auto busParam = chooseParam (session.getBuiltinPluginParameters (returnTrack, 0));
+    REQUIRE (busParam.paramID.isNotEmpty());
+    const auto busParamValue = busParam.minValue + 0.61f * (busParam.maxValue - busParam.minValue);
+    REQUIRE (session.setBuiltinPluginParameter (returnTrack, 0, busParam.paramID, busParamValue, error));
+
+    const auto masterParam = chooseParam (session.getMasterBuiltinPluginParameters (0));
+    REQUIRE (masterParam.paramID.isNotEmpty());
+    const auto masterParamValue = masterParam.minValue + 0.45f * (masterParam.maxValue - masterParam.minValue);
+    REQUIRE (session.setMasterBuiltinPluginParameter (0, masterParam.paramID, masterParamValue, error));
+
+    REQUIRE (session.setCueSendLevelDb (trackB, 0, -12.0f));
+    REQUIRE (session.setCueSendEnabled (trackB, 0, true));
+    REQUIRE (session.setCueSendLevelDb (trackA, 0, -7.5f));
+    REQUIRE (session.setCueSendEnabled (trackA, 0, false));
+
+    const std::vector<Session::VolumeAutomationPoint> automation {
+        { 0.0, -3.0f, 0.0f }, { 1.0, -9.0f, 0.2f } };
+    REQUIRE (session.setTrackVolumeAutomation (trackA, automation, error));
+
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    INFO (error.toStdString());
+
+    // The snapshot is itself a strict MixRecipe document.
+    rrs::mixrecipe::Recipe parsed;
+    juce::String parseError;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), parsed, parseError));
+    INFO (parseError.toStdString());
+    REQUIRE (parsed.buses.size() == 1);
+    CHECK (parsed.buses[0].name == "Reverb");
+    REQUIRE (parsed.sends.size() == 2);
+    REQUIRE (parsed.automation.size() == 1);
+    REQUIRE (parsed.masterPlugins.size() == 1);
+
+    // Scramble everything the snapshot covers...
+    REQUIRE (session.setTrackGainDb (trackA, 0.0f));
+    REQUIRE (session.setTrackPan (trackA, 0.8f));
+    REQUIRE (session.setTrackMute (trackA, false));
+    REQUIRE (session.setTrackSolo (trackA, false));
+    REQUIRE (session.setTrackGainDb (trackB, 0.0f));
+    REQUIRE (session.setTrackPan (trackB, -0.2f));
+    REQUIRE (session.setMasterGainDb (0.0f));
+    REQUIRE (session.setTrackGainDb (returnTrack, 0.0f));
+    REQUIRE (session.setBuiltinPluginParameter (trackA, 0, trackParam.paramID, trackParam.maxValue, error));
+    REQUIRE (session.setBuiltinPluginParameter (returnTrack, 0, busParam.paramID, busParam.minValue, error));
+    REQUIRE (session.setMasterBuiltinPluginParameter (0, masterParam.paramID, masterParam.maxValue, error));
+    REQUIRE (session.setCueSendLevelDb (trackB, 0, -100.0f));
+    REQUIRE (session.setCueSendEnabled (trackB, 0, false));
+    REQUIRE (session.setCueSendLevelDb (trackA, 0, -100.0f));
+    REQUIRE (session.setCueSendEnabled (trackA, 0, false));
+    REQUIRE (session.clearTrackVolumeAutomation (trackA, error));
+
+    // ... then apply the snapshot: every captured field comes back.
+    REQUIRE (session.applyMixRecipeJsonToSession (captured, error, /*persist*/ true));
+    INFO (error.toStdString());
+
+    // The volume curve's first point (-3 dB at t=0) drives the fader after apply,
+    // so the captured fader gain (-3 at capture time) is what comes back here; the
+    // plain fader restore is checked on trackB below.
+    CHECK (session.getTrackGainDb (trackA) == doctest::Approx (-3.0f).epsilon (0.01));
+    CHECK (session.getTrackPan (trackA) == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (session.isTrackMuted (trackA));
+    CHECK (session.isTrackSolo (trackA));
+    CHECK (session.getTrackGainDb (trackB) == doctest::Approx (-12.0f).epsilon (0.01));
+    CHECK (session.getTrackPan (trackB) == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (session.getMasterGainDb() == doctest::Approx (-3.0f).epsilon (0.01));
+    CHECK (session.getTrackGainDb (returnTrack) == doctest::Approx (-9.0f).epsilon (0.01));
+
+    CHECK (session.getNumCueMixes() == 1);
+    CHECK (session.getTrackBuiltinPlugins (trackA).size() == 1);
+    CHECK (session.getTrackBuiltinPlugins (returnTrack).size() == 1);
+    CHECK (session.getMasterBuiltinPlugins().size() == 1);
+
+    CHECK (session.isCueSendEnabled (trackB, 0));
+    CHECK (session.getCueSendLevelDb (trackB, 0) == doctest::Approx (-12.0f).epsilon (0.01));
+    CHECK_FALSE (session.isCueSendEnabled (trackA, 0));
+    CHECK (session.getCueSendLevelDb (trackA, 0) == doctest::Approx (-7.5f).epsilon (0.01));
+
+    auto findParamValue = [] (const std::vector<Session::BuiltinParameterInfo>& catalogue,
+                              const juce::String& id)
+    {
+        for (auto& info : catalogue)
+            if (info.paramID == id)
+                return info.currentValue;
+
+        return -9999.0f;
+    };
+
+    CHECK (findParamValue (session.getBuiltinPluginParameters (trackA, 0), trackParam.paramID)
+           == doctest::Approx (trackParamValue).epsilon (0.001));
+    CHECK (findParamValue (session.getBuiltinPluginParameters (returnTrack, 0), busParam.paramID)
+           == doctest::Approx (busParamValue).epsilon (0.001));
+    CHECK (findParamValue (session.getMasterBuiltinPluginParameters (0), masterParam.paramID)
+           == doctest::Approx (masterParamValue).epsilon (0.001));
+
+    const auto restoredCurve = session.getTrackVolumeAutomation (trackA);
+    REQUIRE (restoredCurve.size() == 2);
+    CHECK (restoredCurve[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (restoredCurve[0].gainDb == doctest::Approx (-3.0f).epsilon (0.01));
+    CHECK (restoredCurve[1].timeSeconds == doctest::Approx (1.0));
+    CHECK (restoredCurve[1].gainDb == doctest::Approx (-9.0f).epsilon (0.01));
+    CHECK (restoredCurve[1].curve == doctest::Approx (0.2f).epsilon (0.001));
+
+    session.close();
+}
+
+// Region export applies the region's scene transiently, reports it in the render
+// report, changes the rendered level, and restores the base mix afterwards - on
+// success AND on a failing render (RAII).
+TEST_CASE ("mix scenes: region render applies the scene and restores the base mix")
+{
+    auto dir = scratchDirectory ("mix-scenes-render");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Render.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (audioTrack >= 1);
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+    REQUIRE (session.setMarkerName (regionId, "Song A - Intro"));
+
+    const auto sceneJson = juce::String ("{ \"version\": 1, \"tracks\": [ { \"index\": ")
+                            + juce::String (audioTrack + 1)
+                            + ", \"gainDb\": -12.0 } ] }";
+    juce::String error;
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+    REQUIRE (session.getTrackGainDb (audioTrack) == doctest::Approx (0.0f));
+    REQUIRE (session.getMasterGainDb() == doctest::Approx (0.0f));
+
+    const auto withScene = rrs::regionexport::exportMarkedRegions (
+        session, dir.getChildFile ("with-scene"));
+
+    for (auto& line : withScene.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (withScene.errors.isEmpty());
+    REQUIRE (withScene.written.size() == 1);
+
+    const auto& doneWith = withScene.written.front();
+    CHECK (doneWith.hasScene);
+    CHECK (doneWith.sceneId == regionId);
+    CHECK (doneWith.sceneLabel == "Song A - Intro");
+
+    // .report.json carries the scene identity.
+    const auto reportFile = rrs::WavExport::reportFileFor (doneWith.plan.destination);
+    REQUIRE (reportFile.existsAsFile());
+
+    {
+        const auto report = juce::JSON::parse (reportFile.loadFileAsString());
+        REQUIRE (report.getDynamicObject() != nullptr);
+        auto* scene = report.getDynamicObject()->getProperty ("scene").getDynamicObject();
+        REQUIRE (scene != nullptr);
+        CHECK ((int) scene->getProperty ("id") == regionId);
+        CHECK (scene->getProperty ("label").toString() == "Song A - Intro");
+    }
+
+    // State restored after the render; the scene itself is still stored.
+    CHECK (session.getTrackGainDb (audioTrack) == doctest::Approx (0.0f).epsilon (0.01));
+    CHECK (session.getMixSceneRecipeJson (regionId) == sceneJson);
+
+    const auto withoutScene = rrs::regionexport::exportMarkedRegions (
+        session, dir.getChildFile ("no-scene"), {}, -1, {}, /*applyScenes*/ false);
+
+    for (auto& line : withoutScene.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (withoutScene.errors.isEmpty());
+    REQUIRE (withoutScene.written.size() == 1);
+    CHECK_FALSE (withoutScene.written.front().hasScene);
+
+    {
+        const auto reportFileNo = rrs::WavExport::reportFileFor (
+            withoutScene.written.front().plan.destination);
+        const auto report = juce::JSON::parse (reportFileNo.loadFileAsString());
+        REQUIRE (report.getDynamicObject() != nullptr);
+        CHECK_FALSE (report.getDynamicObject()->hasProperty ("scene"));
+    }
+
+    const auto rmsWith = readWavRms (doneWith.plan.destination);
+    const auto rmsWithout = readWavRms (withoutScene.written.front().plan.destination);
+    INFO ("rms with scene " << rmsWith << ", without " << rmsWithout);
+    REQUIRE (rmsWithout > 0.05);
+    CHECK (rmsWith > rmsWithout * 0.1);
+    CHECK (rmsWith < rmsWithout * 0.5);
+
+    // A FAILED render (timeout budget 0) still restores the base mix.
+    const auto failed = rrs::regionexport::exportMarkedRegions (
+        session, dir.getChildFile ("failed-scene"), {}, /*timeoutMs*/ 0);
+    CHECK_FALSE (failed.errors.isEmpty());
+    CHECK (session.getTrackGainDb (audioTrack) == doctest::Approx (0.0f).epsilon (0.01));
+
+    session.close();
+}
+
+// `scenes[]` in a recipe document are saved into the Edit as region scenes but are
+// NOT applied to the session by the base recipe apply (the CLI `--apply-mix` path).
+TEST_CASE ("mix scenes: recipe scenes are saved, but do not change the base mix")
+{
+    auto dir = scratchDirectory ("mix-scenes-recipe");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Recipe.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.addRegion (0.1, 0.4));
+    REQUIRE (session.addRegion (0.5, 0.8));
+    const auto markersBefore = session.getMarkers();
+    REQUIRE (markersBefore.size() == 2);
+    REQUIRE (session.setMarkerName (markersBefore[0].markerId, "Song A - Intro"));
+    REQUIRE (session.setMarkerName (markersBefore[1].markerId, "Song B - Verse"));
+    const auto markers = session.getMarkers();
+
+    std::vector<rrs::mixrecipe::SceneRegion> sceneRegions;
+
+    for (auto& marker : markers)
+        if (marker.isRegion)
+            sceneRegions.push_back ({ marker.markerId, marker.name });
+
+    const auto doc = juce::String (R"({
+        "version": 1,
+        "masterGainDb": -2.0,
+        "tracks": [ { "index": 1, "gainDb": -3.0 } ],
+        "scenes": [
+            { "region": 1,
+              "scene": { "version": 1, "tracks": [ { "index": 1, "gainDb": -20.0 } ] } },
+            { "region": "Song B - Verse",
+              "scene": { "version": 1, "masterGainDb": -10.0 } }
+        ]
+    })");
+
+    rrs::mixrecipe::Recipe recipe;
+    juce::String parseError;
+    REQUIRE (rrs::mixrecipe::parse (doc, session.getNumAudioTracks(), recipe, parseError,
+                                    sceneRegions));
+    INFO (parseError.toStdString());
+    REQUIRE (recipe.scenes.size() == 2);
+
+    rrs::PluginHost host (audio.engine());
+    const auto base = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : base.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (base.ok);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-3.0f).epsilon (0.01));
+    CHECK (session.getMasterGainDb() == doctest::Approx (-2.0f).epsilon (0.01));
+
+    // Applying the base recipe did not save the scenes or apply them.
+    for (auto& info : session.getMixScenes())
+        CHECK_FALSE (info.hasScene);
+
+    // The CLI then stores each scene (Edit + audit); the base mix is untouched.
+    juce::String error;
+
+    for (auto& scene : recipe.scenes)
+        REQUIRE (session.setMixScene (scene.markerId, scene.sceneJson, error));
+
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-3.0f).epsilon (0.01));
+    CHECK (session.getMasterGainDb() == doctest::Approx (-2.0f).epsilon (0.01));
+    CHECK (session.getMixSceneRecipeJson (sceneRegions[0].markerId).contains ("-20"));
+    CHECK (session.getMixSceneRecipeJson (sceneRegions[1].markerId).contains ("-10"));
+
+    const auto scenes = session.getMixScenes();
+    REQUIRE (scenes.size() == 2);
+
+    for (auto& info : scenes)
+        CHECK (info.hasScene);
+
+    const auto auditDir = dir.getChildFile ("studio").getChildFile ("mix").getChildFile ("regions");
+
+    for (auto& region : sceneRegions)
+        CHECK (auditDir.getChildFile (juce::String (region.markerId) + ".json").existsAsFile());
+
+    // Repeating the base apply + scenes converges: same base, scenes replaced.
+    const auto second = rrs::mixrecipe::apply (session, recipe, host);
+    REQUIRE (second.ok);
+    CHECK (second.buses == base.buses);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-3.0f).epsilon (0.01));
+    CHECK (session.getMasterGainDb() == doctest::Approx (-2.0f).epsilon (0.01));
+
+    for (auto& scene : recipe.scenes)
+        REQUIRE (session.setMixScene (scene.markerId, scene.sceneJson, error));
+
+    CHECK (session.getMixScenes()[0].hasScene);
+    CHECK (session.getMixScenes()[1].hasScene);
+
+    session.close();
+}

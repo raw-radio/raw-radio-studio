@@ -20,8 +20,10 @@ explicit SKIP); 1 = a check failed. Used by CTest on the build machines;
 requires only the pinned Python 3 standard library.
 """
 
+import glob
 import hashlib
 import json
+import math
 import os
 import struct
 import subprocess
@@ -30,17 +32,27 @@ import tempfile
 import wave
 
 
-def write_mono_wav(path: str, seconds: float = 0.1, sample_rate: int = 48000) -> None:
+def write_mono_wav(path: str, seconds: float = 0.1, sample_rate: int = 48000,
+                   sine: bool = False) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     frames = int(seconds * sample_rate)
     with wave.open(path, "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(3)  # 24-bit, the cm format
         handle.setframerate(sample_rate)
-        handle.writeframes(struct.pack("<i", 0)[:3] * frames)
+
+        if not sine:
+            handle.writeframes(struct.pack("<i", 0)[:3] * frames)
+            return
+
+        data = bytearray()
+        for index in range(frames):
+            sample = int(0.25 * 8388607 * math.sin(2.0 * math.pi * 440.0 * index / sample_rate))
+            data += struct.pack("<i", sample)[:3]
+        handle.writeframes(bytes(data))
 
 
-def write_project(root: str, roles) -> str:
+def write_project(root: str, roles, frames: int = 4800, sine: bool = False) -> str:
     tracks = os.path.join(root, "raw", "tracks")
     os.makedirs(tracks, exist_ok=True)
 
@@ -49,7 +61,7 @@ def write_project(root: str, roles) -> str:
 
     for index, role in enumerate(roles, start=1):
         filename = f"{index:02d}_{role}.wav"
-        write_mono_wav(os.path.join(tracks, filename))
+        write_mono_wav(os.path.join(tracks, filename), seconds=frames / 48000.0, sine=sine)
         channels.append(
             {
                 "index": index,
@@ -65,8 +77,8 @@ def write_project(root: str, roles) -> str:
                 "path": f"audiofiles/{filename}",
                 "format": "wav",
                 "dataOffset": 0,
-                "frames": 4800,
-                "bytes": 14400,
+                "frames": frames,
+                "bytes": frames * 3,
             }
         )
 
@@ -395,6 +407,208 @@ def check_headless_authoring(binary: str, tmp: str) -> int:
     return 0
 
 
+def wav_rms(path: str) -> float:
+    with wave.open(path, "rb") as handle:
+        frames = handle.getnframes()
+        data = handle.readframes(frames)
+
+    count = len(data) // 3
+    total = 0.0
+
+    for index in range(count):
+        value = int.from_bytes(data[index * 3:index * 3 + 3], "little", signed=True)
+        total += float(value) * float(value)
+
+    return math.sqrt(total / max(1, count))
+
+
+def check_mix_scenes(binary: str, tmp: str) -> int:
+    """CLI smoke for region mix scenes: `--apply-mix` saves `scenes[]` (Edit +
+    audit copy, base untouched), `--export-regions` applies the scene, `--no-scenes`
+    ignores it."""
+    root = os.path.join(tmp, "mix-scenes-project")
+    write_project(root, ["mic_1"], frames=24000, sine=True)
+    raw_before = sha256_tree(os.path.join(root, "raw"))
+
+    mix_path = os.path.join(tmp, "mix-scenes.json")
+    with open(mix_path, "w", encoding="utf-8") as handle:
+        json.dump({
+            "version": 1,
+            "tracks": [{"index": 1, "gainDb": 0.0}],
+            "scenes": [{
+                "region": 1,
+                "scene": {"version": 1, "tracks": [{"index": 1, "gainDb": -12.0}]},
+            }],
+        }, handle)
+
+    applied = subprocess.run(
+        [binary, "--open-project", root, "--apply-mix", mix_path],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if applied.returncode != 0:
+        print(f"mix scenes: --apply-mix expected exit 0, got {applied.returncode}", file=sys.stderr)
+        print(applied.stdout, applied.stderr, file=sys.stderr)
+        return 1
+    if "mix scenes saved: 1" not in applied.stdout:
+        print("mix scenes: --apply-mix did not save the scene", file=sys.stderr)
+        print(applied.stdout, applied.stderr, file=sys.stderr)
+        return 1
+
+    studio = os.path.join(root, "studio")
+    edit_path = os.path.join(studio, "session.tracktionedit")
+    audit_dir = os.path.join(studio, "mix", "regions")
+
+    if not os.path.isfile(edit_path):
+        print("mix scenes: no studio edit after --apply-mix", file=sys.stderr)
+        return 1
+
+    with open(edit_path, encoding="utf-8") as handle:
+        edit_text = handle.read()
+
+    if "rrsMixScenes" not in edit_text or "-12" not in edit_text:
+        print("mix scenes: scene not stored in the Edit", file=sys.stderr)
+        return 1
+
+    audit_files = sorted(glob.glob(os.path.join(audit_dir, "*.json")))
+
+    if len(audit_files) != 1:
+        print(f"mix scenes: expected 1 audit file, got {audit_files}", file=sys.stderr)
+        return 1
+
+    with open(audit_files[0], encoding="utf-8") as handle:
+        audit_scene = json.load(handle)
+
+    if audit_scene.get("version") != 1 or not audit_scene.get("tracks"):
+        print(f"mix scenes: unexpected audit recipe {audit_scene}", file=sys.stderr)
+        return 1
+
+    if sha256_tree(os.path.join(root, "raw")) != raw_before:
+        print("mix scenes: --apply-mix changed the raw cm project", file=sys.stderr)
+        return 1
+
+    with_scene = subprocess.run(
+        [binary, "--open-project", root, "--export-regions", "out-with-scene",
+         "--plain-render"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp,
+    )
+    if with_scene.returncode != 0:
+        print(f"mix scenes: --export-regions expected exit 0, got {with_scene.returncode}",
+              file=sys.stderr)
+        print(with_scene.stdout, with_scene.stderr, file=sys.stderr)
+        return 1
+    if "scene:" not in with_scene.stdout:
+        print("mix scenes: --export-regions did not report the applied scene", file=sys.stderr)
+        print(with_scene.stdout, with_scene.stderr, file=sys.stderr)
+        return 1
+
+    reports_with = sorted(glob.glob(os.path.join(tmp, "out-with-scene", "*.report.json")))
+    wavs_with = sorted(glob.glob(os.path.join(tmp, "out-with-scene", "*.wav")))
+
+    if len(reports_with) != 1 or len(wavs_with) != 1:
+        print(f"mix scenes: expected one rendered region, got {wavs_with} / {reports_with}",
+              file=sys.stderr)
+        return 1
+
+    with open(reports_with[0], encoding="utf-8") as handle:
+        report_with = json.load(handle)
+
+    scene = report_with.get("scene") or {}
+
+    if not scene.get("id") or scene.get("label") != "Song A":
+        print(f"mix scenes: report missing scene id/label: {report_with}", file=sys.stderr)
+        return 1
+
+    without_scene = subprocess.run(
+        [binary, "--open-project", root, "--export-regions", "out-no-scene",
+         "--plain-render", "--no-scenes"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp,
+    )
+    if without_scene.returncode != 0:
+        print(f"mix scenes: --no-scenes expected exit 0, got {without_scene.returncode}",
+              file=sys.stderr)
+        print(without_scene.stdout, without_scene.stderr, file=sys.stderr)
+        return 1
+    if "scene:" in without_scene.stdout:
+        print("mix scenes: --no-scenes still reported a scene", file=sys.stderr)
+        print(without_scene.stdout, file=sys.stderr)
+        return 1
+
+    reports_without = sorted(glob.glob(os.path.join(tmp, "out-no-scene", "*.report.json")))
+    wavs_without = sorted(glob.glob(os.path.join(tmp, "out-no-scene", "*.wav")))
+
+    if len(reports_without) != 1 or len(wavs_without) != 1:
+        print(f"mix scenes: expected one --no-scenes render, got {wavs_without}",
+              file=sys.stderr)
+        return 1
+
+    with open(reports_without[0], encoding="utf-8") as handle:
+        report_without = json.load(handle)
+
+    if "scene" in report_without:
+        print(f"mix scenes: --no-scenes report carried a scene: {report_without}", file=sys.stderr)
+        return 1
+
+    rms_with = wav_rms(wavs_with[0])
+    rms_without = wav_rms(wavs_without[0])
+
+    if rms_without <= 0.0 or rms_with >= rms_without * 0.5:
+        print(f"mix scenes: scene did not lower the render (with={rms_with}, without={rms_without})",
+              file=sys.stderr)
+        return 1
+
+    # `--export-stems --region` applies the scene too (and prints it), while
+    # `--no-scenes` ignores it.
+    stems_with = subprocess.run(
+        [binary, "--open-project", root, "--export-stems", "stems-with", "--region", "1"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        cwd=tmp,
+    )
+    if stems_with.returncode != 0 or "scene:" not in stems_with.stdout:
+        print(f"mix scenes: --export-stems with scene failed ({stems_with.returncode})",
+              file=sys.stderr)
+        print(stems_with.stdout, stems_with.stderr, file=sys.stderr)
+        return 1
+
+    stems_without = subprocess.run(
+        [binary, "--open-project", root, "--export-stems", "stems-without", "--region", "1",
+         "--no-scenes"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        cwd=tmp,
+    )
+    if stems_without.returncode != 0 or "scene:" in stems_without.stdout:
+        print(f"mix scenes: --export-stems --no-scenes failed ({stems_without.returncode})",
+              file=sys.stderr)
+        print(stems_without.stdout, stems_without.stderr, file=sys.stderr)
+        return 1
+
+    stem_with = sorted(glob.glob(os.path.join(tmp, "stems-with", "*.wav")))
+    stem_without = sorted(glob.glob(os.path.join(tmp, "stems-without", "*.wav")))
+
+    if len(stem_with) != 1 or len(stem_without) != 1:
+        print(f"mix scenes: unexpected stems files {stem_with} / {stem_without}",
+              file=sys.stderr)
+        return 1
+
+    if wav_rms(stem_with[0]) >= wav_rms(stem_without[0]) * 0.5:
+        print("mix scenes: stems scene did not lower the stem",
+              file=sys.stderr)
+        return 1
+
+    return 0
+
+
 def check_region_end_verify(binary: str, tmp: str) -> int:
     """M2: a region whose manifest `endFrame` disagrees with the engine must FAIL.
 
@@ -457,7 +671,7 @@ def main() -> int:
         print("usage: check_open_project_verify.py <raw-radio-studio binary>", file=sys.stderr)
         return 2
 
-    binary = sys.argv[1]
+    binary = os.path.abspath(sys.argv[1])
 
     # Some configurations build only the console test binaries (e.g. a
     # tests-only ASan gate). This test exercises the *application* binary, so a
@@ -512,6 +726,13 @@ def main() -> int:
 
         # M2: a region whose end does not match the engine fails verification.
         status = check_region_end_verify(binary, tmp)
+
+        if status != 0:
+            return status
+
+        # Region mix scenes CLI smoke: apply-mix saves, export applies, --no-scenes
+        # ignores the scene.
+        status = check_mix_scenes(binary, tmp)
 
         if status != 0:
             return status

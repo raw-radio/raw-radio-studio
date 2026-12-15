@@ -37,7 +37,9 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <memory>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace rrs::mixrecipe
@@ -126,6 +128,26 @@ namespace rrs::mixrecipe
     };
 
     /** The parsed recipe. */
+    struct Recipe;
+
+    /** One marked region a recipe's `scenes[]` entry may target: the engine marker
+        id plus the label `region` may match by exact text. The caller passes these
+        in timeline order; a numeric `region` is its 1-based position in this list. */
+    struct SceneRegion
+    {
+        int markerId = 0;
+        juce::String label;
+    };
+
+    /** One `scenes[]` entry: a region selector plus a parsed MixRecipe body. */
+    struct SceneEntry
+    {
+        juce::String region;      ///< the selector as written (number or label)
+        int markerId = 0;         ///< resolved region marker id
+        juce::String sceneJson;   ///< compact JSON of `scene` (validated)
+        std::shared_ptr<Recipe> scene; ///< parsed scene body
+    };
+
     struct Recipe
     {
         int version = 0;
@@ -139,6 +161,13 @@ namespace rrs::mixrecipe
         /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8). No external
             plugins on the master in v1, so only `builtin` + `params` exist here. */
         std::vector<PluginRef> masterPlugins;
+
+        /** Optional `scenes[]`: per-region mix scenes carried in a full recipe
+            document. They are NOT applied by `MixRecipeApply::apply` — the CLI
+            saves them into the Edit as region scenes. A scene body cannot itself
+            contain `scenes` (strict). Two entries naming the same region (by number
+            or label) are a validation error (duplicates are refused, not merged). */
+        std::vector<SceneEntry> scenes;
     };
 
     /** Empty when `entry` is usable on a session with `numAudioTracks` tracks, else
@@ -199,6 +228,11 @@ namespace rrs::mixrecipe
             for (auto& reference : bus.plugins)
                 if (! reference.isBuiltin())
                     return true;
+
+        // A scene body naming an external plugin needs the same scan.
+        for (auto& scene : recipe.scenes)
+            if (scene.scene != nullptr && needsPluginScan (*scene.scene))
+                return true;
 
         return false;
     }
@@ -400,11 +434,199 @@ namespace rrs::mixrecipe
         return true;
     }
 
-    /** Strictly parses a v1 recipe. `numAudioTracks` is the session's track count the
-        1-based indices are checked against. Returns false with `error` set to
-        "<field>: <what>" (never partially applied — the caller parses first). */
-    inline bool parse (const juce::String& json, int numAudioTracks, Recipe& out,
-                       juce::String& error)
+    /** Serialises a recipe back to compact JSON (the base recipe fields; `scenes[]`
+        is a document wrapper and is not included). Used by `captureMixStateAsRecipeJson`
+        so a captured snapshot always parses through the same strict parser. */
+    inline juce::String toJson (const Recipe& recipe)
+    {
+        auto pluginToVar = [] (const PluginRef& plugin)
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+
+            if (plugin.isBuiltin())
+            {
+                object->setProperty ("builtin", plugin.builtin);
+
+                if (! plugin.params.empty())
+                {
+                    juce::DynamicObject::Ptr params (new juce::DynamicObject());
+
+                    for (auto& [key, value] : plugin.params)
+                        params->setProperty (key, value);
+
+                    object->setProperty ("params", juce::var (params.get()));
+                }
+            }
+            else
+            {
+                object->setProperty ("vendor", plugin.vendor);
+                object->setProperty ("name", plugin.name);
+
+                if (plugin.optional)
+                    object->setProperty ("optional", true);
+            }
+
+            return juce::var (object.get());
+        };
+
+        juce::DynamicObject::Ptr root (new juce::DynamicObject());
+        root->setProperty ("version", recipe.version > 0 ? recipe.version : schemaVersion);
+
+        if (recipe.masterGainDb.has_value())
+            root->setProperty ("masterGainDb", *recipe.masterGainDb);
+
+        if (! recipe.tracks.empty())
+        {
+            juce::Array<juce::var> tracks;
+
+            for (auto& entry : recipe.tracks)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("index", entry.index);
+
+                if (entry.gainDb.has_value())
+                    object->setProperty ("gainDb", *entry.gainDb);
+
+                if (entry.pan.has_value())
+                    object->setProperty ("pan", *entry.pan);
+
+                if (entry.mute.has_value())
+                    object->setProperty ("mute", *entry.mute);
+
+                if (entry.solo.has_value())
+                    object->setProperty ("solo", *entry.solo);
+
+                tracks.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("tracks", juce::var (tracks));
+        }
+
+        if (! recipe.buses.empty())
+        {
+            juce::Array<juce::var> buses;
+
+            for (auto& entry : recipe.buses)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("name", entry.name);
+
+                if (entry.returnGainDb.has_value())
+                    object->setProperty ("returnGainDb", *entry.returnGainDb);
+
+                if (! entry.plugins.empty())
+                {
+                    juce::Array<juce::var> plugins;
+
+                    for (auto& plugin : entry.plugins)
+                        plugins.add (pluginToVar (plugin));
+
+                    object->setProperty ("plugins", juce::var (plugins));
+                }
+
+                buses.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("buses", juce::var (buses));
+        }
+
+        if (! recipe.sends.empty())
+        {
+            juce::Array<juce::var> sends;
+
+            for (auto& entry : recipe.sends)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("trackIndex", entry.trackIndex);
+                object->setProperty ("bus", entry.bus);
+
+                if (entry.levelDb.has_value())
+                    object->setProperty ("levelDb", *entry.levelDb);
+
+                if (entry.enabled.has_value())
+                    object->setProperty ("enabled", *entry.enabled);
+
+                sends.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("sends", juce::var (sends));
+        }
+
+        if (! recipe.plugins.empty())
+        {
+            juce::Array<juce::var> plugins;
+
+            for (auto& entry : recipe.plugins)
+            {
+                auto pluginVar = pluginToVar (entry.plugin);
+                auto* object = pluginVar.getDynamicObject();
+                object->setProperty ("trackIndex", entry.trackIndex);
+                plugins.add (pluginVar);
+            }
+
+            root->setProperty ("plugins", juce::var (plugins));
+        }
+
+        if (! recipe.automation.empty())
+        {
+            juce::Array<juce::var> automation;
+
+            for (auto& entry : recipe.automation)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("trackIndex", entry.trackIndex);
+
+                juce::Array<juce::var> points;
+
+                for (auto& point : entry.points)
+                {
+                    juce::DynamicObject::Ptr pointObject (new juce::DynamicObject());
+                    pointObject->setProperty ("time", point.timeSeconds);
+                    pointObject->setProperty ("db", point.gainDb);
+                    pointObject->setProperty ("curve", point.curve);
+                    points.add (juce::var (pointObject.get()));
+                }
+
+                object->setProperty ("points", juce::var (points));
+                automation.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("automation", juce::var (automation));
+        }
+
+        if (! recipe.masterPlugins.empty())
+        {
+            juce::Array<juce::var> masterPlugins;
+
+            for (auto& reference : recipe.masterPlugins)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("builtin", reference.builtin);
+
+                if (! reference.params.empty())
+                {
+                    juce::DynamicObject::Ptr params (new juce::DynamicObject());
+
+                    for (auto& [key, value] : reference.params)
+                        params->setProperty (key, value);
+
+                    object->setProperty ("params", juce::var (params.get()));
+                }
+
+                masterPlugins.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("masterPlugins", juce::var (masterPlugins));
+        }
+
+        return juce::JSON::toString (juce::var (root.get()), false);
+    }
+
+    /** Strictly parses a v1 recipe (internal entry point with a switch for nested
+        `scenes` inside a scene body). */
+    inline bool parseImpl (const juce::String& json, int numAudioTracks, Recipe& out,
+                           juce::String& error,
+                           const std::vector<SceneRegion>& regions, bool allowScenes)
     {
         out = Recipe {};
         error.clear();
@@ -415,11 +637,16 @@ namespace rrs::mixrecipe
         if (root == nullptr)
             return detail::setError (error, {}, "the recipe must be a JSON object");
 
-        if (auto unknown = detail::firstUnknownKey (*root,
-                                                    { "version", "masterGainDb", "tracks",
-                                                      "buses", "sends", "plugins",
-                                                      "automation", "masterPlugins" });
-            unknown.isNotEmpty())
+        const auto unknown = allowScenes
+            ? detail::firstUnknownKey (*root,
+                                       { "version", "masterGainDb", "tracks", "buses",
+                                         "sends", "plugins", "automation", "masterPlugins",
+                                         "scenes" })
+            : detail::firstUnknownKey (*root,
+                                       { "version", "masterGainDb", "tracks", "buses",
+                                         "sends", "plugins", "automation", "masterPlugins" });
+
+        if (unknown.isNotEmpty())
             return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
 
         int version = 0;
@@ -883,6 +1110,136 @@ namespace rrs::mixrecipe
             }
         }
 
+        // --- scenes (document wrapper: per-region scene bodies) -------------------
+        if (allowScenes && root->hasProperty ("scenes"))
+        {
+            const auto scenes = root->getProperty ("scenes");
+
+            if (const auto* array = scenes.getArray())
+            {
+                std::set<int> seenMarkerIds;
+
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("scenes", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object, { "region", "scene" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    if (! object->hasProperty ("region"))
+                        return detail::setError (error, where + ".region",
+                                                 "missing (a 1-based region number or an exact label)");
+
+                    const auto regionValue = object->getProperty ("region");
+                    int markerId = 0;
+                    juce::String regionText;
+
+                    if (regionValue.isString())
+                    {
+                        const auto wanted = regionValue.toString().trim();
+                        regionText = wanted;
+
+                        if (wanted.isEmpty())
+                            return detail::setError (error, where + ".region",
+                                                     "missing or empty");
+
+                        for (auto& region : regions)
+                            if (region.label.trim() == wanted)
+                            {
+                                markerId = region.markerId;
+                                break;
+                            }
+
+                        if (markerId == 0)
+                            return detail::setError (error, where + ".region",
+                                                     "unknown region \"" + wanted + "\"");
+                    }
+                    else
+                    {
+                        int index = 0;
+
+                        if (! detail::readInteger (regionValue, index))
+                            return detail::setError (error, where + ".region",
+                                                     "must be a 1-based region number or an exact label");
+
+                        if (index < 1 || index > (int) regions.size())
+                            return detail::setError (
+                                error, where + ".region",
+                                regions.empty()
+                                    ? juce::String ("there are no regions in this session")
+                                    : juce::String (index) + " is outside 1 .. "
+                                          + juce::String ((int) regions.size())
+                                          + " (region numbers are 1-based)");
+
+                        markerId = regions[(size_t) index - 1].markerId;
+                        regionText = juce::String (index);
+                    }
+
+                    if (seenMarkerIds.count (markerId) > 0)
+                        return detail::setError (error, where + ".region",
+                                                 "duplicate scene for region \"" + regionText
+                                                     + "\"");
+
+                    if (! object->hasProperty ("scene"))
+                        return detail::setError (error, where + ".scene",
+                                                 "missing (expected a recipe object)");
+
+                    const auto sceneVar = object->getProperty ("scene");
+
+                    if (sceneVar.getDynamicObject() == nullptr)
+                        return detail::setError (error, where + ".scene", "must be an object");
+
+                    const auto sceneJson = juce::JSON::toString (sceneVar, false);
+                    Recipe body;
+                    juce::String bodyError;
+
+                    if (! parseImpl (sceneJson, numAudioTracks, body, bodyError, {}, false))
+                    {
+                        error = where + ".scene: " + bodyError;
+                        return false;
+                    }
+
+                    SceneEntry entry;
+                    entry.region = regionText;
+                    entry.markerId = markerId;
+                    entry.sceneJson = sceneJson;
+                    entry.scene = std::make_shared<Recipe> (std::move (body));
+                    seenMarkerIds.insert (markerId);
+                    out.scenes.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "scenes", "must be an array");
+            }
+        }
+
         return true;
+    }
+
+    /** Strictly parses a v1 recipe. `numAudioTracks` is the session's track count the
+        1-based indices are checked against. Returns false with `error` set to
+        "<field>: <what>" (never partially applied — the caller parses first).
+        `regions` (in timeline order) resolves `scenes[].region`; a recipe without
+        `scenes` never requires it. */
+    inline bool parse (const juce::String& json, int numAudioTracks, Recipe& out,
+                       juce::String& error,
+                       const std::vector<SceneRegion>& regions = {})
+    {
+        return parseImpl (json, numAudioTracks, out, error, regions, true);
+    }
+
+    /** Strictly parses a scene BODY: the same recipe fields, but `scenes` is not
+        allowed inside a scene (no nesting). */
+    inline bool parseScene (const juce::String& json, int numAudioTracks, Recipe& out,
+                            juce::String& error)
+    {
+        return parseImpl (json, numAudioTracks, out, error, {}, false);
     }
 }

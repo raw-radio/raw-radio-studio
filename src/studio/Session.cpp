@@ -3,6 +3,9 @@
 #include "Session.h"
 
 #include "BuiltinEffects.h"
+#include "MixRecipe.h"
+#include "MixRecipeApply.h"
+#include "PluginHost.h"
 
 #include "AppPaths.h"
 #include "AudioImport.h"
@@ -70,6 +73,11 @@ namespace rrs
         // marker, so the length cannot distinguish a one-sample region from a
         // point marker reliably.
         const juce::Identifier idStudioRegion { "rrsStudioRegion" };
+
+        // Per-region mix scenes: one root state property holding a JSON array of
+        // `{ markerId, recipe }` entries. The Edit is the source of truth (D33);
+        // `<studio>/mix/regions/<markerId>.json` is only an audit copy.
+        const juce::Identifier idMixScenes { "rrsMixScenes" };
 
         // When an input track is deliberately converted to a MIDI track (legacy
         // sessions, or the fallback path when a fresh MIDI track cannot be
@@ -3113,6 +3121,536 @@ namespace rrs
         writeConcertRecordingNotes();
     }
 
+    //==============================================================================
+    // Per-region mix scenes
+    std::map<int, juce::String> Session::readMixScenesMap() const
+    {
+        std::map<int, juce::String> scenes;
+
+        if (edit == nullptr)
+            return scenes;
+
+        const auto text = edit->state.getProperty (idMixScenes).toString();
+
+        if (text.trim().isEmpty())
+            return scenes;
+
+        const auto parsed = juce::JSON::parse (text);
+
+        if (const auto* array = parsed.getArray())
+        {
+            for (int i = 0; i < array->size(); ++i)
+            {
+                auto* object = array->getReference (i).getDynamicObject();
+
+                if (object == nullptr)
+                    continue;
+
+                const auto id = object->getProperty ("markerId").toString().getIntValue();
+
+                if (id <= 0)
+                    continue;
+
+                const auto recipe = object->getProperty ("recipe").toString();
+
+                if (recipe.trim().isEmpty())
+                    continue;
+
+                scenes[id] = recipe;
+            }
+        }
+
+        return scenes;
+    }
+
+    void Session::storeMixScenesMap (const std::map<int, juce::String>& scenes,
+                                     const juce::String& transactionName)
+    {
+        if (edit == nullptr)
+            return;
+
+        juce::Array<juce::var> array;
+
+        for (auto& [markerId, recipe] : scenes)
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+            object->setProperty ("markerId", markerId);
+            object->setProperty ("recipe", recipe);
+            array.add (juce::var (object.get()));
+        }
+
+        const auto text = juce::JSON::toString (juce::var (array), false);
+        edit->getUndoManager().beginNewTransaction (transactionName);
+        edit->state.setProperty (idMixScenes, text, &edit->getUndoManager());
+    }
+
+    juce::File Session::mixScenesDirectory() const
+    {
+        if (edit == nullptr)
+            return {};
+
+        if (studioProject != nullptr)
+            return studioProject->getStudioDirectory().getChildFile ("mix").getChildFile ("regions");
+
+        if (editFile == juce::File())
+            return {};
+
+        const auto parent = editFile.getParentDirectory();
+        const auto studio = parent.getFileName().equalsIgnoreCase ("studio")
+                                ? parent
+                                : parent.getChildFile ("studio");
+
+        return studio.getChildFile ("mix").getChildFile ("regions");
+    }
+
+    bool Session::writeMixSceneAuditFile (int markerId, const juce::String& recipeJson,
+                                          juce::String& error) const
+    {
+        error.clear();
+
+        const auto dir = mixScenesDirectory();
+
+        if (dir == juce::File())
+        {
+            error = "No studio directory for the mix scene audit copy.";
+            return false;
+        }
+
+        if (! dir.isDirectory() && ! dir.createDirectory())
+        {
+            error = "Could not create " + dir.getFullPathName();
+            return false;
+        }
+
+        const auto target = dir.getChildFile (juce::String (markerId) + ".json");
+        const auto temp = target.getSiblingFile (target.getFileName() + ".tmp."
+                                                 + juce::Uuid().toString());
+
+        if (! temp.replaceWithText (recipeJson))
+        {
+            temp.deleteFile();
+            error = "Could not write " + temp.getFullPathName();
+            return false;
+        }
+
+        if (! temp.moveFileTo (target))
+        {
+            target.deleteFile();
+
+            if (! temp.moveFileTo (target))
+            {
+                temp.deleteFile();
+                error = "Could not replace " + target.getFullPathName();
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool Session::removeMixSceneAuditFile (int markerId, juce::String& error) const
+    {
+        error.clear();
+
+        const auto dir = mixScenesDirectory();
+
+        if (dir == juce::File())
+            return true;
+
+        const auto file = dir.getChildFile (juce::String (markerId) + ".json");
+
+        if (file.existsAsFile() && ! file.deleteFile())
+        {
+            error = "Could not delete " + file.getFullPathName();
+            return false;
+        }
+
+        return true;
+    }
+
+    void Session::syncMixSceneAuditFiles() const
+    {
+        if (edit == nullptr)
+            return;
+
+        const auto scenes = readMixScenesMap();
+        const auto dir = mixScenesDirectory();
+
+        if (dir == juce::File())
+            return;
+
+        std::set<int> present;
+        juce::String ignoredError;
+
+        for (auto& [markerId, recipe] : scenes)
+        {
+            present.insert (markerId);
+
+            const auto file = dir.getChildFile (juce::String (markerId) + ".json");
+
+            if (! file.existsAsFile() || file.loadFileAsString() != recipe)
+                writeMixSceneAuditFile (markerId, recipe, ignoredError);
+        }
+
+        if (dir.isDirectory())
+        {
+            juce::Array<juce::File> files;
+            dir.findChildFiles (files, juce::File::findFiles, false, "*.json");
+
+            for (auto& file : files)
+            {
+                const auto base = file.getFileNameWithoutExtension();
+
+                if (! base.containsOnly ("0123456789"))
+                    continue;
+
+                if (present.count (base.getIntValue()) == 0)
+                    file.deleteFile();
+            }
+        }
+    }
+
+    bool Session::isRegionMarker (int markerId) const
+    {
+        for (auto& marker : getMarkers())
+            if (marker.markerId == markerId && marker.isRegion)
+                return true;
+
+        return false;
+    }
+
+    std::vector<Session::MixSceneInfo> Session::getMixScenes() const
+    {
+        const auto scenes = readMixScenesMap();
+        std::vector<MixSceneInfo> result;
+
+        for (auto& marker : getMarkers())
+            if (marker.isRegion)
+                result.push_back ({ marker.markerId, marker.name,
+                                    scenes.count (marker.markerId) > 0 });
+
+        return result;
+    }
+
+    bool Session::setMixScene (int markerId, const juce::String& recipeJson, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (! isRegionMarker (markerId))
+        {
+            error = lastError = "No such region.";
+            return false;
+        }
+
+        mixrecipe::Recipe parsed;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (recipeJson, getNumAudioTracks(), parsed, parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        auto scenes = readMixScenesMap();
+        const auto existing = scenes.find (markerId);
+
+        if (existing != scenes.end() && existing->second == recipeJson)
+        {
+            juce::String auditError;
+
+            if (! writeMixSceneAuditFile (markerId, recipeJson, auditError))
+            {
+                error = lastError = auditError;
+                return false;
+            }
+
+            clearLastError();
+            return true;
+        }
+
+        scenes[markerId] = recipeJson;
+        storeMixScenesMap (scenes, "Set region mix scene");
+        ++markerRevision;
+
+        const bool saved = save();
+        juce::String auditError;
+        const bool auditWritten = writeMixSceneAuditFile (markerId, recipeJson, auditError);
+        sendChangeMessage();
+
+        if (! saved)
+        {
+            error = lastError;
+            return false;
+        }
+
+        if (! auditWritten)
+        {
+            error = lastError = auditError;
+            return false;
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::clearMixScene (int markerId, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (! isRegionMarker (markerId))
+        {
+            error = lastError = "No such region.";
+            return false;
+        }
+
+        auto scenes = readMixScenesMap();
+        auto existing = scenes.find (markerId);
+
+        if (existing == scenes.end())
+        {
+            juce::String auditError;
+
+            if (! removeMixSceneAuditFile (markerId, auditError))
+            {
+                error = lastError = auditError;
+                return false;
+            }
+
+            clearLastError();
+            return true;
+        }
+
+        scenes.erase (existing);
+        storeMixScenesMap (scenes, "Clear region mix scene");
+        ++markerRevision;
+
+        const bool saved = save();
+        juce::String auditError;
+        const bool auditRemoved = removeMixSceneAuditFile (markerId, auditError);
+        sendChangeMessage();
+
+        if (! saved)
+        {
+            error = lastError;
+            return false;
+        }
+
+        if (! auditRemoved)
+        {
+            error = lastError = auditError;
+            return false;
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    juce::String Session::getMixSceneRecipeJson (int markerId) const
+    {
+        const auto scenes = readMixScenesMap();
+        const auto it = scenes.find (markerId);
+        return it != scenes.end() ? it->second : juce::String();
+    }
+
+    bool Session::captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error) const
+    {
+        outJson.clear();
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            return false;
+        }
+
+        mixrecipe::Recipe recipe;
+        recipe.version = mixrecipe::schemaVersion;
+        recipe.masterGainDb = juce::jlimit (mixrecipe::minGainDb, mixrecipe::maxGainDb,
+                                            (double) getMasterGainDb());
+
+        const int numTracks = getNumAudioTracks();
+        std::vector<int> cueReturnTracks;
+        std::vector<int> nonReturnTracks;
+
+        for (int cue = 0; cue < getNumCueMixes(); ++cue)
+            if (const auto info = getCueMix (cue); info.returnTrackIndex >= 0)
+                cueReturnTracks.push_back (info.returnTrackIndex);
+
+        for (int i = 0; i < numTracks; ++i)
+        {
+            if (std::find (cueReturnTracks.begin(), cueReturnTracks.end(), i) != cueReturnTracks.end())
+                continue;
+
+            nonReturnTracks.push_back (i);
+
+            mixrecipe::TrackEntry track;
+            track.index = i + 1;
+            track.gainDb = juce::jlimit (mixrecipe::minGainDb, mixrecipe::maxGainDb,
+                                         (double) getTrackGainDb (i));
+            track.pan = juce::jlimit (mixrecipe::minPan, mixrecipe::maxPan,
+                                      (double) getTrackPan (i));
+            track.mute = isTrackMuted (i);
+            track.solo = isTrackSolo (i);
+            recipe.tracks.push_back (std::move (track));
+
+            for (auto& builtin : getTrackBuiltinPlugins (i))
+            {
+                mixrecipe::PluginRef reference;
+                reference.builtin = builtin.typeId;
+
+                for (auto& parameter : getBuiltinPluginParameters (i, builtin.pluginIndex))
+                    if (parameter.paramID.isNotEmpty())
+                        reference.params.emplace_back (parameter.paramID,
+                                                       (double) parameter.currentValue);
+
+                recipe.plugins.push_back ({ i + 1, std::move (reference) });
+            }
+
+            const auto curve = getTrackVolumeAutomation (i);
+
+            if (! curve.empty())
+            {
+                mixrecipe::AutomationEntry entry;
+                entry.trackIndex = i + 1;
+
+                for (auto& point : curve)
+                    entry.points.push_back (
+                        { point.timeSeconds,
+                          juce::jlimit (mixrecipe::minAutomationDb,
+                                        mixrecipe::maxAutomationDb, (double) point.gainDb),
+                          juce::jlimit (mixrecipe::minAutomationCurve,
+                                        mixrecipe::maxAutomationCurve, (double) point.curve) });
+
+                recipe.automation.push_back (std::move (entry));
+            }
+        }
+
+        for (int cue = 0; cue < getNumCueMixes(); ++cue)
+        {
+            const auto info = getCueMix (cue);
+            mixrecipe::BusEntry bus;
+            bus.name = info.name;
+
+            if (info.returnTrackIndex >= 0)
+            {
+                bus.returnGainDb = juce::jlimit (mixrecipe::minGainDb, mixrecipe::maxGainDb,
+                                                 (double) getTrackGainDb (info.returnTrackIndex));
+
+                for (auto& builtin : getTrackBuiltinPlugins (info.returnTrackIndex))
+                {
+                    mixrecipe::PluginRef reference;
+                    reference.builtin = builtin.typeId;
+
+                    for (auto& parameter : getBuiltinPluginParameters (info.returnTrackIndex,
+                                                                        builtin.pluginIndex))
+                        if (parameter.paramID.isNotEmpty())
+                            reference.params.emplace_back (parameter.paramID,
+                                                           (double) parameter.currentValue);
+
+                    bus.plugins.push_back (std::move (reference));
+                }
+            }
+
+            recipe.buses.push_back (std::move (bus));
+
+            if (info.busNumber < 0)
+                continue;
+
+            for (auto trackIndex : nonReturnTracks)
+            {
+                const auto enabled = isCueSendEnabled (trackIndex, cue);
+                const auto level = (double) getCueSendLevelDb (trackIndex, cue);
+
+                if (! enabled && level <= mixrecipe::minSendLevelDb + 0.1)
+                    continue;
+
+                mixrecipe::SendEntry send;
+                send.trackIndex = trackIndex + 1;
+                send.bus = info.name;
+                send.levelDb = juce::jlimit (mixrecipe::minSendLevelDb,
+                                             mixrecipe::maxSendLevelDb, level);
+                send.enabled = enabled;
+                recipe.sends.push_back (std::move (send));
+            }
+        }
+
+        for (auto& builtin : getMasterBuiltinPlugins())
+        {
+            mixrecipe::PluginRef reference;
+            reference.builtin = builtin.typeId;
+
+            for (auto& parameter : getMasterBuiltinPluginParameters (builtin.pluginIndex))
+                if (parameter.paramID.isNotEmpty())
+                    reference.params.emplace_back (parameter.paramID,
+                                                   (double) parameter.currentValue);
+
+            recipe.masterPlugins.push_back (std::move (reference));
+        }
+
+        outJson = mixrecipe::toJson (recipe);
+        return true;
+    }
+
+    bool Session::applyMixRecipeJsonToSession (const juce::String& recipeJson,
+                                               juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        mixrecipe::Recipe recipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (recipeJson, getNumAudioTracks(), recipe, parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        PluginHost host (audio.engine());
+        const auto outcome = mixrecipe::apply (*this, recipe, host, { persist });
+
+        if (! outcome.ok)
+        {
+            error = lastError = outcome.errors.joinIntoString ("\n");
+            return false;
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyMixSceneToSession (int markerId, juce::String& error, bool persist)
+    {
+        error.clear();
+
+        const auto recipeJson = getMixSceneRecipeJson (markerId);
+
+        if (recipeJson.isEmpty())
+        {
+            error = lastError = "No mix scene for this region.";
+            return false;
+        }
+
+        return applyMixRecipeJsonToSession (recipeJson, error, persist);
+    }
+
     juce::String Session::markerAuditSignature() const
     {
         juce::String signature;
@@ -5551,6 +6089,7 @@ namespace rrs
         // C3: an undone/redone marker edit changes the SET, so the audit copy follows
         // (no-op outside concert/recording sessions).
         writeMarkerAuditCopy();
+        syncMixSceneAuditFiles();
 
         sendChangeMessage();
         return true;
@@ -5569,6 +6108,7 @@ namespace rrs
         ++markerRevision;
         save();
         writeMarkerAuditCopy();
+        syncMixSceneAuditFiles();
         sendChangeMessage();
         return true;
     }
@@ -6541,6 +7081,17 @@ namespace rrs
         }
 
         return builtins;
+    }
+
+    std::vector<Session::BuiltinParameterInfo> Session::getMasterBuiltinPluginParameters (int pluginIndex) const
+    {
+        if (edit == nullptr)
+            return {};
+
+        if (auto* plugin = builtinEffectInList (edit->getMasterPluginList(), pluginIndex))
+            return collectBuiltinParameters (*plugin);
+
+        return {};
     }
 
     bool Session::insertMasterBuiltinPlugin (const juce::String& typeId, juce::String& error)

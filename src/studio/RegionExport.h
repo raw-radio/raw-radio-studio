@@ -51,6 +51,10 @@ namespace rrs
         {
             PlannedRegion plan;
             double seconds = 0.0;
+            /** True when a region mix scene was applied for this render. */
+            bool hasScene = false;
+            int sceneId = 0;
+            juce::String sceneLabel;
         };
 
         /** Batch result: what was written and one `error: ...` line per failure. A
@@ -85,6 +89,41 @@ namespace rrs
 
         using Progress = std::function<void (const CompletedRegion&)>;
 
+        /** Transient per-region mix scene application for a render (RAII):
+            prepare() captures the current mix as a recipe snapshot, then applies the
+            region's scene (through Session/MixRecipeApply, persist=false); the
+            destructor / restore() applies the captured snapshot back - even when the
+            render fails or is cancelled. A region without a scene is a no-op.
+            Scenes are sparse overrides: structural additions (a bus / plugin
+            inserted by a scene) are NOT removed by the snapshot restore. */
+        class RegionSceneGuard
+        {
+        public:
+            explicit RegionSceneGuard (Session& sessionToUse) : session (sessionToUse) {}
+            ~RegionSceneGuard();
+
+            RegionSceneGuard (const RegionSceneGuard&) = delete;
+            RegionSceneGuard& operator= (const RegionSceneGuard&) = delete;
+
+            /** Returns false + `error` when a scene exists but could not be captured
+                or applied (the session is restored before returning). */
+            bool prepare (int markerId, juce::String& error, bool applyScenes = true,
+                          bool persist = false);
+
+            /** Restores the snapshot once. Returns false + `error` on failure. */
+            bool restore (juce::String& error);
+
+            bool hasScene() const noexcept        { return sceneApplied; }
+            int getMarkerId() const noexcept      { return sceneMarkerId; }
+
+        private:
+            Session& session;
+            juce::String snapshotJson;
+            bool snapshotValid = false;
+            bool sceneApplied = false;
+            int sceneMarkerId = 0;
+        };
+
         /** Renders `plans` one by one, synchronously (the message loop is pumped, so
             the UI keeps painting and the renderer's completion arrives). `onWritten`
             runs once per file. A refusal (no session, a take recording) lands in
@@ -96,15 +135,18 @@ namespace rrs
 
             `mastering` is passed through to `WavExport` (default: a PLAIN render, the
             behaviour every earlier caller was written against); `defaultMastering()`
-            is the spec's -13.5 LUFS / -1.0 dBTP pass. */
+            is the spec's -13.5 LUFS / -1.0 dBTP pass. `applyScenes` (default true)
+            applies each region's mix scene for its render and restores the base mix
+            afterwards; false is the CLI `--no-scenes` path. */
         Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
                                const Progress& onWritten = {}, int timeoutMs = -1,
-                               WavExportMastering mastering = {});
+                               WavExportMastering mastering = {}, bool applyScenes = true);
 
         /** The headless shape of the same call: every marked region of the session
             into `outDir`. Zero regions is NOT an error (nothing is created). */
         Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
                                      const Progress& onWritten = {}, int timeoutMs = -1,
-                                     WavExportMastering mastering = {});
+                                     WavExportMastering mastering = {},
+                                     bool applyScenes = true);
     }
 }
