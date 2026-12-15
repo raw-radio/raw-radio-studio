@@ -7173,7 +7173,8 @@ namespace rrs
 
     bool Session::setBuiltinPluginParameter (int trackIndex, int pluginIndex,
                                              const juce::String& nameOrId, float value,
-                                             juce::String& error, bool joinGesture)
+                                             juce::String& error, bool joinGesture,
+                                             bool persist)
     {
         error.clear();
 
@@ -7220,7 +7221,7 @@ namespace rrs
             {
                 builtinGestureDirty = true;
             }
-            else
+            else if (persist)
             {
                 save();
                 sendChangeMessage();
@@ -7323,7 +7324,8 @@ namespace rrs
     }
 
     bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
-                                                   float value, juce::String& error)
+                                                   float value, juce::String& error,
+                                                   bool persist)
     {
         error.clear();
 
@@ -7367,8 +7369,13 @@ namespace rrs
             edit->getUndoManager().beginNewTransaction ("Set master built-in effect parameter");
             edit->getUndoManager().perform (new BuiltinParameterUndoAction (
                 *this, true, -1, pluginIndex, parameter->paramID, oldValue, clamped));
-            save();
-            sendChangeMessage();
+
+            if (persist)
+            {
+                save();
+                sendChangeMessage();
+            }
+
             lastError.clear();
             return true;
         }

@@ -564,8 +564,10 @@ namespace rrs::mixrecipe
                 {
                     juce::String error;
 
+                    // persist=false: the recipe owns the ONE final save below (and
+                    // a transient apply with persist=false must write nothing).
                     if (! session.setMasterBuiltinPluginParameter (masterIndex, paramId, value,
-                                                                   error))
+                                                                   error, /*persist*/ false))
                         outcome.errors.add ("error: " + plan.where + ".params: " + error);
                 }
 
@@ -615,8 +617,11 @@ namespace rrs::mixrecipe
                 {
                     juce::String error;
 
+                    // persist=false: one save for the whole recipe (below), never one
+                    // per parameter; and no write at all on the transient path.
                     if (! session.setBuiltinPluginParameter (trackIndex, builtinIndex, paramId,
-                                                             value, error))
+                                                             value, error, /*joinGesture*/ false,
+                                                             /*persist*/ false))
                         outcome.errors.add ("error: " + plan.where + ".params: " + error);
                 }
 

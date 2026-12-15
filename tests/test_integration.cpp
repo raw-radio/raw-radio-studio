@@ -16658,6 +16658,162 @@ TEST_CASE ("built-in effects: a parameter change and a drag are one undo step")
     CHECK (session.getUndoDescription() == descriptionBefore);
 }
 
+// Review follow-up: the transient mix path (mix scene render / snapshot restore)
+// applies built-in parameter changes with persist=false and must write NOTHING to
+// the session file (and send no change notification): one Save invocation or a
+// touched file here would leave the scene applied on a failed render.
+TEST_CASE ("mix recipe: persist=false writes nothing for built-in parameter changes")
+{
+    auto dir = scratchDirectory ("builtin-param-persist-false");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("ParamPersist.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "reverb", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.save());
+
+    auto valueOf = [] (const std::vector<Session::BuiltinParameterInfo>& parameters,
+                       const juce::String& paramId)
+    {
+        for (auto& info : parameters)
+            if (info.paramID.equalsIgnoreCase (paramId))
+                return info.currentValue;
+
+        return -999.0f;
+    };
+
+    const auto wetBefore = valueOf (session.getBuiltinPluginParameters (0, 0), "wet level");
+    const auto ratioBefore = valueOf (session.getMasterBuiltinPluginParameters (0), "ratio");
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto sizeBefore = editFile.getSize();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+
+    rrs::mixrecipe::PluginRef reverbRef;
+    reverbRef.builtin = "reverb";
+    reverbRef.params.emplace_back ("wet level", 0.25);
+    reverbRef.params.emplace_back ("room size", 0.6);
+    recipe.plugins.push_back ({ 1, reverbRef });
+
+    rrs::mixrecipe::PluginRef compressorRef;
+    compressorRef.builtin = "compressor";
+    compressorRef.params.emplace_back ("ratio", 0.4);
+    compressorRef.params.emplace_back ("output gain", 2.0);
+    recipe.masterPlugins.push_back (compressorRef);
+
+    rrs::PluginHost host (audio.engine());
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host, { /*persist*/ false });
+
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (outcome.ok);
+
+    // The live mix changed...
+    CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "wet level")
+           == doctest::Approx (0.25f));
+    CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "room size")
+           == doctest::Approx (0.6f));
+    CHECK (valueOf (session.getMasterBuiltinPluginParameters (0), "ratio")
+           == doctest::Approx (0.4f));
+    CHECK (valueOf (session.getMasterBuiltinPluginParameters (0), "output gain")
+           == doctest::Approx (2.0f));
+    CHECK (wetBefore != doctest::Approx (0.25f));
+    CHECK (ratioBefore != doctest::Approx (0.4f));
+
+    // ...and the session file was NOT written: no save, same bytes/size/mtime.
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getSize() == sizeBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+}
+
+// Review follow-up: a persistent recipe apply is ONE save for the whole recipe,
+// never one save per built-in parameter (k parameters -> exactly +1 save).
+TEST_CASE ("mix recipe: one save for a recipe with several built-in parameters")
+{
+    auto dir = scratchDirectory ("builtin-param-one-save");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("OneSave.tracktionedit")));
+
+    auto wavFile = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (wavFile.existsAsFile());
+    REQUIRE (session.importAudioFile (wavFile));
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (0, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (0, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.save());
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 1;
+
+    rrs::mixrecipe::PluginRef reverbRef;
+    reverbRef.builtin = "reverb";
+    reverbRef.params.emplace_back ("wet level", 0.25);
+    reverbRef.params.emplace_back ("room size", 0.6);
+    reverbRef.params.emplace_back ("damping", 0.4);
+    recipe.plugins.push_back ({ 1, reverbRef });
+
+    rrs::mixrecipe::PluginRef delayRef;
+    delayRef.builtin = "delay";
+    delayRef.params.emplace_back ("feedback", -12.0);
+    delayRef.params.emplace_back ("mix proportion", 0.2);
+    recipe.plugins.push_back ({ 1, delayRef });
+
+    rrs::mixrecipe::PluginRef compressorRef;
+    compressorRef.builtin = "compressor";
+    compressorRef.params.emplace_back ("ratio", 0.4);
+    compressorRef.params.emplace_back ("attack", 20.0);
+    recipe.masterPlugins.push_back (compressorRef);
+
+    // k = 7 built-in parameter changes across two tracks effects and the master.
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    rrs::PluginHost host (audio.engine());
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (outcome.ok);
+    CHECK (outcome.plugins == 0);   // all already there: only parameter writes
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    auto valueOf = [] (const std::vector<Session::BuiltinParameterInfo>& parameters,
+                       const juce::String& paramId)
+    {
+        for (auto& info : parameters)
+            if (info.paramID.equalsIgnoreCase (paramId))
+                return info.currentValue;
+
+        return -999.0f;
+    };
+
+    CHECK (valueOf (session.getBuiltinPluginParameters (0, 0), "wet level")
+           == doctest::Approx (0.25f));
+    CHECK (valueOf (session.getBuiltinPluginParameters (0, 1), "feedback")
+           == doctest::Approx (-12.0f));
+    CHECK (valueOf (session.getMasterBuiltinPluginParameters (0), "attack")
+           == doctest::Approx (20.0f));
+}
+
 // FR-MM-8 (R6): the master bus takes the same BUILT-IN effects (a compressor/EQ there
 // shapes the offline render, `useMasterPlugins = true`), the recipe can name them in
 // `masterPlugins[]`, and the monitoring limiter still does NOT touch a render (FR-LIM-5).

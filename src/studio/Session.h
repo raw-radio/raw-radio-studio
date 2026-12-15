@@ -1281,10 +1281,13 @@ namespace rrs
         /** Sets one parameter by id or by name (case-insensitive), clamped to the
             parameter's own range. False + `error` when it does not exist. One
             undo step ("Set built-in effect parameter") per call, except when
-            joining an open drag gesture (see beginBuiltinParameterGesture). */
+            joining an open drag gesture (see beginBuiltinParameterGesture).
+            `persist = false` skips BOTH the save and the change notification (the
+            transient recipe/scene path; the caller saves once at the end). */
         bool setBuiltinPluginParameter (int trackIndex, int pluginIndex,
                                         const juce::String& nameOrId, float value,
-                                        juce::String& error, bool joinGesture = false);
+                                        juce::String& error, bool joinGesture = false,
+                                        bool persist = true);
 
         /** Opens one undo transaction for a slider drag: subsequent
             setBuiltinPluginParameter(..., joinGesture = true) calls record into
@@ -1311,9 +1314,11 @@ namespace rrs
         bool insertMasterBuiltinPlugin (const juce::String& typeId, juce::String& error);
 
         /** Sets one parameter of a master built-in by id or by name (case-insensitive),
-            clamped to its range. False + `error` when it does not exist. */
+            clamped to its range. False + `error` when it does not exist.
+            `persist = false` skips both the save and the change notification. */
         bool setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
-                                              float value, juce::String& error);
+                                              float value, juce::String& error,
+                                              bool persist = true);
 
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
