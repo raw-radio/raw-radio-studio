@@ -22,7 +22,7 @@ merge/acceptance gate again; CI is optional evidence only.**
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |
 | 2 | **Local gates**: full `ctest` on the dedicated Linux build machine in **Release** *and* **ASan** (`-DRAW_RADIO_STUDIO_ENABLE_ASAN=ON`) — the canonical numbers | author | CTest output (12 CTests green in both builds; see `README.md` §Tests) |
 | 3 | **Code review — `approve`** by an independent reviewer (`code-reviewer`), never the author of the change | reviewer | review verdict naming the reviewed commit |
-| 4 | **CI — optional** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Runs only on `workflow_dispatch` or a `v*` release tag (**never** on pushes to `main` or on PRs); **not required** for the owner's acceptance or for the merge (owner decision, 2026-12-15). Run one when the package goes to a release or a cross-platform confirmation is wanted | pipeline (optional) | CI run of the candidate, if one was run |
+| 4 | **CI — optional** — jobs `build` (macOS + Ubuntu 24.04) and `asan` in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), on **self-hosted runners** (the 105 box and the Mac — see the Notes). Runs only on `workflow_dispatch` or a `v*` release tag (**never** on pushes to `main` or on PRs); **not required** for the owner's acceptance or for the merge (owner decision, 2026-12-15). Run one when the package goes to a release or a cross-platform confirmation is wanted | pipeline (optional) | CI run of the candidate, if one was run |
 | 5 | **Owner acceptance** on the Mac / real hardware with the packaged build | owner | recorded in `docs/EPIC*_GAPS.md` |
 | 6 | **Commit / merge** (DCO `-s` on every commit); a tag only at the end of the plan's stage sequence | author | git |
 
@@ -83,6 +83,36 @@ Notes:
   gate 2 is green on the Linux machine, the review says `approve` (gate 3) and the owner has accepted
   it (gate 5) — a CI run is optional evidence, not a prerequisite, and a red optional CI run is a
   finding to look at, not an automatic block.
+**Optional CI: self-hosted runners (owner decision, 2026-12-15 — closed; do not re-open it and do
+not change the CI layout without the owner).**
+
+- **Machines.** Both legs of [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) run on the
+  project's own machines, not on GitHub-hosted images. Linux jobs (`build` + package, `asan`,
+  `release`): **the 105 box** — `[self-hosted, linux, x64]`, x86_64 Ubuntu 24.04, 12 cores / 62 GB
+  RAM, runner in `~/actions-runner` as a **user** systemd unit (`actions-runner.service`,
+  `systemctl --user`, linger on; the runner user has **no `sudo`** — `ccache`/`gh` in `~/.local/bin`,
+  `jq` absent, JUCE dev packages pre-installed, `cmake` 3.28.3 / `g++` 13.3 / `ninja` 1.11.1 /
+  `python3` 3.12). macOS job: **the Mac** — `[self-hosted, macos]`, arm64, runner in
+  `~/actions-runner` as a LaunchAgent
+  (`actions.runner.raw-radio-raw-radio-studio.mac-arm64.plist`). **No `Xcode.app` on the Mac** —
+  Command Line Tools only (`xcode-select -p` → `/Library/Developer/CommandLineTools`, `xcodebuild`
+  unavailable): cmake + Apple clang from CLT; signing / notarisation stay deferred.
+- **Triggers.** GitHub is only the orchestrator — `workflow_dispatch` or a `v*` tag; no PR/push
+  triggers on `main`, so a foreign PR runs nothing on the runners. The runners dial out over HTTPS
+  (no static IP, domain or open ports needed). **No fallback to hosted runners** — returning
+  temporarily is a one-line `runs-on` change.
+- **Toolchain and ccache.** No `actions/cache`, no `apt-get`/`brew install`: the jobs **verify** the
+  provisioned toolchain and fail with the exact missing list. ccache lives on the runner disk —
+  `$HOME/.cache/ccache` (macOS cap **10G**, Linux **5G**) and `$HOME/.cache/ccache-asan` (**5G**);
+  `CCACHE_DIR` is set from `$GITHUB_ENV` in a step (`runner` context is not valid in a job-level
+  `env`); `ccache -s` is printed in the job logs.
+- **Test scope and limits.** The **macOS leg runs the fast, device-free test set only** and builds
+  with `nice -n 10 --parallel 8` (no `taskpolicy -b` — background QoS cut the build to ~60 % CPU and
+  stretched the first run past 46 minutes); the full `ctest` and `asan` are Linux-only. The 105 box
+  has **~42 GiB free on `/home`** — watch ccache caps/artifacts; secrets are GitHub Secrets only; the
+  runners execute repository code, which is why there are no PR triggers. Known flakes: `Epic 5: MIDI
+  input…` (M2f) and `playback_selftest` ([`EPIC7_GAPS.md`](EPIC7_GAPS.md)). A warm-ccache run
+  (`49495080809`) took macOS **1m47s**, Linux **5m17s**, ASan **5m36s**.
 - The owner's acceptance is on **real material and real hardware** — spec §9 «Acceptance evidence»
   and, for stage R1, [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §1.6; a synthetic fixture or a headless
   `--verify` is not an acceptance.
@@ -126,6 +156,17 @@ A task is done only when **every** box below is ticked. A stage is done when all
 - [ ] Owner acceptance on the Mac / hardware passed (stage-level gate), with the build identifier
       recorded.
 - [ ] Nothing was tagged, published or announced beyond what the plan allows.
+
+**Running the optional CI (when you want it — it is never a prerequisite).** Trigger a run by hand
+with `gh workflow run ci.yml --ref main` (a pushed `v*` tag triggers it on its own for a release).
+Watch it and read the evidence from the CLI: `gh run list --workflow=ci.yml`, `gh run watch <run-id>`,
+`gh run view <run-id> --log` (or `--log-failed`), and download the packaged artifacts with
+`gh run download <run-id>`; the macOS `.dmg` and the Linux `.deb`/`.AppImage` come from the `build`
+job, the `release` job only runs for a `v*` tag. The **macOS job runs the fast, device-free test set
+only** (`raw_radio_studio_tests`, `raw_radio_studio_concert_check_helpers`,
+`raw_radio_studio_ui_ascii`); the full `ctest` — and the `asan` job — run on the Linux 105 box. A run
+is evidence, not a gate (§1): a red optional run is a finding to look at, not a merge block. The
+policy and the runner layout are closed (owner decision, 2026-12-15).
 
 ## 3. Code review — the mandatory gate
 

@@ -55,12 +55,19 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
   in seconds. `--test-all` is the full `ctest` (`CTEST_TIMEOUT`, default 900 s): on a Mac the headless
   integration binary cannot create a CoreAudio context and blocks in `DeviceManager::addContext`
   until the timeout.
-- **CI is the final gate, not a per-commit one (owner decision 2026-12-11).** During development the
-  loop is local: `--test` (~3 s fast set) as a smoke, `packaging/macos/make-dmg.sh` for an unsigned dmg
-  of the same kind CI builds, and gate 2 on the Linux machine for the canonical numbers. CI
-  (`ubuntu`/`macos`/`asan`) runs **once on the final candidate**, before the owner's acceptance and the
-  merge — that green run stays mandatory. Record the local dmg's `sha256` when the candidate is built
-  locally.
+- **CI is optional (owner decision 2026-12-15; the earlier "final gate" rule is superseded).** CI runs
+  only on `workflow_dispatch` or a `v*` tag — never on PR/push to `main` — and does not gate a merge
+  (see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1). Both legs are **self-hosted**: Linux
+  (`[self-hosted, linux, x64]`) on the 105 box — user systemd service, runner in `~/actions-runner`,
+  no `sudo`, 12 cores / 62 GB, ~42 GiB free on `/home` — and macOS (`[self-hosted, macos]`) on the
+  Mac — LaunchAgent, runner in `~/actions-runner`. Trigger with `gh workflow run ci.yml --ref main`;
+  logs `gh run view <id> --log`, artifacts `gh run download <id>`. ccache lives on the runner disks:
+  `$HOME/.cache/ccache` (mac 10G, linux 5G) and `$HOME/.cache/ccache-asan` (5G) — `CCACHE_DIR` is set
+  from `$GITHUB_ENV` in a step; no `actions/cache`, no `apt-get`/`brew install`. The macOS leg builds
+  with Command Line Tools (**no `Xcode.app`**, no `xcodebuild`) and runs **only the fast set**
+  (`raw_radio_studio_tests`, `raw_radio_studio_concert_check_helpers`, `raw_radio_studio_ui_ascii`,
+  `--timeout 600`); the full `ctest` is Linux-only. No hosted-runner fallback (a one-line `runs-on`
+  change to switch temporarily). Do not re-open this policy.
 - **Canonical numbers come only from the remote Linux build machine** — Release + ASan `ctest` is
   gate 2 of [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1. A macOS build is one platform in one
   configuration: it is **not** evidence for an NFR and does **not** replace that gate, nor CI.
@@ -75,5 +82,14 @@ build/raw_radio_studio_artefacts/Release/raw-radio-studio --version
 - **One audio device at a time** (single input + single output; one clock).
 - Plugins host **in-process** (only scan is out-of-process); a crash can take down the host.
 - **VST2 / CLAP unsupported**; LV2 opt-in (`-DRAW_RADIO_STUDIO_ENABLE_LV2=ON`).
+- **The Mac has no `Xcode.app`** — only Command Line Tools (`xcode-select -p` →
+  `/Library/Developer/CommandLineTools`; `xcodebuild` unavailable); cmake + Apple clang from CLT build
+  the project; code signing / notarisation stay deferred.
+- **The 105 runner user has no `sudo`** — `apt-get` and system-level systemd units are not available
+  from CI; the pre-installed dev packages are verified, not installed (runner = user systemd service
+  `actions-runner.service`, `systemctl --user`, linger on; `jq` absent, `ccache`/`gh` in `~/.local/bin`).
+- **Self-hosted CI shares the machines** — the macOS job runs `nice -n 10 --parallel 8` (no
+  `taskpolicy -b`); watch the 105 `/home` free space (~42 GiB) and the ccache caps
+  (`$HOME/.cache/ccache` 10G mac / 5G linux, `~/.cache/ccache-asan` 5G; `ccache -s` in the job logs).
 
 ## Contributing & licence — [`CONTRIBUTING.md`](CONTRIBUTING.md): **DCO sign-off** (`git commit -s`), no CLA. **AGPLv3**: [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), [`LICENSES/`](LICENSES/).

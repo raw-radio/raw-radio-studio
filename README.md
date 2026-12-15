@@ -263,6 +263,34 @@ ctest --test-dir build -C Release --output-on-failure
 Hardware-dependent behaviour (recording, monitoring, cue separation on a real
 multi-out interface) is verified manually.
 
+## CI (optional)
+
+CI is **optional evidence, not a merge or acceptance gate** (owner decision, 2026-12-15 —
+[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) §1): the canonical gate is the local Release + ASan
+`ctest` on the Linux build machine. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on
+**self-hosted runners** — the project's own machines, with GitHub only as the orchestrator:
+
+- **Linux jobs** (`build` + package, `asan`, `release`) — the **105 box**, labels
+  `self-hosted, linux, x64` (x86_64, Ubuntu 24.04, 12 cores / 62 GB RAM; a user systemd service,
+  runner in `~/actions-runner`; the runner user has no `sudo`, the toolchain and the JUCE dev
+  packages are pre-installed and the jobs verify them);
+- **macOS job** (`build` + unsigned `.dmg`) — the **Mac**, labels `self-hosted, macos` (arm64, a
+  LaunchAgent, runner in `~/actions-runner`; `nice -n 10 --parallel 8`; **no `Xcode.app`** — Command
+  Line Tools only, cmake + Apple clang; signing/notarisation stay deferred).
+
+It is triggered only by **`workflow_dispatch`** or a **`v*` release tag** — never by a pull request or
+a push to `main` (the runners execute repository code, so PR triggers are deliberately absent). No
+static IP, domain or open ports are needed: the runners connect out over HTTPS. There is no fallback
+to GitHub-hosted runners — returning temporarily is a one-line `runs-on` change. ccache lives on the
+runner disk (`$HOME/.cache/ccache`: 10G cap on the Mac, 5G on Linux; the ASan leg has its own
+`~/.cache/ccache-asan`, 5G), no `actions/cache`; `apt-get`/`brew install` are not run by the jobs.
+The macOS job runs the **fast, device-free test set only** (`raw_radio_studio_tests`,
+`raw_radio_studio_concert_check_helpers`, `raw_radio_studio_ui_ascii`, `--timeout 600`); the full
+`ctest` runs on the Linux leg, ASan is Linux-only. Run one with
+`gh workflow run ci.yml --ref main`, read it with `gh run view <id> --log`, fetch artifacts with
+`gh run download <id>`. Watch the 105 disk (~42 GiB free on `/home`) and the ccache caps. A
+warm-ccache run (`49495080809`) took macOS **1m47s**, Linux **5m17s**, ASan **5m36s**.
+
 ## Documentation
 
 - **[`docs/STUDIO_SPEC.md`](docs/STUDIO_SPEC.md)** — the canonical specification:
@@ -294,8 +322,9 @@ and the [`DCO`](DCO) text.
 
 Every change package — a commit or a series — must pass a **code review with an
 `approve`** before a build is installed or the next stage starts. The gate order
-(local Release + ASan `ctest` → CI → review → owner acceptance → commit/merge) and
-the definition-of-done checklist are in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+(local Release + ASan `ctest` → review → owner acceptance → commit/merge; CI is optional
+evidence — see the CI section above) and the definition-of-done checklist are in
+[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## License
 

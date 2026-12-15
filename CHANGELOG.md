@@ -110,6 +110,23 @@ on a packaged build is still pending.
   kind and start **and end** within one frame (the label is not compared), and extra authored markers
   are fine.
 
+### Infrastructure
+
+- **CI runs on self-hosted runners and is optional** (`b92f9f3`, `651e41a`, `452d3d0`; policy
+  `1060cc2`/`ba698b6`): both legs of `.github/workflows/ci.yml` run on the project's own machines —
+  the Linux jobs (`build` + package, `asan`, `release`) on the 105 box (`[self-hosted, linux, x64]`,
+  user systemd service, `--parallel 12`), the macOS job on the Mac (`[self-hosted, macos]`,
+  LaunchAgent, `nice -n 10 --parallel 8`, **no `taskpolicy -b`**). GitHub is only the orchestrator:
+  `workflow_dispatch` or a `v*` tag, never PR/push to `main`; CI is **not** a merge or acceptance gate
+  (the canonical gate is the local Release + ASan `ctest`). Both jobs **verify** the pre-provisioned
+  toolchain instead of `apt-get`/`brew install` (no `sudo` on the 105 runner), and there is no
+  `actions/cache` — ccache lives on the runner disk (`$HOME/.cache/ccache`, 10G macOS / 5G Linux;
+  `~/.cache/ccache-asan`, 5G), with `CCACHE_DIR` set from `$GITHUB_ENV` in a step. The macOS leg has
+  no `Xcode.app` (Command Line Tools only) and runs the **fast, device-free test set only**
+  (`raw_radio_studio_tests`, `raw_radio_studio_concert_check_helpers`, `raw_radio_studio_ui_ascii`,
+  `--timeout 600`); the full `ctest` and ASan are Linux-only. A warm-ccache run (`49495080809`) took
+  macOS **1m47s**, Linux **5m17s**, ASan **5m36s**.
+
 ### Known limitations
 
 - A drag past the window edge stops at the edge (no auto-scroll); a region narrower than 10 px is
