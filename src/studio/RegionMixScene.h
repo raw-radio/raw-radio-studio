@@ -16,6 +16,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <vector>
+
 namespace rrs::mixscene
 {
     /** Group prefix of a region label: the trimmed text before the first
@@ -37,5 +39,29 @@ namespace rrs::mixscene
             return {};
 
         return trimmed.substring (0, cut).trim();
+    }
+}
+
+namespace rrs::mixscene
+{
+    /** One marked region as the playhead lookup sees it. */
+    struct RegionWindow
+    {
+        int markerId = 0;
+        double startSeconds = 0.0;
+        double endSeconds = 0.0;
+    };
+
+    /** The region that COVERS `timeSeconds` (`start <= t < end`), or 0 when the
+        playhead sits in a gap / outside every region. Half-open on purpose: two
+        touching regions switch at the boundary (the later one wins), and a point
+        exactly on a region's end belongs to whatever starts there. Pure. */
+    inline int regionAt (const std::vector<RegionWindow>& regions, double timeSeconds)
+    {
+        for (auto& region : regions)
+            if (timeSeconds >= region.startSeconds && timeSeconds < region.endSeconds)
+                return region.markerId;
+
+        return 0;
     }
 }

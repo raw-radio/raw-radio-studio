@@ -55,6 +55,7 @@ int main (int argc, char** argv)
 #include "studio/PluginHost.h"
 #include "studio/MixRecipeApply.h"
 #include "studio/MultitrackExport.h"
+#include "studio/RegionSceneController.h"
 #include "studio/RegionExport.h"
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
@@ -16995,6 +16996,283 @@ TEST_CASE ("master bus: built-in master effects apply from the recipe and shape 
                                                               error));
         CHECK (error.contains ("Unknown parameter"));
     }
+}
+
+// Owner request 2026-12-15 (R7, live scenes): with "Scenes follow regions" ON every
+// region keeps ITS mix. Switching (row click or the playhead) flushes the region being
+// left into its scene and applies the new one (or the captured base); edits auto-save
+// after a short debounce / on flush; a render (busy) pauses the controller.
+TEST_CASE ("live region scenes: the active region follows the playhead and edits auto-save to its scene")
+{
+    auto dir = scratchDirectory ("live-region-scenes");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Scenes.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));     // A
+    REQUIRE (session.addRegion (1.0, 2.0));     // B
+    REQUIRE (session.addRegion (2.5, 4.0));     // C (a gap at [2.0, 2.5))
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 3);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+    const auto regionC = markers[2].markerId;
+
+    auto storedGainDb = [&session] (int markerId) -> double
+    {
+        const auto json = juce::JSON::parse (session.getMixSceneRecipeJson (markerId));
+
+        if (auto* array = json.getProperty ("tracks", {}).getArray())
+            for (auto& entry : *array)
+                if ((int) entry.getProperty ("index", {}) == 1)
+                    return (double) entry.getProperty ("gainDb", {});
+
+        return 999.0;
+    };
+
+    rrs::RegionSceneController controller (session);
+
+    juce::StringArray notices;
+    controller.onNotice = [&notices] (const juce::String& text, bool) { notices.add (text); };
+
+    bool busy = false;
+    controller.isBusy = [&busy] { return busy; };
+
+    // --- OFF by default: nothing switches, nothing is written -------------------
+    session.setPositionSeconds (0.5);
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == 0);
+
+    session.setTrackGainDb (0, -3.0f);
+    controller.notifySessionChanged();
+    controller.tick();
+    CHECK (session.getMixSceneRecipeJson (regionA).isEmpty());
+
+    // --- ON: the region under the playhead is active; the state is NOT touched ---
+    session.setTrackGainDb (0, 0.0f);
+    juce::String error;
+    REQUIRE (controller.setSceneModeEnabled (true, error));
+    CHECK (controller.isSceneModeEnabled());
+    CHECK (controller.getActiveRegionId() == regionA);      // playhead at 0.5 -> A
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+    CHECK (controller.getBaseRecipeJson().isNotEmpty());
+
+    // --- an edit is auto-saved into A's scene after the debounce ----------------
+    session.setTrackGainDb (0, -6.0f);
+    controller.notifySessionChanged();
+
+    controller.tick();                                      // arms the debounce only
+    CHECK (session.getMixSceneRecipeJson (regionA).isEmpty());
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (900));
+    controller.tick();
+
+    REQUIRE (session.getMixSceneRecipeJson (regionA).isNotEmpty());
+    CHECK (storedGainDb (regionA) == doctest::Approx (-6.0));
+
+    // The audit copy was written next to the project too.
+    CHECK (dir.getChildFile ("studio").getChildFile ("mix").getChildFile ("regions")
+               .getChildFile (juce::String (regionA) + ".json").existsAsFile());
+
+    // --- switch to B (no scene yet): the mix returns to the captured BASE -------
+    REQUIRE (controller.switchToRegion (regionB, error));
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+    CHECK (notices[notices.size() - 1] == "Base mix");
+
+    // ... the first edit on B creates ITS scene (flush writes at once) ----------
+    session.setTrackGainDb (0, -12.0f);
+    controller.notifySessionChanged();
+    REQUIRE (controller.flush (error));
+    REQUIRE (session.getMixSceneRecipeJson (regionB).isNotEmpty());
+    CHECK (storedGainDb (regionB) == doctest::Approx (-12.0));
+
+    // --- back to A: its OWN scene comes back -----------------------------------
+    REQUIRE (controller.switchToRegion (regionA, error));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+    CHECK (notices[notices.size() - 1].startsWith ("Scene: "));
+
+    // --- the PLAYHEAD switch: C carries a stored scene --------------------------
+    REQUIRE (session.setMixScene (regionC,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": 3.0 } ] })",
+                                  error));
+
+    session.setPositionSeconds (3.0);                       // inside C
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionC);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (3.0f).epsilon (0.01));
+
+    const auto sceneCBefore = session.getMixSceneRecipeJson (regionC);
+
+    // --- the playhead in the GAP changes nothing --------------------------------
+    session.setPositionSeconds (2.2);
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionC);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (3.0f).epsilon (0.01));
+
+    // --- a render owns the Edit (busy): no switch, no write ---------------------
+    busy = true;
+    session.setTrackGainDb (0, -1.0f);                      // an edit during the render
+    session.setPositionSeconds (0.5);                       // playhead into A
+    controller.notifySessionChanged();
+    controller.tick();
+    REQUIRE (controller.flush (error));                     // a no-op while busy
+
+    CHECK (controller.getActiveRegionId() == regionC);      // did NOT switch
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f));
+    CHECK (session.getMixSceneRecipeJson (regionC) == sceneCBefore);   // nothing written
+
+    busy = false;
+    session.setTrackGainDb (0, 3.0f);                       // undo the test edit (C is intact)
+    controller.tick();                                      // now the switch happens
+
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+    CHECK (session.getMixSceneRecipeJson (regionC) == sceneCBefore);
+
+    // --- turning the mode OFF flushes the active region, state left as it is ----
+    session.setTrackGainDb (0, -9.0f);
+    controller.notifySessionChanged();
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+
+    CHECK_FALSE (controller.isSceneModeEnabled());
+    CHECK (storedGainDb (regionA) == doctest::Approx (-9.0));
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-9.0f));
+
+    // OFF: the playhead moves no longer touch the mix.
+    session.setPositionSeconds (1.5);
+    controller.tick();
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-9.0f));
+
+    // --- the scenes live in the Edit: they survive save -> close -> open --------
+    {
+        const auto scenes = session.getMixScenes();
+        int withScene = 0;
+
+        for (auto& info : scenes)
+            if (info.hasScene)
+                ++withScene;
+
+        CHECK (withScene == 3);
+    }
+
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("Scenes.tracktionedit")));
+
+    {
+        const auto scenes = session.getMixScenes();
+        int withScene = 0;
+
+        for (auto& info : scenes)
+            if (info.hasScene)
+                ++withScene;
+
+        CHECK (withScene == 3);
+        CHECK (storedGainDb (regionA) == doctest::Approx (-9.0));
+        CHECK (storedGainDb (regionB) == doctest::Approx (-12.0));
+    }
+}
+
+// Review follow-up: the active region can be REMOVED under a live-scene controller
+// (deleted / undone). The controller must not stick on it, must not spam a notice on
+// every tick, and the next region the playhead enters must take over. A render being
+// busy still pauses everything.
+TEST_CASE ("live region scenes: a removed active region does not stall the controller")
+{
+    auto dir = scratchDirectory ("live-scenes-removed-region");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Removed.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));      // A
+    REQUIRE (session.addRegion (1.0, 2.0));      // B
+    REQUIRE (session.addRegion (2.5, 3.5));      // C
+
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 3);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+    const auto regionC = markers[2].markerId;
+
+    rrs::RegionSceneController controller (session);
+
+    juce::StringArray notices;
+    controller.onNotice = [&notices] (const juce::String& text, bool) { notices.add (text); };
+
+    bool busy = false;
+    controller.isBusy = [&busy] { return busy; };
+
+    session.setPositionSeconds (0.5);
+    juce::String error;
+
+    REQUIRE (controller.setSceneModeEnabled (true, error));
+    CHECK (controller.getActiveRegionId() == regionA);
+
+    // 1) an edit makes A dirty, then A is REMOVED under the controller; a flush must
+    //    drop the vanished active region as a clean no-op (no error, no notice).
+    session.setTrackGainDb (0, -5.0f);
+    controller.notifySessionChanged();
+    REQUIRE (session.removeMarker (regionA));
+
+    const auto noticesBeforeFlush = notices.size();
+
+    REQUIRE (controller.flush (error));
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (notices.size() == noticesBeforeFlush);
+
+    // 2) ... and the tick loop stays quiet (no notice spam, no repeated writes).
+    for (int i = 0; i < 5; ++i)
+        controller.tick();
+
+    CHECK (notices.size() == noticesBeforeFlush);
+    CHECK (controller.getActiveRegionId() == 0);
+
+    // 3) a render owns the Edit: the playhead switch waits.
+    busy = true;
+    session.setPositionSeconds (1.5);            // now inside B
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == 0);
+
+    // 4) busy ends: the next tick switches to B (no scene -> the base mix).
+    busy = false;
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));   // base
+
+    // 5) a dirty active region removed right before an explicit switch: the switch
+    //    must NOT be blocked by the failed store of the vanished region.
+    session.setTrackGainDb (0, -8.0f);
+    controller.notifySessionChanged();
+    REQUIRE (session.removeMarker (regionB));
+
+    REQUIRE (controller.switchToRegion (regionC, error));
+    CHECK (controller.getActiveRegionId() == regionC);
+
+    // 6) the same through the debounced tick path: edit C, remove C, let the debounce
+    //    elapse -> the tick drops it, and nothing is repeated afterwards.
+    session.setTrackGainDb (0, -4.0f);
+    controller.notifySessionChanged();
+    REQUIRE (session.removeMarker (regionC));
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (900));
+    controller.tick();
+
+    CHECK (controller.getActiveRegionId() == 0);
+
+    const auto noticesAfterDrop = notices.size();
+
+    for (int i = 0; i < 5; ++i)
+        controller.tick();
+
+    CHECK (notices.size() == noticesAfterDrop);
+
+    // No regions left: nothing switches, nothing crashes.
+    CHECK (session.getMixScenes().empty());
+    session.close();
 }
 
 // Owner request 2026-12-15: hand the musicians their song as RAW material — a bit-exact

@@ -215,6 +215,7 @@ target_sources(raw_radio_studio PRIVATE
     src/studio/PluginPresets.cpp
     src/studio/MixRecipeApply.cpp
     src/studio/MultitrackExport.cpp
+    src/studio/RegionSceneController.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
@@ -409,6 +410,7 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/studio/PluginPresets.cpp
     src/studio/MixRecipeApply.cpp
     src/studio/MultitrackExport.cpp
+    src/studio/RegionSceneController.cpp
     src/studio/RegionExport.cpp
     src/studio/Session.cpp
     src/studio/StemsExport.cpp
