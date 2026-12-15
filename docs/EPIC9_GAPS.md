@@ -608,6 +608,49 @@ These are deliberate/deferred, not defects to be re-discovered.
     (owner decision); a rolling take is refused by RT-9 in `deleteTrackAt()` and again in
     `Session::removeAudioTrack()`.
 
+20. **Recorder prealloc tail release — plan (owner request 2026-12-15; not started).** The recorder
+    reserves the take's blocks up front and finalisation is meant to shrink the file to its logical
+    payload, but the filesystem still holds the reserved blocks past EOF. Measured on
+    `~/concerts/concert-2026-12-12/audiofiles` (2026-12-15): every WAV is logical **1.822 GB**
+    (`1 821 570 304` B = 607 189 840 frames × 3 B + 784 B header — 12 649.788 s at 48 kHz, int24
+    mono) → **20.04 GB** for 11 channels, while
+    **97.51 GB** is allocated (`stat`: `st_blocks × 512`; `du -sh` = 91G): six files are 1.0×
+    (`01_bd`, `04_tom2`, `06_mic`, `07_git`, `08_bass`, `10_aux_r`) and **five are ~9.4–9.8×** —
+    `02_dro` **17.78**, `03_tom1` **17.44**, `05_hat` **17.12**, `09_aux_l` **17.12**, `11_efir_mic`
+    **17.12 GB** — i.e. ≈ **77.5 GB** held for nothing. **Data are intact** (logical size and headers
+    are correct, `record.json` `repair.required: false`, `cm-record verify` `ok`). Cause:
+    `reserveFileSpace()` (`ConcertRecording.cpp`) reserves blocks **past EOF** —
+    `fcntl(F_PREALLOCATE)`/`F_PEOFPOSMODE` on macOS, `fallocate(FALLOC_FL_KEEP_SIZE)` on Linux — and
+    the finalisation condition (`ConcertRecording.cpp:2057`: `targetFrames < info.frames ||
+    dataOffset + dataBytes != finalFile.getSize()`) only looks at **logical** sizes, so a reserved
+    tail is invisible to it; the comment there already claims it "releases the preallocated tail
+    (FR-FILE-08)" — that ID is not in the spec and the claim does not hold for these five files.
+
+    **Plan — separate package; requirement ID to be assigned with the spec text (do not invent one):**
+    - **Requirement:** after finalisation the blocks allocated to a channel file ≈ its logical size
+      (no tail past EOF): `st_blocks × 512 ≈ size`, `du ≈ size`.
+    - **Fix:** make the finalisation condition/release see the reservation (compare with the
+      **allocated** size, or always release after finalisation); release the tail by hole punching
+      (`fcntl(F_PUNCHHOLE)` on macOS, `fallocate(FALLOC_FL_PUNCH_HOLE)` on Linux) or by rebuilding the
+      file from its payload (copy → atomic replace), or reserve without holding blocks (grow-only);
+      cover both finalisation paths (single-segment rename and the multi-segment assembly); fix or
+      drop the `FR-FILE-08` comment.
+    - **Test:** allocated ≈ logical after a headless record/finalise (`st_blocks` check in the test
+      helper), and — if the recovery path is touched — after the `kill -9` crash-recovery drill
+      (`RECORDING_SOAK.md`).
+    - **Repro / check:** `stat -f '%N %z %b'` on `audiofiles/` (macOS `%b` = 512-byte blocks) or
+      `du -B1`; a small repro script in the package; the session above reproduces today (five files
+      ≈ 9.4×).
+    - **Gates:** per [`DEVELOPMENT.md`](DEVELOPMENT.md) — local build/smoke + gate 2 (Release + ASan
+      `ctest` on the Linux build machine) + review `approve` + owner acceptance; CI is optional.
+    - **Optional one-off reclaim for existing sessions (NOT part of the code fix; only on the owner's
+      explicit say-so):** per file copy the payload into a new file, compare the **sha256 of the
+      logical bytes** before and after, replace atomically (temp → rename), run `cm-record verify`
+      before and after; `audiofiles/` stays read-only for the studio and the mix — the reclaim is a
+      manual operator action.
+    - **Until the fix:** plan disk space by `du` / allocated blocks, not by `record.json` sizes
+      (`HANDOFF_MIX_MASTERING.md` §3, §7.4).
+
 ## 5. Open items by stage
 
 Task IDs are the plan's (`PLAN_MIX_MASTERING.md` §3); requirement IDs point at `STUDIO_SPEC.md`.
@@ -624,6 +667,7 @@ Task IDs are the plan's (`PLAN_MIX_MASTERING.md` §3); requirement IDs point at 
 | R2-9 (remainder) — presets as JSON, importable/exportable | FR-CAP-18 | **partial** — three built-in role presets |
 | R2-15 — Soak A (2 h × 18) + Soak B (3 h × 32) + `kill -9` drill | NFR-CAP-1, NFR-CAP-2, NFR-CAP-5 | **not run** ([`RECORDING_SOAK.md`](RECORDING_SOAK.md)) |
 | R2-16 — RF64 ≥ 9 h drill (outside the gate) | FR-CAP-7/8 | **not run** |
+| **Recorder prealloc tail release** (plan, 2026-12-15) — finalisation must leave allocated blocks ≈ logical size (no reserved tail past EOF) | — (**ID not assigned** — assign with the spec text) | **open — plan only** (§4.2 п. 20; `PLAN_MIX_GUI_AGENT.md` §2a); repro on `concert-2026-12-12`: **97.51 GB allocated / 20.04 GB logical**, five files ≈ 9.4–9.8× |
 | R2-17 — switch gate + dual-path runbook + sign-off (D31) | NFR-CAP-1…5, ADR 0005 | open — gate **not passed**, live concerts stay on `cm-record` |
 | R2-18/R2-19 — full journal parity, crash-injection matrix (R2-B) | FR-CAP-12 | open, **conditional** — needs an owner decision on journal volume |
 
