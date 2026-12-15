@@ -32,6 +32,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -87,10 +88,20 @@ namespace rrs
         void exportRegion (int markerId);
 
         /** The region row's export MENU: mix (stereo WAV, mastering defaults),
-            multitrack (raw slice of the sources) or stems (processed, pre-master). */
+            multitrack (raw slice of the sources) or stems (processed, pre-master),
+            plus the region mix scene actions. */
         void showExportMenu (int markerId, juce::Component* anchor);
         void exportMultitrackRegion (int markerId);
         void exportStemsRegion (int markerId);
+
+        /** Region mix scene actions (message thread, refused while a render is
+            busy). Exposed for the row menu and headless UI tests. */
+        void storeCurrentMixAsScene (int markerId);
+        void applySceneToRegion (int markerId);
+        void clearSceneFromRegion (int markerId);
+        void copySceneFromRegion (int markerId);
+        void pasteSceneToRegion (int markerId);
+        void pasteSceneToGroup (int markerId);
 
         /** Asks the OWNER whether a render may start: another export (a full session
             export, a stems batch) may already own the Edit, and two `EditRenderer`s on
@@ -134,6 +145,10 @@ namespace rrs
         bool regionSpan (int markerId, double& startSeconds, double& endSeconds) const;
         /** Busy + edit checks shared by the three exports. */
         bool exportsAllowed();
+        /** Busy + edit checks shared by the scene mutations. */
+        bool scenesAllowed();
+        bool markerHasScene (int markerId) const;
+        juce::String markerLabel (int markerId) const;
         /** The track list dialog (tracks with audio in the region pre-ticked). */
         void askTracksAndExport (int markerId, const juce::File& directory, bool stems);
         void runMultitrack (int markerId, const juce::File& directory,
@@ -182,6 +197,15 @@ namespace rrs
 
         /** True while a region render is in flight (export/Add/Make stay disabled). */
         bool renderingRegion = false;
+
+        /** Snapshot of `Session::getMixScenes()` taken ONLY in rebuildRows (never
+            in paint): marker id -> hasScene, for the row badge and menu gates. */
+        std::map<int, bool> markersWithScene;
+
+        /** In-panel clipboard for Copy/Paste scene. */
+        juce::String copiedSceneJson;
+        int copiedSceneMarkerId = 0;
+        juce::String copiedSceneLabel;
 
         /** Async stems batch of a region export: handle (for Cancel + progress) and the
             value the progress bar polls from the panel's timer. */

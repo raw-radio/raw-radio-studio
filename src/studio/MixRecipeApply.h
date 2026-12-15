@@ -79,8 +79,19 @@ namespace rrs
         ScanOutcome ensurePluginsScanned (PluginHost& host, bool needed,
                                           int timeoutMs = 30000);
 
+        /** Options for `apply`. `persist = false` is the transient path used by
+            region-render snapshots: it skips the final save + audit copy (the
+            caller restores/reverts the mix and must not rewrite notes.json). */
+        struct ApplyOptions
+        {
+            bool persist = true;
+        };
+
         /** Applies `recipe` to `session`, looking plugins up in `host`'s scanned list.
-            Persists once (save + audit copy) on success only. */
-        Outcome apply (Session& session, const Recipe& recipe, PluginHost& host);
+            Persists once (save + audit copy) on success only unless `options.persist`
+            is false. `recipe.scenes` is ignored here (document-level scenes are saved
+            by the caller). */
+        Outcome apply (Session& session, const Recipe& recipe, PluginHost& host,
+                       ApplyOptions options = {});
     }
 }

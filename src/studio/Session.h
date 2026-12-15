@@ -379,6 +379,60 @@ namespace rrs
         void writeMarkerAuditCopy();
 
         //==============================================================================
+        // Per-region mix scenes (owner request: sparse mix overrides per song)
+        //
+        // A region's scene is a (partial or full) MixRecipe JSON document attached to
+        // a marked REGION by its marker id. The EDIT is the source of truth: the scenes
+        // live in one root state property `rrsMixScenes` (JSON array of
+        // `{ markerId, recipe }`), written through the Edit's UndoManager (one
+        // transaction per operation). A human-readable audit copy is written to
+        // `<studio>/mix/regions/<markerId>.json`; `notes.json` is NOT touched.
+        // On open the property is read from the Edit; the audit copy is never read
+        // back (D33).
+        struct MixSceneInfo
+        {
+            int markerId = 0;
+            juce::String label;
+            bool hasScene = false;
+        };
+
+        /** Every marked region in timeline order with whether it carries a scene. */
+        std::vector<MixSceneInfo> getMixScenes() const;
+
+        /** Validates `recipeJson` with the strict MixRecipe parser BEFORE mutating,
+            then stores it on `markerId` (one undo transaction + save + atomic audit
+            file write). A point marker / unknown marker is refused. Re-storing the
+            exact same JSON is a no-op that still refreshes the audit copy. */
+        bool setMixScene (int markerId, const juce::String& recipeJson, juce::String& error);
+
+        /** Removes the region's scene (one undo transaction) and deletes its audit
+            file. Clearing a region that has no scene succeeds as a no-op. */
+        bool clearMixScene (int markerId, juce::String& error);
+
+        /** The stored MixRecipe JSON for `markerId`, or empty when none exists. */
+        juce::String getMixSceneRecipeJson (int markerId) const;
+
+        /** Captures the CURRENT mix as a MixRecipe JSON document: master gain, every
+            non-return track's gain/pan/mute/solo, cue buses (return gain + built-in
+            plugins), sends, track built-in plugins with their parameter values,
+            master built-in plugins with parameters and track volume automation.
+            EXTERNAL hosted plugins are NOT captured: the recipe schema has no state
+            for them (only vendor/name/optional), so a captured snapshot/recipe never
+            touches an external insert. */
+        bool captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error) const;
+
+        /** Applies the region's stored scene through the existing `MixRecipeApply`.
+            No scene -> false with `error` set. `persist = false` is used by the
+            transient region-render path (no final save/audit copy). */
+        bool applyMixSceneToSession (int markerId, juce::String& error, bool persist = true);
+
+        /** Parses `recipeJson` (a scene body: nested `scenes` refused) and applies it
+            through `MixRecipeApply`. Used by the render snapshot restore and by
+            `applyMixSceneToSession`. */
+        bool applyMixRecipeJsonToSession (const juce::String& recipeJson, juce::String& error,
+                                          bool persist = true);
+
+        //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
         // the Epic 1 API)
         bool setTrackArmed (int trackIndex, bool shouldBeArmed);
@@ -1233,6 +1287,10 @@ namespace rrs
         // needs. `pluginIndex` is the index AMONG the master's built-ins.
         std::vector<BuiltinPluginInfo> getMasterBuiltinPlugins() const;
 
+        /** Parameter catalogue + live values of one master built-in (index AMONG
+            master built-ins, same numbering as `getMasterBuiltinPlugins`). */
+        std::vector<BuiltinParameterInfo> getMasterBuiltinPluginParameters (int pluginIndex) const;
+
         /** Inserts a built-in effect into the master chain BEFORE the monitor limiter
             (which stays last), as ONE undo step, then saves and notifies. An unknown
             `typeId` is refused with `error` (listing what is available). */
@@ -2030,6 +2088,16 @@ namespace rrs
             rewriting `<studio>/notes.json`. */
         juce::String lastMarkerAuditSignature;
         juce::String markerAuditSignature() const;
+
+        /** Mix scenes storage helpers (see the public per-region mix scenes block). */
+        std::map<int, juce::String> readMixScenesMap() const;
+        void storeMixScenesMap (const std::map<int, juce::String>&, const juce::String& transactionName);
+        juce::File mixScenesDirectory() const;
+        bool writeMixSceneAuditFile (int markerId, const juce::String& recipeJson,
+                                     juce::String& error) const;
+        bool removeMixSceneAuditFile (int markerId, juce::String& error) const;
+        void syncMixSceneAuditFiles() const;
+        bool isRegionMarker (int markerId) const;
 
         /** `save()` without Tracktion's own failure alert: the routing paths report
             through `pendingSaveError`/`studioWarnings` and must not raise a second (modal,

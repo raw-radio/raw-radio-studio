@@ -897,6 +897,9 @@ namespace
 
         // `--tracks 1,2,7` (1-based audio tracks; empty = every track with audio).
         std::vector<int> trackNumbers;
+
+        // `--no-scenes`: do not apply region mix scenes during region/stems export.
+        bool applyScenes = true;
     };
 
     int runOpenConcertProject (const juce::String& path, bool verify,
@@ -969,6 +972,8 @@ namespace
         // as warnings and returns 1 on a real refusal. Order: mix, then export.
         rrs::mixrecipe::Recipe mixRecipe;
         bool applyMix = request.applyMixPath.isNotEmpty();
+        const auto markers = session.getMarkers();
+        int regions = 0;
 
         if (applyMix)
         {
@@ -982,19 +987,23 @@ namespace
                 return 2;
             }
 
+            std::vector<rrs::mixrecipe::SceneRegion> sceneRegions;
+
+            for (auto& marker : markers)
+                if (marker.isRegion)
+                    sceneRegions.push_back ({ marker.markerId, marker.name });
+
             juce::String parseError;
 
             if (! rrs::mixrecipe::parse (mixFile.loadFileAsString(),
-                                         session.getNumAudioTracks(), mixRecipe, parseError))
+                                         session.getNumAudioTracks(), mixRecipe, parseError,
+                                         sceneRegions))
             {
                 std::cerr << "error: " << mixFile.getFileName() << ": " << parseError
                           << std::endl;
                 return 2;
             }
         }
-
-        const auto markers = session.getMarkers();
-        int regions = 0;
 
         // R2-A3d diagnostics: does every clip resolve on disk, is the engine's
         // audio device open (headless here), how long is the edit, what is muted?
@@ -1057,6 +1066,28 @@ namespace
             std::cout << "mix applied: " << mixOutcome.tracks << " tracks, "
                       << mixOutcome.buses << " buses, " << mixOutcome.sends << " sends, "
                       << mixOutcome.plugins << " plugins" << std::endl;
+
+            // Document-level `scenes[]`: saved as region mix scenes (Edit + audit),
+            // NEVER applied to the session here - the base mix stays exactly what the
+            // recipe's own fields say.
+            int savedScenes = 0;
+
+            for (auto& scene : mixRecipe.scenes)
+            {
+                juce::String sceneError;
+
+                if (! session.setMixScene (scene.markerId, scene.sceneJson, sceneError))
+                {
+                    std::cerr << "error: scenes[" << savedScenes << "]: " << sceneError
+                              << std::endl;
+                    return 1;
+                }
+
+                ++savedScenes;
+            }
+
+            if (savedScenes > 0)
+                std::cout << "mix scenes saved: " << savedScenes << std::endl;
         }
 
         if (! verify)
@@ -1122,9 +1153,22 @@ namespace
             double selectionStart = 0.0;
             double selectionEnd = -1.0;
 
+            int selectedRegionMarkerId = 0;
+            juce::String selectedRegionLabel;
+
             if (request.regionSelector.isNotEmpty())
             {
                 const auto regions = rrs::multitrack::regionsForSelection (session);
+                std::vector<int> regionMarkerIds;
+                std::vector<juce::String> regionLabels;
+
+                for (auto& marker : markers)
+                    if (marker.isRegion)
+                    {
+                        regionMarkerIds.push_back (marker.markerId);
+                        regionLabels.push_back (marker.name);
+                    }
+
                 const auto regionIndex = rrs::exportsel::resolveRegion (regions,
                                                                         request.regionSelector);
 
@@ -1138,6 +1182,12 @@ namespace
 
                 selectionStart = regions[(size_t) regionIndex].startSeconds;
                 selectionEnd = regions[(size_t) regionIndex].endSeconds;
+
+                if (regionIndex < (int) regionMarkerIds.size())
+                {
+                    selectedRegionMarkerId = regionMarkerIds[(size_t) regionIndex];
+                    selectedRegionLabel = regionLabels[(size_t) regionIndex];
+                }
             }
             else if (request.hasRange)
             {
@@ -1200,6 +1250,16 @@ namespace
 
                 const auto state = std::make_shared<State>();
 
+                rrs::regionexport::RegionSceneGuard sceneGuard (session);
+                juce::String sceneError;
+
+                if (! sceneGuard.prepare (selectedRegionMarkerId, sceneError, request.applyScenes,
+                                          /*persist*/ false))
+                {
+                    std::cerr << "error: " << sceneError << std::endl;
+                    return 1;
+                }
+
                 rrs::StemsExport::Range stemsRange;
                 stemsRange.startSeconds = selectionStart;
                 stemsRange.endSeconds = selectionEnd;
@@ -1250,9 +1310,21 @@ namespace
                     return 1;
                 }
 
+                juce::String restoreError;
+
+                if (! sceneGuard.restore (restoreError))
+                {
+                    std::cerr << "error: " << restoreError << std::endl;
+                    return 1;
+                }
+
                 std::cout << "exported: stems " << request.stemsDir.getFullPathName() << " ("
                           << state->files << " files)" << std::endl;
                 std::cout << "stems exported: " << state->files << std::endl;
+
+                if (sceneGuard.hasScene())
+                    std::cout << "scene: " << selectedRegionMarkerId << " \""
+                              << selectedRegionLabel << "\"" << std::endl;
             }
 
             if (request.exportRegions)
@@ -1276,9 +1348,15 @@ namespace
                     {
                         std::cout << "exported: " << done.plan.index << "/" << total << " "
                                   << done.plan.destination.getFullPathName() << " "
-                                  << juce::String (done.seconds, 3) << "s" << std::endl;
+                                  << juce::String (done.seconds, 3) << "s";
+
+                        if (done.hasScene)
+                            std::cout << "  scene: " << done.sceneId << " \""
+                                      << done.sceneLabel << "\"";
+
+                        std::cout << std::endl;
                     },
-                    /*timeoutMs*/ -1, request.mastering);
+                    /*timeoutMs*/ -1, request.mastering, request.applyScenes);
 
                 for (auto& error : outcome.errors)
                     std::cerr << error << std::endl;
@@ -2891,7 +2969,7 @@ int main (int argc, char* argv[])
             "                [--export-session <file.wav>] [--normalise-lufs <x>]\n"
             "                [--true-peak <x>] [--plain-render]\n"
             "                [--export-multitrack <dir>] [--export-stems <dir> [--include-master]]\n"
-            "                [--region <n|label> | --range <a:b>] [--tracks 1,2,7]\n"
+            "                [--region <n|label> | --range <a:b>] [--tracks 1,2,7] [--no-scenes]\n"
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
@@ -2907,7 +2985,8 @@ int main (int argc, char* argv[])
             "  --export-stems <dir>:        processed stems (pre-master; --include-master adds\n"
             "                               the master mix)\n"
             "  --region <n|label> | --range <a:b>: the span for --export-multitrack/--stems\n"
-            "                               (needs --open-project); --tracks 1,2,7 picks tracks\n";
+            "                               (needs --open-project); --tracks 1,2,7 picks tracks\n"
+            "  --no-scenes:                 do not apply region mix scenes during export\n";
 
         // The path must be a value, not the next flag (`--open-project --verify` used to
         // be treated as the path "--verify" and failed deeper with exit 1).
@@ -3100,13 +3179,14 @@ int main (int argc, char* argv[])
         const bool hasRegionFlag = args.contains ("--region");
         const bool hasRangeFlag = args.contains ("--range");
         const bool hasTracksFlag = args.contains ("--tracks");
+        const bool noScenes = args.contains ("--no-scenes");
 
         if (verify && (exportMultitrack || exportStems || includeMaster || hasRegionFlag
-                       || hasRangeFlag || hasTracksFlag))
+                       || hasRangeFlag || hasTracksFlag || noScenes))
         {
             std::cerr << "error: --verify cannot be combined with an export flag "
                          "(--export-multitrack/--export-stems/--region/--range/--tracks/"
-                         "--include-master)\n" << usage;
+                         "--include-master/--no-scenes)\n" << usage;
             return 2;
         }
 
@@ -3157,6 +3237,7 @@ int main (int argc, char* argv[])
         }
 
         request.includeMaster = includeMaster;
+        request.applyScenes = ! noScenes;
 
         if (hasRegionFlag && hasRangeFlag)
         {

@@ -111,6 +111,14 @@ namespace rrs
                 root->setProperty ("region", juce::var (region.get()));
             }
 
+            if (range.hasScene)
+            {
+                juce::DynamicObject::Ptr scene (new juce::DynamicObject());
+                scene->setProperty ("id", range.sceneMarkerId);
+                scene->setProperty ("label", range.sceneLabel);
+                root->setProperty ("scene", juce::var (scene.get()));
+            }
+
             root->setProperty ("sampleRate", measurements.sampleRate);
             root->setProperty ("bitDepth", measurements.bitDepth);
             root->setProperty ("durationSeconds", measurements.durationSeconds);

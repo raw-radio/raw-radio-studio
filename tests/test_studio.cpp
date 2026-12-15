@@ -39,6 +39,7 @@
 #include "studio/RegionExportNaming.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
+#include "studio/RegionMixScene.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
@@ -9059,4 +9060,142 @@ TEST_CASE ("studio notes: an older notes.json without the marker fields still re
     CHECK (reread.markers.size() == 1);
     CHECK (reread.importMarkers.size() == 1);
     CHECK (reread.markersWrittenAt == "2026-12-13T10:00:00Z");
+}
+
+//==============================================================================
+// Per-region mix scenes: the group key is pure and the recipe-level `scenes[]`
+// wrapper is strictly validated with the same parser as the recipe body.
+TEST_CASE ("region group key: prefix before the first dash separator")
+{
+    using namespace rrs::mixscene;
+
+    const auto emDash = juce::String::charToString ((juce::juce_wchar) 0x2014);
+
+    CHECK (regionGroupKey ("Song A - Intro") == "Song A");
+    CHECK (regionGroupKey ("  Song A  -  Intro  ") == "Song A");
+    CHECK (regionGroupKey ("Song A " + emDash + " Intro") == "Song A");
+    CHECK (regionGroupKey ("Song A - Intro - Part 2") == "Song A");
+    CHECK (regionGroupKey ("Song A " + emDash + " Intro - Part 2") == "Song A");
+    CHECK (regionGroupKey ("Intro - Part 2") == "Intro");
+    CHECK (regionGroupKey ("No separator") == "");
+    CHECK (regionGroupKey ("") == "");
+    CHECK (regionGroupKey (" - Intro") == "");
+    CHECK (regionGroupKey (juce::String (emDash) + " Intro") == "");
+}
+
+TEST_CASE ("mix recipe scenes: strict regions, bodies, duplicates and scan need")
+{
+    using namespace rrs::mixrecipe;
+
+    const std::vector<SceneRegion> regions { { 11, "Song A - Intro" },
+                                              { 22, "Song B - Verse" } };
+    Recipe recipe;
+    juce::String error;
+
+    const auto valid = R"({
+        "version": 1,
+        "masterGainDb": -3.0,
+        "scenes": [
+            { "region": 1,
+              "scene": { "version": 1,
+                         "tracks": [ { "index": 1, "gainDb": -12.0 } ] } },
+            { "region": "Song B - Verse",
+              "scene": { "version": 1,
+                         "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                        "params": { "wet level": 0.2 } } ] } }
+        ]
+    })";
+
+    REQUIRE (parse (valid, 2, recipe, error, regions));
+    INFO (error.toStdString());
+    REQUIRE (recipe.scenes.size() == 2);
+    CHECK (recipe.scenes[0].markerId == 11);
+    CHECK (recipe.scenes[0].region == "1");
+    CHECK (recipe.scenes[0].scene != nullptr);
+    REQUIRE (recipe.scenes[0].scene->tracks.size() == 1);
+    CHECK (recipe.scenes[0].scene->tracks[0].gainDb == doctest::Approx (-12.0));
+    CHECK (recipe.scenes[1].markerId == 22);
+    CHECK (recipe.scenes[1].region == "Song B - Verse");
+    REQUIRE (recipe.scenes[1].scene != nullptr);
+    REQUIRE (recipe.scenes[1].scene->plugins.size() == 1);
+    CHECK (recipe.scenes[1].scene->plugins[0].plugin.builtin == "reverb");
+    CHECK_FALSE (needsPluginScan (recipe));
+
+    // The base recipe fields still parse alongside scenes.
+    REQUIRE (recipe.masterGainDb.has_value());
+    CHECK (*recipe.masterGainDb == doctest::Approx (-3.0));
+
+    auto rejects = [&regions] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+        const auto accepted = parse (json, 2, ignored, message, regions);
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // Unknown region by 1-based index and by label.
+    rejects (R"({ "version": 1, "scenes": [ { "region": 3,
+                 "scene": { "version": 1 } } ] })", "scenes[0].region");
+    rejects (R"({ "version": 1, "scenes": [ { "region": "Nope",
+                 "scene": { "version": 1 } } ] })", "unknown region");
+    rejects (R"({ "version": 1, "scenes": [ { "region": 0,
+                 "scene": { "version": 1 } } ] })", "1-based");
+    rejects (R"({ "version": 1, "scenes": [ { "region": true,
+                 "scene": { "version": 1 } } ] })", "scenes[0].region");
+    rejects (R"({ "version": 1, "scenes": [ { "scene": { "version": 1 } } ] })",
+             "scenes[0].region");
+
+    // A broken scene body reports the body error under scenes[i].scene.
+    rejects (R"({ "version": 1, "scenes": [ { "region": 1,
+                 "scene": { "version": 1, "tracks": [ { "index": 1, "gainDb": "loud" } ] } } ] })",
+             "scenes[0].scene");
+    rejects (R"({ "version": 1, "scenes": [ { "region": 1, "scene": { } } ] })",
+             "scenes[0].scene: version");
+    rejects (R"({ "version": 1, "scenes": [ { "region": 1, "scene": 5 } ] })",
+             "scenes[0].scene: must be an object");
+    rejects (R"({ "version": 1, "scenes": [ { "region": 1,
+                 "scene": { "version": 1, "scenes": [] } } ] })",
+             "scenes[0].scene: unknown key");
+    rejects (R"({ "version": 1, "scenes": [ { "region": 1 } ] })",
+             "scenes[0].scene");
+    rejects (R"({ "version": 1, "scenes": {} })", "must be an array");
+
+    // Duplicates (by index and by label of the same region) are refused.
+    rejects (R"({ "version": 1, "scenes": [
+                 { "region": 1, "scene": { "version": 1 } },
+                 { "region": 1, "scene": { "version": 1 } } ] })", "duplicate");
+    rejects (R"({ "version": 1, "scenes": [
+                 { "region": 1, "scene": { "version": 1 } },
+                 { "region": "Song A - Intro", "scene": { "version": 1 } } ] })", "duplicate");
+
+    // No regions supplied: any scene target is unknown.
+    {
+        Recipe ignored;
+        juce::String message;
+        CHECK_FALSE (parse (R"({ "version": 1, "scenes": [ { "region": 1,
+                             "scene": { "version": 1 } } ] })", 2, ignored, message));
+        CHECK (message.containsIgnoreCase ("scenes[0].region"));
+    }
+
+    // A scene naming an EXTERNAL plugin requires the plugin scan.
+    {
+        Recipe scanRecipe;
+        juce::String scanError;
+        REQUIRE (parse (R"({ "version": 1, "scenes": [ { "region": 1,
+                         "scene": { "version": 1, "plugins": [
+                             { "trackIndex": 1, "vendor": "V", "name": "N" } ] } } ] })",
+                        2, scanRecipe, scanError, regions));
+        CHECK (needsPluginScan (scanRecipe));
+    }
+
+    // parseScene refuses nested scenes.
+    {
+        Recipe body;
+        juce::String bodyError;
+        CHECK_FALSE (parseScene (R"({ "version": 1, "scenes": [] })", 2, body, bodyError));
+        CHECK (bodyError.containsIgnoreCase ("unknown key"));
+    }
 }

@@ -38,7 +38,8 @@ namespace rrs::regionexport
             while pumping the message loop (the renderer's callback arrives there). */
         bool renderOne (tracktion::Edit& edit, const PlannedRegion& planned,
                         CompletedRegion& completed, juce::String& error, int timeoutMs,
-                        WavExportMastering mastering)
+                        WavExportMastering mastering, bool hasScene, int sceneId,
+                        const juce::String& sceneLabel)
         {
             const auto state = std::make_shared<RenderState>();
 
@@ -47,6 +48,9 @@ namespace rrs::regionexport
             range.startSeconds = planned.region.startSeconds;
             range.endSeconds = planned.region.endSeconds;
             range.label = planned.region.label;
+            range.hasScene = hasScene;
+            range.sceneMarkerId = sceneId;
+            range.sceneLabel = sceneLabel;
 
             auto handle = WavExport::start (edit, planned.destination,
                                             [state] (bool success, juce::File, juce::String text)
@@ -184,8 +188,78 @@ namespace rrs::regionexport
         return plans;
     }
 
+    RegionSceneGuard::~RegionSceneGuard()
+    {
+        juce::String ignored;
+        restore (ignored);
+    }
+
+    bool RegionSceneGuard::prepare (int markerId, juce::String& error, bool applyScenes,
+                                    bool persist)
+    {
+        error.clear();
+        snapshotJson.clear();
+        snapshotValid = false;
+        sceneApplied = false;
+        sceneMarkerId = 0;
+
+        if (! applyScenes || session.getEdit() == nullptr)
+            return true;
+
+        if (session.getMixSceneRecipeJson (markerId).isEmpty())
+            return true;
+
+        juce::String captureError;
+
+        if (! session.captureMixStateAsRecipeJson (snapshotJson, captureError))
+        {
+            error = "could not capture the current mix: " + captureError;
+            return false;
+        }
+
+        snapshotValid = true;
+        sceneMarkerId = markerId;
+
+        juce::String applyError;
+
+        if (! session.applyMixSceneToSession (markerId, applyError, persist))
+        {
+            juce::String restoreError;
+            restore (restoreError);
+            error = applyError;
+
+            if (restoreError.isNotEmpty())
+                error << " (and the mix could not be restored: " << restoreError << ")";
+
+            return false;
+        }
+
+        sceneApplied = true;
+        return true;
+    }
+
+    bool RegionSceneGuard::restore (juce::String& error)
+    {
+        error.clear();
+
+        if (! snapshotValid)
+            return true;
+
+        snapshotValid = false;
+        juce::String restoreError;
+
+        if (! session.applyMixRecipeJsonToSession (snapshotJson, restoreError, false))
+        {
+            error = "could not restore the mix after the region render: " + restoreError;
+            return false;
+        }
+
+        return true;
+    }
+
     Outcome exportPlanned (Session& session, const std::vector<PlannedRegion>& plans,
-                           const Progress& onWritten, int timeoutMs, WavExportMastering mastering)
+                           const Progress& onWritten, int timeoutMs, WavExportMastering mastering,
+                           bool applyScenes)
     {
         Outcome outcome;
 
@@ -217,12 +291,46 @@ namespace rrs::regionexport
             CompletedRegion completed;
             juce::String error;
 
-            if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs, mastering))
+            // Per-region scene: capture -> apply -> render -> restore (RAII, so a
+            // failed render or an early exit still restores the base mix).
+            RegionSceneGuard sceneGuard (session);
+            juce::String sceneError;
+
+            if (! sceneGuard.prepare (planned.region.markerId, sceneError, applyScenes,
+                                      /*persist*/ false))
             {
-                outcome.errors.add ("error: " + planned.destination.getFileName() + ": " + error);
+                outcome.errors.add ("error: " + planned.destination.getFileName() + ": "
+                                    + sceneError);
                 continue;
             }
 
+            const bool hasScene = sceneGuard.hasScene();
+            const auto sceneLabel = planned.region.label;
+
+            if (! renderOne (*session.getEdit(), planned, completed, error, timeoutMs, mastering,
+                             hasScene, hasScene ? planned.region.markerId : 0,
+                             hasScene ? sceneLabel : juce::String()))
+            {
+                juce::String restoreError;
+                sceneGuard.restore (restoreError);
+                outcome.errors.add ("error: " + planned.destination.getFileName() + ": " + error);
+
+                if (restoreError.isNotEmpty())
+                    outcome.errors.add ("error: " + planned.destination.getFileName() + ": "
+                                        + restoreError);
+
+                continue;
+            }
+
+            juce::String restoreError;
+
+            if (! sceneGuard.restore (restoreError))
+                outcome.errors.add ("error: " + planned.destination.getFileName() + ": "
+                                    + restoreError);
+
+            completed.hasScene = hasScene;
+            completed.sceneId = hasScene ? planned.region.markerId : 0;
+            completed.sceneLabel = hasScene ? sceneLabel : juce::String();
             outcome.written.push_back (completed);
 
             if (onWritten)
@@ -242,9 +350,9 @@ namespace rrs::regionexport
 
     Outcome exportMarkedRegions (Session& session, const juce::File& outDir,
                                  const Progress& onWritten, int timeoutMs,
-                                 WavExportMastering mastering)
+                                 WavExportMastering mastering, bool applyScenes)
     {
         return exportPlanned (session, planAll (regionsFromSession (session), outDir),
-                              onWritten, timeoutMs, mastering);
+                              onWritten, timeoutMs, mastering, applyScenes);
     }
 }

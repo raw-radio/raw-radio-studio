@@ -39,6 +39,12 @@ namespace rrs
             (FR-MST-6). Empty for a session export or an unnamed selection. */
         juce::String label;
 
+        /** Optional: the region mix scene applied for this render, reported in the
+            `.report.json` as `scene: { id, label }` (nothing written when absent). */
+        bool hasScene = false;
+        int sceneMarkerId = 0;
+        juce::String sceneLabel;
+
         bool isFullSession() const noexcept  { return endSeconds <= startSeconds; }
     };
 
