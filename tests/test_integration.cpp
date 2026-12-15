@@ -19642,3 +19642,88 @@ TEST_CASE ("mix scenes: recipe scenes are saved, but do not change the base mix"
 
     session.close();
 }
+
+// GUI wiring (headless): the Markup panel's region menu actions store/apply/
+// clear/copy/paste scenes and paste a copied scene to every region sharing the
+// same `regionGroupKey`.
+TEST_CASE ("mix scenes: Markup panel scene actions store, apply, copy and paste by group")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("mix-scenes-panel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("PanelScenes.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.1, 0.3));
+    REQUIRE (session.addRegion (0.4, 0.6));
+    REQUIRE (session.addRegion (0.7, 0.9));
+    auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 3);
+    const auto introId = markers[0].markerId;
+    const auto verseId = markers[1].markerId;
+    const auto soloId = markers[2].markerId;
+    REQUIRE (session.setMarkerName (introId, "Song A - Intro"));
+    REQUIRE (session.setMarkerName (verseId, "Song A - Verse"));
+    REQUIRE (session.setMarkerName (soloId, "Standalone"));
+    REQUIRE (session.setTrackGainDb (0, -5.0f));
+
+    MarkerListPanel panel (session);
+    panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+
+    juce::String lastNotice;
+    bool lastWasError = false;
+    panel.setNoticeCallback ([&] (const juce::String& text, bool isError)
+                             {
+                                 lastNotice = text;
+                                 lastWasError = isError;
+                             });
+
+    // Store current mix as scene; the captured recipe carries the track gain.
+    panel.storeCurrentMixAsScene (introId);
+    CHECK_FALSE (lastWasError);
+    const auto stored = session.getMixSceneRecipeJson (introId);
+    REQUIRE (stored.isNotEmpty());
+    CHECK (stored.contains ("-5"));
+
+    // Mutate, then apply the scene via the panel action: the gain comes back.
+    REQUIRE (session.setTrackGainDb (0, -1.0f));
+    panel.applySceneToRegion (introId);
+    CHECK_FALSE (lastWasError);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-5.0f).epsilon (0.01));
+
+    // Copy -> clear -> paste here round-trips through the in-panel clipboard.
+    panel.copySceneFromRegion (introId);
+    CHECK_FALSE (lastWasError);
+    panel.clearSceneFromRegion (introId);
+    CHECK_FALSE (lastWasError);
+    CHECK (session.getMixSceneRecipeJson (introId).isEmpty());
+    panel.pasteSceneToRegion (introId);
+    CHECK_FALSE (lastWasError);
+    CHECK (session.getMixSceneRecipeJson (introId) == stored);
+
+    // Paste to same group: both Song A regions get the scene, Standalone does not.
+    panel.pasteSceneToGroup (introId);
+    CHECK_FALSE (lastWasError);
+    CHECK (lastNotice == "Pasted scene to 2 regions");
+    CHECK (session.getMixSceneRecipeJson (introId) == stored);
+    CHECK (session.getMixSceneRecipeJson (verseId) == stored);
+    CHECK (session.getMixSceneRecipeJson (soloId).isEmpty());
+
+    // A region with no group key is refused, not lumped into another group.
+    panel.pasteSceneToGroup (soloId);
+    CHECK (lastWasError);
+    CHECK (session.getMixSceneRecipeJson (soloId).isEmpty());
+
+    // Disabled panel (a render owns the Edit) refuses scene mutations.
+    panel.setEnabled (false);
+    const auto revisionBefore = session.getMarkerRevision();
+    panel.clearSceneFromRegion (introId);
+    CHECK (lastWasError);
+    CHECK (session.getMixSceneRecipeJson (introId) == stored);
+    CHECK (session.getMarkerRevision() == revisionBefore);
+    panel.setEnabled (true);
+
+    session.close();
+}

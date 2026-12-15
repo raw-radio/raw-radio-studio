@@ -14,6 +14,7 @@
 
 #include "studio/MultitrackExport.h"
 #include "studio/RegionExport.h"
+#include "studio/RegionMixScene.h"
 #include "studio/Session.h"
 
 namespace rrs
@@ -25,6 +26,7 @@ namespace rrs
         constexpr int lengthWidth = 110;
         constexpr int deleteWidth = 28;
         constexpr int exportWidth = 26;
+constexpr int sceneWidth = 46;
 
         /** Maps a key press to the GUI-free P5 enum (see `markers::shouldTakeDelete`). */
         rrs::markers::DeleteKeyKind deleteKindFor (const juce::KeyPress& key)
@@ -200,11 +202,13 @@ namespace rrs
         }
 
         /** Copies one model row into the widgets (called on every rebuild). */
-        void setData (const rrs::markers::Row& data, bool shouldBeSelected)
+        void setData (const rrs::markers::Row& data, bool shouldBeSelected,
+                      bool regionHasScene)
         {
             startSeconds = data.startSeconds;
             name = data.name;
             isRegion = data.isRegion;
+            hasScene = regionHasScene;
 
             timeLabel.setText (data.timeText, juce::dontSendNotification);
             nameLabel.setText (data.name, juce::dontSendNotification);
@@ -213,8 +217,14 @@ namespace rrs
             // Only a region has a span to render.
             exportButton.setVisible (isRegion);
             exportButton.setEnabled (isRegion);
+            exportButton.setTooltip (hasScene
+                                         ? "Export this region (mix / multitrack / stems; "
+                                           "mix and stems apply the scene)"
+                                         : "Export this region (mix / multitrack / stems)");
 
             setSelected (shouldBeSelected);
+            resized();
+            repaint();
         }
 
         /** Renders are serialised: every export button is disabled while one runs. */
@@ -258,6 +268,15 @@ namespace rrs
                 g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 4.0f);
             }
 
+            if (hasScene && ! sceneBounds.isEmpty())
+            {
+                g.setColour (brand::accent.withAlpha (0.22f));
+                g.fillRoundedRectangle (sceneBounds.toFloat(), 3.0f);
+                g.setColour (brand::accent);
+                g.setFont (brand::uiSemiBold (10.0f));
+                g.drawText ("scene", sceneBounds, juce::Justification::centred, false);
+            }
+
             g.setColour (brand::border.withAlpha (0.6f));
             g.fillRect (0, getHeight() - 1, getWidth(), 1);
         }
@@ -267,6 +286,7 @@ namespace rrs
             auto area = getLocalBounds().reduced (4, 2);
             deleteButton.setBounds (area.removeFromRight (deleteWidth));
             exportButton.setBounds (area.removeFromRight (exportWidth).reduced (2, 0));
+            sceneBounds = area.removeFromRight (sceneWidth).reduced (2, 4);
             lengthLabel.setBounds (area.removeFromRight (lengthWidth));
             timeLabel.setBounds (area.removeFromLeft (timeWidth));
             nameLabel.setBounds (area);
@@ -286,6 +306,8 @@ namespace rrs
         double startSeconds = 0.0;
         juce::String name;
         bool isRegion = false;
+        bool hasScene = false;
+        juce::Rectangle<int> sceneBounds;
 
         ClickLabel timeLabel, nameLabel, lengthLabel;
         BrandButton exportButton { {}, BrandButton::Style::Chip };
@@ -369,6 +391,7 @@ namespace rrs
         content.removeAllChildren();
         selectedId = 0;
         pendingSelectionIndex = -1;
+        markersWithScene.clear();
         cachedSerial = session.getSessionSerial();
         cachedRevision = session.getMarkerRevision();
 
@@ -419,6 +442,8 @@ namespace rrs
         // Column captions, aligned with the row columns.
         auto header = headerRow.reduced (4, 0);
         header.removeFromRight (deleteWidth);
+        header.removeFromRight (exportWidth);
+        header.removeFromRight (sceneWidth);
         const auto lengthArea = header.removeFromRight (lengthWidth);
         const auto timeArea = header.removeFromLeft (timeWidth);
         const auto nameArea = header;
@@ -519,6 +544,12 @@ namespace rrs
 
         rows = rrs::markers::buildRows (entries);
 
+        // getMixScenes() is read here only (not in paint / menu checks).
+        markersWithScene.clear();
+
+        for (auto& info : session.getMixScenes())
+            markersWithScene[info.markerId] = info.hasScene;
+
         // Selection survives a rebuild by ID; after a delete the marker that took the
         // removed row's place (or the new last row) is selected instead.
         if (pendingSelectionIndex >= 0)
@@ -542,7 +573,8 @@ namespace rrs
         for (auto& row : rows)
         {
             auto component = std::make_unique<Row> (*this, row.markerId);
-            component->setData (row, isRowSelected (row.markerId));
+            component->setData (row, isRowSelected (row.markerId),
+                                row.isRegion && markerHasScene (row.markerId));
             component->setExportEnabled (! renderingRegion);
             content.addAndMakeVisible (*component);
             rowComponents.push_back (std::move (component));
@@ -680,10 +712,21 @@ namespace rrs
     // Region export menu: mix (above) / raw multitrack / processed stems.
     void MarkerListPanel::showExportMenu (int markerId, juce::Component* anchor)
     {
+        const bool hasScene = markerHasScene (markerId);
+        const bool hasCopied = copiedSceneJson.isNotEmpty();
+
         juce::PopupMenu menu;
         menu.addItem (1, "Export mix (24-bit WAV)");
         menu.addItem (2, "Export multitrack...");
         menu.addItem (3, "Export stems...");
+        menu.addSeparator();
+        menu.addItem (10, "Store current mix as scene");
+        menu.addItem (11, "Apply scene", hasScene);
+        menu.addItem (12, "Clear scene", hasScene);
+        menu.addSeparator();
+        menu.addItem (13, "Copy scene", hasScene);
+        menu.addItem (14, "Paste scene here", hasCopied);
+        menu.addItem (15, "Paste scene to same group", hasCopied);
 
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
@@ -699,6 +742,18 @@ namespace rrs
                                     safe->exportMultitrackRegion (markerId);
                                 else if (result == 3)
                                     safe->exportStemsRegion (markerId);
+                                else if (result == 10)
+                                    safe->storeCurrentMixAsScene (markerId);
+                                else if (result == 11)
+                                    safe->applySceneToRegion (markerId);
+                                else if (result == 12)
+                                    safe->clearSceneFromRegion (markerId);
+                                else if (result == 13)
+                                    safe->copySceneFromRegion (markerId);
+                                else if (result == 14)
+                                    safe->pasteSceneToRegion (markerId);
+                                else if (result == 15)
+                                    safe->pasteSceneToGroup (markerId);
                             });
     }
 
@@ -733,6 +788,195 @@ namespace rrs
         }
 
         return true;
+    }
+
+    bool MarkerListPanel::scenesAllowed()
+    {
+        if (renderingRegion || ! isEnabled())
+        {
+            report ("A region render is in progress.", true);
+            return false;
+        }
+
+        if (session.getEdit() == nullptr)
+        {
+            report ("Open a session first.", true);
+            return false;
+        }
+
+        return true;
+    }
+
+    bool MarkerListPanel::markerHasScene (int markerId) const
+    {
+        const auto it = markersWithScene.find (markerId);
+        return it != markersWithScene.end() && it->second;
+    }
+
+    juce::String MarkerListPanel::markerLabel (int markerId) const
+    {
+        for (auto& row : rows)
+            if (row.markerId == markerId)
+                return row.name;
+
+        for (auto& marker : session.getMarkers())
+            if (marker.markerId == markerId)
+                return marker.name;
+
+        return {};
+    }
+
+    void MarkerListPanel::storeCurrentMixAsScene (int markerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        juce::String json;
+        juce::String error;
+
+        if (! session.captureMixStateAsRecipeJson (json, error))
+        {
+            report (error.isNotEmpty() ? error : juce::String ("Could not capture the mix."),
+                    true);
+            return;
+        }
+
+        if (! session.setMixScene (markerId, json, error))
+        {
+            report (error, true);
+            return;
+        }
+
+        rebuildRows();
+        report ("Stored mix scene on region \"" + markerLabel (markerId) + "\".");
+    }
+
+    void MarkerListPanel::applySceneToRegion (int markerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        juce::String error;
+
+        if (! session.applyMixSceneToSession (markerId, error))
+        {
+            report (error, true);
+            return;
+        }
+
+        rebuildRows();
+        report ("Applied mix scene to region \"" + markerLabel (markerId) + "\".");
+    }
+
+    void MarkerListPanel::clearSceneFromRegion (int markerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        juce::String error;
+
+        if (! session.clearMixScene (markerId, error))
+        {
+            report (error, true);
+            return;
+        }
+
+        rebuildRows();
+        report ("Cleared mix scene on region \"" + markerLabel (markerId) + "\".");
+    }
+
+    void MarkerListPanel::copySceneFromRegion (int markerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        const auto json = session.getMixSceneRecipeJson (markerId);
+
+        if (json.isEmpty())
+        {
+            report ("This region has no mix scene to copy.", true);
+            return;
+        }
+
+        copiedSceneJson = json;
+        copiedSceneMarkerId = markerId;
+        copiedSceneLabel = markerLabel (markerId);
+        report ("Copied mix scene from region \"" + copiedSceneLabel + "\".");
+    }
+
+    void MarkerListPanel::pasteSceneToRegion (int markerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        if (copiedSceneJson.isEmpty())
+        {
+            report ("Copy a region mix scene first.", true);
+            return;
+        }
+
+        juce::String error;
+
+        if (! session.setMixScene (markerId, copiedSceneJson, error))
+        {
+            report (error, true);
+            return;
+        }
+
+        rebuildRows();
+        report ("Pasted scene to region \"" + markerLabel (markerId) + "\".");
+    }
+
+    void MarkerListPanel::pasteSceneToGroup (int markerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        if (copiedSceneJson.isEmpty())
+        {
+            report ("Copy a region mix scene first.", true);
+            return;
+        }
+
+        const auto groupKey = rrs::mixscene::regionGroupKey (markerLabel (markerId));
+
+        if (groupKey.isEmpty())
+        {
+            report ("This region has no group key (expected \"<group> - <name>\").", true);
+            return;
+        }
+
+        int pasted = 0;
+        juce::String lastError;
+
+        for (auto& row : rows)
+        {
+            if (! row.isRegion)
+                continue;
+
+            if (rrs::mixscene::regionGroupKey (row.name) != groupKey)
+                continue;
+
+            juce::String error;
+
+            if (! session.setMixScene (row.markerId, copiedSceneJson, error))
+            {
+                lastError = error;
+                continue;
+            }
+
+            ++pasted;
+        }
+
+        rebuildRows();
+
+        if (lastError.isNotEmpty())
+        {
+            report (lastError, true);
+            return;
+        }
+
+        report ("Pasted scene to " + juce::String (pasted) + " regions");
     }
 
     void MarkerListPanel::exportMultitrackRegion (int markerId)
@@ -919,28 +1163,49 @@ namespace rrs
         range.startSeconds = start;
         range.endSeconds = end;
 
+        // Apply the region's mix scene for the stems batch; the shared guard restores
+        // the base mix on completion/cancel (and if the panel dies mid-render).
+        auto sceneGuard = std::make_shared<rrs::regionexport::RegionSceneGuard> (session);
+        juce::String sceneError;
+
+        if (! sceneGuard->prepare (markerId, sceneError, /*applyScenes*/ true, /*persist*/ false))
+        {
+            setRenderBusy (false);
+            report (sceneError, true);
+            return;
+        }
+
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
         stemsHandle = rrs::StemsExport::start (
             *session.getEdit(), directory,
-            [safe] (bool ok, juce::File resultDirectory, int files, juce::String error)
+            [safe, sceneGuard] (bool ok, juce::File resultDirectory, int files,
+                                juce::String error)
             {
                 auto* self = safe.getComponent();
+
+                if (self != nullptr)
+                {
+                    self->stemsHandle.reset();
+
+                    if (self->stemsProgressWindow != nullptr)
+                    {
+                        self->stemsProgressWindow->exitModalState (0);
+                        self->stemsProgressWindow.reset();
+                    }
+                }
+
+                juce::String restoreError;
+                const bool restored = sceneGuard->restore (restoreError);
 
                 if (self == nullptr)
                     return;
 
-                self->stemsHandle.reset();
-
-                if (self->stemsProgressWindow != nullptr)
-                {
-                    self->stemsProgressWindow->exitModalState (0);
-                    self->stemsProgressWindow.reset();
-                }
-
                 self->setRenderBusy (false);
 
-                if (ok)
+                if (! restored)
+                    self->report (restoreError, true);
+                else if (ok)
                     self->report ("Exported " + juce::String (files) + " stem(s) to "
                                   + resultDirectory.getFullPathName());
                 else
