@@ -203,6 +203,39 @@ namespace rrs
             repaint();
         };
 
+        // The Markup row's "Export multitrack…"/"Export stems…" pick a folder first; the
+        // remembered directory lives with the other export dialogs (LastDirectoryStore).
+        markerListPanel.chooseDirectory = [this] (const juce::String& title,
+                                                  std::function<void (const juce::File&)> onChosen)
+        {
+            auto startDir = lastDirectories != nullptr
+                                ? lastDirectories->getDirectory (
+                                      LastDirectoryStore::Kind::exportStems,
+                                      juce::File::getSpecialLocation (
+                                          juce::File::userDocumentsDirectory))
+                                : juce::File::getSpecialLocation (
+                                      juce::File::userDocumentsDirectory);
+
+            auto chooser = std::make_shared<juce::FileChooser> (title, startDir, juce::String());
+
+            chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                      | juce::FileBrowserComponent::canSelectDirectories,
+                                  [this, chooser, onChosen] (const juce::FileChooser& fc)
+                                  {
+                                      const auto result = fc.getResult();
+
+                                      if (result == juce::File())
+                                          return;
+
+                                      if (lastDirectories != nullptr)
+                                          lastDirectories->rememberDirectory (
+                                              LastDirectoryStore::Kind::exportStems, result);
+
+                                      if (onChosen != nullptr)
+                                          onChosen (result);
+                                  });
+        };
+
         // Epic 5 piano-roll editor overlay.
         addChildComponent (pianoRoll);
         pianoRoll.onClose = [this] { pianoRoll.setVisible (false); };

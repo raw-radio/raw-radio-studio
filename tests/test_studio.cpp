@@ -37,6 +37,7 @@
 #include "studio/PluginPresets.h"
 #include "studio/PluginSelection.h"
 #include "studio/RegionExportNaming.h"
+#include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
@@ -2354,6 +2355,68 @@ TEST_CASE ("region export: the skipped-region warning names the region")
     CHECK (warning.contains ("Chorus"));
     CHECK (warning.endsWith ("\""));
     CHECK_FALSE (warning.contains ("span.label"));
+}
+
+// Owner request 2026-12-15: the region/range/track selection of the export flags is
+// parsed by pure helpers so a typo fails as a usage error BEFORE anything is opened.
+TEST_CASE ("export selection: --range, --tracks and --region parsing")
+{
+    using namespace rrs::exportsel;
+
+    double start = 0.0;
+    double end = -1.0;
+
+    CHECK (parseRange ("0.5:2.25", start, end));
+    CHECK (start == doctest::Approx (0.5));
+    CHECK (end == doctest::Approx (2.25));
+
+    CHECK (parseRange (" 10 : 12 ", start, end));
+    CHECK (start == doctest::Approx (10.0));
+
+    // Strict: no swap, no negative, no garbage, no empty half.
+    CHECK_FALSE (parseRange ("2:1", start, end));
+    CHECK_FALSE (parseRange ("1:1", start, end));
+    CHECK_FALSE (parseRange ("-1:2", start, end));
+    CHECK_FALSE (parseRange ("1:", start, end));
+    CHECK_FALSE (parseRange (":2", start, end));
+    CHECK_FALSE (parseRange ("1:2:3", start, end));
+    CHECK_FALSE (parseRange ("a:b", start, end));
+    CHECK_FALSE (parseRange ("", start, end));
+
+    std::vector<int> tracks;
+
+    CHECK (parseTrackList ("1,2,7", tracks));
+    REQUIRE ((int) tracks.size() == 3);
+    CHECK (tracks[0] == 1);
+    CHECK (tracks[1] == 2);
+    CHECK (tracks[2] == 7);
+
+    CHECK (parseTrackList (" 3 , 1 ", tracks));
+    REQUIRE ((int) tracks.size() == 2);
+    CHECK (tracks[0] == 3);
+    CHECK (tracks[1] == 1);
+
+    CHECK (parseTrackList ("2,2,3", tracks));       // duplicates collapse
+    CHECK ((int) tracks.size() == 2);
+
+    CHECK_FALSE (parseTrackList ("0", tracks));
+    CHECK_FALSE (parseTrackList ("-1", tracks));
+    CHECK_FALSE (parseTrackList ("1,a", tracks));
+    CHECK_FALSE (parseTrackList ("1,,2", tracks));
+    CHECK_FALSE (parseTrackList ("", tracks));
+    CHECK_FALSE (parseTrackList ("1.5", tracks));
+
+    const std::vector<RegionRef> regions { { "Intro", 0.0, 1.0 }, { "Verse", 1.0, 3.0 } };
+
+    CHECK (resolveRegion (regions, "1") == 0);      // 1-based position
+    CHECK (resolveRegion (regions, "2") == 1);
+    CHECK (resolveRegion (regions, "3") == -1);     // out of range: NOT a label
+    CHECK (resolveRegion (regions, "0") == -1);
+    CHECK (resolveRegion (regions, "Verse") == 1);  // exact label
+    CHECK (resolveRegion (regions, " Verse ") == 1);
+    CHECK (resolveRegion (regions, "verse") == -1); // labels are exact (case matters)
+    CHECK (resolveRegion (regions, "nope") == -1);
+    CHECK (resolveRegion ({}, "1") == -1);
 }
 
 // Owner decision 2026-12-14 (option 3, second half): the pinned engine's OWN effects

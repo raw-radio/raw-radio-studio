@@ -112,7 +112,7 @@ namespace rrs
     std::shared_ptr<StemsExport::Handle>
         StemsExport::start (te::Edit& edit, const juce::File& directory,
                             CompletionCallback callback, bool includeMaster,
-                            const std::vector<int>& trackIndices)
+                            const std::vector<int>& trackIndices, Range range)
     {
         auto alive = std::make_shared<std::atomic<bool>> (true);
         auto queue = std::make_shared<te::RenderQueue>();
@@ -135,8 +135,20 @@ namespace rrs
         juce::StringArray usedNames;
         int added = 0;
 
+        // The requested span (empty range = the whole edit). `RenderSpecification::time`
+        // is the same time range `WavExport` passes through `Renderer::Parameters`.
+        const auto sessionLength = edit.getLength().inSeconds();
+        const auto rangeStart = juce::jmax (0.0, range.startSeconds);
+        const auto rangeEnd = range.isFullSession() ? sessionLength
+                                                    : juce::jmax (rangeStart, range.endSeconds);
+        const te::TimeRange timeRange { te::TimePosition::fromSeconds (rangeStart),
+                                        te::TimePosition::fromSeconds (rangeEnd) };
+
         auto addSpec = [&] (te::RenderSpecification spec)
         {
+            if (! range.isFullSession())
+                spec.time = timeRange;
+
             if (auto job = te::createRenderJob (edit, spec))
             {
                 queue->addJob (std::move (*job));
