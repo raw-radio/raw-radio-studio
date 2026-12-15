@@ -660,11 +660,15 @@ namespace rrs::mixrecipe
 
             // An EMPTY points list CLEARS the track's volume automation (a song's scene
             // without a curve must remove one another song's scene left behind).
+            // `persist = false` for BOTH branches: `apply` owns the single save at its
+            // end (under `options.persist`), so a transient apply (render snapshot /
+            // live scene switch) writes NOTHING here and a persisted one saves ONCE.
             const auto applied = points.empty()
                                      ? session.clearTrackVolumeAutomation (entry.trackIndex - 1,
-                                                                           error)
+                                                                           error, /*persist*/ false)
                                      : session.setTrackVolumeAutomation (entry.trackIndex - 1,
-                                                                         points, error);
+                                                                         points, error,
+                                                                         /*persist*/ false);
 
             if (! applied)
             {

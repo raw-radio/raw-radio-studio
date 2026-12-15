@@ -60,6 +60,11 @@ namespace rrs
 
     MixerPanel::~MixerPanel()
     {
+        // A drag cut short (the panel is torn down mid-gesture) still closes its
+        // Session gesture, so no half-open automation transaction can linger.
+        if (faderDragTrimsCurve)
+            session.endTrackVolumeAutomationGesture();
+
         stopTimer();
         session.removeChangeListener (this);
     }
@@ -693,7 +698,23 @@ namespace rrs
                 faderDragBaseDb = strip.isMaster ? session.getMasterGainDb()
                                                  : session.getTrackGainDb (strip.trackIndex);
                 faderDragAppliedDeltaDb = 0.0f;
-                faderCurveDirty = false;
+                faderDragErrorReported = false;
+
+                if (faderDragTrimsCurve)
+                {
+                    juce::String gestureError;
+
+                    if (! session.beginTrackVolumeAutomationGesture (strip.trackIndex,
+                                                                     gestureError))
+                    {
+                        // No gesture -> no trim: fall back to the plain fader path and
+                        // say why (never a silent no-op).
+                        faderDragTrimsCurve = false;
+
+                        if (onStatus != nullptr && gestureError.isNotEmpty())
+                            onStatus (gestureError, true);
+                    }
+                }
 
                 mouseDrag (e);
                 return;
@@ -738,7 +759,14 @@ namespace rrs
                                                              /*persist*/ false))
                     {
                         faderDragAppliedDeltaDb += step;
-                        faderCurveDirty = true;
+                    }
+                    else if (! faderDragErrorReported)
+                    {
+                        // One message per drag (every mouse-move would spam the line).
+                        faderDragErrorReported = true;
+
+                        if (onStatus != nullptr && error.isNotEmpty())
+                            onStatus (error, true);
                     }
                 }
             }
@@ -790,12 +818,11 @@ namespace rrs
             trimDragDirty = false;
         }
 
-        // Same rule for a fader drag that trimmed a volume automation curve.
-        if (dragTarget == DragTarget::Fader && faderCurveDirty)
-        {
-            session.save();
-            faderCurveDirty = false;
-        }
+        // A fader drag that trimmed a volume automation curve closes its Session
+        // gesture here: ONE save + change message for the whole drag (an empty drag
+        // writes nothing - the gesture knows).
+        if (dragTarget == DragTarget::Fader && faderDragTrimsCurve)
+            session.endTrackVolumeAutomationGesture();
 
         faderDragTrimsCurve = false;
         dragTarget = DragTarget::None;

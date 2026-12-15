@@ -131,11 +131,13 @@ namespace rrs
             `setTrackGainDb` on the next block (the fader "snapped back"), so the drag
             TRIMS the curve by the pointer's delta instead (Session::
             offsetTrackVolumeAutomation, incremental from the value the drag started
-            at). One save on mouse-up, like the trim drag. */
+            at). The whole drag is ONE Session gesture: begin on mouse-down, the moves
+            join its single undo transaction (no save, no change message, no graph
+            rebuild per event), ONE save + notify on mouse-up. */
         bool faderDragTrimsCurve = false;
         float faderDragBaseDb = 0.0f;          ///< fader value when the drag started
         float faderDragAppliedDeltaDb = 0.0f;  ///< curve offset already applied this drag
-        bool faderCurveDirty = false;          ///< trimmed without saving yet
+        bool faderDragErrorReported = false;   ///< an offset failure was shown this drag
 
         /** Timestamp of the previous meter update, for dt-based ballistics. */
         double lastMeterMs = 0.0;

@@ -17590,6 +17590,162 @@ TEST_CASE ("stems export: a range renders only the selected tracks over the span
     }
 }
 
+// Review blocker 2: a fader drag over a curve is ONE Session gesture. Before, every
+// mouse-move opened its own undo transaction, restarted the playback graph and sent a
+// change message (clicks, hundreds of undo steps, UI flood). Now: one transaction for
+// the whole drag, one save + notify at the end, and an empty drag writes nothing.
+TEST_CASE ("fader trim: a drag is one gesture - one undo step and one save at the end")
+{
+    auto dir = scratchDirectory ("fader-trim-gesture");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Gesture.tracktionedit")));
+
+    // A TWO-point curve on purpose: Tracktion's `parameterChanged` "follows" a
+    // SINGLE-point curve by moving that point through the undo manager itself, which
+    // tangles the gesture's transaction; with two or more points it stays out.
+    juce::String error;
+    REQUIRE (session.setTrackVolumeAutomation (0, { { 0.0, 0.0f, 0.0f }, { 5.0, 0.0f, 0.0f } },
+                                               error));
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginTrackVolumeAutomationGesture (0, error));
+
+    // ten moves, as a mouse drag would send them
+    for (int i = 0; i < 10; ++i)
+        REQUIRE (session.offsetTrackVolumeAutomation (0, 0.5f, error, /*persist*/ false));
+
+    // The live curve moved step by step; NOTHING was saved per move.
+    CHECK (session.getTrackVolumeAutomation (0)[0].gainDb == doctest::Approx (5.0).epsilon (0.03));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getUndoDescription() == "Offset track volume automation");
+
+    REQUIRE (session.endTrackVolumeAutomationGesture());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    // ONE undo step reverts the WHOLE drag (all ten moves), and the step below it is
+    // the earlier "Track volume automation" - i.e. the drag added exactly one step.
+    REQUIRE (session.undo());
+    CHECK (session.getTrackVolumeAutomation (0)[0].gainDb == doctest::Approx (0.0).epsilon (0.03));
+    CHECK (session.getUndoDescription() == "Track volume automation");
+
+    // An empty gesture (begin + end, no move) writes nothing and adds no undo step.
+    const auto savesBeforeEmpty = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginTrackVolumeAutomationGesture (0, error));
+    REQUIRE (session.endTrackVolumeAutomationGesture());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeEmpty);
+    CHECK (session.getUndoDescription() == "Track volume automation");
+
+    // Ending without a gesture is refused; a gesture for an unknown track too.
+    CHECK_FALSE (session.endTrackVolumeAutomationGesture());
+    CHECK_FALSE (session.beginTrackVolumeAutomationGesture (99, error));
+    CHECK (error.contains ("No such track"));
+
+    // A gesture abandoned by close() dies with the Session (no half-open state).
+    REQUIRE (session.beginTrackVolumeAutomationGesture (0, error));
+    REQUIRE (session.offsetTrackVolumeAutomation (0, 1.0f, error, false));
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("Gesture.tracktionedit")));
+    CHECK_FALSE (session.endTrackVolumeAutomationGesture());
+}
+
+// Review blocker 1: a TRANSIENT apply (`persist = false` - the render scene snapshot,
+// a live scenario switch) must not write the edit for automation either: both the
+// `points: [...]` set and the `points: []` clear now go through the persist flag.
+TEST_CASE ("mix recipe: a transient apply (persist=false) writes NOTHING for automation")
+{
+    auto dir = scratchDirectory ("recipe-automation-persist");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Persist.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.setTrackVolumeAutomation (audioTrack,
+                                               { { 0.0, -6.0f, 0.0f }, { 1.0, 6.0f, 0.0f } },
+                                               error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    rrs::PluginHost host (audio.engine());
+
+    auto recipeJson = [audioTrack] (const juce::String& points)
+    {
+        return juce::String ("{ \"version\": 1, \"automation\": [ { \"trackIndex\": ")
+               + juce::String (audioTrack + 1) + ", \"points\": " + points + " } ] }";
+    };
+
+    rrs::mixrecipe::Recipe setRecipe;
+    rrs::mixrecipe::Recipe clearRecipe;
+    juce::String parseError;
+
+    REQUIRE (rrs::mixrecipe::parse (recipeJson (R"([ { "time": 0.0, "db": 3.0 } ])"),
+                                    session.getNumAudioTracks(), setRecipe, parseError));
+    REQUIRE (rrs::mixrecipe::parse (recipeJson ("[]"), session.getNumAudioTracks(),
+                                    clearRecipe, parseError));
+
+    const auto editFile = session.getEditFile();
+    REQUIRE (editFile.existsAsFile());
+    const auto beforeBytes = editFile.loadFileAsString();
+    const auto beforeMs = editFile.getLastModificationTime().toMilliseconds();
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    rrs::mixrecipe::ApplyOptions transient;
+    transient.persist = false;
+
+    // --- set (points) with persist=false: live state changes, the file does not ---
+    const auto setOutcome = rrs::mixrecipe::apply (session, setRecipe, host, transient);
+    REQUIRE (setOutcome.ok);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getTrackVolumeAutomation (audioTrack).size() == 1);
+
+    // --- clear (points: []) with persist=false: same rule ------------------------
+    const auto clearOutcome = rrs::mixrecipe::apply (session, clearRecipe, host, transient);
+    REQUIRE (clearOutcome.ok);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getTrackVolumeAutomation (audioTrack).empty());
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == beforeMs);
+    CHECK (editFile.loadFileAsString() == beforeBytes);
+
+    // --- the render guard (the other transient user) writes nothing either -------
+    {
+        const auto sceneJson = recipeJson (R"([ { "time": 0.0, "db": -9.0 } ])");
+        REQUIRE (session.setMixScene (regionId, sceneJson, error));   // this one persists
+    }
+
+    const auto savesBeforeGuard = session.getSaveInvocationCountForTest();
+    const auto bytesBeforeGuard = editFile.loadFileAsString();
+    const auto msBeforeGuard = editFile.getLastModificationTime().toMilliseconds();
+
+    {
+        rrs::regionexport::RegionSceneGuard guard (session);
+        REQUIRE (guard.prepare (regionId, error));
+        CHECK (session.getTrackVolumeAutomation (audioTrack)[0].gainDb
+               == doctest::Approx (-9.0).epsilon (0.02));
+
+        juce::String restoreError;
+        REQUIRE (guard.restore (restoreError));
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeGuard);
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == msBeforeGuard);
+    CHECK (editFile.loadFileAsString() == bytesBeforeGuard);
+
+    // --- persist=true (the default) still saves exactly once ----------------------
+    const auto persisted = rrs::mixrecipe::apply (session, setRecipe, host);
+    REQUIRE (persisted.ok);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeGuard + 1);
+    CHECK (session.getTrackVolumeAutomation (audioTrack).size() == 1);
+}
+
 // Owner report 2026-12-15: during playback the engine reads the volume curve, so a
 // fader move was overridden ("snapped back"). The fader TRIMS the curve instead:
 // `offsetTrackVolumeAutomation` moves every point by the dB delta (fader-position
