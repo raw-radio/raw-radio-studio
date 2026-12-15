@@ -82,6 +82,36 @@ on a packaged build is still pending.
   <start:end>` author through the same API (seconds only). Each flag is one undo step; they are
   refused together with `--verify` (exit 2), and a malformed value exits 2 **before** the project is
   opened or written.
+- **R6 mastering render and report** (`adb74ea`, `8ea9a25`): `WavExport::Mastering` maps 1:1 onto the
+  engine's `Renderer::Parameters` — `shouldNormaliseByLUFS`, `normaliseToLevelDb` (default −13.5),
+  `limitTruePeak`, `truePeakCeilingDb` (default −1.0), `ditheringEnabled` (off by default);
+  `limitTruePeak` is the engine's gain hold-back, not a limiter. Every successful WAV render writes a
+  sidecar `<name>.report.json` (`scope`, `region`, `scene`, `measured{integratedLufs, truePeakDb,
+  samplePeakDb}` from the engine `te::LoudnessMeter`, `targets`, `masterChain` without the monitor-only
+  plugins, `studioVersion`, `utcDate` UTC `…Z`). CLI: `--export-session <wav>`, `--normalise-lufs <x>`,
+  `--true-peak <x>`, `--plain-render`, `--measure <file.wav>`. Master chain:
+  `Session::insertMasterBuiltinPlugin` / `getMasterBuiltinPlugins` / `setMasterBuiltinPluginParameter`
+  and `masterPlugins[]` in the recipe (inserted before the monitor limiter; FR-LIM-5 — the monitor
+  limiter stays bypassed in every offline render, tested).
+- **Range / stems / multitrack export** (`b06c660`, `f3ea9fb`): `--export-multitrack <dir>` (bit-exact
+  raw slice of each track's source clips, `NN_<trackName>.wav`), `--export-stems <dir>` (processed
+  pre-master stems, `--include-master` off by default, progress), the shared `--region <index|label>` /
+  `--range <a:b>` selector (pure `ExportSelection.h`) and `--tracks 1,2,7`; GUI: the region row menu in
+  `Markup` (`Export mix` / `Export multitrack…` / `Export stems…`), `TrackSelectDialog` with checkboxes,
+  busy locks; `PluginBrowser` reports `Select a track first` and auto-selects the first audio track.
+- **Region mix scenes** (`be29fa0`, `b22a2af`): a `MixRecipe` JSON per region (keyed by `markerId`)
+  stored in the Edit (`rrsMixScenes`, one undo transaction) with the audit copy
+  `<studio>/mix/regions/<markerId>.json`; `Session::setMixScene` / `clearMixScene` / `getMixScenes` /
+  `getMixSceneRecipeJson` / `captureMixStateAsRecipeJson` / `applyMixSceneToSession`; `scenes[]` in
+  `--apply-mix`; a region/stems render applies the region's scene through an RAII rollback
+  (`--no-scenes`, `scene` in the report); `Markup` region menu: `Store current mix as scene`,
+  `Apply scene`, `Clear scene`, `Copy scene`, `Paste scene here`, `Paste scene to same group`.
+- **Per-track FX panel with `EffectGuidance`** (`dca0e55`, `3fd93f3`): `src/ui/FxPanel.{h,cpp}` — an
+  in-window overlay for one track's chain (built-ins + hosted; `Add built-in` / `Remove` / `Edit`) with
+  parameter sliders in human units and a guidance bar (typical zone, red outside it, neutral tick,
+  reset, tooltip); `src/ui/EffectGuidance.h` — pure catalogue of the 8 built-in types (scales
+  `Linear` / `GainToDb` / `InverseRatio` / `Percent`, typical/neutral in raw units, fallback); one undo
+  transaction per change, a drag gesture is one undo + one save, `persist=false` respected.
 
 ### Changed
 
@@ -109,6 +139,10 @@ on a packaged build is still pending.
 - `--verify` accepts a marked-up session: every *import* marker must still be present with the same
   kind and start **and end** within one frame (the label is not compared), and extra authored markers
   are fine.
+- **GUI session/region export uses the mastering defaults** (normalise to −13.5 LUFS, −1.0 dBTP
+  ceiling, no dither) instead of the plain render; `--plain-render` keeps the old path (`adb74ea`).
+- **`lockedPanels` is six now** — the FX panel (`fx`) joins the panels disabled while a render owns the
+  Edit (`dca0e55`).
 
 ### Infrastructure
 

@@ -1110,7 +1110,7 @@ mutation layer.
 | **C9** — plugin scan / identity | auto-scan **only** when the recipe names an external plugin (`needsPluginScan`); `--list-plugins` prints the identity list (`vendor \| name \| format`) a recipe is written against, no session needed | `d42eeee`, `eadf6fb` |
 | **C10** — built-in Tracktion effects | 8 types with stable ids: `reverb`, `delay`, `chorus`, `phaser`, `eq` (4-band), `compressor`, `lowpass`, `pitchshift`; `builtin` + `params` (by id or exact name, the parameter's own units) in the recipe; browser lists them; `ir` **dropped** — not registered in the pinned engine, and every catalogued id is verified to insert (`BuiltinEffects.h`) | `d79427d`, `a982e20` |
 | **C11** — track volume automation | `automation[]` → `Session::setTrackVolumeAutomation` / `clearTrackVolumeAutomation` / `getTrackVolumeAutomation`: **one undo transaction per curve**, points mapped through `decibelsToVolumeFaderPosition`, curve bypass reset; a later entry for the same `trackIndex` replaces the curve (**last wins**) | `75c4bae` |
-| **C12** — export locks & serialisation | modes shared through `EditActionLock.h`: while **any** offline render owns the Edit (session export, stems batch, a Markup region render) `MainComponent::anyExportBusy()` refuses actions/shortcut/transport and `editlock::lockedPanels` disables the five panels that write to the Edit themselves (Inputs/Tracks, Markup, piano-roll, routing, plugins); a second render does not start while one runs; a timed-out region render fails alone and writes nothing; plugins resolve before anything is written | `bd8bb3b`, `bfb5648`, `eadf6fb` |
+| **C12** — export locks & serialisation | modes shared through `EditActionLock.h`: while **any** offline render owns the Edit (session export, stems batch, a Markup region render) `MainComponent::anyExportBusy()` refuses actions/shortcut/transport and `editlock::lockedPanels` disables the five panels that write to the Edit themselves (Inputs/Tracks, Markup, piano-roll, routing, plugins; **six** since the FX panel, `fx` — §5.4k); a second render does not start while one runs; a timed-out region render fails alone and writes nothing; plugins resolve before anything is written | `bd8bb3b`, `bfb5648`, `eadf6fb` |
 
 **Known limits (verified in the code):**
 - `solo` is **bypassed in every offline render** (`soloBypassForRender` — an export must contain every
@@ -1120,7 +1120,8 @@ mutation layer.
 - Duplicate `trackIndex` in `automation[]` — the last entry wins (each replaces the whole curve).
 - The master **limiter plugin is bypassed in every offline render** (by design, FR-LIM): the only ceiling
   is `masterGainDb` plus a true-peak measurement.
-- No headless stems export (`StemsExport` is GUI-only) and no region-scoped stems — open.
+- No headless stems export (`StemsExport` is GUI-only) and no region-scoped stems — open **at that
+  point**; `--export-stems [--include-master] [--region|--range] [--tracks …]` landed next (§5.4k).
 - In the engine's own parameter ids the `4bandEq` shelves are called `Low-pass …`/`High-pass …`
   (filters are low shelf + 2 peaks + high shelf — **no HPF**), and the `compressor` stores `threshold` as
   **linear gain** (0.01…1) and `ratio` as its **inverse** (0…0.95, shown `1/value : 1`) — a GUI reading
@@ -1131,7 +1132,62 @@ the whole mix state — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) �
 
 **Open after this package:** R6 (LUFS/TP meter, render normalisation, limiter in render, report),
 GUI mixing tools, the assistant agent, HPF/gate/declip, headless stems — the plan with packages and
-acceptance criteria is [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
+acceptance criteria is [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md). **What landed next — R6
+render, range/stems/multitrack export, region mix scenes, the per-track FX panel — is §5.4k.**
+
+### 5.4k R6 render, range/stems/multitrack export, region mix scenes, per-track FX panel with guidance **delivered** (2026-12-15)
+
+> **Commits** `adb74ea`, `8ea9a25` (merge `4969faf`); `b06c660`, `f3ea9fb` (merge `029abc6`);
+> `be29fa0`, `b22a2af` (merge `db666a2`); `dca0e55`, `3fd93f3` (merge `fd6ae9b`). **No new spec
+> requirement IDs** — the existing FR-MST / FR-MM / FR-LIM / FR-AUT rows got delivery statuses in
+> `STUDIO_SPEC.md` **1.14.5** (delivery note). Review verdicts and gate-2 numbers for these four
+> packages are **not recorded** in the docs yet — to be confirmed by the owner/reviewer.
+
+| Package | What is in the tree | Commits |
+|---------|---------------------|---------|
+| **R6 render** | `WavExport::Mastering` (`WavExportMastering`) maps 1:1 onto the engine's `Renderer::Parameters`: `shouldNormaliseByLUFS`, `normaliseToLevelDb` (default **−13.5**), `limitTruePeak`, `truePeakCeilingDb` (default **−1.0**), `ditheringEnabled` — no DSP of our own (NG9). `limitTruePeak` is the engine's meaning: the gain is **held back** so the true peak stays under the ceiling even when that lands quieter than the target (not a limiter). `defaultMastering()` (normalise ON) is what the GUI session/region export and the CLI use; the CLI adds `--export-session <wav>`, `--normalise-lufs <x>`, `--true-peak <x>`, `--plain-render` and `--measure <file.wav>` (no session, no device — prints `integratedLufs`, `loudnessRangeLu`, `truePeakDb`, `samplePeakDb`, `durationSeconds`). **Report** `<name>.report.json` next to every successful WAV render: `file`, `scope` (`session`/`region`), `region{label,start,end}`, `scene{id,label}` when a scene applied, `sampleRate`, `bitDepth`, `durationSeconds`, `measured{integratedLufs, truePeakDb, samplePeakDb}` (engine `te::LoudnessMeter` via `WavExport::measureFile`), `targets{normaliseByLUFS, normaliseToLevelDb, limitTruePeak, truePeakCeilingDb, dither}`, `masterChain[]` (`name`, `vendor`, `builtin`; the monitor-only `rrsMonitorLimiter` and `level` are **excluded**), `studioVersion`, `utcDate` (real UTC `…Z`). **Master chain:** `Session::insertMasterBuiltinPlugin` / `getMasterBuiltinPlugins` / `setMasterBuiltinPluginParameter`; `masterPlugins[]` in the recipe (built-ins only, inserted **before** the monitor limiter). **FR-LIM-5 holds:** the monitor limiter is bypassed in every offline render (tests `limiter is bypassed during offline render (identical stem masters)`, `stems export: selected tracks only, monitor limiter not in the render`) | `adb74ea`, `8ea9a25` |
+| **Range / stems / multitrack export** | `--export-multitrack <dir>` — **bit-exact** raw slice of each track's source clips (int read/write; offsets, gaps and several clips honoured; 24-bit at the source rate; names `NN_<trackName>.wav`; default = all tracks with wave clips, no MIDI / cue-return); a named non-audio track or one outside the range is an error while the others still export (exit 1). `--export-stems <dir>` — processed stems through `StemsExport::Range` in `RenderSpecification::time`, `--tracks 1,2,7`, `--include-master` (off by default), progress, **pre-master**. Shared selection: `--region <index\|label>` **or** `--range <a:b>` (mutually exclusive, pure `ExportSelection.h`), `--tracks`. GUI: the region row menu in `Markup` — `Export mix` / `Export multitrack…` / `Export stems…`; FolderChooser + `LastDirectoryStore::exportStems`; `TrackSelectDialog` (checkboxes, All/None); busy locks. `PluginBrowser` fix: `Select a track first`, `statusNotice`, auto-select of the first audio track (no MIDI / cue-return) | `b06c660`, `f3ea9fb` |
+| **Region mix scenes** | A scene = a `MixRecipe` JSON body **per region** (keyed by `markerId`), stored in the Edit (property `rrsMixScenes`, one undo transaction) with the audit copy `<studio>/mix/regions/<markerId>.json` (never read back, D33). API `setMixScene` / `clearMixScene` / `getMixScenes` / `getMixSceneRecipeJson` / `captureMixStateAsRecipeJson` / `applyMixSceneToSession`. `scenes[]` in `--apply-mix`: saved into the Edit, the base mix is not changed; a scene body cannot contain `scenes`. `--export-regions` / `--export-stems --region` apply the region's scene through a RAII snapshot/rollback, `--no-scenes` turns it off, `scene` appears in `.report.json`. GUI (region menu in `Markup`): `Store current mix as scene`, `Apply scene`, `Clear scene`, `Copy scene`, `Paste scene here`, `Paste scene to same group` (same label prefix before `" - "` / `" — "`); scene badge. `captureMixStateAsRecipeJson` does **not** capture external hosted plugins (documented) | `be29fa0`, `b22a2af` |
+| **FX panel + EffectGuidance** | `src/ui/FxPanel.{h,cpp}` — in-window overlay for one track's FX chain (built-ins + hosted): opened by the **FX chip** on the mixer strip or the toolbar button; `Add built-in` / `Remove` / `Edit`; parameter sliders in **human units** with a guidance bar (typical zone, red outside it, neutral tick, reset / double-click, tooltip label + hint + typical + default + range). `src/ui/EffectGuidance.h` — pure catalogue for the 8 built-in types: scales `Linear` / `GainToDb` / `InverseRatio` / `Percent`, typical / neutral in raw units, fallback (live name, identity, full range, live default); the ranges themselves come from the live `getBuiltinEffectParameters`. `Session::removeBuiltinPlugin` (undo), `setBuiltinPluginParameter` / `setMasterBuiltinPluginParameter` — **one undo transaction per change**, drag gesture `beginBuiltinParameterGesture` / `joinGesture` / `endBuiltinParameterGesture` = one undo + one save, `persist=false` respected (a recipe is one save — `3fd93f3`). `lockedPanels` is now **6** (adds `fx`) | `dca0e55`, `3fd93f3` |
+
+**Still open after these packages (verified in the code / not in the tree):**
+- **Live LUFS/TP meter on the master** (FR-MM-9 / FR-MST-1): only the **offline** measurement exists
+  (`--measure`, the report). No live meter in the GUI, no A/B against `cm` (FR-AB-1…5) — R6-6 open.
+- **GUI master FX chain** (FR-MM-8): master built-ins exist through the API/recipe only — no editor,
+  no reorder/open of external master plugins in the UI.
+- **Automation GUI** (FR-MM-6 / FR-AUT): volume curve API + recipe only — no pan curve, no
+  read/touch/latch/write, no lane editor; `FX` has a panel, automation has none.
+- **HPF / gate / declip** — still absent (A7 of the plan).
+- **No progress/Cancel for a single session export** (R6-5 partial — the stems batch has progress).
+
+**Review follow-ups (recorded, not fixed):**
+- **R6 render:** `version` field in the report's `masterChain`; the report measurement runs
+  **synchronously** in the completion callback (~125× realtime → ~100 s on the 3.5 h session) — wants a
+  background thread; a failed measurement **silently skips** the report (`writeRenderReport` returns
+  early on `!measurements.valid`); `--normalise-lufs` / `--true-peak` without a render flag are parsed
+  and ignored.
+- **Range export:** `MultitrackExport` is **not block-streamed yet** — a track's whole slice is held in
+  memory (~2.4 GB for one mono track over the full 3.5 h session); the `int` frame counter overflows past
+  ~12.4 h at 48 kHz; `PluginBrowser`: `statusNotice.clear()` missing in `insertSelected` / on open /
+  remove / savePreset.
+- **Mix scenes:** **orphan scenes** when a region is deleted — marker ids are reused, so a new region
+  can inherit an old scene (clean them in `syncMixSceneAuditFiles`); **structural scenes are not rolled
+  back** — a bus/plugin added by a scene stays after the render (the structural step saves the project
+  even at `persist=false`) — roll back by undo position or forbid structural writes in a scene;
+  paste-to-group performs N undo transactions instead of one.
+- **FX panel:** in **Debug** builds `UndoManager::perform` hits `jassertfalse` on undo/redo of a
+  built-in parameter (double write: engine `CachedValue` + `BuiltinParameterUndoAction`; Release is
+  correct); the undo action addresses the plugin by `(track, builtinIndex)` rather than `EditItemID`;
+  minors: `begin` twice without `end`, double refresh, −14 px on the strip.
+
+**Tests (existing binaries, no new CTest — `grep -c add_test CMakeLists.txt` = 12):** e.g.
+`mastering render: LUFS target, true-peak ceiling and the render report`, `built-in effects: every live
+parameter has guidance inside its range`, `master bus: built-in master effects apply from the recipe and
+shape the render`, `multitrack export: a range slice is bit-exact per track, with gaps as silence`,
+`stems export: a range renders only the selected tracks over the span`, `mix scenes: set/get/clear,
+undo/redo, audit copy and reopen from the Edit`, `mix scenes: region render applies the scene and
+restores the base mix`, `mix scenes: Markup panel scene actions store, apply, copy and paste by group`
+[файл: `grep TEST_CASE tests/test_integration.cpp`].
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -1159,7 +1215,7 @@ acceptance criteria is [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
 
 ### 5.6 R6 — mastering, A/B, delivery
 
-> **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.13](STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned)
+> **Contract (spec 1.11.0; delivery statuses updated in spec 1.14.5):** [`STUDIO_SPEC.md` §3.13](STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned)
 > — **FR-MST-1…7** (EBU R128 + TP via `te::LoudnessMeter`; `Renderer::Parameters` with
 > `shouldNormaliseByLUFS` / `normaliseToLevelDb = −13.5` / `limitTruePeak` /
 > `truePeakCeilingDb = −1.0`, all overridable and all stated in the report; scope full/region/
@@ -1168,22 +1224,22 @@ acceptance criteria is [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
 > sidecar report; WAV 24/48 only) and **FR-AB-1…5** (reference `<cm-project>/master/*.wav`, fallback
 > `mix/`, read-only, provenance shown, in-sync click-free switch at matched loudness, ΔLUFS/ΔTP,
 > reference excluded from every render, comparison not auto-matching). Accuracy: **NFR-MST-1…2**
-> (§4.10), A/B acceptance stays **NFR-MM-5**. **Status: planned — no code** (the only slice in the
-> tree is the region-render/export-lock part of R6-4/R6-5, §5.4j C8/C12; the LUFS/TP meter, render
-> normalisation and the report do not exist — the real `concert-2026-12-12` mix sits at −20.3…−22.9
-> LUFS with TP −1.0 dBTP, `HANDOFF_MIX_MASTERING.md` §6.2).
+> (§4.10), A/B acceptance stays **NFR-MM-5**.
+> **Status (2026-12-15): render + report delivered, A/B open.** What landed (mastering render, report,
+> `--measure`, master built-ins, range/stems/multitrack export) is §5.4k; the review verdict and gate 2
+> for those packages are not recorded yet.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | open |
-| R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | open — `WavExport` sets `usePlugins`/`useMasterPlugins` only; no normalisation flags |
-| R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | open — `Renderer::Parameters::tracksToDo` exists, unused |
-| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | open — **partial**: `RegionExport` renders every marked region (`--export-regions`, the Markup row action; `0f59bf9`) and `RegionExportNaming` keeps NFC/Cyrillic; the R6 acceptance (±1 ms test, sidecar report) is not done |
-| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | open — **partial**: one render owns the Edit, a second start is refused and a timed-out region render fails alone (`eadf6fb`, `bd8bb3b`); no progress bar / Cancel for a single render (`Handle::getProgress()`/`cancel()` still not surfaced) |
-| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | open |
-| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | open — also completes FR-CM-4's `Renders/`; report must carry the targets, dither flag and chain versions |
-| R6-8 — R6 tests + review | —, NFR-MST-2 | open |
-| **R6-9 — dither policy decision** | **FR-MST-5** | open — the spec default is **off at 24-bit** (`ditheringEnabled = false`); needs the owner's confirmation before R6 lands |
+| R6-1 — master LUFS/TP meter (EBU R128) | FR-MM-9, **FR-MST-1**, NFR-MST-1 | **partial** — the engine's `te::LoudnessMeter` measures a rendered file (`WavExport::measureFile`, `--measure <file.wav>`, `.report.json` `measured{integratedLufs,truePeakDb,samplePeakDb}`); **no live meter** on the master strip (§5.4k) |
+| R6-2 — render with LUFS normalisation / true-peak limit | FR-MM-10, **FR-MST-2** | **delivered** — `WavExport::Mastering` → `Renderer::Parameters` (`shouldNormaliseByLUFS`, `normaliseToLevelDb` −13.5, `limitTruePeak`, `truePeakCeilingDb` −1.0, `ditheringEnabled`); `limitTruePeak` = gain hold-back, not a limiter; CLI `--normalise-lufs` / `--true-peak` / `--plain-render`; GUI session/region export uses `defaultMastering()` (`adb74ea`) |
+| R6-3 — export selected tracks only | FR-MM-12, **FR-MST-3** | **partial** — `--export-stems --tracks 1,2,7` + GUI `TrackSelectDialog`; `--export-multitrack` raw slices; no track selection for a single session mix |
+| R6-4 — region render, duration ±1 ms, NFC/Cyrillic names | FR-MM-4, FR-EXP-2, **FR-MST-3** | **partial** — `RegionExport` (+ range/stems/multitrack, `b06c660`) and `RegionExportNaming`; a region's mix scene is applied and reported; the ±1 ms acceptance test is not recorded |
+| R6-5 — export progress + Cancel | FR-MM-12, FR-EXP-3, **FR-MST-4** | **partial** — export locks/serialisation, a timed-out region render fails alone, the stems batch has progress; no progress bar / Cancel for a single session export |
+| R6-6 — A/B against `<cm-project>/master/*.wav` | FR-MM-11, **FR-AB-1…5**, NFR-MM-5 | open — no reference track / switching yet |
+| R6-7 — delivery `studio/Renders/*.wav` (24/48) + JSON report | FR-MM-13, **FR-MST-5/6/7** | **partial** — report `<name>.report.json` next to every successful render (`measured`, `targets`, `masterChain`, `studioVersion`, `utcDate`, `scene`); dither off by default and recorded; `studio/Renders/` is created by the exporter; WAV only (MP3 outside the app) |
+| R6-8 — R6 tests + review | —, NFR-MST-2 | open — tests exist (listed in §5.4k); review verdict and gate 2 are not recorded |
+| **R6-9 — dither policy decision** | **FR-MST-5** | open — the spec default is **off at 24-bit** (`ditheringEnabled = false`), reported as `targets.dither`; the owner's confirmation is still open |
 
 ### 5.7 R7 — mentor (out-of-app opencode agent)
 
