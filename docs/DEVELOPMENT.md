@@ -14,6 +14,9 @@ gate 3 (`approve`) and the owner's acceptance — then the merge. CI runs only o
 (`workflow_dispatch`) or on a release tag (`v*`); it does not run on pushes to `main` or on pull
 requests, and it does not block a merge.
 
+**This question is closed (owner decision, 2026-12-15). Do not re-open it and do not add CI as a
+merge/acceptance gate again; CI is optional evidence only.**
+
 | # | Gate | Who | Evidence |
 |---|------|-----|----------|
 | 1 | The change is made and self-checked — scoped, one logical change, RT-safety kept | author | diff |
@@ -106,9 +109,9 @@ A task is done only when **every** box below is ticked. A stage is done when all
       before it.
 - [ ] **Code review: `approve`** (§3) — the verdict names the reviewed commit.
 - [ ] **CI (optional)** — `workflow_dispatch` or a release tag (`v*`) only; **not required** for the
-      merge or the acceptance (owner decision, 2026-12-15, §1). If a run is made, it is green on the
-      final candidate (`build` + `asan`). If the candidate was built locally, its dmg `sha256` is
-      recorded.
+      merge or the acceptance (owner decision, 2026-12-15, §1) — tick it as N/A when no CI run was
+      made. If a run is made, it is green on the final candidate (`build` + `asan`). If the candidate
+      was built locally, its dmg `sha256` is recorded.
 - [ ] Blockers and majors are closed, or explicitly carried as follow-ups with a written reason
       (§3.4).
 
