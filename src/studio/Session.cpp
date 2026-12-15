@@ -503,6 +503,10 @@ namespace rrs
         // holds a marker ID, never a clip pointer, so there is nothing to unwind).
         cancelMarkerDrag();
 
+        // Same for an open fader-drag automation gesture (it dies with the Edit).
+        volumeAutomationGestureTrack = -1;
+        volumeAutomationGestureChanged = false;
+
         endRecordPassMutes();
         inputLevels.reset();
         deviceInputLevels.reset();
@@ -6114,6 +6118,10 @@ namespace rrs
         // An undo under an open drag would pop a step the drag did not write: drop
         // the drag first (an ID, not a pointer — nothing dangles).
         cancelMarkerDrag();
+
+        // An undo/redo under an open fader gesture would pop a half-written step.
+        volumeAutomationGestureTrack = -1;
+        volumeAutomationGestureChanged = false;
         edit->undo();
         edit->restartPlayback();
         // An undone action may have added, moved or removed a marker, and the timeline
@@ -6139,6 +6147,9 @@ namespace rrs
 
         // See undo(): a redo under an open drag must not leave the gesture armed.
         cancelMarkerDrag();
+
+        volumeAutomationGestureTrack = -1;
+        volumeAutomationGestureChanged = false;
         edit->redo();
         edit->restartPlayback();
         // See undo(): a redone marker edit has to reach the timeline's marker cache.
@@ -6574,7 +6585,7 @@ namespace rrs
 
     bool Session::setTrackVolumeAutomation (int trackIndex,
                                             const std::vector<VolumeAutomationPoint>& points,
-                                            juce::String& error)
+                                            juce::String& error, bool persist)
     {
         error.clear();
 
@@ -6652,13 +6663,20 @@ namespace rrs
         parameter->updateToFollowCurve (edit->getTransport().getPosition());
 
         edit->restartPlayback();
-        save();
-        sendChangeMessage();
+
+        // A transient apply (a render snapshot / a scene switch) must not write the
+        // edit or wake every listener on each step: the caller owns that.
+        if (persist)
+        {
+            save();
+            sendChangeMessage();
+        }
+
         lastError.clear();
         return true;
     }
 
-    bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error)
+    bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error, bool persist)
     {
         error.clear();
 
@@ -6680,9 +6698,161 @@ namespace rrs
         parameter->getCurve().clear (&edit->getUndoManager());
 
         edit->restartPlayback();
-        save();
+
+        if (persist)
+        {
+            save();
+            sendChangeMessage();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::offsetTrackVolumeAutomation (int trackIndex, float deltaDb,
+                                               juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setVolumeAutomationError (error, lastError, "No open session.");
+
+        if (! std::isfinite (deltaDb))
+            return setVolumeAutomationError (error, lastError,
+                                             "The offset is not a finite number.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setVolumeAutomationError (error, lastError, "No such track.");
+
+        auto* parameter = trackVolumeParameter (*track);
+
+        if (parameter == nullptr)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume parameter.");
+
+        auto& curve = parameter->getCurve();
+        const auto count = curve.getNumPoints();
+
+        if (count <= 0)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume automation to trim.");
+
+        auto* um = &edit->getUndoManager();
+        const auto inGesture = volumeAutomationGestureTrack == trackIndex;
+
+        // ONE undo step for the trim. Inside a fader-drag GESTURE the transaction was
+        // opened by `begin…Gesture` and every move joins it (so the whole drag is one
+        // undo step). Each point's VALUE is changed IN PLACE (`setPointValue`): no
+        // clear + re-add, so a gesture with many moves stays a clean sequence of
+        // property changes that undo/redo replays reliably.
+        if (! inGesture)
+            um->beginNewTransaction ("Offset track volume automation");
+
+        bool moved = false;
+
+        for (int i = 0; i < count; ++i)
+        {
+            const auto stored = curve.getPoint (i);
+            const auto db = (double) te::volumeFaderPositionToDB (stored.value)
+                            + (double) deltaDb;
+            const auto clamped = (float) juce::jlimit ((double) minAutomationGainDb,
+                                                       (double) maxAutomationGainDb, db);
+            const auto newValue = te::decibelsToVolumeFaderPosition (clamped);
+
+            if (newValue == stored.value)
+                continue;   // already at the clamp: no action to record
+
+            curve.setPointValue (i, newValue, um);
+            moved = true;
+        }
+
+        curve.bypass = false;
+
+        if (inGesture)
+        {
+            // A mouse-move inside the drag: NO restart (a full graph rebuild per event
+            // clicked and dropped), no save, no change message - `end…Gesture` writes.
+            // The curve edits already notify the parameter (`valueTreePropertyChanged`
+            // -> `curveHasChanged`), so playback hears them on the next block; the
+            // message-thread value is refreshed ONCE in `end…Gesture` - calling
+            // `updateToFollowCurve` per move would record into the drag's transaction
+            // and made its undo unplayable.
+            if (moved)
+                volumeAutomationGestureChanged = true;
+
+            lastError.clear();
+            return true;
+        }
+
+        // Outside a gesture: the fader follows the curve at the playhead right away
+        // (the engine reads it on the next block during playback).
+        parameter->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+
+        if (persist)
+            save();
+
         sendChangeMessage();
         lastError.clear();
+        return true;
+    }
+
+    bool Session::beginTrackVolumeAutomationGesture (int trackIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setVolumeAutomationError (error, lastError, "No open session.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setVolumeAutomationError (error, lastError, "No such track.");
+
+        if (trackVolumeParameter (*track) == nullptr)
+            return setVolumeAutomationError (error, lastError,
+                                             "This track has no volume parameter.");
+
+        // An abandoned gesture must not leak into this one.
+        if (volumeAutomationGestureTrack >= 0)
+            endTrackVolumeAutomationGesture();
+
+        volumeAutomationGestureTrack = trackIndex;
+        volumeAutomationGestureChanged = false;
+
+        // The ONE transaction the whole drag shares. JUCE creates it on the first
+        // recorded change, so a gesture that moves nothing leaves no undo step.
+        edit->getUndoManager().beginNewTransaction ("Offset track volume automation");
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::endTrackVolumeAutomationGesture()
+    {
+        if (volumeAutomationGestureTrack < 0)
+            return false;
+
+        const auto changed = volumeAutomationGestureChanged;
+        volumeAutomationGestureTrack = -1;
+        volumeAutomationGestureChanged = false;
+
+        if (! changed || edit == nullptr)
+            return true;   // an empty drag writes nothing
+
+        // Seal the drag's ONE transaction (the next edit starts its own step).
+        // The message-thread value is NOT refreshed with `updateToFollowCurve` here:
+        // Tracktion records through the undo manager inside it, which turned the
+        // drag's undo into an unplayable step (and an empty transaction on top). The
+        // curve edits already notify the parameter (`curveHasChanged`) and during
+        // playback the audio side drives the value from the curve every block - which
+        // is exactly the state a fader drag can happen in.
+        edit->getUndoManager().beginNewTransaction();
+
+        save();
+        sendChangeMessage();
         return true;
     }
 
@@ -9149,6 +9319,9 @@ namespace rrs
 
         // An unfinished ruler drag dies with the session (it holds a marker ID).
         cancelMarkerDrag();
+
+        volumeAutomationGestureTrack = -1;
+        volumeAutomationGestureChanged = false;
 
         if (edit == nullptr)
             return;

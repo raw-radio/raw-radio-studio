@@ -60,6 +60,11 @@ namespace rrs
 
     MixerPanel::~MixerPanel()
     {
+        // A drag cut short (the panel is torn down mid-gesture) still closes its
+        // Session gesture, so no half-open automation transaction can linger.
+        if (faderDragTrimsCurve)
+            session.endTrackVolumeAutomationGesture();
+
         stopTimer();
         session.removeChangeListener (this);
     }
@@ -684,6 +689,33 @@ namespace rrs
             {
                 dragTarget = DragTarget::Fader;
                 dragIndex = (int) i;
+
+                // A track with a volume automation curve that is PLAYING back: the
+                // fader trims the curve (the engine re-reads it every block, so a plain
+                // gain change would snap back). Paused / no curve / master: unchanged.
+                faderDragTrimsCurve = ! strip.isMaster && session.isPlaying()
+                                      && ! session.getTrackVolumeAutomation (strip.trackIndex).empty();
+                faderDragBaseDb = strip.isMaster ? session.getMasterGainDb()
+                                                 : session.getTrackGainDb (strip.trackIndex);
+                faderDragAppliedDeltaDb = 0.0f;
+                faderDragErrorReported = false;
+
+                if (faderDragTrimsCurve)
+                {
+                    juce::String gestureError;
+
+                    if (! session.beginTrackVolumeAutomationGesture (strip.trackIndex,
+                                                                     gestureError))
+                    {
+                        // No gesture -> no trim: fall back to the plain fader path and
+                        // say why (never a silent no-op).
+                        faderDragTrimsCurve = false;
+
+                        if (onStatus != nullptr && gestureError.isNotEmpty())
+                            onStatus (gestureError, true);
+                    }
+                }
+
                 mouseDrag (e);
                 return;
             }
@@ -711,10 +743,41 @@ namespace rrs
             const auto t = mixer_layout::faderPosAtY (strip.fader, (float) pos.y);
             const auto db = fader::level.posToDb (t);
 
-            if (strip.isMaster)
+            if (faderDragTrimsCurve)
+            {
+                // INCREMENTAL: the desired total offset is (pointer dB - value at drag
+                // start); only the part not applied yet is sent, so the curve is never
+                // shifted twice.
+                const auto wanted = db - faderDragBaseDb;
+                const auto step = wanted - faderDragAppliedDeltaDb;
+
+                if (std::abs (step) > 0.001f)
+                {
+                    juce::String error;
+
+                    if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
+                                                             /*persist*/ false))
+                    {
+                        faderDragAppliedDeltaDb += step;
+                    }
+                    else if (! faderDragErrorReported)
+                    {
+                        // One message per drag (every mouse-move would spam the line).
+                        faderDragErrorReported = true;
+
+                        if (onStatus != nullptr && error.isNotEmpty())
+                            onStatus (error, true);
+                    }
+                }
+            }
+            else if (strip.isMaster)
+            {
                 session.setMasterGainDb (db);
+            }
             else
+            {
                 session.setTrackGainDb (strip.trackIndex, db);
+            }
         }
         else if (dragTarget == DragTarget::Pan)
         {
@@ -755,6 +818,13 @@ namespace rrs
             trimDragDirty = false;
         }
 
+        // A fader drag that trimmed a volume automation curve closes its Session
+        // gesture here: ONE save + change message for the whole drag (an empty drag
+        // writes nothing - the gesture knows).
+        if (dragTarget == DragTarget::Fader && faderDragTrimsCurve)
+            session.endTrackVolumeAutomationGesture();
+
+        faderDragTrimsCurve = false;
         dragTarget = DragTarget::None;
         dragIndex = -1;
     }

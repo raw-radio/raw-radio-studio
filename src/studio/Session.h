@@ -1180,12 +1180,41 @@ namespace rrs
             untouched. ONE undo step ("Track volume automation"), then save +
             restartPlayback + change message. Re-applying the same curve REPLACES it
             (clear + add), so it never duplicates points. */
+        /** `persist = false` (the transient path used by `MixRecipeApply` on a render
+            snapshot or a live scenario switch) skips BOTH the save and the change
+            message; the caller decides when the edit reaches the disk. */
         bool setTrackVolumeAutomation (int trackIndex,
                                        const std::vector<VolumeAutomationPoint>& points,
-                                       juce::String& error);
+                                       juce::String& error, bool persist = true);
 
         /** Removes the track's volume automation curve (one undo step). */
-        bool clearTrackVolumeAutomation (int trackIndex, juce::String& error);
+        bool clearTrackVolumeAutomation (int trackIndex, juce::String& error,
+                                         bool persist = true);
+
+        /** TRIMS the track's whole volume automation curve by `deltaDb`: every point
+            moves by the same dB (in fader-position space, clamped to -60..+12 dB) and
+            keeps its time and shape. This is what the mixer FADER does during playback:
+            the engine reads the curve and would otherwise override a plain
+            `setTrackGainDb` on the next block, so the fader "snapped back". ONE undo
+            transaction ("Offset track volume automation"); `persist` (default true)
+            saves the edit - a drag passes false and saves once on release. No curve
+            (0 points), an unknown track or a non-finite delta is refused with `error`
+            (and `lastError`) and changes nothing. */
+        bool offsetTrackVolumeAutomation (int trackIndex, float deltaDb, juce::String& error,
+                                          bool persist = true);
+
+        // --- a FADER DRAG over an automation curve is ONE gesture --------------------
+        //
+        // `begin` opens the single undo transaction "Offset track volume automation";
+        // every `offsetTrackVolumeAutomation` on that track joins it and only re-shapes
+        // the curve - NO save, NO change message and NO `restartPlayback()` (a full
+        // graph rebuild per mouse-move clicked and dropped). The value follows the
+        // curve via `updateToFollowCurve` and the engine picks the new points up from
+        // the curve itself. `end` closes the gesture and writes ONCE (save + change
+        // message) - an empty gesture writes nothing. Message thread only;
+        // `close()`/`open()`/`undo()`/`redo()` drop an unfinished gesture.
+        bool beginTrackVolumeAutomationGesture (int trackIndex, juce::String& error);
+        bool endTrackVolumeAutomationGesture();
 
         /** The curve as points in seconds with dB back from the fader position. Empty
             when the track has no automation. Read-only. */
@@ -2084,6 +2113,12 @@ namespace rrs
         };
 
         MarkerDrag markerDrag;
+
+        /** The open fader-drag gesture over a track's volume automation: the track it
+            belongs to (-1 = none) and whether any point actually moved (an empty
+            gesture must not write a file). */
+        int volumeAutomationGestureTrack = -1;
+        bool volumeAutomationGestureChanged = false;
 
         /** Forgets an unfinished drag WITHOUT touching the Edit: the caller owns the
             undo decision (`endMarkerDrag` cancels) and the session-replacement paths

@@ -120,7 +120,8 @@ namespace rrs::mixrecipe
         double curve = 0.0;   ///< Tracktion's segment shape, -1 .. +1 (0 = linear)
     };
 
-    /** One `automation[]` entry: a track's whole volume curve (replaces it). */
+    /** One `automation[]` entry: a track's whole volume curve (replaces it). An EMPTY
+        `points` list means "clear this track's volume automation". */
     struct AutomationEntry
     {
         int trackIndex = 0;
@@ -178,9 +179,6 @@ namespace rrs::mixrecipe
         if (entry.trackIndex < 1 || entry.trackIndex > numAudioTracks)
             return "trackIndex " + juce::String (entry.trackIndex) + " is outside 1 .. "
                    + juce::String (numAudioTracks);
-
-        if (entry.points.empty())
-            return "points must not be empty (clear the curve through the API instead)";
 
         double previousTime = 0.0;
 
@@ -956,17 +954,16 @@ namespace rrs::mixrecipe
 
                     if (! object->hasProperty ("points"))
                         return detail::setError (error, where + ".points",
-                                                 "missing (a curve needs at least one point)");
+                                                 "missing (an empty list clears the curve)");
 
                     const auto* points = object->getProperty ("points").getArray();
 
                     if (points == nullptr)
                         return detail::setError (error, where + ".points", "must be an array");
 
-                    if (points->isEmpty())
-                        return detail::setError (error, where + ".points",
-                                                 "must not be empty (clear the curve through "
-                                                 "the API instead)");
+                    // An EMPTY `points` list is valid and means "clear this track's
+                    // volume automation" (a scene for a song without a curve must be
+                    // able to remove one left by another song).
 
                     double previousTime = 0.0;
 

@@ -2764,8 +2764,16 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
                  { "time": 0.0, "db": 0.0, "gain": 1 } ] } ] })", "unknown key");
     rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [
                  { "time": 0.0, "db": 0.0 } ], "param": "volume" } ] })", "unknown key");
-    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [] } ] })",
-             "must not be empty");
+    // An EMPTY points list is VALID: it clears the track's volume automation.
+    {
+        REQUIRE (parse (R"({ "version": 1, "automation": [ { "trackIndex": 2, "points": [] } ] })",
+                        numTracks, recipe, error));
+        REQUIRE (recipe.automation.size() == 1);
+        CHECK (recipe.automation[0].trackIndex == 2);
+        CHECK (recipe.automation[0].points.empty());
+        CHECK (automationEntryError (recipe.automation[0], numTracks).isEmpty());
+    }
+
     rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1 } ] })", "missing");
     rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": {} } ] })",
              "must be an array");
