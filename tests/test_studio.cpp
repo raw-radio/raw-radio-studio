@@ -2991,6 +2991,14 @@ TEST_CASE ("mix recipe: v2 parses external state and refuses it in v1")
     // --- v1 stays strict: ordinal/state and external params are refused ----------
     rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
                                               "ordinal": 1 } ] })", "version 2");
+    // builtin + ordinal is "only applies to external", even in a v1 document
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                              "ordinal": 0 } ] })", "external");
+    // duplicate slot regardless of vendor/name (different plugins, same ordinal)
+    rejects (R"({ "version": 2, "plugins": [
+                 { "trackIndex": 1, "vendor": "V1", "name": "N1", "ordinal": 0 },
+                 { "trackIndex": 1, "vendor": "V2", "name": "N2", "ordinal": 0 } ] })",
+             "duplicate");
     rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
                                               "state": "AQIDBA==" } ] })", "version 2");
     rejects (R"({ "version": 1, "buses": [ { "name": "R", "plugins": [
@@ -3158,6 +3166,42 @@ TEST_CASE ("mix recipe: a master external plugin needs the scan")
     ext.ordinal = 1;
     externalMaster.masterPlugins.push_back (ext);
     CHECK (needsPluginScan (externalMaster));
+}
+
+// Base64 state validation bounds and canonical padding: exact 2 MiB is accepted,
+// 2 MiB + 1 (standard base64 and JUCE MemoryBlock form) is rejected, and tolerant
+// decoders cannot smuggle non-canonical padding like "AA=A".
+TEST_CASE ("mix recipe: plugin state base64 cap, canonical padding and invalids")
+{
+    using namespace rrs::mixrecipe;
+
+    // Exact cap is accepted.
+    juce::MemoryBlock exact ((size_t) maxPluginStateBytes, true);
+    const auto exactEncoded = encodePluginStateBase64 (exact);
+    CHECK (exactEncoded.isNotEmpty());
+
+    juce::MemoryBlock decoded;
+    juce::String error;
+    CHECK (decodePluginStateBase64 (exactEncoded, decoded, error));
+    INFO (error.toStdString());
+    CHECK ((int) decoded.getSize() == maxPluginStateBytes);
+
+    // One byte over the cap (standard base64) is refused.
+    juce::MemoryBlock over ((size_t) maxPluginStateBytes + 1, true);
+    const auto overEncoded = encodePluginStateBase64 (over);
+    CHECK_FALSE (decodePluginStateBase64 (overEncoded, decoded, error));
+    CHECK (error.containsIgnoreCase ("too large"));
+
+    // JUCE MemoryBlock form over the cap is refused without decoding it.
+    CHECK_FALSE (decodePluginStateBase64 ("2097153.", decoded, error));
+    CHECK (error.containsIgnoreCase ("too large"));
+
+    // Canonical padding only: "AA=A" decodes in some tolerant implementations but is
+    // not canonical (re-encoding gives "AAA=").
+    CHECK_FALSE (decodePluginStateBase64 ("AA=A", decoded, error));
+    CHECK (error.containsIgnoreCase ("invalid"));
+    CHECK_FALSE (decodePluginStateBase64 ("AAA", decoded, error));
+    CHECK_FALSE (decodePluginStateBase64 ("", decoded, error));
 }
 
 // Review B1: ONE definition of "an offline render owns the Edit" is shared by every

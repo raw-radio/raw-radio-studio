@@ -40,22 +40,11 @@ namespace rrs::mixrecipe
             return -1;
         }
 
-        bool alreadyHostsAt (const std::vector<Session::PluginIdentity>& identities,
-                             const PluginRef& reference)
+        bool sameBlock (const juce::MemoryBlock& a, const juce::MemoryBlock& b)
         {
-            for (auto& plugin : identities)
-                if (plugin.index == reference.ordinal
-                    && plugin.vendor.trim() == reference.vendor
-                    && plugin.name.trim() == reference.name)
-                    return true;
-
-            return false;
-        }
-
-        juce::String duplicateKey (const juce::String& scope, const PluginRef& reference)
-        {
-            return scope + "\x1f" + reference.vendor + "\x1f" + reference.name + "\x1f"
-                   + juce::String (reference.ordinal);
+            return a.getSize() == b.getSize()
+                   && (a.getSize() == 0
+                       || std::memcmp (a.getData(), b.getData(), a.getSize()) == 0);
         }
     }
 
@@ -150,10 +139,11 @@ namespace rrs::mixrecipe
         //==============================================================================
         // PHASE 1 - resolve every plugin, read-only.
         //
-        // `createCueMix`, `setTrackOutputToDefault` and `insertPlugin` SAVE the project
-        // themselves, so a required plugin discovered missing half way through would
-        // already have written the faders. Resolution happens first for that reason:
-        // a miss here returns before the first Session call.
+        // `createCueMix`, `setTrackOutputToDefault`, `insertPlugin` and
+        // `insertMasterPlugin` SAVE the project themselves, so a required plugin
+        // discovered missing half way through would already have written the faders.
+        // Resolution and validation happen first for that reason: a miss here returns
+        // before the first Session call.
         struct PluginPlan
         {
             enum class Target
@@ -173,11 +163,12 @@ namespace rrs::mixrecipe
             std::vector<std::pair<juce::String, float>> params;   ///< resolved ids
             bool hasState = false;                                ///< external state decoded
             juce::MemoryBlock stateBytes;
+            bool skipState = false;                               ///< missing optional plugin in chain
             bool alreadyThere = false;
         };
 
         std::vector<PluginPlan> pluginPlans;
-        std::set<juce::String> seenExternalKeys;
+        std::set<juce::String> seenExternalSlots;
 
         auto findParameter = [] (const std::vector<Session::BuiltinParameterInfo>& catalogue,
                                  const juce::String& key)
@@ -190,13 +181,33 @@ namespace rrs::mixrecipe
             return nullptr;
         };
 
-        auto planPlugin = [&] (PluginPlan plan, bool alreadyThere)
+        auto scopeIdentities = [&] (const PluginPlan& plan)
+            -> std::vector<Session::PluginIdentity>
         {
-            plan.alreadyThere = alreadyThere;
+            if (plan.target == PluginPlan::Target::master)
+                return session.getMasterPlugins();
 
+            if (plan.target == PluginPlan::Target::track)
+                return session.getTrackPlugins (plan.trackIndex);
+
+            if (plan.busIndex < 0 || plan.busIndex >= (int) recipe.buses.size())
+                return {};
+
+            const auto cue = findBus (session, recipe.buses[(size_t) plan.busIndex].name);
+
+            if (cue < 0)
+                return {};
+
+            const auto returnTrack = session.getCueMix (cue).returnTrackIndex;
+            return returnTrack >= 0 ? session.getTrackPlugins (returnTrack)
+                                    : std::vector<Session::PluginIdentity> {};
+        };
+
+        auto planPlugin = [&] (PluginPlan plan)
+        {
             if (plan.reference.isBuiltin())
             {
-                if (plan.reference.ordinal != 0)
+                if (plan.reference.ordinal.specified)
                 {
                     outcome.errors.add ("error: " + plan.where
                                         + ": ordinal only applies to an external plugin");
@@ -256,6 +267,33 @@ namespace rrs::mixrecipe
                     plan.params.emplace_back (info->paramID, (float) value);
                 }
 
+                // Built-in presence: by type id (existing behaviour).
+                if (plan.target == PluginPlan::Target::master)
+                {
+                    for (auto& info : session.getMasterBuiltinPlugins())
+                        if (info.typeId == plan.reference.builtin)
+                            plan.alreadyThere = true;
+                }
+                else
+                {
+                    const auto trackIndex = plan.target == PluginPlan::Target::track
+                                                ? plan.trackIndex
+                                                : [&] ()
+                    {
+                        if (plan.busIndex < 0 || plan.busIndex >= (int) recipe.buses.size())
+                            return -1;
+
+                        const auto cue = findBus (session,
+                                                  recipe.buses[(size_t) plan.busIndex].name);
+                        return cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
+                    }();
+
+                    if (trackIndex >= 0)
+                        for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+                            if (info.typeId == plan.reference.builtin)
+                                plan.alreadyThere = true;
+                }
+
                 pluginPlans.push_back (std::move (plan));
                 return;
             }
@@ -268,15 +306,15 @@ namespace rrs::mixrecipe
                 return;
             }
 
-            if (plan.reference.ordinal < 0)
+            if (plan.reference.ordinal.value < 0)
             {
                 outcome.errors.add ("error: " + plan.where
                                     + ": ordinal must be a non-negative integer");
                 return;
             }
 
-            if (recipe.version > 0 && recipe.version < 2
-                && (plan.reference.ordinal > 0 || plan.reference.state.isNotEmpty()))
+            if (recipe.version == 1
+                && (plan.reference.ordinal.specified || plan.reference.state.isNotEmpty()))
             {
                 outcome.errors.add ("error: " + plan.where
                                     + ": ordinal/state require version 2");
@@ -287,7 +325,8 @@ namespace rrs::mixrecipe
             {
                 juce::String stateError;
 
-                if (! decodePluginStateBase64 (plan.reference.state, plan.stateBytes, stateError))
+                if (! decodePluginStateBase64 (plan.reference.state, plan.stateBytes,
+                                               stateError))
                 {
                     outcome.errors.add ("error: " + plan.where + ".state: " + stateError);
                     return;
@@ -296,20 +335,77 @@ namespace rrs::mixrecipe
                 plan.hasState = true;
             }
 
-            if (! alreadyThere)
+            const auto identities = scopeIdentities (plan);
+            const auto match = findExternalIdentity (identities, plan.reference);
+
+            if (match >= 0)
+            {
+                auto missing = false;
+
+                for (auto& identity : identities)
+                    if (identity.index == match)
+                    {
+                        missing = identity.missing;
+                        break;
+                    }
+
+                if (missing)
+                {
+                    const auto message = plan.where + ": plugin "
+                                         + quoted (plan.reference.vendor) + " / "
+                                         + quoted (plan.reference.name)
+                                         + " is missing in the chain";
+
+                    if (plan.reference.optional)
+                    {
+                        outcome.warnings.add ("warning: " + message + " (state skipped)");
+                        plan.skipState = true;
+                    }
+                    else
+                    {
+                        outcome.errors.add ("error: " + message);
+                    }
+
+                    pluginPlans.push_back (std::move (plan));
+                    return;
+                }
+            }
+            else
+            {
                 plan.description = findKnownPlugin (host, plan.reference);
 
-            if (! alreadyThere && ! plan.description.has_value())
-            {
-                const auto message = plan.where + ": plugin " + quoted (plan.reference.vendor)
-                                     + " / " + quoted (plan.reference.name)
-                                     + " is not in the scanned list";
+                if (! plan.description.has_value())
+                {
+                    const auto message = plan.where + ": plugin "
+                                         + quoted (plan.reference.vendor) + " / "
+                                         + quoted (plan.reference.name)
+                                         + " is not in the scanned list";
 
-                (plan.reference.optional ? outcome.warnings : outcome.errors)
-                    .add ((plan.reference.optional ? "warning: " : "error: ") + message);
+                    (plan.reference.optional ? outcome.warnings : outcome.errors)
+                        .add ((plan.reference.optional ? "warning: " : "error: ") + message);
+                }
             }
 
+            plan.alreadyThere = match >= 0;
             pluginPlans.push_back (std::move (plan));
+        };
+
+        auto slotDuplicate = [&] (const juce::String& scope, const PluginRef& reference,
+                                  const juce::String& where) -> bool
+        {
+            if (reference.isBuiltin())
+                return false;
+
+            const auto key = externalSlotKey (scope, reference.ordinal.value);
+
+            if (seenExternalSlots.insert (key).second)
+                return false;
+
+            outcome.errors.add ("error: " + where
+                                + ": duplicate external plugin ordinal "
+                                + juce::String (reference.ordinal.value)
+                                + " in scope " + quoted (scope));
+            return true;
         };
 
         for (int i = 0; i < (int) recipe.plugins.size(); ++i)
@@ -325,97 +421,35 @@ namespace rrs::mixrecipe
                 continue;
             }
 
-            if (! entry.plugin.isBuiltin())
-            {
-                const auto key = "track:" + juce::String (trackIndex) + "\x1f"
-                                 + duplicateKey ("", entry.plugin);
-
-                if (! seenExternalKeys.insert (key).second)
-                {
-                    outcome.errors.add ("error: " + where
-                                        + ": duplicate external plugin "
-                                        + quoted (entry.plugin.vendor) + " / "
-                                        + quoted (entry.plugin.name) + " at ordinal "
-                                        + juce::String (entry.plugin.ordinal));
-                    continue;
-                }
-            }
+            if (slotDuplicate ("track:" + juce::String (entry.trackIndex), entry.plugin,
+                               where))
+                continue;
 
             PluginPlan plan;
             plan.target = PluginPlan::Target::track;
             plan.trackIndex = trackIndex;
             plan.reference = entry.plugin;
             plan.where = where;
-
-            bool alreadyThere = false;
-
-            if (entry.plugin.isBuiltin())
-            {
-                for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
-                    if (info.typeId == entry.plugin.builtin)
-                        alreadyThere = true;
-            }
-            else
-            {
-                alreadyThere = alreadyHostsAt (session.getTrackPlugins (trackIndex),
-                                               entry.plugin);
-            }
-
-            planPlugin (std::move (plan), alreadyThere);
+            planPlugin (std::move (plan));
         }
 
         for (int b = 0; b < (int) recipe.buses.size(); ++b)
         {
             const auto& bus = recipe.buses[(size_t) b];
-            const auto cue = findBus (session, bus.name);
-            const auto returnTrack = cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
 
             for (int p = 0; p < (int) bus.plugins.size(); ++p)
             {
-                const auto& reference = bus.plugins[(size_t) p];
-
-                if (! reference.isBuiltin())
-                {
-                    const auto key = "bus:" + bus.name + "\x1f"
-                                     + duplicateKey ("", reference);
-
-                    if (! seenExternalKeys.insert (key).second)
-                    {
-                        outcome.errors.add ("error: buses[" + juce::String (b)
-                                            + "].plugins[" + juce::String (p)
-                                            + "]: duplicate external plugin "
-                                            + quoted (reference.vendor) + " / "
-                                            + quoted (reference.name) + " at ordinal "
-                                            + juce::String (reference.ordinal));
-                        continue;
-                    }
-                }
-
                 PluginPlan plan;
                 plan.target = PluginPlan::Target::busReturn;
                 plan.busIndex = b;
-                plan.reference = reference;
+                plan.reference = bus.plugins[(size_t) p];
                 plan.where = "buses[" + juce::String (b) + "].plugins["
                              + juce::String (p) + "]";
 
-                bool alreadyThere = false;
+                if (slotDuplicate ("bus:" + bus.name, plan.reference, plan.where))
+                    continue;
 
-                if (returnTrack >= 0)
-                {
-                    if (reference.isBuiltin())
-                    {
-                        for (auto& info : session.getTrackBuiltinPlugins (returnTrack))
-                            if (info.typeId == reference.builtin)
-                                alreadyThere = true;
-                    }
-                    else
-                    {
-                        alreadyThere = alreadyHostsAt (session.getTrackPlugins (returnTrack),
-                                                       reference);
-                    }
-                }
-
-                planPlugin (std::move (plan), alreadyThere);
+                planPlugin (std::move (plan));
             }
         }
 
@@ -424,40 +458,15 @@ namespace rrs::mixrecipe
         {
             const auto& reference = recipe.masterPlugins[(size_t) i];
 
-            if (! reference.isBuiltin())
-            {
-                const auto key = "master\x1f" + duplicateKey ("", reference);
-
-                if (! seenExternalKeys.insert (key).second)
-                {
-                    outcome.errors.add ("error: masterPlugins[" + juce::String (i)
-                                        + "]: duplicate external plugin "
-                                        + quoted (reference.vendor) + " / "
-                                        + quoted (reference.name) + " at ordinal "
-                                        + juce::String (reference.ordinal));
-                    continue;
-                }
-            }
-
             PluginPlan plan;
             plan.target = PluginPlan::Target::master;
             plan.reference = reference;
             plan.where = "masterPlugins[" + juce::String (i) + "]";
 
-            bool alreadyThere = false;
+            if (slotDuplicate ("master", reference, plan.where))
+                continue;
 
-            if (reference.isBuiltin())
-            {
-                for (auto& info : session.getMasterBuiltinPlugins())
-                    if (info.typeId == reference.builtin)
-                        alreadyThere = true;
-            }
-            else
-            {
-                alreadyThere = alreadyHostsAt (session.getMasterPlugins(), reference);
-            }
-
-            planPlugin (std::move (plan), alreadyThere);
+            planPlugin (std::move (plan));
         }
 
         // Volume automation is validated here too: the parser refuses a malformed JSON,
@@ -485,7 +494,6 @@ namespace rrs::mixrecipe
         // already persisted the project (they save themselves); that is what the
         // honest warning below is about.
         bool structuralWrite = false;
-
 
         // The master fader first: every later step is relative to the same mix.
         if (recipe.masterGainDb.has_value()
@@ -625,8 +633,13 @@ namespace rrs::mixrecipe
         }
 
         // --- the resolved plugins (last: a bus insert needs its return track) ------
+        // Built-ins first (in recipe order), then external hosted plugins sorted by
+        // scope + ordinal so position shifts are deterministic regardless of JSON order.
         for (auto& plan : pluginPlans)
         {
+            if (! plan.reference.isBuiltin())
+                continue;
+
             auto trackIndex = plan.trackIndex;
 
             if (plan.target == PluginPlan::Target::busReturn)
@@ -643,113 +656,14 @@ namespace rrs::mixrecipe
                 }
             }
 
-            // --- master-bus plugins (built-in effects + v2 external) --------------
+            // --- master-bus built-in effects (no track) ---------------------------
             if (plan.target == PluginPlan::Target::master)
             {
-                if (plan.reference.isBuiltin())
-                {
-                    if (! plan.alreadyThere)
-                    {
-                        juce::String error;
-
-                        if (! session.insertMasterBuiltinPlugin (plan.builtinTypeId, error))
-                        {
-                            (plan.reference.optional ? outcome.warnings : outcome.errors)
-                                .add ((plan.reference.optional ? "warning: " : "error: ")
-                                      + plan.where + ": " + error);
-                            continue;
-                        }
-
-                        structuralWrite = true;
-                        ++outcome.plugins;
-                    }
-
-                    if (plan.params.empty())
-                        continue;
-
-                    int masterIndex = -1;
-
-                    for (auto& info : session.getMasterBuiltinPlugins())
-                        if (info.typeId == plan.builtinTypeId)
-                        {
-                            masterIndex = info.pluginIndex;
-                            break;
-                        }
-
-                    if (masterIndex < 0)
-                    {
-                        outcome.errors.add ("error: " + plan.where
-                                            + ": the master built-in disappeared");
-                        continue;
-                    }
-
-                    for (auto& [paramId, value] : plan.params)
-                    {
-                        juce::String error;
-
-                        // persist=false: the recipe owns the ONE final save below (and
-                        // a transient apply with persist=false must write nothing).
-                        if (! session.setMasterBuiltinPluginParameter (masterIndex, paramId,
-                                                                       value, error,
-                                                                       /*persist*/ false))
-                            outcome.errors.add ("error: " + plan.where + ".params: " + error);
-                    }
-
-                    continue;
-                }
-
-                // external plugin on the master chain
-                int masterIndex = plan.reference.ordinal;
-
-                if (! plan.alreadyThere)
-                {
-                    if (! plan.description.has_value())
-                        continue;
-
-                    const int before = (int) session.getMasterPlugins().size();
-                    juce::String error;
-
-                    if (! session.insertMasterPlugin (*plan.description, error))
-                    {
-                        (plan.reference.optional ? outcome.warnings : outcome.errors)
-                            .add ((plan.reference.optional ? "warning: " : "error: ")
-                                  + plan.where + ": " + error);
-                        continue;
-                    }
-
-                    structuralWrite = true;
-                    ++outcome.plugins;
-                    masterIndex = before;
-                }
-
-                if (plan.hasState)
-                {
-                    juce::String error;
-
-                    if (session.setMasterPluginState (masterIndex, plan.stateBytes, error,
-                                                      /*persist*/ false))
-                    {
-                        ++outcome.externalStates;
-                    }
-                    else
-                    {
-                        (plan.reference.optional ? outcome.warnings : outcome.errors)
-                            .add ((plan.reference.optional ? "warning: " : "error: ")
-                                  + plan.where + ".state: " + error);
-                    }
-                }
-
-                continue;
-            }
-
-            // --- built-in effects ------------------------------------------------
-            if (plan.reference.isBuiltin())
-            {
                 if (! plan.alreadyThere)
                 {
                     juce::String error;
 
-                    if (! session.insertBuiltinPlugin (trackIndex, plan.builtinTypeId, error))
+                    if (! session.insertMasterBuiltinPlugin (plan.builtinTypeId, error))
                     {
                         (plan.reference.optional ? outcome.warnings : outcome.errors)
                             .add ((plan.reference.optional ? "warning: " : "error: ")
@@ -764,20 +678,19 @@ namespace rrs::mixrecipe
                 if (plan.params.empty())
                     continue;
 
-                // Params apply on EVERY run: an existing built-in is UPDATED, never
-                // duplicated - that is what makes re-applying a recipe converge.
-                int builtinIndex = -1;
+                int masterIndex = -1;
 
-                for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+                for (auto& info : session.getMasterBuiltinPlugins())
                     if (info.typeId == plan.builtinTypeId)
                     {
-                        builtinIndex = info.pluginIndex;
+                        masterIndex = info.pluginIndex;
                         break;
                     }
 
-                if (builtinIndex < 0)
+                if (masterIndex < 0)
                 {
-                    outcome.errors.add ("error: " + plan.where + ": the built-in disappeared");
+                    outcome.errors.add ("error: " + plan.where
+                                        + ": the master built-in disappeared");
                     continue;
                 }
 
@@ -785,61 +698,285 @@ namespace rrs::mixrecipe
                 {
                     juce::String error;
 
-                    // persist=false: one save for the whole recipe (below), never one
-                    // per parameter; and no write at all on the transient path.
-                    if (! session.setBuiltinPluginParameter (trackIndex, builtinIndex, paramId,
-                                                             value, error, /*joinGesture*/ false,
-                                                             /*persist*/ false))
+                    // persist=false: the recipe owns the ONE final save below (and
+                    // a transient apply with persist=false must write nothing).
+                    if (! session.setMasterBuiltinPluginParameter (masterIndex, paramId, value,
+                                                                   error, /*persist*/ false))
                         outcome.errors.add ("error: " + plan.where + ".params: " + error);
                 }
 
                 continue;
             }
 
-            // --- external hosted plugins (track insert / bus return) --------------
+            // --- track/bus built-in effects --------------------------------------
+            if (! plan.alreadyThere)
             {
-                int externalIndex = plan.reference.ordinal;
+                juce::String error;
 
-                if (! plan.alreadyThere)
+                if (! session.insertBuiltinPlugin (trackIndex, plan.builtinTypeId, error))
                 {
-                    if (! plan.description.has_value())
-                        continue;
-
-                    const int before = (int) session.getTrackPlugins (trackIndex).size();
-
-                    if (! session.insertPlugin (trackIndex, *plan.description))
-                    {
-                        const auto message = plan.where + ": " + session.getLastError();
-
-                        (plan.reference.optional ? outcome.warnings : outcome.errors)
-                            .add ((plan.reference.optional ? "warning: " : "error: ")
-                                  + message);
-                        continue;
-                    }
-
-                    structuralWrite = true;
-                    ++outcome.plugins;
-                    externalIndex = before;
+                    (plan.reference.optional ? outcome.warnings : outcome.errors)
+                        .add ((plan.reference.optional ? "warning: " : "error: ")
+                              + plan.where + ": " + error);
+                    continue;
                 }
 
-                if (plan.hasState)
-                {
-                    juce::String error;
+                structuralWrite = true;
+                ++outcome.plugins;
+            }
 
-                    if (session.setExternalPluginState (trackIndex, externalIndex,
-                                                        plan.stateBytes, error,
-                                                        /*persist*/ false))
+            if (plan.params.empty())
+                continue;
+
+            // Params apply on EVERY run: an existing built-in is UPDATED, never
+            // duplicated - that is what makes re-applying a recipe converge.
+            int builtinIndex = -1;
+
+            for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+                if (info.typeId == plan.builtinTypeId)
+                {
+                    builtinIndex = info.pluginIndex;
+                    break;
+                }
+
+            if (builtinIndex < 0)
+            {
+                outcome.errors.add ("error: " + plan.where + ": the built-in disappeared");
+                continue;
+            }
+
+            for (auto& [paramId, value] : plan.params)
+            {
+                juce::String error;
+
+                // persist=false: one save for the whole recipe (below), never one
+                // per parameter; and no write at all on the transient path.
+                if (! session.setBuiltinPluginParameter (trackIndex, builtinIndex, paramId,
+                                                         value, error, /*joinGesture*/ false,
+                                                         /*persist*/ false))
+                    outcome.errors.add ("error: " + plan.where + ".params: " + error);
+            }
+        }
+
+        // --- external hosted plugins (track / bus return / master) ---------------
+        std::vector<PluginPlan*> externalPlans;
+
+        for (auto& plan : pluginPlans)
+            if (! plan.reference.isBuiltin())
+                externalPlans.push_back (&plan);
+
+        std::stable_sort (externalPlans.begin(), externalPlans.end(),
+                          [] (const PluginPlan* a, const PluginPlan* b)
+                          {
+                              if (a->target != b->target)
+                                  return (int) a->target < (int) b->target;
+                              if (a->trackIndex != b->trackIndex)
+                                  return a->trackIndex < b->trackIndex;
+                              if (a->busIndex != b->busIndex)
+                                  return a->busIndex < b->busIndex;
+                              return a->reference.ordinal.value
+                                     < b->reference.ordinal.value;
+                          });
+
+        std::set<juce::String> seenIdentityInScope;
+
+        for (auto* planPtr : externalPlans)
+        {
+            auto& plan = *planPtr;
+            const auto scopeKey = juce::String ((int) plan.target) + ":"
+                                  + juce::String (plan.trackIndex) + ":"
+                                  + juce::String (plan.busIndex);
+            const auto identityKey = scopeKey + "\x1f" + plan.reference.vendor.trim()
+                                     + "\x1f" + plan.reference.name.trim();
+            const bool earlierSameIdentity = seenIdentityInScope.contains (identityKey);
+            const auto finishSeen = [&] () { seenIdentityInScope.insert (identityKey); };
+            auto trackIndex = plan.trackIndex;
+
+            if (plan.target == PluginPlan::Target::busReturn)
+            {
+                const auto& bus = recipe.buses[(size_t) plan.busIndex];
+                const auto cue = findBus (session, bus.name);
+                trackIndex = cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
+
+                if (trackIndex < 0)
+                {
+                    outcome.errors.add ("error: " + plan.where + ": the bus "
+                                        + quoted (bus.name) + " disappeared");
+                    continue;
+                }
+            }
+
+            if (plan.skipState)
+                continue;   // a missing OPTIONAL plugin in the chain: no insert/state
+
+            const auto desiredOrdinal = plan.reference.ordinal.value;
+            auto identities = scopeIdentities (plan);
+            auto match = findExternalExact (identities, plan.reference);
+            bool needInsert = false;
+            bool clampWarning = false;
+
+            if (match >= 0)
+            {
+                auto missing = false;
+
+                for (auto& identity : identities)
+                    if (identity.index == match)
                     {
-                        ++outcome.externalStates;
+                        missing = identity.missing;
+                        break;
+                    }
+
+                if (missing)
+                {
+                    finishSeen();
+                    continue;   // required was an error in phase 1; optional skipped
+                }
+            }
+            else
+            {
+                const auto anyMatch = findExternalIdentity (identities, plan.reference);
+                const auto count = (int) identities.size();
+
+                if (anyMatch >= 0)
+                {
+                    if (desiredOrdinal < count)
+                    {
+                        // Slot occupied by a different plugin and the same identity
+                        // lives elsewhere: conflict/reorder -> never duplicate.
+                        outcome.warnings.add ("warning: " + plan.where + ": plugin "
+                                              + quoted (plan.reference.vendor) + " / "
+                                              + quoted (plan.reference.name)
+                                              + " exists at ordinal " + juce::String (anyMatch)
+                                              + " instead of the requested "
+                                              + juce::String (desiredOrdinal)
+                                              + "; not duplicated");
+                        match = anyMatch;
+                    }
+                    else if (desiredOrdinal == count && earlierSameIdentity)
+                    {
+                        // A second instance of the same plugin at the next ordinal.
+                        needInsert = true;
                     }
                     else
                     {
-                        (plan.reference.optional ? outcome.warnings : outcome.errors)
-                            .add ((plan.reference.optional ? "warning: " : "error: ")
-                                  + plan.where + ".state: " + error);
+                        // Stray/hole ordinal for an already-present plugin: never grow.
+                        outcome.warnings.add ("warning: " + plan.where + ": plugin "
+                                              + quoted (plan.reference.vendor) + " / "
+                                              + quoted (plan.reference.name)
+                                              + " exists at ordinal " + juce::String (anyMatch)
+                                              + " (requested ordinal "
+                                              + juce::String (desiredOrdinal)
+                                              + "); not duplicated");
+                        match = anyMatch;
                     }
                 }
+                else
+                {
+                    needInsert = true;
+
+                    if (desiredOrdinal > count)
+                        clampWarning = true;
+                }
             }
+
+            int actualIndex = match;
+
+            if (needInsert)
+            {
+                if (! plan.description.has_value())
+                {
+                    finishSeen();
+                    continue;   // optional missing plugin: warned in phase 1
+                }
+
+                const auto before = (int) identities.size();
+                const auto insertOrdinal = juce::jlimit (0, before, desiredOrdinal);
+
+                if (clampWarning)
+                    outcome.warnings.add ("warning: " + plan.where + ": requested ordinal "
+                                          + juce::String (desiredOrdinal)
+                                          + " is past the external chain end ("
+                                          + juce::String (before) + "); inserted at "
+                                          + juce::String (insertOrdinal));
+
+                juce::String error;
+                const bool inserted =
+                    plan.target == PluginPlan::Target::master
+                        ? session.insertMasterPlugin (*plan.description, error, insertOrdinal)
+                        : session.insertPluginAtExternalOrdinal (trackIndex,
+                                                                 *plan.description,
+                                                                 insertOrdinal);
+
+                if (! inserted)
+                {
+                    const auto message = plan.where + ": "
+                                         + (plan.target == PluginPlan::Target::master
+                                                ? error
+                                                : session.getLastError());
+
+                    (plan.reference.optional ? outcome.warnings : outcome.errors)
+                        .add ((plan.reference.optional ? "warning: " : "error: ")
+                              + message);
+                    finishSeen();
+                    continue;
+                }
+
+                structuralWrite = true;
+                ++outcome.plugins;
+
+                identities = scopeIdentities (plan);
+                const auto afterIndex = findExternalExact (identities, plan.reference);
+                actualIndex = afterIndex >= 0
+                                  ? afterIndex
+                                  : [&]
+                {
+                    const auto any = findExternalIdentity (identities, plan.reference);
+                    return any >= 0 ? any : insertOrdinal;
+                }();
+            }
+
+            finishSeen();
+
+            if (! plan.hasState || plan.skipState)
+                continue;
+
+            juce::MemoryBlock currentState;
+            bool haveCurrent = false;
+
+            if (plan.target == PluginPlan::Target::master)
+            {
+                juce::String readError;
+                haveCurrent = session.getMasterPluginState (actualIndex, currentState,
+                                                            readError);
+            }
+            else
+            {
+                juce::String readError;
+                haveCurrent = session.getExternalPluginState (trackIndex, actualIndex,
+                                                              currentState, readError);
+            }
+
+            if (haveCurrent && sameBlock (currentState, plan.stateBytes))
+                continue;   // equal state: no undo transaction, no change
+
+            juce::String error;
+            const bool stateApplied =
+                plan.target == PluginPlan::Target::master
+                    ? session.setMasterPluginState (actualIndex, plan.stateBytes, error,
+                                                    /*persist*/ false)
+                    : session.setExternalPluginState (trackIndex, actualIndex,
+                                                      plan.stateBytes, error,
+                                                      /*persist*/ false);
+
+            if (! stateApplied)
+            {
+                (plan.reference.optional ? outcome.warnings : outcome.errors)
+                    .add ((plan.reference.optional ? "warning: " : "error: ")
+                          + plan.where + ".state: " + error);
+                continue;
+            }
+
+            ++outcome.externalStates;
         }
 
         // --- volume automation (last: a curve rides on the track's volume plugin) ---
@@ -884,11 +1021,45 @@ namespace rrs::mixrecipe
         {
             if (options.persist)
             {
-                // ONE write for the whole recipe + the audit copy, the normal path.
-                // An equal external state is a no-op inside `setExternalPluginState`
-                // (no undo step / no save of its own); the recipe still owns this one.
-                session.save();
-                session.writeMarkerAuditCopy();
+                // A recipe that only names external plugins and changed nothing (all
+                // instances/states already converged) writes NOTHING: repeating it N
+                // times adds no save. Any non-external field keeps the old contract:
+                // one save for the whole recipe + the audit copy.
+                bool onlyExternalRecipe = ! recipe.masterGainDb.has_value()
+                                          && recipe.tracks.empty()
+                                          && recipe.sends.empty()
+                                          && recipe.automation.empty();
+
+                if (onlyExternalRecipe)
+                {
+                    for (auto& bus : recipe.buses)
+                    {
+                        if (bus.returnGainDb.has_value())
+                            onlyExternalRecipe = false;
+
+                        for (auto& plugin : bus.plugins)
+                            if (plugin.isBuiltin())
+                                onlyExternalRecipe = false;
+                    }
+
+                    for (auto& entry : recipe.plugins)
+                        if (entry.plugin.isBuiltin())
+                            onlyExternalRecipe = false;
+
+                    for (auto& reference : recipe.masterPlugins)
+                        if (reference.isBuiltin())
+                            onlyExternalRecipe = false;
+                }
+
+                const bool convergedExternalOnly = onlyExternalRecipe
+                                                   && ! structuralWrite
+                                                   && outcome.externalStates == 0;
+
+                if (! convergedExternalOnly)
+                {
+                    session.save();
+                    session.writeMarkerAuditCopy();
+                }
             }
         }
         else if (structuralWrite)

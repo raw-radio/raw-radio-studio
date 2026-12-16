@@ -96,7 +96,7 @@ namespace
     //                                         no session is needed.
     //     `--measure <file.wav>`              stream a WAV through the engine's loudness
     //                                         meter and print the readings as JSON.
-    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1 mix
+    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1/v2 mix
     //                                         recipe (faders, pans, mute/solo, cue
     //                                         buses + sends, plugin inserts, master
     //                                         gain) through the Session API; prints
@@ -893,21 +893,15 @@ namespace
         if (! rrs::mixrecipe::needsPluginScan (recipe))
             return false;
 
-        auto hosts = [] (const std::vector<rrs::Session::PluginIdentity>& identities,
-                         const rrs::mixrecipe::PluginRef& reference)
+        auto hosted = [] (const std::vector<rrs::Session::PluginIdentity>& identities,
+                          const rrs::mixrecipe::PluginRef& reference)
         {
-            for (auto& identity : identities)
-                if (identity.index == reference.ordinal
-                    && identity.vendor.trim() == reference.vendor
-                    && identity.name.trim() == reference.name)
-                    return true;
-
-            return false;
+            return rrs::mixrecipe::findExternalIdentity (identities, reference) >= 0;
         };
 
         for (auto& entry : recipe.plugins)
             if (! entry.plugin.isBuiltin()
-                && ! hosts (session.getTrackPlugins (entry.trackIndex - 1), entry.plugin))
+                && ! hosted (session.getTrackPlugins (entry.trackIndex - 1), entry.plugin))
                 return true;
 
         for (auto& bus : recipe.buses)
@@ -929,13 +923,13 @@ namespace
                     const auto returnTrack = session.getCueMix (cueIndex).returnTrackIndex;
 
                     if (returnTrack < 0
-                        || ! hosts (session.getTrackPlugins (returnTrack), reference))
+                        || ! hosted (session.getTrackPlugins (returnTrack), reference))
                         return true;
                 }
 
         for (auto& reference : recipe.masterPlugins)
             if (! reference.isBuiltin()
-                && ! hosts (session.getMasterPlugins(), reference))
+                && ! hosted (session.getMasterPlugins(), reference))
                 return true;
 
         return false;
@@ -998,12 +992,8 @@ namespace
         // like `--apply-mix` (a headless engine's known-plugin list is empty). The
         // scan only runs when a scene actually names one (built-in-only scenes never
         // pay for it; `--no-scenes` never scans).
-        auto ensureScenePluginsScanned = [&audio] (rrs::Session& targetSession,
-                                                   const juce::String& sceneJson)
+        auto runPluginScan = [&audio] ()
         {
-            if (! sceneJsonNeedsPluginScan (targetSession, sceneJson))
-                return;
-
             rrs::PluginHost pluginHost (audio.engine());
             const auto scan = rrs::mixrecipe::ensurePluginsScanned (pluginHost, true);
 
@@ -1016,6 +1006,13 @@ namespace
             if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
                 std::cout << "  warning: the plugin scan did not finish within "
                           << scan.timeoutMs << " ms; plugin lookups may miss" << std::endl;
+        };
+
+        auto ensureScenePluginsScanned = [&] (rrs::Session& targetSession,
+                                              const juce::String& sceneJson)
+        {
+            if (sceneJsonNeedsPluginScan (targetSession, sceneJson))
+                runPluginScan();
         };
 
         // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
@@ -1056,7 +1053,7 @@ namespace
             session.writeMarkerAuditCopy();
         }
 
-        // Owner request 2026-12-14: apply a v1 JSON mix recipe through the Session API
+        // Owner request 2026-12-14: apply a v1/v2 JSON mix recipe through the Session API
         // so a mix is reproducible headlessly. Read/validate FIRST (a bad recipe is
         // exit 2 and touches nothing); applying continues on `optional` plugin misses
         // as warnings and returns 1 on a real refusal. Order: mix, then export.
@@ -1440,13 +1437,18 @@ namespace
                 if (request.applyScenes)
                 {
                     for (auto& sceneInfo : session.getMixScenes())
-                        if (sceneJsonNeedsPluginScan (
-                                session, session.getMixSceneRecipeJson (sceneInfo.markerId)))
+                    {
+                        if (! sceneInfo.hasScene)
+                            continue;
+
+                        const auto sceneJson = session.getMixSceneRecipeJson (sceneInfo.markerId);
+
+                        if (sceneJsonNeedsPluginScan (session, sceneJson))
                         {
-                            ensureScenePluginsScanned (
-                                session, session.getMixSceneRecipeJson (sceneInfo.markerId));
-                            break;   // one scan covers the whole batch
+                            runPluginScan();   // one scan covers the whole batch
+                            break;
                         }
+                    }
                 }
 
                 const auto outcome = rrs::regionexport::exportMarkedRegions (
@@ -3080,7 +3082,7 @@ int main (int argc, char* argv[])
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
-            "  --apply-mix <file.json>:     apply a v1 mix recipe (faders, pans, mute/solo,\n"
+            "  --apply-mix <file.json>:     apply a v1/v2 mix recipe (faders, pans, mute/solo,\n"
             "                               buses+sends, plugins, master gain) after opening\n"
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
             "                               (default <root>/studio/Renders; needs --open-project)\n"

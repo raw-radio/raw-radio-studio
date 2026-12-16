@@ -417,9 +417,16 @@ namespace rrs
             and external plugins), sends, track built-in/external plugins (external
             carry ordinal + base64 state; always `optional`), master built-in/external
             plugins with parameters/state and track volume automation.
-            A capture without external state/ordinal stays a v1 document; one with
-            external state is version 2. */
-        bool captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error) const;
+            A capture without external state/ordinal > 0 stays a v1 document; one
+            with external state (or ordinal > 0) is version 2. An external state over
+            the 2 MiB recipe cap is omitted with a warning, and an external plugin with
+            an empty vendor or name is skipped with a warning, so a capture always
+            parses through the strict parser. Known limit: some plugins produce
+            non-deterministic state bytes, so captures may differ run to run. Scenes
+            carry this JSON in the Edit and the audit copy, and a plugin state may be
+            up to 2 MiB, so a scene with many external plugins is large. */
+        bool captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
+                                          juce::StringArray* warnings = nullptr) const;
 
         /** Applies the region's stored scene through the existing `MixRecipeApply`.
             No scene -> false with `error` set. `persist = false` is used by the
@@ -1285,9 +1292,11 @@ namespace rrs
                                      bool persist = true);
 
         /** Inserts an external plugin into the MASTER chain BEFORE the monitoring
-            limiter, as ONE undo step + save. Effects only; returns false with
-            `error` when it cannot be created or added. */
-        bool insertMasterPlugin (const juce::PluginDescription&, juce::String& error);
+            limiter (or before the `externalOrdinal`-th external plugin when >= 0),
+            as ONE undo step + save. Effects only; returns false with `error` when it
+            cannot be created or added. */
+        bool insertMasterPlugin (const juce::PluginDescription&, juce::String& error,
+                                 int externalOrdinal = -1);
 
         /** Master external siblings of the track state API (same contracts). */
         bool getMasterPluginState (int pluginIndex, juce::MemoryBlock& out,
@@ -1390,6 +1399,14 @@ namespace rrs
             `pluginIndex` < 0. Persists the session. Returns false with
             getLastError() set when the plugin cannot be created. */
         bool insertPlugin (int trackIndex, const juce::PluginDescription&, int pluginIndex = -1);
+
+        /** Inserts a hosted plugin at `externalOrdinal` among the track's EXTERNAL
+            plugins (clamped to the end when past the chain), so a recipe scene can
+            keep its ordinal positions. One undo step + save, same placement rules
+            as `insertPlugin`. */
+        bool insertPluginAtExternalOrdinal (int trackIndex,
+                                            const juce::PluginDescription&,
+                                            int externalOrdinal);
 
         /** Removes the hosted plugin at `pluginIndex` (its editor window closes
             with it). Persists the session. */
@@ -1861,6 +1878,7 @@ namespace rrs
         /** Applies an external plugin state directly (no transaction, no save) -
             used by the external state undo action's perform/undo/redo. */
         bool applyExternalPluginStateDirect (int trackIndex, bool master,
+                                             tracktion::EditItemID trackId,
                                              tracktion::EditItemID pluginId,
                                              const juce::MemoryBlock& state);
         friend struct ExternalPluginStateUndoAction;

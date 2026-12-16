@@ -24,7 +24,7 @@
 // byte-identical to the v1 document.
 //
 // Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
-//   * every field except `version` is optional; `version` must be exactly 1;
+//   * every field except `version` is optional; `version` must be 1 or 2;
 //   * track numbers (`index`, `trackIndex`) are 1-BASED, like the mixer's TRK 1.., and
 //     must fall in 1..<numAudioTracks> — the caller passes the count in;
 //   * `pan` is -1..+1, `gainDb`/`masterGainDb`/`returnGainDb` -60..+12 dB,
@@ -66,6 +66,20 @@ namespace rrs::mixrecipe
     inline constexpr double minAutomationCurve = -1.0;
     inline constexpr double maxAutomationCurve = 1.0;
 
+    /** The `ordinal` field: remembers whether it was explicitly present, so a
+        hand-built recipe that sets `ordinal = 0` is still distinguishable from the
+        default (v1 / built-in reject any explicit `ordinal`). */
+    struct PluginOrdinal
+    {
+        int value = 0;
+        bool specified = false;
+
+        PluginOrdinal() = default;
+        PluginOrdinal (int v) noexcept : value (v), specified (true) {}
+        PluginOrdinal& operator= (int v) noexcept { value = v; specified = true; return *this; }
+        operator int() const noexcept { return value; }
+    };
+
     /** One plugin: either an EXTERNAL plugin by exact identity (`manufacturerName` +
         `name` in JUCE's terms) or a BUILT-IN effect by its studio type id. The two are
         mutually exclusive - a recipe that names both is a mistake, not a preference. */
@@ -86,7 +100,7 @@ namespace rrs::mixrecipe
 
         /** External only, v2: 0-based index among the scope's external plugins in
             chain order (matches `getTrackPlugins`/`getMasterPlugins`). Default 0. */
-        int ordinal = 0;
+        PluginOrdinal ordinal;
 
         /** External only, v2: base64 of the plugin state (max 2 MiB decoded). Empty
             means "no state carried". */
@@ -176,8 +190,8 @@ namespace rrs::mixrecipe
         std::vector<TrackPluginEntry> plugins;
         std::vector<AutomationEntry> automation;
 
-        /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8). No external
-            plugins on the master in v1, so only `builtin` + `params` exist here. */
+        /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8) in v1, plus
+            EXTERNAL hosted plugins in v2 (vendor/name/optional/ordinal/state). */
         std::vector<PluginRef> masterPlugins;
 
         /** Optional `scenes[]`: per-region mix scenes carried in a full recipe
@@ -318,18 +332,21 @@ namespace rrs::mixrecipe
                 return tooLarge (error);
 
             const auto payload = text.substring (dot + 1);
+            const auto payloadLength = payload.length();
             const auto expected =
                 ((declared * 8) + 5) / 6;
 
-            if ((juce::int64) payload.length() != expected)
+            if ((juce::int64) payloadLength != expected)
             {
                 error = "invalid base64 plugin state";
                 return false;
             }
 
-            for (int i = 0; i < payload.length(); ++i)
+            auto payloadChars = payload.getCharPointer();
+
+            for (int i = 0; i < payloadLength; ++i)
             {
-                const auto c = (juce::juce_wchar) payload[i];
+                const auto c = payloadChars.getAndAdvance();
                 const bool valid = (c == '.')
                                    || (c >= 'A' && c <= 'Z')
                                    || (c >= 'a' && c <= 'z')
@@ -355,12 +372,16 @@ namespace rrs::mixrecipe
         // Standard base64: check the alphabet and the encoded-size cap BEFORE
         // decoding so a huge string cannot allocate unbounded memory.
         const auto maxEncoded = (((juce::int64) maxPluginStateBytes + 2) / 3) * 4;
-        if ((juce::int64) text.length() > maxEncoded)
+        const auto textLength = text.length();
+
+        if ((juce::int64) textLength > maxEncoded)
             return tooLarge (error);
 
-        for (int i = 0; i < text.length(); ++i)
+        auto textChars = text.getCharPointer();
+
+        for (int i = 0; i < textLength; ++i)
         {
-            const auto c = (juce::juce_wchar) text[i];
+            const auto c = textChars.getAndAdvance();
             const bool valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
                                || (c >= '0' && c <= '9') || c == '+' || c == '/'
                                || c == '=';
@@ -385,6 +406,14 @@ namespace rrs::mixrecipe
         if (decoded.getDataSize() > (size_t) maxPluginStateBytes)
             return tooLarge (error);
 
+        // Canonical base64 only: re-encoding must reproduce the exact text (rejects
+        // non-canonical padding such as "AA=A" that the tolerant decoder accepts).
+        if (juce::Base64::toBase64 (decoded.getData(), decoded.getDataSize()) != text)
+        {
+            error = "invalid base64 plugin state";
+            return false;
+        }
+
         out.replaceAll (decoded.getData(), decoded.getDataSize());
         return true;
     }
@@ -403,7 +432,7 @@ namespace rrs::mixrecipe
         const auto needs = [] (const PluginRef& reference)
         {
             return ! reference.isBuiltin()
-                   && (reference.ordinal > 0 || reference.state.isNotEmpty());
+                   && (reference.ordinal.value > 0 || reference.state.isNotEmpty());
         };
 
         for (auto& entry : recipe.plugins)
@@ -426,6 +455,49 @@ namespace rrs::mixrecipe
     inline int effectiveVersion (const Recipe& recipe) noexcept
     {
         return needsVersion2 (recipe) ? 2 : 1;
+    }
+
+    /** Duplicate-detection key: ONE external slot per (scope, ordinal), regardless
+        of which plugin is named there. */
+    inline juce::String externalSlotKey (const juce::String& scope, int ordinal)
+    {
+        return scope + "\x1f" + juce::String (ordinal);
+    }
+
+    /** Finds an external plugin in a scope's identity list: exact (ordinal, vendor,
+        name) first, then the first same-identity plugin at another ordinal (so a
+        reorder/shift never inserts a duplicate). Returns the ACTUAL 0-based external
+        index, or -1. Works with `Session::PluginIdentity` and any lookalike. */
+    template <typename Identity>
+    inline int findExternalExact (const std::vector<Identity>& identities,
+                                  const PluginRef& reference)
+    {
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (auto& identity : identities)
+            if (identity.index == reference.ordinal.value
+                && identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return identity.index;
+
+        return -1;
+    }
+
+    template <typename Identity>
+    inline int findExternalIdentity (const std::vector<Identity>& identities,
+                                     const PluginRef& reference)
+    {
+        if (const auto exact = findExternalExact (identities, reference); exact >= 0)
+            return exact;
+
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (auto& identity : identities)
+            if (identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return identity.index;
+
+        return -1;
     }
 
     namespace detail
@@ -557,12 +629,6 @@ namespace rrs::mixrecipe
                                      "needs either builtin or vendor + name");
         }
 
-        if (hasOrdinal && version < 2)
-            return detail::setError (error, where + ".ordinal", "requires version 2");
-
-        if (hasState && version < 2)
-            return detail::setError (error, where + ".state", "requires version 2");
-
         if (hasOrdinal && hasBuiltin)
             return detail::setError (error, where + ".ordinal",
                                      "only applies to an external plugin");
@@ -570,6 +636,12 @@ namespace rrs::mixrecipe
         if (hasState && hasBuiltin)
             return detail::setError (error, where + ".state",
                                      "only applies to an external plugin");
+
+        if (hasOrdinal && version < 2)
+            return detail::setError (error, where + ".ordinal", "requires version 2");
+
+        if (hasState && version < 2)
+            return detail::setError (error, where + ".state", "requires version 2");
 
         PluginRef reference;
 
@@ -718,8 +790,8 @@ namespace rrs::mixrecipe
                 if (plugin.optional)
                     object->setProperty ("optional", true);
 
-                if (version >= 2 || plugin.ordinal > 0)
-                    object->setProperty ("ordinal", plugin.ordinal);
+                if (version >= 2 || plugin.ordinal.value > 0)
+                    object->setProperty ("ordinal", plugin.ordinal.value);
 
                 if (plugin.state.isNotEmpty())
                     object->setProperty ("state", plugin.state);
@@ -1008,8 +1080,8 @@ namespace rrs::mixrecipe
             }
         }
 
-        // Duplicate EXTERNAL entries with the same (scope, vendor, name, ordinal)
-        // are a validation error (they would address the same chain slot twice).
+        // Duplicate EXTERNAL entries in the same (scope, ordinal) slot are a
+        // validation error regardless of vendor/name (one chain position, one entry).
         std::set<juce::String> seenExternal;
 
         // --- buses ----------------------------------------------------------------
@@ -1059,18 +1131,16 @@ namespace rrs::mixrecipe
 
                                 if (! reference.isBuiltin())
                                 {
-                                    const auto key = "bus:" + entry.name + "\x1f"
-                                                     + reference.vendor + "\x1f"
-                                                     + reference.name + "\x1f"
-                                                     + juce::String (reference.ordinal);
+                                    const auto key = externalSlotKey ("bus:" + entry.name,
+                                                                      reference.ordinal.value);
 
                                     if (! seenExternal.insert (key).second)
                                         return detail::setError (
                                             error, where + ".plugins[" + juce::String (p) + "]",
-                                            "duplicate external plugin \""
-                                                + reference.vendor + " / " + reference.name
-                                                + "\" at ordinal "
-                                                + juce::String (reference.ordinal));
+                                            "duplicate external plugin ordinals on the bus \""
+                                                + entry.name + "\" (ordinal "
+                                                + juce::String (reference.ordinal.value)
+                                                + " is already used)");
                                 }
 
                                 entry.plugins.push_back (std::move (reference));
@@ -1182,18 +1252,17 @@ namespace rrs::mixrecipe
 
                     if (! entry.plugin.isBuiltin())
                     {
-                        const auto key = "track:" + juce::String (entry.trackIndex) + "\x1f"
-                                         + entry.plugin.vendor + "\x1f"
-                                         + entry.plugin.name + "\x1f"
-                                         + juce::String (entry.plugin.ordinal);
+                        const auto key = externalSlotKey ("track:"
+                                                              + juce::String (entry.trackIndex),
+                                                          entry.plugin.ordinal.value);
 
                         if (! seenExternal.insert (key).second)
                             return detail::setError (
                                 error, where,
-                                "duplicate external plugin \"" + entry.plugin.vendor + " / "
-                                    + entry.plugin.name + "\" at ordinal "
-                                    + juce::String (entry.plugin.ordinal)
-                                    + " for track " + juce::String (entry.trackIndex));
+                                "duplicate external plugin ordinals on track "
+                                    + juce::String (entry.trackIndex) + " (ordinal "
+                                    + juce::String (entry.plugin.ordinal.value)
+                                    + " is already used)");
                     }
 
                     out.plugins.push_back (std::move (entry));
@@ -1397,16 +1466,16 @@ namespace rrs::mixrecipe
 
                     if (! reference.isBuiltin())
                     {
-                        const auto key = "master\x1f" + reference.vendor + "\x1f"
-                                         + reference.name + "\x1f"
-                                         + juce::String (reference.ordinal);
+                        const auto key = externalSlotKey ("master",
+                                                          reference.ordinal.value);
 
                         if (! seenExternal.insert (key).second)
                             return detail::setError (
                                 error, where,
-                                "duplicate external plugin \"" + reference.vendor + " / "
-                                    + reference.name + "\" at ordinal "
-                                    + juce::String (reference.ordinal));
+                                "duplicate external plugin ordinals on the master "
+                                "(ordinal "
+                                    + juce::String (reference.ordinal.value)
+                                    + " is already used)");
                     }
 
                     out.masterPlugins.push_back (std::move (reference));

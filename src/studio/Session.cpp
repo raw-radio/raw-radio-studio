@@ -73,11 +73,13 @@ namespace rrs
     {
         ExternalPluginStateUndoAction (Session& sessionToUse, bool masterList,
                                        int trackIndexToUse,
+                                       tracktion::EditItemID trackIdToUse,
                                        tracktion::EditItemID pluginIdToUse,
                                        const juce::MemoryBlock& oldState,
                                        const juce::MemoryBlock& newState)
             : session (&sessionToUse), master (masterList), trackIndex (trackIndexToUse),
-              pluginId (pluginIdToUse), oldBytes (oldState), newBytes (newState)
+              trackId (trackIdToUse), pluginId (pluginIdToUse), oldBytes (oldState),
+              newBytes (newState)
         {
         }
 
@@ -91,6 +93,7 @@ namespace rrs
         Session* session = nullptr;
         bool master = false;
         int trackIndex = -1;
+        tracktion::EditItemID trackId;
         tracktion::EditItemID pluginId;
         juce::MemoryBlock oldBytes, newBytes;
 
@@ -98,8 +101,8 @@ namespace rrs
         bool apply (const juce::MemoryBlock& bytes)
         {
             return session != nullptr
-                   && session->applyExternalPluginStateDirect (trackIndex, master, pluginId,
-                                                               bytes);
+                   && session->applyExternalPluginStateDirect (trackIndex, master, trackId,
+                                                               pluginId, bytes);
         }
     };
 
@@ -3542,7 +3545,8 @@ namespace rrs
         return it != scenes.end() ? it->second : juce::String();
     }
 
-    bool Session::captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error) const
+    bool Session::captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
+                                               juce::StringArray* warnings) const
     {
         outJson.clear();
         error.clear();
@@ -3553,8 +3557,66 @@ namespace rrs
             return false;
         }
 
+        // The strict parser is the contract: never emit an external entry the parser
+        // would refuse (empty vendor/name) or a state over its 2 MiB cap. Such cases
+        // are skipped/omitted and reported, never silently.
+        juce::StringArray localWarnings;
+
+        auto noteWarning = [&] (const juce::String& message)
+        {
+            (warnings != nullptr ? *warnings : localWarnings).add (message);
+        };
+
+        auto appendExternal = [&] (std::vector<mixrecipe::PluginRef>& target,
+                                   const PluginIdentity& identity, int trackForState,
+                                   bool master)
+        {
+            const auto vendor = identity.vendor.trim();
+            const auto name = identity.name.trim();
+
+            if (vendor.isEmpty() || name.isEmpty())
+            {
+                noteWarning ("warning: skipped external plugin with empty vendor/name at "
+                             "ordinal " + juce::String (identity.index));
+                return;
+            }
+
+            mixrecipe::PluginRef reference;
+            reference.vendor = vendor;
+            reference.name = name;
+            reference.ordinal = identity.index;
+            reference.optional = true;
+
+            juce::MemoryBlock state;
+            juce::String stateError;
+            const bool read = master
+                                  ? getMasterPluginState (identity.index, state, stateError)
+                                  : getExternalPluginState (trackForState, identity.index,
+                                                            state, stateError);
+
+            if (! read)
+            {
+                noteWarning ("warning: could not read state of external plugin \""
+                             + vendor + " / " + name + "\": " + stateError);
+            }
+            else if (state.getSize() > (size_t) mixrecipe::maxPluginStateBytes)
+            {
+                noteWarning ("warning: state of external plugin \"" + vendor + " / "
+                             + name + "\" is " + juce::String (state.getSize())
+                             + " bytes, over the " + juce::String (mixrecipe::maxPluginStateBytes)
+                             + " byte recipe cap; state omitted");
+            }
+            else if (state.getSize() > 0)
+            {
+                reference.state = mixrecipe::encodePluginStateBase64 (state);
+            }
+
+            target.push_back (std::move (reference));
+        };
+
+        // Some plugins return non-deterministic state chunks; a capture may therefore
+        // differ run to run even when nothing was edited. (Known limitation.)
         mixrecipe::Recipe recipe;
-        recipe.version = mixrecipe::schemaVersion;
         recipe.masterGainDb = juce::jlimit (mixrecipe::minGainDb, mixrecipe::maxGainDb,
                                             (double) getMasterGainDb());
 
@@ -3601,19 +3663,11 @@ namespace rrs
             // a missing plugin on another machine is a warning, not a dead render.
             for (auto& identity : getTrackPlugins (i))
             {
-                mixrecipe::PluginRef reference;
-                reference.vendor = identity.vendor;
-                reference.name = identity.name;
-                reference.ordinal = identity.index;
-                reference.optional = true;
+                std::vector<mixrecipe::PluginRef> refs;
+                appendExternal (refs, identity, i, false);
 
-                juce::MemoryBlock state;
-                juce::String stateError;
-
-                if (getExternalPluginState (i, identity.index, state, stateError))
-                    reference.state = mixrecipe::encodePluginStateBase64 (state);
-
-                recipe.plugins.push_back ({ i + 1, std::move (reference) });
+                for (auto& reference : refs)
+                    recipe.plugins.push_back ({ i + 1, std::move (reference) });
             }
 
             const auto curve = getTrackVolumeAutomation (i);
@@ -3661,22 +3715,7 @@ namespace rrs
                 }
 
                 for (auto& identity : getTrackPlugins (info.returnTrackIndex))
-                {
-                    mixrecipe::PluginRef reference;
-                    reference.vendor = identity.vendor;
-                    reference.name = identity.name;
-                    reference.ordinal = identity.index;
-                    reference.optional = true;
-
-                    juce::MemoryBlock state;
-                    juce::String stateError;
-
-                    if (getExternalPluginState (info.returnTrackIndex, identity.index, state,
-                                                stateError))
-                        reference.state = mixrecipe::encodePluginStateBase64 (state);
-
-                    bus.plugins.push_back (std::move (reference));
-                }
+                    appendExternal (bus.plugins, identity, info.returnTrackIndex, false);
             }
 
             recipe.buses.push_back (std::move (bus));
@@ -3716,21 +3755,10 @@ namespace rrs
         }
 
         for (auto& identity : getMasterPlugins())
-        {
-            mixrecipe::PluginRef reference;
-            reference.vendor = identity.vendor;
-            reference.name = identity.name;
-            reference.ordinal = identity.index;
-            reference.optional = true;
+            appendExternal (recipe.masterPlugins, identity, -1, true);
 
-            juce::MemoryBlock state;
-            juce::String stateError;
-
-            if (getMasterPluginState (identity.index, state, stateError))
-                reference.state = mixrecipe::encodePluginStateBase64 (state);
-
-            recipe.masterPlugins.push_back (std::move (reference));
-        }
+        if (warnings == nullptr && ! localWarnings.isEmpty())
+            error = localWarnings.joinIntoString ("\n");
 
         outJson = mixrecipe::toJson (recipe);
         return true;
@@ -7122,7 +7150,9 @@ namespace rrs
             {
                 if (auto* instance = external.getAudioPluginInstance())
                 {
+                    instance->suspendProcessing (true);
                     instance->getStateInformation (state);
+                    instance->suspendProcessing (false);
 
                     if (state.getSize() > 0)
                         return state;
@@ -7234,6 +7264,7 @@ namespace rrs
     }
 
     bool Session::applyExternalPluginStateDirect (int trackIndex, bool master,
+                                                  te::EditItemID trackId,
                                                   te::EditItemID pluginId,
                                                   const juce::MemoryBlock& state)
     {
@@ -7252,15 +7283,30 @@ namespace rrs
                     break;
                 }
         }
-        else if (auto* track = getTrack (trackIndex))
+        else
         {
-            for (auto* plugin : track->pluginList)
-                if (auto* candidate = dynamic_cast<te::ExternalPlugin*> (plugin);
-                    candidate != nullptr && candidate->itemID == pluginId)
+            te::AudioTrack* track = nullptr;
+
+            // Address the track by EditItemID first (survives a reorder / an earlier
+            // track removal); fall back to the index only when the ID is unavailable.
+            for (auto* audioTrack : te::getAudioTracks (*edit))
+                if (audioTrack != nullptr && audioTrack->itemID == trackId)
                 {
-                    external = candidate;
+                    track = audioTrack;
                     break;
                 }
+
+            if (track == nullptr && trackIndex >= 0)
+                track = getTrack (trackIndex);
+
+            if (track != nullptr)
+                for (auto* plugin : track->pluginList)
+                    if (auto* candidate = dynamic_cast<te::ExternalPlugin*> (plugin);
+                        candidate != nullptr && candidate->itemID == pluginId)
+                    {
+                        external = candidate;
+                        break;
+                    }
         }
 
         auto* instance = external != nullptr ? external->getAudioPluginInstance() : nullptr;
@@ -7268,8 +7314,18 @@ namespace rrs
         if (external == nullptr || instance == nullptr)
             return false;
 
+        // Undo/redo must not write through the UndoManager again: apply the state to
+        // the live instance and update the plugin's ValueTree state property directly
+        // with a nullptr UndoManager (same encoding Tracktion uses).
+        instance->suspendProcessing (true);
         instance->setStateInformation (state.getData(), (int) state.getSize());
-        external->flushPluginStateToValueTree();
+        instance->suspendProcessing (false);
+
+        if (state.getSize() > 0)
+            external->state.setProperty (te::IDs::state, state.toBase64Encoding(), nullptr);
+        else
+            external->state.removeProperty (te::IDs::state, nullptr);
+
         return true;
     }
 
@@ -7314,8 +7370,7 @@ namespace rrs
 
         edit->getUndoManager().beginNewTransaction ("Set external plugin state");
         edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
-            *this, false, trackIndex, external->itemID, current, state));
-        edit->restartPlayback();
+            *this, false, trackIndex, track->itemID, external->itemID, current, state));
 
         if (persist)
         {
@@ -7384,8 +7439,7 @@ namespace rrs
 
         edit->getUndoManager().beginNewTransaction ("Set master plugin state");
         edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
-            *this, true, -1, external->itemID, current, state));
-        edit->restartPlayback();
+            *this, true, -1, te::EditItemID(), external->itemID, current, state));
 
         if (persist)
         {
@@ -7398,7 +7452,7 @@ namespace rrs
     }
 
     bool Session::insertMasterPlugin (const juce::PluginDescription& description,
-                                      juce::String& error)
+                                      juce::String& error, int externalOrdinal)
     {
         error.clear();
 
@@ -7448,13 +7502,50 @@ namespace rrs
         auto& list = edit->getMasterPluginList();
         int insertIndex = 0;
 
-        for (auto* existing : list)
+        if (externalOrdinal >= 0)
         {
-            if (existing != nullptr
-                && existing->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
-                break;
+            int seen = 0;
 
-            ++insertIndex;
+            for (auto* existing : list)
+            {
+                if (existing != nullptr
+                    && dynamic_cast<te::ExternalPlugin*> (existing) != nullptr)
+                {
+                    if (seen == externalOrdinal)
+                        break;
+
+                    ++seen;
+                }
+
+                ++insertIndex;
+            }
+        }
+        else
+        {
+            for (auto* existing : list)
+            {
+                if (existing != nullptr
+                    && existing->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
+                    break;
+
+                ++insertIndex;
+            }
+        }
+
+        // When the requested ordinal is past the external chain, append before the
+        // monitor limiter rather than after it.
+        if (insertIndex >= list.size())
+        {
+            insertIndex = 0;
+
+            for (auto* existing : list)
+            {
+                if (existing != nullptr
+                    && existing->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
+                    break;
+
+                ++insertIndex;
+            }
         }
 
         edit->getUndoManager().beginNewTransaction ("Insert master plugin");
@@ -8092,6 +8183,45 @@ namespace rrs
         sendChangeMessage();
         clearLastError();
         return true;
+    }
+
+    bool Session::insertPluginAtExternalOrdinal (int trackIndex,
+                                                 const juce::PluginDescription& description,
+                                                 int externalOrdinal)
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (edit == nullptr || track == nullptr)
+        {
+            lastError = "No such track.";
+            return false;
+        }
+
+        // Insert the gain-stage taps first so the computed full-list index is stable
+        // when `insertPlugin` runs (its own ensure call then becomes a no-op).
+        ensureTrackGainStagePlugins();
+
+        int fullIndex = -1;
+        int seen = 0;
+        int position = 0;
+
+        for (auto* plugin : track->pluginList)
+        {
+            if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
+            {
+                if (seen == externalOrdinal)
+                {
+                    fullIndex = position;
+                    break;
+                }
+
+                ++seen;
+            }
+
+            ++position;
+        }
+
+        return insertPlugin (trackIndex, description, fullIndex);
     }
 
     bool Session::removePlugin (int trackIndex, int pluginIndex)

@@ -20725,7 +20725,7 @@ namespace
         pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
                                       juce::String&) -> std::unique_ptr<juce::AudioPluginInstance>
         {
-            if (d.name == "RRS Test Gain")
+            if (d.name.startsWith ("RRS "))
                 return std::make_unique<TestGainPlugin>();
 
             return nullptr;
@@ -20774,6 +20774,59 @@ namespace
 
         return nullptr;
     }
+
+    juce::PluginDescription namedGainDescription (const juce::String& name)
+    {
+        auto desc = testGainDescription();
+        desc.name = name;
+        desc.fileOrIdentifier = "rrs_" + name;
+        return desc;
+    }
+
+    class TestHugeStatePlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        TestHugeStatePlugin()
+            : juce::AudioPluginInstance (BusesProperties()
+                                             .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                                             .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+        {
+        }
+
+        void fillInPluginDescription (juce::PluginDescription& d) const override
+        {
+            d.name = "RRS Huge";
+            d.pluginFormatName = "VST3";
+            d.fileOrIdentifier = "rrs_huge";
+            d.manufacturerName = "RAW Radio";
+            d.numInputChannels = 2;
+            d.numOutputChannels = 2;
+            d.isInstrument = false;
+        }
+
+        const juce::String getName() const override                 { return "RRS Huge"; }
+        void prepareToPlay (double, int) override                   {}
+        void releaseResources() override                            {}
+        using juce::AudioProcessor::processBlock;
+        void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+        double getTailLengthSeconds() const override                { return 0.0; }
+        bool acceptsMidi() const override                           { return false; }
+        bool producesMidi() const override                          { return false; }
+        juce::AudioProcessorEditor* createEditor() override         { return nullptr; }
+        bool hasEditor() const override                             { return false; }
+        int getNumPrograms() override                               { return 1; }
+        int getCurrentProgram() override                            { return 0; }
+        void setCurrentProgram (int) override                       {}
+        const juce::String getProgramName (int) override            { return {}; }
+        void changeProgramName (int, const juce::String&) override  {}
+
+        void getStateInformation (juce::MemoryBlock& dest) override
+        {
+            dest.setSize ((size_t) rrs::mixrecipe::maxPluginStateBytes + 1, true);
+        }
+
+        void setStateInformation (const void*, int) override {}
+    };
 
     TestGainPlugin* masterGainInstance (Session& session, int pluginIndex)
     {
@@ -21041,7 +21094,8 @@ TEST_CASE ("mix recipe v2: external state on a bus return and the master; missin
     REQUIRE (session.applyMixRecipeJsonToSession (masterRecipe, error, true));
     CHECK (session.getMasterPlugins().size() == 1);
     CHECK (masterInstance->gain == doctest::Approx (0.25f));
-    CHECK (session.getSaveInvocationCountForTest() == savesBeforeMasterAgain + 1);
+    // external-only recipe with no change: no extra save
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeMasterAgain);
 
     // Master state change is undoable too.
     REQUIRE (session.applyMixRecipeJsonToSession (masterStateRecipe (halfB64), error, true));
@@ -21204,4 +21258,654 @@ TEST_CASE ("mix scenes v2: external state survives scenes, v1 ignores it, render
     }
 
     CHECK (rawBefore.unchanged (dir));
+}
+
+// Review B1: external chain idempotency under shifts, deletions, reorder, JSON order
+// != ordinal, ordinal holes and conflicts. Repeating an external-only recipe N times
+// must converge with the same instances, zero state changes, no new undo transaction
+// and no extra save after the first apply.
+TEST_CASE ("mix recipe v2: external chain ordinal idempotency converges under shifts, reorder, deletion, holes")
+{
+    auto dir = scratchDirectory ("external-chain-idempotency");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Chain.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    installTestGainHost (audio);
+
+    auto& pm = audio.engine().getPluginManager();
+
+    for (auto name : { "RRS A", "RRS B", "RRS C", "RRS X" })
+        pm.knownPluginList.addType (namedGainDescription (name));
+
+    auto applyJson = [&] (const juce::String& json) -> rrs::mixrecipe::Outcome
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+
+        if (! rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe, parseError))
+        {
+            rrs::mixrecipe::Outcome failed;
+            failed.errors.add ("parse: " + parseError);
+            return failed;
+        }
+
+        rrs::PluginHost host (audio.engine());
+        return rrs::mixrecipe::apply (session, recipe, host);
+    };
+
+    auto pluginNames = [&]
+    {
+        std::vector<juce::String> names;
+
+        for (auto& identity : session.getTrackPlugins (trackIndex))
+            names.push_back (identity.name);
+
+        return names;
+    };
+
+    auto clearPlugins = [&]
+    {
+        while (session.getNumPlugins (trackIndex) > 0)
+            session.removePlugin (trackIndex, 0);
+    };
+
+    auto entry = [&] (const juce::String& name, int ordinal, float gain)
+    {
+        return juce::String ("{ \"trackIndex\": ") + juce::String (trackIndex + 1)
+               + ", \"vendor\": \"RAW Radio\", \"name\": \"" + name
+               + "\", \"ordinal\": " + juce::String (ordinal) + ", \"state\": \""
+               + gainStateBase64 (gain) + "\" }";
+    };
+
+    auto recipeOf = [&] (const juce::StringArray& entries)
+    {
+        return juce::String ("{ \"version\": 2, \"plugins\": [ ")
+               + entries.joinIntoString (", ") + " ] }";
+    };
+
+    // --- shift: chain [B], recipe A(0), B(1) -> [A, B] (no growth on repeat) -----
+    {
+        clearPlugins();
+        REQUIRE (session.insertPlugin (trackIndex, namedGainDescription ("RRS B"), -1));
+
+        const auto json = recipeOf ({ entry ("RRS A", 0, 0.5f),
+                                      entry ("RRS B", 1, 0.25f) });
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 1);
+        CHECK (first.externalStates == 2);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B" });
+
+        CHECK (session.getUndoDescription() == "Set external plugin state");
+        const auto saves = session.getSaveInvocationCountForTest();
+        const auto undoBefore = session.getUndoDescription();
+
+        for (int repeat = 0; repeat < 5; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (again.externalStates == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+            CHECK (session.getUndoDescription() == undoBefore);
+        }
+    }
+
+    // --- JSON order != ordinal on an empty chain -> [A, B] -----------------------
+    {
+        clearPlugins();
+        const auto json = recipeOf ({ entry ("RRS B", 1, 0.25f),
+                                      entry ("RRS A", 0, 0.5f) });
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 2);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B" });
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 4; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    // --- deletion in the chain [A, C] + replay of A(0), B(1), C(2) -> [A, B, C] --
+    {
+        clearPlugins();
+        const auto full = recipeOf ({ entry ("RRS A", 0, 0.5f),
+                                      entry ("RRS B", 1, 0.25f),
+                                      entry ("RRS C", 2, 0.4f) });
+
+        REQUIRE (applyJson (full).ok);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B", "RRS C" });
+        REQUIRE (session.removePlugin (trackIndex, 1));
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS C" });
+
+        const auto restored = applyJson (full);
+        for (auto& error : restored.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (restored.ok);
+        CHECK (restored.plugins == 1);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B", "RRS C" });
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 3; ++repeat)
+        {
+            const auto again = applyJson (full);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B", "RRS C" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    // --- reorder [B, A], recipe A(0), B(1): no duplicate, warning, stable --------
+    {
+        clearPlugins();
+        REQUIRE (session.insertPlugin (trackIndex, namedGainDescription ("RRS B"), -1));
+        REQUIRE (session.insertPlugin (trackIndex, namedGainDescription ("RRS A"), -1));
+        REQUIRE (pluginNames() == std::vector<juce::String> { "RRS B", "RRS A" });
+
+        const auto json = recipeOf ({ entry ("RRS A", 0, 0.5f),
+                                      entry ("RRS B", 1, 0.25f) });
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 0);
+        CHECK (pluginNames().size() == 2);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS B", "RRS A" });
+        CHECK (first.warnings.size() >= 2);   // both found at the other ordinal
+        CHECK (first.externalStates == 2);
+
+        juce::MemoryBlock stateB;
+        juce::MemoryBlock stateA;
+        juce::String stateError;
+        REQUIRE (session.getExternalPluginState (trackIndex, 0, stateB, stateError));
+        REQUIRE (session.getExternalPluginState (trackIndex, 1, stateA, stateError));
+        CHECK (gainFromBlock (stateB) == doctest::Approx (0.25f));   // B is at 0
+        CHECK (gainFromBlock (stateA) == doctest::Approx (0.5f));    // A is at 1
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 4; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (again.externalStates == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS B", "RRS A" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    // --- hole 0,2 on an empty chain: clamped insert, then stable with a warning --
+    {
+        clearPlugins();
+        const auto json = recipeOf ({ entry ("RRS A", 0, 0.5f),
+                                      entry ("RRS C", 2, 0.25f) });
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS C" });
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 4; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS C" });
+            CHECK (again.warnings.size() >= 1);   // C exists at ordinal 1, not 2
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    // --- same plugin twice at ordinals 0 and 1: two instances, stable -----------
+    {
+        clearPlugins();
+        const auto json = recipeOf ({ entry ("RRS A", 0, 0.5f),
+                                      entry ("RRS A", 1, 0.25f) });
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 2);
+        CHECK (first.externalStates == 2);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS A" });
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 4; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (again.externalStates == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS A" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    // --- conflict: [X] + recipe A(0) -> positional insert [A, X], stable --------
+    {
+        clearPlugins();
+        REQUIRE (session.insertPlugin (trackIndex, namedGainDescription ("RRS X"), -1));
+
+        const auto json = recipeOf ({ entry ("RRS A", 0, 0.5f) });
+
+        const auto first = applyJson (json);
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 1);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS X" });
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 3; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS X" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    session.close();
+}
+
+// Review B1/M2/13: hand-built ordinal rules, missing plugin in the existing chain
+// (required fails in phase 1 before any mutation; optional warns and skips state),
+// and the ValueTree state fallback while the plugin is missing.
+TEST_CASE ("mix recipe v2: hand-built ordinal rules and missing plugin in the chain")
+{
+    auto dir = scratchDirectory ("external-missing-chain");
+    const auto editFile = dir.getChildFile ("Missing.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    installTestGainHost (audio);
+    REQUIRE (session.insertPlugin (trackIndex, testGainDescription(), -1));
+
+    juce::String error;
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.5f), error));
+    REQUIRE (session.save());
+
+    // --- hand-built Recipe: builtin + explicit ordinal 0 and v1 ordinal 0 fail ---
+    {
+        rrs::mixrecipe::Recipe builtinOrdinal;
+        builtinOrdinal.version = 2;
+        rrs::mixrecipe::PluginRef reverb;
+        reverb.builtin = "reverb";
+        reverb.ordinal = 0;   // explicit
+        builtinOrdinal.plugins.push_back ({ 1, reverb });
+        builtinOrdinal.tracks.push_back ({ trackIndex + 1, -30.0, std::nullopt,
+                                           std::nullopt, std::nullopt });
+
+        rrs::PluginHost host (audio.engine());
+        const auto outcome = rrs::mixrecipe::apply (session, builtinOrdinal, host);
+        CHECK_FALSE (outcome.ok);
+        REQUIRE_FALSE (outcome.errors.isEmpty());
+        CHECK (outcome.errors[0].contains ("ordinal only applies"));
+        CHECK (session.getTrackGainDb (trackIndex) != doctest::Approx (-30.0f));
+
+        rrs::mixrecipe::Recipe v1Ordinal;
+        v1Ordinal.version = 1;
+        rrs::mixrecipe::PluginRef ext;
+        ext.vendor = "RAW Radio";
+        ext.name = "RRS Test Gain";
+        ext.ordinal = 0;   // explicit
+        v1Ordinal.plugins.push_back ({ trackIndex + 1, ext });
+        v1Ordinal.tracks.push_back ({ trackIndex + 1, -31.0, std::nullopt,
+                                      std::nullopt, std::nullopt });
+
+        const auto v1Outcome = rrs::mixrecipe::apply (session, v1Ordinal, host);
+        CHECK_FALSE (v1Outcome.ok);
+        REQUIRE_FALSE (v1Outcome.errors.isEmpty());
+        CHECK (v1Outcome.errors[0].contains ("require version 2"));
+        CHECK (session.getTrackGainDb (trackIndex) != doctest::Approx (-31.0f));
+
+        // Two different external plugins claiming the same ordinal on one scope:
+        // refused in phase 1 before any mutation.
+        rrs::mixrecipe::Recipe duplicateSlots;
+        duplicateSlots.version = 2;
+        rrs::mixrecipe::PluginRef firstRef;
+        firstRef.vendor = "RAW Radio";
+        firstRef.name = "RRS A";
+        firstRef.optional = true;
+        firstRef.ordinal = 0;
+        duplicateSlots.plugins.push_back ({ trackIndex + 1, firstRef });
+        rrs::mixrecipe::PluginRef secondRef;
+        secondRef.vendor = "RAW Radio";
+        secondRef.name = "RRS B";
+        secondRef.optional = true;
+        secondRef.ordinal = 0;
+        duplicateSlots.plugins.push_back ({ trackIndex + 1, secondRef });
+        duplicateSlots.tracks.push_back ({ trackIndex + 1, -32.0, std::nullopt,
+                                           std::nullopt, std::nullopt });
+
+        const auto dupOutcome = rrs::mixrecipe::apply (session, duplicateSlots, host);
+        CHECK_FALSE (dupOutcome.ok);
+        REQUIRE_FALSE (dupOutcome.errors.isEmpty());
+        CHECK (dupOutcome.errors[0].contains ("duplicate external plugin ordinal"));
+        CHECK (session.getTrackGainDb (trackIndex) != doctest::Approx (-32.0f));
+    }
+
+    // --- reopen without a plugin factory -> plugin is missing in the chain ------
+    session.close();
+
+    auto& pm = audio.engine().getPluginManager();
+    pm.createPluginInstance = [] (const juce::PluginDescription&, double, int,
+                                  juce::String&) -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        return nullptr;
+    };
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getTrackPlugins (trackIndex).size() == 1);
+    CHECK (reopened.getTrackPlugins (trackIndex)[0].missing);
+
+    // ValueTree fallback: capture still sees the stored state blob and parses.
+    juce::String captured;
+    juce::StringArray warnings;
+    REQUIRE (reopened.captureMixStateAsRecipeJson (captured, error, &warnings));
+    INFO (error.toStdString());
+    CHECK (error.isEmpty());
+    CHECK (captured.contains ("\"version\": 2"));
+
+    {
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (captured, reopened.getNumAudioTracks(), parsed,
+                                             error));
+        REQUIRE (parsed.plugins.size() == 1);
+        juce::MemoryBlock decoded;
+        juce::String decodeError;
+        REQUIRE (rrs::mixrecipe::decodePluginStateBase64 (parsed.plugins[0].plugin.state,
+                                                          decoded, decodeError));
+        CHECK (gainFromBlock (decoded) == doctest::Approx (0.5f));
+    }
+
+    const auto pluginJson = [&] (bool optional, const juce::String& stateB64)
+    {
+        return juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+               + juce::String (trackIndex + 1)
+               + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Gain\""
+                 ", \"ordinal\": 0, \"optional\": "
+               + (optional ? "true" : "false") + ", \"state\": \"" + stateB64 + "\" } ] }";
+    };
+
+    // Required missing plugin: Phase 1 error BEFORE any mutation/write.
+    {
+        const auto gainBefore = reopened.getTrackGainDb (trackIndex);
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        const auto bytesBefore = editFile.loadFileAsString();
+        const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+        const auto savesBefore = reopened.getSaveInvocationCountForTest();
+
+        const auto json = juce::String ("{ \"version\": 2, \"tracks\": [ { \"index\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"gainDb\": -30.0 } ], \"plugins\": [ { \"trackIndex\": "
+                          + juce::String (trackIndex + 1)
+                          + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Gain\""
+                            ", \"ordinal\": 0, \"optional\": false, \"state\": \""
+                          + gainStateBase64 (0.25f) + "\" } ] }";
+
+        rrs::mixrecipe::Recipe recipe;
+        REQUIRE (rrs::mixrecipe::parseScene (json, reopened.getNumAudioTracks(), recipe, error));
+        rrs::PluginHost host (audio.engine());
+        const auto outcome = rrs::mixrecipe::apply (reopened, recipe, host);
+
+        CHECK_FALSE (outcome.ok);
+        REQUIRE_FALSE (outcome.errors.isEmpty());
+        CHECK (outcome.errors[0].contains ("is missing in the chain"));
+        CHECK (reopened.getTrackGainDb (trackIndex) == doctest::Approx (gainBefore));
+        CHECK (reopened.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+        CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    }
+
+    // Optional missing plugin: warning, state skipped, the rest of the mix applies.
+    {
+        const auto json = juce::String ("{ \"version\": 2, \"tracks\": [ { \"index\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"gainDb\": -7.0 } ], \"plugins\": [ { \"trackIndex\": "
+                          + juce::String (trackIndex + 1)
+                          + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Gain\""
+                            ", \"ordinal\": 0, \"optional\": true, \"state\": \""
+                          + gainStateBase64 (0.25f) + "\" } ] }";
+
+        rrs::mixrecipe::Recipe recipe;
+        REQUIRE (rrs::mixrecipe::parseScene (json, reopened.getNumAudioTracks(), recipe, error));
+        rrs::PluginHost host (audio.engine());
+        const auto outcome = rrs::mixrecipe::apply (reopened, recipe, host);
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        CHECK (outcome.ok);
+        REQUIRE (outcome.warnings.size() >= 1);
+        CHECK (outcome.warnings[0].contains ("is missing in the chain"));
+        CHECK (outcome.externalStates == 0);
+        CHECK (reopened.getTrackGainDb (trackIndex) == doctest::Approx (-7.0f));
+
+        // State was not applied: the ValueTree snapshot still holds 0.5.
+        juce::MemoryBlock state;
+        juce::String stateError;
+        REQUIRE (reopened.getExternalPluginState (trackIndex, 0, state, stateError));
+        CHECK (gainFromBlock (state) == doctest::Approx (0.5f));
+    }
+
+    reopened.close();
+}
+
+// Review M1: capture never emits JSON its own strict parser refuses — an oversized
+// state is omitted with a warning, an external plugin with an empty vendor/name is
+// skipped with a warning, and the result still parses.
+TEST_CASE ("mix recipe v2: capture omits oversized state and skips empty vendor entries")
+{
+    auto dir = scratchDirectory ("external-capture-guards");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Guards.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.2);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    auto& pm = audio.engine().getPluginManager();
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
+                                  juce::String&) -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Huge")
+            return std::make_unique<TestHugeStatePlugin>();
+
+        if (d.name.startsWith ("RRS "))
+            return std::make_unique<TestGainPlugin>();
+
+        return nullptr;
+    };
+
+    auto hugeDesc = namedGainDescription ("RRS Huge");
+    auto emptyVendorDesc = namedGainDescription ("RRS EmptyVendor");
+    emptyVendorDesc.manufacturerName = "";
+    pm.knownPluginList.addType (hugeDesc);
+    pm.knownPluginList.addType (emptyVendorDesc);
+
+    REQUIRE (session.insertPlugin (trackIndex, hugeDesc, -1));
+    REQUIRE (session.insertPlugin (trackIndex, emptyVendorDesc, -1));
+
+    juce::String captured;
+    juce::String error;
+    juce::StringArray warnings;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error, &warnings));
+    INFO (error.toStdString());
+    CHECK (error.isEmpty());
+
+    auto hasCapWarning = false;
+    auto hasVendorWarning = false;
+
+    for (auto& warning : warnings)
+    {
+        if (warning.containsIgnoreCase ("cap") || warning.containsIgnoreCase ("too large")
+            || warning.containsIgnoreCase ("omitted"))
+            hasCapWarning = true;
+
+        if (warning.containsIgnoreCase ("vendor"))
+            hasVendorWarning = true;
+    }
+
+    CHECK (hasCapWarning);
+    CHECK (hasVendorWarning);
+    CHECK (captured.length() < 100000);   // no 2 MiB state chunk in the JSON
+
+    rrs::mixrecipe::Recipe parsed;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), parsed,
+                                         error));
+    INFO (error.toStdString());
+    REQUIRE (parsed.plugins.size() == 1);
+    CHECK (parsed.plugins[0].plugin.name == "RRS Huge");
+    CHECK (parsed.plugins[0].plugin.state.isEmpty());
+
+    // Without a warnings sink the warning is surfaced through `error` (not silent).
+    juce::String error2;
+    juce::String captured2;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured2, error2));
+    CHECK (error2.containsIgnoreCase ("warning"));
+    CHECK (captured2 == captured);
+
+    session.close();
+}
+
+// Review M3/minors: undo/redo writes the plugin ValueTree state directly (no nested
+// UndoManager writes), survives save/reopen after undo, master state API reports
+// errors, transient external state sends no change message, and undo after plugin
+// removal stays safe.
+TEST_CASE ("mix recipe v2: undo writes tree state, master state errors and transient silence")
+{
+    auto dir = scratchDirectory ("external-undo-tree");
+    const auto editFile = dir.getChildFile ("UndoTree.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    installTestGainHost (audio);
+    REQUIRE (session.insertPlugin (trackIndex, testGainDescription(), -1));
+    auto* instance = trackGainInstance (session, trackIndex, 0);
+    REQUIRE (instance != nullptr);
+
+    juce::String error;
+
+    // Master state API errors.
+    {
+        juce::MemoryBlock block = gainStateBlock (0.5f);
+        CHECK_FALSE (session.getMasterPluginState (0, block, error));
+        CHECK (error.contains ("No such master plugin"));
+        CHECK_FALSE (session.setMasterPluginState (0, block, error));
+        CHECK (error.contains ("No such master plugin"));
+    }
+
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.5f), error));
+    REQUIRE (session.save());
+
+    // Changing the state via a recipe is one undo step; undo returns 0.5 and that
+    // state is what a save/reopen restores (the ValueTree property stayed in sync).
+    const auto recipeOne = externalStateRecipe (trackIndex, gainStateBase64 (1.0f));
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeOne, error, true));
+    CHECK (instance->gain == doctest::Approx (1.0f));
+    CHECK (session.getUndoDescription() == "Set external plugin state");
+    REQUIRE (session.undo());
+    CHECK (instance->gain == doctest::Approx (0.5f));
+
+    session.close();
+
+    {
+        Session reopened (audio);
+        REQUIRE (reopened.open (editFile));
+        auto* reopenedInstance = trackGainInstance (reopened, trackIndex, 0);
+        REQUIRE (reopenedInstance != nullptr);
+        CHECK (reopenedInstance->gain == doctest::Approx (0.5f));
+        reopened.close();
+    }
+
+    // Reopen for the remaining checks.
+    REQUIRE (session.open (editFile));
+    instance = trackGainInstance (session, trackIndex, 0);
+    REQUIRE (instance != nullptr);
+
+    // Transient external-only recipe: live state changes, no change message, no save.
+    struct ChangeCounter final : juce::ChangeListener
+    {
+        int count = 0;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { ++count; }
+    } counter;
+
+    session.addChangeListener (&counter);
+    counter.count = 0;
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    const auto recipeQuarter = externalStateRecipe (trackIndex, gainStateBase64 (0.25f));
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeQuarter, error, /*persist*/ false));
+    CHECK (instance->gain == doctest::Approx (0.25f));
+    CHECK (counter.count == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+
+    session.removeChangeListener (&counter);
+
+    // Undo stack with a removed plugin stays safe (no crash / no stale pointers).
+    REQUIRE (session.removePlugin (trackIndex, 0));
+    CHECK (session.getNumPlugins (trackIndex) == 0);
+    session.undo();
+    CHECK (session.getNumPlugins (trackIndex) <= 1);
+
+    session.close();
 }
