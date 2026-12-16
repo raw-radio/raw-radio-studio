@@ -22133,14 +22133,17 @@ namespace
 
         const auto first = (juce::int64) std::llround (startSeconds * reader->sampleRate);
         const auto last = (juce::int64) std::llround (endSeconds * reader->sampleRate);
-        const auto count = (int) juce::jlimit<juce::int64> (0, (juce::int64) 100000000,
-                                                           last - first);
+        // Plain int64 arithmetic: an explicit template argument on `juce::jmin`
+        // instantiates JUCE's SIMD overload on GCC (incomplete SIMDNativeOps<long long>).
+        const auto span = last - first;
+        const auto count = (int) std::min<juce::int64> (
+            (juce::int64) 100000000, std::max<juce::int64> ((juce::int64) 0, span));
 
         if (count <= 0 || first < 0 || first >= reader->lengthInSamples)
             return -1.0f;
 
-        const auto usable = (int) juce::jmin<juce::int64> ((juce::int64) count,
-                                                          reader->lengthInSamples - first);
+        const auto usable = (int) std::min<juce::int64> (
+            (juce::int64) count, reader->lengthInSamples - first);
         juce::AudioBuffer<float> buffer ((int) reader->numChannels, usable);
 
         if (! reader->read (&buffer, 0, usable, first, true, true))
