@@ -1287,6 +1287,13 @@ A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
   **still v1** (lazy migration, verified `"version": 1` in all eight) — the existing release render
   and scenes are untouched. «Dragonfly Hall Reverb» on the `Reverb` return enters a v2 scene only
   on an explicit `Store current mix as scene` / new capture.
+- **Acceptance artifact (2026-12-16):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`, **14 617 567 B**,
+  mtime **2026-12-16 11:03:03**, sha256
+  `d5313263cd0fe1dd7a1111ffae4c51373ea500bbb93b591d3143cf88bc8025cc`; installed into
+  `/Applications/raw-radio-studio.app` (version **0.1.3**, binary sha256
+  `e58b700fd7825c3e10ad894cf9189a4cd1dfa1cf264a51d7e809e9d99be588f0`); the previous installed
+  build is kept in `$TMPDIR/raw-radio-studio-rollback/`. **Installed — awaiting owner acceptance**
+  [файл + отчёт].
 
 **Known limitations (verified in the code, not fixed):**
 - a **structural** scene insert (a new plugin) still saves the project even at `persist = false`;

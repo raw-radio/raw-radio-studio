@@ -17,7 +17,7 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main`** / **`4a82e98`** — `merge: external plugin state in mix recipe v2, scenes and renders` (C1 пакета (a)); под ним `403a195` (feat), `a0f95d0`, `2ad48e3` (фиксы по ревью), docs-HEAD — этот коммит; в `main` также `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
+| Ветка / HEAD кода | **`main`** / **`4a82e98`** — `merge: external plugin state in mix recipe v2, scenes and renders` (C1 пакета (a)); под ним `403a195` (feat), `a0f95d0`, `2ad48e3` (фиксы по ревью), docs-HEAD `925f68a` + этот docs-коммит; в `main` также `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
 | Пакеты 2026-12-15 | R6-рендер: `adb74ea`, `8ea9a25`; экспорт: `b06c660`, `f3ea9fb`; сцены: `be29fa0`, `b22a2af`; FX-панель: `dca0e55`, `3fd93f3` — §6.6, `EPIC9_GAPS.md` §5.4k. **Позже в тот же день:** live-сцены `58f0a49`, `ea6a72a` (merge `e354ccc`); fader trim `e368593`, `bec17cf` (merge `5ef016a`) — `EPIC9_GAPS.md` §5.4l [git] |
 | Пакет 2026-12-16 | **C1 пакета (a) «Внешние плагины как встроенные», часть 1/3** — `403a195` (feat), `a0f95d0`, `2ad48e3` (ревью-фиксы), merge `4a82e98`: MixRecipe v2 (`ordinal`/`state`), capture warnings, Session API external state трека/шин/мастера, `MixRecipeApply` фазы 1/2, pre-scan в CLI — §6.6, `EPIC9_GAPS.md` §5.4m [git] |
 | Стадия разметки + драг | `7d2bf2a` … `a1e4077` (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`, `a90782e`, `a1e4077`; `approve` на `7d2bf2a`, драг — `approve` на `a1e4077`) [git] |
@@ -32,8 +32,8 @@
 | Версия | **0.1.3** (`CMakeLists.txt:23`), имя артефакта `raw-radio-studio-0.1.3-macos` [файл] |
 | Спека | `STUDIO_SPEC.md` **1.14.7** (delivery note 2026-12-16: C1 — external plugin state в MixRecipe v2, сценах и рендерах; ранее 1.14.6 — live-сцены, fader trim, релиз-рендер; ID не добавлялись) [файл] |
 | Сведение концерта | `~/concerts/concert-2026-12-12` — размечен (8 регионов), нарезан (`studio/songs`), сведён (§6.2); **сцены** 8 регионов — `studio/mix/regions/1..8.json` + Edit `rrsMixScenes` (в сценах мастер-компрессор 2:1; все 8 сцен остались **v1** — ленивая миграция, C1 их не переписал); **релиз-рендер** — `studio/Renders/release/` (8 WAV + `.report.json` + `mp3/` + `checksums.txt`), §6.6; `studio/Renders/listen/` пуст (старые прослушивания убраны) |
-| Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 365 622 B**, mtime **2026-12-13 12:58**, sha256 `f377f72a32cb986c68b061e7c5a72ca7e6b852d3c85635abf34abb5cca774aea`; mtime позже коммита `7d2bf2a` (12:40) — вероятно, собран с него, но привязка к коммиту **не записана**. Для приёмки драга нужен dmg из `a1e4077` — `sha256` фиксируется при сборке/приёмке, не выдумывать [файл] |
-| Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — ранее установленная сборка `0142bac`, 13.6M [файл] |
+| Артефакт установки | **C1 (2026-12-16):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 617 567 B**, mtime **2026-12-16 11:03:03**, sha256 `d5313263cd0fe1dd7a1111ffae4c51373ea500bbb93b591d3143cf88bc8025cc`; установлен в `/Applications/raw-radio-studio.app` (версия **0.1.3**, бинарь sha256 `e58b700fd7825c3e10ad894cf9189a4cd1dfa1cf264a51d7e809e9d99be588f0`) — **установлено, ожидает приёмки владельцем** [файл + отчёт]. Ранее: артефакт 2026-12-13 — 14 365 622 B, mtime 2026-12-13 12:58, sha256 `f377f72a32cb986c68b061e7c5a72ca7e6b852d3c85635abf34abb5cca774aea` (dmg драга из `a1e4077` не пересобирался — устарел) [файл] |
+| Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `Applications-raw-radio-studio.app.20261216T080322Z/` и `app-installed-bd916697/` — старая установленная сборка перед постановкой C1 (2026-12-16); ранее `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — сборка `0142bac`, 13.6M [файл] |
 | Данные пользователя | `~/Library/raw-radio-studio`, `~/concerts` установкой не тронуты [отчёт] |
 
 Чего **нет** в дереве (на 2026-12-15): `MonitorPanel`, `RoutingTab` (UI-часть R4b), region-as-scope
@@ -659,7 +659,7 @@ Hall Reverb» на возврате `Reverb` попадёт в v2-сцену т�
 - **Soak-гейт D31 не пройден**: живые концерты пишутся `cm-record`, а не студией — протокол
   `docs/RECORDING_SOAK.md`, гейт 2 ч × 18 кан. и 3 ч × 32 кан. + `kill -9` drill; операторская
   памятка — `docs/RECORDING_CONCERT_RUNBOOK.md`.
-- `packaging/macos/make-dmg.sh`: нет `--help`, версия берётся не из `Info.plist`.
+- `packaging/macos/make-dmg.sh`: нет `--help`, версия берётся не из `Info.plist`; фактический вызов — `bash packaging/macos/make-dmg.sh <app-bundle> <version> <output-dir>` (напр. `bash packaging/macos/make-dmg.sh build-macos/raw_radio_studio_artefacts/Release/raw-radio-studio.app 0.1.3 dist`), без аргументов падает (usage: `<app-bundle> <version> <output-dir>`).
 - Флейки: `playback_selftest` (integration) и `M2f` — известные, воспроизводятся не всегда.
 
 ### 7.5 Follow-up'ы прошлых ревью (не fixed)
@@ -710,8 +710,9 @@ ssh <build-user>@<build-host> 'cd ~/projects/raw-radio/src \
   && cmake -S . -B ../build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DRAW_RADIO_STUDIO_ENABLE_ASAN=ON \
   && cmake --build ../build-asan --parallel 12 && ctest --test-dir ../build-asan --output-on-failure'
 
-# артефакт для приёмки
-packaging/macos/make-dmg.sh                     # → dist/raw-radio-studio-0.1.3-macos-arm64.dmg
+# артефакт для приёмки (usage: <app-bundle> <version> <output-dir>)
+bash packaging/macos/make-dmg.sh build-macos/raw_radio_studio_artefacts/Release/raw-radio-studio.app 0.1.3 dist
+                                                # → dist/raw-radio-studio-0.1.3-macos-arm64.dmg
 shasum -a 256 dist/raw-radio-studio-0.1.3-macos-arm64.dmg
 hdiutil attach -nobrowse dist/raw-radio-studio-0.1.3-macos-arm64.dmg
 cp -R /Volumes/raw-radio-studio/raw-radio-studio.app /Applications/
