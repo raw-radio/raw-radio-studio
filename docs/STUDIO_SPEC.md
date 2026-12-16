@@ -5,15 +5,24 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.7
-> **Last updated:** 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C1 of package
-> (a) — external plugin state in mix recipe v2, scenes and renders** — `MixRecipe` schema v2 carries
-> `ordinal` and base64 `state` (decoded cap 2 MiB) for external plugins on tracks, bus returns and the
-> master; capture emits warnings for an oversized state, an empty vendor/name and a state read
-> failure; `Session` get/set external/master plugin state (one undo transaction) and
-> `insertMasterPlugin`; `MixRecipeApply` phase 1 read-only / phase 2 positional insert, idempotent
-> re-apply; `--apply-mix` accepts v1/v2 and `--export-regions`/`--export-stems --region` pre-scan
-> scenes with external plugins; scenes stay v1 until an explicit store. changelog 1.14.7.) Previously,
+> **Document version:** 1.14.8
+> **Last updated:** 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C2 of package
+> (a) — clip plugin instances (external VST and built-in effects)** — hosted VST and studio built-in
+> effects live on an audio clip's own `AudioClipBase::pluginList` (total `maxPluginsOnClip = 5`),
+> addressed by `trackIndex` + `clipId` (`EditItemID`, stable across save/reopen/move/trim, not across
+> split/duplicate/recreate or a track move); `MixRecipe` v2 `clipPlugins[]` (built-in + params /
+> external + ordinal + state cap 2 MiB); capture marks clip entries `optional: true` with warnings;
+> `MixRecipeApply` phase 1 simulates the exact clip inserts against the actual plugin-list size
+> (required over the limit → error, optional → warning + skip) and phase 2 inserts/updates with
+> `persist = false`; scenes and CLI pre-scans include clip plugins. changelog 1.14.8.) Previously,
+> 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C1 of package (a) — external
+> plugin state in mix recipe v2, scenes and renders** — `MixRecipe` schema v2 carries `ordinal` and
+> base64 `state` (decoded cap 2 MiB) for external plugins on tracks, bus returns and the master;
+> capture emits warnings for an oversized state, an empty vendor/name and a state read failure;
+> `Session` get/set external/master plugin state (one undo transaction) and `insertMasterPlugin`;
+> `MixRecipeApply` phase 1 read-only / phase 2 positional insert, idempotent re-apply; `--apply-mix`
+> accepts v1/v2 and `--export-regions`/`--export-stems --region` pre-scan scenes with external
+> plugins; scenes stay v1 until an explicit store. changelog 1.14.7.) Previously,
 > 2026-12-15 (Epic 9 — **delivery note, no requirement change**: **live region
 > scenes** (the active region follows the playhead; switching regions auto-saves the previous region's
 > edits and applies the new scene or the base mix; 800 ms debounce autosave), the **fader trims the
@@ -771,6 +780,21 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > undo transaction per curve, the curve live in the Edit (FR-AUT-1/2/5/7 in part; `EPIC9_GAPS.md`
 > §5.4j C11). Still open: pan, master/pair curves, `read/touch/latch/write`, write-on-move, the lane
 > UI (FR-AUT-3/4/6).
+
+> **Delivery note (2026-12-16, delivery only — no wording changed).** **Clip plugin instances** are
+> in the tree: hosted VST and the studio's built-in effects on an audio clip's own
+> `AudioClipBase::pluginList` (`maxPluginsOnClip = 5` total; `AudioClipBase` only, not MIDI clips),
+> addressed by `trackIndex` + `clipId` (`EditItemID`, stable across save/reopen/move/trim, not
+> across split/duplicate/recreate or a cross-track move). `MixRecipe` v2 gains `clipPlugins[]`
+> (`trackIndex` + `clipId` + built-in + `params` or external `vendor`/`name`/`ordinal`/`optional`/
+> `state`, cap 2 MiB; mutual exclusion; v1 refuses the array; implicit ordinals are assigned
+> sequentially per clip). The `Session` clip-plugin API (insert/remove, state with one undo
+> transaction addressed by clip + plugin `EditItemID`, built-in params with gesture undo, editor
+> window), `captureMixStateAsRecipeJson` (clip entries are `optional: true` with warnings),
+> `MixRecipeApply` phase 1/2 (exact capacity simulation against the actual clip plugin-list size;
+> required over the limit → error, optional → warning + skip; phase 2 `persist = false`) and the
+> `--apply-mix` / `--export-regions` / `--export-stems --region` pre-scan cover clip plugins. No new
+> requirement IDs; statuses are unchanged — details and known limitations in `EPIC9_GAPS.md` §5.4n.
 
 > **Acceptance hook.** «Render with automation differs from render without» (RMS ≥ 1 dB on the
 > automated parameter), one pass = one undo step, and save/open preserves track *and* master curves —
@@ -2307,6 +2331,29 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.8] — 2026-12-16 — Epic 9: clip plugin instances (external VST and built-in effects) — C2 of package (a) (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **C2 «внешние плагины как встроенные»,
+  часть 2/3** (`4cad291`, `189fded`, `5f0e029`, `a70936e`, `f413652`, merge `b6ed2b8`): hosted VST
+  and studio built-ins (`reverb`, `delay`, `chorus`, `phaser`, `eq`, `compressor`, `lowpass`,
+  `pitchshift`) on `AudioClipBase::pluginList`, limit `maxPluginsOnClip = 5` total (built-in +
+  external), addressed by `trackIndex` + `clipId` (`EditItemID`: stable across save/reopen/move/trim;
+  split/duplicate/recreate or a track move changes the address). `Session` clip plugin API
+  (`getClipPlugins`, `insertClipPlugin`, `insertClipPluginAtExternalOrdinal`, `removeClipPlugin`,
+  `get/setClipPluginState`, `showClipPluginEditor`, clip built-in insert/remove/params + gesture,
+  `getClipPluginListSize`). `MixRecipe` v2 `clipPlugins[]` (built-in + `params` / external + `ordinal`
+  + `optional` + `state` cap 2 MiB; mutual exclusion; v1 refuses `clipPlugins`; implicit ordinals
+  normalised). Capture emits deterministic `clipPlugins[]` with `optional: true` for both kinds and
+  contextual warnings; `MixRecipeApply` phase 1 read-only validates and simulates the exact capacity
+  against the actual clip plugin-list size (required over the limit → error, optional → warning +
+  `capacitySkip`), phase 2 inserts/updates with `persist = false`. Scenes/renders
+  (`RegionSceneGuard`/`RegionSceneController`, `--export-regions`, `--export-stems --region`) and the
+  CLI pre-scan cover clip plugins. Review `approve with comments` on `5f0e029`, `approve` on
+  `f413652`; gate 2 Release/ASan 12/12 on the 105 box. Statuses and requirement wording are
+  unchanged; follow-ups and live state — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4n,
+  [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.6.
+- Bumped document version to **1.14.8**.
 
 ### [1.14.7] — 2026-12-16 — Epic 9: external plugin state in MixRecipe v2, scenes and renders — C1 of package (a) (delivery note; no requirement change)
 

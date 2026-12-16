@@ -1236,8 +1236,8 @@ A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
 > the 105 box (sha256 markers verified). **Local:** unit **184 passed / 27 297 assertions**,
 > fast-set 3/3, `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` clean [прогон]. No new spec
 > requirement IDs; `STUDIO_SPEC.md` **1.14.7** is a delivery note. Owner queue item: «Внешние
-> плагины как встроенные», package (a) part 1 — **C2 (clip plugin instances)** and **C3 (unified
-> FX window)** are ahead and **not** delivered.
+> плагины как встроенные», package (a) part 1 — **C2 (clip plugin instances)** is delivered later
+> (§5.4n); **C3 (unified FX window)** is still ahead and **not** delivered.
 
 - **MixRecipe schema v2** (`src/studio/MixRecipe.h`): `schemaVersion = 2`, the parser accepts
   `version` 1 and 2 (anything else → unsupported); unknown key is still an error. `v1` stays strict:
@@ -1303,7 +1303,7 @@ A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
   suppresses them);
 - scene size grows by the base64 state (up to 2 MiB per plugin per scene);
 - no GUI for the external master chain (FR-MM-8); the brickwall limiter and −13.5 LUFS are a
-  separate package; clip plugins (C2) and the unified FX window (C3) are not done.
+  separate package; clip plugin instances are delivered (§5.4n), the unified FX window (C3) is not.
 
 **Review follow-ups (recorded, not fixed):** duplicated `earlierSameIdentity` logic in
 `MixRecipeApply` vs `main.cpp`; `RegionSceneController` notice can be overwritten; no tests for
@@ -1321,6 +1321,118 @@ under shifts, reorder, deletion, holes`, `mix recipe v2: hand-built ordinal rule
 plugin in the chain`, `mix recipe v2: capture omits oversized state and skips empty vendor
 entries`, `mix recipe v2: undo writes tree state, master state errors and transient silence`
 [файл: `grep TEST_CASE tests/test_studio.cpp tests/test_integration.cpp`].
+
+### 5.4n Clip plugin instances — external VST and built-in effects — C2 of package (a), part 2 of 3 **delivered** (2026-12-16)
+
+> **Commits** `4cad291` (feat), `189fded`, `5f0e029` (review fixes), `a70936e` (GCC test-helper fix),
+> `f413652` (test UAF fix); merge `b6ed2b8` in `main`. **Review:** `approve with comments` on
+> `5f0e029`, `approve` on `f413652`. **Gate 2:** Release **12/12** (306.0 s) and ASan **12/12**
+> (346.1 s) on the 105 box (sha256 markers verified). **Local:** unit **186 passed / 27 431
+> assertions**, fast-set 3/3, integration `clip plugins*` 7/7 (575 assertions),
+> `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` clean [прогон]. **CI (optional, recommended):**
+> `workflow_dispatch` on `main` was started (run `49796371892`) — its status is **not recorded**
+> here; verify before acceptance [отчёт]. No new spec requirement IDs; `STUDIO_SPEC.md` **1.14.8** is
+> a delivery note. Owner queue item «Внешние плагины как встроенные», package (a) part 2 — **C3
+> (unified FX window)** is ahead and **not** delivered; the brickwall limiter / −13.5 LUFS is a
+> separate package.
+
+- **Instances (Tracktion 3.5):** hosted VST and studio built-ins (`rrs::builtin::effects()`:
+  `reverb`, `delay`, `chorus`, `phaser`, `eq`, `compressor`, `lowpass`, `pitchshift`) live on the
+  **clip's own** `AudioClipBase::pluginList` (`<PLUGIN>` children inside `<AUDIOCLIP>`), limit
+  `maxPluginsOnClip = 5` total (built-in + external together). Only `AudioClipBase` clips
+  (wave/audio) can host them; a MIDI clip has no plugin list. Native track `<EFFECTS>/<EFFECT>` are
+  untouched.
+- **Addressing:** `clipId = clip->itemID.toString()` (`<AUDIOCLIP id="…">`) — stable across
+  save/reopen/move/trim; split/duplicate/recreate gives a new id; moving the clip to another track
+  changes `(trackIndex, clipId)` → a recipe/scene entry becomes a «missing clip».
+- **Engine workaround:** `AudioClipBase::setParent()` resets the clip PluginList's `ownerTrack` to
+  `nullptr` (on load/move), and the engine then treats the list as the MASTER list (limit
+  `maxNumMasterPlugins = 4` instead of `maxPluginsOnClip = 5`). Right before insertion (after every
+  validation/limit refusal) the code calls `list->setTrackAndClip(track, clip)`; the owner track is
+  not persisted — `setParent()` resets it again.
+- **Session API** (`src/studio/Session.h/.cpp`; message thread; one undo transaction per structural
+  action; `persist = false` skips save + change message; equal bytes/values are a no-op;
+  `suspendProcessing` around state calls): `getClipId`, `findClipIndexById`, `getClipPlugins`,
+  `insertClipPlugin`, `insertClipPluginAtExternalOrdinal`, `removeClipPlugin`,
+  `getClipPluginState` / `setClipPluginState` (undo addressed by clip + plugin `EditItemID`;
+  `state` + `programNum` written without `flushPluginStateToValueTree`; layout/changed-param markers
+  are a known limitation), `showClipPluginEditor` (separate window); built-ins on the clip:
+  `getClipBuiltinPlugins`, `insertClipBuiltinPlugin`, `removeClipBuiltinPlugin`,
+  `getClipBuiltinPluginParameters`, `setClipBuiltinPluginParameter` +
+  `beginClipBuiltinPluginParameterGesture` / `endClipBuiltinPluginParameterGesture` (undo addressed
+  by clip + plugin `EditItemID` + `paramID`; one drag = one undo + one save); `getClipPluginListSize`
+  (true engine count, including non-catalog nodes). Indexing: `pluginIndex` is the index among the
+  clip's external plugins, `builtinIndex` among its built-ins; a 6th plugin is refused with a clear
+  error (`maxPluginsOnClip`).
+- **MixRecipe v2 `clipPlugins[]`** (`src/studio/MixRecipe.h`): entries `{ trackIndex (1-based),
+  clipId }` + either built-in (`builtin` id + `params`) or external (`vendor` + `name`, optional
+  `optional` (default false), `ordinal` (int ≥ 0, default 0), `state` (non-empty canonical base64,
+  decoded cap **2 MiB**)). Mutual exclusion: `builtin` ↔ `vendor`/`name`/`ordinal`/`state`; `params`
+  only built-in; unknown key is an error. `clipPlugins` is **v2 only** — a `version: 1` document
+  refuses the array (and `ordinal`/`state`); the writer emits version 2 when `clipPlugins` exists.
+  Per-clip duplicate rules: an explicit `ordinal` is unique per `(trackIndex, clipId, ordinal)`; an
+  implicit one is unique per `(trackIndex, clipId, vendor, name)`; implicit ordinals are assigned
+  sequentially per clip in recipe order, skipping explicitly used slots. `needsPluginScan` accounts
+  external `clipPlugins` (built-in-only never scans). `toJson` normalises implicit ordinals before
+  serialising and writes `optional: true` for built-ins too (a v2 master built-in `optional`
+  round-trips as v2).
+- **Capture** (`Session::captureMixStateAsRecipeJson`): deterministic `clipPlugins[]` over
+  `AudioClipBase` clips (track → clips by timeline start → built-ins → externals); built-ins carry
+  live params and `optional: true`; externals carry `optional: true`, `ordinal`, `state` (live
+  `getStateInformation`, ValueTree fallback); warnings (state > 2 MiB, empty vendor/name, state read
+  failure) carry context `track N clip "<clipId>"`; `error` stays empty on success.
+- **MixRecipeApply:** phase 1 is read-only — validates `clipPlugins` (base64/cap/canonical, built-in
+  id + params, duplicates), a missing clip (required → error before any mutation; optional → warning
+  + skip even when stored params/state are stale), a missing plugin in the chain / known list, and
+  simulates the exact phase-2 insert count against the **actual** `getClipPluginListSize`: required
+  inserts that do not fit the limit fail before any mutation; optional inserts beyond the limit get
+  a warning (`is at the plugin limit (5); optional plugin skipped`) and `capacitySkip` (required
+  entries win slots first), with a phase-2 runtime guard. Phase 2 inserts built-ins / updates params
+  with `persist = false` (equal values skipped) and inserts externals positionally with the C1
+  convergence rules (shift/hole/occupied/second instance, JSON order; state applied to the actual
+  index); a converging clip-only/external recipe does not save the project; `Outcome.plugins` /
+  `externalStates` / `warnings` report it. Structural inserts (a new plugin) still save the project
+  even at `persist = false` (known C1 limitation).
+- **Scenes / CLI:** `RegionSceneGuard`, `RegionSceneController` (live scenes), `--export-regions` and
+  `--export-stems --region` go through the same capture/apply — clip plugins are applied and rolled
+  back (the snapshot includes `clipPlugins[]`; structural additions remain unrolled-back). The
+  `main.cpp` scene pre-scan covers external `clipPlugins` through the shared predicate in
+  `MixRecipe.h` (`externalScopeNeedsInsert` — missing / second instance / positional insert); a
+  missing or MIDI clip is skipped by the scan (and by apply).
+- **Tests (existing binaries, no new CTest):** unit —
+  `mix recipe v2: clipPlugins schema, duplicates, writer rule and scan need`,
+  `mix recipe v2: clipPlugins writer normalises implicit ordinals and scan predicate` (the built-in
+  `optional: true` master round-trip is covered in the clipPlugins tests); integration —
+  `clip plugins: built-in insert, span render, gesture/undo, persist=false and the 5-plugin cap`,
+  `clip plugins v2: external state, span render, convergence, missing plugin/clip and v1`,
+  `clip plugins in scenes: region guard restores base, live scenes carry clipPlugins, raw untouched`,
+  `clip plugins: optional capture targets, undo/redo, move/trim, missing-clip scene and MIDI clip`,
+  `clip plugins: capture guards context, builtin insert apply and phase-1 clip limit`,
+  `clip plugins: captured optional scene on a full replaced clip applies states and switches`,
+  `clip plugins: a non-catalog plugin counts toward the clip capacity`
+  [файл: `grep TEST_CASE tests/test_studio.cpp tests/test_integration.cpp`]. The 7 integration cases
+  were run filtered: 7/7, 575 assertions [прогон].
+- **State of `~/concerts/concert-2026-12-12`:** all 8 region scenes in
+  `studio/mix/regions/1..8.json` are still **v1** (no `clipPlugins`, not rewritten by C2); the
+  release render in `studio/Renders/release/` is untouched; the concert has no clip plugin instances
+  (11 `<AUDIOCLIP>` blocks in `studio/session.tracktionedit`, 0 with `<PLUGIN>`) [файл].
+
+**Known limitations (verified in the code, not fixed):**
+- a **structural** scene insert (a new plugin) still saves the project even at `persist = false`, and
+  structural inserts are not rolled back by the RAII snapshot (C1 limitation also applies to clips);
+- edits made in the native plugin editor are not through undo (C3);
+- `showClipPluginEditor` has no headless test;
+- clip plugin state in a scene grows by the base64 state (up to 2 MiB per plugin per scene);
+- clip plugins exist only in `AudioClipBase` (not MIDI clips); split/duplicate/recreate changes
+  `clipId` and a cross-track move changes the address → «missing clip» (captured entries are
+  `optional: true`, so this is a warning and a skip, not a dead recipe);
+- there is no clip-plugin GUI yet (C3 unified FX window); no GUI for the external master chain
+  (FR-MM-8); the brickwall limiter and −13.5 LUFS are a separate package; C1 review minors remain.
+
+**Review follow-ups (recorded, not fixed):** capacity-skip and non-contiguous ordinal gap recipes
+exist only as hand-written recipe tests; apply warnings from `MixRecipeApply` do not reach the
+live-scene UI (`RegionSceneController`); the phase-2 runtime-guard wording has no «maximum»;
+duplicated logic in `planPlugin`; all documented here.
 
 ### 5.5 R5 — automation (fader + pan)
 

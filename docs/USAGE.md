@@ -448,8 +448,8 @@ survive the rename.
 ## 13. Open a concert-master session and mix it (import and headless mixing delivered, GUI planned)
 
 > **Status: session import and the headless mixing tools (region export, mix recipe v1/v2, region
-> mix scenes, LUFS/true-peak render) are implemented (Epic 9 stages R1, C8–C12, R6, C1); the rest of
-> the section is planned.** Opening a cm project or a bare recording root **read-only** works in the
+> mix scenes, LUFS/true-peak render, clip plugins) are implemented (Epic 9 stages R1, C8–C12, R6, C1,
+> C2); the rest of the section is planned.** Opening a cm project or a bare recording root **read-only** works in the
 > current build: toolbar action **Open concert session** (or headless
 > `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
 > regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. Markers and regions are
@@ -519,7 +519,56 @@ scenes keep working and are **not rewritten automatically** — a scene becomes 
 - **Limitations:** a structural scene insert (a new plugin) still saves the project even on the
   transient path and is not rolled back by the snapshot restore; some VSTs return non-stable state
   bytes; a scene grows by the base64 state (up to 2 MiB per plugin); there is no GUI for the
-  external master chain; clip plugin instances and a unified FX window are not implemented yet.
+  external master chain; a unified FX window (C3) is not implemented yet (clip plugins are C2, see
+  below).
+
+### Clip plugins (C2 delivered 2026-12-16)
+
+Plugins can sit not only on a track/bus/master, but on the **audio clip itself** (`AudioClipBase`):
+**external** (VST3; LV2 with the opt-in build; AU on macOS) and **studio built-in effects**
+(`reverb`, `delay`, `chorus`, `phaser`, `eq`, `compressor`, `lowpass`, `pitchshift`). A MIDI clip has
+no plugin list; native track `<EFFECTS>/<EFFECT>` are untouched.
+
+- **Limit:** at most **5** plugins per clip in total (built-in + external); a 6th is refused with a
+  clear error.
+- **Addressing:** a clip is addressed by `trackIndex` (1-based) + `clipId` — the `EditItemID` string
+  from `<AUDIOCLIP id="…">`. `clipId` survives save/reopen/move/trim; **split / duplicate / recreate
+  give a new id**, and a move to another track changes the address → a recipe/scene entry becomes a
+  «missing clip» (captured entries are `optional: true`, so this is a warning and a skip, not a
+  scene error).
+- **Recipe (MixRecipe v2, `clipPlugins[]`):** an entry `{ trackIndex, clipId }` + either built-in
+  (`builtin` + `params`) or external (`vendor` + `name`, optional `optional`, `ordinal` (0-based
+  among the clip's external plugins, default 0), `state` base64 — decoded cap 2 MiB). `builtin`
+  cannot be combined with `vendor`/`name`/`ordinal`/`state`; `params` only built-in; an unknown key
+  is an error. A `version: 1` document has no `clipPlugins` (refused). An explicit `ordinal` is unique
+  per `(trackIndex, clipId)`; implicit ordinals are assigned sequentially in recipe order, skipping
+  explicitly used slots.
+- **Capture (Store current mix as scene / live scenes / `--export-regions` / `--export-stems
+  --region`):** `clipPlugins[]` are captured deterministically (track → clips by start → built-in →
+  external); built-ins with live `params` and `optional: true`, externals with `ordinal`,
+  `optional: true` and `state` (live/ValueTree fallback). Warnings (state > 2 MiB, empty vendor/name,
+  read error) are printed with the context `track N clip "<clipId>"`.
+- **Apply (MixRecipeApply):** phase 1 is read-only; a missing clip is required → error before any
+  mutation, optional → warning + skip without validating its plugin fields. Limit 5: phase 1
+  simulates the inserts against the actual clip plugin-list size; required plugins over the limit →
+  error before any mutation; optional plugins over the limit → warning `is at the plugin limit (5);
+  optional plugin skipped` (required win slots first), with a phase-2 runtime guard. Built-in
+  insert/params use `persist=false` (equal values skipped); externals insert positionally with C1
+  convergence; a converging recipe saves nothing extra.
+- **CLI:** `--apply-mix` accepts `clipPlugins` (the external plugin scan runs only when the recipe/
+  scene names an external clip plugin; built-ins need no scan). `--export-regions` /
+  `--export-stems --region` apply the scene through `RegionSceneGuard`/`RegionSceneController` and
+  pre-scan external `clipPlugins` (missing / second instance / positional insert); a missing or MIDI
+  clip is skipped by the scan. `--no-scenes`, `--verify`, `--plain-render` are unaffected.
+- **Undo/redo:** a structural clip plugin insert/remove is one undo step; setting `state` is one undo
+  transaction (by clip/plugin `EditItemID`; equal bytes are a no-op); a built-in parameter drag is
+  one gesture / one undo + save (equal values are a no-op). Undo/redo restores the state chunk but
+  not layout/changed-param markers.
+- **Limitations:** there is no clip-plugin GUI yet (the FX window is C3; `showClipPluginEditor` in
+  the API opens a separate window and has no headless test); a structural insert (a new plugin)
+  saves the project even on the transient path and is not rolled back by the RAII snapshot; a scene
+  grows by the base64 state (up to 2 MiB per plugin); C1 limitations remain; the brickwall limiter /
+  −13.5 LUFS is a separate package; there is no GUI for the external master chain.
 
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session

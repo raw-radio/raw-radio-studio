@@ -339,6 +339,13 @@ merge `4969faf`): `WavExport::Mastering` → `Renderer::Parameters`, `.report.js
   быть перебит; нет тестов смешанных явных/неявных `ordinal` и round-trip `toJson` v2 с явным
   `ordinal` 0; `RegionExport` warnings default; нестабильные байты `getStateInformation` у части VST;
   рост сцен на base64 state (до 2 MiB/плагин/сцена); GUI внешней мастер-цепи нет (FR-MM-8).
+- **C2 (клип-плагины, 2026-12-16; `EPIC9_GAPS.md` §5.4n):** структурная вставка клип-плагина
+  сохраняет проект даже при `persist=false` и не откатывается RAII-снимком; правки в нативном
+  редакторе не через undo (C3); `showClipPluginEditor` без headless-теста; capacity-skip и
+  неконтигуозные `ordinal`-рецепты — только hand-written тесты; apply-warnings не доходят до
+  live-scene UI (`RegionSceneController`); формулировка runtime-guard без «maximum»; дубль логики
+  в `planPlugin`; клип-плагины только на `AudioClipBase` (MIDI-клип не может), split/duplicate/
+  recreate или перенос на другой трек меняют `clipId` → «missing clip» (captured — `optional`).
 
 ## 5b. Очередь следующей сессии (2026-12-15) — (a)…(h)
 
@@ -346,12 +353,15 @@ merge `4969faf`): `WavExport::Mastering` → `Renderer::Parameters`, `.report.js
 сделан (`~/concerts/concert-2026-12-12/studio/Renders/release/`, `HANDOFF_MIX_MASTERING.md` §6.6);
 fader trims track volume automation доставлен (`5ef016a`, `EPIC9_GAPS.md` §5.4l).
 
-- **(a) Внешние плагины как встроенные** — **частично доставлено (2026-12-16, `4a82e98`): C1 —
-  ядро external state** (MixRecipe v2, `ordinal`/`state`, capture с warnings, Session API
-  get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2, сцены/рендеры, скан в CLI;
-  `EPIC9_GAPS.md` §5.4m, спека 1.14.7). **Открыто:** C2 — клип-инстансы плагинов (state/параметры
-  на клип), C3 — объединённое окно FX (внешние + встроенные, нативный редактор; UX — через
-  дизайнера), brickwall-лимитер / −13.5 LUFS — отдельный пакет.
+- **(a) Внешние плагины как встроенные** — **частично доставлено (2026-12-16): C1+C2**:
+  C1 (`4a82e98`) — ядро external state (MixRecipe v2, `ordinal`/`state`, capture с warnings,
+  Session API get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2, сцены/рендеры, скан в
+  CLI; `EPIC9_GAPS.md` §5.4m, спека 1.14.7); **C2 (`b6ed2b8`) — клип-плагины** (hosted VST +
+  встроенные на `AudioClipBase::pluginList`, лимит 5, адресация `(trackIndex, clipId)`, Session API,
+  `clipPlugins[]` в MixRecipe v2, capture/apply с optional-политикой и capacity-skip, сцены и
+  pre-scan; `EPIC9_GAPS.md` §5.4n, спека 1.14.8). **Открыто:** C3 — объединённое окно FX (внешние
+  + встроенные, Track/Clip, нативный редактор; UX — через дизайнера), brickwall-лимитер / −13.5 LUFS
+  — отдельный пакет.
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
   видимость кривых (сейчас — API/рецепт + trim фейдером).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
