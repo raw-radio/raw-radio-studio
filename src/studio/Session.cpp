@@ -8324,6 +8324,13 @@ namespace rrs
         return plugins;
     }
 
+    int Session::getClipPluginListSize (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+        return list != nullptr ? list->size() : 0;
+    }
+
     bool Session::insertClipPlugin (int trackIndex, int clipIndex,
                                     const juce::PluginDescription& description,
                                     juce::String& error)

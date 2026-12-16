@@ -10011,4 +10011,30 @@ TEST_CASE ("mix recipe v2: clipPlugins writer normalises implicit ordinals and s
         CHECK_FALSE (externalScopeNeedsInsert (
             std::vector<const PluginRef*> { &builtin }, std::vector<Identity> {}));
     }
+
+    // v2 master built-in with `optional: true` must round-trip as v2 (v1 master
+    // entries only accept builtin + params, so a version:1 writer would be refused).
+    {
+        Recipe masterOptional;
+        REQUIRE (parse (R"({ "version": 2, "masterPlugins": [
+                    { "builtin": "compressor", "optional": true } ] })",
+                        numTracks, masterOptional, error));
+        INFO (error.toStdString());
+        CHECK (masterOptional.version == 2);
+        REQUIRE (masterOptional.masterPlugins.size() == 1);
+        CHECK (masterOptional.masterPlugins[0].builtin == "compressor");
+        CHECK (masterOptional.masterPlugins[0].optional);
+
+        const auto json = toJson (masterOptional);
+        CHECK (json.contains ("\"version\": 2"));
+        CHECK (json.contains ("\"optional\": true"));
+        CHECK (json.contains ("compressor"));
+
+        Recipe reparsed;
+        REQUIRE (parseScene (json, numTracks, reparsed, error));
+        INFO (error.toStdString());
+        REQUIRE (reparsed.masterPlugins.size() == 1);
+        CHECK (reparsed.masterPlugins[0].builtin == "compressor");
+        CHECK (reparsed.masterPlugins[0].optional);
+    }
 }

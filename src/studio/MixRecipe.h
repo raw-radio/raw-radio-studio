@@ -461,7 +461,9 @@ namespace rrs::mixrecipe
         return juce::Base64::toBase64 (bytes.getData(), bytes.getSize());
     }
 
-    /** True when any external (hosted) plugin entry carries v2-only data. */
+    /** True when any entry carries v2-only data. A built-in `optional: true` was
+        only accepted by the v2 master/plugin parser (v1 master entries take
+        `builtin` + `params` only), so it forces version 2 as well. */
     inline bool needsVersion2 (const Recipe& recipe) noexcept
     {
         // Clip plugins only exist in v2 (a v1 document refuses `clipPlugins`).
@@ -470,9 +472,11 @@ namespace rrs::mixrecipe
 
         const auto needs = [] (const PluginRef& reference)
         {
-            return ! reference.isBuiltin()
-                   && ((reference.ordinal.specified && reference.ordinal.value > 0)
-                       || reference.state.isNotEmpty());
+            if (reference.isBuiltin())
+                return reference.optional;
+
+            return (reference.ordinal.specified && reference.ordinal.value > 0)
+                   || reference.state.isNotEmpty();
         };
 
         for (auto& entry : recipe.plugins)
@@ -589,6 +593,28 @@ namespace rrs::mixrecipe
         return false;
     }
 
+    /** True when one external entry would INSERT into this identity list under
+        apply's convergence rules (absent identity, or a second instance at the next
+        ordinal when an earlier same-identity entry exists). Shared by
+        `externalScopeNeedsInsert` and `MixRecipeApply`. */
+    template <typename Identity>
+    inline bool externalEntryExpectsInsert (const std::vector<Identity>& identities,
+                                            const PluginRef& reference,
+                                            bool earlierSameIdentity)
+    {
+        if (reference.isBuiltin())
+            return false;
+
+        if (findExternalExact (identities, reference) >= 0)
+            return false;
+
+        if (findExternalIdentity (identities, reference) < 0)
+            return true;
+
+        return reference.ordinal.value == (int) identities.size()
+               && earlierSameIdentity;
+    }
+
     /** True when applying these external entries to a scope with `identities` would
         INSERT a plugin (an unknown identity, or a second instance at the next
         ordinal): the pure decision both `MixRecipeApply` and the CLI scene pre-scan
@@ -599,21 +625,13 @@ namespace rrs::mixrecipe
     inline bool externalScopeNeedsInsert (const std::vector<const PluginRef*>& refs,
                                           const std::vector<Identity>& identities)
     {
-        const auto count = (int) identities.size();
-
         for (auto* reference : refs)
         {
             if (reference == nullptr || reference->isBuiltin())
                 continue;
 
-            if (findExternalExact (identities, *reference) >= 0)
-                continue;
-
-            if (findExternalIdentity (identities, *reference) < 0)
-                return true;
-
-            if (reference->ordinal.value == count
-                && hasEarlierSameExternalIdentity (refs, *reference))
+            if (externalEntryExpectsInsert (identities, *reference,
+                                            hasEarlierSameExternalIdentity (refs, *reference)))
                 return true;
         }
 

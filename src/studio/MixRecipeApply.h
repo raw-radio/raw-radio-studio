@@ -17,8 +17,12 @@
 //   * a CLIP plugin (`clipPlugins[]`, v2) is addressed by (trackIndex, clipId) and
 //     follows the same rules per clip: a missing clip is optional (warning + skip) /
 //     required (error before any mutation), built-ins are matched by type id and
-//     updated in place, externals match/insert by ordinal inside the clip's own list,
-//     and a recipe that would push a clip past `maxPluginsOnClip` (5) fails in phase 1.
+//     updated in place, externals match/insert by ordinal inside the clip's own list.
+//     Phase 1 simulates the exact inserts against the ACTUAL clip plugin-list size:
+//     required inserts that do not fit `maxPluginsOnClip` (5) fail before any
+//     mutation; optional inserts over the limit are skipped with a warning (required
+//     entries win slots first), so a captured scene on a full/replaced clip still
+//     applies its faders/states for what IS there.
 //
 // Failures are collected (one `error: …` line each). Every PLUGIN is resolved in a
 // read-only pass BEFORE the first mutation, so a required plugin that is not installed

@@ -23367,7 +23367,7 @@ TEST_CASE ("clip plugins: capture guards context, builtin insert apply and phase
 
         for (auto typeId : { "delay", "reverb", "eq", "compressor", "chorus" })
             entries.add ("{ \"trackIndex\": " + trackNumber + ", \"clipId\": \"" + clipId
-                         + "\", \"builtin\": \"" + typeId + "\", \"optional\": true }");
+                         + "\", \"builtin\": \"" + typeId + "\" }");
 
         const auto limitJson = juce::String ("{ \"version\": 2, \"tracks\": [ { \"index\": ")
                                + trackNumber
@@ -23443,6 +23443,216 @@ TEST_CASE ("clip plugins: capture guards context, builtin insert apply and phase
         CHECK (parsed.clipPlugins[1].plugin.name == "RRS Huge");
         CHECK (parsed.clipPlugins[1].plugin.state.isEmpty());
     }
+
+    session.close();
+}
+
+// C2 review delta M1: a captured optional scene on a FULL clip whose last plugin was
+// replaced must still apply the faders and the states of the plugins that ARE there,
+// warn for the optional missing slot and let RegionSceneController switch succeed.
+TEST_CASE ("clip plugins: captured optional scene on a full replaced clip applies states and switches")
+{
+    auto dir = scratchDirectory ("clip-plugins-optional-full");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Full.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 1);
+    const auto clips = session.getClips (track);
+    REQUIRE (! clips.empty());
+    const int clip = clips[0].clipIndex;
+    const auto clipId = session.getClipId (track, clip);
+    REQUIRE (clipId.isNotEmpty());
+
+    installTestGainHost (audio);
+    auto& pm = audio.engine().getPluginManager();
+
+    for (auto name : { "RRS A", "RRS B", "RRS C", "RRS D", "RRS E", "RRS F" })
+        pm.knownPluginList.addType (namedGainDescription (name));
+
+    juce::String error;
+    const char* initialNames[] = { "RRS A", "RRS B", "RRS C", "RRS D", "RRS E" };
+
+    for (auto* name : initialNames)
+        REQUIRE (session.insertClipPlugin (track, clip, namedGainDescription (name), error));
+
+    const float initialGains[] = { 0.1f, 0.2f, 0.3f, 0.4f, 0.5f };
+
+    for (int i = 0; i < 5; ++i)
+        REQUIRE (session.setClipPluginState (track, clip, i,
+                                             gainStateBlock (initialGains[(size_t) i]),
+                                             error));
+
+    REQUIRE (session.setTrackGainDb (track, -3.0f));
+
+    // Captured R1 scene: 5 external clip entries, all optional, with states.
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    CHECK (error.isEmpty());
+    {
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), parsed,
+                                             error));
+        REQUIRE (parsed.clipPlugins.size() == 5);
+
+        for (auto& entry : parsed.clipPlugins)
+        {
+            CHECK (entry.clipId == clipId);
+            CHECK (entry.plugin.optional);
+        }
+    }
+
+    // R2: replace E with F (clip stays full at 5 plugins) and corrupt fader/state.
+    REQUIRE (session.removeClipPlugin (track, clip, 4, error));
+    REQUIRE (session.insertClipPlugin (track, clip, namedGainDescription ("RRS F"), error));
+    REQUIRE (clipExternalNames (session, track, clip)
+             == std::vector<juce::String> { "RRS A", "RRS B", "RRS C", "RRS D", "RRS F" });
+    REQUIRE (session.setTrackGainDb (track, -9.0f));
+    REQUIRE (session.setClipPluginState (track, clip, 0, gainStateBlock (0.9f), error));
+
+    auto applyJson = [&] (const juce::String& json) -> rrs::mixrecipe::Outcome
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+
+        if (! rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe,
+                                          parseError))
+        {
+            rrs::mixrecipe::Outcome failed;
+            failed.errors.add ("parse: " + parseError);
+            return failed;
+        }
+
+        rrs::PluginHost host (audio.engine());
+        return rrs::mixrecipe::apply (session, recipe, host);
+    };
+
+    auto pluginGain = [&] (int pluginIndex) -> float
+    {
+        juce::MemoryBlock state;
+        juce::String stateError;
+
+        if (! session.getClipPluginState (track, clip, pluginIndex, state, stateError))
+            return -1.0f;
+
+        return gainFromBlock (state);
+    };
+
+    // Apply R1 on the full/replaced clip: optional E cannot be inserted -> warning +
+    // skip; faders and A-D states apply; F stays; no error.
+    const auto outcome = applyJson (captured);
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+    CHECK (outcome.ok);
+    REQUIRE_FALSE (outcome.warnings.isEmpty());
+    CHECK (outcome.warnings.joinIntoString (" ").contains ("plugin limit"));
+    CHECK (session.getTrackGainDb (track) == doctest::Approx (-3.0f));
+    CHECK (clipExternalNames (session, track, clip)
+           == std::vector<juce::String> { "RRS A", "RRS B", "RRS C", "RRS D", "RRS F" });
+    CHECK (session.getClipPluginListSize (track, clip) == 5);
+    CHECK (pluginGain (0) == doctest::Approx (0.1f));
+    CHECK (pluginGain (1) == doctest::Approx (0.2f));
+    CHECK (pluginGain (2) == doctest::Approx (0.3f));
+    CHECK (pluginGain (3) == doctest::Approx (0.4f));
+
+    // RegionSceneController switching to a region with that scene succeeds too.
+    {
+        REQUIRE (session.addRegion (0.05, 0.2));
+        const auto regionId = session.getMarkers().back().markerId;
+        REQUIRE (session.setMixScene (regionId, captured, error));
+        session.setPositionSeconds (1.5);   // gap
+        rrs::RegionSceneController controller (session);
+        REQUIRE (controller.setSceneModeEnabled (true, error));
+
+        REQUIRE (session.setTrackGainDb (track, -8.0f));
+        REQUIRE (session.setClipPluginState (track, clip, 0, gainStateBlock (0.8f), error));
+
+        REQUIRE (controller.switchToRegion (regionId, error));
+        INFO (error.toStdString());
+        CHECK (error.isEmpty());
+        CHECK (controller.getActiveRegionId() == regionId);
+        CHECK (session.getTrackGainDb (track) == doctest::Approx (-3.0f));
+        CHECK (pluginGain (0) == doctest::Approx (0.1f));
+        CHECK (session.getClipPluginListSize (track, clip) == 5);
+
+        REQUIRE (controller.setSceneModeEnabled (false, error));
+    }
+
+    session.close();
+}
+
+// C2 review delta minor 3/4: the actual clip plugin-list size (ALL plugin kinds,
+// including a non-catalog engine node) counts toward the 5-plugin capacity, so a
+// required recipe that would overflow fails in phase 1 before any mutation.
+TEST_CASE ("clip plugins: a non-catalog plugin counts toward the clip capacity")
+{
+    auto dir = scratchDirectory ("clip-plugins-non-catalog");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("NonCatalog.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 1);
+    const auto clips = session.getClips (track);
+    REQUIRE (! clips.empty());
+    const int clip = clips[0].clipIndex;
+    const auto clipId = session.getClipId (track, clip);
+    REQUIRE (clipId.isNotEmpty());
+
+    auto* trackPtr = session.getTrack (track);
+    REQUIRE (trackPtr != nullptr);
+    auto rawClips = trackPtr->getClips();
+    REQUIRE (clip < rawClips.size());
+    auto* audioClip = dynamic_cast<te::AudioClipBase*> (rawClips[clip]);
+    REQUIRE (audioClip != nullptr);
+
+    // Tracktion's own "level" node is neither a studio built-in nor a hosted plugin.
+    auto plugin = session.getEdit()->getPluginCache().createNewPlugin ("level", {});
+    REQUIRE (plugin != nullptr);
+    audioClip->getPluginList()->insertPlugin (plugin, -1, nullptr);
+    REQUIRE (session.getClipPluginListSize (track, clip) == 1);
+    CHECK (session.getClipPlugins (track, clip).empty());
+    CHECK (session.getClipBuiltinPlugins (track, clip).empty());
+
+    const auto trackNumber = juce::String (track + 1);
+    juce::StringArray entries;
+
+    for (auto typeId : { "lowpass", "delay", "reverb", "eq", "compressor" })
+        entries.add ("{ \"trackIndex\": " + trackNumber + ", \"clipId\": \"" + clipId
+                     + "\", \"builtin\": \"" + typeId + "\" }");
+
+    const auto json = juce::String ("{ \"version\": 2, \"tracks\": [ { \"index\": ")
+                      + trackNumber + ", \"gainDb\": -30.0 } ], \"clipPlugins\": [ "
+                      + entries.joinIntoString (", ") + " ] }";
+
+    rrs::mixrecipe::Recipe recipe;
+    juce::String parseError;
+    REQUIRE (rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), recipe,
+                                         parseError));
+    INFO (parseError.toStdString());
+
+    const auto gainBefore = session.getTrackGainDb (track);
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto bytesBefore = session.getEditFile().loadFileAsString();
+
+    rrs::PluginHost host (audio.engine());
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+    CHECK_FALSE (outcome.ok);
+    REQUIRE_FALSE (outcome.errors.isEmpty());
+    CHECK (outcome.errors[0].contains ("maximum"));
+    CHECK (session.getTrackGainDb (track) == doctest::Approx (gainBefore));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getClipPluginListSize (track, clip) == 1);
+    CHECK (session.getClipBuiltinPlugins (track, clip).empty());
+    CHECK (session.getEditFile().loadFileAsString() == bytesBefore);
 
     session.close();
 }

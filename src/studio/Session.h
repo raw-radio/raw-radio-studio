@@ -1449,6 +1449,11 @@ namespace rrs
             0-based ordinal among the clip's external plugins). */
         std::vector<PluginIdentity> getClipPlugins (int trackIndex, int clipIndex) const;
 
+        /** Total number of plugins in the clip's own plugin list — ALL kinds,
+            including engine nodes that are neither studio built-ins nor hosted
+            plugins (the true capacity count for the engine's `maxPluginsOnClip`). */
+        int getClipPluginListSize (int trackIndex, int clipIndex) const;
+
         /** Inserts an external effect at the end of the clip's plugin list. Rejects
             instruments/non-effects and incompatible layouts, and refuses when the clip
             is at the engine limit (5 plugins total). ONE undo step + save. */
