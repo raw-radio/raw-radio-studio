@@ -106,6 +106,75 @@ namespace rrs
         }
     };
 
+    /** One clip external-plugin state change as an undo action: addressed by clip +
+        plugin EditItemID (never by chain index). */
+    struct ClipPluginStateUndoAction final : public juce::UndoableAction
+    {
+        ClipPluginStateUndoAction (Session& sessionToUse, int trackIndexToUse,
+                                   tracktion::EditItemID clipIdToUse,
+                                   tracktion::EditItemID pluginIdToUse,
+                                   const juce::MemoryBlock& oldState,
+                                   const juce::MemoryBlock& newState)
+            : session (&sessionToUse), trackIndex (trackIndexToUse), clipId (clipIdToUse),
+              pluginId (pluginIdToUse), oldBytes (oldState), newBytes (newState)
+        {
+        }
+
+        bool perform() override { return apply (newBytes); }
+        bool undo() override    { return apply (oldBytes); }
+        int getSizeInUnits() override
+        {
+            return (int) (sizeof (*this) + oldBytes.getSize() + newBytes.getSize());
+        }
+
+        Session* session = nullptr;
+        int trackIndex = -1;
+        tracktion::EditItemID clipId;
+        tracktion::EditItemID pluginId;
+        juce::MemoryBlock oldBytes, newBytes;
+
+    private:
+        bool apply (const juce::MemoryBlock& bytes)
+        {
+            return session != nullptr
+                   && session->applyClipPluginStateDirect (trackIndex, clipId, pluginId, bytes);
+        }
+    };
+
+    /** One clip built-in parameter change as an undo action: addressed by clip +
+        plugin EditItemID + paramID (never by index). */
+    struct ClipBuiltinParameterUndoAction final : public juce::UndoableAction
+    {
+        ClipBuiltinParameterUndoAction (Session& sessionToUse,
+                                        tracktion::EditItemID clipIdToUse,
+                                        tracktion::EditItemID pluginIdToUse,
+                                        juce::String id, float oldValueToUse,
+                                        float newValueToUse)
+            : session (&sessionToUse), clipId (clipIdToUse), pluginId (pluginIdToUse),
+              paramId (std::move (id)), oldValue (oldValueToUse), newValue (newValueToUse)
+        {
+        }
+
+        bool perform() override { return apply (newValue); }
+        bool undo() override    { return apply (oldValue); }
+        int getSizeInUnits() override { return (int) sizeof (*this) + 64; }
+
+        Session* session = nullptr;
+        tracktion::EditItemID clipId;
+        tracktion::EditItemID pluginId;
+        juce::String paramId;
+        float oldValue = 0.0f;
+        float newValue = 0.0f;
+
+    private:
+        bool apply (float value)
+        {
+            return session != nullptr
+                   && session->applyClipBuiltinParameterDirect (clipId, pluginId, paramId,
+                                                                 value);
+        }
+    };
+
     namespace
     {
         // Per-track state properties. Stored on the Track's ValueTree so the
@@ -3569,7 +3638,7 @@ namespace rrs
 
         auto appendExternal = [&] (std::vector<mixrecipe::PluginRef>& target,
                                    const PluginIdentity& identity, int trackForState,
-                                   bool master)
+                                   bool master, int clipIndex = -1)
         {
             const auto vendor = identity.vendor.trim();
             const auto name = identity.name.trim();
@@ -3589,10 +3658,15 @@ namespace rrs
 
             juce::MemoryBlock state;
             juce::String stateError;
-            const bool read = master
-                                  ? getMasterPluginState (identity.index, state, stateError)
-                                  : getExternalPluginState (trackForState, identity.index,
-                                                            state, stateError);
+            const bool read = clipIndex >= 0
+                                  ? getClipPluginState (trackForState, clipIndex,
+                                                        identity.index, state, stateError)
+                                  : master
+                                        ? getMasterPluginState (identity.index, state,
+                                                                stateError)
+                                        : getExternalPluginState (trackForState,
+                                                                  identity.index, state,
+                                                                  stateError);
 
             if (! read)
             {
@@ -3756,6 +3830,54 @@ namespace rrs
 
         for (auto& identity : getMasterPlugins())
             appendExternal (recipe.masterPlugins, identity, -1, true);
+
+        // Clip plugins: AUDIO clips of every track (engine track order, then clips
+        // sorted by timeline start, then plugin chain order) — deterministic output.
+        for (int trackIndex = 0; trackIndex < numTracks; ++trackIndex)
+        {
+            for (auto& clipInfo : getClips (trackIndex))
+            {
+                const auto clipIndex = clipInfo.clipIndex;
+
+                if (audioClipAt (trackIndex, clipIndex) == nullptr)
+                    continue;
+
+                const auto clipId = getClipId (trackIndex, clipIndex);
+
+                if (clipId.isEmpty())
+                {
+                    noteWarning ("warning: skipped a clip on track "
+                                 + juce::String (trackIndex + 1)
+                                 + " with an empty clip id");
+                    continue;
+                }
+
+                for (auto& builtin : getClipBuiltinPlugins (trackIndex, clipIndex))
+                {
+                    mixrecipe::PluginRef reference;
+                    reference.builtin = builtin.typeId;
+
+                    for (auto& parameter : getClipBuiltinPluginParameters (
+                             trackIndex, clipIndex, builtin.pluginIndex))
+                        if (parameter.paramID.isNotEmpty())
+                            reference.params.emplace_back (
+                                parameter.paramID, (double) parameter.currentValue);
+
+                    recipe.clipPlugins.push_back (
+                        { trackIndex + 1, clipId, std::move (reference) });
+                }
+
+                for (auto& identity : getClipPlugins (trackIndex, clipIndex))
+                {
+                    std::vector<mixrecipe::PluginRef> refs;
+                    appendExternal (refs, identity, trackIndex, false, clipIndex);
+
+                    for (auto& reference : refs)
+                        recipe.clipPlugins.push_back (
+                            { trackIndex + 1, clipId, std::move (reference) });
+                }
+            }
+        }
 
         outJson = mixrecipe::toJson (recipe);
         return true;
@@ -6239,6 +6361,8 @@ namespace rrs
         // An undo/redo under an open fader gesture would pop a half-written step.
         volumeAutomationGestureTrack = -1;
         volumeAutomationGestureChanged = false;
+        clipBuiltinGestureActive = false;
+        clipBuiltinGestureDirty = false;
         edit->undo();
         edit->restartPlayback();
         // An undone action may have added, moved or removed a marker, and the timeline
@@ -6267,6 +6391,8 @@ namespace rrs
 
         volumeAutomationGestureTrack = -1;
         volumeAutomationGestureChanged = false;
+        clipBuiltinGestureActive = false;
+        clipBuiltinGestureDirty = false;
         edit->redo();
         edit->restartPlayback();
         // See undo(): a redone marker edit has to reach the timeline's marker cache.
@@ -7160,6 +7286,44 @@ namespace rrs
             // does not silently drop the plugin state.
             external.getPluginStateFromTree (state);
             return state;
+        }
+
+        /** The `index`-th hosted (external) plugin on an AUDIO clip's own plugin list,
+            or nullptr. */
+        te::ExternalPlugin* clipExternalPluginAt (te::AudioClipBase& clip, int index)
+        {
+            if (index < 0)
+                return nullptr;
+
+            auto* list = clip.getPluginList();
+
+            if (list == nullptr)
+                return nullptr;
+
+            int seen = 0;
+
+            for (auto* plugin : *list)
+                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                    if (seen++ == index)
+                        return external;
+
+            return nullptr;
+        }
+
+        /** Finds an AUDIO clip by its persistent EditItemID across the edit. */
+        te::AudioClipBase* findAudioClipById (te::Edit& editToSearch,
+                                              te::EditItemID clipId)
+        {
+            if (clipId.isInvalid())
+                return nullptr;
+
+            for (auto* track : te::getAudioTracks (editToSearch))
+                if (track != nullptr)
+                    for (auto* clip : track->getClips())
+                        if (clip != nullptr && clip->itemID == clipId)
+                            return dynamic_cast<te::AudioClipBase*> (clip);
+
+            return nullptr;
         }
     }
 
@@ -8081,6 +8245,611 @@ namespace rrs
                 *this, true, -1, pluginIndex, parameter->paramID, oldValue, clamped));
 
             if (persist)
+            {
+                save();
+                sendChangeMessage();
+            }
+
+            lastError.clear();
+            return true;
+        }
+
+        error = "Unknown parameter \"" + wanted + "\"";
+        lastError = error;
+        return false;
+    }
+
+    //==============================================================================
+    // Clip plugin instances (C2)
+    juce::String Session::getClipId (int trackIndex, int clipIndex) const
+    {
+        auto* clip = clipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->itemID.toString() : juce::String();
+    }
+
+    int Session::findClipIndexById (int trackIndex, const juce::String& clipId) const
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr || clipId.isEmpty())
+            return -1;
+
+        const auto clips = track->getClips();
+
+        for (int i = 0; i < clips.size(); ++i)
+            if (clips[i] != nullptr && clips[i]->itemID.toString() == clipId)
+                return i;
+
+        return -1;
+    }
+
+    std::vector<Session::PluginIdentity> Session::getClipPlugins (int trackIndex,
+                                                                  int clipIndex) const
+    {
+        std::vector<PluginIdentity> plugins;
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (clip == nullptr)
+            return plugins;
+
+        auto* list = clip->getPluginList();
+
+        if (list == nullptr)
+            return plugins;
+
+        for (auto* plugin : *list)
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
+                                     (int) plugins.size(), externalMissing (*external) });
+
+        return plugins;
+    }
+
+    bool Session::insertClipPlugin (int trackIndex, int clipIndex,
+                                    const juce::PluginDescription& description,
+                                    juce::String& error)
+    {
+        return insertClipPluginAtExternalOrdinal (trackIndex, clipIndex, description, -1,
+                                                  error);
+    }
+
+    bool Session::insertClipPluginAtExternalOrdinal (int trackIndex, int clipIndex,
+                                                     const juce::PluginDescription& description,
+                                                     int externalOrdinal, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+
+        if (list == nullptr)
+        {
+            error = lastError = "No such clip.";
+            return false;
+        }
+
+        // AudioClipBase::setParent() resets the clip plugin list's owner track to
+        // null (upstream), which makes PluginList::insertPlugin() treat it as the
+        // MASTER list (max 4 plugins instead of maxPluginsOnClip = 5). Point it at
+        // the clip's track so the clip limit applies.
+        if (auto* track = getTrack (trackIndex))
+            list->setTrackAndClip (track, clip);
+
+        // Effects only, same rule as the track insert chain: an instrument/panner
+        // would have no audio input or mangle the clip.
+        if (auto reason = plugin_selection::insertRejectionReason (
+                description.isInstrument, description.category,
+                description.numInputChannels, description.numOutputChannels);
+            reason.isNotEmpty())
+        {
+            error = lastError = reason;
+            return false;
+        }
+
+        const auto limits = edit->engine.getEngineBehaviour().getEditLimits();
+
+        if (list->size() >= limits.maxPluginsOnClip)
+        {
+            error = lastError = "This clip already has the maximum of "
+                                + juce::String (limits.maxPluginsOnClip) + " plugins.";
+            return false;
+        }
+
+        auto plugin = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName,
+                                                              description);
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "Could not create plugin: " + description.name;
+            return false;
+        }
+
+        if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin.get()))
+        {
+            if (auto* instance = external->getAudioPluginInstance())
+            {
+                if (auto reason = plugin_selection::insertRejectionReason (
+                        description.isInstrument, description.category,
+                        instance->getTotalNumInputChannels(),
+                        instance->getTotalNumOutputChannels());
+                    reason.isNotEmpty())
+                {
+                    error = lastError = reason;
+                    return false;
+                }
+            }
+        }
+
+        int fullIndex = list->size();
+
+        if (externalOrdinal >= 0)
+        {
+            int seen = 0;
+            int position = 0;
+
+            for (auto* existing : *list)
+            {
+                if (dynamic_cast<te::ExternalPlugin*> (existing) != nullptr)
+                {
+                    if (seen == externalOrdinal)
+                    {
+                        fullIndex = position;
+                        break;
+                    }
+
+                    ++seen;
+                }
+
+                ++position;
+            }
+        }
+
+        fullIndex = juce::jlimit (0, list->size(), fullIndex);
+
+        edit->getUndoManager().beginNewTransaction ("Insert clip plugin");
+        list->insertPlugin (plugin, fullIndex, nullptr);
+
+        if (! list->contains (plugin.get()))
+        {
+            error = lastError = "Could not add plugin to the clip: " + description.name;
+            return false;
+        }
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::removeClipPlugin (int trackIndex, int clipIndex, int pluginIndex,
+                                    juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = lastError = "No such clip plugin.";
+            return false;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Remove clip plugin");
+        external->deleteFromParent();
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::getClipPluginState (int trackIndex, int clipIndex, int pluginIndex,
+                                      juce::MemoryBlock& out, juce::String& error) const
+    {
+        out.reset();
+        error.clear();
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = "No such clip plugin.";
+            return false;
+        }
+
+        out = readExternalState (*external);
+        return true;
+    }
+
+    bool Session::applyClipPluginStateDirect (int trackIndex, te::EditItemID clipId,
+                                              te::EditItemID pluginId,
+                                              const juce::MemoryBlock& state)
+    {
+        juce::ignoreUnused (trackIndex);
+
+        if (edit == nullptr)
+            return false;
+
+        auto* clip = findAudioClipById (*edit, clipId);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+        te::ExternalPlugin* external = nullptr;
+
+        if (list != nullptr)
+            for (auto* plugin : *list)
+                if (auto* candidate = dynamic_cast<te::ExternalPlugin*> (plugin);
+                    candidate != nullptr && candidate->itemID == pluginId)
+                {
+                    external = candidate;
+                    break;
+                }
+
+        auto* instance = external != nullptr ? external->getAudioPluginInstance() : nullptr;
+
+        if (external == nullptr || instance == nullptr)
+            return false;
+
+        // Undo/redo must not write through the UndoManager again: apply the state to
+        // the live instance and write the plugin's ValueTree state property directly
+        // (same encoding Tracktion uses).
+        instance->suspendProcessing (true);
+        instance->setStateInformation (state.getData(), (int) state.getSize());
+        instance->suspendProcessing (false);
+
+        if (state.getSize() > 0)
+            external->state.setProperty (te::IDs::state, state.toBase64Encoding(), nullptr);
+        else
+            external->state.removeProperty (te::IDs::state, nullptr);
+
+        if (instance->getNumPrograms() > 0)
+            external->state.setProperty (te::IDs::programNum,
+                                         instance->getCurrentProgram(), nullptr);
+
+        return true;
+    }
+
+    bool Session::setClipPluginState (int trackIndex, int clipIndex, int pluginIndex,
+                                      const juce::MemoryBlock& state, juce::String& error,
+                                      bool persist)
+    {
+        error.clear();
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+
+        if (edit == nullptr || external == nullptr)
+        {
+            error = lastError = "No such clip plugin.";
+            return false;
+        }
+
+        auto* instance = external->getAudioPluginInstance();
+
+        if (instance == nullptr)
+        {
+            external->initialiseFully();
+            instance = external->getAudioPluginInstance();
+        }
+
+        if (instance == nullptr)
+        {
+            error = lastError = "The plugin has no live instance.";
+            return false;
+        }
+
+        const auto current = readExternalState (*external);
+
+        if (current.getSize() == state.getSize()
+            && (state.getSize() == 0
+                || std::memcmp (current.getData(), state.getData(), state.getSize()) == 0))
+        {
+            clearLastError();
+            return true;   // equal bytes: no undo step, no save, no change message
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Set clip plugin state");
+        edit->getUndoManager().perform (new ClipPluginStateUndoAction (
+            *this, trackIndex, clip->itemID, external->itemID, current, state));
+
+        if (persist)
+        {
+            save();
+            sendChangeMessage();
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::showClipPluginEditor (int trackIndex, int clipIndex, int pluginIndex)
+    {
+        if (edit == nullptr)
+            return false;
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+            return false;
+
+        external->showWindowExplicitly();
+        return true;
+    }
+
+    std::vector<Session::BuiltinPluginInfo> Session::getClipBuiltinPlugins (int trackIndex,
+                                                                            int clipIndex) const
+    {
+        std::vector<BuiltinPluginInfo> builtins;
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+
+        if (list == nullptr)
+            return builtins;
+
+        for (auto* plugin : *list)
+        {
+            if (plugin == nullptr || dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
+                continue;
+
+            if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
+                builtins.push_back ({ type->typeId, plugin->getPluginType(),
+                                      (int) builtins.size() });
+        }
+
+        return builtins;
+    }
+
+    bool Session::insertClipBuiltinPlugin (int trackIndex, int clipIndex,
+                                           const juce::String& typeId, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+
+        if (list == nullptr)
+        {
+            error = lastError = "No such clip.";
+            return false;
+        }
+
+        // See insertClipPluginAtExternalOrdinal: heal the owner track so the engine
+        // enforces maxPluginsOnClip (5) rather than the master limit (4).
+        if (auto* track = getTrack (trackIndex))
+            list->setTrackAndClip (track, clip);
+
+        const auto* type = rrs::builtin::find (typeId);
+
+        if (type == nullptr)
+        {
+            error = lastError = "Unknown built-in effect \"" + typeId + "\" (available: "
+                                + rrs::builtin::availableIds() + ")";
+            return false;
+        }
+
+        const auto limits = edit->engine.getEngineBehaviour().getEditLimits();
+
+        if (list->size() >= limits.maxPluginsOnClip)
+        {
+            error = lastError = "This clip already has the maximum of "
+                                + juce::String (limits.maxPluginsOnClip) + " plugins.";
+            return false;
+        }
+
+        auto plugin = edit->getPluginCache().createNewPlugin (type->xmlTypeName, {});
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "Could not create the built-in effect: "
+                                + type->displayName;
+            return false;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Insert clip built-in effect");
+        list->insertPlugin (plugin, list->size(), nullptr);
+
+        if (! list->contains (plugin.get()))
+        {
+            error = lastError = "Could not add the built-in effect to the clip: "
+                                + type->displayName;
+            return false;
+        }
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::removeClipBuiltinPlugin (int trackIndex, int clipIndex, int builtinIndex,
+                                           juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+        auto* plugin = list != nullptr ? builtinEffectInList (*list, builtinIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such clip built-in effect.";
+            return false;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Remove clip built-in effect");
+        plugin->deleteFromParent();
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        lastError.clear();
+        return true;
+    }
+
+    std::vector<Session::BuiltinParameterInfo> Session::getClipBuiltinPluginParameters (
+        int trackIndex, int clipIndex, int builtinIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+
+        if (list == nullptr)
+            return {};
+
+        if (auto* plugin = builtinEffectInList (*list, builtinIndex))
+            return collectBuiltinParameters (*plugin);
+
+        return {};
+    }
+
+    bool Session::applyClipBuiltinParameterDirect (te::EditItemID clipId,
+                                                   te::EditItemID pluginId,
+                                                   const juce::String& paramId, float value)
+    {
+        if (edit == nullptr)
+            return false;
+
+        auto* clip = findAudioClipById (*edit, clipId);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+
+        if (list == nullptr)
+            return false;
+
+        for (auto* plugin : *list)
+        {
+            if (plugin == nullptr || plugin->itemID != pluginId)
+                continue;
+
+            for (auto* parameter : plugin->getAutomatableParameters())
+            {
+                if (parameter == nullptr || ! parameter->paramID.equalsIgnoreCase (paramId))
+                    continue;
+
+                const auto range = parameter->getValueRange();
+                parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
+                                         juce::sendNotification);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    void Session::beginClipBuiltinPluginParameterGesture (const juce::String& transactionName)
+    {
+        clipBuiltinGestureActive = false;
+        clipBuiltinGestureDirty = false;
+
+        if (edit == nullptr)
+            return;
+
+        edit->getUndoManager().beginNewTransaction (transactionName);
+        clipBuiltinGestureActive = true;
+    }
+
+    void Session::endClipBuiltinPluginParameterGesture()
+    {
+        if (! clipBuiltinGestureActive)
+            return;
+
+        clipBuiltinGestureActive = false;
+
+        if (! clipBuiltinGestureDirty || edit == nullptr)
+        {
+            clipBuiltinGestureDirty = false;
+            return;
+        }
+
+        clipBuiltinGestureDirty = false;
+        save();
+        sendChangeMessage();
+    }
+
+    bool Session::setClipBuiltinPluginParameter (int trackIndex, int clipIndex,
+                                                 int builtinIndex, const juce::String& nameOrId,
+                                                 float value, juce::String& error,
+                                                 bool joinGesture, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+        auto* plugin = list != nullptr ? builtinEffectInList (*list, builtinIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such clip built-in effect.";
+            return false;
+        }
+
+        const auto wanted = nameOrId.trim();
+
+        for (auto* parameter : plugin->getAutomatableParameters())
+        {
+            if (parameter == nullptr)
+                continue;
+
+            if (! parameter->paramID.equalsIgnoreCase (wanted)
+                && ! parameter->getParameterName().equalsIgnoreCase (wanted))
+                continue;
+
+            const auto range = parameter->getValueRange();
+            const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);
+            const auto oldValue = parameter->getCurrentValue();
+
+            if (oldValue == clamped)
+            {
+                lastError.clear();
+                return true;
+            }
+
+            const bool inGesture = joinGesture && clipBuiltinGestureActive;
+
+            if (! inGesture)
+                edit->getUndoManager().beginNewTransaction (
+                    "Set clip built-in effect parameter");
+
+            edit->getUndoManager().perform (new ClipBuiltinParameterUndoAction (
+                *this, clip->itemID, plugin->itemID, parameter->paramID, oldValue, clamped));
+
+            if (inGesture)
+            {
+                clipBuiltinGestureDirty = true;
+            }
+            else if (persist)
             {
                 save();
                 sendChangeMessage();

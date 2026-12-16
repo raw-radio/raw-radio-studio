@@ -1421,6 +1421,96 @@ namespace rrs
         bool showPluginEditor (int trackIndex, int pluginIndex);
 
         //==============================================================================
+        // Clip plugin instances (C2): plugins hosted on an AUDIO clip's own
+        // `pluginList` (Tracktion stores them as `<PLUGIN>` children of `<AUDIOCLIP>`).
+        // Only `AudioClipBase` clips can host them (wave/audio; a MIDI clip has no
+        // plugin list). Message-thread only; every structural change is ONE undo step,
+        // saves and notifies. The clip is addressed by `(trackIndex, clipIndex)` like the
+        // other clip APIs, and durably by its `EditItemID` string (survives save/reopen,
+        // move, trim; split/duplicate/recreate changes it).
+        //
+        // The engine caps a clip at `maxPluginsOnClip` (5) plugins TOTAL (built-in +
+        // external). `pluginIndex` in the external API is the index AMONG the clip's
+        // external plugins (chain order); `builtinIndex` is the index AMONG the clip's
+        // built-in studio effects (same convention as the track built-in API).
+
+        /** Stable id of the clip at `(trackIndex, clipIndex)` (`itemID.toString()`),
+            or empty when there is no such clip. */
+        juce::String getClipId (int trackIndex, int clipIndex) const;
+
+        /** Index of the clip with `clipId` in `track->getClips()`, or -1. */
+        int findClipIndexById (int trackIndex, const juce::String& clipId) const;
+
+        /** External (hosted) plugins on the clip, in chain order (`index` is the
+            0-based ordinal among the clip's external plugins). */
+        std::vector<PluginIdentity> getClipPlugins (int trackIndex, int clipIndex) const;
+
+        /** Inserts an external effect at the end of the clip's plugin list. Rejects
+            instruments/non-effects and incompatible layouts, and refuses when the clip
+            is at the engine limit (5 plugins total). ONE undo step + save. */
+        bool insertClipPlugin (int trackIndex, int clipIndex,
+                               const juce::PluginDescription&, juce::String& error);
+
+        /** Inserts an external effect at `externalOrdinal` among the clip's external
+            plugins (clamped to the end), same rules as `insertClipPlugin`. */
+        bool insertClipPluginAtExternalOrdinal (int trackIndex, int clipIndex,
+                                                const juce::PluginDescription&,
+                                                int externalOrdinal, juce::String& error);
+
+        /** Removes the clip's external plugin at `pluginIndex` (ONE undo step + save). */
+        bool removeClipPlugin (int trackIndex, int clipIndex, int pluginIndex,
+                               juce::String& error);
+
+        /** Reads an external clip plugin's state (live instance, ValueTree fallback). */
+        bool getClipPluginState (int trackIndex, int clipIndex, int pluginIndex,
+                                 juce::MemoryBlock& out, juce::String& error) const;
+
+        /** Applies `state` to an external clip plugin: ONE undo transaction addressed
+            by clip + plugin `EditItemID` (undo/redo restore the state), equal bytes are
+            a no-op; `persist = false` skips save + change notification. */
+        bool setClipPluginState (int trackIndex, int clipIndex, int pluginIndex,
+                                 const juce::MemoryBlock& state, juce::String& error,
+                                 bool persist = true);
+
+        /** Shows a hosted clip plugin's editor window (separate window). */
+        bool showClipPluginEditor (int trackIndex, int clipIndex, int pluginIndex);
+
+        /** Built-in studio effects on the clip (`pluginIndex` = index among the
+            clip's built-ins). */
+        std::vector<BuiltinPluginInfo> getClipBuiltinPlugins (int trackIndex,
+                                                              int clipIndex) const;
+
+        /** Inserts a built-in effect at the end of the clip's plugin list (unknown
+            type refused with the list; engine clip limit refused). ONE undo step + save. */
+        bool insertClipBuiltinPlugin (int trackIndex, int clipIndex,
+                                      const juce::String& typeId, juce::String& error);
+
+        /** Removes the clip's built-in at `builtinIndex` (ONE undo step + save). */
+        bool removeClipBuiltinPlugin (int trackIndex, int clipIndex, int builtinIndex,
+                                      juce::String& error);
+
+        /** Parameter catalogue + live values of the clip's built-in at `builtinIndex`. */
+        std::vector<BuiltinParameterInfo> getClipBuiltinPluginParameters (int trackIndex,
+                                                                          int clipIndex,
+                                                                          int builtinIndex) const;
+
+        /** Sets one parameter of the clip's built-in by id or exact name (case-
+            insensitive), clamped to its range. One undo step (addressed by clip +
+            plugin `EditItemID`, never by index) unless joining an open drag gesture.
+            Equal values are a no-op; `persist = false` skips save + change. */
+        bool setClipBuiltinPluginParameter (int trackIndex, int clipIndex, int builtinIndex,
+                                            const juce::String& nameOrId, float value,
+                                            juce::String& error, bool joinGesture = false,
+                                            bool persist = true);
+
+        /** Opens one undo transaction for a slider drag on a clip built-in: subsequent
+            `setClipBuiltinPluginParameter(..., joinGesture = true)` calls record into it
+            without saving, and `endClipBuiltinPluginParameterGesture()` writes once. */
+        void beginClipBuiltinPluginParameterGesture (
+            const juce::String& transactionName = "Set clip built-in effect parameter");
+        void endClipBuiltinPluginParameterGesture();
+
+        //==============================================================================
         // Instrument hosting + MIDI input + MIDI clips (Epic 5 — FR-MIDI-1..4)
         //
         // Virtual instruments live in a dedicated *instrument slot* on a MIDI
@@ -1886,6 +1976,18 @@ namespace rrs
                                              tracktion::EditItemID pluginId,
                                              const juce::MemoryBlock& state);
         friend struct ExternalPluginStateUndoAction;
+
+        /** Applies a clip external plugin state directly (undo/redo path). */
+        bool applyClipPluginStateDirect (int trackIndex, tracktion::EditItemID clipId,
+                                         tracktion::EditItemID pluginId,
+                                         const juce::MemoryBlock& state);
+        friend struct ClipPluginStateUndoAction;
+
+        /** Applies a clip built-in parameter value directly (undo/redo path). */
+        bool applyClipBuiltinParameterDirect (tracktion::EditItemID clipId,
+                                              tracktion::EditItemID pluginId,
+                                              const juce::String& paramId, float value);
+        friend struct ClipBuiltinParameterUndoAction;
 
         /** Builds the concert Edit body: clears the default track, adds one
             playback track per channel with a whole-file clip, imports markers and
@@ -2638,6 +2740,9 @@ namespace rrs
         /** True while a UI slider drag owns one built-in-parameter undo step. */
         bool builtinGestureActive = false;
         bool builtinGestureDirty = false;
+        /** Same drag-gesture state for clip built-in parameters (separate scope). */
+        bool clipBuiltinGestureActive = false;
+        bool clipBuiltinGestureDirty = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
     };

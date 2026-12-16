@@ -155,12 +155,14 @@ namespace rrs::mixrecipe
             {
                 track,
                 busReturn,
-                master
+                master,
+                clip
             };
 
             Target target = Target::track;
-            int trackIndex = 0;   ///< Target::track
+            int trackIndex = 0;   ///< Target::track / Target::clip
             int busIndex = 0;     ///< Target::busReturn (into `recipe.buses`)
+            juce::String clipId;  ///< Target::clip
             PluginRef reference;
             juce::String where;
             std::optional<juce::PluginDescription> description;   ///< external only
@@ -175,6 +177,7 @@ namespace rrs::mixrecipe
 
         std::vector<PluginPlan> pluginPlans;
         std::set<juce::String> seenExternalSlots;
+        bool clipBuiltinChanged = false;
 
         auto findParameter = [] (const std::vector<Session::BuiltinParameterInfo>& catalogue,
                                  const juce::String& key)
@@ -192,6 +195,14 @@ namespace rrs::mixrecipe
         {
             if (plan.target == PluginPlan::Target::master)
                 return session.getMasterPlugins();
+
+            if (plan.target == PluginPlan::Target::clip)
+            {
+                const auto clipIndex = session.findClipIndexById (plan.trackIndex,
+                                                                  plan.clipId);
+                return clipIndex >= 0 ? session.getClipPlugins (plan.trackIndex, clipIndex)
+                                      : std::vector<Session::PluginIdentity> {};
+            }
 
             if (plan.target == PluginPlan::Target::track)
                 return session.getTrackPlugins (plan.trackIndex);
@@ -231,6 +242,16 @@ namespace rrs::mixrecipe
                 return false;
             }
 
+            if (plan.target == PluginPlan::Target::clip)
+            {
+                for (auto& entry : recipe.clipPlugins)
+                    if (entry.trackIndex == plan.trackIndex + 1
+                        && entry.clipId == plan.clipId && isEarlierSame (entry.plugin))
+                        return true;
+
+                return false;
+            }
+
             if (plan.target == PluginPlan::Target::busReturn)
             {
                 if (plan.busIndex < 0 || plan.busIndex >= (int) recipe.buses.size())
@@ -250,7 +271,7 @@ namespace rrs::mixrecipe
             return false;
         };
 
-        auto planPlugin = [&] (PluginPlan plan)
+        auto planPlugin = [&] (PluginPlan plan, bool resolvePresence = true)
         {
             if (plan.reference.isBuiltin())
             {
@@ -315,11 +336,25 @@ namespace rrs::mixrecipe
                 }
 
                 // Built-in presence: by type id (existing behaviour).
+                if (! resolvePresence)
+                    return;
+
                 if (plan.target == PluginPlan::Target::master)
                 {
                     for (auto& info : session.getMasterBuiltinPlugins())
                         if (info.typeId == plan.reference.builtin)
                             plan.alreadyThere = true;
+                }
+                else if (plan.target == PluginPlan::Target::clip)
+                {
+                    const auto clipIndex = session.findClipIndexById (plan.trackIndex,
+                                                                      plan.clipId);
+
+                    if (clipIndex >= 0)
+                        for (auto& info : session.getClipBuiltinPlugins (plan.trackIndex,
+                                                                         clipIndex))
+                            if (info.typeId == plan.reference.builtin)
+                                plan.alreadyThere = true;
                 }
                 else
                 {
@@ -381,6 +416,9 @@ namespace rrs::mixrecipe
 
                 plan.hasState = true;
             }
+
+            if (! resolvePresence)
+                return;
 
             const auto identities = scopeIdentities (plan);
             const auto exact = findExternalExact (identities, plan.reference);
@@ -539,6 +577,49 @@ namespace rrs::mixrecipe
                 continue;
 
             planPlugin (std::move (plan));
+        }
+
+        // Clip plugins (v2 only): addressed by clipId on a 1-based track number.
+        for (int i = 0; i < (int) recipe.clipPlugins.size(); ++i)
+        {
+            const auto& entry = recipe.clipPlugins[(size_t) i];
+            const auto where = "clipPlugins[" + juce::String (i) + "]";
+            const auto trackIndex = entry.trackIndex - 1;
+
+            if (trackIndex < 0 || trackIndex >= numTracks)
+            {
+                outcome.errors.add ("error: " + where + ": there is no track "
+                                    + juce::String (entry.trackIndex));
+                continue;
+            }
+
+            if (slotDuplicate ("clip:" + juce::String (entry.trackIndex) + ":"
+                                   + entry.clipId,
+                               entry.plugin, where))
+                continue;
+
+            Session::ClipInfo clipInfo;
+            const auto clipIndex = session.findClipIndexById (trackIndex, entry.clipId);
+            const bool clipAvailable = clipIndex >= 0
+                                       && session.getClipInfo (trackIndex, clipIndex, clipInfo)
+                                       && clipInfo.isWave;
+
+            PluginPlan plan;
+            plan.target = PluginPlan::Target::clip;
+            plan.trackIndex = trackIndex;
+            plan.clipId = entry.clipId;
+            plan.reference = entry.plugin;
+            plan.where = where;
+            planPlugin (std::move (plan), clipAvailable);
+
+            if (! clipAvailable)
+            {
+                const auto message = where + ": missing clip \"" + entry.clipId
+                                     + "\" on track " + juce::String (entry.trackIndex);
+
+                (entry.plugin.optional ? outcome.warnings : outcome.errors)
+                    .add ((entry.plugin.optional ? "warning: " : "error: ") + message);
+            }
         }
 
         // Volume automation is validated here too: the parser refuses a malformed JSON,
@@ -780,6 +861,102 @@ namespace rrs::mixrecipe
                 continue;
             }
 
+            // --- clip built-in effects -------------------------------------------
+            if (plan.target == PluginPlan::Target::clip)
+            {
+                const auto clipIndex = session.findClipIndexById (plan.trackIndex,
+                                                                  plan.clipId);
+
+                if (clipIndex < 0)
+                {
+                    const auto message = plan.where + ": missing clip \"" + plan.clipId
+                                         + "\"";
+
+                    (plan.reference.optional ? outcome.warnings : outcome.errors)
+                        .add ((plan.reference.optional ? "warning: " : "error: ")
+                              + message);
+                    continue;
+                }
+
+                if (! plan.alreadyThere)
+                {
+                    juce::String error;
+
+                    if (! session.insertClipBuiltinPlugin (plan.trackIndex, clipIndex,
+                                                           plan.builtinTypeId, error))
+                    {
+                        (plan.reference.optional ? outcome.warnings : outcome.errors)
+                            .add ((plan.reference.optional ? "warning: " : "error: ")
+                                  + plan.where + ": " + error);
+                        continue;
+                    }
+
+                    structuralWrite = true;
+                    ++outcome.plugins;
+                }
+
+                if (plan.params.empty())
+                    continue;
+
+                int builtinIndex = -1;
+
+                for (auto& info : session.getClipBuiltinPlugins (plan.trackIndex, clipIndex))
+                    if (info.typeId == plan.builtinTypeId)
+                    {
+                        builtinIndex = info.pluginIndex;
+                        break;
+                    }
+
+                if (builtinIndex < 0)
+                {
+                    outcome.errors.add ("error: " + plan.where
+                                        + ": the clip built-in disappeared");
+                    continue;
+                }
+
+                const auto catalogue = session.getClipBuiltinPluginParameters (
+                    plan.trackIndex, clipIndex, builtinIndex);
+
+                for (auto& [paramId, value] : plan.params)
+                {
+                    const Session::BuiltinParameterInfo* info = nullptr;
+
+                    for (auto& candidate : catalogue)
+                        if (candidate.paramID.equalsIgnoreCase (paramId)
+                            || candidate.name.equalsIgnoreCase (paramId))
+                        {
+                            info = &candidate;
+                            break;
+                        }
+
+                    if (info != nullptr)
+                    {
+                        const auto clamped = juce::jlimit (info->minValue, info->maxValue,
+                                                           value);
+
+                        if (info->currentValue == clamped)
+                            continue;   // equal value: no undo step, no change, no save
+                    }
+
+                    juce::String error;
+
+                    if (! session.setClipBuiltinPluginParameter (plan.trackIndex, clipIndex,
+                                                                 builtinIndex, paramId,
+                                                                 value, error,
+                                                                 /*joinGesture*/ false,
+                                                                 /*persist*/ false))
+                    {
+                        outcome.errors.add ("error: " + plan.where + ".params: " + error);
+                    }
+                    else
+                    {
+                        clipBuiltinChanged = true;
+                    }
+                }
+
+                continue;
+            }
+
             // --- track/bus built-in effects --------------------------------------
             if (! plan.alreadyThere)
             {
@@ -844,6 +1021,8 @@ namespace rrs::mixrecipe
                                   return (int) a->target < (int) b->target;
                               if (a->trackIndex != b->trackIndex)
                                   return a->trackIndex < b->trackIndex;
+                              if (a->clipId != b->clipId)
+                                  return a->clipId < b->clipId;
                               if (a->busIndex != b->busIndex)
                                   return a->busIndex < b->busIndex;
                               return a->reference.ordinal.value
@@ -855,14 +1034,19 @@ namespace rrs::mixrecipe
         for (auto* planPtr : externalPlans)
         {
             auto& plan = *planPtr;
-            const auto scopeKey = juce::String ((int) plan.target) + ":"
-                                  + juce::String (plan.trackIndex) + ":"
-                                  + juce::String (plan.busIndex);
+            const auto scopeKey = plan.target == PluginPlan::Target::clip
+                                      ? juce::String ((int) plan.target) + ":"
+                                            + juce::String (plan.trackIndex) + ":"
+                                            + plan.clipId
+                                      : juce::String ((int) plan.target) + ":"
+                                            + juce::String (plan.trackIndex) + ":"
+                                            + juce::String (plan.busIndex);
             const auto identityKey = scopeKey + "\x1f" + plan.reference.vendor.trim()
                                      + "\x1f" + plan.reference.name.trim();
             const bool earlierSameIdentity = seenIdentityInScope.contains (identityKey);
             const auto finishSeen = [&] () { seenIdentityInScope.insert (identityKey); };
             auto trackIndex = plan.trackIndex;
+            int clipIndex = -1;
 
             if (plan.target == PluginPlan::Target::busReturn)
             {
@@ -874,6 +1058,22 @@ namespace rrs::mixrecipe
                 {
                     outcome.errors.add ("error: " + plan.where + ": the bus "
                                         + quoted (bus.name) + " disappeared");
+                    continue;
+                }
+            }
+            else if (plan.target == PluginPlan::Target::clip)
+            {
+                clipIndex = session.findClipIndexById (trackIndex, plan.clipId);
+
+                if (clipIndex < 0)
+                {
+                    const auto message = plan.where + ": missing clip \"" + plan.clipId
+                                         + "\"";
+
+                    (plan.reference.optional ? outcome.warnings : outcome.errors)
+                        .add ((plan.reference.optional ? "warning: " : "error: ")
+                              + message);
+                    finishSeen();
                     continue;
                 }
             }
@@ -1011,14 +1211,19 @@ namespace rrs::mixrecipe
                 const bool inserted =
                     plan.target == PluginPlan::Target::master
                         ? session.insertMasterPlugin (*plan.description, error, insertOrdinal)
-                        : session.insertPluginAtExternalOrdinal (trackIndex,
-                                                                 *plan.description,
-                                                                 insertOrdinal);
+                        : plan.target == PluginPlan::Target::clip
+                              ? session.insertClipPluginAtExternalOrdinal (
+                                    trackIndex, clipIndex, *plan.description, insertOrdinal,
+                                    error)
+                              : session.insertPluginAtExternalOrdinal (trackIndex,
+                                                                       *plan.description,
+                                                                       insertOrdinal);
 
                 if (! inserted)
                 {
                     const auto message = plan.where + ": "
                                          + (plan.target == PluginPlan::Target::master
+                                                || plan.target == PluginPlan::Target::clip
                                                 ? error
                                                 : session.getLastError());
 
@@ -1031,6 +1236,23 @@ namespace rrs::mixrecipe
 
                 structuralWrite = true;
                 ++outcome.plugins;
+
+                if (plan.target == PluginPlan::Target::clip)
+                {
+                    clipIndex = session.findClipIndexById (trackIndex, plan.clipId);
+
+                    if (clipIndex < 0)
+                    {
+                        const auto message = plan.where + ": missing clip \""
+                                             + plan.clipId + "\"";
+
+                        (plan.reference.optional ? outcome.warnings : outcome.errors)
+                            .add ((plan.reference.optional ? "warning: " : "error: ")
+                                  + message);
+                        finishSeen();
+                        continue;
+                    }
+                }
 
                 identities = scopeIdentities (plan);
                 const auto afterIndex = findExternalExact (identities, plan.reference);
@@ -1057,6 +1279,13 @@ namespace rrs::mixrecipe
                 haveCurrent = session.getMasterPluginState (actualIndex, currentState,
                                                             readError);
             }
+            else if (plan.target == PluginPlan::Target::clip)
+            {
+                juce::String readError;
+                haveCurrent = session.getClipPluginState (trackIndex, clipIndex,
+                                                          actualIndex, currentState,
+                                                          readError);
+            }
             else
             {
                 juce::String readError;
@@ -1072,9 +1301,13 @@ namespace rrs::mixrecipe
                 plan.target == PluginPlan::Target::master
                     ? session.setMasterPluginState (actualIndex, plan.stateBytes, error,
                                                     /*persist*/ false)
-                    : session.setExternalPluginState (trackIndex, actualIndex,
-                                                      plan.stateBytes, error,
-                                                      /*persist*/ false);
+                    : plan.target == PluginPlan::Target::clip
+                          ? session.setClipPluginState (trackIndex, clipIndex, actualIndex,
+                                                        plan.stateBytes, error,
+                                                        /*persist*/ false)
+                          : session.setExternalPluginState (trackIndex, actualIndex,
+                                                            plan.stateBytes, error,
+                                                            /*persist*/ false);
 
             if (! stateApplied)
             {
@@ -1129,10 +1362,12 @@ namespace rrs::mixrecipe
         {
             if (options.persist)
             {
-                // A recipe that only names external plugins and changed nothing (all
-                // instances/states already converged) writes NOTHING: repeating it N
-                // times adds no save. Any non-external field keeps the old contract:
-                // one save for the whole recipe + the audit copy.
+                // A recipe that only names external plugins (or clip plugins) and
+                // changed nothing (all instances/states already converged) writes
+                // NOTHING: repeating it N times adds no save. Any non-external field
+                // keeps the old contract: one save for the whole recipe + the audit
+                // copy. Clip built-in parameter changes are tracked by
+                // `clipBuiltinChanged` (a converged clip built-in updates nothing).
                 bool onlyExternalRecipe = ! recipe.masterGainDb.has_value()
                                           && recipe.tracks.empty()
                                           && recipe.sends.empty()
@@ -1157,11 +1392,15 @@ namespace rrs::mixrecipe
                     for (auto& reference : recipe.masterPlugins)
                         if (reference.isBuiltin())
                             onlyExternalRecipe = false;
+
+                    // Clip plugins (built-in or external) never disqualify the
+                    // converged recipe: an actual change is tracked below.
                 }
 
                 const bool convergedExternalOnly = onlyExternalRecipe
                                                    && ! structuralWrite
-                                                   && outcome.externalStates == 0;
+                                                   && outcome.externalStates == 0
+                                                   && ! clipBuiltinChanged;
 
                 if (! convergedExternalOnly)
                 {

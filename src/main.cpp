@@ -982,7 +982,40 @@ namespace
             if (! reference.isBuiltin())
                 masterRefs.push_back (&reference);
 
-        return scopeNeedsScan (masterRefs, session.getMasterPlugins());
+        if (scopeNeedsScan (masterRefs, session.getMasterPlugins()))
+            return true;
+
+        // Clip external plugins: grouped per (track, clipId); a missing clip is
+        // skipped by apply (never inserted), so it needs no scan either.
+        std::map<std::pair<int, juce::String>, std::vector<const rrs::mixrecipe::PluginRef*>>
+            byClip;
+
+        for (auto& entry : recipe.clipPlugins)
+            if (! entry.plugin.isBuiltin())
+                byClip[{ entry.trackIndex, entry.clipId }].push_back (&entry.plugin);
+
+        for (auto& [clipKey, refs] : byClip)
+        {
+            const auto trackIndex = clipKey.first - 1;
+
+            if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+                continue;
+
+            const auto clipIndex = session.findClipIndexById (trackIndex, clipKey.second);
+
+            if (clipIndex < 0)
+                continue;
+
+            rrs::Session::ClipInfo info;
+
+            if (! session.getClipInfo (trackIndex, clipIndex, info) || ! info.isWave)
+                continue;
+
+            if (scopeNeedsScan (refs, session.getClipPlugins (trackIndex, clipIndex)))
+                return true;
+        }
+
+        return false;
     }
 
     /** Everything the `--open-project` run was asked to export after opening. */

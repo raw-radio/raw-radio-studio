@@ -9669,3 +9669,249 @@ TEST_CASE ("mix recipe scenes: strict regions, bodies, duplicates and scan need"
         CHECK (bodyError.containsIgnoreCase ("unknown key"));
     }
 }
+
+// C2: clip plugin instances in recipe v2 (`clipPlugins[]`) — schema, mutual
+// exclusion, clipId/track validation, per-clip ordinal/duplicate semantics, the
+// toJson version rule and the scan predicate.
+TEST_CASE ("mix recipe v2: clipPlugins schema, duplicates, writer rule and scan need")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    // --- valid: builtin + params and external + ordinal/state on the same clip --
+    {
+        const auto json = R"({
+            "version": 2,
+            "clipPlugins": [
+                { "trackIndex": 2, "clipId": "  clip-A  ", "builtin": "lowpass",
+                  "params": { "frequency": 120.5 } },
+                { "trackIndex": 2, "clipId": "clip-A", "vendor": "V", "name": "N",
+                  "optional": true, "ordinal": 1, "state": "AQIDBA==" },
+                { "trackIndex": 2, "clipId": "clip-B", "vendor": "V", "name": "N" }
+            ]
+        })";
+
+        INFO (error.toStdString());
+        REQUIRE (parse (json, numTracks, recipe, error));
+        CHECK (recipe.version == 2);
+        REQUIRE (recipe.clipPlugins.size() == 3);
+
+        const auto& builtin = recipe.clipPlugins[0];
+        CHECK (builtin.trackIndex == 2);
+        CHECK (builtin.clipId == "clip-A");
+        CHECK (builtin.plugin.isBuiltin());
+        CHECK (builtin.plugin.builtin == "lowpass");
+        REQUIRE (builtin.plugin.params.size() == 1);
+        CHECK (builtin.plugin.params[0].first == "frequency");
+        CHECK (builtin.plugin.params[0].second == doctest::Approx (120.5));
+
+        const auto& external = recipe.clipPlugins[1];
+        CHECK (external.clipId == "clip-A");
+        CHECK_FALSE (external.plugin.isBuiltin());
+        CHECK (external.plugin.vendor == "V");
+        CHECK (external.plugin.name == "N");
+        CHECK (external.plugin.optional);
+        CHECK (external.plugin.ordinal.specified);
+        CHECK (external.plugin.ordinal.value == 1);
+        CHECK (external.plugin.state == "AQIDBA==");
+
+        const auto& implicit = recipe.clipPlugins[2];
+        CHECK (implicit.clipId == "clip-B");
+        CHECK_FALSE (implicit.plugin.ordinal.specified);
+        CHECK (implicit.plugin.ordinal.value == 0);   // own clip scope starts at 0
+    }
+
+    // --- implicit ordinals are per clip and skip explicitly occupied slots ------
+    {
+        const auto json = R"({
+            "version": 2,
+            "clipPlugins": [
+                { "trackIndex": 1, "clipId": "c1", "vendor": "V", "name": "A" },
+                { "trackIndex": 1, "clipId": "c1", "vendor": "V", "name": "B", "ordinal": 0 },
+                { "trackIndex": 1, "clipId": "c1", "vendor": "V", "name": "C" },
+                { "trackIndex": 1, "clipId": "c2", "vendor": "V", "name": "A" }
+            ]
+        })";
+
+        Recipe mixed;
+        REQUIRE (parse (json, numTracks, mixed, error));
+        REQUIRE (mixed.clipPlugins.size() == 4);
+        // Explicit ordinal 0 reserves its slot, so the implicits skip it.
+        CHECK_FALSE (mixed.clipPlugins[0].plugin.ordinal.specified);
+        CHECK (mixed.clipPlugins[0].plugin.ordinal.value == 1);
+        CHECK (mixed.clipPlugins[1].plugin.ordinal.specified);
+        CHECK (mixed.clipPlugins[1].plugin.ordinal.value == 0);
+        CHECK_FALSE (mixed.clipPlugins[2].plugin.ordinal.specified);
+        CHECK (mixed.clipPlugins[2].plugin.ordinal.value == 2);
+        CHECK_FALSE (mixed.clipPlugins[3].plugin.ordinal.specified);
+        CHECK (mixed.clipPlugins[3].plugin.ordinal.value == 0);
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+
+        const auto accepted = parse (json, numTracks, ignored, message);
+
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // v1 stays strict: clipPlugins is a v2-only field.
+    rejects (R"({ "version": 1, "clipPlugins": [] })", "version 2");
+    rejects (R"({ "version": 1, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass" } ] })", "version 2");
+    rejects (R"({ "version": 2, "clipPlugins": {} })", "must be an array");
+    rejects (R"({ "version": 2, "clipPlugins": [ 5 ] })", "must be an object");
+
+    // Required addressing fields.
+    rejects (R"({ "version": 2, "clipPlugins": [ { "clipId": "c",
+                 "builtin": "lowpass" } ] })", "trackIndex");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 0, "clipId": "c",
+                 "builtin": "lowpass" } ] })", "1-based");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 4, "clipId": "c",
+                 "builtin": "lowpass" } ] })", "outside 1 .. 3");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1,
+                 "builtin": "lowpass" } ] })", "clipId");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": 7,
+                 "builtin": "lowpass" } ] })", "string");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "",
+                 "builtin": "lowpass" } ] })", "empty");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "  ",
+                 "builtin": "lowpass" } ] })", "empty");
+
+    // Mutual exclusion / unknown keys / validation reuse.
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass", "vendor": "V", "name": "N" } ] })", "cannot be combined");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass", "ordinal": 0 } ] })", "external");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass", "state": "AQIDBA==" } ] })", "external");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "nope" } ] })", "unknown built-in");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "vendor": "V", "name": "N", "params": { "x": 1 } } ] })", "only a built-in");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "vendor": "V", "name": "N", "state": "" } ] })", "empty");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "vendor": "V", "name": "N", "state": "AA=A" } ] })", "invalid");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "vendor": "V", "name": "N", "state": "2097153." } ] })", "too large");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "vendor": "V", "name": "N", "ordinal": -1 } ] })", "non-negative");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "vendor": "V", "name": "N", "bogus": 1 } ] })", "unknown key");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass", "params": { "frequency": "high" } } ] })", "not a number");
+
+    // Duplicate semantics: per (track, clipId) scope.
+    rejects (R"({ "version": 2, "clipPlugins": [
+                 { "trackIndex": 1, "clipId": "c1", "vendor": "V", "name": "N" },
+                 { "trackIndex": 1, "clipId": "c1", "vendor": "V", "name": "N" } ] })",
+             "duplicate");
+    rejects (R"({ "version": 2, "clipPlugins": [
+                 { "trackIndex": 1, "clipId": "c1", "vendor": "V1", "name": "N1", "ordinal": 0 },
+                 { "trackIndex": 1, "clipId": "c1", "vendor": "V2", "name": "N2", "ordinal": 0 } ] })",
+             "duplicate");
+    {
+        // Same identity on another clip or another track is NOT a duplicate.
+        Recipe other;
+        REQUIRE (parse (R"({ "version": 2, "clipPlugins": [
+                    { "trackIndex": 1, "clipId": "c1", "vendor": "V", "name": "N" },
+                    { "trackIndex": 1, "clipId": "c2", "vendor": "V", "name": "N" },
+                    { "trackIndex": 2, "clipId": "c1", "vendor": "V", "name": "N" } ] })",
+                        numTracks, other, error));
+        CHECK (other.clipPlugins.size() == 3);
+    }
+
+    // --- needsPluginScan: builtin-only clip plugins need no scan ----------------
+    {
+        Recipe builtinClip;
+        builtinClip.version = 2;
+        ClipPluginEntry entry;
+        entry.trackIndex = 1;
+        entry.clipId = "c";
+        entry.plugin.builtin = "lowpass";
+        builtinClip.clipPlugins.push_back (entry);
+        CHECK_FALSE (needsPluginScan (builtinClip));
+
+        auto externalClip = builtinClip;
+        externalClip.clipPlugins[0].plugin.builtin.clear();
+        externalClip.clipPlugins[0].plugin.vendor = "V";
+        externalClip.clipPlugins[0].plugin.name = "N";
+        CHECK (needsPluginScan (externalClip));
+    }
+
+    // --- writer: clipPlugins force version 2; round-trips through the parser ----
+    {
+        Recipe withClip;
+        withClip.version = 1;   // writer decides by content, not the field
+        ClipPluginEntry builtin;
+        builtin.trackIndex = 2;
+        builtin.clipId = "clip-1";
+        builtin.plugin.builtin = "lowpass";
+        builtin.plugin.params.emplace_back ("frequency", 200.0);
+        withClip.clipPlugins.push_back (builtin);
+
+        ClipPluginEntry external;
+        external.trackIndex = 2;
+        external.clipId = "clip-1";
+        external.plugin.vendor = "V";
+        external.plugin.name = "N";
+        external.plugin.ordinal = 0;
+        withClip.clipPlugins.push_back (external);
+
+        const auto json = toJson (withClip);
+        CHECK (json.contains ("\"version\": 2"));
+        CHECK (json.contains ("\"clipPlugins\""));
+        CHECK (json.contains ("\"clipId\": \"clip-1\""));
+        CHECK (json.contains ("\"ordinal\": 0"));
+
+        Recipe reparsed;
+        REQUIRE (parse (json, numTracks, reparsed, error));
+        INFO (error.toStdString());
+        REQUIRE (reparsed.clipPlugins.size() == 2);
+        CHECK (reparsed.clipPlugins[0].plugin.builtin == "lowpass");
+        CHECK (reparsed.clipPlugins[0].plugin.params.size() == 1);
+        CHECK (reparsed.clipPlugins[0].plugin.params[0].second == doctest::Approx (200.0));
+        CHECK (reparsed.clipPlugins[1].plugin.ordinal.specified);
+        CHECK (reparsed.clipPlugins[1].plugin.ordinal.value == 0);
+    }
+
+    // A builtin-only recipe WITHOUT clipPlugins stays a v1 document.
+    {
+        Recipe plainBuiltin;
+        PluginRef reverb;
+        reverb.builtin = "reverb";
+        plainBuiltin.plugins.push_back ({ 1, reverb });
+        CHECK (toJson (plainBuiltin).contains ("\"version\": 1"));
+    }
+
+    // C1 minor: a v2 document with an EXPLICIT `ordinal: 0` must round-trip as v2
+    // and keep its explicit ordinal instead of rewriting to v1 and dropping it.
+    {
+        Recipe explicitZero;
+        REQUIRE (parse (R"({ "version": 2, "plugins": [
+                    { "trackIndex": 1, "vendor": "V", "name": "N", "ordinal": 0 } ] })",
+                        numTracks, explicitZero, error));
+        REQUIRE (explicitZero.plugins.size() == 1);
+        CHECK (explicitZero.plugins[0].plugin.ordinal.specified);
+        CHECK (explicitZero.plugins[0].plugin.ordinal.value == 0);
+
+        const auto json = toJson (explicitZero);
+        CHECK (json.contains ("\"version\": 2"));
+        CHECK (json.contains ("\"ordinal\": 0"));
+
+        Recipe reparsed;
+        REQUIRE (parse (json, numTracks, reparsed, error));
+        REQUIRE (reparsed.plugins.size() == 1);
+        CHECK (reparsed.plugins[0].plugin.ordinal.specified);
+        CHECK (reparsed.plugins[0].plugin.ordinal.value == 0);
+    }
+}
