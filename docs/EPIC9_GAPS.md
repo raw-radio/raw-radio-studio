@@ -1416,6 +1416,14 @@ entries`, `mix recipe v2: undo writes tree state, master state errors and transi
   `studio/mix/regions/1..8.json` are still **v1** (no `clipPlugins`, not rewritten by C2); the
   release render in `studio/Renders/release/` is untouched; the concert has no clip plugin instances
   (11 `<AUDIOCLIP>` blocks in `studio/session.tracktionedit`, 0 with `<PLUGIN>`) [файл].
+- **Acceptance artifact (2026-12-16):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` —
+  **14 477 612 B**, mtime **2026-12-16 15:28:53**, sha256
+  `fc63626262dd17d8598d0c0dadd30b81e7a033f25cace8bf26a8c5f327d571ca`; installed into
+  `/Applications/raw-radio-studio.app` (version **0.1.3**, binary sha256
+  `9a42d7eaae4ca13788eb3f0331f0ebb442fb1c7737fcb4272a648e79a95fd2e6`); the previous installed build
+  is kept in `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261216T122905Z/`.
+  **Installed — awaiting owner acceptance** [файл + отчёт]. Manual checklist —
+  [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 
 **Known limitations (verified in the code, not fixed):**
 - a **structural** scene insert (a new plugin) still saves the project even at `persist = false`, and

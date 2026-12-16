@@ -570,6 +570,9 @@ no plugin list; native track `<EFFECTS>/<EFFECT>` are untouched.
   grows by the base64 state (up to 2 MiB per plugin); C1 limitations remain; the brickwall limiter /
   −13.5 LUFS is a separate package; there is no GUI for the external master chain.
 
+> A step-by-step manual acceptance checklist for C1+C2 on the installed build (copies in `$TMPDIR`,
+> CLI and GUI) is in [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
+
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
 > and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
