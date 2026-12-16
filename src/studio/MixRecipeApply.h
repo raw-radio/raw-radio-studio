@@ -13,7 +13,12 @@
 //     another ordinal, and inserted positionally at its requested ordinal when absent
 //     (JSON order is irrelevant); a conflict (same plugin already at another ordinal)
 //     warns and NEVER inserts a duplicate, so repeating a recipe converges without
-//     growing the chain or writing again when only external entries are involved.
+//     growing the chain or writing again when only external entries are involved;
+//   * a CLIP plugin (`clipPlugins[]`, v2) is addressed by (trackIndex, clipId) and
+//     follows the same rules per clip: a missing clip is optional (warning + skip) /
+//     required (error before any mutation), built-ins are matched by type id and
+//     updated in place, externals match/insert by ordinal inside the clip's own list,
+//     and a recipe that would push a clip past `maxPluginsOnClip` (5) fails in phase 1.
 //
 // Failures are collected (one `error: …` line each). Every PLUGIN is resolved in a
 // read-only pass BEFORE the first mutation, so a required plugin that is not installed

@@ -173,6 +173,7 @@ namespace rrs::mixrecipe
             bool skipState = false;                               ///< missing optional plugin in chain
             bool scanWarningAdded = false;
             bool alreadyThere = false;
+            bool willInsert = false;   ///< phase 1 estimate (clip limit check)
         };
 
         std::vector<PluginPlan> pluginPlans;
@@ -222,56 +223,37 @@ namespace rrs::mixrecipe
 
         auto earlierSameIdentityFor = [&] (const PluginPlan& plan) -> bool
         {
-            const auto vendor = plan.reference.vendor.trim();
-            const auto name = plan.reference.name.trim();
-            const auto currentOrdinal = plan.reference.ordinal.value;
-
-            const auto isEarlierSame = [&] (const PluginRef& other)
-            {
-                return ! other.isBuiltin() && other.vendor.trim() == vendor
-                       && other.name.trim() == name
-                       && other.ordinal.value < currentOrdinal;
-            };
+            std::vector<const PluginRef*> refs;
 
             if (plan.target == PluginPlan::Target::master)
             {
                 for (auto& other : recipe.masterPlugins)
-                    if (isEarlierSame (other))
-                        return true;
-
-                return false;
+                    refs.push_back (&other);
             }
-
-            if (plan.target == PluginPlan::Target::clip)
+            else if (plan.target == PluginPlan::Target::clip)
             {
                 for (auto& entry : recipe.clipPlugins)
                     if (entry.trackIndex == plan.trackIndex + 1
-                        && entry.clipId == plan.clipId && isEarlierSame (entry.plugin))
-                        return true;
-
-                return false;
+                        && entry.clipId == plan.clipId)
+                        refs.push_back (&entry.plugin);
             }
-
-            if (plan.target == PluginPlan::Target::busReturn)
+            else if (plan.target == PluginPlan::Target::busReturn)
             {
-                if (plan.busIndex < 0 || plan.busIndex >= (int) recipe.buses.size())
-                    return false;
-
-                for (auto& other : recipe.buses[(size_t) plan.busIndex].plugins)
-                    if (isEarlierSame (other))
-                        return true;
-
-                return false;
+                if (plan.busIndex >= 0 && plan.busIndex < (int) recipe.buses.size())
+                    for (auto& other : recipe.buses[(size_t) plan.busIndex].plugins)
+                        refs.push_back (&other);
+            }
+            else
+            {
+                for (auto& entry : recipe.plugins)
+                    if (entry.trackIndex == plan.trackIndex + 1)
+                        refs.push_back (&entry.plugin);
             }
 
-            for (auto& entry : recipe.plugins)
-                if (entry.trackIndex == plan.trackIndex + 1 && isEarlierSame (entry.plugin))
-                    return true;
-
-            return false;
+            return hasEarlierSameExternalIdentity (refs, plan.reference);
         };
 
-        auto planPlugin = [&] (PluginPlan plan, bool resolvePresence = true)
+        auto planPlugin = [&] (PluginPlan plan)
         {
             if (plan.reference.isBuiltin())
             {
@@ -336,9 +318,6 @@ namespace rrs::mixrecipe
                 }
 
                 // Built-in presence: by type id (existing behaviour).
-                if (! resolvePresence)
-                    return;
-
                 if (plan.target == PluginPlan::Target::master)
                 {
                     for (auto& info : session.getMasterBuiltinPlugins())
@@ -376,6 +355,7 @@ namespace rrs::mixrecipe
                                 plan.alreadyThere = true;
                 }
 
+                plan.willInsert = ! plan.alreadyThere;
                 pluginPlans.push_back (std::move (plan));
                 return;
             }
@@ -416,9 +396,6 @@ namespace rrs::mixrecipe
 
                 plan.hasState = true;
             }
-
-            if (! resolvePresence)
-                return;
 
             const auto identities = scopeIdentities (plan);
             const auto exact = findExternalExact (identities, plan.reference);
@@ -498,6 +475,8 @@ namespace rrs::mixrecipe
             }
 
             plan.alreadyThere = exact >= 0 || any >= 0;
+            plan.willInsert = expectsInsert && plan.description.has_value()
+                              && ! plan.skipState;
             pluginPlans.push_back (std::move (plan));
         };
 
@@ -604,21 +583,70 @@ namespace rrs::mixrecipe
                                        && session.getClipInfo (trackIndex, clipIndex, clipInfo)
                                        && clipInfo.isWave;
 
+            if (! clipAvailable)
+            {
+                // A missing clip is resolved BEFORE any plugin validation: an
+                // optional clip (capture marks every clip entry optional) is a
+                // warning + skip even if its stored params/state are stale, so one
+                // vanished clip can never abort the whole recipe/render. A required
+                // missing clip stays a phase-1 error with nothing mutated.
+                const auto message = where + ": missing clip \"" + entry.clipId
+                                     + "\" on track " + juce::String (entry.trackIndex);
+
+                (entry.plugin.optional ? outcome.warnings : outcome.errors)
+                    .add ((entry.plugin.optional ? "warning: " : "error: ") + message);
+                continue;
+            }
+
             PluginPlan plan;
             plan.target = PluginPlan::Target::clip;
             plan.trackIndex = trackIndex;
             plan.clipId = entry.clipId;
             plan.reference = entry.plugin;
             plan.where = where;
-            planPlugin (std::move (plan), clipAvailable);
+            planPlugin (std::move (plan));
+        }
 
-            if (! clipAvailable)
+        // Clip capacity: count the planned inserts per clip and refuse a recipe that
+        // would push a clip past maxPluginsOnClip BEFORE any mutation (phase 2 would
+        // otherwise fail half-way after mutating faders/tracks).
+        {
+            std::map<std::pair<int, juce::String>, int> plannedInserts;
+
+            for (auto& plan : pluginPlans)
+                if (plan.target == PluginPlan::Target::clip && plan.willInsert)
+                    ++plannedInserts[{ plan.trackIndex, plan.clipId }];
+
+            for (auto& [clipKey, planned] : plannedInserts)
             {
-                const auto message = where + ": missing clip \"" + entry.clipId
-                                     + "\" on track " + juce::String (entry.trackIndex);
+                if (planned <= 0)
+                    continue;
 
-                (entry.plugin.optional ? outcome.warnings : outcome.errors)
-                    .add ((entry.plugin.optional ? "warning: " : "error: ") + message);
+                const auto clipIndex = session.findClipIndexById (clipKey.first,
+                                                                  clipKey.second);
+
+                if (clipIndex < 0)
+                    continue;
+
+                const auto existing = (int) session.getClipPlugins (clipKey.first, clipIndex)
+                                          .size()
+                                      + (int) session.getClipBuiltinPlugins (clipKey.first,
+                                                                             clipIndex)
+                                            .size();
+                const auto limit = session.getEdit() != nullptr
+                                       ? session.getEdit()
+                                             ->engine.getEngineBehaviour()
+                                             .getEditLimits()
+                                             .maxPluginsOnClip
+                                       : 5;
+
+                if (existing + planned > limit)
+                    outcome.errors.add ("error: clip \"" + clipKey.second + "\" on track "
+                                        + juce::String (clipKey.first + 1)
+                                        + " would have "
+                                        + juce::String (existing + planned)
+                                        + " plugins (recipe adds " + juce::String (planned)
+                                        + ", maximum " + juce::String (limit) + ")");
             }
         }
 

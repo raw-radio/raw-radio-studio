@@ -29,8 +29,11 @@
 //   * a snapshot is `Session::captureMixStateAsRecipeJson`: faders/pan/mute/solo,
 //     sends, buses (+ return gain + built-in/external plugins), track/master
 //     built-in and EXTERNAL hosted plugins (vendor/name/ordinal/base64 state, always
-//     optional), master gain and track volume automation. Large states are capped by
-//     the recipe schema;
+//     optional), CLIP plugins on audio clips (`clipPlugins[]` — built-in effects
+//     with params and external plugins with state, addressed by track + clipId and
+//     ALWAYS optional, so a vanished/moved clip warns instead of failing the scene),
+//     master gain and track volume automation. Large states are capped by the recipe
+//     schema;
 //   * switching applies through the existing `MixRecipeApply` (persist=false: no
 //     save on every switch); scenes are sparse overrides, so STRUCTURAL additions a
 //     scene made (a bus / a plugin) are not undone by the next region's base;

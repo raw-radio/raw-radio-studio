@@ -895,42 +895,8 @@ namespace
             return false;
 
         // A scan is needed when the recipe would INSERT a plugin: an external entry
-        // with no identity in the chain, or a second instance at the next ordinal.
-        auto scopeNeedsScan = [] (const std::vector<const rrs::mixrecipe::PluginRef*>& refs,
-                                  const std::vector<rrs::Session::PluginIdentity>& identities)
-        {
-            const auto count = (int) identities.size();
-
-            for (auto* reference : refs)
-            {
-                if (reference == nullptr || reference->isBuiltin())
-                    continue;
-
-                if (rrs::mixrecipe::findExternalExact (identities, *reference) >= 0)
-                    continue;
-
-                if (rrs::mixrecipe::findExternalIdentity (identities, *reference) < 0)
-                    return true;
-
-                auto earlierSameIdentity = false;
-
-                for (auto* other : refs)
-                    if (other != nullptr && other != reference && ! other->isBuiltin()
-                        && other->vendor.trim() == reference->vendor.trim()
-                        && other->name.trim() == reference->name.trim()
-                        && other->ordinal.value < reference->ordinal.value)
-                    {
-                        earlierSameIdentity = true;
-                        break;
-                    }
-
-                if (reference->ordinal.value == count && earlierSameIdentity)
-                    return true;
-            }
-
-            return false;
-        };
-
+        // with no identity in the chain, or a second instance at the next ordinal
+        // (shared predicate with MixRecipeApply — studio/MixRecipe.h).
         std::map<int, std::vector<const rrs::mixrecipe::PluginRef*>> byTrack;
 
         for (auto& entry : recipe.plugins)
@@ -944,7 +910,8 @@ namespace
             if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
                 continue;
 
-            if (scopeNeedsScan (refs, session.getTrackPlugins (trackIndex)))
+            if (rrs::mixrecipe::externalScopeNeedsInsert (refs,
+                                                           session.getTrackPlugins (trackIndex)))
                 return true;
         }
 
@@ -972,7 +939,8 @@ namespace
             const auto returnTrack = session.getCueMix (cueIndex).returnTrackIndex;
 
             if (returnTrack < 0
-                || scopeNeedsScan (refs, session.getTrackPlugins (returnTrack)))
+                || rrs::mixrecipe::externalScopeNeedsInsert (refs,
+                                                              session.getTrackPlugins (returnTrack)))
                 return true;
         }
 
@@ -982,7 +950,8 @@ namespace
             if (! reference.isBuiltin())
                 masterRefs.push_back (&reference);
 
-        if (scopeNeedsScan (masterRefs, session.getMasterPlugins()))
+        if (rrs::mixrecipe::externalScopeNeedsInsert (masterRefs,
+                                                       session.getMasterPlugins()))
             return true;
 
         // Clip external plugins: grouped per (track, clipId); a missing clip is
@@ -1011,7 +980,8 @@ namespace
             if (! session.getClipInfo (trackIndex, clipIndex, info) || ! info.isWave)
                 continue;
 
-            if (scopeNeedsScan (refs, session.getClipPlugins (trackIndex, clipIndex)))
+            if (rrs::mixrecipe::externalScopeNeedsInsert (
+                    refs, session.getClipPlugins (trackIndex, clipIndex)))
                 return true;
         }
 

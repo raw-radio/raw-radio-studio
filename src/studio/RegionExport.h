@@ -95,6 +95,7 @@ namespace rrs
             region's scene (through Session/MixRecipeApply, persist=false); the
             destructor / restore() applies the captured snapshot back - even when the
             render fails or is cancelled. A region without a scene is a no-op.
+            The snapshot includes track/bus/master and CLIP plugins (`clipPlugins[]`).
             Scenes are sparse overrides: structural additions (a bus / plugin
             inserted by a scene) are NOT removed by the snapshot restore. */
         class RegionSceneGuard

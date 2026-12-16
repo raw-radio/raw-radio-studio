@@ -110,12 +110,12 @@ namespace rrs
         plugin EditItemID (never by chain index). */
     struct ClipPluginStateUndoAction final : public juce::UndoableAction
     {
-        ClipPluginStateUndoAction (Session& sessionToUse, int trackIndexToUse,
+        ClipPluginStateUndoAction (Session& sessionToUse,
                                    tracktion::EditItemID clipIdToUse,
                                    tracktion::EditItemID pluginIdToUse,
                                    const juce::MemoryBlock& oldState,
                                    const juce::MemoryBlock& newState)
-            : session (&sessionToUse), trackIndex (trackIndexToUse), clipId (clipIdToUse),
+            : session (&sessionToUse), clipId (clipIdToUse),
               pluginId (pluginIdToUse), oldBytes (oldState), newBytes (newState)
         {
         }
@@ -128,7 +128,6 @@ namespace rrs
         }
 
         Session* session = nullptr;
-        int trackIndex = -1;
         tracktion::EditItemID clipId;
         tracktion::EditItemID pluginId;
         juce::MemoryBlock oldBytes, newBytes;
@@ -137,7 +136,7 @@ namespace rrs
         bool apply (const juce::MemoryBlock& bytes)
         {
             return session != nullptr
-                   && session->applyClipPluginStateDirect (trackIndex, clipId, pluginId, bytes);
+                   && session->applyClipPluginStateDirect (clipId, pluginId, bytes);
         }
     };
 
@@ -615,6 +614,12 @@ namespace rrs
         // Same for an open fader-drag automation gesture (it dies with the Edit).
         volumeAutomationGestureTrack = -1;
         volumeAutomationGestureChanged = false;
+
+        // Open built-in parameter drags die with the Edit too (track and clip scopes).
+        builtinGestureActive = false;
+        builtinGestureDirty = false;
+        clipBuiltinGestureActive = false;
+        clipBuiltinGestureDirty = false;
 
         endRecordPassMutes();
         inputLevels.reset();
@@ -3638,15 +3643,17 @@ namespace rrs
 
         auto appendExternal = [&] (std::vector<mixrecipe::PluginRef>& target,
                                    const PluginIdentity& identity, int trackForState,
-                                   bool master, int clipIndex = -1)
+                                   bool master, int clipIndex = -1,
+                                   const juce::String& context = {})
         {
             const auto vendor = identity.vendor.trim();
             const auto name = identity.name.trim();
+            const auto suffix = context.isNotEmpty() ? " on " + context : juce::String();
 
             if (vendor.isEmpty() || name.isEmpty())
             {
                 noteWarning ("warning: skipped external plugin with empty vendor/name at "
-                             "ordinal " + juce::String (identity.index));
+                             "ordinal " + juce::String (identity.index) + suffix);
                 return;
             }
 
@@ -3671,12 +3678,12 @@ namespace rrs
             if (! read)
             {
                 noteWarning ("warning: could not read state of external plugin \""
-                             + vendor + " / " + name + "\": " + stateError);
+                             + vendor + " / " + name + "\"" + suffix + ": " + stateError);
             }
             else if (state.getSize() > (size_t) mixrecipe::maxPluginStateBytes)
             {
                 noteWarning ("warning: state of external plugin \"" + vendor + " / "
-                             + name + "\" is " + juce::String (state.getSize())
+                             + name + "\"" + suffix + " is " + juce::String (state.getSize())
                              + " bytes, over the " + juce::String (mixrecipe::maxPluginStateBytes)
                              + " byte recipe cap; state omitted");
             }
@@ -3856,6 +3863,11 @@ namespace rrs
                 {
                     mixrecipe::PluginRef reference;
                     reference.builtin = builtin.typeId;
+                    // A clip is an OPTIONAL scene target (clipId does not survive
+                    // split/duplicate/recreate or a move to another track), exactly
+                    // like a captured external clip plugin: a missing clip must be a
+                    // warning in apply, never a dead recipe/render.
+                    reference.optional = true;
 
                     for (auto& parameter : getClipBuiltinPluginParameters (
                              trackIndex, clipIndex, builtin.pluginIndex))
@@ -3870,7 +3882,10 @@ namespace rrs
                 for (auto& identity : getClipPlugins (trackIndex, clipIndex))
                 {
                     std::vector<mixrecipe::PluginRef> refs;
-                    appendExternal (refs, identity, trackIndex, false, clipIndex);
+                    const auto clipContext = "track " + juce::String (trackIndex + 1)
+                                             + " clip \"" + clipId + "\"";
+                    appendExternal (refs, identity, trackIndex, false, clipIndex,
+                                    clipContext);
 
                     for (auto& reference : refs)
                         recipe.clipPlugins.push_back (
@@ -6361,6 +6376,8 @@ namespace rrs
         // An undo/redo under an open fader gesture would pop a half-written step.
         volumeAutomationGestureTrack = -1;
         volumeAutomationGestureChanged = false;
+        builtinGestureActive = false;
+        builtinGestureDirty = false;
         clipBuiltinGestureActive = false;
         clipBuiltinGestureDirty = false;
         edit->undo();
@@ -6391,6 +6408,8 @@ namespace rrs
 
         volumeAutomationGestureTrack = -1;
         volumeAutomationGestureChanged = false;
+        builtinGestureActive = false;
+        builtinGestureDirty = false;
         clipBuiltinGestureActive = false;
         clipBuiltinGestureDirty = false;
         edit->redo();
@@ -8334,13 +8353,6 @@ namespace rrs
             return false;
         }
 
-        // AudioClipBase::setParent() resets the clip plugin list's owner track to
-        // null (upstream), which makes PluginList::insertPlugin() treat it as the
-        // MASTER list (max 4 plugins instead of maxPluginsOnClip = 5). Point it at
-        // the clip's track so the clip limit applies.
-        if (auto* track = getTrack (trackIndex))
-            list->setTrackAndClip (track, clip);
-
         // Effects only, same rule as the track insert chain: an instrument/panner
         // would have no audio input or mangle the clip.
         if (auto reason = plugin_selection::insertRejectionReason (
@@ -8412,6 +8424,15 @@ namespace rrs
 
         fullIndex = juce::jlimit (0, list->size(), fullIndex);
 
+        // Heal the engine's clip-list owner track ONLY right before the insert (all
+        // validation/limit refusals above leave the engine untouched). It is not
+        // persisted: AudioClipBase::setParent() resets ownerTrack to null on load/move,
+        // and PluginList treats a null owner as the MASTER list (maxNumMasterPlugins = 4
+        // instead of maxPluginsOnClip = 5). Point it at the clip's track so the clip
+        // limit applies.
+        if (auto* track = getTrack (trackIndex))
+            list->setTrackAndClip (track, clip);
+
         edit->getUndoManager().beginNewTransaction ("Insert clip plugin");
         list->insertPlugin (plugin, fullIndex, nullptr);
 
@@ -8477,12 +8498,10 @@ namespace rrs
         return true;
     }
 
-    bool Session::applyClipPluginStateDirect (int trackIndex, te::EditItemID clipId,
+    bool Session::applyClipPluginStateDirect (te::EditItemID clipId,
                                               te::EditItemID pluginId,
                                               const juce::MemoryBlock& state)
     {
-        juce::ignoreUnused (trackIndex);
-
         if (edit == nullptr)
             return false;
 
@@ -8516,6 +8535,12 @@ namespace rrs
         else
             external->state.removeProperty (te::IDs::state, nullptr);
 
+        // Keep the program number in sync too. KNOWN LIMITATION (same as the C1 track
+        // external state path): a bus-layout change and Tracktion's changed-parameter
+        // markers are normally flushed by `flushPluginStateToValueTree`, which must
+        // not run inside undo/redo (it writes through the UndoManager). The raw state
+        // chunk is restored on reopen, so the live instance and the plugin state agree;
+        // the layout property may lag until the next normal save.
         if (instance->getNumPrograms() > 0)
             external->state.setProperty (te::IDs::programNum,
                                          instance->getCurrentProgram(), nullptr);
@@ -8564,7 +8589,7 @@ namespace rrs
 
         edit->getUndoManager().beginNewTransaction ("Set clip plugin state");
         edit->getUndoManager().perform (new ClipPluginStateUndoAction (
-            *this, trackIndex, clip->itemID, external->itemID, current, state));
+            *this, clip->itemID, external->itemID, current, state));
 
         if (persist)
         {
@@ -8634,11 +8659,6 @@ namespace rrs
             return false;
         }
 
-        // See insertClipPluginAtExternalOrdinal: heal the owner track so the engine
-        // enforces maxPluginsOnClip (5) rather than the master limit (4).
-        if (auto* track = getTrack (trackIndex))
-            list->setTrackAndClip (track, clip);
-
         const auto* type = rrs::builtin::find (typeId);
 
         if (type == nullptr)
@@ -8665,6 +8685,11 @@ namespace rrs
                                 + type->displayName;
             return false;
         }
+
+        // See insertClipPluginAtExternalOrdinal: ownerTrack is not persisted and
+        // setParent() resets it; set it right before the insert (after every refusal).
+        if (auto* track = getTrack (trackIndex))
+            list->setTrackAndClip (track, clip);
 
         edit->getUndoManager().beginNewTransaction ("Insert clip built-in effect");
         list->insertPlugin (plugin, list->size(), nullptr);
@@ -10670,6 +10695,10 @@ namespace rrs
 
         volumeAutomationGestureTrack = -1;
         volumeAutomationGestureChanged = false;
+        builtinGestureActive = false;
+        builtinGestureDirty = false;
+        clipBuiltinGestureActive = false;
+        clipBuiltinGestureDirty = false;
 
         if (edit == nullptr)
             return;

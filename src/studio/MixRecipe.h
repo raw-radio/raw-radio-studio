@@ -13,15 +13,22 @@
 //     "buses":   [ { "name": "Reverb", "returnGainDb": -8.0,
 //                    "plugins": [ { "vendor": "Vendor", "name": "Plugin", "optional": false } ] } ],
 //     "sends":   [ { "trackIndex": 6, "bus": "Reverb", "levelDb": -10.0, "enabled": true } ],
-//     "plugins": [ { "trackIndex": 1, "vendor": "Vendor", "name": "Plugin", "optional": false } ]
+//     "plugins": [ { "trackIndex": 1, "vendor": "Vendor", "name": "Plugin", "optional": false } ],
+//     "clipPlugins": [ { "trackIndex": 1, "clipId": "1042", "builtin": "lowpass",
+//                        "params": { "frequency": 8000.0 }, "optional": true } ]
 //   }
 //
-// Version 2 adds the EXTERNAL (hosted) plugin state: an external entry may carry
-// `ordinal` (0-based index among the scope's external plugins, chain order; default
-// 0) and `state` (non-empty valid base64 of the plugin state, max 2 MiB decoded).
-// Both are refused in a v1 document; `params` stays built-in only. The writer emits
-// version 2 only when such a field is present, so a built-in-only capture stays
-// byte-identical to the v1 document.
+// Version 2 adds the EXTERNAL (hosted) plugin state and CLIP plugin instances: an
+// external entry may carry `ordinal` (0-based index among the scope's external plugins,
+// chain order; default 0) and `state` (non-empty valid base64 of the plugin state, max
+// 2 MiB decoded). `clipPlugins[]` (v2 ONLY; refused in v1) holds plugins hosted on an
+// AUDIO clip's own plugin list, addressed by `trackIndex` + `clipId` (the clip's
+// `EditItemID` string, stable across save/reopen/move/trim, but NOT split/duplicate/
+// recreate/track move): either a built-in (`builtin` + `params`) or an external plugin
+// (`vendor` + `name` + `ordinal` + `state`). Both are refused in a v1 document;
+// `params` stays built-in only. The writer emits version 2 when clipPlugins exist or an
+// external entry has state / an explicit ordinal, so a built-in-only capture without
+// clip plugins stays byte-identical to the v1 document.
 //
 // Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
 //   * every field except `version` is optional; `version` must be 1 or 2;
@@ -562,6 +569,57 @@ namespace rrs::mixrecipe
         return -1;
     }
 
+    /** True when `refs` (one scope's recipe entries, in recipe order) contains an
+        earlier external entry with the same vendor/name and a lower ordinal. */
+    inline bool hasEarlierSameExternalIdentity (const std::vector<const PluginRef*>& refs,
+                                                const PluginRef& reference)
+    {
+        if (reference.isBuiltin())
+            return false;
+
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (auto* other : refs)
+            if (other != nullptr && ! other->isBuiltin()
+                && other->vendor.trim() == vendor && other->name.trim() == name
+                && other->ordinal.value < reference.ordinal.value)
+                return true;
+
+        return false;
+    }
+
+    /** True when applying these external entries to a scope with `identities` would
+        INSERT a plugin (an unknown identity, or a second instance at the next
+        ordinal): the pure decision both `MixRecipeApply` and the CLI scene pre-scan
+        use to know whether the scanned plugin list is required. Built-ins and
+        already-present identities never need a scan (a conflict/hole is a warning,
+        not an insert). */
+    template <typename Identity>
+    inline bool externalScopeNeedsInsert (const std::vector<const PluginRef*>& refs,
+                                          const std::vector<Identity>& identities)
+    {
+        const auto count = (int) identities.size();
+
+        for (auto* reference : refs)
+        {
+            if (reference == nullptr || reference->isBuiltin())
+                continue;
+
+            if (findExternalExact (identities, *reference) >= 0)
+                continue;
+
+            if (findExternalIdentity (identities, *reference) < 0)
+                return true;
+
+            if (reference->ordinal.value == count
+                && hasEarlierSameExternalIdentity (refs, *reference))
+                return true;
+        }
+
+        return false;
+    }
+
     namespace detail
     {
         inline bool setError (juce::String& error, const juce::String& where,
@@ -898,8 +956,16 @@ namespace rrs::mixrecipe
     /** Serialises a recipe back to compact JSON (the base recipe fields; `scenes[]`
         is a document wrapper and is not included). Used by `captureMixStateAsRecipeJson`
         so a captured snapshot always parses through the same strict parser. */
-    inline juce::String toJson (const Recipe& recipe)
+    inline juce::String toJson (const Recipe& recipeIn)
     {
+        // Normalise a COPY: implicit (unspecified) ordinals are assigned sequentially
+        // per scope before serialising. A v2 document (clipPlugins always force v2)
+        // writes `ordinal` for every external entry, so several hand-built implicit
+        // entries must not all come out as `ordinal: 0` (the strict parser would
+        // reject its own writer's duplicates). `specified` stays untouched.
+        Recipe recipe = recipeIn;
+        assignImplicitOrdinals (recipe);
+
         const auto version = effectiveVersion (recipe);
 
         auto pluginToVar = [version] (const PluginRef& plugin)
@@ -925,15 +991,17 @@ namespace rrs::mixrecipe
                 object->setProperty ("vendor", plugin.vendor);
                 object->setProperty ("name", plugin.name);
 
-                if (plugin.optional)
-                    object->setProperty ("optional", true);
-
                 if (version >= 2)
                     object->setProperty ("ordinal", plugin.ordinal.value);
 
                 if (plugin.state.isNotEmpty())
                     object->setProperty ("state", plugin.state);
             }
+
+            // A built-in clip entry is captured `optional: true` too (missing clip =
+            // warning), so the writer must emit it for BOTH plugin kinds.
+            if (plugin.optional)
+                object->setProperty ("optional", true);
 
             return juce::var (object.get());
         };

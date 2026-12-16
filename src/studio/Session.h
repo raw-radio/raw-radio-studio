@@ -416,9 +416,13 @@ namespace rrs
             non-return track's gain/pan/mute/solo, cue buses (return gain + built-in
             and external plugins), sends, track built-in/external plugins (external
             carry ordinal + base64 state; always `optional`), master built-in/external
-            plugins with parameters/state and track volume automation.
-            A capture without external state/ordinal > 0 stays a v1 document; one
-            with external state (or ordinal > 0) is version 2. An external state over
+            plugins with parameters/state, clip plugins on AUDIO clips (`clipPlugins[]`:
+            built-in effects with live params and external plugins with ordinal + base64
+            state, ALL `optional` — a vanished/moved/recreated clip is a warning in
+            apply, never a dead recipe) and track volume automation.
+            A capture without external state/ordinal > 0 and without clip plugins stays
+            a v1 document; clip plugins and external state/ordinal > 0 are version 2. An
+            external state over
             the 2 MiB recipe cap is omitted with a warning, and an external plugin with
             an empty vendor or name is skipped with a warning, so a capture always
             parses through the strict parser. Known limit: some plugins produce
@@ -1978,7 +1982,7 @@ namespace rrs
         friend struct ExternalPluginStateUndoAction;
 
         /** Applies a clip external plugin state directly (undo/redo path). */
-        bool applyClipPluginStateDirect (int trackIndex, tracktion::EditItemID clipId,
+        bool applyClipPluginStateDirect (tracktion::EditItemID clipId,
                                          tracktion::EditItemID pluginId,
                                          const juce::MemoryBlock& state);
         friend struct ClipPluginStateUndoAction;

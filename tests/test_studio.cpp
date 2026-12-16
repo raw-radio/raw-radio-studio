@@ -9915,3 +9915,100 @@ TEST_CASE ("mix recipe v2: clipPlugins schema, duplicates, writer rule and scan 
         CHECK (reparsed.plugins[0].plugin.ordinal.value == 0);
     }
 }
+
+// C2 review fixes: built-in clip entries may be optional (capture marks ALL clip
+// targets optional), the writer normalises implicit ordinals before emitting a v2
+// document, and the scan predicate shared by apply and the CLI pre-scan.
+TEST_CASE ("mix recipe v2: clipPlugins writer normalises implicit ordinals and scan predicate")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 2;
+    juce::String error;
+
+    // Built-in clip entries accept `optional: true` (see capture).
+    {
+        Recipe parsed;
+        REQUIRE (parse (R"({ "version": 2, "clipPlugins": [
+                    { "trackIndex": 1, "clipId": "c", "builtin": "lowpass",
+                      "optional": true } ] })",
+                        numTracks, parsed, error));
+        REQUIRE (parsed.clipPlugins.size() == 1);
+        CHECK (parsed.clipPlugins[0].plugin.isBuiltin());
+        CHECK (parsed.clipPlugins[0].plugin.optional);
+    }
+
+    // A hand-built Recipe with several implicit external clip entries must not write
+    // duplicate `ordinal: 0` (clipPlugins force v2, where the writer emits ordinal).
+    {
+        Recipe implicit;
+        implicit.version = 2;
+        ClipPluginEntry first;
+        first.trackIndex = 1;
+        first.clipId = "c";
+        first.plugin.vendor = "V";
+        first.plugin.name = "A";
+        ClipPluginEntry second = first;
+        second.plugin.name = "B";
+        implicit.clipPlugins = { first, second };
+
+        const auto json = toJson (implicit);
+        CHECK (json.contains ("\"version\": 2"));
+        CHECK (json.contains ("\"ordinal\": 1"));
+
+        Recipe parsed;
+        REQUIRE (parseScene (json, numTracks, parsed, error));
+        INFO (error.toStdString());
+        REQUIRE (parsed.clipPlugins.size() == 2);
+        CHECK (parsed.clipPlugins[0].plugin.ordinal.value == 0);
+        CHECK (parsed.clipPlugins[1].plugin.ordinal.value == 1);
+        CHECK (parsed.clipPlugins[0].plugin.name == "A");
+        CHECK (parsed.clipPlugins[1].plugin.name == "B");
+    }
+
+    // Shared scan predicate (MixRecipeApply + main.cpp scene pre-scan).
+    {
+        struct Identity
+        {
+            juce::String vendor, name;
+            int index = 0;
+            bool missing = false;
+        };
+
+        PluginRef a;
+        a.vendor = "V";
+        a.name = "A";
+        a.ordinal = 0;
+        PluginRef b;
+        b.vendor = "V";
+        b.name = "B";
+        b.ordinal = 1;
+        std::vector<const PluginRef*> refs { &a, &b };
+
+        CHECK (externalScopeNeedsInsert (refs, std::vector<Identity> {}));
+        CHECK_FALSE (externalScopeNeedsInsert (
+            refs, std::vector<Identity> { { "V", "A", 0, false }, { "V", "B", 1, false } }));
+
+        // [A] + A(0), A(1): the second instance is a planned insert.
+        PluginRef a0;
+        a0.vendor = "V";
+        a0.name = "A";
+        a0.ordinal = 0;
+        PluginRef a1;
+        a1.vendor = "V";
+        a1.name = "A";
+        a1.ordinal = 1;
+        std::vector<const PluginRef*> sameIdentity { &a0, &a1 };
+        CHECK (externalScopeNeedsInsert (
+            sameIdentity, std::vector<Identity> { { "V", "A", 0, false } }));
+        CHECK_FALSE (externalScopeNeedsInsert (
+            std::vector<const PluginRef*> { &a0 },
+            std::vector<Identity> { { "V", "A", 0, false } }));
+
+        // Built-ins and built-in-only clip entries never need a scan.
+        PluginRef builtin;
+        builtin.builtin = "lowpass";
+        CHECK_FALSE (externalScopeNeedsInsert (
+            std::vector<const PluginRef*> { &builtin }, std::vector<Identity> {}));
+    }
+}
