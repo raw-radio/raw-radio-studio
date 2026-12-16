@@ -1454,9 +1454,12 @@ duplicated logic in `planPlugin`; all documented here.
 > assertions**, fast-set 3/3, integration `fx editor slot*` / `fx window*` 6/6 (162 assertions),
 > regression `inserted hosted plugin*` / `plugin presets*` / `mix recipe*` / `clip plugins*`
 > 23/23 (1295), `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` OK [прогон]. **CI (optional,
-> recommended):** `workflow_dispatch` on `main` started (run `49848620280`); at check time
-> `gh run view 49848620280` reported `status: queued`, conclusion empty — **not green / pending**,
-> verify later [gh]. No new spec requirement IDs; `STUDIO_SPEC.md` **1.14.9** is a delivery note.
+> recommended):** run `49848620280` — at check time (`gh run view 49848620280 --json
+> status,conclusion,jobs`) overall `status: in_progress`, conclusion empty; jobs:
+> `build + package (ubuntu-24.04)` completed/success, `build + package (macos-latest)`
+> completed/success, `asan (linux)` in_progress (build instrumented targets) — **not finished /
+> not green as a whole**, verify later [gh]. No new spec requirement IDs; `STUDIO_SPEC.md`
+> **1.14.9** is a delivery note.
 > Owner decisions (closed): source always Track on open; `Embed` is mandatory (returns the editor
 > from the separate window into the FX window); FX window **size** persists between launches (width
 > and height only, position never stored — window centred) via the existing `MainComponent`
@@ -1533,11 +1536,15 @@ duplicated logic in `planPlugin`; all documented here.
 - **State of `~/concerts/concert-2026-12-12`:** untouched by C3 — all 8 scenes remain **v1**, no
   `clipPlugins`, release render untouched; GUI/FX-window layout is application state only
   (`ui.fxWindowWidth`/`Height` in the app settings file), not written into the concert.
-- **Acceptance artifact:** C3 is **not packaged/installed yet** — no C3 `dist/*.dmg` size/sha is
-  recorded in the docs; the installed build is still the C2 artifact (14 477 612 B, sha256
-  `fc636262…`, binary `9a42d7ea…`, §5.4n / `HANDOFF_MIX_MASTERING.md` §1). After the C3 build and
-  install the entry will be recorded there as **installed — awaiting owner acceptance**. Manual
-  checklist — [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md).
+- **Acceptance artifact (2026-12-16):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` —
+  **14 514 040 B**, mtime **2026-12-16 19:44:41**, sha256
+  `a8588d7a6fd9555c2e0f0b29be0e54eb73ae3a3c2a474648c1800bdd65dd9a16`; installed into
+  `/Applications/raw-radio-studio.app` (version **0.1.3**, binary sha256
+  `81ac57060004ef7807b12f097920ae6c34ae71b2c11bc0c3a105a2bf613732e1`, built from code `160867c`;
+  the app was not launched after installation); the previous installed build is kept in
+  `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261216T164449Z/`.
+  **Installed — awaiting owner acceptance** [файл + отчёт]. Manual checklist —
+  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md).
 
 **Known limitations (verified in the code / documented, not fixed):**
 - GUI visual/feel (real VST/AU/LV2 editors, picker UI, focus/blocker, scroll/constrainer, resize) is

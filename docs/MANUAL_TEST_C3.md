@@ -11,9 +11,10 @@
 | Что | Значение |
 |---|---|
 | Приложение | `/Applications/raw-radio-studio.app` (версия **0.1.3**) |
-| Артефакт C3 | **см. `HANDOFF_MIX_MASTERING.md` §1 / заполняется после сборки** (размер, mtime, sha256 dmg и бинаря появятся там после сборки и установки; sha не придумывать) |
+| Артефакт C3 | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 514 040 B**, mtime **2026-12-16 19:44:41**, sha256 `a8588d7a6fd9555c2e0f0b29be0e54eb73ae3a3c2a474648c1800bdd65dd9a16`; бинарь `Contents/MacOS/raw-radio-studio` sha256 `81ac57060004ef7807b12f097920ae6c34ae71b2c11bc0c3a105a2bf613732e1` (сборка из кода `160867c`) |
 | Проверка версии | `raw-radio-studio --version` → `raw-radio-studio 0.1.3  (JUCE 9.0.3, Tracktion Engine 3.5.0)` |
-| Статус | после сборки/установки — **installed — awaiting owner acceptance**; на момент записи в `/Applications` ещё стоит C2-сборка (бинарь sha256 `9a42d7ea…`, §1 `HANDOFF`), в ней C3-окна нет — установите C3-сборку и сверьте sha с `HANDOFF` §1 |
+| Статус | **installed — awaiting owner acceptance** (установлено 2026-12-16; приложение после установки не запускалось) |
+| Откат | `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261216T164449Z/` |
 
 > **Как понять, что установлена именно C3-сборка:** откройте FX на любом треке — в заголовке
 > должны быть сегменты **`Track` | `Clip`** и новый заголовок `FX - TRK n <имя>`; в старой
@@ -36,7 +37,7 @@ mkdir -p "$WORK"
 export APP="/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio"
 "$APP" --version
 shasum -a 256 "$APP"
-# сверить с HANDOFF_MIX_MASTERING.md §1 (C3-сборка; у C2 было 9a42d7eaae4ca13788eb3f0331f0ebb442fb1c7737fcb4272a648e79a95fd2e6)
+# сверить с HANDOFF_MIX_MASTERING.md §1: 81ac57060004ef7807b12f097920ae6c34ae71b2c11bc0c3a105a2bf613732e1
 ```
 
 `--help` у бинаря нет; `"$APP" --open-project` без значения печатает usage. Полный список флагов и
