@@ -27,6 +27,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -82,7 +83,6 @@ int main (int argc, char** argv)
 #include "ui/RoutingListModel.h"
 #include "ui/TrackLaneLayout.h"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -23615,9 +23615,14 @@ TEST_CASE ("clip plugins: a non-catalog plugin counts toward the clip capacity")
     REQUIRE (audioClip != nullptr);
 
     // Tracktion's own "level" node is neither a studio built-in nor a hosted plugin.
-    auto plugin = session.getEdit()->getPluginCache().createNewPlugin ("level", {});
-    REQUIRE (plugin != nullptr);
-    audioClip->getPluginList()->insertPlugin (plugin, -1, nullptr);
+    // The Plugin::Ptr is scoped so it is released BEFORE session.close(): a local
+    // ReferenceCountedObjectPtr surviving the Edit teardown would call decRefCount on
+    // the freed plugin (heap-use-after-free on Linux/ASan).
+    {
+        auto plugin = session.getEdit()->getPluginCache().createNewPlugin ("level", {});
+        REQUIRE (plugin != nullptr);
+        audioClip->getPluginList()->insertPlugin (plugin, -1, nullptr);
+    }
     REQUIRE (session.getClipPluginListSize (track, clip) == 1);
     CHECK (session.getClipPlugins (track, clip).empty());
     CHECK (session.getClipBuiltinPlugins (track, clip).empty());
