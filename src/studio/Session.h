@@ -1459,6 +1459,13 @@ namespace rrs
         bool closeTrackPluginEditorWindow (int trackIndex, int pluginIndex);
         bool closeClipPluginEditorWindow (int trackIndex, int clipIndex, int pluginIndex);
 
+        /** Brings the plugin's separate editor window to the front (restores it
+            if minimised, then `toFront(true)`); does not create a new window.
+            Returns false when no window is open. */
+        bool bringTrackPluginEditorWindowToFront (int trackIndex, int pluginIndex);
+        bool bringClipPluginEditorWindowToFront (int trackIndex, int clipIndex,
+                                                 int pluginIndex);
+
         /** True when the slot currently owns an in-window editor (diagnostic). */
         bool hasEmbeddedPluginEditor() const noexcept   { return embeddedEditor != nullptr; }
 
@@ -2806,6 +2813,8 @@ namespace rrs
         void releaseEmbeddedEditor();
         /** Destroys it only when it belongs to `plugin` (before removing it). */
         void releaseEmbeddedEditorIfOwnedBy (const tracktion::ExternalPlugin& plugin);
+        /** Destroys the in-window editor when it belongs to a clip plugin of `clip`. */
+        void releaseEmbeddedEditorIfOwnedByClip (tracktion::EditItemID clipId);
         /** Shared acquire path: `external` validated by the caller. */
         juce::Component* acquirePluginEditorFor (tracktion::ExternalPlugin& external,
                                                  bool isClip, tracktion::EditItemID clipId,
@@ -2813,6 +2822,14 @@ namespace rrs
         /** Closes/drops the plugin's separate window (returns true when none remains). */
         static bool closePluginEditorWindow (tracktion::ExternalPlugin& external);
         static bool isPluginEditorWindowOpen (const tracktion::ExternalPlugin& external);
+        static bool bringPluginWindowToFront (tracktion::ExternalPlugin& external);
+
+        /** Shared implementation for insertPlugin / insertPluginAtExternalOrdinal:
+            one undo transaction ("Insert plugin") wrapping lazy gain-stage taps
+            and the insert itself. `externalOrdinal >= 0` addresses an external
+            plugin slot (computed after the gain-stage taps exist). */
+        bool insertPluginInternal (int trackIndex, const juce::PluginDescription&,
+                                   int pluginIndex, int externalOrdinal);
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
     };

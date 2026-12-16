@@ -10320,3 +10320,90 @@ TEST_CASE ("fx window: editor host layout (fixed vs resizable)")
     CHECK (minned.containerWidth == 416);
     CHECK (minned.containerHeight == 266);
 }
+
+TEST_CASE ("fx window: title row reserves the control strip on the right (no overlap)")
+{
+    using namespace rrs::fxwin;
+
+    const juce::Rectangle<int> titleArea (14, 14, 972, 36);
+    const auto trackLayout = layoutTitleRow (titleArea, Source::Track);
+    const auto clipLayout = layoutTitleRow (titleArea, Source::Clip);
+
+    // The title text gets the left part; its right edge stops at the control strip.
+    CHECK (trackLayout.titleText.getX() == titleArea.getX());
+    CHECK (trackLayout.titleText.getRight() == titleArea.getRight() - titleRightStripWidth);
+    CHECK (trackLayout.titleText.getRight() <= trackLayout.trackChip.getX());
+    CHECK (trackLayout.titleText.getWidth() > 0);
+
+    // Chips do not jump between Track and Clip (fixed strip / segments stay put).
+    CHECK (trackLayout.trackChip == clipLayout.trackChip);
+    CHECK (trackLayout.clipChip == clipLayout.clipChip);
+    CHECK (trackLayout.clipBox == clipLayout.clipBox);
+    CHECK (trackLayout.counter == clipLayout.counter);
+    CHECK_FALSE (trackLayout.clipControlsVisible);
+    CHECK (clipLayout.clipControlsVisible);
+
+    // Exact geometry inside the right strip, in order: Track, Clip, clipBox, counter.
+    CHECK (trackLayout.trackChip.getX() == titleArea.getRight() - titleRightStripWidth);
+    CHECK (trackLayout.trackChip.getWidth() == titleChipWidth);
+    CHECK (trackLayout.clipChip.getX() == trackLayout.trackChip.getRight() + titleChipGap);
+    CHECK (trackLayout.clipBox.getX() == trackLayout.clipChip.getRight() + titleControlGap);
+    CHECK (trackLayout.clipBox.getWidth() == titleClipBoxWidth);
+    CHECK (trackLayout.counter.getX() == trackLayout.clipBox.getRight() + titleControlGap);
+    CHECK (trackLayout.counter.getRight() == titleArea.getRight());
+    CHECK (trackLayout.counter.getWidth() == titleCounterWidth);
+
+    // Every control sits inside the title row and inside the row's bounds.
+    CHECK (titleArea.contains (trackLayout.trackChip));
+    CHECK (titleArea.contains (trackLayout.clipChip));
+    CHECK (titleArea.contains (trackLayout.clipBox));
+    CHECK (titleArea.contains (trackLayout.counter));
+
+    // Tiny row: never negative widths / never overlaps the title area.
+    const juce::Rectangle<int> tiny (0, 0, 120, 36);
+    const auto tinyLayout = layoutTitleRow (tiny, Source::Clip);
+    CHECK (tinyLayout.titleText.getWidth() == 0);
+    CHECK (tinyLayout.titleText.getRight() <= 0);
+}
+
+TEST_CASE ("fx window: missing plugin releases the editor attempt; picker target is captured")
+{
+    using namespace rrs::fxwin;
+
+    CHECK_FALSE (shouldAttemptEditor (true, false, false));
+    CHECK_FALSE (shouldAttemptEditor (false, true, false));
+    CHECK_FALSE (shouldAttemptEditor (false, false, true));
+    CHECK (shouldAttemptEditor (false, false, false));
+
+    const auto target = makePickerTarget (Source::Clip, 2, "clip-1", 4, "Vocal", "vocal");
+    CHECK (target.valid);
+    CHECK (target.source == Source::Clip);
+    CHECK (target.trackIndex == 2);
+    CHECK (target.clipId == "clip-1");
+    CHECK (target.clipIndex == 4);
+    CHECK (target.title == "Add plugin - Clip \"vocal\"");
+
+    // Captured title/target do not follow later UI changes.
+    auto changed = target;
+    changed.source = Source::Track;
+    changed.clipId.clear();
+    CHECK (target.title == "Add plugin - Clip \"vocal\"");
+
+    // Valid target: error empty; vanished clip / missing track / missing session.
+    CHECK (pickerTargetError (target, true, 3, 4, true).isEmpty());
+    CHECK (pickerTargetError (target, false, 3, 4, true) == "No open session.");
+    CHECK (pickerTargetError (target, true, 2, 4, true) == "No such track.");
+    CHECK (pickerTargetError (target, true, 3, -1, false) == "The clip no longer exists.");
+    CHECK (pickerTargetError (target, true, 3, 4, false) == "The clip no longer exists.");
+
+    const auto trackTarget = makePickerTarget (Source::Track, 1, "ignored", 9, "Vocal", "");
+    CHECK (trackTarget.valid);
+    CHECK (trackTarget.clipId.isEmpty());
+    CHECK (trackTarget.clipIndex == -1);
+    CHECK (trackTarget.title == "Add plugin - TRK 2 Vocal");
+    CHECK (pickerTargetError (trackTarget, true, 3, -1, false).isEmpty());
+
+    const auto missingClipTarget = makePickerTarget (Source::Clip, 1, "", -1, "Vocal", "");
+    CHECK_FALSE (missingClipTarget.valid);
+    CHECK (pickerTargetError (missingClipTarget, true, 3, -1, false) == "No plugin target.");
+}

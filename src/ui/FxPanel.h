@@ -300,10 +300,14 @@ namespace rrs
         // Clip list id -> stable clip id (1-based item id -> index - 1).
         juce::StringArray clipBoxIds;
 
+        // Target captured when the picker opens (Insert never retargets it).
+        fxwin::PickerTarget pickerTarget;
+
         std::unique_ptr<FxPluginPicker> picker;
 
         // Cached layout rectangles (painted chrome).
         juce::Rectangle<int> titleBounds;
+        juce::Rectangle<int> titleTextBounds;
         juce::Rectangle<int> sourceHintBounds;
         juce::Rectangle<int> chainCaptionBounds;
         juce::Rectangle<int> chainListBounds;

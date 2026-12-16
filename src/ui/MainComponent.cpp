@@ -1030,8 +1030,8 @@ namespace rrs
         markerListPanel.setEnabled (! busy);
         pianoRoll.setEnabled (! busy);
         routingPanel.setEnabled (! busy);
-        fxPanel.setEnabled (! busy);
         fxPanel.setLocked (busy);
+        fxPanel.setEnabled (! busy);
         pluginBrowser.setEnabled (! busy);
 
         // Epic 4: keep the arrangement edit actions in step with undo state and

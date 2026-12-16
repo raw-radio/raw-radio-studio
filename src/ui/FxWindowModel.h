@@ -17,6 +17,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include <juce_graphics/juce_graphics.h>
 
 #include <algorithm>
 #include <cmath>
@@ -52,6 +53,18 @@ namespace rrs::fxwin
     constexpr int resizeBorder = 6;
     constexpr int resizeCorner = 12;
     constexpr int clipPluginLimit = 5;
+
+    /** Title-row lanes: the right strip (source chips + clip combo + counter) is
+        reserved at a fixed width, so the title text can never draw underneath it
+        and the chips do not jump between Track and Clip. */
+    constexpr int titleChipWidth = 68;
+    constexpr int titleChipGap = 4;
+    constexpr int titleClipBoxWidth = 240;
+    constexpr int titleControlGap = 8;
+    constexpr int titleCounterWidth = 44;
+    constexpr int titleRightStripWidth = titleCounterWidth + titleControlGap
+                                         + titleClipBoxWidth + titleControlGap
+                                         + titleChipWidth + titleChipGap + titleChipWidth;
 
     struct WindowSize
     {
@@ -100,6 +113,51 @@ namespace rrs::fxwin
         Track,
         Clip
     };
+
+    struct TitleRowLayout
+    {
+        juce::Rectangle<int> titleText;
+        juce::Rectangle<int> trackChip;
+        juce::Rectangle<int> clipChip;
+        juce::Rectangle<int> clipBox;
+        juce::Rectangle<int> counter;
+        bool clipControlsVisible = false;
+    };
+
+    /** Splits the painted title row into the title text area and the right-hand
+        control strip. The strip is removed from the RIGHT of the row (never laid
+        out over the title text). */
+    inline TitleRowLayout layoutTitleRow (juce::Rectangle<int> titleArea, Source source)
+    {
+        TitleRowLayout layout;
+        layout.clipControlsVisible = source == Source::Clip;
+
+        auto row = titleArea;
+
+        if (row.getWidth() <= 0)
+        {
+            layout.titleText = row;
+            return layout;
+        }
+
+        const int stripWidth = std::min (titleRightStripWidth, row.getWidth());
+        auto strip = row.removeFromRight (stripWidth);
+        layout.titleText = row;
+
+        layout.trackChip = strip.removeFromLeft (titleChipWidth)
+                               .withSizeKeepingCentre (titleChipWidth, 24);
+        strip.removeFromLeft (titleChipGap);
+        layout.clipChip = strip.removeFromLeft (titleChipWidth)
+                              .withSizeKeepingCentre (titleChipWidth, 24);
+        strip.removeFromLeft (titleControlGap);
+        layout.clipBox = strip.removeFromLeft (titleClipBoxWidth)
+                             .withSizeKeepingCentre (titleClipBoxWidth, 24);
+        strip.removeFromLeft (titleControlGap);
+        layout.counter = strip.removeFromLeft (titleCounterWidth)
+                             .withSizeKeepingCentre (titleCounterWidth, 18);
+
+        return layout;
+    }
 
     /** `M:SS.s` (minutes unbounded); negatives/NaN clamp to 0. */
     inline juce::String formatClipTime (double seconds)
@@ -476,6 +534,77 @@ namespace rrs::fxwin
                                      bool busy) noexcept
     {
         return hasSelection && ! sourceAtLimitNow && ! busy;
+    }
+
+    /** Whether the selected plugin's editor may be created on this refresh. A
+        missing plugin never creates one; a missing -> available transition (same
+        EditorKey) must not stay blocked by the previous attempt. */
+    inline bool shouldAttemptEditor (bool selectedMissing, bool windowOpen,
+                                     bool alreadyAttempted) noexcept
+    {
+        return ! selectedMissing && ! windowOpen && ! alreadyAttempted;
+    }
+
+    inline juce::String pickerTitle (Source source, int trackIndex,
+                                     const juce::String& trackName,
+                                     const juce::String& clipName);
+
+    /** The insert target captured when the plugin picker opens. The picker is
+        modal but the Session can still change beneath it (a clip disappears, a
+        track is removed), so Insert always goes to the captured target, never to
+        whichever source/track happens to be current when Insert is pressed. */
+    struct PickerTarget
+    {
+        bool valid = false;
+        Source source = Source::Track;
+        int trackIndex = -1;
+        juce::String clipId;
+        int clipIndex = -1;
+        juce::String title;
+    };
+
+    inline PickerTarget makePickerTarget (Source source, int trackIndex,
+                                          const juce::String& clipId, int clipIndex,
+                                          const juce::String& trackName,
+                                          const juce::String& clipName)
+    {
+        PickerTarget target;
+        target.source = source;
+        target.trackIndex = trackIndex;
+        target.clipId = source == Source::Clip ? clipId : juce::String();
+        target.clipIndex = source == Source::Clip ? clipIndex : -1;
+        target.valid = trackIndex >= 0
+                       && (source == Source::Track
+                           || (source == Source::Clip && clipId.isNotEmpty()));
+        target.title = pickerTitle (source, trackIndex, trackName, clipName);
+        return target;
+    }
+
+    /** Validates a captured picker target against the CURRENT session. An empty
+        result means the insert may proceed (Clip uses `resolvedClipIndex`). */
+    inline juce::String pickerTargetError (const PickerTarget& target, bool hasSession,
+                                           int numTracks, int resolvedClipIndex,
+                                           bool resolvedClipIsAudio)
+    {
+        if (! hasSession)
+            return "No open session.";
+
+        if (! target.valid)
+            return "No plugin target.";
+
+        if (target.trackIndex < 0 || target.trackIndex >= numTracks)
+            return "No such track.";
+
+        if (target.source == Source::Clip)
+        {
+            if (target.clipId.isEmpty())
+                return "No audio clip selected.";
+
+            if (resolvedClipIndex < 0 || ! resolvedClipIsAudio)
+                return "The clip no longer exists.";
+        }
+
+        return {};
     }
 
     inline juce::String pickerTitle (Source source, int trackIndex,

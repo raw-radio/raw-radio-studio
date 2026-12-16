@@ -68,7 +68,18 @@ namespace rrs
     class StudioUIBehaviour final : public tracktion::UIBehaviour
     {
     public:
+        /** @param headlessWindow  tests/headless engines (`AudioEngine(false)`)
+            create an off-screen in-process window Component instead of a real
+            top-level DocumentWindow, so plugin-editor window tests never need a
+            display server (Linux CI / SSH) while ownership and close semantics
+            stay the real Tracktion `PluginWindowState` path. */
+        explicit StudioUIBehaviour (bool headlessWindow = false)
+            : useHeadlessWindow (headlessWindow) {}
+
         std::unique_ptr<juce::Component> createPluginWindow (tracktion::PluginWindowState&) override;
+
+    private:
+        bool useHeadlessWindow = false;
     };
 
     /** Wraps the Tracktion Engine and the audio device lifecycle. */

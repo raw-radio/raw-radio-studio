@@ -16,9 +16,6 @@ namespace rrs
 
     namespace
     {
-        constexpr int sourceChipWidth = 68;
-        constexpr int clipBoxWidth = 240;
-        constexpr int counterWidth = 44;
         constexpr int openInWindowWidth = 124;
         constexpr int editorButtonGap = 8;
 
@@ -760,6 +757,9 @@ namespace rrs
         if (trackIndex == newTrackIndex)
             return;
 
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
+
         trackIndex = newTrackIndex;
         selectedRow = -1;
         forcedSelectionRow = -2;
@@ -781,6 +781,7 @@ namespace rrs
         releaseEditorNow();
         clearParameterRows();
         closePicker();
+        pickerTarget = {};
         setStatus (juce::String(), false);
     }
 
@@ -1186,6 +1187,9 @@ namespace rrs
         if (newClipId == clipId)
             return;
 
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
+
         clipId = newClipId;
         clipIndex = session.findClipIndexById (trackIndex, clipId);
         selectedRow = -1;
@@ -1200,6 +1204,9 @@ namespace rrs
     {
         if (newSource == source)
             return;
+
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
 
         source = newSource;
         selectedRow = -1;
@@ -1479,12 +1486,14 @@ namespace rrs
 
         if (entry->missing)
         {
-            // A missing plugin never creates or tries to create an editor.
+            // A missing plugin never creates or tries to create an editor; clear
+            // the attempt flag so a missing -> available transition (same key)
+            // loads the editor on the next refresh.
             if (embeddedEditor != nullptr || session.hasEmbeddedPluginEditor())
                 releaseEditorNow();
 
             editorKey = key;
-            editorAttempted = true;
+            editorAttempted = false;
             editorFailed = false;
             editorErrorText.clear();
             editorHadComponent = false;
@@ -1531,7 +1540,8 @@ namespace rrs
             editorKey = key;
         }
 
-        if (embeddedEditor == nullptr && ! editorAttempted)
+        if (embeddedEditor == nullptr
+            && fxwin::shouldAttemptEditor (false, windowOpen, editorAttempted))
         {
             juce::String error;
             juce::Component* created = nullptr;
@@ -1706,12 +1716,20 @@ namespace rrs
             if (picker != nullptr && picker->isVisible())
                 closePicker();
 
-            const bool focusedEditor = ownsEmbeddedEditorFocus();
+            // Move the keyboard focus OFF the foreign editor explicitly (some
+            // plugins ignore setEnabled(false)) and hand it to the blocker so no
+            // transport key reaches the plugin while a render owns the Edit.
+            if (auto* editor = embeddedEditor.getComponent())
+            {
+                auto* focused = juce::Component::getCurrentlyFocusedComponent();
+
+                if (focused != nullptr && (focused == editor || editor->isParentOf (focused)))
+                    focused->giveAwayKeyboardFocus();
+            }
+
             editorBlocker.setVisible (true);
             editorBlocker.toFront (false);
-
-            if (focusedEditor)
-                editorBlocker.grabKeyboardFocus();
+            editorBlocker.grabKeyboardFocus();
         }
         else
         {
@@ -1940,16 +1958,17 @@ namespace rrs
         if (selected == nullptr || selected->builtin || selected->missing)
             return;
 
-        const bool reopened = source == fxwin::Source::Track
-                                  ? session.showPluginEditor (trackIndex, selected->index)
-                                  : (isClipResolved()
-                                         ? session.showClipPluginEditor (trackIndex, clipIndex,
-                                                                         selected->index)
-                                         : false);
+        const bool raised = source == fxwin::Source::Track
+                                ? session.bringTrackPluginEditorWindowToFront (trackIndex,
+                                                                                selected->index)
+                                : (isClipResolved()
+                                       ? session.bringClipPluginEditorWindowToFront (
+                                             trackIndex, clipIndex, selected->index)
+                                       : false);
 
-        if (! reopened)
+        if (! raised)
         {
-            const juce::String message = "Could not open the plugin editor.";
+            const juce::String message = "Could not bring the plugin editor to front.";
             setStatus (message, true);
 
             if (onNotice != nullptr)
@@ -2046,10 +2065,19 @@ namespace rrs
         if (fxwin::sourceAtLimit (source, count))
             return;
 
-        const auto title = fxwin::pickerTitle (source, trackIndex, session.getTrackName (trackIndex),
-                                               selectedClipName());
+        const auto target = fxwin::makePickerTarget (source, trackIndex,
+                                                     source == fxwin::Source::Clip ? clipId
+                                                                                   : juce::String(),
+                                                     source == fxwin::Source::Clip ? clipIndex : -1,
+                                                     session.getTrackName (trackIndex),
+                                                     selectedClipName());
+
+        if (! target.valid)
+            return;
+
+        pickerTarget = target;
         picker->setBounds (getLocalBounds());
-        picker->open (title);
+        picker->open (target.title);
         picker->toFront (true);
     }
 
@@ -2057,6 +2085,8 @@ namespace rrs
     {
         if (picker != nullptr)
             picker->close();
+
+        pickerTarget = {};
     }
 
     juce::String FxPanel::insertPluginFromPicker (const juce::PluginDescription& description)
@@ -2064,25 +2094,43 @@ namespace rrs
         if (session.getEdit() == nullptr)
             return "No open session.";
 
-        if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
-            return "No such track.";
+        // Insert into the target captured when the picker opened; never into
+        // whichever source/track happens to be selected when Insert is pressed.
+        const auto target = pickerTarget;
+
+        if (! target.valid)
+            return "No plugin target.";
+
+        int resolvedClipIndex = -1;
+        bool resolvedClipIsAudio = false;
+
+        if (target.source == fxwin::Source::Clip)
+        {
+            resolvedClipIndex = session.findClipIndexById (target.trackIndex, target.clipId);
+            resolvedClipIsAudio = resolvedClipIndex >= 0
+                                  && session.isAudioClip (target.trackIndex, resolvedClipIndex);
+        }
+
+        if (auto targetError = fxwin::pickerTargetError (target, session.getEdit() != nullptr,
+                                                         session.getNumAudioTracks(),
+                                                         resolvedClipIndex, resolvedClipIsAudio);
+            targetError.isNotEmpty())
+            return targetError;
 
         juce::String error;
         bool inserted = false;
 
-        if (source == fxwin::Source::Track)
+        if (target.source == fxwin::Source::Track)
         {
-            inserted = session.insertPlugin (trackIndex, description, -1);
+            inserted = session.insertPlugin (target.trackIndex, description, -1);
 
             if (! inserted)
                 error = session.getLastError();
         }
         else
         {
-            if (! isClipResolved())
-                return "No audio clip selected.";
-
-            inserted = session.insertClipPlugin (trackIndex, clipIndex, description, error);
+            inserted = session.insertClipPlugin (target.trackIndex, resolvedClipIndex,
+                                                 description, error);
 
             if (! inserted && error.isEmpty())
                 error = session.getLastError();
@@ -2097,8 +2145,22 @@ namespace rrs
         }
 
         closePicker();
-        forcedSelectionRow = 1000000;
-        refresh();
+
+        const bool stillShowingTarget = source == target.source
+                                        && trackIndex == target.trackIndex
+                                        && (source == fxwin::Source::Track
+                                            || clipId == target.clipId);
+
+        if (stillShowingTarget)
+        {
+            forcedSelectionRow = 1000000;
+            refresh();
+        }
+        else
+        {
+            refresh();
+        }
+
         setStatus (fxwin::addedStatus (
                        fxwin::externalLabel (description.manufacturerName, description.name)),
                    false);
@@ -2119,6 +2181,9 @@ namespace rrs
 
         if (! hasEdit || ! hasTrack)
         {
+            if (picker != nullptr && picker->isVisible())
+                closePicker();
+
             releaseEditorNow();
             clearParameterRows();
             entries.clear();
@@ -2152,6 +2217,9 @@ namespace rrs
                 {
                     // The clip disappeared under the Clip source: never keep a dead
                     // Clip selected — switch to Track and report it.
+                    if (picker != nullptr && picker->isVisible())
+                        closePicker();
+
                     source = fxwin::Source::Track;
                     clipId.clear();
                     clipIndex = -1;
@@ -2264,7 +2332,7 @@ namespace rrs
 
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
-        g.drawText (titleText, titleBounds, juce::Justification::centredLeft, true);
+        g.drawText (titleText, titleTextBounds, juce::Justification::centredLeft, true);
 
         const bool hasEdit = session.getEdit() != nullptr;
         const bool hasTrack = hasEdit && trackIndex >= 0
@@ -2440,23 +2508,16 @@ namespace rrs
         auto area = getLocalBounds().reduced (14);
         titleBounds = area.removeFromTop (fxwin::titleHeight);
 
-        // Title row: source chips + clip combo + counter, anchored in fixed slots
-        // (the chips do not jump when Clip controls appear/disappear).
+        // Title row: source chips + clip combo + counter live in the right strip;
+        // the strip is removed from the row's RIGHT edge so the painted title can
+        // never run underneath the controls.
         {
-            auto row = titleBounds;
-            row.removeFromRight (counterWidth + 8 + clipBoxWidth + 8 + sourceChipWidth
-                                 + 4 + sourceChipWidth);
-            trackChip.setBounds (row.removeFromLeft (sourceChipWidth).withSizeKeepingCentre (
-                sourceChipWidth, 24));
-            row.removeFromLeft (4);
-            clipChip.setBounds (row.removeFromLeft (sourceChipWidth).withSizeKeepingCentre (
-                sourceChipWidth, 24));
-            row.removeFromLeft (8);
-            clipBox.setBounds (row.removeFromLeft (clipBoxWidth).withSizeKeepingCentre (clipBoxWidth,
-                                                                                        24));
-            row.removeFromLeft (8);
-            counterBounds = row.removeFromLeft (counterWidth).withSizeKeepingCentre (counterWidth,
-                                                                                     18);
+            const auto layout = fxwin::layoutTitleRow (titleBounds, source);
+            titleTextBounds = layout.titleText;
+            trackChip.setBounds (layout.trackChip);
+            clipChip.setBounds (layout.clipChip);
+            clipBox.setBounds (layout.clipBox);
+            counterBounds = layout.counter;
         }
 
         auto bottom = area.removeFromBottom (fxwin::bottomZoneHeight);

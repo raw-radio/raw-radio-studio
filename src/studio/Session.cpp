@@ -5854,8 +5854,7 @@ namespace rrs
             return false;
 
         // C3: an in-window editor on this clip's plugin must not outlive the clip.
-        if (embeddedEditor != nullptr && embeddedIsClip && embeddedClipId == clip->itemID)
-            releaseEmbeddedEditor();
+        releaseEmbeddedEditorIfOwnedByClip (clip->itemID);
 
         edit->getUndoManager().beginNewTransaction ("Delete clip");
         clip->removeFromParent();
@@ -5932,7 +5931,10 @@ namespace rrs
             edit->getUndoManager().beginNewTransaction ("Loop clip");
 
             for (auto* copy : copies)
+            {
+                releaseEmbeddedEditorIfOwnedByClip (copy->itemID);
                 copy->removeFromParent();
+            }
 
             root->state.removeProperty (idLoopCount, &edit->getUndoManager());
 
@@ -5957,7 +5959,10 @@ namespace rrs
                     staleCopies.add (candidate);
 
             for (auto* copy : staleCopies)
+            {
+                releaseEmbeddedEditorIfOwnedByClip (copy->itemID);
                 copy->removeFromParent();
+            }
         }
 
         auto nextStart = root->getPosition().time.getEnd();
@@ -6352,8 +6357,7 @@ namespace rrs
 
         // Replace the clip with one referencing the new file (the original file
         // stays on disk untouched).
-        if (embeddedEditor != nullptr && embeddedIsClip && embeddedClipId == clip->itemID)
-            releaseEmbeddedEditor();
+        releaseEmbeddedEditorIfOwnedByClip (clip->itemID);
 
         edit->getUndoManager().beginNewTransaction ("Time-stretch clip");
 
@@ -8709,6 +8713,12 @@ namespace rrs
             releaseEmbeddedEditor();
     }
 
+    void Session::releaseEmbeddedEditorIfOwnedByClip (te::EditItemID clipId)
+    {
+        if (embeddedEditor != nullptr && embeddedIsClip && embeddedClipId == clipId)
+            releaseEmbeddedEditor();
+    }
+
     bool Session::isPluginEditorWindowOpen (const te::ExternalPlugin& external)
     {
         auto* windowState = external.windowState.get();
@@ -8716,6 +8726,24 @@ namespace rrs
         if (windowState == nullptr)
             return false;
 
+        return windowState->isWindowShowing() || windowState->pluginWindow != nullptr;
+    }
+
+    bool Session::bringPluginWindowToFront (te::ExternalPlugin& external)
+    {
+        auto* windowState = external.windowState.get();
+
+        if (windowState == nullptr || windowState->pluginWindow == nullptr)
+            return false;
+
+        auto* window = windowState->pluginWindow.get();
+
+        if (auto* documentWindow = dynamic_cast<juce::DocumentWindow*> (window))
+            if (documentWindow->isMinimised())
+                documentWindow->setMinimised (false);
+
+        window->setVisible (true);
+        window->toFront (true);
         return windowState->isWindowShowing() || windowState->pluginWindow != nullptr;
     }
 
@@ -8873,6 +8901,21 @@ namespace rrs
         auto* clip = audioClipAt (trackIndex, clipIndex);
         auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
         return external != nullptr && closePluginEditorWindow (*external);
+    }
+
+    bool Session::bringTrackPluginEditorWindowToFront (int trackIndex, int pluginIndex)
+    {
+        auto* track = getTrack (trackIndex);
+        auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
+        return external != nullptr && bringPluginWindowToFront (*external);
+    }
+
+    bool Session::bringClipPluginEditorWindowToFront (int trackIndex, int clipIndex,
+                                                      int pluginIndex)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+        return external != nullptr && bringPluginWindowToFront (*external);
     }
 
     std::vector<Session::BuiltinPluginInfo> Session::getClipBuiltinPlugins (int trackIndex,
@@ -9148,7 +9191,8 @@ namespace rrs
         return false;
     }
 
-    bool Session::insertPlugin (int trackIndex, const juce::PluginDescription& description, int pluginIndex)
+    bool Session::insertPluginInternal (int trackIndex, const juce::PluginDescription& description,
+                                        int pluginIndex, int externalOrdinal)
     {
         auto* track = getTrack (trackIndex);
 
@@ -9201,10 +9245,42 @@ namespace rrs
             }
         }
 
+        // ONE undo step: lazy gain-stage taps created below and the insert itself
+        // both belong to this transaction (the taps count as part of the insert,
+        // never as a stray untracked edit).
+        edit->getUndoManager().beginNewTransaction ("Insert plugin");
+
         // R4: user FX must live in the FX zone — after the pre-FX tap and BEFORE
         // the post-FX makeup/fader, otherwise the FX/F meters lie and the FX would
         // not follow the fader.
         ensureTrackGainStagePlugins();
+
+        int requestedIndex = pluginIndex;
+
+        if (requestedIndex < 0 && externalOrdinal >= 0)
+        {
+            // Positional external insert (recipes/scenes): resolved AFTER the
+            // gain-stage taps exist so the full-list index is stable.
+            int seen = 0;
+            int position = 0;
+            requestedIndex = -1;
+
+            for (auto* existing : track->pluginList)
+            {
+                if (dynamic_cast<te::ExternalPlugin*> (existing) != nullptr)
+                {
+                    if (seen == externalOrdinal)
+                    {
+                        requestedIndex = position;
+                        break;
+                    }
+
+                    ++seen;
+                }
+
+                ++position;
+            }
+        }
 
         {
             auto* pre = findGainStagePlugin (trackIndex, 0);
@@ -9216,27 +9292,28 @@ namespace rrs
             {
                 const int upper = track->pluginList.indexOf (post);
                 pluginIndex = rrs::gainstage::fxInsertIndex (lower, upper,
-                                                             pluginIndex < 0 ? upper : pluginIndex);
+                                                             requestedIndex < 0 ? upper
+                                                                                : requestedIndex);
             }
             else if (faderTap != nullptr)
             {
                 const int upper = track->pluginList.indexOf (faderTap);
                 pluginIndex = rrs::gainstage::fxInsertIndex (lower, upper,
-                                                             pluginIndex < 0 ? upper : pluginIndex);
+                                                             requestedIndex < 0 ? upper
+                                                                                : requestedIndex);
             }
             else
             {
                 // ensureTrackGainStagePlugins skipped (recording/render): never
                 // clamp blindly to the end; keep the request, bounded by the list.
                 pluginIndex = juce::jlimit (0, track->pluginList.size(),
-                                            pluginIndex < 0 ? track->pluginList.size()
-                                                            : pluginIndex);
+                                            requestedIndex < 0 ? track->pluginList.size()
+                                                               : requestedIndex);
                 std::cerr << "[gain-stage] taps missing; inserting FX without zone clamp"
                           << std::endl;
             }
         }
 
-        edit->getUndoManager().beginNewTransaction ("Insert plugin");
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
         edit->restartPlayback();
@@ -9246,43 +9323,16 @@ namespace rrs
         return true;
     }
 
+    bool Session::insertPlugin (int trackIndex, const juce::PluginDescription& description, int pluginIndex)
+    {
+        return insertPluginInternal (trackIndex, description, pluginIndex, -1);
+    }
+
     bool Session::insertPluginAtExternalOrdinal (int trackIndex,
                                                  const juce::PluginDescription& description,
                                                  int externalOrdinal)
     {
-        auto* track = getTrack (trackIndex);
-
-        if (edit == nullptr || track == nullptr)
-        {
-            lastError = "No such track.";
-            return false;
-        }
-
-        // Insert the gain-stage taps first so the computed full-list index is stable
-        // when `insertPlugin` runs (its own ensure call then becomes a no-op).
-        ensureTrackGainStagePlugins();
-
-        int fullIndex = -1;
-        int seen = 0;
-        int position = 0;
-
-        for (auto* plugin : track->pluginList)
-        {
-            if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
-            {
-                if (seen == externalOrdinal)
-                {
-                    fullIndex = position;
-                    break;
-                }
-
-                ++seen;
-            }
-
-            ++position;
-        }
-
-        return insertPlugin (trackIndex, description, fullIndex);
+        return insertPluginInternal (trackIndex, description, -1, externalOrdinal);
     }
 
     bool Session::removePlugin (int trackIndex, int pluginIndex)
@@ -10567,6 +10617,9 @@ namespace rrs
             return false;
         }
 
+        // C3: the cue-return track is an ordinary audio track whose pluginList can
+        // host an embedded FX editor — drop it before the track (and plugins) go.
+        releaseEmbeddedEditor();
         edit->deleteTrack (returns[(size_t) cueIndex].track);
         edit->restartPlayback();
         save();
@@ -14273,7 +14326,10 @@ namespace rrs
 
             for (auto* clip : toRemove)
                 if (clip != nullptr)
+                {
+                    releaseEmbeddedEditorIfOwnedByClip (clip->itemID);
                     clip->removeFromParent();
+                }
 
             const te::ClipPosition position { { te::TimePosition(),
                                                 te::TimeDuration::fromSeconds (lengthSeconds) }, {} };
