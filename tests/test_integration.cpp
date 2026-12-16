@@ -20698,3 +20698,510 @@ TEST_CASE ("mix scenes: Markup panel scene actions store, apply, copy and paste 
 
     session.close();
 }
+
+//==============================================================================
+// Mix recipe v2 — external (hosted) plugin state in the recipe, scenes, undo and
+// region-render restore. Uses the deterministic TestGainPlugin above (state = 4-byte
+// gain float), so every assertion is exact without a VST3 installed.
+namespace
+{
+    juce::PluginDescription testGainDescription()
+    {
+        juce::PluginDescription desc;
+        desc.name = "RRS Test Gain";
+        desc.pluginFormatName = "VST3";
+        desc.fileOrIdentifier = "rrs_test_gain";
+        desc.manufacturerName = "RAW Radio";
+        desc.descriptiveName = "Deterministic gain for the hosting tests";
+        desc.numInputChannels = 2;
+        desc.numOutputChannels = 2;
+        desc.isInstrument = false;
+        return desc;
+    }
+
+    void installTestGainHost (AudioEngine& audio)
+    {
+        auto& pm = audio.engine().getPluginManager();
+        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
+                                      juce::String&) -> std::unique_ptr<juce::AudioPluginInstance>
+        {
+            if (d.name == "RRS Test Gain")
+                return std::make_unique<TestGainPlugin>();
+
+            return nullptr;
+        };
+        pm.knownPluginList.addType (testGainDescription());
+    }
+
+    juce::MemoryBlock gainStateBlock (float gain)
+    {
+        juce::MemoryBlock block;
+        block.replaceAll (&gain, sizeof (gain));
+        return block;
+    }
+
+    juce::String gainStateBase64 (float gain)
+    {
+        return rrs::mixrecipe::encodePluginStateBase64 (gainStateBlock (gain));
+    }
+
+    float gainFromBlock (const juce::MemoryBlock& block)
+    {
+        if (block.getSize() != sizeof (float))
+            return -1.0f;
+
+        float gain = 0.0f;
+        std::memcpy (&gain, block.getData(), sizeof (gain));
+        return gain;
+    }
+
+    TestGainPlugin* trackGainInstance (Session& session, int trackIndex, int pluginIndex)
+    {
+        auto* track = session.getTrack (trackIndex);
+
+        if (track == nullptr || pluginIndex < 0)
+            return nullptr;
+
+        int seen = 0;
+
+        for (auto* plugin : track->pluginList)
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                if (seen++ == pluginIndex)
+                {
+                    external->initialiseFully();
+                    return dynamic_cast<TestGainPlugin*> (external->getAudioPluginInstance());
+                }
+
+        return nullptr;
+    }
+
+    TestGainPlugin* masterGainInstance (Session& session, int pluginIndex)
+    {
+        if (session.getEdit() == nullptr || pluginIndex < 0)
+            return nullptr;
+
+        int seen = 0;
+
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+        {
+            if (plugin == nullptr)
+                continue;
+
+            const auto type = plugin->getPluginType();
+
+            if (type == rrs::MonitorLimiterPlugin::xmlTypeName
+                || type == te::LevelMeterPlugin::xmlTypeName)
+                continue;
+
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                if (seen++ == pluginIndex)
+                {
+                    external->initialiseFully();
+                    return dynamic_cast<TestGainPlugin*> (external->getAudioPluginInstance());
+                }
+        }
+
+        return nullptr;
+    }
+
+    juce::String externalStateRecipe (int trackIndex, const juce::String& stateB64,
+                                      bool optional = false)
+    {
+        return juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+               + juce::String (trackIndex + 1)
+               + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Gain\""
+                 ", \"ordinal\": 0, \"optional\": "
+               + (optional ? "true" : "false") + ", \"state\": \"" + stateB64
+               + "\" } ] }";
+    }
+
+    juce::String masterStateRecipe (const juce::String& stateB64)
+    {
+        return juce::String ("{ \"version\": 2, \"masterPlugins\": [ { "
+                             "\"vendor\": \"RAW Radio\", \"name\": \"RRS Test Gain\""
+                             ", \"ordinal\": 0, \"state\": \"")
+               + stateB64 + "\" } ] }";
+    }
+}
+
+TEST_CASE ("mix recipe v2: external plugin state is captured, applied, undone and reopened")
+{
+    auto dir = scratchDirectory ("external-state-core");
+    const auto editFile = dir.getChildFile ("External.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    juce::String error;
+
+    // A built-in-only capture stays a v1 document.
+    {
+        juce::String builtinCapture;
+        REQUIRE (session.captureMixStateAsRecipeJson (builtinCapture, error));
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (builtinCapture, session.getNumAudioTracks(),
+                                             parsed, error));
+        CHECK (parsed.version == 1);
+        CHECK_FALSE (builtinCapture.contains ("\"state\""));
+    }
+
+    installTestGainHost (audio);
+    REQUIRE (session.insertPlugin (trackIndex, testGainDescription(), -1));
+    auto* instance = trackGainInstance (session, trackIndex, 0);
+    REQUIRE (instance != nullptr);
+
+    // Session API: set a deterministic state (gain 0.5).
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.5f), error));
+    INFO (error.toStdString());
+    CHECK (instance->gain == doctest::Approx (0.5f));
+
+    const auto identities = session.getTrackPlugins (trackIndex);
+    REQUIRE (identities.size() == 1);
+    CHECK (identities[0].index == 0);
+    CHECK (identities[0].vendor == "RAW Radio");
+    CHECK (identities[0].name == "RRS Test Gain");
+    CHECK_FALSE (identities[0].missing);
+
+    // Capture with an external plugin: version 2 + ordinal + state.
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    INFO (captured.toStdString());
+    CHECK (captured.contains ("\"version\": 2"));
+    CHECK (captured.contains ("\"state\""));
+
+    {
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), parsed,
+                                             error));
+        REQUIRE (parsed.plugins.size() == 1);
+        CHECK (parsed.plugins[0].trackIndex == trackIndex + 1);
+        CHECK (parsed.plugins[0].plugin.vendor == "RAW Radio");
+        CHECK (parsed.plugins[0].plugin.name == "RRS Test Gain");
+        CHECK (parsed.plugins[0].plugin.ordinal == 0);
+        CHECK (parsed.plugins[0].plugin.optional);
+        CHECK (parsed.plugins[0].plugin.state.isNotEmpty());
+    }
+
+    // Mutate, then apply the captured scene: the external state comes back and the
+    // plugin is never duplicated (one save for the recipe).
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (1.0f), error));
+    CHECK (instance->gain == doctest::Approx (1.0f));
+
+    const auto savesBeforeApply = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyMixRecipeJsonToSession (captured, error, /*persist*/ true));
+    INFO (error.toStdString());
+    CHECK (instance->gain == doctest::Approx (0.5f));
+    CHECK (session.getNumPlugins (trackIndex) == 1);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeApply + 1);
+
+    // Re-applying the same scene: no duplicate and ONE save for the recipe, never
+    // one extra save per equal plugin state (the equal state is a Session no-op).
+    const auto savesBeforeAgain = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyMixRecipeJsonToSession (captured, error, /*persist*/ true));
+    CHECK (session.getNumPlugins (trackIndex) == 1);
+    CHECK (instance->gain == doctest::Approx (0.5f));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeAgain + 1);
+
+    // Changing the state through a recipe is ONE undo transaction; undo/redo return it.
+    const auto recipeOne = externalStateRecipe (trackIndex, gainStateBase64 (1.0f));
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeOne, error, /*persist*/ true));
+    INFO (error.toStdString());
+    CHECK (instance->gain == doctest::Approx (1.0f));
+    CHECK (session.getUndoDescription() == "Set external plugin state");
+
+    REQUIRE (session.undo());
+    CHECK (instance->gain == doctest::Approx (0.5f));
+    REQUIRE (session.redo());
+    CHECK (instance->gain == doctest::Approx (1.0f));
+
+    // Transient apply (persist=false) changes the live state and writes NOTHING.
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto sizeBefore = editFile.getSize();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+
+    const auto recipeHalf = externalStateRecipe (trackIndex, gainStateBase64 (0.5f));
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeHalf, error, /*persist*/ false));
+    CHECK (instance->gain == doctest::Approx (0.5f));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getSize() == sizeBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+
+    // Persist + reopen keeps the external state.
+    const auto recipeQuarter = externalStateRecipe (trackIndex, gainStateBase64 (0.25f));
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeQuarter, error, /*persist*/ true));
+    CHECK (instance->gain == doctest::Approx (0.25f));
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getNumPlugins (trackIndex) == 1);
+    auto* reopenedInstance = trackGainInstance (reopened, trackIndex, 0);
+    REQUIRE (reopenedInstance != nullptr);
+    CHECK (reopenedInstance->gain == doctest::Approx (0.25f));
+
+    juce::MemoryBlock reopenedState;
+    REQUIRE (reopened.getExternalPluginState (trackIndex, 0, reopenedState, error));
+    CHECK (gainFromBlock (reopenedState) == doctest::Approx (0.25f));
+    reopened.close();
+}
+
+TEST_CASE ("mix recipe v2: external state on a bus return and the master; missing plugin policy")
+{
+    auto dir = scratchDirectory ("external-state-bus-master");
+    const auto editFile = dir.getChildFile ("BusMaster.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    installTestGainHost (audio);
+    juce::String error;
+
+    // --- bus return external plugin via the recipe ----------------------------
+    const auto halfB64 = gainStateBase64 (0.5f);
+    const auto busRecipe = juce::String (
+        "{ \"version\": 2, \"buses\": [ { \"name\": \"Space\", \"returnGainDb\": -3.0, "
+        "\"plugins\": [ { \"vendor\": \"RAW Radio\", \"name\": \"RRS Test Gain\", "
+        "\"ordinal\": 0, \"state\": \"")
+        + halfB64 + "\" } ] } ] }";
+
+    REQUIRE (session.applyMixRecipeJsonToSession (busRecipe, error, true));
+    INFO (error.toStdString());
+    REQUIRE (session.getNumCueMixes() == 1);
+    const auto cue = session.getCueMix (0);
+    const int returnTrack = cue.returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+    REQUIRE (session.getTrackPlugins (returnTrack).size() == 1);
+
+    auto* busInstance = trackGainInstance (session, returnTrack, 0);
+    REQUIRE (busInstance != nullptr);
+    CHECK (busInstance->gain == doctest::Approx (0.5f));
+
+    juce::MemoryBlock busState;
+    REQUIRE (session.getExternalPluginState (returnTrack, 0, busState, error));
+    CHECK (gainFromBlock (busState) == doctest::Approx (0.5f));
+
+    // --- master external plugin via the recipe (before the monitor limiter) ---
+    const auto masterRecipe = masterStateRecipe (gainStateBase64 (0.25f));
+    REQUIRE (session.applyMixRecipeJsonToSession (masterRecipe, error, true));
+    INFO (error.toStdString());
+    REQUIRE (session.getMasterPlugins().size() == 1);
+    CHECK (session.getMasterPlugins()[0].index == 0);
+    CHECK_FALSE (session.getMasterPlugins()[0].missing);
+
+    auto* masterInstance = masterGainInstance (session, 0);
+    REQUIRE (masterInstance != nullptr);
+    CHECK (masterInstance->gain == doctest::Approx (0.25f));
+
+    juce::MemoryBlock masterState;
+    REQUIRE (session.getMasterPluginState (0, masterState, error));
+    CHECK (gainFromBlock (masterState) == doctest::Approx (0.25f));
+
+    {
+        auto& masterList = session.getEdit()->getMasterPluginList();
+        int externalPos = -1;
+        int limiterPos = -1;
+        int pos = 0;
+
+        for (auto* plugin : masterList)
+        {
+            if (plugin != nullptr)
+            {
+                if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr)
+                    externalPos = pos;
+                else if (plugin->getPluginType() == rrs::MonitorLimiterPlugin::xmlTypeName)
+                    limiterPos = pos;
+            }
+
+            ++pos;
+        }
+
+        CHECK (externalPos >= 0);
+        CHECK (limiterPos >= 0);
+        CHECK (externalPos < limiterPos);
+    }
+
+    // Re-applying the master state recipe is idempotent: no duplicate, exactly the
+    // recipe's one save (an equal state is a Session no-op).
+    const auto savesBeforeMasterAgain = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyMixRecipeJsonToSession (masterRecipe, error, true));
+    CHECK (session.getMasterPlugins().size() == 1);
+    CHECK (masterInstance->gain == doctest::Approx (0.25f));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeMasterAgain + 1);
+
+    // Master state change is undoable too.
+    REQUIRE (session.applyMixRecipeJsonToSession (masterStateRecipe (halfB64), error, true));
+    CHECK (masterInstance->gain == doctest::Approx (0.5f));
+    REQUIRE (session.undo());
+    CHECK (masterInstance->gain == doctest::Approx (0.25f));
+    REQUIRE (session.redo());
+    CHECK (masterInstance->gain == doctest::Approx (0.5f));
+
+    // --- a MISSING optional plugin is a warning; the mix still applies ---------
+    const auto optionalJson = juce::String (
+        "{ \"version\": 2, \"tracks\": [ { \"index\": ")
+        + juce::String (trackIndex + 1)
+        + ", \"gainDb\": -7.0 } ], \"plugins\": [ { \"trackIndex\": "
+        + juce::String (trackIndex + 1)
+        + ", \"vendor\": \"NoSuchVendor\", \"name\": \"NoSuch\", \"optional\": true, "
+          "\"state\": \"" + halfB64 + "\" } ] }";
+
+    {
+        rrs::mixrecipe::Recipe optionalRecipe;
+        REQUIRE (rrs::mixrecipe::parseScene (optionalJson, session.getNumAudioTracks(),
+                                             optionalRecipe, error));
+        rrs::PluginHost host (audio.engine());
+        const auto outcome = rrs::mixrecipe::apply (session, optionalRecipe, host);
+
+        for (auto& line : outcome.errors)
+            INFO (line.toStdString());
+
+        CHECK (outcome.ok);
+        CHECK (outcome.plugins == 0);
+        REQUIRE (outcome.warnings.size() >= 1);
+        CHECK (outcome.warnings[0].contains ("not in the scanned list"));
+        CHECK (session.getTrackGainDb (trackIndex) == doctest::Approx (-7.0f));
+        CHECK (session.getNumPlugins (trackIndex) == 0);
+    }
+
+    // --- a MISSING required plugin fails BEFORE mutating and writes nothing ----
+    const auto gainBefore = session.getTrackGainDb (trackIndex);
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto sizeBefore = editFile.getSize();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    const auto requiredJson = juce::String (
+        "{ \"version\": 2, \"tracks\": [ { \"index\": ")
+        + juce::String (trackIndex + 1)
+        + ", \"gainDb\": -30.0 } ], \"plugins\": [ { \"trackIndex\": "
+        + juce::String (trackIndex + 1)
+        + ", \"vendor\": \"NoSuchVendor\", \"name\": \"NoSuch\", \"optional\": false } ] }";
+
+    {
+        rrs::mixrecipe::Recipe requiredRecipe;
+        REQUIRE (rrs::mixrecipe::parseScene (requiredJson, session.getNumAudioTracks(),
+                                             requiredRecipe, error));
+        rrs::PluginHost host (audio.engine());
+        const auto outcome = rrs::mixrecipe::apply (session, requiredRecipe, host);
+
+        CHECK_FALSE (outcome.ok);
+        REQUIRE (outcome.errors.size() >= 1);
+        CHECK (outcome.errors[0].contains ("not in the scanned list"));
+        CHECK (session.getTrackGainDb (trackIndex) == doctest::Approx (gainBefore));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+        CHECK (editFile.getSize() == sizeBefore);
+        CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    }
+
+    session.close();
+}
+
+TEST_CASE ("mix scenes v2: external state survives scenes, v1 ignores it, render restores base and raw/ is untouched")
+{
+    auto dir = scratchDirectory ("external-state-scenes");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "mic_1", "room_l" }, "", true);
+
+    const auto loaded = StudioProject::load (dir);
+    INFO (loaded.error);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+
+    const SourceSnapshot rawBefore (dir);
+
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    installTestGainHost (audio);
+    REQUIRE (session.insertPlugin (trackIndex, testGainDescription(), -1));
+    auto* instance = trackGainInstance (session, trackIndex, 0);
+    REQUIRE (instance != nullptr);
+
+    juce::String error;
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.5f), error));
+
+    // Capture with an external plugin -> version 2 with state.
+    {
+        juce::String captured;
+        REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+        CHECK (captured.contains ("\"version\": 2"));
+        CHECK (captured.contains ("\"state\""));
+
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), parsed,
+                                             error));
+        CHECK (parsed.version == 2);
+        REQUIRE (parsed.plugins.size() == 1);
+        CHECK (parsed.plugins[0].plugin.ordinal == 0);
+        CHECK (parsed.plugins[0].plugin.state.isNotEmpty());
+    }
+
+    // A v1 scene applies its faders and leaves the external plugin untouched.
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (1.0f), error));
+    const auto v1Scene = juce::String ("{ \"version\": 1, \"tracks\": [ { \"index\": ")
+                         + juce::String (trackIndex + 1)
+                         + ", \"gainDb\": -6.0 } ] }";
+    REQUIRE (session.applyMixRecipeJsonToSession (v1Scene, error, true));
+    INFO (error.toStdString());
+    CHECK (session.getTrackGainDb (trackIndex) == doctest::Approx (-6.0f));
+    CHECK (instance->gain == doctest::Approx (1.0f));
+    CHECK (session.getNumPlugins (trackIndex) == 1);
+
+    // Region scene carrying the external state: RegionSceneGuard applies it and
+    // restores the base mix afterwards.
+    REQUIRE (session.addRegion (0.05, 0.2));
+    const auto regionId = session.getMarkers().back().markerId;
+    const auto sceneJson = externalStateRecipe (trackIndex, gainStateBase64 (0.25f));
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+    INFO (error.toStdString());
+
+    {
+        rrs::regionexport::RegionSceneGuard guard (session);
+        REQUIRE (guard.prepare (regionId, error, true, /*persist*/ false));
+        INFO (error.toStdString());
+        CHECK (instance->gain == doctest::Approx (0.25f));
+        CHECK (session.getNumPlugins (trackIndex) == 1);
+
+        REQUIRE (guard.restore (error));
+        INFO (error.toStdString());
+        CHECK (instance->gain == doctest::Approx (1.0f));
+        CHECK (session.getNumPlugins (trackIndex) == 1);
+    }
+
+    // Persist the state, reopen the concert session: state survives and raw/ is
+    // byte-for-byte untouched.
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.37f), error));
+    REQUIRE (session.save());
+    session.close();
+
+    {
+        Session reopened (audio);
+        REQUIRE (reopened.openConcertSession (*loaded.project));
+        REQUIRE (reopened.getNumPlugins (trackIndex) == 1);
+        auto* reopenedInstance = trackGainInstance (reopened, trackIndex, 0);
+        REQUIRE (reopenedInstance != nullptr);
+        CHECK (reopenedInstance->gain == doctest::Approx (0.37f));
+        reopened.close();
+    }
+
+    CHECK (rawBefore.unchanged (dir));
+}

@@ -2684,7 +2684,7 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects ("{ ", "must be a JSON object");
     rejects ("[]", "must be a JSON object");
     rejects (R"({ "masterGainDb": 0.0 })", "version");
-    rejects (R"({ "version": 2 })", "unsupported");
+    rejects (R"({ "version": 3 })", "unsupported");
     rejects (R"({ "version": "1" })", "not an integer");
     rejects (R"({ "version": 1.5 })", "not an integer");
 
@@ -2911,6 +2911,253 @@ TEST_CASE ("mix recipe: only a recipe that names a plugin needs the scan")
     // ... while one external next to it does.
     busBuiltin.buses[0].plugins.push_back ({ "Vendor", "Comp", true, {}, {} });
     CHECK (needsPluginScan (busBuiltin));
+}
+
+// Mix recipe v2 (external plugin state in scenes): the parser accepts v1 and v2,
+// keeps v1 strict (no `ordinal`/`state`, no external `params`) and validates the
+// v2-only fields before anything is applied.
+TEST_CASE ("mix recipe: v2 parses external state and refuses it in v1")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    juce::MemoryBlock bytes;
+    const unsigned char sample[] = { 1, 2, 3, 4 };
+    bytes.replaceAll (sample, sizeof (sample));
+    const auto stateB64 = encodePluginStateBase64 (bytes);
+    CHECK (stateB64 == "AQIDBA==");
+
+    // --- v2: external plugin with ordinal + state on track, bus and master ------
+    {
+        const auto json = juce::String (R"({ "version": 2,
+            "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                           "optional": true, "ordinal": 1, "state": ")")
+                         + stateB64 + R"(" } ],
+            "buses": [ { "name": "R", "plugins": [ { "vendor": "V", "name": "Reverb",
+                           "ordinal": 0, "state": "AQIDBA==" } ] } ],
+            "masterPlugins": [ { "vendor": "MV", "name": "MN", "ordinal": 2,
+                                 "state": "AQIDBA==" },
+                               { "builtin": "compressor", "params": { "ratio": 0.5 } } ]
+        })";
+
+        INFO (error.toStdString());
+        REQUIRE (parse (json, numTracks, recipe, error));
+        CHECK (recipe.version == 2);
+        REQUIRE (recipe.plugins.size() == 1);
+        CHECK (recipe.plugins[0].plugin.vendor == "V");
+        CHECK (recipe.plugins[0].plugin.name == "N");
+        CHECK (recipe.plugins[0].plugin.optional);
+        CHECK (recipe.plugins[0].plugin.ordinal == 1);
+        CHECK (recipe.plugins[0].plugin.state == stateB64);
+        REQUIRE (recipe.buses.size() == 1);
+        REQUIRE (recipe.buses[0].plugins.size() == 1);
+        CHECK (recipe.buses[0].plugins[0].ordinal == 0);
+        CHECK (recipe.buses[0].plugins[0].state == "AQIDBA==");
+        REQUIRE (recipe.masterPlugins.size() == 2);
+        CHECK (recipe.masterPlugins[0].vendor == "MV");
+        CHECK (recipe.masterPlugins[0].name == "MN");
+        CHECK (recipe.masterPlugins[0].ordinal == 2);
+        CHECK (recipe.masterPlugins[0].state == "AQIDBA==");
+        CHECK_FALSE (recipe.masterPlugins[0].optional);
+        CHECK (recipe.masterPlugins[1].builtin == "compressor");
+
+        juce::MemoryBlock decoded;
+        juce::String decodeError;
+        CHECK (decodePluginStateBase64 (recipe.plugins[0].plugin.state, decoded, decodeError));
+        CHECK (decoded.getSize() == 4);
+
+        // The JUCE MemoryBlock encoding is accepted as well (existing Edit state).
+        const auto juceEncoded = bytes.toBase64Encoding();
+        CHECK (decodePluginStateBase64 (juceEncoded, decoded, decodeError));
+        CHECK (decoded.getSize() == 4);
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+
+        const auto accepted = parse (json, numTracks, ignored, message);
+
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // --- v1 stays strict: ordinal/state and external params are refused ----------
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "ordinal": 1 } ] })", "version 2");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "state": "AQIDBA==" } ] })", "version 2");
+    rejects (R"({ "version": 1, "buses": [ { "name": "R", "plugins": [
+                 { "vendor": "V", "name": "N", "state": "AQIDBA==" } ] } ] })", "version 2");
+    rejects (R"({ "version": 1, "masterPlugins": [ { "vendor": "V", "name": "N" } ] })",
+             "master entries take builtin + params only");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "params": { "x": 1 } } ] })",
+             "only a built-in");
+    rejects (R"({ "version": 3 })", "unsupported");
+
+    // --- v2 field rules ----------------------------------------------------------
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                              "ordinal": 1 } ] })", "external");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
+                                              "state": "AQIDBA==" } ] })", "external");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "ordinal": 1 } ] })",
+             "vendor and name");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "params": { "x": 1 } } ] })",
+             "only a built-in");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "ordinal": -1 } ] })", "non-negative");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "ordinal": 1.5 } ] })", "non-negative");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "state": 123 } ] })", "string");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "state": "" } ] })", "empty");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "state": "not base64!!!" } ] })", "invalid");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "state": "2097153." } ] })", "too large");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
+                                              "bogus": 1 } ] })", "unknown key");
+    rejects (R"({ "version": 2, "masterPlugins": [ { "builtin": "compressor",
+                                                     "ordinal": 1 } ] })", "external");
+
+    // Duplicate external (scope, vendor, name, ordinal) is refused; a different
+    // ordinal or another track is fine.
+    rejects (R"({ "version": 2, "plugins": [
+                 { "trackIndex": 1, "vendor": "V", "name": "N" },
+                 { "trackIndex": 1, "vendor": "V", "name": "N" } ] })", "duplicate");
+    rejects (R"({ "version": 2, "buses": [ { "name": "R", "plugins": [
+                 { "vendor": "V", "name": "N" },
+                 { "vendor": "V", "name": "N" } ] } ] })", "duplicate");
+    rejects (R"({ "version": 2, "masterPlugins": [
+                 { "vendor": "V", "name": "N" },
+                 { "vendor": "V", "name": "N" } ] })", "duplicate");
+    {
+        REQUIRE (parse (R"({ "version": 2, "plugins": [
+                    { "trackIndex": 1, "vendor": "V", "name": "N", "ordinal": 0 },
+                    { "trackIndex": 1, "vendor": "V", "name": "N", "ordinal": 1 },
+                    { "trackIndex": 2, "vendor": "V", "name": "N", "ordinal": 0 } ] })",
+                       numTracks, recipe, error));
+        CHECK (recipe.plugins.size() == 3);
+    }
+}
+
+// Writer rule: a capture without external state stays a v1 document (byte-identical
+// schema); version 2 appears only when an external entry carries state or ordinal > 0.
+TEST_CASE ("mix recipe: toJson writes version 2 only for external state or ordinal")
+{
+    using namespace rrs::mixrecipe;
+
+    // Built-in only -> version 1.
+    {
+        Recipe recipe;
+        recipe.version = 2;   // writer decides by content, not by the field
+        PluginRef reverb;
+        reverb.builtin = "reverb";
+        reverb.params.emplace_back ("wet level", 0.25);
+        recipe.plugins.push_back ({ 1, reverb });
+        PluginRef comp;
+        comp.builtin = "compressor";
+        recipe.masterPlugins.push_back (comp);
+
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 1"));
+        CHECK_FALSE (json.contains ("\"version\": 2"));
+    }
+
+    // External without state and ordinal 0 -> still version 1 (v1-compatible).
+    {
+        Recipe recipe;
+        recipe.plugins.push_back ({ 1, { "Vendor", "Comp", false } });
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 1"));
+        CHECK_FALSE (json.contains ("ordinal"));
+        CHECK_FALSE (json.contains ("state"));
+    }
+
+    // External with state -> version 2 and the state round-trips.
+    {
+        Recipe recipe;
+        PluginRef ref;
+        ref.vendor = "Vendor";
+        ref.name = "Comp";
+        ref.ordinal = 2;
+        ref.state = "AQIDBA==";
+        ref.optional = true;
+        recipe.plugins.push_back ({ 1, ref });
+
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 2"));
+        CHECK (json.contains ("\"ordinal\": 2"));
+        CHECK (json.contains ("\"state\": \"AQIDBA==\""));
+
+        Recipe parsed;
+        juce::String error;
+        REQUIRE (parse (json, 3, parsed, error));
+        INFO (error.toStdString());
+        REQUIRE (parsed.plugins.size() == 1);
+        CHECK (parsed.plugins[0].plugin.ordinal == 2);
+        CHECK (parsed.plugins[0].plugin.state == "AQIDBA==");
+        CHECK (parsed.plugins[0].plugin.optional);
+    }
+
+    // Ordinal > 0 alone (no state) -> version 2; master external state -> version 2.
+    {
+        Recipe recipe;
+        Recipe parsed;
+        juce::String error;
+
+        recipe.masterPlugins.push_back ({ "MV", "MN", true });
+        recipe.masterPlugins[0].ordinal = 1;
+        const auto ordinalJson = toJson (recipe);
+        CHECK (ordinalJson.contains ("\"version\": 2"));
+        REQUIRE (parse (ordinalJson, 3, parsed, error));
+        CHECK (parsed.masterPlugins[0].ordinal == 1);
+        CHECK (parsed.masterPlugins[0].optional);
+
+        Recipe withState;
+        PluginRef masterRef;
+        masterRef.vendor = "MV";
+        masterRef.name = "MN";
+        masterRef.state = "AQIDBA==";
+        withState.masterPlugins.push_back (masterRef);
+        const auto stateJson = toJson (withState);
+        CHECK (stateJson.contains ("\"version\": 2"));
+        REQUIRE (parse (stateJson, 3, parsed, error));
+        CHECK (parsed.masterPlugins.size() == 1);
+        CHECK (parsed.masterPlugins[0].state == "AQIDBA==");
+    }
+}
+
+// Master external entries need the plugin scan too; built-in master effects never do.
+TEST_CASE ("mix recipe: a master external plugin needs the scan")
+{
+    using namespace rrs::mixrecipe;
+
+    Recipe builtinMaster;
+    builtinMaster.version = 2;
+    PluginRef comp;
+    comp.builtin = "compressor";
+    builtinMaster.masterPlugins.push_back (comp);
+    CHECK_FALSE (needsPluginScan (builtinMaster));
+
+    Recipe externalMaster;
+    externalMaster.version = 2;
+    PluginRef ext;
+    ext.vendor = "Vendor";
+    ext.name = "Limiter";
+    ext.state = "AQIDBA==";
+    ext.ordinal = 1;
+    externalMaster.masterPlugins.push_back (ext);
+    CHECK (needsPluginScan (externalMaster));
 }
 
 // Review B1: ONE definition of "an offline render owns the Edit" is shared by every

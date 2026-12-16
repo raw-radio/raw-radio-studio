@@ -875,6 +875,72 @@ namespace
         return 0;
     }
 
+    /** True when a stored scene body names an external (hosted) plugin that is not
+        already hosted in the target scope: the export then needs the pre-scan
+        exactly like `--apply-mix` (a headless engine's known-plugin list is empty). */
+    bool sceneJsonNeedsPluginScan (rrs::Session& session, const juce::String& sceneJson)
+    {
+        if (sceneJson.isEmpty())
+            return false;
+
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+
+        if (! rrs::mixrecipe::parseScene (sceneJson, session.getNumAudioTracks(), recipe,
+                                          parseError))
+            return false;
+
+        if (! rrs::mixrecipe::needsPluginScan (recipe))
+            return false;
+
+        auto hosts = [] (const std::vector<rrs::Session::PluginIdentity>& identities,
+                         const rrs::mixrecipe::PluginRef& reference)
+        {
+            for (auto& identity : identities)
+                if (identity.index == reference.ordinal
+                    && identity.vendor.trim() == reference.vendor
+                    && identity.name.trim() == reference.name)
+                    return true;
+
+            return false;
+        };
+
+        for (auto& entry : recipe.plugins)
+            if (! entry.plugin.isBuiltin()
+                && ! hosts (session.getTrackPlugins (entry.trackIndex - 1), entry.plugin))
+                return true;
+
+        for (auto& bus : recipe.buses)
+            for (auto& reference : bus.plugins)
+                if (! reference.isBuiltin())
+                {
+                    int cueIndex = -1;
+
+                    for (int c = 0; c < session.getNumCueMixes(); ++c)
+                        if (session.getCueMix (c).name == bus.name)
+                        {
+                            cueIndex = c;
+                            break;
+                        }
+
+                    if (cueIndex < 0)
+                        return true;
+
+                    const auto returnTrack = session.getCueMix (cueIndex).returnTrackIndex;
+
+                    if (returnTrack < 0
+                        || ! hosts (session.getTrackPlugins (returnTrack), reference))
+                        return true;
+                }
+
+        for (auto& reference : recipe.masterPlugins)
+            if (! reference.isBuiltin()
+                && ! hosts (session.getMasterPlugins(), reference))
+                return true;
+
+        return false;
+    }
+
     /** Everything the `--open-project` run was asked to export after opening. */
     struct CliExportRequest
     {
@@ -927,6 +993,30 @@ namespace
             std::cerr << "error: " << session.getLastError() << std::endl;
             return 1;
         }
+
+        // A region scene naming an external plugin needs the scanned list, exactly
+        // like `--apply-mix` (a headless engine's known-plugin list is empty). The
+        // scan only runs when a scene actually names one (built-in-only scenes never
+        // pay for it; `--no-scenes` never scans).
+        auto ensureScenePluginsScanned = [&audio] (rrs::Session& targetSession,
+                                                   const juce::String& sceneJson)
+        {
+            if (! sceneJsonNeedsPluginScan (targetSession, sceneJson))
+                return;
+
+            rrs::PluginHost pluginHost (audio.engine());
+            const auto scan = rrs::mixrecipe::ensurePluginsScanned (pluginHost, true);
+
+            for (auto& warning : scan.warnings)
+                std::cout << "  " << warning << std::endl;
+
+            if (scan.result != rrs::mixrecipe::ScanResult::notNeeded)
+                std::cout << "plugins scanned: " << scan.found << std::endl;
+
+            if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
+                std::cout << "  warning: the plugin scan did not finish within "
+                          << scan.timeoutMs << " ms; plugin lookups may miss" << std::endl;
+        };
 
         // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
         // call per flag (each is one undo step and persists itself). The values were
@@ -1253,6 +1343,11 @@ namespace
                 rrs::regionexport::RegionSceneGuard sceneGuard (session);
                 juce::String sceneError;
 
+                if (request.applyScenes && selectedRegionMarkerId != 0)
+                    ensureScenePluginsScanned (session,
+                                               session.getMixSceneRecipeJson (
+                                                   selectedRegionMarkerId));
+
                 if (! sceneGuard.prepare (selectedRegionMarkerId, sceneError, request.applyScenes,
                                           /*persist*/ false))
                 {
@@ -1341,6 +1436,18 @@ namespace
 
                 for (auto& warning : regionWarnings)
                     std::cout << "  " << warning << std::endl;
+
+                if (request.applyScenes)
+                {
+                    for (auto& sceneInfo : session.getMixScenes())
+                        if (sceneJsonNeedsPluginScan (
+                                session, session.getMixSceneRecipeJson (sceneInfo.markerId)))
+                        {
+                            ensureScenePluginsScanned (
+                                session, session.getMixSceneRecipeJson (sceneInfo.markerId));
+                            break;   // one scan covers the whole batch
+                        }
+                }
 
                 const auto outcome = rrs::regionexport::exportMarkedRegions (
                     session, outDir,

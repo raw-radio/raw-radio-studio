@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <set>
@@ -63,6 +64,42 @@ namespace rrs
             return session != nullptr
                    && session->applyBuiltinParameterDirect (trackIndex, builtinIndex, master,
                                                             paramId, value);
+        }
+    };
+
+    /** One external-plugin state change as an undo action: perform/undo/redo
+        restore the plugin's live state AND its ValueTree snapshot. */
+    struct ExternalPluginStateUndoAction final : public juce::UndoableAction
+    {
+        ExternalPluginStateUndoAction (Session& sessionToUse, bool masterList,
+                                       int trackIndexToUse,
+                                       tracktion::EditItemID pluginIdToUse,
+                                       const juce::MemoryBlock& oldState,
+                                       const juce::MemoryBlock& newState)
+            : session (&sessionToUse), master (masterList), trackIndex (trackIndexToUse),
+              pluginId (pluginIdToUse), oldBytes (oldState), newBytes (newState)
+        {
+        }
+
+        bool perform() override { return apply (newBytes); }
+        bool undo() override    { return apply (oldBytes); }
+        int getSizeInUnits() override
+        {
+            return (int) (sizeof (*this) + oldBytes.getSize() + newBytes.getSize());
+        }
+
+        Session* session = nullptr;
+        bool master = false;
+        int trackIndex = -1;
+        tracktion::EditItemID pluginId;
+        juce::MemoryBlock oldBytes, newBytes;
+
+    private:
+        bool apply (const juce::MemoryBlock& bytes)
+        {
+            return session != nullptr
+                   && session->applyExternalPluginStateDirect (trackIndex, master, pluginId,
+                                                               bytes);
         }
     };
 
@@ -3559,6 +3596,26 @@ namespace rrs
                 recipe.plugins.push_back ({ i + 1, std::move (reference) });
             }
 
+            // External (hosted) insert chain: identity + ordinal + live/ValueTree
+            // state so a scene/snapshot restores the plugin exactly. Always optional:
+            // a missing plugin on another machine is a warning, not a dead render.
+            for (auto& identity : getTrackPlugins (i))
+            {
+                mixrecipe::PluginRef reference;
+                reference.vendor = identity.vendor;
+                reference.name = identity.name;
+                reference.ordinal = identity.index;
+                reference.optional = true;
+
+                juce::MemoryBlock state;
+                juce::String stateError;
+
+                if (getExternalPluginState (i, identity.index, state, stateError))
+                    reference.state = mixrecipe::encodePluginStateBase64 (state);
+
+                recipe.plugins.push_back ({ i + 1, std::move (reference) });
+            }
+
             const auto curve = getTrackVolumeAutomation (i);
 
             if (! curve.empty())
@@ -3602,6 +3659,24 @@ namespace rrs
 
                     bus.plugins.push_back (std::move (reference));
                 }
+
+                for (auto& identity : getTrackPlugins (info.returnTrackIndex))
+                {
+                    mixrecipe::PluginRef reference;
+                    reference.vendor = identity.vendor;
+                    reference.name = identity.name;
+                    reference.ordinal = identity.index;
+                    reference.optional = true;
+
+                    juce::MemoryBlock state;
+                    juce::String stateError;
+
+                    if (getExternalPluginState (info.returnTrackIndex, identity.index, state,
+                                                stateError))
+                        reference.state = mixrecipe::encodePluginStateBase64 (state);
+
+                    bus.plugins.push_back (std::move (reference));
+                }
             }
 
             recipe.buses.push_back (std::move (bus));
@@ -3636,6 +3711,23 @@ namespace rrs
                 if (parameter.paramID.isNotEmpty())
                     reference.params.emplace_back (parameter.paramID,
                                                    (double) parameter.currentValue);
+
+            recipe.masterPlugins.push_back (std::move (reference));
+        }
+
+        for (auto& identity : getMasterPlugins())
+        {
+            mixrecipe::PluginRef reference;
+            reference.vendor = identity.vendor;
+            reference.name = identity.name;
+            reference.ordinal = identity.index;
+            reference.optional = true;
+
+            juce::MemoryBlock state;
+            juce::String stateError;
+
+            if (getMasterPluginState (identity.index, state, stateError))
+                reference.state = mixrecipe::encodePluginStateBase64 (state);
 
             recipe.masterPlugins.push_back (std::move (reference));
         }
@@ -6988,6 +7080,60 @@ namespace rrs
 
             return nullptr;
         }
+
+        /** The `index`-th hosted (external) plugin on the master chain, excluding
+            the monitoring limiter and the engine's level meter. */
+        te::ExternalPlugin* masterExternalPluginAt (te::Edit& editToSearch, int index)
+        {
+            if (index < 0)
+                return nullptr;
+
+            int seen = 0;
+
+            for (auto* plugin : editToSearch.getMasterPluginList())
+            {
+                if (plugin == nullptr)
+                    continue;
+
+                const auto type = plugin->getPluginType();
+
+                if (type == MonitorLimiterPlugin::xmlTypeName
+                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    continue;
+
+                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                    if (seen++ == index)
+                        return external;
+            }
+
+            return nullptr;
+        }
+
+        bool externalMissing (te::ExternalPlugin& external)
+        {
+            return external.isMissing() || external.getLoadError().isNotEmpty();
+        }
+
+        juce::MemoryBlock readExternalState (te::ExternalPlugin& external)
+        {
+            juce::MemoryBlock state;
+
+            if (! external.isMissing())
+            {
+                if (auto* instance = external.getAudioPluginInstance())
+                {
+                    instance->getStateInformation (state);
+
+                    if (state.getSize() > 0)
+                        return state;
+                }
+            }
+
+            // No live instance / missing: keep the Edit's own snapshot so a capture
+            // does not silently drop the plugin state.
+            external.getPluginStateFromTree (state);
+            return state;
+        }
     }
 
     int Session::getNumPlugins (int trackIndex) const
@@ -7036,9 +7182,305 @@ namespace rrs
         // nodes are not "plugins" to the operator (see getNumPlugins).
         for (auto* plugin : track->pluginList)
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
-                plugins.push_back ({ external->desc.manufacturerName, external->desc.name });
+                plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
+                                     (int) plugins.size(), externalMissing (*external) });
 
         return plugins;
+    }
+
+    std::vector<Session::PluginIdentity> Session::getMasterPlugins() const
+    {
+        std::vector<PluginIdentity> plugins;
+
+        if (edit == nullptr)
+            return plugins;
+
+        for (auto* plugin : edit->getMasterPluginList())
+        {
+            if (plugin == nullptr)
+                continue;
+
+            const auto type = plugin->getPluginType();
+
+            if (type == MonitorLimiterPlugin::xmlTypeName
+                || type == te::LevelMeterPlugin::xmlTypeName)
+                continue;
+
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
+                                     (int) plugins.size(), externalMissing (*external) });
+        }
+
+        return plugins;
+    }
+
+    bool Session::getExternalPluginState (int trackIndex, int pluginIndex,
+                                          juce::MemoryBlock& out, juce::String& error) const
+    {
+        out.reset();
+        error.clear();
+
+        auto* track = getTrack (trackIndex);
+        auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = "No such plugin.";
+            return false;
+        }
+
+        out = readExternalState (*external);
+        return true;
+    }
+
+    bool Session::applyExternalPluginStateDirect (int trackIndex, bool master,
+                                                  te::EditItemID pluginId,
+                                                  const juce::MemoryBlock& state)
+    {
+        if (edit == nullptr)
+            return false;
+
+        te::ExternalPlugin* external = nullptr;
+
+        if (master)
+        {
+            for (auto* plugin : edit->getMasterPluginList())
+                if (auto* candidate = dynamic_cast<te::ExternalPlugin*> (plugin);
+                    candidate != nullptr && candidate->itemID == pluginId)
+                {
+                    external = candidate;
+                    break;
+                }
+        }
+        else if (auto* track = getTrack (trackIndex))
+        {
+            for (auto* plugin : track->pluginList)
+                if (auto* candidate = dynamic_cast<te::ExternalPlugin*> (plugin);
+                    candidate != nullptr && candidate->itemID == pluginId)
+                {
+                    external = candidate;
+                    break;
+                }
+        }
+
+        auto* instance = external != nullptr ? external->getAudioPluginInstance() : nullptr;
+
+        if (external == nullptr || instance == nullptr)
+            return false;
+
+        instance->setStateInformation (state.getData(), (int) state.getSize());
+        external->flushPluginStateToValueTree();
+        return true;
+    }
+
+    bool Session::setExternalPluginState (int trackIndex, int pluginIndex,
+                                          const juce::MemoryBlock& state, juce::String& error,
+                                          bool persist)
+    {
+        error.clear();
+
+        auto* track = getTrack (trackIndex);
+        auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
+
+        if (edit == nullptr || external == nullptr)
+        {
+            error = lastError = "No such plugin.";
+            return false;
+        }
+
+        auto* instance = external->getAudioPluginInstance();
+
+        if (instance == nullptr)
+        {
+            external->initialiseFully();
+            instance = external->getAudioPluginInstance();
+        }
+
+        if (instance == nullptr)
+        {
+            error = lastError = "The plugin has no live instance.";
+            return false;
+        }
+
+        const auto current = readExternalState (*external);
+
+        if (current.getSize() == state.getSize()
+            && (state.getSize() == 0
+                || std::memcmp (current.getData(), state.getData(), state.getSize()) == 0))
+        {
+            clearLastError();
+            return true;   // equal bytes: no undo step, no save, no change message
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Set external plugin state");
+        edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
+            *this, false, trackIndex, external->itemID, current, state));
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            sendChangeMessage();
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::getMasterPluginState (int pluginIndex, juce::MemoryBlock& out,
+                                        juce::String& error) const
+    {
+        out.reset();
+        error.clear();
+
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = "No such master plugin.";
+            return false;
+        }
+
+        out = readExternalState (*external);
+        return true;
+    }
+
+    bool Session::setMasterPluginState (int pluginIndex, const juce::MemoryBlock& state,
+                                        juce::String& error, bool persist)
+    {
+        error.clear();
+
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+
+        if (edit == nullptr || external == nullptr)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        auto* instance = external->getAudioPluginInstance();
+
+        if (instance == nullptr)
+        {
+            external->initialiseFully();
+            instance = external->getAudioPluginInstance();
+        }
+
+        if (instance == nullptr)
+        {
+            error = lastError = "The plugin has no live instance.";
+            return false;
+        }
+
+        const auto current = readExternalState (*external);
+
+        if (current.getSize() == state.getSize()
+            && (state.getSize() == 0
+                || std::memcmp (current.getData(), state.getData(), state.getSize()) == 0))
+        {
+            clearLastError();
+            return true;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Set master plugin state");
+        edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
+            *this, true, -1, external->itemID, current, state));
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            sendChangeMessage();
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::insertMasterPlugin (const juce::PluginDescription& description,
+                                      juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (auto reason = plugin_selection::insertRejectionReason (description.isInstrument,
+                                                                   description.category,
+                                                                   description.numInputChannels,
+                                                                   description.numOutputChannels);
+            reason.isNotEmpty())
+        {
+            error = lastError = reason;
+            return false;
+        }
+
+        auto plugin = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName,
+                                                              description);
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "Could not create plugin: " + description.name;
+            return false;
+        }
+
+        if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin.get()))
+        {
+            if (auto* instance = external->getAudioPluginInstance())
+            {
+                if (auto reason = plugin_selection::insertRejectionReason (
+                        description.isInstrument, description.category,
+                        instance->getTotalNumInputChannels(),
+                        instance->getTotalNumOutputChannels());
+                    reason.isNotEmpty())
+                {
+                    error = lastError = reason;
+                    return false;
+                }
+            }
+        }
+
+        ensureMasterLimiterPlugin();
+
+        auto& list = edit->getMasterPluginList();
+        int insertIndex = 0;
+
+        for (auto* existing : list)
+        {
+            if (existing != nullptr
+                && existing->getPluginType() == MonitorLimiterPlugin::xmlTypeName)
+                break;
+
+            ++insertIndex;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Insert master plugin");
+        list.insertPlugin (plugin, insertIndex, nullptr);
+
+        bool present = false;
+
+        for (auto* existing : list)
+            if (existing == plugin.get())
+            {
+                present = true;
+                break;
+            }
+
+        if (! present)
+        {
+            error = lastError = "Could not add plugin to the master chain: "
+                                + description.name;
+            return false;
+        }
+
+        edit->restartPlayback();
+        save();
+        sendChangeMessage();
+        clearLastError();
+        return true;
     }
 
 
