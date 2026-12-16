@@ -5,8 +5,19 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.8
-> **Last updated:** 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C2 of package
+> **Document version:** 1.14.9
+> **Last updated:** 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C3 of package
+> (a) — unified FX window (Track/Clip, embedded plugin editor, built-in picker)** — the per-track
+> `FxPanel` becomes one Track/Clip FX window (source always `Track` on open): built-in sliders +
+> guidance and the external plugin chain, a `Clip` source for an audio clip's own plugin list
+> (built-in + hosted, limit 5, `getClipPluginListSize`), an embedded native
+> `AudioProcessorEditor` host (scroll/constrainer), `Open in window` / `Embed` / `Bring to front`,
+> an embedded modal plugin picker, missing / no-editor / error / empty states, busy scrim + blocker
+> during an offline render, and size persistence between launches (`ui.fxWindowWidth` /
+> `ui.fxWindowHeight` — size only, the window is centred) in the app `PropertiesFile`; `Session`
+> editor slot (`acquire`/`release` track and clip editors, window helpers) and
+> `HeadlessPluginWindow` for tests. changelog 1.14.9.) Previously,
+> 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C2 of package
 > (a) — clip plugin instances (external VST and built-in effects)** — hosted VST and studio built-in
 > effects live on an audio clip's own `AudioClipBase::pluginList` (total `maxPluginsOnClip = 5`),
 > addressed by `trackIndex` + `clipId` (`EditItemID`, stable across save/reopen/move/trim, not across
@@ -2331,6 +2342,28 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.9] — 2026-12-16 — Epic 9: unified FX window (Track/Clip, embedded plugin editor, built-in picker) — C3 of package (a) (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **C3 «внешние плагины как встроенные»,
+  часть 3/3** (`60bf875`, `0917fb7`, merge `160867c`): `FxPanel` redesigned into one FX window with
+  Track/Clip sources (source always Track on open), clip combo (audio clips only; MIDI rows
+  disabled), chain badges (`Built-in`/`VST`/`AU`/`LV2`/`Missing`), built-in sliders + guidance, an
+  embedded native `AudioProcessorEditor` host (fixed centred at the top with scroll / resizable
+  within its constrainer), `Open in window` / `Embed` / `Bring to front`, an embedded modal plugin
+  picker, missing/no-editor/error/empty states, clip limit 5, busy scrim/blocker during an offline
+  render, and persisted window size (`ui.fxWindowWidth`/`ui.fxWindowHeight`, size only; window
+  centred) via the app `PropertiesFile`. `FxWindowModel.h` (pure geometry, chain view, state machine,
+  editor host layout, title-row layout, strings); `Session` editor slot (`acquire`/`release` track
+  and clip editors, window helpers, `show*PluginEditor` releases the embedded editor first,
+  release on removal/undo/redo/close/open/deleteClip/loop/stretch/remap/removeTrack/
+  removeInstrument/removeCueMix/`~Session`); `insertPlugin`/`removePlugin` own undo transaction;
+  `AudioEngine(false)` uses `HeadlessPluginWindow` for tests. Review `changes requested` on `60bf875`
+  → `approve with comments` on `0917fb7`; gate 2 Release/ASan 12/12 on the 105 box. Statuses and
+  requirement wording are unchanged; follow-ups and live state — [`EPIC9_GAPS.md`](EPIC9_GAPS.md)
+  §5.4o, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.6, manual checklist —
+  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md).
+- Bumped document version to **1.14.9**.
 
 ### [1.14.8] — 2026-12-16 — Epic 9: clip plugin instances (external VST and built-in effects) — C2 of package (a) (delivery note; no requirement change)
 

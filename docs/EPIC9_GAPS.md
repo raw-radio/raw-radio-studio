@@ -1236,8 +1236,8 @@ A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
 > the 105 box (sha256 markers verified). **Local:** unit **184 passed / 27 297 assertions**,
 > fast-set 3/3, `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` clean [прогон]. No new spec
 > requirement IDs; `STUDIO_SPEC.md` **1.14.7** is a delivery note. Owner queue item: «Внешние
-> плагины как встроенные», package (a) part 1 — **C2 (clip plugin instances)** is delivered later
-> (§5.4n); **C3 (unified FX window)** is still ahead and **not** delivered.
+> плагины как встроенные», package (a) part 1 — **C2 (clip plugin instances)** and **C3 (unified
+> FX window)** were delivered later (§5.4n, §5.4o).
 
 - **MixRecipe schema v2** (`src/studio/MixRecipe.h`): `schemaVersion = 2`, the parser accepts
   `version` 1 and 2 (anything else → unsupported); unknown key is still an error. `v1` stays strict:
@@ -1303,7 +1303,8 @@ A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
   suppresses them);
 - scene size grows by the base64 state (up to 2 MiB per plugin per scene);
 - no GUI for the external master chain (FR-MM-8); the brickwall limiter and −13.5 LUFS are a
-  separate package; clip plugin instances are delivered (§5.4n), the unified FX window (C3) is not.
+  separate package; clip plugin instances (§5.4n) and the unified FX window (C3, §5.4o) are
+  delivered.
 
 **Review follow-ups (recorded, not fixed):** duplicated `earlierSameIdentity` logic in
 `MixRecipeApply` vs `main.cpp`; `RegionSceneController` notice can be overwritten; no tests for
@@ -1333,7 +1334,7 @@ entries`, `mix recipe v2: undo writes tree state, master state errors and transi
 > `workflow_dispatch` on `main` was started (run `49796371892`) — its status is **not recorded**
 > here; verify before acceptance [отчёт]. No new spec requirement IDs; `STUDIO_SPEC.md` **1.14.8** is
 > a delivery note. Owner queue item «Внешние плагины как встроенные», package (a) part 2 — **C3
-> (unified FX window)** is ahead and **not** delivered; the brickwall limiter / −13.5 LUFS is a
+> (unified FX window)** was delivered later (§5.4o); the brickwall limiter / −13.5 LUFS is a
 > separate package.
 
 - **Instances (Tracktion 3.5):** hosted VST and studio built-ins (`rrs::builtin::effects()`:
@@ -1428,19 +1429,130 @@ entries`, `mix recipe v2: undo writes tree state, master state errors and transi
 **Known limitations (verified in the code, not fixed):**
 - a **structural** scene insert (a new plugin) still saves the project even at `persist = false`, and
   structural inserts are not rolled back by the RAII snapshot (C1 limitation also applies to clips);
-- edits made in the native plugin editor are not through undo (C3);
-- `showClipPluginEditor` has no headless test;
+- edits made in the native plugin editor are not through undo (documented in C3, §5.4o);
+- `showClipPluginEditor` had no headless test in C2; C3 integration covers it through the editor
+  slot (`fx editor slot: separate window, Embed, close and clip plugins`);
 - clip plugin state in a scene grows by the base64 state (up to 2 MiB per plugin per scene);
 - clip plugins exist only in `AudioClipBase` (not MIDI clips); split/duplicate/recreate changes
   `clipId` and a cross-track move changes the address → «missing clip» (captured entries are
   `optional: true`, so this is a warning and a skip, not a dead recipe);
-- there is no clip-plugin GUI yet (C3 unified FX window); no GUI for the external master chain
+- clip-plugin GUI is delivered with C3 (§5.4o); no GUI for the external master chain
   (FR-MM-8); the brickwall limiter and −13.5 LUFS are a separate package; C1 review minors remain.
 
 **Review follow-ups (recorded, not fixed):** capacity-skip and non-contiguous ordinal gap recipes
 exist only as hand-written recipe tests; apply warnings from `MixRecipeApply` do not reach the
 live-scene UI (`RegionSceneController`); the phase-2 runtime-guard wording has no «maximum»;
 duplicated logic in `planPlugin`; all documented here.
+
+### 5.4o Unified FX window (Track/Clip, embedded plugin editor, built-in picker) — C3 of package (a), part 3 of 3 **delivered** (2026-12-16)
+
+> **Commits** `60bf875` (feat), `0917fb7` (review fixes), merge `160867c` in `main`. **Review:**
+> `changes requested` on `60bf875` — blockers: title-row overlap in `FxPanel` and `removeCueMix`
+> without releasing the embedded editor; then `approve with comments` on `0917fb7`. **Gate 2:**
+> Release **12/12** (307.90 s) and ASan **12/12** (347.06 s) on the 105 box (sha256 markers
+> verified; headless integration without X passed). **Local:** unit **193 passed / 27 641
+> assertions**, fast-set 3/3, integration `fx editor slot*` / `fx window*` 6/6 (162 assertions),
+> regression `inserted hosted plugin*` / `plugin presets*` / `mix recipe*` / `clip plugins*`
+> 23/23 (1295), `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` OK [прогон]. **CI (optional,
+> recommended):** `workflow_dispatch` on `main` started (run `49848620280`); at check time
+> `gh run view 49848620280` reported `status: queued`, conclusion empty — **not green / pending**,
+> verify later [gh]. No new spec requirement IDs; `STUDIO_SPEC.md` **1.14.9** is a delivery note.
+> Owner decisions (closed): source always Track on open; `Embed` is mandatory (returns the editor
+> from the separate window into the FX window); FX window **size** persists between launches (width
+> and height only, position never stored — window centred) via the existing `MainComponent`
+> `PropertiesFile` (`ui.fxWindowWidth` / `ui.fxWindowHeight`, clamp 840×560 … overlay area, default
+> 1000×640); plugin insert is an embedded modal picker in the FX window (`PluginBrowser`
+> unchanged). UX spec — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) (status updated; §1.4.1 fixed-editor
+> centring corrected to match §5 and the code).
+
+- **`src/ui/FxWindowModel.h` (new, pure):** window geometry (default 1000×640, min 840×560, clamp
+  to overlay `reduced(20)`, size keys, garbage/missing → default), clip label `M:SS.s-M:SS.s` (with
+  MIDI suffix), chain model (built-ins first, then hosted; badges `Built-in` / `VST` / `AU` / `LV2`
+  / `Missing`), `EditorKey {source,trackIndex,clipId,kind,index,typeId}`, right-hand panel state
+  machine, action enablement/limit/picker rules, editor host layout (fixed-size editor centred
+  horizontally at the top with scroll; resizable editor fills the viewport within its constrainer),
+  title-row layout (left title area + fixed right control strip), ASCII UI strings.
+- **`src/ui/FxPanel.{h,cpp}` rewritten:** title `FX - TRK n name` + `Track | Clip` chips + `clipBox`
+  (audio clips of the track only; MIDI rows disabled; name + time; `clipId` inside) + `N/5` counter
+  for a clip; left column 260 px / rows 24 px (chain of the selected source, ordinal, badges,
+  missing, selection); right zone: built-in sliders + guidance (track/clip gesture API — drag = one
+  undo + save), editor host (`Viewport` → container → `AudioProcessorEditor` child, 1 px frame /
+  8 px inset; fixed centred at the top with scroll / resizable inside its constrainer), separate
+  window state (`Bring to front` / `Embed`), no-editor card, error + `Retry`, missing (Remove
+  available, no editor), empty chain, no audio clips; bottom row: `builtinBox`, `Add built-in`,
+  `Add plugin...`, `Remove`, `Close`, status; embedded modal picker (search, `Scan`, known effects
+  from `PluginHost`, `Insert` / `Cancel`, double-click, `Esc`, scrim; target captured at open;
+  closes on track/clip/source change or clip disappearance); clip limit 5 (`getClipPluginListSize`,
+  `5/5`, Add disabled + tooltip); busy scrim/blocker during an offline render (`editlock`, panel
+  `fx`, focus moved to the blocker); resize 6 px edge / 12 px corner; `Esc` only in chrome/picker,
+  not inside the native editor; hints `Native editor - changes are saved with the project and are
+  not undoable.` for VST and `Effects on this clip apply only while it plays (max 5 plugins).` for
+  a clip; 200 ms poll of the separate-window state / clip disappearance; status `Undo: Cmd/Ctrl+Z`.
+- **`src/studio/Session.{h,cpp}`:** editor-slot API — `acquireTrackPluginEditor` /
+  `acquireClipPluginEditor` (a `juce::Component*`, owned by the slot's
+  `unique_ptr<te::Plugin::EditorComponent>`, destroy-before-create, one editor per instance,
+  `nullptr` + empty error = no in-window editor, error for missing / separate window already open /
+  exception), `releaseTrackPluginEditor` / `releaseClipPluginEditor`,
+  `isTrackPluginEditorWindowOpen` / `isClipPluginEditorWindowOpen`,
+  `closeTrackPluginEditorWindow` / `closeClipPluginEditorWindow`,
+  `bringTrackPluginEditorWindowToFront` / `bringClipPluginEditorWindowToFront`,
+  `hasEmbeddedPluginEditor`, `isAudioClip`. `show*PluginEditor` first releases the embedded editor
+  and returns false without creating/showing a window (including missing). The editor is released on
+  removal/undo/redo/close/open/deleteClip/loop/stretch/remapConcertClipsToCanonical/removeTrack/
+  removeInstrument/removeCueMix/`~Session` (including `releaseEmbeddedEditorIfOwnedByClip`).
+  `insertPlugin` / `removePlugin` open their own undo transaction (insert before
+  `ensureTrackGainStagePlugins`, via `insertPluginInternal`); `PluginIdentity::format` added;
+  `bring*ToFront` does `setMinimised(false)` + `setVisible(true)` + `toFront(true)` without
+  creating a window.
+- **`src/ui/MainComponent.{h,cpp}`:** `FxPanel{session, pluginHost}`, size persistence via
+  `PropertiesFile` (`applyLoadedUiState` / `persistUiState` / final resize), clamp + centring in
+  `layoutFxPanel` / `resized`, `setLocked(busy)` before `setEnabled(!busy)`, `resetForOpen` = always
+  Track, follows `selectTrack` / `selectClip`, hidden on session change/close, `keyPressed` does not
+  intercept keys while focus is inside the embedded editor.
+- **`src/studio/AudioEngine.{h,cpp}`:** `StudioUIBehaviour(bool headless)`; `AudioEngine(false)`
+  (tests/headless) uses `HeadlessPluginWindow` (plain `Component`, no `DocumentWindow`/peer/display,
+  same editor ownership lifecycle); `AudioEngine(true)` (the app) keeps the previous
+  `PluginEditorWindow`.
+- **Tests (existing binaries, no new CTest):** unit —
+  `fx window: saved size sanitation and overlay clamp`,
+  `fx window: clip formatting and chain model`,
+  `fx window: action rules, picker titles and state machine`,
+  `fx window: editor key covers source/track/clip/kind/index/type`,
+  `fx window: editor host layout (fixed vs resizable)`,
+  `fx window: title row reserves the control strip on the right (no overlap)`,
+  `fx window: missing plugin releases the editor attempt; picker target is captured`;
+  integration —
+  `fx editor slot: acquire/release, destroy-before-create, one editor per instance`,
+  `fx editor slot: separate window, Embed, close and clip plugins`,
+  `fx editor slot: removal, undo, clip delete, error and close paths`,
+  `fx window: size persists in a PropertiesFile and clamps on load`,
+  `fx editor slot: removeCueMix destroys a cue-return editor before the track`,
+  `fx editor slot: a missing plugin becomes available under the same key`
+  [файл: `grep TEST_CASE tests/test_studio.cpp tests/test_integration.cpp`]; the 6 integration
+  cases run 6/6 / 162 assertions [прогон].
+- **State of `~/concerts/concert-2026-12-12`:** untouched by C3 — all 8 scenes remain **v1**, no
+  `clipPlugins`, release render untouched; GUI/FX-window layout is application state only
+  (`ui.fxWindowWidth`/`Height` in the app settings file), not written into the concert.
+- **Acceptance artifact:** C3 is **not packaged/installed yet** — no C3 `dist/*.dmg` size/sha is
+  recorded in the docs; the installed build is still the C2 artifact (14 477 612 B, sha256
+  `fc636262…`, binary `9a42d7ea…`, §5.4n / `HANDOFF_MIX_MASTERING.md` §1). After the C3 build and
+  install the entry will be recorded there as **installed — awaiting owner acceptance**. Manual
+  checklist — [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md).
+
+**Known limitations (verified in the code / documented, not fixed):**
+- GUI visual/feel (real VST/AU/LV2 editors, picker UI, focus/blocker, scroll/constrainer, resize) is
+  **not covered by automated tests** — manual acceptance against `UX_FX_WINDOW.md` §5 (22 criteria);
+- the real `PluginEditorWindow` (close button, moved/resized) is not integration-covered — the
+  tests go through `HeadlessPluginWindow`;
+- undo/redo releases **any** embedded editor unconditionally (it is recreated on the next refresh);
+- `missing → available` in `FxPanel` appears on the nearest refresh (the 200 ms timer does not poll
+  the missing flag);
+- `removeCueMix` releases the embedded editor unconditionally;
+- `insertPluginInternal` calls `ensureTrackGainStagePlugins` for every track (foreign lazy taps
+  could join the transaction — low risk);
+- `pickerTargetError` checks `trackIndex`, not track identity (exotic);
+- title tiny-row (narrow window) truncates the title to zero width;
+- C1/C2 review minors remain; the brickwall limiter / −13.5 LUFS is a separate package/decision.
 
 ### 5.5 R5 — automation (fader + pan)
 

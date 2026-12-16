@@ -341,27 +341,41 @@ merge `4969faf`): `WavExport::Mastering` → `Renderer::Parameters`, `.report.js
   рост сцен на base64 state (до 2 MiB/плагин/сцена); GUI внешней мастер-цепи нет (FR-MM-8).
 - **C2 (клип-плагины, 2026-12-16; `EPIC9_GAPS.md` §5.4n):** структурная вставка клип-плагина
   сохраняет проект даже при `persist=false` и не откатывается RAII-снимком; правки в нативном
-  редакторе не через undo (C3); `showClipPluginEditor` без headless-теста; capacity-skip и
-  неконтигуозные `ordinal`-рецепты — только hand-written тесты; apply-warnings не доходят до
-  live-scene UI (`RegionSceneController`); формулировка runtime-guard без «maximum»; дубль логики
-  в `planPlugin`; клип-плагины только на `AudioClipBase` (MIDI-клип не может), split/duplicate/
-  recreate или перенос на другой трек меняют `clipId` → «missing clip» (captured — `optional`).
+  редакторе не через undo (C3); `showClipPluginEditor` без headless-теста в C2 (покрыт C3-интеграцией
+  через слот редактора); capacity-skip и неконтигуозные `ordinal`-рецепты — только hand-written тесты;
+  apply-warnings не доходят до live-scene UI (`RegionSceneController`); формулировка runtime-guard
+  без «maximum»; дубль логики в `planPlugin`; клип-плагины только на `AudioClipBase` (MIDI-клип не
+  может), split/duplicate/recreate или перенос на другой трек меняют `clipId` → «missing clip»
+  (captured — `optional`).
+- **C3 (объединённое окно FX, 2026-12-16; `EPIC9_GAPS.md` §5.4o):** GUI-визуал/ощущения не покрыты
+  автотестами — ручная приёмка по `UX_FX_WINDOW.md` §5 (22 критерия); реальный
+  `PluginEditorWindow` (кнопка закрытия/moved/resized) не покрыт интеграционно (тесты идут через
+  `HeadlessPluginWindow`); undo/redo освобождает любой embedded-редактор безусловно;
+  `missing→available` в `FxPanel` — на ближайшем refresh (таймер не опрашивает missing-флаг);
+  `removeCueMix` освобождает embedded безусловно; `insertPluginInternal` вызывает
+  `ensureTrackGainStagePlugins` по всем трекам (низкий риск); `pickerTargetError` проверяет
+  `trackIndex`, не идентичность трека; title tiny-row; C1/C2-миноры остаются.
 
 ## 5b. Очередь следующей сессии (2026-12-15) — (a)…(h)
 
 Состояние на 2026-12-15: сцены 8 регионов выставлены владельцем в GUI (live scenes), релиз-рендер
 сделан (`~/concerts/concert-2026-12-12/studio/Renders/release/`, `HANDOFF_MIX_MASTERING.md` §6.6);
-fader trims track volume automation доставлен (`5ef016a`, `EPIC9_GAPS.md` §5.4l).
+fader trims track volume automation доставлен (`5ef016a`, `EPIC9_GAPS.md` §5.4l). На 2026-12-16
+C1–C3 пакета (a) доставлены в `main` (ядро пакета (a) закрыто).
 
-- **(a) Внешние плагины как встроенные** — **частично доставлено (2026-12-16): C1+C2**:
-  C1 (`4a82e98`) — ядро external state (MixRecipe v2, `ordinal`/`state`, capture с warnings,
-  Session API get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2, сцены/рендеры, скан в
-  CLI; `EPIC9_GAPS.md` §5.4m, спека 1.14.7); **C2 (`b6ed2b8`) — клип-плагины** (hosted VST +
+- **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
+  закрыто**: C1 (`4a82e98`) — ядро external state (MixRecipe v2, `ordinal`/`state`, capture с
+  warnings, Session API get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2, сцены/рендеры,
+  скан в CLI; `EPIC9_GAPS.md` §5.4m, спека 1.14.7); **C2 (`b6ed2b8`) — клип-плагины** (hosted VST +
   встроенные на `AudioClipBase::pluginList`, лимит 5, адресация `(trackIndex, clipId)`, Session API,
   `clipPlugins[]` в MixRecipe v2, capture/apply с optional-политикой и capacity-skip, сцены и
-  pre-scan; `EPIC9_GAPS.md` §5.4n, спека 1.14.8). **Открыто:** C3 — объединённое окно FX (внешние
-  + встроенные, Track/Clip, нативный редактор; UX — через дизайнера), brickwall-лимитер / −13.5 LUFS
-  — отдельный пакет.
+  pre-scan; `EPIC9_GAPS.md` §5.4n, спека 1.14.8); **C3 (`160867c`) — объединённое окно FX**
+  (`FxPanel`: Track/Clip, встроенный нативный редактор, встроенный пикер, `Open in window`/
+  `Embed`, лимит 5, busy-lock, persist размера; `FxWindowModel.h`, слот редактора в `Session`,
+  `UX_FX_WINDOW.md`, `EPIC9_GAPS.md` §5.4o, спека 1.14.9). **Открыто:** brickwall-лимитер / −13.5
+  LUFS — отдельный пакет/решение; миноры и follow-ups C1–C3 (см. §5a и `EPIC9_GAPS.md`
+  §5.4m–§5.4o); приёмка владельцем C1–C3 (ручные чек-листы `MANUAL_TEST_C1_C2.md`,
+  `MANUAL_TEST_C3.md`).
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
   видимость кривых (сейчас — API/рецепт + trim фейдером).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
@@ -374,8 +388,9 @@ fader trims track volume automation доставлен (`5ef016a`, `EPIC9_GAPS.m
 - **(h) Известные follow-up'ы** — сцены: сироты, структурные сцены не откатываются, paste-to-group
   = N транзакций; автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back
   усиления, а не лимитер, поэтому при пиках у потолка цель −13.5 LUFS без лимитера не дожать
-  (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** brickwall-лимитер — внешний VST в сцене (пункт (a)
-  — внешние плагины как встроенные) или `ffmpeg` на этапе доставки; решение принимается в (a).
+  (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** brickwall-лимитер — внешний VST в сцене/треке
+  (C1–C3 доставлены) или `ffmpeg` на этапе доставки; решение по лимитеру — открытый следующий шаг
+  после закрытия ядра (a).
   Сейчас релиз-рендер с мастер-компрессором 2:1 даёт −18.4…−20.8 LUFS при TP −1.0 dBTP
   (`HANDOFF_MIX_MASTERING.md` §6.6).
 

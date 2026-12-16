@@ -564,11 +564,12 @@ no plugin list; native track `<EFFECTS>/<EFFECT>` are untouched.
   transaction (by clip/plugin `EditItemID`; equal bytes are a no-op); a built-in parameter drag is
   one gesture / one undo + save (equal values are a no-op). Undo/redo restores the state chunk but
   not layout/changed-param markers.
-- **Limitations:** there is no clip-plugin GUI yet (the FX window is C3; `showClipPluginEditor` in
-  the API opens a separate window and has no headless test); a structural insert (a new plugin)
-  saves the project even on the transient path and is not rolled back by the RAII snapshot; a scene
-  grows by the base64 state (up to 2 MiB per plugin); C1 limitations remain; the brickwall limiter /
-  −13.5 LUFS is a separate package; there is no GUI for the external master chain.
+- **Limitations:** the clip-plugin GUI is the FX window (C3, §15: Track/Clip, limit 5, embedded
+  editor and picker; `showClipPluginEditor` in the API opens a separate window and is covered by C3
+  integration through the editor slot); a structural insert (a new plugin) saves the project even on
+  the transient path and is not rolled back by the RAII snapshot; a scene grows by the base64 state
+  (up to 2 MiB per plugin); C1 limitations remain; the brickwall limiter / −13.5 LUFS is a separate
+  package; there is no GUI for the external master chain.
 
 > A step-by-step manual acceptance checklist for C1+C2 on the installed build (copies in `$TMPDIR`,
 > CLI and GUI) is in [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
@@ -648,6 +649,77 @@ during the take **suppresses the auto-follow until the take stops**.
 
 ---
 
+## 15. FX window (C3): Track/Clip, embedded editor and picker
+
+The **FX** window opens from the **FX** toolbar button (icon `arrows-horizontal`; acts on the selected
+track) or from the **FX chip** on a mixer strip. It is an overlay centred in the main window: default
+**1000×640**, minimum **840×560**, resizable by an edge (6 px) / corner (12 px) and always clamped to
+the main window's area (`reduced(20)`). **Only the size** is remembered between launches
+(`ui.fxWindowWidth` / `ui.fxWindowHeight` in the app settings
+`<app data>/raw-radio-studio/raw-radio-studio.settings`); the position is never stored — the window
+is always centred. Every fresh open starts on the **Track** source (never remembered).
+
+- **Title:** `FX - TRK n <track name>`; on the right the **`Track` | `Clip`** chips. In Clip mode a
+  **`clipBox`** appears (audio clips of the track only: `name  M:SS.s-M:SS.s`; MIDI clips are shown
+  disabled) plus the **`N/5`** counter. The clip can be picked from the list; entering Clip mode
+  prefers the audio clip selected in the arrangement, otherwise the first audio clip.
+- **Left column (`Chain`):** the selected source's chain in engine order — built-ins first, then
+  hosted plugins; each row has an ordinal, name, badge **`Built-in`**, **`VST`** / **`AU`** /
+  **`LV2`** or **`Missing`**; selection uses the accent. For a clip the caption is `Chain (N/5)`.
+- **Built-in:** on the right — parameter sliders + the **guidance** bar (typical zone, default tick,
+  tooltip, `Reset`, double-click = default). **A drag is one undo step** and one save on release
+  (equal value = no-op). At the bottom: built-in type combo (`builtinBox`) + **`Add built-in`** —
+  inserts into the current source (Track or Clip) at the end of the chain.
+- **Hosted plugin (VST/AU/LV2):** the right zone shows the **embedded native editor** of the plugin
+  (1 px frame, 8 px inset). A fixed-size editor is shown at its native size, **centred horizontally
+  at the top**, and scrolls on both axes if larger than the viewport; a resizable editor fills the
+  viewport within its constrainer. The right-zone header has **`Open in window`** (open the plugin's
+  separate window); while the separate window is open a card shows **`Editor is open in a separate
+  window.`** with **`Bring to front`** and **`Embed`** (return the editor into the FX window). One
+  editor per instance: `Open in window` releases the embedded editor first, `Embed` closes the
+  separate window and creates the embedded editor again; `Open` from the **Plugins** panel behaves
+  the same way.
+- **Embedded picker `Add plugin...`:** a modal card over the FX window titled `Add plugin - TRK n
+  <name>` / `Add plugin - Clip "<name>"`, with search (`Search plugins...`), a **`Scan`** button
+  (scan plugin folders), the known effects list from `PluginHost` (effects only; format in
+  parentheses), **`Insert`** / **`Cancel`**; double-click inserts, `Esc` / clicking the scrim cancels.
+  Insert goes to the source/clip captured **when the picker opened**; changing track/clip/source or
+  losing the clip closes the picker. `PluginBrowser` is unchanged.
+- **Clip limit 5:** a clip holds at most **5** plugins in total (built-in + hosted;
+  `getClipPluginListSize`). At `5/5` the counter turns warning-coloured and `Add built-in`,
+  `Add plugin...`, `builtinBox` are disabled with the tooltip `Clip limit reached: 5 plugins
+  (built-in + VST)`; `Remove` stays enabled. A track has no limit.
+- **States:** empty chain — `No effects on this track.` / `No effects on this clip.`; no audio clips
+  — `This track has no audio clips.`; a **missing** plugin — badge `Missing`, card `Plugin not
+  found.` (no editor, `Remove` enabled); a plugin without an editor — `No in-window editor` (+ `Open
+  in window` fallback); editor creation error — `Could not create the plugin editor.` + **`Retry`**.
+  If the selected clip disappears (split, delete, move), the window switches to `Track` and the
+  status says `Clip no longer exists (split, deleted or moved). Switched to Track.`
+- **`Remove`** (no confirmation) removes the selected item from the current source's chain — the
+  embedded editor is destroyed **before** the plugin is removed; status `Removed <label>. Undo:
+  Cmd/Ctrl+Z.` Inserting/removing a built-in or external plugin is an undo step.
+- **Busy lock:** during an offline render (session export / stems / region export) the window stays
+  visible under a scrim `Offline render in progress - editing locked`, controls are disabled, a
+  blocker sits over the editor viewport (clicks/keys do not reach the plugin) and the editor is not
+  destroyed; the lock is released when the render ends.
+- **Keyboard/focus:** transport hotkeys (`Space`/`R`/`A`/`Home`/`±`/`Z`) work in the FX window chrome
+  as before; `Esc` closes the window in the chrome and the picker in the picker; **inside the native
+  editor** keys belong to the plugin (the host does not intercept them, `Esc` does not close the
+  window). The window buttons do not grab `Space` on click.
+- **Undo note:** built-in sliders are one undo step per drag; edits **inside the native VST/AU/LV2
+  editor do not go through undo** — they are saved in the project/scene with the project save
+  (`Save session`) and on scene capture (the window footer says `Native editor - changes are saved
+  with the project and are not undoable.`). For a clip the hint is `Effects on this clip apply only
+  while it plays (max 5 plugins).`
+- **Clip plugins in scenes/recipes:** the FX window is a GUI over the same Session/MixRecipe; a
+  region scene still stores `clipPlugins[]` (v2), `Store current mix as scene` / `Apply scene` /
+  `Scenes follow regions` work as in §13, and `--apply-mix` / `--export-regions` /
+  `--export-stems --region` apply and roll them back in the CLI.
+- **Acceptance checklists:** C1+C2 — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md); C3 — new
+  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md) (manual FX-window check against `UX_FX_WINDOW.md` §5).
+
+---
+
 ## Where things live
 
 | Thing | Location |
@@ -661,6 +733,7 @@ during the take **suppresses the auto-follow until the take stops**.
 | concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
 | Studio renders (planned) | `<cm-project>/studio/Renders/` |
+| App settings (including the FX window size `ui.fxWindowWidth` / `ui.fxWindowHeight`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.
 `<cm-project>` is a `concert-master` project, by default `~/concerts/projects/<slug>/`.
