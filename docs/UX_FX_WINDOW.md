@@ -1,0 +1,1058 @@
+# C3 — объединённое окно FX (внешние VST + встроенные эффекты), UX-спека
+
+> **Статус:** UX-спека (design-only). Код не изменяется. Реализация — `cpp-audio-dev`
+> по §6. Документ — вход для C3 пакета (a) §5b (`PLAN_MIX_GUI_AGENT.md`), после C1/C2
+> (Session API для внешних VST и встроенных на треке и на клипе уже есть).
+> **Скоуп:** `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20), окно `FxPanel`.
+> **Язык UI-строк** — английский, как в существующем `FxPanel` (`Add built-in`, `Remove`, `Close`);
+> в вайрфреймах — реальные строки, в тексте — русские пояснения.
+
+---
+
+## 0. Принципы и что меняется относительно текущего FxPanel
+
+Текущий `src/ui/FxPanel.{h,cpp}` — оверлей трека 760×500: слева список цепи (`built-in` +
+`hosted`), снизу `built-in type ▾` / `Add built-in` / `Remove` / `Edit` / `Close` + status, справа
+слайдеры параметров выбранного built-in с `EffectGuidance` (guidance-bar, reset, двойной клик,
+tooltip). Для внешнего плагина `Edit` открывает **отдельное окно** (`showPluginEditor`).
+Клип-плагинов в GUI нет.
+
+C3 делает одно окно **«внешний плагин — как встроенный»**:
+
+1. **Одно плавающее окно** (оверлей в главном окне, как сейчас; не docked, `lockedPanels`
+   сохраняется). Заголовок + переключатель источника **Track / Clip**.
+2. Слева — цепь выбранного источника; справа — «сцена» выбранного элемента:
+   - built-in → слайдеры + guidance (как сейчас);
+   - external → **встроенный нативный `AudioProcessorEditor`** (child в рамке, с прокруткой и
+     resizable по constrainer редактора);
+   - отдельное окно остаётся **опцией** (`Open in window`, fallback и для плагинов без editor'а).
+3. Для клипа — вставка **и built-in, и внешнего VST** в цепь клипа, лимит **5** плагинов суммарно
+   (`getClipPluginListSize`), только `AudioClipBase`.
+4. Понятные состояния: **missing** плагин, **нет редактора** (`nullptr`), **пустая цепь**,
+   **busy-lock** во время офлайн-рендера.
+5. Правки в нативном редакторе идут в инстанс **не через undo** и фиксируются при сохранении
+   проекта/сцены — это явно написано в окне (бейдж + подпись) и в подсказке.
+
+**Решения владельца (закрыты — см. §7):** источник при открытии — **всегда Track**; кнопка
+**`Embed`** обязательна (возврат редактора из отдельного окна в окно FX); размер окна FX
+**сохраняется между запусками** (через существующий `juce::PropertiesFile` настроек
+`MainComponent`); вставка плагина — **встроенный модальный пикер** в окне FX (`PluginBrowser`
+не меняется).
+
+**Что НЕ входит в C3 (вне scope):**
+
+- GUI мастер-цепи (внешние VST на мастере, FR-MM-8), посылы/шины/return в микшере (A3/A4).
+- Автоматизация параметров плагинов/панорамы (R5) и лейн автоматизации.
+- Brickwall-лимитер / цель −13.5 LUFS (отдельный пакет).
+- Перестановка (reorder) плагинов в цепи drag-and-drop; пресеты; байпас; «Add plugin» для шин и
+  мастера; каталог guidance для внешних VST (у внешних — нет «норм», только hint про редактор).
+- «Generic editor» для VST без собственного UI (см. §3.11 и §7).
+- Тесты GUI (по политике студии GUI-компоненты в тест-бинари не входят; чистая логика выбора
+  источника/индексации — в `Session`).
+
+---
+
+## 1. Информационная архитектура окна
+
+### 1.1 Геометрия (база — текущий `FxPanel`, отступы 4/8/12/16/24)
+
+| Элемент | Было (FxPanel) | C3 | Обоснование |
+|---|---|---|---|
+| Предпочтительный размер | 760×500 | **1000×640** | справа нужен встроенный редактор (типовой VST ~500–700×300–500) |
+| Минимальный размер | — (не ресайзился) | **840×560** | 260 цепь + 10 + ≥540 правой зоне; справа ≥ 400 editor viewport |
+| Максимальный размер | = область оверлея | = область оверлея (`MainComponent` bounds `.reduced(20)`), жёсткого потолка нет | окно живёт внутри главного; clamp при ресайзе главного |
+| Заголовок (painted title) | 34 px, `uiSemiBold(16)` | **36 px** + сегменты источника справа | в заголовке переключатель Track/Clip |
+| Левая колонка (цепь) | 220 px | **260 px** | бейджи `Built-in`/`VST`, `2/5`, `missing` |
+| Зазор колонок | 10 px | 10 px | как было |
+| Строка списка цепи | 22 px | **24 px** | бейдж в строке не теснит label |
+| Заголовок правой зоны | caption 18 px | **32 px** (название + бейдж + `Open in window`) | кнопка в контексте выбранного плагина |
+| Нижняя зона | 84 px | **96 px** | строка действий (28) + status (22) + отступы |
+| Отступы контента | `reduced(14)` | `reduced(14)` | база как была |
+| `ParamRow` | 54 px, label 150, slider 28, bar 14, Reset 52×22 | **без изменений** | не трогать проверенную guidance-полосу |
+| Рамка редактора | — | 1 px `brand::border`, inset 8 px от viewport | визуально отделяет чужой UI от бренда |
+| Resize-зона окна | — | 6 px по краям + угол 12×12 | оверлей, не `DocumentWindow` |
+
+Окно **не перемещается** (центрируется в главном, как сейчас); пользователь меняет только размер,
+тяня за край/угол (позиция не хранится — она всегда вычисляется как центр области оверлея).
+
+**Персистентность размера между запусками (решение владельца):**
+- хранятся только **ширина и высота** (не позиция, не источник, не выбор трека/плагина) — в
+  существующем файле настроек приложения `juce::PropertiesFile`
+  (`<app data>/raw-radio-studio/raw-radio-studio.settings`, тот же, что у `loadSettings()` /
+  `persistUiState()` в `MainComponent`; `AppPaths.h` прямо указывает, что app settings живут
+  там). Ключи — `ui.fxWindowWidth`, `ui.fxWindowHeight` (`int`, px), в одном ряду с
+  `ui.sidebarWidth`, `ui.mixerCollapsed`, `ui.timelineView`. Настройки — **приложения**, а не
+  проекта: в `.tracktionedit` и в `PropertiesFile` Tracktion размер окна FX **не** пишется.
+- **Запись**: в `MainComponent::persistUiState()` (или сразу по окончании resize-жеста —
+  mouseUp/финал перетаскивания края, с `saveIfNeeded()`, чтобы не писать на каждый пиксель
+  drag). Пишется итоговый размер окна после clamp (не «сырой» из-под мыши).
+- **Чтение**: в `applyLoadedUiState()` (`loadSettings()` уже вызывается в конструкторе
+  `MainComponent`). Отсутствие ключей или мусор (0/отрицательные/огромные значения) →
+  предпочтительный размер **1000×640**; затем clamp в `[840×560 … область оверлея]`.
+  Значение **всегда** clamp'ится при каждом открытии/ресайзе главного окна — сохранённый
+  размер не может вывести окно за пределы `getLocalBounds().reduced(20)`.
+- Если главное окно меньше минимального — окно занимает доступную область (min побеждает, но
+  не выходит за родителя); сохранённое значение при этом не перезаписывается, пока пользователь
+  сам не потянет за угол.
+- Новых файлов настроек/стора/дизайн-систем не вводится; тестовый/headless-путь не затрагивается
+  (GUI-компоненты в тест-бинари не входят; при желании чистая функция clamp размера выносится
+  в маленький header-only хелпер и покрывается юнитом).
+
+Аннотированная схема (общие полосы):
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ title 36:  FX - TRK 3 Vocal                [Track|Clip]  [clip ▾]  2/5       │
+├────────────────────── 260 ──────────────────┬─────────── правая зона ────────┤
+│ src hint (одной строкой, 11 px, textTertiary)│ header 32: name [badge] [Open] │
+│ caption 18: "Chain (2)"                     │ viewport: built-in rows ИЛИ     │
+│ ┌─ chainList (ListBox, row 24) ───────────┐ │  editor host (рамка/скролл)     │
+│ │ …                                       │ │  ИЛИ state-карточка             │
+│ └─────────────────────────────────────────┘ │ footer 22: caption/hint        │
+├─────────────────────────────────────────────┴───────────────────────────────┤
+│ action row 28: [builtin type ▾] [Add built-in] [Add plugin…]  [Remove] [Close]│
+│ status 22: …                                                                  │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 1.2 Заголовок и переключатель источника Track / Clip
+
+- Слева (painted): `FX - TRK 3 Vocal` — как сейчас (`FX - ` + `session.getTrackName(trackIndex)`;
+  0-базный номер трека показывать как в студии 1-базный: `TRK 3` = `trackIndex + 1`).
+  Без открытой сессии/трека — `FX` (текущее empty-состояние).
+- Справа: **сегментированный переключатель `Track | Clip`** — два `BrandButton::Style::Chip`
+  (каждый ~68×24; on-state = `brand::accentMuted` фон + `brand::borderFocus` рамка + `textPrimary`;
+  off = `bgTertiary` + `border` + `brand::textSecondary`). Активный источник виден **всегда** —
+  и по чипу, и по подписи-хинту под заголовком слева (`Chain (2)` в Track-режиме и
+  `Chain (2/5)` в Clip-режиме несут тот же смысл).
+- В режиме **Clip** правее чипов — `ComboBox clipBox` (ширина 240, высота 24) со списком
+  аудиоклипов трека + счётчик `N/5` (painted chip 44×18: `textSecondary`; на лимите
+  `N == 5` → `brand::warning`). В режиме **Track** `clipBox` и счётчик скрыты (не просто
+  disabled — место не держим, заголовок не «прыгает» при переключении; сегменты и кнопки
+  действий остаются на своих местах).
+- Элементы `clipBox`: `"<имя клипа>  M:SS.s–M:SS.s"`, список — `session.getClips(trackIndex)`
+  (отсортирован по времени старта). MIDI-клипы (если попадут в список) показываются с суффиксом
+  `"  (MIDI - no plugins)"` и **disabled** (только `AudioClipBase` держит плагины).
+  Внутренне выбранный клип = его стабильный `clipId = session.getClipId(trackIndex, clipIndex)`;
+  на каждом refresh индекс переразрешается через `session.findClipIndexById(trackIndex, clipId)`.
+- Под заголовком слева, над подписью цепи, — **src hint** (`uiRegular(11)`, `textTertiary`):
+  - Track: `Effects on TRK 3 apply to the whole track.`
+  - Clip: `Effects on this clip apply only while it plays (max 5 plugins).`
+  (для новичка: почему в Track цепь бесконечна, а в Clip — «5»).
+
+### 1.3 Левая колонка: цепь
+
+- Подпись caption (painted, 18 px, `uiRegular(11)`, `textSecondary`): `Chain (N)` для трека,
+  `Chain (N/5)` для клипа, где **N = engine count** (для клипа — `getClipPluginListSize`, истинный
+  счёт с узлами движка; tooltip счётчика: `N of 5 plugin slots used (built-in + VST)`).
+  Если engine count > числа видимых строк (в цепи клипа есть некаталожный узел движка) — это
+  учтено счётчиком, отдельной строкой не показываем.
+- `chainList` (`ListBox`, rowHeight 24, `bgTertiary`, outline `border` 1 px, как сейчас):
+  - Порядок: **built-in сначала, затем external** — как в движке (`getTrackBuiltinPlugins` /
+    `getTrackPlugins`; `getClipBuiltinPlugins` / `getClipPlugins`). Показ **ordinal** в колонке
+    перед именем (`1`, `2`, …) — простой порядковый номер строки, чтобы глазом читать «порядок
+    цепи»; порядок сам не редактируется (reorder — вне C3).
+  - Строка: `[номер] [label] ............ [badge]`. `label`: built-in — `displayName` из
+    `rrs::builtin::effects()` (как сейчас); external — `vendor / name` (как сейчас; если vendor
+    пуст — `name`).
+  - **Бейдж** справа, `uiMedium(10)`, чип 10 px padding: `Built-in` (`bgElevated`,
+    `textSecondary`), `VST` (`bgElevated`, `textSecondary`; для формата можно писать формат:
+    `VST`/`AU`/`LV2` — по `PluginInfo::format`; допустимо `VST` единым, если формат не нужен),
+    `Missing` (фон `brand::warning` @22 %, текст `brand::warning`).
+  - Selection: фон `brand::accentMuted`, текст `textPrimary` — как сейчас.
+  - Missing-строка: label в `brand::warning`, бейдж `Missing`; selectable (нужен доступ к
+    `Remove` и пояснению).
+  - Пустая цепь: список пуст, правая зона показывает empty-hint (см. §1.5 / вайрфрейм d1).
+- `chainList.setEnabled(hasSource && !busy)`; при busy — по общему lock (ниже).
+
+### 1.4 Правая зона: выбранный элемент
+
+Header 32 px (painted кроме кнопки): слева — имя выбранного (`displayName` / `vendor / name`,
+`uiSemiBold(12)`, `textPrimary`, обрезка с `…`) + бейдж (как в списке); справа —
+`Open in window` (`BrandButton::Style::Secondary`, 124×24) **только для external** (для built-in
+скрыта; для missing — disabled; для no-editor — disabled с tooltip; в режиме «уже в отдельном
+окне» — скрыта, там свои кнопки в state-карточке).
+
+Ниже — `content` (до footer 22 px):
+
+| Состояние выбранного | Что в content | Footer (hint, 11 px, `textTertiary`) |
+|---|---|---|
+| **built-in** | `paramViewport` со слайдерами `ParamRow` + guidance (как сейчас; `No adjustable parameters.` если пусто) | `Drag = one undo step. Double-click or Reset = default.` |
+| **external, embedded editor** | editor host: рамка + нативный редактор (см. §1.4.1) | `Native editor · changes are saved with the project and are not undoable.` |
+| **external, отдельное окно** | state-карточка: `Editor is open in a separate window.` + `[Bring to front]` + `[Embed]` | то же |
+| **external, нет редактора** (`nullptr`/`createEditor` не дал) | state-карточка: title `No in-window editor`, body `This plugin does not provide an editor window. Use "Open in window" to try the plugin's own window.` | — |
+| **external, ошибка создания** | state-карточка: `Could not create the plugin editor.` + `[Retry]` | — |
+| **external, missing** | state-карточка (warning): `Plugin not found.` body `The plugin file is missing or failed to load. Its saved state stays in the project; remove it from the chain if you do not need it.` | — |
+| **цепь пуста** | hint (как сейчас): `No effects on this track. Add a built-in effect or a plugin below.` (для клипа: `No effects on this clip. Add a built-in effect or a plugin below.`) | — |
+| **нет трека / нет сессии** | `No open session.` / `No track selected.` (как сейчас) | — |
+| **Clip: нет аудиоклипов** | `This track has no audio clips. Clip effects can only be added to an audio clip.` | — |
+| **Clip: клип исчез** | не состояние: при refresh `findClipIndexById == -1` → переключение на Track + notice (см. §3.2) | — |
+
+#### 1.4.1 Editor host (встроенный нативный редактор)
+
+- Структура: `editorViewport` (`juce::Viewport`, `setScrollBarsShown(true, true)` по необходимости) →
+  `editorContainer` (viewed component) → сам `AudioProcessorEditor` (child, НЕ owned контейнером;
+  владение — у слота редактора, владелец живёт на message thread).
+- **Рамка**: вокруг границ редактора — 1 px `brand::border` + inset 8 px от края viewport; фон
+  контейнера/пустого места — `brand::bgWindow`; вокруг редактора никаких брендовых оверлеев и
+  перекраски — это чужой UI, его не трогаем.
+- **Ресайз редактора:**
+  - если `editor.isResizable() && editor.getConstrainer() != nullptr` — редактор подгоняется под
+    доступную область viewport через его constrainer (min/max редактора уважаются; скролл не
+    нужен; при изменении размера окна FX редактор меняет размер в пределах constrainer);
+  - если редактор фиксированного размера (не resizable) — показывается **в своём нативном
+    размере**, прижатый к левому-верхнему углу viewport (с inset 8), **скролл по обеим осям**,
+    если он больше viewport; если меньше — свободное место `bgWindow`;
+  - контейнер слушает `ComponentListener::componentMovedOrResized` редактора и пересчитывает свой
+    размер (редактор сам себя ресайзит своей ручкой — контейнер/скролл догоняют).
+- **Blocker-слой** поверх области редактора (Transparent-`Component` над viewport) нужен только
+  в двух случаях: (а) busy-lock (§3e) — перехватывает все мыши/клавиши к редактору; (б) если
+  поверх редактора рисуется сценарий «редактор неактивен» (не используется в C3 вне busy).
+  В обычном режиме блокера нет — редактор кликается напрямую.
+- **Жизненный цикл** (message thread, при пересоздании — строго destroy-before-create):
+  - ключ встроенного редактора: `{source, trackIndex, clipId (для Clip), kind, index, typeId}`
+    (для клипа `index` — `builtinIndex`/`pluginIndex`, `clipId` стабильный, не `clipIndex`);
+    `refresh()` (в т.ч. частые `Session` change-сообщения) пересоздаёт редактор **только при смене
+    ключа**; изменение значений параметров/переименование — не повод;
+  - при смене выбранного плагина / источника / клипа / трека / удалении выбранного: сначала
+    `removeChildComponent(editor)` + `reset()` (уничтожение на message thread), затем создание
+    нового (или state-карточка); одновременно существует не более одного встроенного редактора;
+  - если плагин выбран и его редактор уже открыт в отдельном окне (через PluginBrowser «Open» или
+    прежний путь) — новый редактор **не создаётся**, показывается состояние «в отдельном окне»;
+  - **перед** удалением плагина (`Remove`) встроенный редактор уничтожается **до** вызова
+    `Session::removePlugin` / `removeClipPlugin` (не даём движку удалить инстанс под живым
+    редактором);
+  - при закрытии окна (`Close`, Esc, `setVisible(false)` из `MainComponent`, конец сессии) —
+    редактор уничтожается; утечек нет (владение `std::unique_ptr` у слота/FxPanel);
+  - ошибка `createEditor` (nullptr/исключение плагина) — состояние «ошибка создания», один
+    повторный вызов не делаем автоматически на каждом `refresh()` (запоминаем попытку по ключу),
+    только по `[Retry]` или смене ключа;
+  - владелец встроенного редактора — слот редактора (`Session`/`StudioUIBehaviour`), а не
+    FxPanel: FxPanel только добавляет `Component*` child'ом и снимает перед release; сам
+    `Open in window`/`Embed` и инвариант «один редактор» — §3.7.
+- Плагин может открыть собственные окна (preset browser, лицензия) — это его дело; хосту ничего
+  не требуется.
+
+### 1.5 Нижняя строка действий и status
+
+Одна строка действий (28 px), порядок слева направо:
+
+| Контрол | Тип / размер | Enabled когда | Поведение |
+|---|---|---|---|
+| `builtinBox` (`ComboBox`, 240×28) | как сейчас | `hasSource && !busy && builtinBox.getNumItems() > 0` | тип built-in для добавления (`rrs::builtin::effects()`); подпись-тултип: `Built-in effect type to insert on the selected source (Ctrl/Cmd: track or clip)` → без «источник» лишнего, просто `Built-in effect type to insert at the end of the chain` |
+| `Add built-in` (`BrandButton::Primary`, 112×28) | как сейчас | `hasSource && !busy && builtinBox.getNumItems() > 0 && !sourceAtLimit` | вставка в конец цепи текущего источника (Track: `insertBuiltinPlugin`; Clip: `insertClipBuiltinPlugin`); при лимите клипа — disabled + tooltip `Clip limit reached: 5 plugins (built-in + VST)` |
+| `Add plugin…` (`BrandButton::Secondary`, 112×28) | новый | `hasSource && !busy && !sourceAtLimit` | открывает встроенный модальный пикер внешних плагинов (см. §3.5) с целью = текущий источник; при лимите клипа — disabled + тот же tooltip |
+| `Remove` (`BrandButton::Secondary`, 92×28) | как сейчас | `hasSource && !busy && selectedEntry() != nullptr` | удаление выбранного (без диалога подтверждения — undo; см. §3.6) |
+| `Close` (`BrandButton::Secondary`, 84×28) | как сейчас | `!busy` (как `setEnabled(false)` панели сейчас — при busy кнопка тоже недоступна; окно закроется по концу рендера/через повторное открытие) | `onClose()` → `MainComponent` скрывает окно и уничтожает редактор |
+
+- `sourceAtLimit` = (source == Clip) && `session.getClipPluginListSize(trackIndex, clipIndex) >= 5`
+  (константа `maxPluginsOnClip`; в UI — именованное `constexpr int clipPluginLimit = 5`, не
+  магические числа). Для Track лимита нет → всегда false.
+- Пространство между `Add plugin…` и `Remove` — растяжка (flex stretch).
+- **Status** (22 px, `uiRegular(12)`, `textSecondary`; ошибка — `brand::errorText`): последняя
+  операция; ошибки `Session` (текст возвращаемого `error`/`getLastError()`) дублируются через
+  `onNotice(text, isError)` в статус-строку хоста (как сейчас). Сообщения — §3.9.
+- `Edit` из старого FxPanel **упраздняется**: его роль выполняет `Open in window` в заголовке
+  правой зоны (контекстный кнопке выбранного external); отдельная вторая кнопка не нужна.
+- Кнопки **не** получают клавиатурный фокус по клику (`setWantsKeyboardFocus(false)` для
+  `BrandButton` в этом окне, если ещё не так), чтобы `Space`/`R`/`A` из транспорта не «съедались»
+  нажатием кнопки (см. §3.13).
+
+### 1.6 Список UI-строк (новые/изменённые; для `FxPanel`)
+
+| Ключ | Строка (EN) | Примечание |
+|---|---|---|
+| Title | `FX - TRK <n> <name>` | существующая |
+| Source chip | `Track` / `Clip` | новые |
+| Clip combo item | `<name>  M:SS.s–M:SS.s` | новый; MIDI-суффикс `  (MIDI - no plugins)` |
+| Clip counter | `<N>/5` | painted |
+| Src hint (Track) | `Effects on TRK <n> apply to the whole track.` | новый |
+| Src hint (Clip) | `Effects on this clip apply only while it plays (max 5 plugins).` | новый |
+| Chain caption | `Chain (N)` / `Chain (N/5)` | существующее + `/5` |
+| Badge | `Built-in` / `VST` / `Missing` | новые |
+| Action | `Add built-in` / `Add plugin…` / `Remove` / `Close` / `Open in window` | `Add plugin…`/`Open in window` новые |
+| Editor footer | `Native editor · changes are saved with the project and are not undoable.` | новый |
+| Built-in footer | `Drag = one undo step. Double-click or Reset = default.` | новый |
+| Picker title | `Add plugin - TRK <n> <name>` / `Add plugin - Clip "<name>"` | новый |
+| Picker buttons | `Insert` / `Scan` / `Cancel` | новые |
+| Picker empty | `No known plugins yet. Press Scan to search for plugins.` | новое |
+| Picker hint | `Effects only; inserted at the end of the chain.` | новое |
+| State: no editor | `No in-window editor` / `This plugin does not provide an editor window. Use "Open in window" to try the plugin's own window.` | новые |
+| State: editor error | `Could not create the plugin editor.` + `Retry` | новые |
+| State: separate | `Editor is open in a separate window.` + `Bring to front` + `Embed` | новые |
+| State: missing | `Plugin not found.` / `The plugin file is missing or failed to load. Its saved state stays in the project; remove it from the chain if you do not need it.` | новые |
+| State: no clips | `This track has no audio clips. Clip effects can only be added to an audio clip.` | новое |
+| Empty chain | `No effects on this track. Add a built-in effect or a plugin below.` / `... on this clip. ...` | расширить существующую |
+| Clip limit tooltip | `Clip limit reached: 5 plugins (built-in + VST)` | новое |
+| Counter tooltip | `N of 5 plugin slots used (built-in + VST)` | новое |
+| Busy scrim | `Offline render in progress - editing locked` | новое |
+| Notices | `Added <label>.` / `Removed <label>. Undo: Ctrl+Z.` | уточнить существующие |
+| Notice: clip gone | `Clip no longer exists (split, deleted or moved). Switched to Track.` | новое |
+| Notice: clip limit | `Clip is at the plugin limit (5).` | новое |
+
+---
+
+## 2. Вайрфреймы
+
+> Во всех схемах: тёмная тема (`brand::bgPanel` фон окна, `brand::bgTertiary` — список/поля,
+> `brand::accent`/`accentMuted` — выбор и активный чип, `brand::border` — рамки, `brand::warning` —
+> missing/лимит, `brand::errorText` — ошибки). Ширина символов условна.
+
+### (a) Track + выбран built-in
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ FX - TRK 3 Vocal                    [ Track | Clip ]                              36 px      │
+│                                     └ on ──┘    └ off ┘                                      │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Chain (2)                     │ EQ                      [Built-in]                            │  ← header 32
+│ ┌───────────────────────────┐ ├──────────────────────────────────────────────────────────────┤
+│ │▌1  EQ        [Built-in]   │ │ Low shelf             [=======|=====]     -1.5 dB    [Reset] │
+│ │ 2  Reverb    [Built-in]   │ │ ░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │  ← guidance bar
+│ └───────────────────────────┘ │ ...                                                          │     (red | green typical | red)
+│                               │ High shelf            [====|========]     +2.0 dB    [Reset] │
+│                               │ ░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │
+│  chainList 260 px, row 24     │ [vertical scrollbar ▐]                                       │
+│                               ├──────────────────────────────────────────────────────────────┤
+│                               │ Drag = one undo step. Double-click or Reset = default.       │  ← footer 22
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│ Status: Added Compressor.                                                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+После вставки built-in он выделяется в списке (как сейчас), справа — его слайдеры.
+Кнопка `Open in window` для built-in не показывается.
+
+### (b) Track + внешний VST с встроенным редактором
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ FX - TRK 3 Vocal                    [ Track | Clip ]                              36 px      │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Chain (2)                     │ Dragonfly Hall Reverb   [VST]              [ Open in window ] │  ← 124×24
+│ ┌───────────────────────────┐ ├──────────────────────────────────────────────────────────────┤
+│ │ 1  Compressor [Built-in]  │ │ ┌─ editor viewport (scroll ↓/→ если редактор > viewport) ────┐ │
+│ │▌2  Dragonfly / Hall … [VST]│ │ │ ┌────────────────────────────────────────────────────────┐ │ │
+│ └───────────────────────────┘ │ │ │  native AudioProcessorEditor (child, чужой UI, без      │ │ │
+│                               │ │ │  перекраски)                                            │ │ │
+│                               │ │ │  [ Dry ]────────●────────[ Wet ]        ◉ RESIZE GRIP   │ │ │
+│                               │ │ └────────────────────────────────────────────────────────┘ │ │
+│                               │ │  ← рамка 1 px border, inset 8 px                           │ │
+│                               │ └────────────────────────────────────────────────────────────┘ │
+│                               ├──────────────────────────────────────────────────────────────┤
+│                               │ Native editor · changes are saved with the project and are    │  ← footer 22
+│                               │ not undoable.                              (2 строки / ellipsis)│
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│ Status: Added Dragonfly Hall Reverb.                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- `Open in window` нажата → встроенный редактор уничтожается (release), вызывается
+  `Session::showPluginEditor(track, pluginIndex)` (отдельное окно), правая зона переходит в
+  состояние «отдельное окно»:
+
+```
+│ Dragonfly Hall Reverb   [VST]                      (Open in window скрыта)                    │
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│  ┌────────────────────────────────────────────────────────────────────────────────────────┐  │
+│  │  Editor is open in a separate window.                                                  │  │
+│  │                                                                            [Embed]     │  │
+│  │  [ Bring to front ]                                                                    │  │
+│  └────────────────────────────────────────────────────────────────────────────────────────┘  │
+```
+
+  `Bring to front` — поднять окно редактора; `Embed` — закрыть отдельное окно (слот освобождает
+  редактор через `PluginWindowState`, см. §3.7) и заново создать редактор встроенным в правую
+  зону; состояние возвращается к «editor host», фокус — в редактор. `Embed` показывается в этом
+  состоянии **всегда** (решение владельца). Ошибка закрытия/создания → status error +
+  `onNotice`, окно остаётся/переходит в state-карточку с `Open in window`.
+
+### (c) Clip source: выбор клипа, цепь клипа, лимит 5
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ FX - TRK 3 Vocal         [ Track | Clip ]   [ vocal  0:12.5–0:48.2 ▾ ]   2/5         36 px    │
+│                          └ off ┘ └ on ─┘                                   └─┘ chip              │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Effects on this clip apply    │ Reverb                  [Built-in]                            │
+│ only while it plays (max 5    ├──────────────────────────────────────────────────────────────┤
+│ plugins).                     │ Dry/wet               [======|======]       35 %      [Reset] │
+│ Chain (2/5)                   │ ░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │
+│ ┌───────────────────────────┐ │ Room size             [=====|=======]      0.60      [Reset] │
+│ │▌1  Reverb     [Built-in]  │ │ ░░░░░░░░░░░░▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │
+│ │ 2  Dragonfly / Hall … [VST]│ │ [vertical scrollbar ▐]                                     │
+│ └───────────────────────────┘ ├──────────────────────────────────────────────────────────────┤
+│                               │ Drag = one undo step. Double-click or Reset = default.       │
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│ Status:                                                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Тот же экран при **достигнутом лимите** (клип имеет 5 слотов, напр. 3 built-in + 2 VST):
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ FX - TRK 3 Vocal         [ Track | Clip ]   [ vocal  0:12.5–0:48.2 ▾ ]   5/5         36 px    │
+│                                                                           └─┘ brand::warning  │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Effects on this clip apply    │ Dragonfly Hall Reverb   [VST]              [ Open in window ] │
+│ only while it plays (max 5    ├──────────────────────────────────────────────────────────────┤
+│ plugins).                     │ ┌─ editor viewport ─────────────────────────────────────────┐ │
+│ Chain (5/5)                   │ │ ┌────────────────────────────────────────────────────────┐ │ │
+│ ┌───────────────────────────┐ │ │ │  native AudioProcessorEditor                           │ │ │
+│ │ 1  Reverb     [Built-in]  │ │ │ └────────────────────────────────────────────────────────┘ │ │
+│ │ 2  Delay      [Built-in]  │ │ └───────────────────────────────────────────────────────────┘ │
+│ │ 3  Compressor [Built-in]  │ ├──────────────────────────────────────────────────────────────┤
+│ │ 4  X…         [VST]       │ │ Native editor · changes are saved with the project and are    │
+│ │▌5  Dragonfly … [VST]      │ │ not undoable.                                                 │
+│ └───────────────────────────┘ │                                                               │
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│           disabled ──┘   disabled ──┘  disabled ──┘                                          │
+│ Status: Clip is at the plugin limit (5).        (tooltip on disabled: Clip limit reached:     │
+│                                                 5 plugins (built-in + VST))                   │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Add-кнопки **disabled** при `N >= 5`; ховер-тултип на контейнере combo/кнопки объясняет лимит
+  (disabled `BrandButton` тултип показывать не обязан — тултип ставится на `ComboBox`/обёртку
+  и дублируется tooltip'ом строки-статуса `Chain (5/5)` и счётчика `5/5`).
+- `Remove` остаётся активной; после удаления `N` становится `4/5`, счётчик возвращается к
+  `textSecondary`, Add-кнопки снова enabled.
+- Смена клипа в `clipBox` (другой `clipId`): цепь справа перестраивается, выбранный плагин ->
+  первый в цепи нового клипа (или пусто), редактор пересоздаётся по ключу с новым `clipId`.
+- Client-цепь на клипе может содержать и built-in, и external в любом сочетании (порядок показа:
+  built-ins первыми, затем external — как в движке); лимит общий на оба вида.
+
+### (d) Состояния: пусто / нет редактора / missing / нет клипов / отдельное окно
+
+**(d1) Track, цепь пуста (или Clip, цепь пуста):**
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ FX - TRK 3 Vocal                    [ Track | Clip ]                              36 px      │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Effects on TRK 3 apply to the │                                                              │
+│ whole track.                  │                                                              │
+│ Chain (0)                     │        No effects on this track.                             │
+│ ┌───────────────────────────┐ │        Add a built-in effect or a plugin below.              │
+│ │                           │ │                                                              │
+│ │  (empty ListBox)          │ │                                                              │
+│ └───────────────────────────┘ │                                                              │
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│                                                                       └ disabled ┘           │
+│ Status:                                                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**(d2) Внешний плагин без редактора (`createEditor` вернул nullptr):**
+
+```
+│ Chain (1)                     │ Some VST      [VST]                        [ Open in window ] │
+│ ┌───────────────────────────┐ ├──────────────────────────────────────────────────────────────┤
+│ │▌1  Some / VST [VST]       │ │  ┌────────────────────────────────────────────────────────┐  │
+│ └───────────────────────────┘ │  │  No in-window editor                                   │  │
+│                               │  │  This plugin does not provide an editor window.        │  │
+│                               │  │  Use "Open in window" to try the plugin's own window.  │  │
+│                               │  └────────────────────────────────────────────────────────┘  │
+```
+
+**`Open in window` при этом остаётся enabled** (fallback: отдельное окно/окно самого плагина; если
+и оно не откроется — status error `Could not open the plugin editor.`). Состояние «ошибка
+создания» отличается текстом `Could not create the plugin editor.` + кнопка `Retry` (создаётся
+по требованию, не на каждом refresh).
+
+**(d3) Missing плагин (трек или клип):**
+
+```
+│ Chain (2/5)                   │ Dragonfly / Hall …   [Missing]                              │
+│ ┌───────────────────────────┐ ├──────────────────────────────────────────────────────────────┤
+│ │ 1  Reverb     [Built-in]  │ │  ┌────────────────────────────────────────────────────────┐  │
+│ │▌2  Dragonfly … [Missing]  │ │  │  ⚠ Plugin not found.                                   │  │
+│ └───────────────────────────┘ │  │  The plugin file is missing or failed to load.         │  │
+│                               │  │  Its saved state stays in the project; remove it from  │  │
+│                               │  │  the chain if you do not need it.                      │  │
+│                               │  └────────────────────────────────────────────────────────┘  │
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│                                                          (enabled ──┘)                        │
+```
+
+- `Open in window` — **disabled** (тултип `Plugin is missing; no editor to open.`);
+- `Remove` — **enabled** (строка selectable; состояние снимается undo/повторным открытием);
+- add-кнопки не блокируются (лимит учитывает missing-слот, как engine count);
+- цвет карточки/бейджа — `brand::warning` (текст `textSecondary`); иконка-«⚠» рисуется
+  примитивом/Phosphor из `IconCache` (без новых ассетов).
+
+**(d4) Clip, на треке нет аудиоклипов (или выбранный клип — MIDI):**
+
+```
+│ FX - TRK 3 Vocal         [ Track | Clip ]   [ No audio clips            ▾ ]   0/5          │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Chain (0/5)                   │  ┌────────────────────────────────────────────────────────┐  │
+│ ┌───────────────────────────┐ │  │  This track has no audio clips.                        │  │
+│ │  (empty)                  │ │  │  Clip effects can only be added to an audio clip.      │  │
+│ └───────────────────────────┘ │  └────────────────────────────────────────────────────────┘  │
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │
+│   disabled ────────────┘   disabled ────┘  disabled ───┘            disabled ───┘             │
+```
+
+### (e) Busy lock (идёт офлайн-рендер)
+
+Окно **остаётся на экране** (как сейчас: панель disabled, не скрывается), рисуется затемняющий
+scrim `brand::bgWindow` @60 % поверх всей области контента + строка по центру
+`uiMedium(12)`, `brand::textPrimary`: `Offline render in progress - editing locked`.
+Отдельный **blocker-Component** поверх editor viewport перехватывает мышь/клавиши (нативный
+редактор может игнорировать `setEnabled(false)` — клики не должны до него доходить); сам
+редактор при этом **не уничтожается** (после рендера пользователь продолжает с того же места).
+`setEnabled(false)` панели (как сегодня в `refreshTransportUi`) сохраняется для контролов; `Close`
+тоже недоступна (как сейчас); рендер закончился → `setLocked(false)` снимает scrim и блокер,
+`refresh()` подтягивает актуальную цепь.
+
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ FX - TRK 3 Vocal                    [ Track | Clip ]                              36 px      │
+├───────────────────────────────┬──────────────────────────────────────────────────────────────┤
+│ Chain (2)                     │ Dragonfly Hall Reverb   [VST]              [ Open in window ] │
+│ ┌───────────────────────────┐ ├──────────────────────────────────────────────────────────────┤
+│ │ 1  Compressor [Built-in]  │ │ ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ │
+│ │▌2  Dragonfly … [VST]      │ │ ▒▒▒▒▒▒  Offline render in progress - editing locked  ▒▒▒▒▒▒ │
+│ └───────────────────────────┘ │ ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ (blocker над editor viewport) ▒▒▒▒▒▒▒▒▒▒▒▒ │
+│                               │ ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ │
+├───────────────────────────────┴──────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ]          [ Remove ]        [ Close ] │  ← все disabled
+│ Status: Offline render in progress - editing locked (оверлей заменяет обычную status-строку)  │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Примечание: если окно FX было закрыто к началу рендера — оно не открывается (существующий
+`openFxPanel` делает `if (anyExportBusy()) return;`), ничего не меняется.
+
+---
+
+## 3. Взаимодействия
+
+### 3.1 Открытие / закрытие / выбор трека
+
+- Открытие: как сейчас — FX-чип на стрипе `MixerPanel` или кнопка тулбара (`onOpenFx` /
+  `fxButton`). Повторный клик по FX-чипу того же трека закрывает окно (существующее поведение
+  `openFxPanel`: visible && тот же track → hide). Если окно открыто на другом треке — следует на
+  выбранный (setTrack + refresh + toFront).
+- **Источник при открытии** — всегда **Track** (решение владельца: клип — только явным
+  переключателем; никогда не запоминается между открытиями, даже если предыдущий раз был Clip).
+  Внутри Track выбор строки: сохраняется по identity (kind+index+typeId) как сейчас; если
+  сохранённого нет — первая строка; при пустой цепи — `-1` и empty-hint.
+- **Закрытие**: `Close`; `Esc` — только когда фокус **не** в нативном редакторе и **не** в пикере
+  (см. §3.13); скрытие окна хостом (`toggleOverlay` другого оверлея, закрытие сессии,
+  `refreshTransportUi` при `!hasEdit`, конец рендера не закрывает). На закрытии: уничтожить
+  встроенный редактор (release), снять блокер; состояние выбора/размера — не обязательно
+  сохранять (размер окна помнит `MainComponent`, см. §1.1).
+- **Смена выбранного трека в аранжировке** при открытом окне: окно следует
+  (`setTrack(newTrack)` + `refresh()`); источник сохраняется (Track остаётся Track; Clip —
+  выбирается выбранный в аранжировке клип нового трека, если он audio, иначе первый audio-клип,
+  иначе state «нет аудиоклипов»); выбранный плагин сбрасывается на первую строку/ничего;
+  редактор пересоздаётся по ключу. При смене сессии (`!hasEdit`) окно закрывается.
+
+### 3.2 Переключение Track ↔ Clip (и выбор клипа)
+
+- Клик по `Clip`: источник = Clip. Выбранный клип: если в аранжировке выбран аудиоклип этого
+  трека — он; иначе первый аудиоклип (по времени старта из `getClips`); иначе списка нет →
+  state «нет аудиоклипов», `clipBox` показывает `No audio clips` disabled, Add-кнопки disabled.
+  `clipId` запоминается; выбранная строка цепи — первая (или −1); старый встроенный редактор
+  уничтожается; создаётся новый по ключу (или state-карточка). Статус: пустой (без notice).
+- Клик по `Track`: источник = Track; `clipId` можно помнить для возврата в Clip (если клип ещё
+  жив); выбор строки — первая/сохранённая по identity (проще — первая, как при открытии).
+  Редактор пересоздаётся.
+- Смена клипа в `clipBox`: `clipIndex = findClipIndexById(track, clipId)`; если найден —
+  перестроить цепь, selection = первая строка, редактор пересоздать; если `-1` (клип исчез
+  между refresh) — выбор обновляется на следующий доступный клип (или state «нет клипов»),
+  notice `Clip no longer exists (split, deleted or moved). Switched to Track.` не нужен, пока
+  пользователь сам не выбрал: при **refresh**, если текущий `clipId` не найден, окно
+  переключается на **Track** и даёт notice (§3.2 refresh), чтобы не держать «мёртвый» Clip.
+- Счётчик `N/5` обновляется на каждом refresh (engine count `getClipPluginListSize`).
+  Цвет: `textSecondary`; при `N >= 5` — `brand::warning`. Счётчик кликабелен? Нет (painted,
+  `setInterceptsMouseClicks(false, false)`), tooltip — на caption/счётчике (через
+  `getTooltip` области не сделать — tooltip на `ComboBox`/caption-компоненте; достаточно
+  tooltip'а disabled-контролов и status-notice).
+
+### 3.3 Выбор плагина в цепи
+
+- Одиночный клик по строке `chainList` → `selectedRowsChanged` → выбор. Built-in: показать
+  слайдеры (rebuild, если сменился typeId/index) или обновить значения (если тот же). External:
+  правая зона = editor host / state-карточка. Старый редактор уничтожается **до** создания
+  нового (строго на message thread).
+- Стрелки ↑/↓ в `chainList` двигают выбор (стандарт `ListBox`) → то же поведение пересоздания
+  редактора на каждом переходе. Это допустимо (один редактор в единицу времени, destroy→create
+  синхронно); в доке для QA отметить возможную задержку на тяжёлом VST.
+- Двойной клик по строке: для external — если встроенного редактора нет и плагин не missing,
+  пытается `Open in window` (как быстрый fallback); иначе ничего (selection уже сработал).
+- `refresh()` (по `Session` change-сообщениям, пока окно видимо): перестраивает цепь; сохраняет
+  выбор по identity `(builtin, index, typeId)` / `(external index)`; **редактор** пересоздаёт
+  только при смене ключа; если выбранный плагин исчез — выбор переходит на ближайшую строку
+  (следующая, иначе предыдущая, иначе −1), редактор уничтожается. Смена `clipId`-адресации —
+  ключ редактора включает `clipId`.
+
+### 3.4 `Add built-in`
+
+1. Пользователь выбирает тип в `builtinBox` (каталог `rrs::builtin::effects()`, как сейчас) и
+   жмёт `Add built-in`.
+2. Track: `session.insertBuiltinPlugin(trackIndex, typeId, error)`;
+   Clip: `session.insertClipBuiltinPlugin(trackIndex, clipIndex, typeId, error)`.
+3. Успех: `refresh()`, выбрать только что вставленный элемент (последний своего вида; для
+   built-in — по `pluginIndex`+`typeId`, как сейчас), status `Added <displayName>.`;
+   редактор пересоздаётся (built-in редактора не имеет — просто слайдеры).
+4. Отказ: `error` (текст Session) → status в `errorText` + `onNotice(error, true)`. Если клип у
+   лимита — кнопки были disabled заранее; гонка (лимит занят параллельно) → Session вернёт
+   ошибку лимита, покажем её как есть + notice `Clip is at the plugin limit (5).`
+
+### 3.5 `Add plugin…` — вставка внешнего VST на трек и на клип
+
+**Рекомендация: встроенный пикер-диалог внутри окна FX (модальный child `FxPanel`), а не
+расширение `PluginBrowser` целью Clip.**
+
+Обоснование:
+- один окно-центричный поток: выбрал источник (Track/Clip) → `Add plugin…` → выбрал плагин →
+  он тут же выделен в цепи, справа — его редактор; никаких переключений между двумя оверлеями
+  (`toggleOverlay` прячет один при показе другого) и потери контекста «куда вставляю»;
+- `PluginBrowser` остаётся своим инструментом (скан, поиск, пресеты, «Open/Remove» трековых
+  плагинов), его UI/логика не раздуваются третьим режимом «цель — клип»; меньше риск регресса
+  Epic 3/5 и меньше кода;
+- путь вставки для Track и Clip одинаков (один диалог, разный вызов Session).
+
+**Решение владельца:** встроенный модальный пикер в окне FX; `PluginBrowser` **не меняется**.
+Влияние на `USAGE*`: новый раздел про `Add plugin…` и пикер (docs-writer).
+
+**Спек пикера:**
+
+```
+┌─ FxPanel 1000×640 ────────────────────────────────────────────────────────────────────────────┐
+│  ░░░░░░░░ scrim (bgWindow @60%) поверх всего окна Fx ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│  ░  ┌──────────────────────────────────────── 520×420, bgPanel, border ───────────────────┐ ░ │
+│  ░  │ Add plugin - Clip "vocal"                                                           │ ░ │
+│  ░  ├─────────────────────────────────────────────────────────────────────────────────────┤ ░ │
+│  ░  │ [ Search plugins…                            ]                         [  Scan  ]   │ ░ │
+│  ░  ├─────────────────────────────────────────────────────────────────────────────────────┤ ░ │
+│  ░  │ ┌─────────────────────────────────────────────────────────────────────────────────┐ │ ░ │
+│  ░  │ │ Dragonfly  / Hall Reverb                                                        │ │ ░ │
+│  ░  │ │ FabFilter  / Pro-Q 3                                                            │ │ ░ │
+│  ░  │ │ TDR        / Nova                                                               │ │ ░ │
+│  ░  │ │ … (ListBox, row 24, vertical scroll)                                            │ │ ░ │
+│  ░  │ └─────────────────────────────────────────────────────────────────────────────────┘ │ ░ │
+│  ░  ├─────────────────────────────────────────────────────────────────────────────────────┤ ░ │
+│  ░  │ Effects only; inserted at the end of the chain.                                     │ ░ │
+│  ░  │                                              [ Insert ]   [ Cancel ]                 │ ░ │
+│  ░  └─────────────────────────────────────────────────────────────────────────────────────┘ ░ │
+│  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Открытие: `Add plugin…` (enabled если есть источник, не busy, не лимит клипа). Заголовок
+  `Add plugin - TRK <n> <name>` / `Add plugin - Clip "<clip name>"`.
+- Данные: `PluginHost::getKnownPlugins(searchText)` — известные **эффекты** (тот же фильтр
+  kind=Effects, что у `PluginBrowser`; инструменты не предлагаются для FX-цепи). Строки
+  `vendor / name` (`PluginIdentity`-стиль); поиск — по подстроке (регистронезависимо), как в
+  PluginBrowser; `Search plugins…` — writable `juce::TextEditor` (временно переводит фокус-гейт
+  в `TextField`, транспортные хоткеи при печати не срабатывают — существующее правило
+  `HotkeyGate`).
+- `Scan` — `host.startScan(false, …)`; пока скан идёт — кнопка disabled/«Scanning…» и прогресс
+  (можно строкой в footer: `Scanning… N plugins known`), список обновляется по таймеру (как в
+  PluginBrowser, 5 Гц), фокус на поле поиска сохраняется. Пока known пуст — footer
+  `No known plugins yet. Press Scan to search for plugins.`, `Insert` disabled.
+- `Insert` (или двойной клик по строке / Enter при фокусе в списке): вызвать
+  `session.insertPlugin(trackIndex, desc)` — Track — или
+  `session.insertClipPlugin(trackIndex, clipIndex, desc, error)` — Clip; (вставка в конец цепи).
+  Успех → закрыть пикер, `refresh()`, выбрать вставленный плагин (последний external), status
+  `Added <vendor / name>.`, справа — его редактор/state-карточка. Отказ → ошибка в footer
+  пикера (`brand::errorText`) и не закрывать (если отказ из-за лимита — текст Session; UX
+  заранее блокирует кнопку при 5/5).
+- `Cancel` / `Esc` / клик по scrim — закрыть пикер без изменений. Esc при открытом пикере
+  закрывает **пикер**, не окно FX.
+- Пока пикер открыт, встроенный редактор `FxPanel` не уничтожается и не получает ввод
+  (scrim-блокер перехватывает мышь).
+- After insert: если плагин `missing` при вставке/создании инстанса не удалось — Session
+  вернёт `false`+ошибку, покажем в пикере.
+
+### 3.6 `Remove`
+
+- Без диалога подтверждения (undo покрывает): Track-built-in `removeBuiltinPlugin`;
+  Track-external `removePlugin` (его отдельное окно закрывается движком); Clip-built-in
+  `removeClipBuiltinPlugin`; Clip-external `removeClipPlugin`.
+- Порядок операций: (1) если выбранный плагин имеет встроенный редактор — уничтожить его
+  (release) **до** вызова Session; (2) вызов Session; (3) при отказе — error в status +
+  `onNotice`, редактор пересоздать (если был) / остаться на ключе; (4) успех — `refresh()`,
+  выбрать ближайшую строку (следующая, иначе предыдущая, иначе −1), status
+  `Removed <label>. Undo: Ctrl+Z.` (на macOS `Cmd+Z` — текст по платформе, как в других
+  сообщениях студии; допустимо нейтральное `Undo is available.`). Для external это структурное
+  сохранение проекта (Session уже сохраняет) — оно же откатывается undo.
+- Missing-плагин удаляется так же (Remove enabled) — без редактора.
+
+### 3.7 `Open in window` / `Embed` (и слот одного редактора)
+
+**Инвариант:** у инстанса плагина в единицу времени существует **не более одного** редактора —
+либо встроенный (child в окне FX), либо в отдельном окне (`PluginEditorWindow` из
+`StudioUIBehaviour::createPluginWindow`, создаваемое движком из `PluginWindowState::showWindow`).
+Оба пути (FxPanel и `PluginBrowser` → `Session::showPluginEditor` / `showClipPluginEditor`) идут
+через **слот редактора Session/UIBehaviour**, поэтому второй редактор на тот же инстанс не
+появляется.
+
+**`Open in window`** (заголовок правой зоны, только external):
+1. Слот освобождает встроенный редактор (destroy-before-create на message thread — FxPanel
+   снимает child, слот делает `reset()`).
+2. `showPluginEditor(trackIndex, pluginIndex)` / `showClipPluginEditor(trackIndex, clipIndex,
+   pluginIndex)` → `ExternalPlugin::showWindowExplicitly()` → движок через
+   `StudioUIBehaviour::createPluginWindow` создаёт `PluginEditorWindow`
+   (`state.pluginWindow`, `state.isWindowShowing()`), кладёт туда `Plugin::createEditor()`.
+3. Успех (`state.isWindowShowing()` / `state.pluginWindow != nullptr`) → правая зона переходит в
+   состояние «отдельное окно» (`Bring to front` / `Embed`). Отказ (окно не создалось; плагин
+   без редактора) → status error `Could not open the plugin editor.` + `onNotice`, вернуться к
+   state-карточке; если встроенный редактор был — попытаться пересоздать (один раз, по ключу).
+
+**`Bring to front`** — поднять/сфокусировать отдельное окно: через слот достать
+`state.pluginWindow` (наш `PluginEditorWindow` / `DocumentWindow`) и вызвать
+`toFront(true)` / `setMinimised(false)`.
+
+**`Embed`** (возврат из отдельного окна в окно FX; решение владельца — кнопка есть всегда в
+состоянии «отдельное окно»):
+1. Слот закрывает отдельное окно через `PluginWindowState` плагина (`ExternalPlugin::windowState`,
+   публичный `std::unique_ptr<WindowState> windowState` у `Plugin`, либо `plugin->windowState.get()`;
+   `closeWindowExplicitly()` удаляет `pluginWindow` — а с ним и content-editor; если окно уже
+   скрыто/`pluginWindow` не пуст, но `isWindowShowing() == false`, гарантированно сбросить
+   `pluginWindow` через `hideWindowForShutdown()`/`deleteWindow()`-путь, чтобы не осталось
+   второго живого редактора). `wasExplicitlyClosed`/`temporarilyHidden` движка после этого
+   сбрасываются вызовом `showWindowExplicitly()` при следующем `Open in window` (слот это не
+   обходит).
+2. Слот получает editor заново: `externalPlugin->createEditor()` (Tracktion
+   `Plugin::EditorComponent`, `std::unique_ptr<juce::Component>`; nullptr = нет редактора) и
+   отдаёт владение встроенному слоту (FxPanel добавляет `Component*` child'ом в
+   `editorContainer`; lifetime — слот/FxPanel, на message thread).
+3. Успех → правая зона = editor host (рамка/скролл/constrainer по §1.4.1), редактор
+   **не** дублируется с отдельным окном (его уже нет), фокус — в редактор. Ошибка
+   закрытия/создания (`nullptr`/исключение плагина) → status error + `onNotice`, состояние
+   `No in-window editor` / `Could not create the plugin editor.` + `Retry`, отдельное окно
+   закрыто.
+
+**Перехват `PluginWindowState` / слот (требуемый API, для §6):**
+- Session/UIBehaviour хранит на каждый адресуемый плагин (`track`-external или `clip`-external
+  по `EditItemID`, ключ = `(source, trackIndex, clipId, kind, index/typeId)` как в §1.4.1)
+  состояние слота: `None | Embedded | Window`, `std::unique_ptr<juce::Component> embedded`.
+- `bool session.showPluginEditor(track, pluginIndex)` и `showClipPluginEditor(track, clipIndex,
+  pluginIndex)`: **сначала** освобождают встроенный редактор этого плагина, если он у слота,
+  затем `showWindowExplicitly()`. Это закрывает гонку «PluginBrowser → Open» при живом
+  встроенном редакторе (второго `AudioProcessorEditor` на одном инстансе не возникает).
+- `isTrackPluginEditorWindowOpen(track, pluginIndex)` / `isClipPluginEditorWindowOpen(track,
+  clipIndex, pluginIndex)` — правда, если `plugin->windowState != nullptr &&
+  state->isWindowShowing()` (а также если `pluginWindow != nullptr`); используется для выбора
+  состояния «отдельное окно» при refresh/выборе плагина.
+- `closeTrackPluginEditorWindow(...)` / `closeClipPluginEditorWindow(...)` — удалить
+  `state->pluginWindow` (`closeWindowExplicitly()`; при `pluginWindow != nullptr` и не
+  показывающемся — принудительный сброс `hideWindowForShutdown()`), с проверкой
+  `isWindowShowing() == false` после. Используется `Embed`.
+- `acquireTrackPluginEditor(track, plugin, juce::String& error)` / `acquireClipPluginEditor(...)`
+  → `juce::Component*` (владение у слота; `nullptr` + `error` = нет редактора/ошибка);
+  `releaseTrackPluginEditor()` / `releaseClipPluginEditor()` — уничтожить встроенный редактор
+  слота (`unique_ptr::reset()`, child предварительно снят FxPanel); вызывается при смене
+  ключа, `Remove`, `Close`/скрытии окна, `Open in window`, конце сессии.
+- `Embed` = `close*PluginEditorWindow()` → `acquire*PluginEditor()` (строго в этом порядке на
+  message thread).
+- Движок может сам закрывать отдельное окно (`PluginWindowState` таймер/уэксплицит,
+  `hideWindowForShutdown()` при `processingChanged`, смена устройства, уход плагина) — слот
+  при `refresh()` и по `Session` change-сообщению перепроверяет `isWindowShowing()`: если окно
+  исчезло (пользователь закрыл крестиком `PluginEditorWindow::closeButtonPressed` →
+  `closeWindowExplicitly`), состояние «отдельное окно» меняется на «встроенный редактор»
+  (создать заново) или на editor-host, если плагин ещё выбран; встроенный редактор движком
+  не затрагивается (он не в `pluginWindow`), но при `processingChanged`/`hideWindowForShutdown`
+  редактор не уничтожается — это нормально.
+- Всё — на message thread; `PluginEditorWindow` (`src/studio/AudioEngine.cpp`) можно оставить
+  как есть (он уже владеет content и помнит `lastWindowBounds`); при `Embed` закрытое окно
+  просто удаляется движком, `lastWindowBounds` не мешает.
+
+### 3.8 Слайдеры built-in: drag / reset / guidance — как сейчас
+
+- Поведение `ParamRow` не меняется: guidance-bar (зелёная typical-зона, красная вне, белый тик
+  neutral/default), двойной клик = default, `Reset` = default, tooltip label + hint + typical +
+  default + range.
+- Drag = один undo-шаг:
+  - Track: `beginBuiltinParameterGesture()` / `setBuiltinPluginParameter(..., joinGesture=true)` /
+    `endBuiltinParameterGesture()` (как сейчас);
+  - Clip: `beginClipBuiltinPluginParameterGesture()` /
+    `setClipBuiltinPluginParameter(..., joinGesture=true)` /
+    `endClipBuiltinPluginParameterGesture()`.
+- Клик без drag (или `Reset`/двойной клик) — один commit (`joinGesture=false`), как сейчас.
+- Ошибка Session в live/commit — status `errorText` + `onNotice`; слайдер возвращается к
+  живому значению при следующем refresh (не оставляем «фантом»).
+- В режиме Clip подпись-хинт внизу/слева напоминает «applies only while it plays»; на самих
+  слайдерах ничего не меняется.
+
+### 3.9 Ошибки, notices, status
+
+- Единая строка status внизу окна (`textSecondary`/`errorText`). Успех/инфо — слева;
+  ошибки `Session` — дословный текст `error`/`getLastError()`.
+- Все ошибки additionally уходят в `onNotice(message, isError)` → статус-строка `MainComponent`
+  (как сейчас), чтобы сообщение было видно и после закрытия окна.
+- Ошибки пикера показываются **в пикере** (footer), не в основном status; при закрытии пикера
+  успешной вставкой — status основного окна.
+- Notice при исчезновении клипа/сессии: `Clip no longer exists …` через status окна + onNotice.
+
+### 3.10 Лимит 5 для клипа
+
+- Источник истины — `session.getClipPluginListSize(trackIndex, clipIndex)` (все узлы движка,
+  включая некаталожные). Порог — `maxPluginsOnClip` (5).
+- При `N >= 5`: `Add built-in`, `Add plugin…`, `builtinBox` disabled; тултипы объясняют
+  `Clip limit reached: 5 plugins (built-in + VST)`; счётчик `5/5` в `brand::warning`; caption
+  `Chain (5/5)`.
+- Track этим не ограничен (лимита нет).
+- Если лимит достигнут после refresh (внешний путь, например, apply сцены) — просто disabled
+  состояние; notice не нужен (не действие пользователя).
+
+### 3.11 Missing плагин
+
+- Определяется по `PluginIdentity::missing` / `PluginInfo::missing` (для трека и клипа).
+- Строка: label `brand::warning`, бейдж `Missing`.
+- Правая зона: карточка `Plugin not found.` (см. d3). `Open in window` disabled;
+  `Remove` enabled; `Add` не зависит.
+- Плагин в состоянии «missing» **не** создаёт редактор и не пытается его создать.
+- State в проекте/сцене сохраняется (Session его хранит; удаление — явное действие
+  пользователя, undo возвращает).
+
+### 3.12 Busy lock
+
+- `MainComponent::refreshTransportUi` при `busy` (`anyExportBusy()`): уже вызывает
+  `fxPanel.setEnabled(!busy)` + держит `"fx"` в `editlock::lockedPanels`; дополнительно —
+  `fxPanel.setLocked(busy)` (новый метод): рисует scrim + текст, включает blocker поверх
+  editor viewport, делает disabled Close/все контролы (дублирует общий `setEnabled`).
+- Окно не закрывается рендером и не уничтожает редактор; после рендера `setLocked(false)` —
+  scrim снят, `refresh()`, редактор жив.
+- `openFxPanel` при busy по-прежнему не открывает окно (`return`).
+- Клик по editor blocker'у ничего не делает; нативный плагин не получает ни мыши, ни
+  клавиш (blocker — mouse-прозрачный только для no-op, keyboard focus с редактора снимается
+  при lock: `editor->giveAwayKeyboardFocusIfAny()` / перевод фокуса на сам blocker, чтобы
+  хоткеи транспорта не уходили в плагин; сам транспорт при busy выключен по существующему
+  правилу).
+
+### 3.13 Фокус и клавиатура
+
+- **Транспортные хоткеи не меняются и не перехватываются окном.**
+  - `hotkeys::gates(Focus, pianoRollVisible)` остаётся как есть; FX-окно **не** добавляет
+    новое закрытие гейтов (в отличие от piano-roll). Пока фокус в хроме окна FX и это не
+    writable `TextEditor` — `Space/R/A/Home/±/Z` продолжают работать как в `MainComponent`
+    (`focusKind = OtherControl`). Поэтому кнопки FX-окна не берут клавиатурный фокус по клику
+    (`setWantsKeyboardFocus(false)` для `BrandButton`, `ComboBox` не фокусировать; `chainList`
+    допускает фокус для стрелок, но `Space` сам не потребляет);
+  - если фокус в `Search plugins…` пикера (writable `TextEditor`) — существующее правило
+    `Focus::TextField` само отключает транспортные хоткеи на время печати (как в поиске
+    `PluginBrowser`);
+  - если фокус **внутри нативного редактора плагина** (пользователь кликнул в чужой UI) —
+    клавиши принадлежат плагину; это ожидаемо, документируется в USAGE («клик по таймлайну/
+    цепочке возвращает управление хоткеям»);
+  - `Esc`: в хроме окна FX (фокус на `chainList`, пустой зоне, кнопках — но не в
+    редакторе/пикере) — закрыть окно = `onClose()`; при открытом пикере — закрыть пикер;
+    в нативном редакторе — принадлежит плагину (хост не перехватывает). Реализация: `Esc`
+    обрабатывается `FxPanel::keyPressed` (или `keyListener` на фокусе списка), не глобальным
+    `MainComponent::keyPressed`.
+- `Tab`/`Shift+Tab` — стандартная JUCE focus traversal по контролам окна (список,
+  слайдеры/редактор, кнопки); у нативного редактора своя internal tab-навигация.
+- `Enter`/`Space` на сфокусированной кнопке — её нажатие (стандарт JUCE); т.к. кнопки не
+  держат фокус по клику, конфликт с транспортом минимален.
+- Пикер: `Enter` в списке/поиске = `Insert` (если Insert enabled), `Esc` = `Cancel`; стрелки
+  двигают выбор в списке.
+
+---
+
+## 4. Доступность и эргономика
+
+### 4.1 Типографика и отступы (согласовано с текущим FxPanel)
+
+| Элемент | Шрифт | Цвет |
+|---|---|---|
+| Заголовок окна | `brand::uiSemiBold(16)` | `brand::textPrimary` |
+| Заголовок правой зоны (имя плагина) | `brand::uiSemiBold(12)` | `brand::textPrimary` |
+| Строки цепи / label параметра | `brand::uiRegular(12)` | `brand::textPrimary` (selected) / `brand::textSecondary` (обычная) |
+| Caption (`Chain (N)`) / hint / footer | `brand::uiRegular(11)` | `brand::textSecondary` / `brand::textTertiary` |
+| Бейдж (`Built-in`/`VST`/`Missing`), счётчик `N/5` | `brand::uiMedium(10)` | `textSecondary` / `brand::warning` (missing, 5/5) |
+| Status | `brand::uiRegular(12)` | `textSecondary` / `brand::errorText` (ошибка) |
+| Карточки состояний (title) | `brand::uiMedium(12)` | `textPrimary` (missing-заголовок — `brand::warning`) |
+| Карточки состояний (body) | `brand::uiRegular(12)` | `textSecondary` |
+| Слайдеры/Reset/guidance | без изменений (`ParamRow`) | без изменений |
+
+Токены — только существующие (`src/ui/BrandColours.h`): `bgPanel`, `bgTertiary`, `bgElevated`,
+`bgWindow`, `accent`, `accentMuted`, `border`, `borderHover`, `borderFocus`, `textPrimary`,
+`textSecondary`, `textTertiary`, `textDisabled`, `success`, `warning`, `error`, `errorText`,
+`meterTrough`, `record` (для красной зоны guidance). Новых цветов/ассетов/иконок-файлов нет;
+иконки (если нужны) — только из существующего `IconCache` (Phosphor) или примитивы в `paint()`.
+`BrandButton` — существующих стилей: `Primary` (`Add built-in`), `Secondary` (остальные,
+включая `Open in window`, `Add plugin…`, пикер), `Chip` (сегменты `Track | Clip`).
+
+### 4.2 Клавиатура и фокус
+
+См. §3.13. Конфликты: (а) `Space` на сфокусированной кнопке — предотвращено отказом кнопок
+от фокуса по клику; (б) фокус в редакторе — клавиши у плагина, это нормально; (в) пикер —
+поиск как writable-поле, гейт `TextField` уже корректен; (г) `Esc` в редакторе не закрывает
+окно.
+
+### 4.3 Видимость источника
+
+- Источник виден трижды: активный чип `Track`/`Clip` (акцентный фон), src hint под заголовком
+  слева (что именно затронет добавление/удаление), подпись цепи `Chain (N)` / `Chain (N/5)`.
+- В режиме Clip — выбранный клип с временем в `clipBox` и счётчик `N/5`.
+- Кнопки `Add built-in` / `Add plugin…` всегда работают на **текущий источник** (тултип
+  явно: `Insert the selected built-in effect at the end of the chain (current source)` /
+  `Insert an external plugin at the end of the chain (current source)`).
+
+### 4.4 Что видит новичок
+
+- Built-in: guidance-полоса даёт «норму» (зелёная зона typical), красная — «скорее ошибка»,
+  white tick — default; tooltip и подпись footer объясняют drag=undo + reset.
+- External: справа — сам редактор плагина; footer сообщает, что настройки сохраняются с
+  проектом и не откатываются undo; бейдж `VST` и `Open in window` подсказывают, что это
+  чужой UI.
+- Длинные имена плагинов обрезаются `…` (ellipsis), полное имя — в tooltip строки и в заголовке
+  правой зоны (там места больше; при переполнении — тоже elipsis + tooltip).
+- Состояния «нет редактора»/«missing»/«ошибка» — не пустая серая зона, а карточка с текстом
+  и действием (кнопка/пояснение).
+- Пустая цепь — явный hint и активные add-кнопки (не тупик).
+
+### 4.5 Производительность/эргономика
+
+- Пересоздание встроенного редактора — только по смене ключа и строго на message thread;
+  на каждом `refresh()` (5 Гц и по сообщениям Session) редактор **не** пересоздаётся.
+- Уничтожение редактора перед удалением плагина и перед закрытием окна — обязательно
+  (нет висячих редакторов/утечек; один редактор на инстанс: встроенный **или** отдельное окно).
+- При переключении источника/плагина возможна короткая задержка на тяжёлом VST; UI не
+  блокирует рендер; состоянии busy не требуется.
+
+---
+
+## 5. Приёмочные UX-критерии (чек-лист)
+
+1. Окно FX открывается по FX-чипу/кнопке тулбара, центрируется в главном окне, предпочтительный
+   размер **1000×640**, минимум **840×560**, ресайзится краем/углом, при ресайзе главного окна
+   clamp'ится в `reduced(20)`; размер окна **сохраняется между запусками** в
+   `juce::PropertiesFile` настроек приложения (`ui.fxWindowWidth`/`ui.fxWindowHeight`), позиция не
+   хранится (всегда центр оверлея); битые/отсутствующие ключи → 1000×640; при старте и ресайзе
+   главного окна значение clamp'ится.
+2. В заголовке — `FX - TRK <n> <name>`, переключатель `Track | Clip` (активный виден
+   акцентом), в Clip-режиме — `clipBox` (имя + время) и счётчик `N/5`.
+3. Левая колонка `260 px`: цепь в порядке движка (built-ins, затем external), строки 24 px с
+   номером, бейджами `Built-in`/`VST` (или формат) и `Missing`; selection — `accentMuted`;
+   missing — `warning`-текст.
+4. Выбран built-in → справа слайдеры `ParamRow` с guidance-bar; drag = один undo-шаг; двойной
+   клик/Reset = default; tooltip как раньше; footer `Drag = one undo step...`. Для трека —
+   `beginBuiltinParameterGesture`/`setBuiltinPluginParameter`/`end...`; для клипа —
+   `beginClipBuiltinPluginParameterGesture`/`setClipBuiltinPluginParameter(joinGesture=true)`/
+   `endClipBuiltinPluginParameterGesture`.
+5. Выбран external с редактором → справа — нативный `AudioProcessorEditor` в рамке 1 px/inset 8,
+   как child viewport'а; fixed-size редактор центрируется по горизонтали сверху и скроллится
+   осями, если больше viewport; resizable-редактор заполняет viewport в пределах своего
+   constrainer; чужой UI не перекрашивается. Footer про «сохраняется с проектом, не откатывается
+   undo».
+6. `Open in window` (заголовок правой зоны, только external) освобождает встроенный редактор
+   через слот и открывает отдельное окно (`showPluginEditor` / `showClipPluginEditor`,
+   `PluginEditorWindow` из `PluginWindowState`); состояние «отдельное окно» с `Bring to front` и
+   `Embed`; при уже открытом отдельном окне встроенный редактор не создаётся; «Open» из
+   `PluginBrowser` при живом встроенном редакторе сначала освобождает его (второго редактора на
+   инстансе нет).
+7. `Embed` (всегда доступна в состоянии «отдельное окно») закрывает отдельное окно через слот
+   (`PluginWindowState::closeWindowExplicitly()` / сброс `pluginWindow`) и заново создаёт
+   редактор встроенным (`Plugin::createEditor()`), возвращая editor host; отдельного окна после
+   этого нет; повторный `Open in window` снова открывает одно отдельное окно; закрытие
+   отдельного окна крестиком возвращает состояние к встроенному редактору (или state-карточке
+   `Retry` при ошибке); ошибка `Embed` — status + `onNotice`, без двух редакторов одновременно.
+8. External без редактора (`nullptr`) → карточка `No in-window editor` + `Open in window`
+   enabled (fallback); ошибка создания → `Could not create the plugin editor.` + `Retry`;
+   авто-повторов создания на каждом refresh нет.
+9. Missing плагин (трек и клип) → label и бейдж `Missing`, карточка `Plugin not found.` с
+   пояснением, `Open in window` disabled, `Remove` enabled, редактор не создаётся.
+10. `Add built-in` вставляет тип из `rrs::builtin::effects()` в **текущий источник** (Track —
+   `insertBuiltinPlugin`, Clip — `insertClipBuiltinPlugin`), новый элемент выделяется, status
+   `Added <name>.`; отказ → ошибка в status + `onNotice`.
+11. `Add plugin…` открывает встроенный модальный пикер (заголовок с источником/клипом, поиск,
+    `Scan`, список известных эффектов, `Insert`/`Cancel`, `Esc`/scrim = отмена, двойной клик =
+    вставка); вставка идёт в текущий источник (Track — `insertPlugin`, Clip —
+    `insertClipPlugin`); ошибки показываются в пикере; `PluginBrowser` не изменён.
+12. `Remove` — без подтверждения; встроенный редактор уничтожается **до** вызова Session;
+    после успеха выбор переходит на соседнюю строку, status `Removed <label>. Undo: Ctrl+Z.`
+    (для Track/Clip built-in и external; для missing тоже работает). Ошибка → status +
+    `onNotice`, редактор восстанавливается.
+13. Clip-режим: только `AudioClipBase` (MIDI-клипы в списке disabled с пометкой); выбор
+    клипа — по `clipId`, на refresh индекс переразрешается через `findClipIndexById`; если
+    клип исчез (split/delete/move) — окно переключается на Track и даёт notice; при
+    отсутствии аудиоклипов — state-карточка и disabled add/remove.
+14. Лимит 5 клипа: счётчик `N/5` из `getClipPluginListSize`; при `N >= 5` — `5/5` цветом
+    `warning`, `Add built-in`, `Add plugin…`, `builtinBox` disabled с тултипом про лимит,
+    `Remove` активна; на треке лимита нет.
+15. Busy-lock: при офлайн-рендере (session export / stems / region export) окно остаётся
+    видимым, затемнено scrim'ом с текстом `Offline render in progress - editing locked`, все
+    контролы disabled, поверх editor viewport — blocker (клики/клавиши в нативный редактор не
+    доходят), редактор не уничтожается; после рендера lock снимается, редактор жив; `"fx"`
+    по-прежнему в `editlock::lockedPanels` (6 панелей, юнит-тест не меняется).
+16. Клавиатура/фокус: транспортные хоткеи (`Space/R/A/Home/±/Z`) действуют в хроме окна FX
+    как раньше (гейты `HotkeyGate` не закрываются); `Esc` в хроме закрывает окно (не в
+    редакторе/не в пикере); в пикере `Esc` закрывает пикер; в нативном редакторе клавиши у
+    плагина; кнопки FX не перехватывают `Space` по клику.
+17. Смена источника/трека/клипа/плагина: старый редактор уничтожается до создания нового
+    (один редактор в единицу времени, на message thread); `refresh()` без смены ключа редактор
+    не пересоздаёт; при удалении выбранного плагина выбор → соседняя строка.
+18. Закрытие окна (`Close`, Esc, скрытие хостом, конец сессии) уничтожает встроенный редактор
+    и блокер; повторное открытие стартует с источника Track и размера из памяти.
+19. Токены/шрифты — только из `BrandColours.h`/`BrandFonts.h`, кнопки `BrandButton`; новых
+    цветов, ассетов, зависимостей нет; `gui`/`ui_ascii`-чек и существующие тесты зелёные
+    (GUI-компоненты в тест-бинари не входят; чистая логика выбора источника/индексации, если
+    выносится, — под юнит).
+20. `USAGE_RU.md`/`USAGE.md` описывают `Add plugin…`, Clip-источник, лимит 5, `Open in window`,
+    `Embed`, подпись про «не undo» и missing; `EPIC9_GAPS.md` §5.4o (delivery note) добавлен
+    docs-writer'ом.
+21. Повторное открытие окна FX после перезапуска приложения использует сохранённый размер
+    `ui.fxWindowWidth`/`ui.fxWindowHeight` (в пределах min/max и области оверлея); настройки —
+    приложения, `.tracktionedit`/проект не меняются.
+22. Известные плагины для пикера берутся из `PluginHost::getKnownPlugins` (эффекты); скан из
+    пикера не ломает состояние `PluginBrowser`; `PluginBrowser` не изменён (0 правок в файле).
+
+---
+
+## 6. Изменения по файлам (для `cpp-audio-dev`, без реализации)
+
+| Файл | Что меняется |
+|---|---|
+| `src/ui/FxPanel.h` | Модель источника `enum class Source { Track, Clip }`; `setTrack` (существующий) + выбор клипа (`setClipId`, `clipBox`, `clipIndex` переразрешается через `Session::findClipIndexById`); члены: `source`, `clipId`, `clipIndex`, `editorViewport`, `editorContainer`, `editorBlocker`, `juce::Component* embeddedEditor` (владение — у слота редактора Session/UIBehaviour, FxPanel только child; НЕ `unique_ptr` в FxPanel), `EditorKey` (source/track/clipId/kind/index/typeId), флаг attempt-failed, `locked`; кнопки `addPluginButton`, `openInWindowButton`, `bringToFrontButton`, `embedButton`, `retryEditorButton`, `insertPluginButton`, `scanPluginsButton`, `cancelPickerButton`, пикер-состояние (`pickerVisible`, `juce::TextEditor pluginSearch`, `juce::ListBox knownList`/модель, `juce::ComboBox clipBox`, `juce::Array<juce::PluginDescription> pickerKnown`, таймер обновления known); API для хоста: `setLocked(bool)`, `onEditorRequest`/`onEmbedRequest`/`onBringToFrontRequest` (или прямой доступ к слоту), `getPreferredWidth/Height`, `static constexpr minWidth=840/minHeight=560/preferredWidth=1000/preferredHeight=640`; `onClose`, `onNotice`, `onClipChanged` (опционально), `onUserResized` (финальный размер для персиста). Убрать `editButton` (роль — `Open in window`). |
+| `src/ui/FxPanel.cpp` | Верстка по §1/§2 (заголовок 36 + сегменты Chip + clipBox + счётчик; левая колонка 260, строки 24 с бейджами; правая зона: header 32, `ParamRow`-viewport / editor host / state-карточки; footer 22; нижняя строка действий 96); painted бейджи/счётчик/scrim/рамка/resize-grips; обработка resize-мыши с clamp min/max (или через host-callback `onUserResize`); `paint`/`resized`; выбор источника/клипа; `rebuildChain()` с `getClipPlugins`/`getClipBuiltinPlugins`/`getClipPluginListSize`; `ensureEditor()`/`destroyEditor()` (destroy-before-create, ключ, refresh не трогает при том же ключе, ошибка создания → состояние retry); `addBuiltin()` → ветка Track/Clip; `openPicker()`/`closePicker()`/`insertFromPicker()` → `insertPlugin`/`insertClipPlugin` (+ известные плагины через `PluginHost&`); `removeSelected()` → ветка Track/Clip, `destroyEditor` до Session; `openInWindow()` → `showPluginEditor`/`showClipPluginEditor`; `setLocked()` (scrim + blocker, снятие фокуса с редактора); `keyPressed` для `Esc` (с учётом фокуса/пикера); `updateControls()` по `sourceAtLimit`/`missing`/`hasSource`; status-сообщения §1.6; `ParamRow` gesture-ветка для Clip (`beginClipBuiltinPluginParameterGesture`/`setClipBuiltinPluginParameter(joinGesture=true)`/`end...`). |
+| `src/ui/PluginBrowser.{h,cpp}` | **Не меняется** (встроенный модальный пикер — решение владельца; 0 правок). `Open` в PluginBrowser продолжает вызывать `Session::showPluginEditor` — тот через слот освобождает встроенный редактор при необходимости. |
+| `src/ui/MainComponent.h/.cpp` | `FxPanel fxPanel { session, pluginHost }` (изменить конструктор на `(Session&, PluginHost&)` — известные плагины для пикера); хранение пользовательского размера окна FX (`fxUserSize`/`fxBounds`) и clamp в `getLocalBounds().reduced(20)` в `resized()` (не затирать пользовательский размер предпочтительным при каждом resized); персистентность размера через существующий `settings` (`juce::PropertiesFile`): ключи `ui.fxWindowWidth`, `ui.fxWindowHeight` в `applyLoadedUiState()` (дефолт 1000×640, clamp в min 840×560 и в область оверлея) и запись в `persistUiState()`/по `onUserResized` с `saveIfNeeded()` (позиция не хранится — окно всегда центрируется); в `resized()` — реальные bounds FX-окна из сохранённого размера; в `refreshTransportUi` — `fxPanel.setLocked(busy)` рядом с `setEnabled(!busy)` (и при показе в `toggleOverlay`/`openFxPanel`); слот редактора: принять реализацию через Session/StudioUIBehaviour — см. ниже; `openFxPanel` — существующее поведение сохранить (same track → hide; другой → setTrack + refresh + toFront), добавить синхронизацию выбранного клипа при `setTrack` (передать «выбранный клип аранжировки» опциональным провайдером, как `selectedTrackProvider` у PluginBrowser); гарантировать destroy редактора при скрытии окна концом сессии/скрытием (`refreshTransportUi`, `closeSession`). |
+| `src/studio/Session.h/.cpp` + `StudioUIBehaviour` (слот редактора) | Слот одного редактора на адресуемый плагин (трек/клип-external по `EditItemID`): состояние `None | Embedded | Window` + `std::unique_ptr<juce::Component> embedded`; API (см. §3.7): `acquireTrackPluginEditor(trackIndex, pluginIndex, juce::String& error) -> juce::Component*`, `acquireClipPluginEditor(trackIndex, clipIndex, pluginIndex, error)`, `releaseTrackPluginEditor()`, `releaseClipPluginEditor()`, `isTrackPluginEditorWindowOpen(...)`/`isClipPluginEditorWindowOpen(...)` (по `plugin->windowState->isWindowShowing()`/`pluginWindow != nullptr`), `closeTrackPluginEditorWindow(...)`/`closeClipPluginEditorWindow(...)` (через `PluginWindowState::closeWindowExplicitly()`, при необходимости сброс `pluginWindow` через `hideWindowForShutdown()`-путь). `showPluginEditor`/`showClipPluginEditor` сначала освобождают встроенный редактор этого плагина, затем `showWindowExplicitly()` — второй редактор на инстанс не создаётся (включая путь `PluginBrowser` → `Open`). `Embed` = `close*PluginEditorWindow` → `acquire*PluginEditor`. Всё на message thread; закрытие окна крестиком (`PluginEditorWindow::closeButtonPressed` → `closeWindowExplicitly`) и исчезновение окна движком (`hideWindowForShutdown`/`processingChanged`) ловятся перепроверкой `isWindowShowing()` в `refresh()`/change-сообщении. |
+| `src/studio/AudioEngine.cpp` (`PluginEditorWindow`) | Без обязательных изменений: создаётся из `StudioUIBehaviour::createPluginWindow` по `PluginWindowState::showWindow`, `state.pluginWindow` удаляется `closeWindowExplicitly()`/`hideWindowForShutdown()` — этого достаточно для `Open in window`/`Embed`. Слоту нужен доступ к `externalPlugin->windowState` (`Plugin::WindowState`, публичный `unique_ptr`) — через Session (существующий `externalPluginAt`/`clipExternalPluginAt`). |
+| `src/ui/EffectGuidance.h` | Не меняется. |
+| `src/ui/EditActionLock.h` | Не меняется (`"fx"` уже в `lockedPanels`, 6 панелей). |
+| `docs/USAGE_RU.md`, `docs/USAGE.md`, `docs/EPIC9_GAPS.md` | Вне кода C3 — docs-writer: описание окна FX (Track/Clip, лимит 5, пикер, `Open in window`, подпись «не undo», missing), delivery note §5.4o. |
+
+**Готовность C3 (для ревью/приёмки):** чек-лист §5 выполняется вручную; Release+ASan
+`ctest` 12/12 на Linux-боксе; `grep -c add_test CMakeLists.txt` не растёт без нужды; новые
+чистые хелперы (если появятся — например, выбор клипа/лимит-предикат) покрыты юнит-тестами;
+режим `pluginEditor`-слота не течёт на смене/закрытии (проверка ASan/leak-детектором при
+повторных переключениях).
+
+---
+
+## 7. Решения владельца (открытые вопросы §7 закрыты)
+
+| # | Вопрос | Решение владельца | Где в доке |
+|---|---|---|---|
+| 1 | Дефолтный источник при каждом открытии окна FX | **Всегда Track**; клип — только явным переключателем `Track | Clip`. Не запоминается между открытиями. | §3.1 |
+| 2 | Кнопка `Embed` из состояния «отдельное окно» | **Обязательна в C3**: закрыть отдельное окно через `PluginWindowState` и заново создать редактор встроенным. Требуемый API слота — в §3.7; `PluginBrowser`/`PluginEditorWindow` не ломаются. | §2 (b), §3.7, §6 |
+| 3 | Хранение размера окна FX между запусками | **Persist между запусками** через существующий `juce::PropertiesFile` настроек приложения `MainComponent`: ключи `ui.fxWindowWidth`, `ui.fxWindowHeight` (только размер, без позиции — окно всегда центрируется; настройки приложения, не проекта). Запись в `persistUiState()`/по финалу resize, чтение в `applyLoadedUiState()`, clamp min 840×560 / область оверлея; мусор/отсутствие → 1000×640. Новых сторов/файлов/дизайн-систем нет. | §1.1, §5 (п.1, 21), §6 |
+| 4 | Вставка внешнего плагина на трек/клип | **Встроенный модальный пикер в окне FX**; `PluginBrowser` не меняется. | §3.5, §5 (п.11), §6 |
+
+**Вне вопросов владельцу (дефолты по умолчанию, меняются без архитектурных последствий):**
+
+- **`VST`-бейдж:** показывать формат из `PluginInfo::format` (`VST`/`AU`/`LV2`), пустой → `VST`
+  (информативнее, ничего не ломает).
+- **Смена выбранного трека при открытом окне:** окно следует за выделением (текущее поведение
+  `openFxPanel`), источник сохраняется (Track → Track; Clip → выбранный/первый audio-клип нового
+  трека, иначе state «нет аудиоклипов»).
+- **Повторное открытие после закрытия:** источник сбрасывается на Track (п.1), размер берётся из
+  настроек (п.3), выбор трека/плагина не запоминается.
+
+Открытых вопросов, блокирующих C3, не осталось.

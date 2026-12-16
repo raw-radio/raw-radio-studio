@@ -79,6 +79,9 @@ licensing/corresponding-source section).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
+- [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) — **C3 unified FX window — UX spec (design-only)**: one
+  Track/Clip FX window with built-in parameter guidance and an embedded native plugin editor,
+  plugin picker and empty/missing/busy states; implementation input for `cpp-audio-dev` after C1/C2.
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`
   stays the deterministic reference); **0002** concert-master session import
