@@ -1274,6 +1274,9 @@ namespace rrs
             int index = 0;
             /** File uninstalled / plugin failed to load. */
             bool missing = false;
+            /** Hosted format name (`PluginDescription::pluginFormatName`), for the
+                FX chain badge (`VST`/`AU`/`LV2`). Empty when unknown. */
+            juce::String format;
         };
 
         std::vector<PluginIdentity> getTrackPlugins (int trackIndex) const;
@@ -1421,8 +1424,43 @@ namespace rrs
         bool removePlugin (int trackIndex, int pluginIndex);
 
         /** Shows (or brings to front) a hosted plugin's editor window. Message
-            thread only; the window is created by StudioUIBehaviour. */
+            thread only; the window is created by StudioUIBehaviour. Releases the
+            slot's in-window editor of the same plugin first (one editor per
+            instance). Returns false when no window is showing afterwards. */
         bool showPluginEditor (int trackIndex, int pluginIndex);
+
+        //==============================================================================
+        // C3 — editor slot for the unified FX window (docs/UX_FX_WINDOW.md §3.7).
+        //
+        // One in-window editor at a time, owned by this slot (a `unique_ptr` on the
+        // message thread); callers only parent the returned Component. A separate
+        // window is owned by the engine's `PluginWindowState` (`pluginWindow`).
+        // The slot never creates an editor while the plugin's separate window is
+        // showing and never leaves a second editor on the same instance.
+        //
+        // acquire*: returns the slot's editor (parents it in the FX window).
+        //   nullptr + empty error  = the plugin provides no in-window editor.
+        //   nullptr + error        = refused/failed (missing plugin, window open,
+        //                            plugin threw from createEditor).
+        // release*: destroys the slot's embedded editor of that source (destroy
+        //   before creating the next one / before removing the plugin / on close).
+        // is*PluginEditorWindowOpen: the plugin's separate window exists/shows.
+        // close*PluginEditorWindow: closes/drops the separate window (Embed step 1);
+        //   returns true when no window remains.
+        juce::Component* acquireTrackPluginEditor (int trackIndex, int pluginIndex,
+                                                   juce::String& error);
+        juce::Component* acquireClipPluginEditor (int trackIndex, int clipIndex,
+                                                  int pluginIndex, juce::String& error);
+        void releaseTrackPluginEditor();
+        void releaseClipPluginEditor();
+        bool isTrackPluginEditorWindowOpen (int trackIndex, int pluginIndex) const;
+        bool isClipPluginEditorWindowOpen (int trackIndex, int clipIndex,
+                                           int pluginIndex) const;
+        bool closeTrackPluginEditorWindow (int trackIndex, int pluginIndex);
+        bool closeClipPluginEditorWindow (int trackIndex, int clipIndex, int pluginIndex);
+
+        /** True when the slot currently owns an in-window editor (diagnostic). */
+        bool hasEmbeddedPluginEditor() const noexcept   { return embeddedEditor != nullptr; }
 
         //==============================================================================
         // Clip plugin instances (C2): plugins hosted on an AUDIO clip's own
@@ -1481,8 +1519,13 @@ namespace rrs
                                  const juce::MemoryBlock& state, juce::String& error,
                                  bool persist = true);
 
-        /** Shows a hosted clip plugin's editor window (separate window). */
+        /** Shows a hosted clip plugin's editor window (separate window). Releases
+            the slot's in-window editor of the same plugin first. */
         bool showClipPluginEditor (int trackIndex, int clipIndex, int pluginIndex);
+
+        /** True when the clip at (trackIndex, clipIndex) is an `AudioClipBase`
+            (only audio clips can host plugins; MIDI clips cannot). */
+        bool isAudioClip (int trackIndex, int clipIndex) const;
 
         /** Built-in studio effects on the clip (`pluginIndex` = index among the
             clip's built-ins). */
@@ -2752,6 +2795,24 @@ namespace rrs
         /** Same drag-gesture state for clip built-in parameters (separate scope). */
         bool clipBuiltinGestureActive = false;
         bool clipBuiltinGestureDirty = false;
+
+        // --- C3 editor slot (see the public acquire/release API) ----------------
+        std::unique_ptr<tracktion::Plugin::EditorComponent> embeddedEditor;
+        tracktion::EditItemID embeddedPluginId;
+        tracktion::EditItemID embeddedClipId;
+        bool embeddedIsClip = false;
+
+        /** Destroys the slot's in-window editor (message thread). */
+        void releaseEmbeddedEditor();
+        /** Destroys it only when it belongs to `plugin` (before removing it). */
+        void releaseEmbeddedEditorIfOwnedBy (const tracktion::ExternalPlugin& plugin);
+        /** Shared acquire path: `external` validated by the caller. */
+        juce::Component* acquirePluginEditorFor (tracktion::ExternalPlugin& external,
+                                                 bool isClip, tracktion::EditItemID clipId,
+                                                 juce::String& error);
+        /** Closes/drops the plugin's separate window (returns true when none remains). */
+        static bool closePluginEditorWindow (tracktion::ExternalPlugin& external);
+        static bool isPluginEditorWindowOpen (const tracktion::ExternalPlugin& external);
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
     };

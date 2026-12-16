@@ -1,18 +1,22 @@
-// raw-radio-studio — per-track FX panel (built-in effects + parameter guidance).
+// raw-radio-studio — unified FX window (C3, docs/UX_FX_WINDOW.md).
 //
-// A themed in-window overlay (shown by MainComponent) for one track's FX chain:
-//   * the chain list in order: built-in effects first, then hosted plugins,
-//   * Add built-in / Remove / Edit (external plugins open their own window),
-//   * for a selected built-in: one slider per live parameter (range comes from
-//     the engine, the human label/unit/typical window/hint come from
-//     `ui/EffectGuidance.h`). The guidance bar under each slider marks the
-//     typical window (green), the outside (red) and the default/neutral tick;
-//     double-click or Reset returns to the default; hover shows the hint.
+// A themed in-window overlay (shown by MainComponent) for one track OR one audio
+// clip's FX chain:
+//   * header title (`FX - TRK n name`) + Track | Clip source chips, clip combo
+//     and the `N/5` clip counter,
+//   * left column (260 px): the chain in engine order (built-ins first, then
+//     hosted plugins), badges (Built-in / VST / AU / LV2 / Missing),
+//   * right zone: the selected item's scene — built-in sliders + guidance (as
+//     before), the native plugin editor embedded via the Session editor slot
+//     (frame + scroll/constrainer), the "separate window" card with Embed, the
+//     no-editor / creation-error / missing-plugin cards, or the empty hints,
+//   * bottom: built-in type combo, Add built-in, Add plugin... (an embedded
+//     modal picker), Remove, Close, status line; the `fx` panel lock is kept
+//     while an offline render owns the Edit (scrim + blocker).
 //
-// A slider drag is ONE undo step: the drag opens a Session parameter gesture on
-// press, updates the plugin live, and commits once on release. Every edit goes
-// through the Session on the message thread; the panel is disabled as a whole
-// while an offline render owns the Edit (`editlock::lockedPanels`).
+// The Session editor slot owns the embedded editor; this panel only parents the
+// returned Component and removes it before releasing (destroy-before-create on
+// the message thread). All edits go through the Session.
 //
 // UI-only; never touches the audio thread.
 
@@ -24,22 +28,76 @@
 #include <memory>
 #include <vector>
 
+#include "studio/PluginHost.h"
 #include "studio/Session.h"
 #include "ui/BrandButton.h"
+#include "ui/FxWindowModel.h"
 
 namespace rrs
 {
     class ParamRow;
+    class FxPluginPicker;
+
+    /// ComboBox whose items can be individually disabled (MIDI clips in the clip
+    /// list); the standard ComboBox has no per-item enabled flag.
+    class FxClipComboBox final : public juce::ComboBox
+    {
+    public:
+        void clearItems();
+        /** Adds an item; returns its 1-based id. */
+        int addClipItem (const juce::String& text, bool enabled);
+        bool isItemEnabled (int itemId) const;
+
+        void showPopup() override;
+
+    private:
+        juce::Array<bool> enabledById;
+    };
+
+    /// The chain list: arrows move the selection, but Home/End are not swallowed
+    /// (Home stays the transport's fit-all shortcut in the FX window chrome).
+    class FxChainListBox final : public juce::ListBox
+    {
+    public:
+        FxChainListBox (const juce::String& name, juce::ListBoxModel* model)
+            : juce::ListBox (name, model) {}
+
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key.getKeyCode() == juce::KeyPress::homeKey
+                || key.getKeyCode() == juce::KeyPress::endKey)
+                return false;
+
+            return juce::ListBox::keyPressed (key);
+        }
+    };
+
+    /// The editor viewport's viewed component: paints the window background and
+    /// the 1 px frame around the (foreign) editor bounds.
+    class FxEditorHostComponent final : public juce::Component
+    {
+    public:
+        void setEditorFrame (juce::Rectangle<int> frame);
+
+        void paint (juce::Graphics&) override;
+
+    private:
+        juce::Rectangle<int> editorFrame;
+    };
 
     class FxPanel final : public juce::Component,
                           private juce::ListBoxModel,
-                          private juce::ChangeListener
+                          private juce::ChangeListener,
+                          private juce::Timer,
+                          private juce::ComponentListener
     {
     public:
-        static constexpr int preferredWidth = 760;
-        static constexpr int preferredHeight = 500;
+        static constexpr int preferredWidth = fxwin::preferredWidth;
+        static constexpr int preferredHeight = fxwin::preferredHeight;
+        static constexpr int minWidth = fxwin::minWidth;
+        static constexpr int minHeight = fxwin::minHeight;
 
-        explicit FxPanel (Session&);
+        FxPanel (Session&, PluginHost&);
         ~FxPanel() override;
 
         std::function<void()> onClose;
@@ -47,89 +105,220 @@ namespace rrs
         /** Routes refusals/errors to the host status line too. */
         std::function<void (const juce::String& message, bool isError)> onNotice;
 
-        /** Points the panel at a track (engine track index). Out-of-range indices
-            show an empty "no track" state. Call refresh() after setting. */
+        /** Called when the user resizes the window by an edge/corner: the host
+            clamps to the overlay area and re-centres; `isFinal` (mouse-up) is the
+            moment the host writes the size to the app settings. */
+        std::function<void (int width, int height, bool isFinal)> onResizeRequest;
+
+        /** Supplies the arrangement's selected audio clip id (or empty). Used when
+            entering Clip mode / following a track change so the arrangement
+            selection wins over the first audio clip. */
+        std::function<juce::String()> selectedClipIdProvider;
+
+        /** Points the panel at a track (engine index). Source is preserved; the
+            clip selection is re-resolved on the next refresh. */
         void setTrack (int trackIndex);
         int getTrackIndex() const noexcept { return trackIndex; }
 
-        /** Re-reads the chain and the selected effect's parameters from the
-            Session. Call when shown and on Session change messages. */
+        /** Resets the panel for a fresh open: source always Track, no clip/selection,
+            picker closed, status cleared (owner decision — never remembered). */
+        void resetForOpen();
+
+        /** Re-reads the chain, clip list and selected effect from the Session. */
         void refresh();
 
+        /** Busy lock while an offline render owns the Edit: scrim + blocker over
+            the editor viewport; the editor is NOT destroyed. */
+        void setLocked (bool shouldBeLocked);
+        bool isLocked() const noexcept { return locked; }
+
+        /** True while the plugin picker is open (modal child). */
+        bool isPickerOpen() const;
+
+        /** True when the keyboard focus is inside the embedded native editor
+            (MainComponent then leaves the keys to the plugin). */
+        bool ownsEmbeddedEditorFocus() const;
+
         void paint (juce::Graphics&) override;
+        void paintOverChildren (juce::Graphics&) override;
         void resized() override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
+        bool keyPressed (const juce::KeyPress&) override;
 
     private:
-        struct ChainEntry
-        {
-            bool builtin = false;
-            int index = 0;        ///< built-in index OR external-plugin index
-            juce::String typeId;  ///< built-in type id (empty for external)
-            juce::String label;
-        };
-
+        //==============================================================================
+        // Chain list model
         int getNumRows() override;
         void paintListBoxItem (int row, juce::Graphics&, int width, int height,
                                bool rowIsSelected) override;
         void selectedRowsChanged (int lastRowSelected) override;
 
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
+        void timerCallback() override;
+        void componentMovedOrResized (juce::Component&, bool wasMoved,
+                                      bool wasResized) override;
+        void visibilityChanged() override;
 
+        //==============================================================================
         void rebuildChain();
+        void rebuildClipChoices();
+        void chooseInitialClip();
+        void switchSource (fxwin::Source newSource);
+        void onClipBoxChanged();
+
+        void clearParameterRows();
         void rebuildParameters();
         void updateParameterValues();
-        void updateControls();
-        void clearParameterRows();
-        void setStatus (const juce::String& text, bool isError);
+        void syncParametersForSelection();
+        void beginParameterGesture();
+        void endParameterGesture();
+        void applyParameterLive (const juce::String& paramId, float raw);
+        void applyParameterCommit (const juce::String& paramId, float raw);
 
-        const ChainEntry* selectedEntry() const;
-        bool selectedIsBuiltin() const;
-        bool selectedIsExternal() const;
+        fxwin::PanelInputs collectPanelInputs() const;
+        fxwin::PanelState currentPanelState() const;
+        fxwin::EditorKey selectedEditorKey() const;
+        bool isSelectedExternal() const;
+        bool isSelectedBuiltin() const;
+        bool selectedIsMissing() const;
+        bool isSelectedWindowOpen() const;
+        fxwin::ChainEntry* selectedEntry();
+        const fxwin::ChainEntry* selectedEntry() const;
+        bool isClipResolved() const noexcept;
+        juce::String selectedClipName() const;
+
+        void updateControls();
+        void updateSelectionUi();
+        void syncEditorForSelection();
+        void releaseEditorNow();
+        void detachEmbeddedEditor();
+        void layoutEditorHost();
+        void layoutContent();
+        void updateTooltips();
 
         void addBuiltin();
         void removeSelected();
-        void editSelected();
+        void openInWindowSelected();
+        void bringToFrontSelected();
+        void embedSelected();
+        void retryEditor();
+        void selectRowAndRefresh (int row);
 
-        void applyParameterLive (const juce::String& paramId, float raw);
-        void applyParameterCommit (const juce::String& paramId, float raw);
-        void beginParameterGesture();
-        void endParameterGesture();
+        void openPicker();
+        void closePicker();
+        juce::String insertPluginFromPicker (const juce::PluginDescription&);
 
+        void setStatus (const juce::String& text, bool isError);
+        void layoutPicker();
+
+        bool pollNeedsRefresh();
+
+        int edgesAt (juce::Point<int> position) const noexcept;
+        static juce::MouseCursor cursorForEdges (int edges) noexcept;
+
+        //==============================================================================
         Session& session;
+        PluginHost& pluginHost;
+
+        fxwin::Source source = fxwin::Source::Track;
         int trackIndex = -1;
+        juce::String clipId;
+        int clipIndex = -1;
+
+        std::vector<fxwin::ChainEntry> entries;
+        int selectedRow = -1;
+        int forcedSelectionRow = -2;   ///< -2 = none; else clamp into the rebuilt chain
+        int chainCount = 0;            ///< caption/counter engine count (clip = engine list size)
+
         bool updating = false;
+        bool locked = false;
+        bool clipResolved = false;
+        bool haveAudioClips = false;
 
         juce::String titleText { "FX" };
-        juce::String chainCaption { "Chain" };
-        juce::String paramsCaption { "Parameters" };
         juce::String statusText;
         bool statusIsError = false;
 
-        std::vector<ChainEntry> entries;
-        int selectedRow = -1;
-
-        // Which built-in the currently visible parameter rows belong to.
+        // Built-in parameter rows (track or clip scope, selected built-in only).
+        bool paramClipScope = false;
         int paramTrackIndex = -1;
+        int paramClipIndex = -1;
         int paramBuiltinIndex = -1;
         juce::String paramTypeId;
 
-        juce::ListBox chainList { "fx-chain", this };
+        // Embedded editor slot state (the editor itself is owned by Session).
+        juce::Component::SafePointer<juce::Component> embeddedEditor;
+        fxwin::EditorKey editorKey;
+        bool editorAttempted = false;
+        bool editorFailed = false;
+        bool editorHadComponent = false;
+        juce::String editorErrorText;
+        bool windowOpenLast = false;
+        bool layingOutEditor = false;
+
+        // Window resize gesture (edge/corner).
+        bool resizing = false;
+        int resizeEdges = 0;   ///< bit 0 left, 1 right, 2 top, 3 bottom
+        int resizeStartWidth = 0;
+        int resizeStartHeight = 0;
+        juce::Point<int> resizeStartScreenPos;
+
+        //==============================================================================
+        FxChainListBox chainList { "fx-chain", this };
         juce::ComboBox builtinBox;
+        FxClipComboBox clipBox;
+        BrandButton trackChip { "Track", BrandButton::Style::Chip };
+        BrandButton clipChip { "Clip", BrandButton::Style::Chip };
+
         BrandButton addBuiltinButton { "Add built-in", BrandButton::Style::Primary };
-        BrandButton removeButton { "Remove" };
-        BrandButton editButton { "Edit" };
-        BrandButton closeButton { "Close" };
+        BrandButton addPluginButton { "Add plugin...", BrandButton::Style::Secondary };
+        BrandButton removeButton { "Remove", BrandButton::Style::Secondary };
+        BrandButton closeButton { "Close", BrandButton::Style::Secondary };
+
+        BrandButton openInWindowButton { "Open in window", BrandButton::Style::Secondary };
+        BrandButton bringToFrontButton { "Bring to front", BrandButton::Style::Secondary };
+        BrandButton embedButton { "Embed", BrandButton::Style::Secondary };
+        BrandButton retryButton { "Retry", BrandButton::Style::Secondary };
 
         juce::Label statusLabel;
 
-        juce::Rectangle<int> chainCaptionBounds;
-        juce::Rectangle<int> paramsCaptionBounds;
-
+        // Built-in parameters.
         juce::Viewport paramViewport;
         juce::Component paramContent;
         juce::Label paramsHint;
         std::vector<std::unique_ptr<ParamRow>> paramRows;
 
+        // Editor host.
+        juce::Viewport editorViewport;
+        FxEditorHostComponent editorContainer;
+        juce::Component editorBlocker;
+
+        // Clip list id -> stable clip id (1-based item id -> index - 1).
+        juce::StringArray clipBoxIds;
+
+        std::unique_ptr<FxPluginPicker> picker;
+
+        // Cached layout rectangles (painted chrome).
+        juce::Rectangle<int> titleBounds;
+        juce::Rectangle<int> sourceHintBounds;
+        juce::Rectangle<int> chainCaptionBounds;
+        juce::Rectangle<int> chainListBounds;
+        juce::Rectangle<int> rightBounds;
+        juce::Rectangle<int> rightHeaderBounds;
+        juce::Rectangle<int> rightContentBounds;
+        juce::Rectangle<int> rightFooterBounds;
+        juce::Rectangle<int> contentWholeBounds;
+        juce::Rectangle<int> statusBounds;
+        juce::Rectangle<int> counterBounds;
+        juce::Rectangle<int> cardBounds;
+        juce::Rectangle<int> bringToFrontBounds;
+        juce::Rectangle<int> embedBounds;
+        juce::Rectangle<int> retryBounds;
+
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FxPanel)
     };
-}
+} // namespace rrs

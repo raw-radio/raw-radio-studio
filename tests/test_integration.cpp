@@ -23664,3 +23664,492 @@ TEST_CASE ("clip plugins: a non-catalog plugin counts toward the clip capacity")
 
     session.close();
 }
+
+#include <stdexcept>
+
+//==============================================================================
+// C3 — unified FX window editor slot (docs/UX_FX_WINDOW.md §3.7)
+namespace
+{
+    struct FxEditorCounters
+    {
+        static inline int live = 0;
+        static inline int created = 0;
+        static inline int destroyed = 0;
+        static inline int peak = 0;
+        static inline bool resizable = false;
+        static inline bool throwOnCreate = false;
+        static inline bool hasEditor = true;
+        static inline int width = 320;
+        static inline int height = 220;
+
+        static void reset()
+        {
+            live = 0;
+            created = 0;
+            destroyed = 0;
+            peak = 0;
+            resizable = false;
+            throwOnCreate = false;
+            hasEditor = true;
+            width = 320;
+            height = 220;
+        }
+    };
+
+    class FxTestEditor final : public juce::AudioProcessorEditor
+    {
+    public:
+        FxTestEditor (juce::AudioProcessor& processor, int w, int h, bool canResize)
+            : juce::AudioProcessorEditor (processor)
+        {
+            setSize (w, h);
+
+            if (canResize)
+            {
+                setResizable (true, false);
+                setResizeLimits (180, 120, 900, 700);
+            }
+
+            ++FxEditorCounters::created;
+            ++FxEditorCounters::live;
+            FxEditorCounters::peak = std::max (FxEditorCounters::peak, FxEditorCounters::live);
+        }
+
+        ~FxTestEditor() override
+        {
+            getAudioProcessor()->editorBeingDeleted (this);
+            --FxEditorCounters::live;
+            ++FxEditorCounters::destroyed;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (juce::Colours::darkgrey);
+        }
+    };
+
+    class FxTestEditorPlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        FxTestEditorPlugin()
+            : juce::AudioPluginInstance (BusesProperties()
+                                             .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                             .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+        {
+        }
+
+        void fillInPluginDescription (juce::PluginDescription& d) const override
+        {
+            d.name = "RRS Test Editor";
+            d.pluginFormatName = "VST3";
+            d.fileOrIdentifier = "rrs_test_editor";
+            d.manufacturerName = "RAW Radio";
+            d.descriptiveName = "Deterministic editor for the FX window slot tests";
+            d.numInputChannels = 2;
+            d.numOutputChannels = 2;
+            d.isInstrument = false;
+        }
+
+        const juce::String getName() const override             { return "RRS Test Editor"; }
+        void prepareToPlay (double, int) override               {}
+        void releaseResources() override                        {}
+        using juce::AudioProcessor::processBlock;
+        void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+
+        double getTailLengthSeconds() const override            { return 0.0; }
+        bool acceptsMidi() const override                       { return false; }
+        bool producesMidi() const override                      { return false; }
+
+        juce::AudioProcessorEditor* createEditor() override
+        {
+            if (FxEditorCounters::throwOnCreate)
+                throw std::runtime_error ("editor boom");
+
+            if (! FxEditorCounters::hasEditor)
+                return nullptr;
+
+            return new FxTestEditor (*this, FxEditorCounters::width, FxEditorCounters::height,
+                                     FxEditorCounters::resizable);
+        }
+
+        bool hasEditor() const override                         { return FxEditorCounters::hasEditor; }
+        int getNumPrograms() override                           { return 1; }
+        int getCurrentProgram() override                        { return 0; }
+        void setCurrentProgram (int) override                   {}
+        const juce::String getProgramName (int) override        { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+
+        void getStateInformation (juce::MemoryBlock& dest) override
+        {
+            dest.setSize (sizeof (float));
+            std::memcpy (dest.getData(), &gain, sizeof (gain));
+        }
+
+        void setStateInformation (const void* data, int size) override
+        {
+            if (data != nullptr && size >= (int) sizeof (gain))
+                std::memcpy (&gain, data, sizeof (gain));
+        }
+
+        float gain = 1.0f;
+    };
+
+    juce::PluginDescription testEditorDescription()
+    {
+        juce::PluginDescription desc;
+        desc.name = "RRS Test Editor";
+        desc.pluginFormatName = "VST3";
+        desc.fileOrIdentifier = "rrs_test_editor";
+        desc.manufacturerName = "RAW Radio";
+        desc.descriptiveName = "Deterministic editor for the FX window slot tests";
+        desc.numInputChannels = 2;
+        desc.numOutputChannels = 2;
+        desc.isInstrument = false;
+        return desc;
+    }
+
+    void installTestEditorHost (AudioEngine& audio)
+    {
+        auto& pm = audio.engine().getPluginManager();
+        pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int,
+                                      juce::String&) -> std::unique_ptr<juce::AudioPluginInstance>
+        {
+            if (d.name == "RRS Test Editor")
+                return std::make_unique<FxTestEditorPlugin>();
+
+            if (d.name == "RRS Test Gain")
+                return std::make_unique<TestGainPlugin>();
+
+            return nullptr;
+        };
+        pm.knownPluginList.addType (testEditorDescription());
+        pm.knownPluginList.addType (testGainDescription());
+    }
+
+    te::ExternalPlugin* externalByName (Session& session, int trackIndex, const juce::String& name)
+    {
+        auto* track = session.getTrack (trackIndex);
+
+        if (track == nullptr)
+            return nullptr;
+
+        for (auto* plugin : track->pluginList)
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                if (external->desc.name == name)
+                    return external;
+
+        return nullptr;
+    }
+
+    int prepareFxTestTrack (AudioEngine& audio, Session& session, const juce::File& dir)
+    {
+        auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+        REQUIRE (tone.existsAsFile());
+        REQUIRE (session.importAudioFile (tone));
+        const int track = session.getNumAudioTracks() - 1;
+        REQUIRE (track >= 1);
+        juce::ignoreUnused (audio);
+        return track;
+    }
+}
+
+TEST_CASE ("fx editor slot: acquire/release, destroy-before-create, one editor per instance")
+{
+    FxEditorCounters::reset();
+    auto dir = scratchDirectory ("fx-slot-track");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("FxSlot.tracktionedit")));
+    const int track = prepareFxTestTrack (audio, session, dir);
+    installTestEditorHost (audio);
+
+    const auto desc = testEditorDescription();
+    REQUIRE (session.insertPlugin (track, desc, -1));
+    REQUIRE (session.insertPlugin (track, desc, -1));
+    REQUIRE (session.getNumPlugins (track) == 2);
+
+    juce::String error;
+    auto* first = session.acquireTrackPluginEditor (track, 0, error);
+    INFO (error.toStdString());
+    REQUIRE (first != nullptr);
+    CHECK (error.isEmpty());
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::created == 1);
+    CHECK (FxEditorCounters::peak == 1);
+
+    // Same plugin: idempotent, no second editor created.
+    auto* same = session.acquireTrackPluginEditor (track, 0, error);
+    CHECK (same == first);
+    CHECK (FxEditorCounters::created == 1);
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (session.hasEmbeddedPluginEditor());
+
+    // Different plugin: destroy-before-create (never two live editors).
+    auto* second = session.acquireTrackPluginEditor (track, 1, error);
+    INFO (error.toStdString());
+    REQUIRE (second != nullptr);
+    CHECK (FxEditorCounters::created == 2);
+    CHECK (FxEditorCounters::destroyed == 1);
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak == 1);
+
+    // Source-specific release: releasing the clip slot leaves the track editor.
+    session.releaseClipPluginEditor();
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (session.hasEmbeddedPluginEditor());
+    session.releaseTrackPluginEditor();
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+
+    // Invalid indices are refused with an error (never a crash).
+    error.clear();
+    CHECK (session.acquireTrackPluginEditor (track, 99, error) == nullptr);
+    CHECK (error.isNotEmpty());
+    error.clear();
+    CHECK (session.acquireTrackPluginEditor (99, 0, error) == nullptr);
+    CHECK (error.isNotEmpty());
+
+    // A plugin without an editor: nullptr + EMPTY error (the "No in-window editor"
+    // state, not a failure).
+    REQUIRE (session.insertPlugin (track, testGainDescription(), -1));
+    REQUIRE (session.getNumPlugins (track) == 3);
+    error = "sentinel";
+    CHECK (session.acquireTrackPluginEditor (track, 2, error) == nullptr);
+    CHECK (error.isEmpty());
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    CHECK (FxEditorCounters::live == 0);
+    session.releaseTrackPluginEditor();
+}
+
+TEST_CASE ("fx editor slot: separate window, Embed, close and clip plugins")
+{
+    FxEditorCounters::reset();
+    auto dir = scratchDirectory ("fx-slot-window");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("FxSlotWindow.tracktionedit")));
+    const int track = prepareFxTestTrack (audio, session, dir);
+    installTestEditorHost (audio);
+
+    const auto desc = testEditorDescription();
+    REQUIRE (session.insertPlugin (track, desc, -1));
+
+    juce::String error;
+    auto* embedded = session.acquireTrackPluginEditor (track, 0, error);
+    INFO (error.toStdString());
+    REQUIRE (embedded != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    CHECK_FALSE (session.isTrackPluginEditorWindowOpen (track, 0));
+
+    // Open in window: the embedded editor is released FIRST, then the engine
+    // creates the separate window with a single editor.
+    REQUIRE (session.showPluginEditor (track, 0));
+    CHECK (session.isTrackPluginEditorWindowOpen (track, 0));
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak <= 1);
+
+    // While the separate window is open, acquiring an embedded editor is refused
+    // (no second editor on the instance).
+    error.clear();
+    CHECK (session.acquireTrackPluginEditor (track, 0, error) == nullptr);
+    CHECK (error.containsIgnoreCase ("separate window"));
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak <= 1);
+
+    // Embed: close the separate window, then acquire embedded again.
+    CHECK (session.closeTrackPluginEditorWindow (track, 0));
+    CHECK_FALSE (session.isTrackPluginEditorWindowOpen (track, 0));
+    CHECK (FxEditorCounters::live == 0);
+    error.clear();
+    auto* embeddedAgain = session.acquireTrackPluginEditor (track, 0, error);
+    REQUIRE (embeddedAgain != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak <= 1);
+
+    // PluginBrowser -> Open while embedded: the slot releases the embedded editor
+    // before showing the window (still one editor at a time).
+    REQUIRE (session.showPluginEditor (track, 0));
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    CHECK (session.isTrackPluginEditorWindowOpen (track, 0));
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak <= 1);
+
+    // The engine's own close path (window close button -> closeWindowExplicitly)
+    // drops the window and editor; the slot sees the window as closed.
+    auto* external = externalByName (session, track, "RRS Test Editor");
+    REQUIRE (external != nullptr);
+    REQUIRE (external->windowState != nullptr);
+    external->windowState->closeWindowExplicitly();
+    CHECK_FALSE (session.isTrackPluginEditorWindowOpen (track, 0));
+    CHECK (FxEditorCounters::live == 0);
+    session.releaseTrackPluginEditor();
+
+    // Clip plugin editor slot.
+    const int clipIndex = session.getClips (track)[0].clipIndex;
+    REQUIRE (session.getClipId (track, clipIndex).isNotEmpty());
+    error.clear();
+    REQUIRE (session.insertClipPlugin (track, clipIndex, desc, error));
+    INFO (error.toStdString());
+    CHECK (FxEditorCounters::live == 0);
+
+    error.clear();
+    auto* clipEditor = session.acquireClipPluginEditor (track, clipIndex, 0, error);
+    INFO (error.toStdString());
+    REQUIRE (clipEditor != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak <= 1);
+    CHECK (session.acquireClipPluginEditor (track, clipIndex, 0, error) == clipEditor);
+
+    // Releasing the track slot does not drop a clip editor.
+    session.releaseTrackPluginEditor();
+    CHECK (FxEditorCounters::live == 1);
+
+    REQUIRE (session.showClipPluginEditor (track, clipIndex, 0));
+    CHECK (session.isClipPluginEditorWindowOpen (track, clipIndex, 0));
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (FxEditorCounters::peak <= 1);
+
+    CHECK (session.closeClipPluginEditorWindow (track, clipIndex, 0));
+    CHECK_FALSE (session.isClipPluginEditorWindowOpen (track, clipIndex, 0));
+    CHECK (FxEditorCounters::live == 0);
+
+    error.clear();
+    REQUIRE (session.acquireClipPluginEditor (track, clipIndex, 0, error) != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    session.releaseClipPluginEditor();
+    CHECK (FxEditorCounters::live == 0);
+
+    error.clear();
+    CHECK (session.acquireClipPluginEditor (track, 999, 0, error) == nullptr);
+    CHECK (error.isNotEmpty());
+}
+
+TEST_CASE ("fx editor slot: removal, undo, clip delete, error and close paths")
+{
+    FxEditorCounters::reset();
+    auto dir = scratchDirectory ("fx-slot-remove");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("FxSlotRemove.tracktionedit")));
+    const int track = prepareFxTestTrack (audio, session, dir);
+    installTestEditorHost (audio);
+
+    const auto desc = testEditorDescription();
+
+    // A throwing createEditor is the "Could not create the plugin editor" error
+    // path (non-empty error), with no editor left behind.
+    FxEditorCounters::throwOnCreate = true;
+    REQUIRE (session.insertPlugin (track, desc, -1));
+    juce::String error;
+    CHECK (session.acquireTrackPluginEditor (track, 0, error) == nullptr);
+    INFO (error.toStdString());
+    CHECK (error.containsIgnoreCase ("Could not create the plugin editor"));
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    FxEditorCounters::throwOnCreate = false;
+
+    // Undo of the insert releases an embedded editor BEFORE the Edit mutates.
+    error.clear();
+    REQUIRE (session.acquireTrackPluginEditor (track, 0, error) != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    REQUIRE (session.undo());
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    CHECK (session.getNumPlugins (track) == 0);
+
+    // Removing a track plugin directly through the Session releases its embedded
+    // editor first (no editor outlives its instance).
+    {
+        const bool reinserted = session.insertPlugin (track, desc, -1);
+        INFO ("reinsert after undo: " << session.getLastError().toStdString());
+        REQUIRE (reinserted);
+    }
+    error.clear();
+    REQUIRE (session.acquireTrackPluginEditor (track, 0, error) != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    REQUIRE (session.removePlugin (track, 0));
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+
+    // Clip plugin removal and clip deletion release the clip editor.
+    const int clipIndex = session.getClips (track)[0].clipIndex;
+    error.clear();
+    REQUIRE (session.insertClipPlugin (track, clipIndex, desc, error));
+    error.clear();
+    REQUIRE (session.acquireClipPluginEditor (track, clipIndex, 0, error) != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    REQUIRE (session.removeClipPlugin (track, clipIndex, 0, error));
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+
+    error.clear();
+    REQUIRE (session.insertClipPlugin (track, clipIndex, desc, error));
+    error.clear();
+    REQUIRE (session.acquireClipPluginEditor (track, clipIndex, 0, error) != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    REQUIRE (session.deleteClip (track, clipIndex));
+    CHECK (FxEditorCounters::live == 0);
+
+    // Session close destroys a still-open embedded editor (no leak/UAF).
+    REQUIRE (session.insertPlugin (track, desc, -1));
+    error.clear();
+    REQUIRE (session.acquireTrackPluginEditor (track, 0, error) != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+    session.close();
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+}
+
+#include "ui/FxWindowModel.h"
+
+TEST_CASE ("fx window: size persists in a PropertiesFile and clamps on load")
+{
+    auto dir = scratchDirectory ("fx-window-size");
+    const auto file = dir.getChildFile ("settings.xml");
+
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName = "raw-radio-studio-fx-test";
+        options.filenameSuffix = "settings";
+        options.folderName = "raw-radio-studio-fx-test";
+        juce::PropertiesFile props (file, options);
+        props.setValue (fxwin::windowWidthKey, 1180);
+        props.setValue (fxwin::windowHeightKey, 720);
+        props.saveIfNeeded();
+    }
+
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName = "raw-radio-studio-fx-test";
+        options.filenameSuffix = "settings";
+        options.folderName = "raw-radio-studio-fx-test";
+        juce::PropertiesFile reloaded (file, options);
+
+        const auto saved = fxwin::readSavedWindowSize (
+            reloaded.getIntValue (fxwin::windowWidthKey, 0),
+            reloaded.getIntValue (fxwin::windowHeightKey, 0));
+        CHECK (saved.width == 1180);
+        CHECK (saved.height == 720);
+
+        const auto clamped = fxwin::clampWindowSize (saved, 1100, 800);
+        CHECK (clamped.width == 1100);
+        CHECK (clamped.height == 720);
+    }
+
+    // Missing keys fall back to the preferred 1000x640.
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName = "raw-radio-studio-fx-test-empty";
+        options.filenameSuffix = "settings";
+        options.folderName = "raw-radio-studio-fx-test-empty";
+        juce::PropertiesFile empty (dir.getChildFile ("empty.xml"), options);
+        const auto fallback = fxwin::readSavedWindowSize (
+            empty.getIntValue (fxwin::windowWidthKey, 0),
+            empty.getIntValue (fxwin::windowHeightKey, 0));
+        CHECK (fallback.width == 1000);
+        CHECK (fallback.height == 640);
+    }
+}
