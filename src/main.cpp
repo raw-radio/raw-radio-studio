@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -96,7 +97,7 @@ namespace
     //                                         no session is needed.
     //     `--measure <file.wav>`              stream a WAV through the engine's loudness
     //                                         meter and print the readings as JSON.
-    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1 mix
+    //     `--apply-mix <file.json>`           with `--open-project`: apply a v1/v2 mix
     //                                         recipe (faders, pans, mute/solo, cue
     //                                         buses + sends, plugin inserts, master
     //                                         gain) through the Session API; prints
@@ -875,6 +876,115 @@ namespace
         return 0;
     }
 
+    /** True when a stored scene body names an external (hosted) plugin that is not
+        already hosted in the target scope: the export then needs the pre-scan
+        exactly like `--apply-mix` (a headless engine's known-plugin list is empty). */
+    bool sceneJsonNeedsPluginScan (rrs::Session& session, const juce::String& sceneJson)
+    {
+        if (sceneJson.isEmpty())
+            return false;
+
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+
+        if (! rrs::mixrecipe::parseScene (sceneJson, session.getNumAudioTracks(), recipe,
+                                          parseError))
+            return false;
+
+        if (! rrs::mixrecipe::needsPluginScan (recipe))
+            return false;
+
+        // A scan is needed when the recipe would INSERT a plugin: an external entry
+        // with no identity in the chain, or a second instance at the next ordinal.
+        auto scopeNeedsScan = [] (const std::vector<const rrs::mixrecipe::PluginRef*>& refs,
+                                  const std::vector<rrs::Session::PluginIdentity>& identities)
+        {
+            const auto count = (int) identities.size();
+
+            for (auto* reference : refs)
+            {
+                if (reference == nullptr || reference->isBuiltin())
+                    continue;
+
+                if (rrs::mixrecipe::findExternalExact (identities, *reference) >= 0)
+                    continue;
+
+                if (rrs::mixrecipe::findExternalIdentity (identities, *reference) < 0)
+                    return true;
+
+                auto earlierSameIdentity = false;
+
+                for (auto* other : refs)
+                    if (other != nullptr && other != reference && ! other->isBuiltin()
+                        && other->vendor.trim() == reference->vendor.trim()
+                        && other->name.trim() == reference->name.trim()
+                        && other->ordinal.value < reference->ordinal.value)
+                    {
+                        earlierSameIdentity = true;
+                        break;
+                    }
+
+                if (reference->ordinal.value == count && earlierSameIdentity)
+                    return true;
+            }
+
+            return false;
+        };
+
+        std::map<int, std::vector<const rrs::mixrecipe::PluginRef*>> byTrack;
+
+        for (auto& entry : recipe.plugins)
+            if (! entry.plugin.isBuiltin())
+                byTrack[entry.trackIndex].push_back (&entry.plugin);
+
+        for (auto& [trackNumber, refs] : byTrack)
+        {
+            const auto trackIndex = trackNumber - 1;
+
+            if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+                continue;
+
+            if (scopeNeedsScan (refs, session.getTrackPlugins (trackIndex)))
+                return true;
+        }
+
+        std::map<juce::String, std::vector<const rrs::mixrecipe::PluginRef*>> byBus;
+
+        for (auto& bus : recipe.buses)
+            for (auto& reference : bus.plugins)
+                if (! reference.isBuiltin())
+                    byBus[bus.name].push_back (&reference);
+
+        for (auto& [busName, refs] : byBus)
+        {
+            int cueIndex = -1;
+
+            for (int c = 0; c < session.getNumCueMixes(); ++c)
+                if (session.getCueMix (c).name == busName)
+                {
+                    cueIndex = c;
+                    break;
+                }
+
+            if (cueIndex < 0)
+                return true;
+
+            const auto returnTrack = session.getCueMix (cueIndex).returnTrackIndex;
+
+            if (returnTrack < 0
+                || scopeNeedsScan (refs, session.getTrackPlugins (returnTrack)))
+                return true;
+        }
+
+        std::vector<const rrs::mixrecipe::PluginRef*> masterRefs;
+
+        for (auto& reference : recipe.masterPlugins)
+            if (! reference.isBuiltin())
+                masterRefs.push_back (&reference);
+
+        return scopeNeedsScan (masterRefs, session.getMasterPlugins());
+    }
+
     /** Everything the `--open-project` run was asked to export after opening. */
     struct CliExportRequest
     {
@@ -928,6 +1038,33 @@ namespace
             return 1;
         }
 
+        // A region scene naming an external plugin needs the scanned list, exactly
+        // like `--apply-mix` (a headless engine's known-plugin list is empty). The
+        // scan only runs when a scene actually names one (built-in-only scenes never
+        // pay for it; `--no-scenes` never scans).
+        auto runPluginScan = [&audio] ()
+        {
+            rrs::PluginHost pluginHost (audio.engine());
+            const auto scan = rrs::mixrecipe::ensurePluginsScanned (pluginHost, true);
+
+            for (auto& warning : scan.warnings)
+                std::cout << "  " << warning << std::endl;
+
+            if (scan.result != rrs::mixrecipe::ScanResult::notNeeded)
+                std::cout << "plugins scanned: " << scan.found << std::endl;
+
+            if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
+                std::cout << "  warning: the plugin scan did not finish within "
+                          << scan.timeoutMs << " ms; plugin lookups may miss" << std::endl;
+        };
+
+        auto ensureScenePluginsScanned = [&] (rrs::Session& targetSession,
+                                              const juce::String& sceneJson)
+        {
+            if (sceneJsonNeedsPluginScan (targetSession, sceneJson))
+                runPluginScan();
+        };
+
         // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
         // call per flag (each is one undo step and persists itself). The values were
         // validated BEFORE anything was opened or written (see `main()`), so a typo
@@ -966,7 +1103,7 @@ namespace
             session.writeMarkerAuditCopy();
         }
 
-        // Owner request 2026-12-14: apply a v1 JSON mix recipe through the Session API
+        // Owner request 2026-12-14: apply a v1/v2 JSON mix recipe through the Session API
         // so a mix is reproducible headlessly. Read/validate FIRST (a bad recipe is
         // exit 2 and touches nothing); applying continues on `optional` plugin misses
         // as warnings and returns 1 on a real refusal. Order: mix, then export.
@@ -1252,13 +1389,22 @@ namespace
 
                 rrs::regionexport::RegionSceneGuard sceneGuard (session);
                 juce::String sceneError;
+                juce::StringArray sceneWarnings;
+
+                if (request.applyScenes && selectedRegionMarkerId != 0)
+                    ensureScenePluginsScanned (session,
+                                               session.getMixSceneRecipeJson (
+                                                   selectedRegionMarkerId));
 
                 if (! sceneGuard.prepare (selectedRegionMarkerId, sceneError, request.applyScenes,
-                                          /*persist*/ false))
+                                          /*persist*/ false, &sceneWarnings))
                 {
                     std::cerr << "error: " << sceneError << std::endl;
                     return 1;
                 }
+
+                for (auto& warning : sceneWarnings)
+                    std::cout << "  " << warning << std::endl;
 
                 rrs::StemsExport::Range stemsRange;
                 stemsRange.startSeconds = selectionStart;
@@ -1342,6 +1488,23 @@ namespace
                 for (auto& warning : regionWarnings)
                     std::cout << "  " << warning << std::endl;
 
+                if (request.applyScenes)
+                {
+                    for (auto& sceneInfo : session.getMixScenes())
+                    {
+                        if (! sceneInfo.hasScene)
+                            continue;
+
+                        const auto sceneJson = session.getMixSceneRecipeJson (sceneInfo.markerId);
+
+                        if (sceneJsonNeedsPluginScan (session, sceneJson))
+                        {
+                            runPluginScan();   // one scan covers the whole batch
+                            break;
+                        }
+                    }
+                }
+
                 const auto outcome = rrs::regionexport::exportMarkedRegions (
                     session, outDir,
                     [total] (const rrs::regionexport::CompletedRegion& done)
@@ -1357,6 +1520,9 @@ namespace
                         std::cout << std::endl;
                     },
                     /*timeoutMs*/ -1, request.mastering, request.applyScenes);
+
+                for (auto& warning : outcome.warnings)
+                    std::cout << "  " << warning << std::endl;
 
                 for (auto& error : outcome.errors)
                     std::cerr << error << std::endl;
@@ -2973,7 +3139,7 @@ int main (int argc, char* argv[])
             "  --verify:                    read-only, prints a JSON report and exits 0/1\n"
             "  --add-marker/--add-region:   author markers after opening (not with --verify),\n"
             "                               seconds only (e.g. 12.5 or 0.5:3.25)\n"
-            "  --apply-mix <file.json>:     apply a v1 mix recipe (faders, pans, mute/solo,\n"
+            "  --apply-mix <file.json>:     apply a v1/v2 mix recipe (faders, pans, mute/solo,\n"
             "                               buses+sends, plugins, master gain) after opening\n"
             "  --export-regions [<dir>]:    render every marked region to a 24-bit WAV\n"
             "                               (default <root>/studio/Renders; needs --open-project)\n"

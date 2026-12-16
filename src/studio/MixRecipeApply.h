@@ -9,8 +9,11 @@
 //   * a bus is a cue mix found BY NAME — an existing one is reused, never duplicated;
 //   * the return track is always routed back to the MASTER mix (`createCueMix`
 //     prefers a free hardware pair for monitoring, which is not part of a mix);
-//   * a plugin whose (vendor, name) is already in a track's chain is SKIPPED, so
-//     re-running the same recipe does not stack duplicates.
+//   * an external plugin is matched by (ordinal, vendor, name), then by identity at
+//     another ordinal, and inserted positionally at its requested ordinal when absent
+//     (JSON order is irrelevant); a conflict (same plugin already at another ordinal)
+//     warns and NEVER inserts a duplicate, so repeating a recipe converges without
+//     growing the chain or writing again when only external entries are involved.
 //
 // Failures are collected (one `error: …` line each). Every PLUGIN is resolved in a
 // read-only pass BEFORE the first mutation, so a required plugin that is not installed
@@ -44,6 +47,7 @@ namespace rrs
             int buses = 0;     ///< `buses[]` entries created OR reused.
             int sends = 0;     ///< `sends[]` entries applied.
             int plugins = 0;   ///< plugins actually inserted (skipped ones are not counted).
+            int externalStates = 0; ///< external plugin state blobs applied.
             int automation = 0;///< volume automation curves applied.
             juce::StringArray warnings;
             juce::StringArray errors;

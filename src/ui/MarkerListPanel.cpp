@@ -901,8 +901,9 @@ constexpr int sceneWidth = 46;
 
         juce::String json;
         juce::String error;
+        juce::StringArray warnings;
 
-        if (! session.captureMixStateAsRecipeJson (json, error))
+        if (! session.captureMixStateAsRecipeJson (json, error, &warnings))
         {
             report (error.isNotEmpty() ? error : juce::String ("Could not capture the mix."),
                     true);
@@ -916,7 +917,12 @@ constexpr int sceneWidth = 46;
         }
 
         rebuildRows();
-        report ("Stored mix scene on region \"" + markerLabel (markerId) + "\".");
+        juce::String message = "Stored mix scene on region \"" + markerLabel (markerId) + "\".";
+
+        if (! warnings.isEmpty())
+            message << " " << warnings.joinIntoString (" ");
+
+        report (message);
 
         if (onSceneActionDone != nullptr)
             onSceneActionDone();

@@ -17,6 +17,25 @@ namespace rrs
             onNotice (message, isError);
     }
 
+    bool RegionSceneController::captureMixState (juce::String& outJson, juce::String& error)
+    {
+        juce::StringArray warnings;
+        const auto ok = session.captureMixStateAsRecipeJson (outJson, error, &warnings);
+
+        if (ok && ! warnings.isEmpty())
+        {
+            const auto joined = warnings.joinIntoString (" ");
+
+            if (joined != lastCaptureWarning)
+            {
+                lastCaptureWarning = joined;
+                notice (joined);
+            }
+        }
+
+        return ok;
+    }
+
     std::vector<mixscene::RegionWindow> RegionSceneController::regions() const
     {
         std::vector<mixscene::RegionWindow> windows;
@@ -68,6 +87,7 @@ namespace rrs
         activeRegionId = 0;
         baseJson.clear();
         lastCapturedJson.clear();
+        lastCaptureWarning.clear();
         dirty = false;
         applying = false;
         lastChangeMs = 0.0;
@@ -80,7 +100,7 @@ namespace rrs
         juce::String captureError;
         juce::String json;
 
-        if (session.captureMixStateAsRecipeJson (json, captureError))
+        if (captureMixState (json, captureError))
         {
             baseJson = json;
             lastCapturedJson = json;
@@ -122,7 +142,7 @@ namespace rrs
         juce::String captureError;
         juce::String json;
 
-        if (! session.captureMixStateAsRecipeJson (json, captureError))
+        if (! captureMixState (json, captureError))
         {
             error = "Could not capture the current mix: " + captureError;
             return false;
@@ -166,7 +186,7 @@ namespace rrs
         juce::String captureError;
         juce::String json;
 
-        if (! session.captureMixStateAsRecipeJson (json, captureError))
+        if (! captureMixState (json, captureError))
         {
             error = "could not capture the current mix: " + captureError;
             return false;
@@ -253,7 +273,7 @@ namespace rrs
         juce::String appliedCapture;
         juce::String captureError;
 
-        lastCapturedJson = session.captureMixStateAsRecipeJson (appliedCapture, captureError)
+        lastCapturedJson = captureMixState (appliedCapture, captureError)
                                ? appliedCapture
                                : target;
 
@@ -301,7 +321,7 @@ namespace rrs
         juce::String captureError;
         juce::String json;
 
-        if (session.captureMixStateAsRecipeJson (json, captureError))
+        if (captureMixState (json, captureError))
         {
             lastCapturedJson = json;
 
@@ -346,7 +366,7 @@ namespace rrs
         juce::String current;
         juce::String captureError;
 
-        if (! session.captureMixStateAsRecipeJson (current, captureError))
+        if (! captureMixState (current, captureError))
             return;
 
         if (current == lastCapturedJson)

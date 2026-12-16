@@ -62,6 +62,7 @@ namespace rrs
         struct Outcome
         {
             std::vector<CompletedRegion> written;
+            juce::StringArray warnings;
             juce::StringArray errors;
         };
 
@@ -108,7 +109,7 @@ namespace rrs
             /** Returns false + `error` when a scene exists but could not be captured
                 or applied (the session is restored before returning). */
             bool prepare (int markerId, juce::String& error, bool applyScenes = true,
-                          bool persist = false);
+                          bool persist = false, juce::StringArray* warnings = nullptr);
 
             /** Restores the snapshot once. Returns false + `error` on failure. */
             bool restore (juce::String& error);

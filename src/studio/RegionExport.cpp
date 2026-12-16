@@ -195,7 +195,7 @@ namespace rrs::regionexport
     }
 
     bool RegionSceneGuard::prepare (int markerId, juce::String& error, bool applyScenes,
-                                    bool persist)
+                                    bool persist, juce::StringArray* warnings)
     {
         error.clear();
         snapshotJson.clear();
@@ -210,8 +210,11 @@ namespace rrs::regionexport
             return true;
 
         juce::String captureError;
+        juce::StringArray localWarnings;
 
-        if (! session.captureMixStateAsRecipeJson (snapshotJson, captureError))
+        if (! session.captureMixStateAsRecipeJson (snapshotJson, captureError,
+                                                   warnings != nullptr ? warnings
+                                                                       : &localWarnings))
         {
             error = "could not capture the current mix: " + captureError;
             return false;
@@ -295,14 +298,21 @@ namespace rrs::regionexport
             // failed render or an early exit still restores the base mix).
             RegionSceneGuard sceneGuard (session);
             juce::String sceneError;
+            juce::StringArray sceneWarnings;
 
             if (! sceneGuard.prepare (planned.region.markerId, sceneError, applyScenes,
-                                      /*persist*/ false))
+                                      /*persist*/ false, &sceneWarnings))
             {
+                for (auto& warning : sceneWarnings)
+                    outcome.warnings.add (planned.destination.getFileName() + ": " + warning);
+
                 outcome.errors.add ("error: " + planned.destination.getFileName() + ": "
                                     + sceneError);
                 continue;
             }
+
+            for (auto& warning : sceneWarnings)
+                outcome.warnings.add (planned.destination.getFileName() + ": " + warning);
 
             const bool hasScene = sceneGuard.hasScene();
             const auto sceneLabel = planned.region.label;

@@ -27,10 +27,10 @@
 //
 // Scope / known limits (documented, same as the scene model):
 //   * a snapshot is `Session::captureMixStateAsRecipeJson`: faders/pan/mute/solo,
-//     sends, buses (+ return gain + built-in plugins), track/master BUILT-IN plugins
-//     with their parameters, master gain and track volume automation. EXTERNAL hosted
-//     plugins (e.g. a Dragonfly VST3) are NOT part of it - the recipe schema has no
-//     state for them;
+//     sends, buses (+ return gain + built-in/external plugins), track/master
+//     built-in and EXTERNAL hosted plugins (vendor/name/ordinal/base64 state, always
+//     optional), master gain and track volume automation. Large states are capped by
+//     the recipe schema;
 //   * switching applies through the existing `MixRecipeApply` (persist=false: no
 //     save on every switch); scenes are sparse overrides, so STRUCTURAL additions a
 //     scene made (a bus / a plugin) are not undone by the next region's base;
@@ -130,6 +130,11 @@ namespace rrs
 
         void notice (const juce::String& message, bool isError = false);
 
+        /** Captures the mix with a warnings sink; a NEW non-empty warning set is
+            surfaced once through `notice` (no per-tick spam). */
+        bool captureMixState (juce::String& outJson, juce::String& error);
+
+        juce::String lastCaptureWarning;
         Session& session;
 
         bool sceneMode = false;

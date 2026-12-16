@@ -1,4 +1,4 @@
-// raw-radio-studio — JSON mix recipe (v1): schema + STRICT parser (pure, header-only).
+// raw-radio-studio — JSON mix recipe (v1/v2): schema + STRICT parser (pure, header-only).
 //
 // Owner request 2026-12-14: a mix must apply and REPEAT headlessly, without the GUI,
 // so the whole "session tweaking" stage can be scripted. The recipe is a small JSON
@@ -7,7 +7,7 @@
 // cover every validation rule without a session:
 //
 //   {
-//     "version": 1,
+//     "version": 2,
 //     "masterGainDb": 0.0,
 //     "tracks":  [ { "index": 1, "gainDb": 0.0, "pan": -0.3, "mute": false, "solo": false } ],
 //     "buses":   [ { "name": "Reverb", "returnGainDb": -8.0,
@@ -16,8 +16,15 @@
 //     "plugins": [ { "trackIndex": 1, "vendor": "Vendor", "name": "Plugin", "optional": false } ]
 //   }
 //
+// Version 2 adds the EXTERNAL (hosted) plugin state: an external entry may carry
+// `ordinal` (0-based index among the scope's external plugins, chain order; default
+// 0) and `state` (non-empty valid base64 of the plugin state, max 2 MiB decoded).
+// Both are refused in a v1 document; `params` stays built-in only. The writer emits
+// version 2 only when such a field is present, so a built-in-only capture stays
+// byte-identical to the v1 document.
+//
 // Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
-//   * every field except `version` is optional; `version` must be exactly 1;
+//   * every field except `version` is optional; `version` must be 1 or 2;
 //   * track numbers (`index`, `trackIndex`) are 1-BASED, like the mixer's TRK 1.., and
 //     must fall in 1..<numAudioTracks> — the caller passes the count in;
 //   * `pan` is -1..+1, `gainDb`/`masterGainDb`/`returnGainDb` -60..+12 dB,
@@ -37,6 +44,7 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -44,7 +52,9 @@
 
 namespace rrs::mixrecipe
 {
-    inline constexpr int schemaVersion = 1;
+    inline constexpr int schemaVersion = 2;
+    inline constexpr int minSchemaVersion = 1;
+    inline constexpr int maxPluginStateBytes = 2 * 1024 * 1024;
 
     inline constexpr double minGainDb = -60.0;
     inline constexpr double maxGainDb = 12.0;
@@ -56,6 +66,20 @@ namespace rrs::mixrecipe
     inline constexpr double maxAutomationDb = 12.0;
     inline constexpr double minAutomationCurve = -1.0;
     inline constexpr double maxAutomationCurve = 1.0;
+
+    /** The `ordinal` field: remembers whether it was explicitly present, so a
+        hand-built recipe that sets `ordinal = 0` is still distinguishable from the
+        default (v1 / built-in reject any explicit `ordinal`). */
+    struct PluginOrdinal
+    {
+        int value = 0;
+        bool specified = false;
+
+        PluginOrdinal() = default;
+        PluginOrdinal (int v) noexcept : value (v), specified (true) {}
+        PluginOrdinal& operator= (int v) noexcept { value = v; specified = true; return *this; }
+        operator int() const noexcept { return value; }
+    };
 
     /** One plugin: either an EXTERNAL plugin by exact identity (`manufacturerName` +
         `name` in JUCE's terms) or a BUILT-IN effect by its studio type id. The two are
@@ -74,6 +98,14 @@ namespace rrs::mixrecipe
         /** Built-in parameters to set, in the parameter's OWN units, by id or by exact
             name (case-insensitive). Only valid with `builtin`. */
         std::vector<std::pair<juce::String, double>> params;
+
+        /** External only, v2: 0-based index among the scope's external plugins in
+            chain order (matches `getTrackPlugins`/`getMasterPlugins`). Default 0. */
+        PluginOrdinal ordinal;
+
+        /** External only, v2: base64 of the plugin state (max 2 MiB decoded). Empty
+            means "no state carried". */
+        juce::String state;
 
         bool isBuiltin() const noexcept { return builtin.isNotEmpty(); }
     };
@@ -159,8 +191,8 @@ namespace rrs::mixrecipe
         std::vector<TrackPluginEntry> plugins;
         std::vector<AutomationEntry> automation;
 
-        /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8). No external
-            plugins on the master in v1, so only `builtin` + `params` exist here. */
+        /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8) in v1, plus
+            EXTERNAL hosted plugins in v2 (vendor/name/optional/ordinal/state). */
         std::vector<PluginRef> masterPlugins;
 
         /** Optional `scenes[]`: per-region mix scenes carried in a full recipe
@@ -227,12 +259,262 @@ namespace rrs::mixrecipe
                 if (! reference.isBuiltin())
                     return true;
 
+        // Master external plugins need the scan too (built-in master effects do not).
+        for (auto& reference : recipe.masterPlugins)
+            if (! reference.isBuiltin())
+                return true;
+
         // A scene body naming an external plugin needs the same scan.
         for (auto& scene : recipe.scenes)
             if (scene.scene != nullptr && needsPluginScan (*scene.scene))
                 return true;
 
         return false;
+    }
+
+    /** True when `text` is a non-empty, valid base64 plugin-state blob within the
+        2 MiB cap. Both the canonical standard base64 and JUCE's
+        `MemoryBlock::toBase64Encoding()` form ("<len>.<chars>") are accepted; the
+        standard form is what `encodePluginStateBase64` writes. */
+    inline bool decodePluginStateBase64 (const juce::String& text, juce::MemoryBlock& out,
+                                         juce::String& error)
+    {
+        error.clear();
+        out.reset();
+
+        if (text.isEmpty())
+        {
+            error = "empty (expected base64 plugin state)";
+            return false;
+        }
+
+        const auto tooLarge = [] (juce::String& message)
+        {
+            message = "plugin state is too large (max "
+                      + juce::String (maxPluginStateBytes) + " bytes decoded)";
+            return false;
+        };
+
+        if (text.containsChar ('.'))
+        {
+            // JUCE MemoryBlock form: <decoded byte count>.<alphabet chars>.
+            const int dot = text.indexOfChar ('.');
+
+            if (dot <= 0)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+
+            const auto lengthText = text.substring (0, dot);
+            juce::int64 declared = 0;
+
+            for (int i = 0; i < lengthText.length(); ++i)
+            {
+                const auto c = lengthText[i];
+
+                if (c < '0' || c > '9')
+                {
+                    error = "invalid base64 plugin state";
+                    return false;
+                }
+
+                if (declared <= (juce::int64) maxPluginStateBytes)
+                    declared = declared * 10 + (juce::int64) (c - '0');
+            }
+
+            if (declared <= 0)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+
+            if (declared > (juce::int64) maxPluginStateBytes)
+                return tooLarge (error);
+
+            const auto payload = text.substring (dot + 1);
+            const auto payloadLength = payload.length();
+            const auto expected =
+                ((declared * 8) + 5) / 6;
+
+            if ((juce::int64) payloadLength != expected)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+
+            auto payloadChars = payload.getCharPointer();
+
+            for (int i = 0; i < payloadLength; ++i)
+            {
+                const auto c = payloadChars.getAndAdvance();
+                const bool valid = (c == '.')
+                                   || (c >= 'A' && c <= 'Z')
+                                   || (c >= 'a' && c <= 'z')
+                                   || (c >= '0' && c <= '9')
+                                   || c == '+';
+
+                if (! valid)
+                {
+                    error = "invalid base64 plugin state";
+                    return false;
+                }
+            }
+
+            if (! out.fromBase64Encoding (text) || (juce::int64) out.getSize() != declared)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+
+            // Canonical JUCE MemoryBlock form only (re-encoding must match exactly;
+            // changed trailing padding bits decode to the same bytes but re-encode
+            // differently and are rejected).
+            if (out.toBase64Encoding() != text)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+
+            return true;
+        }
+
+        // Standard base64: check the alphabet and the encoded-size cap BEFORE
+        // decoding so a huge string cannot allocate unbounded memory.
+        const auto maxEncoded = (((juce::int64) maxPluginStateBytes + 2) / 3) * 4;
+        const auto textLength = text.length();
+
+        if ((juce::int64) textLength > maxEncoded)
+            return tooLarge (error);
+
+        auto textChars = text.getCharPointer();
+
+        for (int i = 0; i < textLength; ++i)
+        {
+            const auto c = textChars.getAndAdvance();
+            const bool valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                               || (c >= '0' && c <= '9') || c == '+' || c == '/'
+                               || c == '=';
+
+            if (! valid)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+        }
+
+        juce::MemoryOutputStream decoded (juce::jmin ((size_t) maxPluginStateBytes,
+                                                      (size_t) 4096));
+
+        if (! juce::Base64::convertFromBase64 (decoded, text)
+            || decoded.getDataSize() == 0)
+        {
+            error = "invalid base64 plugin state";
+            return false;
+        }
+
+        if (decoded.getDataSize() > (size_t) maxPluginStateBytes)
+            return tooLarge (error);
+
+        // Canonical base64 only: re-encoding must reproduce the exact text (rejects
+        // non-canonical padding such as "AA=A" that the tolerant decoder accepts).
+        if (juce::Base64::toBase64 (decoded.getData(), decoded.getDataSize()) != text)
+        {
+            error = "invalid base64 plugin state";
+            return false;
+        }
+
+        out.replaceAll (decoded.getData(), decoded.getDataSize());
+        return true;
+    }
+
+    inline juce::String encodePluginStateBase64 (const juce::MemoryBlock& bytes)
+    {
+        if (bytes.getSize() == 0)
+            return {};
+
+        return juce::Base64::toBase64 (bytes.getData(), bytes.getSize());
+    }
+
+    /** True when any external (hosted) plugin entry carries v2-only data. */
+    inline bool needsVersion2 (const Recipe& recipe) noexcept
+    {
+        const auto needs = [] (const PluginRef& reference)
+        {
+            return ! reference.isBuiltin()
+                   && ((reference.ordinal.specified && reference.ordinal.value > 0)
+                       || reference.state.isNotEmpty());
+        };
+
+        for (auto& entry : recipe.plugins)
+            if (needs (entry.plugin))
+                return true;
+
+        for (auto& bus : recipe.buses)
+            for (auto& reference : bus.plugins)
+                if (needs (reference))
+                    return true;
+
+        for (auto& reference : recipe.masterPlugins)
+            if (needs (reference))
+                return true;
+
+        return false;
+    }
+
+    /** The schema version `toJson` writes: 2 only when v2 data exists, else 1. */
+    inline int effectiveVersion (const Recipe& recipe) noexcept
+    {
+        return needsVersion2 (recipe) ? 2 : 1;
+    }
+
+    /** Duplicate key: an EXPLICIT ordinal reserves one (scope, ordinal) slot
+        regardless of vendor/name; an implicit (v1 / omitted) ordinal keeps the
+        original duplicate-by-(scope, vendor, name) semantics. */
+    inline juce::String externalDuplicateKey (const juce::String& scope,
+                                              const PluginRef& reference)
+    {
+        if (reference.ordinal.specified)
+            return "slot\x1f" + scope + "\x1f" + juce::String (reference.ordinal.value);
+
+        return "ident\x1f" + scope + "\x1f" + reference.vendor.trim() + "\x1f"
+               + reference.name.trim();
+    }
+
+    /** Finds an external plugin in a scope's identity list: exact (ordinal, vendor,
+        name) first, then the first same-identity plugin at another ordinal (so a
+        reorder/shift never inserts a duplicate). Returns the ACTUAL 0-based external
+        index, or -1. Works with `Session::PluginIdentity` and any lookalike. */
+    template <typename Identity>
+    inline int findExternalExact (const std::vector<Identity>& identities,
+                                  const PluginRef& reference)
+    {
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (auto& identity : identities)
+            if (identity.index == reference.ordinal.value
+                && identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return identity.index;
+
+        return -1;
+    }
+
+    template <typename Identity>
+    inline int findExternalIdentity (const std::vector<Identity>& identities,
+                                     const PluginRef& reference)
+    {
+        if (const auto exact = findExternalExact (identities, reference); exact >= 0)
+            return exact;
+
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (auto& identity : identities)
+            if (identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return identity.index;
+
+        return -1;
     }
 
     namespace detail
@@ -305,11 +587,76 @@ namespace rrs::mixrecipe
         }
     }
 
-    /** Reads one plugin object (`vendor` + `name` [+ `optional`]). `extraKeys` names the
-        keys the CALLER owns on the same object (a track plugin also carries
-        `trackIndex`), so they are not reported as unknown. */
+    /** Assigns implicit (unspecified) ordinals sequentially per scope in recipe
+        order, skipping explicitly used ordinals. `specified` stays false, so the
+        writer / `needsVersion2` never turn a v1 or omitted-ordinal recipe into v2
+        because of an implicit >0. Idempotent. */
+    inline void assignImplicitOrdinals (Recipe& recipe)
+    {
+        const auto assignScope = [] (const std::vector<PluginRef*>& refs)
+        {
+            std::set<int> used;
+
+            for (auto* reference : refs)
+                if (reference->ordinal.specified)
+                    used.insert (reference->ordinal.value);
+
+            int next = 0;
+
+            for (auto* reference : refs)
+            {
+                if (reference->ordinal.specified)
+                    continue;
+
+                while (used.count (next) > 0)
+                    ++next;
+
+                reference->ordinal.value = next;
+                used.insert (next);
+                ++next;
+            }
+        };
+
+        std::map<int, std::vector<PluginRef*>> byTrack;
+
+        for (auto& entry : recipe.plugins)
+            if (! entry.plugin.isBuiltin())
+                byTrack[entry.trackIndex].push_back (&entry.plugin);
+
+        for (auto& [track, refs] : byTrack)
+        {
+            juce::ignoreUnused (track);
+            assignScope (refs);
+        }
+
+        std::map<juce::String, std::vector<PluginRef*>> byBus;
+
+        for (auto& bus : recipe.buses)
+            for (auto& reference : bus.plugins)
+                if (! reference.isBuiltin())
+                    byBus[bus.name].push_back (&reference);
+
+        for (auto& [busName, refs] : byBus)
+        {
+            juce::ignoreUnused (busName);
+            assignScope (refs);
+        }
+
+        std::vector<PluginRef*> masterRefs;
+
+        for (auto& reference : recipe.masterPlugins)
+            if (! reference.isBuiltin())
+                masterRefs.push_back (&reference);
+
+        assignScope (masterRefs);
+    }
+
+    /** Reads one plugin object (`vendor` + `name` [+ `optional`, `ordinal`, `state`]).
+        `extraKeys` names the keys the CALLER owns on the same object (a track plugin
+        also carries `trackIndex`), so they are not reported as unknown. `version` gates
+        the v2-only `ordinal` / `state` fields (refused in a v1 document). */
     inline bool parsePlugin (const juce::var& value, const juce::String& where,
-                             PluginRef& out, juce::String& error,
+                             PluginRef& out, juce::String& error, int version,
                              const juce::StringArray& extraKeys = {})
     {
         auto* object = value.getDynamicObject();
@@ -326,7 +673,8 @@ namespace rrs::mixrecipe
                 const auto key = properties.getName (i).toString();
 
                 if (key == "vendor" || key == "name" || key == "optional"
-                    || key == "builtin" || key == "params" || extraKeys.contains (key))
+                    || key == "builtin" || key == "params" || key == "ordinal"
+                    || key == "state" || extraKeys.contains (key))
                     continue;
 
                 return key;
@@ -341,14 +689,40 @@ namespace rrs::mixrecipe
         const auto hasBuiltin = object->hasProperty ("builtin");
         const auto hasVendor = object->hasProperty ("vendor");
         const auto hasName = object->hasProperty ("name");
+        const auto hasOrdinal = object->hasProperty ("ordinal");
+        const auto hasState = object->hasProperty ("state");
 
         if (hasBuiltin && (hasVendor || hasName))
             return detail::setError (error, where,
                                      "builtin cannot be combined with vendor/name");
 
         if (! hasBuiltin && ! (hasVendor && hasName))
+        {
+            if (hasOrdinal)
+                return detail::setError (error, where + ".ordinal",
+                                         "requires vendor and name");
+
+            if (hasState)
+                return detail::setError (error, where + ".state",
+                                         "requires vendor and name");
+
             return detail::setError (error, where,
                                      "needs either builtin or vendor + name");
+        }
+
+        if (hasOrdinal && hasBuiltin)
+            return detail::setError (error, where + ".ordinal",
+                                     "only applies to an external plugin");
+
+        if (hasState && hasBuiltin)
+            return detail::setError (error, where + ".state",
+                                     "only applies to an external plugin");
+
+        if (hasOrdinal && version < 2)
+            return detail::setError (error, where + ".ordinal", "requires version 2");
+
+        if (hasState && version < 2)
+            return detail::setError (error, where + ".state", "requires version 2");
 
         PluginRef reference;
 
@@ -416,6 +790,38 @@ namespace rrs::mixrecipe
 
             reference.vendor = vendor;
             reference.name = name;
+
+            if (hasOrdinal)
+            {
+                int ordinal = 0;
+
+                if (! detail::readInteger (object->getProperty ("ordinal"), ordinal))
+                    return detail::setError (error, where + ".ordinal",
+                                             "must be a non-negative integer");
+
+                if (ordinal < 0)
+                    return detail::setError (error, where + ".ordinal",
+                                             "must be a non-negative integer");
+
+                reference.ordinal = ordinal;
+            }
+
+            if (hasState)
+            {
+                const auto stateValue = object->getProperty ("state");
+
+                if (! stateValue.isString())
+                    return detail::setError (error, where + ".state", "must be a string");
+
+                const auto stateText = stateValue.toString();
+                juce::MemoryBlock decoded;
+                juce::String stateError;
+
+                if (! decodePluginStateBase64 (stateText, decoded, stateError))
+                    return detail::setError (error, where + ".state", stateError);
+
+                reference.state = stateText;
+            }
         }
 
         if (object->hasProperty ("optional"))
@@ -437,7 +843,9 @@ namespace rrs::mixrecipe
         so a captured snapshot always parses through the same strict parser. */
     inline juce::String toJson (const Recipe& recipe)
     {
-        auto pluginToVar = [] (const PluginRef& plugin)
+        const auto version = effectiveVersion (recipe);
+
+        auto pluginToVar = [version] (const PluginRef& plugin)
         {
             juce::DynamicObject::Ptr object (new juce::DynamicObject());
 
@@ -462,13 +870,19 @@ namespace rrs::mixrecipe
 
                 if (plugin.optional)
                     object->setProperty ("optional", true);
+
+                if (version >= 2)
+                    object->setProperty ("ordinal", plugin.ordinal.value);
+
+                if (plugin.state.isNotEmpty())
+                    object->setProperty ("state", plugin.state);
             }
 
             return juce::var (object.get());
         };
 
         juce::DynamicObject::Ptr root (new juce::DynamicObject());
-        root->setProperty ("version", recipe.version > 0 ? recipe.version : schemaVersion);
+        root->setProperty ("version", version);
 
         if (recipe.masterGainDb.has_value())
             root->setProperty ("masterGainDb", *recipe.masterGainDb);
@@ -597,22 +1011,7 @@ namespace rrs::mixrecipe
             juce::Array<juce::var> masterPlugins;
 
             for (auto& reference : recipe.masterPlugins)
-            {
-                juce::DynamicObject::Ptr object (new juce::DynamicObject());
-                object->setProperty ("builtin", reference.builtin);
-
-                if (! reference.params.empty())
-                {
-                    juce::DynamicObject::Ptr params (new juce::DynamicObject());
-
-                    for (auto& [key, value] : reference.params)
-                        params->setProperty (key, value);
-
-                    object->setProperty ("params", juce::var (params.get()));
-                }
-
-                masterPlugins.add (juce::var (object.get()));
-            }
+                masterPlugins.add (pluginToVar (reference));
 
             root->setProperty ("masterPlugins", juce::var (masterPlugins));
         }
@@ -620,7 +1019,7 @@ namespace rrs::mixrecipe
         return juce::JSON::toString (juce::var (root.get()), false);
     }
 
-    /** Strictly parses a v1 recipe (internal entry point with a switch for nested
+    /** Strictly parses a v1/v2 recipe (internal entry point with a switch for nested
         `scenes` inside a scene body). */
     inline bool parseImpl (const juce::String& json, int numAudioTracks, Recipe& out,
                            juce::String& error,
@@ -650,14 +1049,15 @@ namespace rrs::mixrecipe
         int version = 0;
 
         if (! root->hasProperty ("version"))
-            return detail::setError (error, "version", "missing (expected 1)");
+            return detail::setError (error, "version", "missing (expected 1 or 2)");
 
         if (! detail::readInteger (root->getProperty ("version"), version))
             return detail::setError (error, "version", "not an integer");
 
-        if (version != schemaVersion)
+        if (version < minSchemaVersion || version > schemaVersion)
             return detail::setError (error, "version",
                                      juce::String (version) + " is unsupported (expected "
+                                         + juce::String (minSchemaVersion) + " or "
                                          + juce::String (schemaVersion) + ")");
 
         out.version = version;
@@ -761,6 +1161,10 @@ namespace rrs::mixrecipe
             }
         }
 
+        // Duplicate EXTERNAL entries in the same (scope, ordinal) slot are a
+        // validation error regardless of vendor/name (one chain position, one entry).
+        std::set<juce::String> seenExternal;
+
         // --- buses ----------------------------------------------------------------
         if (root->hasProperty ("buses"))
         {
@@ -803,8 +1207,21 @@ namespace rrs::mixrecipe
 
                                 if (! parsePlugin (plugins->getReference (p),
                                                    where + ".plugins[" + juce::String (p) + "]",
-                                                   reference, error))
+                                                   reference, error, version))
                                     return false;
+
+                                if (! reference.isBuiltin())
+                                {
+                                    const auto key = externalDuplicateKey ("bus:" + entry.name,
+                                                                           reference);
+
+                                    if (! seenExternal.insert (key).second)
+                                        return detail::setError (
+                                            error, where + ".plugins[" + juce::String (p) + "]",
+                                            "duplicate external plugin on the bus \""
+                                                + entry.name + "\" (same identity or "
+                                                  "explicit ordinal)");
+                                }
 
                                 entry.plugins.push_back (std::move (reference));
                             }
@@ -893,7 +1310,8 @@ namespace rrs::mixrecipe
                     if (auto unknown = detail::firstUnknownKey (*object,
                                                                 { "trackIndex", "vendor",
                                                                   "name", "optional", "builtin",
-                                                                  "params" });
+                                                                  "params", "ordinal",
+                                                                  "state" });
                         unknown.isNotEmpty())
                         return detail::setError (error, where,
                                                  "unknown key \"" + unknown + "\"");
@@ -909,8 +1327,22 @@ namespace rrs::mixrecipe
                         return false;
 
                     if (! parsePlugin (array->getReference (i), where, entry.plugin, error,
-                                       { "trackIndex" }))
+                                       version, { "trackIndex" }))
                         return false;
+
+                    if (! entry.plugin.isBuiltin())
+                    {
+                        const auto key = externalDuplicateKey ("track:"
+                                                                   + juce::String (entry.trackIndex),
+                                                               entry.plugin);
+
+                        if (! seenExternal.insert (key).second)
+                            return detail::setError (
+                                error, where,
+                                "duplicate external plugin on track "
+                                    + juce::String (entry.trackIndex)
+                                    + " (same identity or explicit ordinal)");
+                    }
 
                     out.plugins.push_back (std::move (entry));
                 }
@@ -1032,7 +1464,7 @@ namespace rrs::mixrecipe
             }
         }
 
-        // --- masterPlugins (built-in effects on the master bus, FR-MM-8) -----------
+        // --- masterPlugins (master bus: built-ins in v1, built-ins + external v2) ---
         if (root->hasProperty ("masterPlugins"))
         {
             const auto masterPlugins = root->getProperty ("masterPlugins");
@@ -1047,55 +1479,79 @@ namespace rrs::mixrecipe
                     if (object == nullptr)
                         return detail::setError (error, where, "must be an object");
 
-                    if (auto unknown = detail::firstUnknownKey (*object, { "builtin",
-                                                                          "params" });
-                        unknown.isNotEmpty())
-                        return detail::setError (error, where,
-                                                 "unknown key \"" + unknown + "\""
-                                                 " (master entries take builtin + params only)");
+                    if (version == 1)
+                    {
+                        // v1: built-in master effects only (unchanged strictness).
+                        if (auto unknown = detail::firstUnknownKey (*object, { "builtin",
+                                                                              "params" });
+                            unknown.isNotEmpty())
+                            return detail::setError (error, where,
+                                                     "unknown key \"" + unknown + "\""
+                                                     " (master entries take builtin + params only)");
 
-                    if (! object->hasProperty ("builtin")
-                        || ! object->getProperty ("builtin").isString())
-                        return detail::setError (error, where + ".builtin",
-                                                 "missing or not a string");
+                        if (! object->hasProperty ("builtin")
+                            || ! object->getProperty ("builtin").isString())
+                            return detail::setError (error, where + ".builtin",
+                                                     "missing or not a string");
 
-                    const auto typeId = object->getProperty ("builtin").toString().trim();
-                    const auto* type = rrs::builtin::find (typeId);
+                        const auto typeId = object->getProperty ("builtin").toString().trim();
+                        const auto* type = rrs::builtin::find (typeId);
 
-                    if (type == nullptr)
-                        return detail::setError (error, where + ".builtin",
-                                                 "unknown built-in \"" + typeId
-                                                     + "\" (available: "
-                                                     + rrs::builtin::availableIds() + ")");
+                        if (type == nullptr)
+                            return detail::setError (error, where + ".builtin",
+                                                     "unknown built-in \"" + typeId
+                                                         + "\" (available: "
+                                                         + rrs::builtin::availableIds() + ")");
+
+                        PluginRef reference;
+                        reference.builtin = type->typeId;
+
+                        if (object->hasProperty ("params"))
+                        {
+                            auto* params = object->getProperty ("params").getDynamicObject();
+
+                            if (params == nullptr)
+                                return detail::setError (error, where + ".params",
+                                                         "must be an object");
+
+                            const auto& properties = params->getProperties();
+
+                            for (int p = 0; p < properties.size(); ++p)
+                            {
+                                const auto key = properties.getName (p).toString().trim();
+                                double value = 0.0;
+
+                                if (key.isEmpty())
+                                    return detail::setError (error, where + ".params",
+                                                             "a parameter name cannot be empty");
+
+                                if (! detail::readNumber (properties.getValueAt (p), value))
+                                    return detail::setError (error, where + ".params." + key,
+                                                             "not a number");
+
+                                reference.params.emplace_back (key, value);
+                            }
+                        }
+
+                        out.masterPlugins.push_back (std::move (reference));
+                        continue;
+                    }
 
                     PluginRef reference;
-                    reference.builtin = type->typeId;
 
-                    if (object->hasProperty ("params"))
+                    if (! parsePlugin (array->getReference (i), where, reference, error,
+                                       version))
+                        return false;
+
+                    if (! reference.isBuiltin())
                     {
-                        auto* params = object->getProperty ("params").getDynamicObject();
+                        const auto key = externalDuplicateKey ("master", reference);
 
-                        if (params == nullptr)
-                            return detail::setError (error, where + ".params",
-                                                     "must be an object");
-
-                        const auto& properties = params->getProperties();
-
-                        for (int p = 0; p < properties.size(); ++p)
-                        {
-                            const auto key = properties.getName (p).toString().trim();
-                            double value = 0.0;
-
-                            if (key.isEmpty())
-                                return detail::setError (error, where + ".params",
-                                                         "a parameter name cannot be empty");
-
-                            if (! detail::readNumber (properties.getValueAt (p), value))
-                                return detail::setError (error, where + ".params." + key,
-                                                         "not a number");
-
-                            reference.params.emplace_back (key, value);
-                        }
+                        if (! seenExternal.insert (key).second)
+                            return detail::setError (
+                                error, where,
+                                "duplicate external plugin on the master "
+                                "(same identity or explicit ordinal)");
                     }
 
                     out.masterPlugins.push_back (std::move (reference));
@@ -1217,10 +1673,11 @@ namespace rrs::mixrecipe
             }
         }
 
+        assignImplicitOrdinals (out);
         return true;
     }
 
-    /** Strictly parses a v1 recipe. `numAudioTracks` is the session's track count the
+    /** Strictly parses a v1/v2 recipe. `numAudioTracks` is the session's track count the
         1-based indices are checked against. Returns false with `error` set to
         "<field>: <what>" (never partially applied — the caller parses first).
         `regions` (in timeline order) resolves `scenes[].region`; a recipe without
