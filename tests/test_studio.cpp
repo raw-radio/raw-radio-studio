@@ -3010,6 +3010,49 @@ TEST_CASE ("mix recipe: v2 parses external state and refuses it in v1")
              "only a built-in");
     rejects (R"({ "version": 3 })", "unsupported");
 
+    // --- v1 keeps the old sequential semantics: two DIFFERENT external plugins in
+    // one scope are allowed even though neither names an ordinal; identical
+    // identities remain duplicates.
+    {
+        Recipe v1Two;
+        REQUIRE (parse (R"({ "version": 1, "plugins": [
+                    { "trackIndex": 1, "vendor": "V", "name": "A" },
+                    { "trackIndex": 1, "vendor": "V", "name": "B" } ],
+                    "buses": [ { "name": "R", "plugins": [
+                    { "vendor": "V", "name": "C" },
+                    { "vendor": "V", "name": "D" } ] } ] })",
+                       numTracks, v1Two, error));
+        CHECK (v1Two.plugins.size() == 2);
+        CHECK_FALSE (v1Two.plugins[0].plugin.ordinal.specified);
+        CHECK_FALSE (v1Two.plugins[1].plugin.ordinal.specified);
+        CHECK (v1Two.plugins[0].plugin.ordinal.value == 0);
+        CHECK (v1Two.plugins[1].plugin.ordinal.value == 1);
+        REQUIRE (v1Two.buses.size() == 1);
+        CHECK (v1Two.buses[0].plugins[0].ordinal.value == 0);
+        CHECK (v1Two.buses[0].plugins[1].ordinal.value == 1);
+        CHECK (toJson (v1Two).contains ("\"version\": 1"));
+        CHECK_FALSE (toJson (v1Two).contains ("ordinal"));
+
+        // A second identical identity without ordinals is still a duplicate.
+        rejects (R"({ "version": 1, "plugins": [
+                    { "trackIndex": 1, "vendor": "V", "name": "A" },
+                    { "trackIndex": 1, "vendor": "V", "name": "A" } ] })", "duplicate");
+    }
+
+    // v2 without explicit ordinals gets implicit sequential ordinals; different
+    // identities in one scope remain valid, explicit ordinals keep slot uniqueness.
+    {
+        Recipe v2Implicit;
+        REQUIRE (parse (R"({ "version": 2, "masterPlugins": [
+                    { "vendor": "V", "name": "A" },
+                    { "vendor": "V", "name": "B" } ] })",
+                       numTracks, v2Implicit, error));
+        REQUIRE (v2Implicit.masterPlugins.size() == 2);
+        CHECK (v2Implicit.masterPlugins[0].ordinal.value == 0);
+        CHECK (v2Implicit.masterPlugins[1].ordinal.value == 1);
+        CHECK_FALSE (v2Implicit.masterPlugins[1].ordinal.specified);
+    }
+
     // --- v2 field rules ----------------------------------------------------------
     rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "builtin": "reverb",
                                               "ordinal": 1 } ] })", "external");
@@ -3202,6 +3245,17 @@ TEST_CASE ("mix recipe: plugin state base64 cap, canonical padding and invalids"
     CHECK (error.containsIgnoreCase ("invalid"));
     CHECK_FALSE (decodePluginStateBase64 ("AAA", decoded, error));
     CHECK_FALSE (decodePluginStateBase64 ("", decoded, error));
+
+    // JUCE MemoryBlock form: re-encoding must reproduce the exact text too.
+    juce::MemoryBlock fourBytes (4, true);
+    const auto juceCanonical = fourBytes.toBase64Encoding();
+    CHECK (decodePluginStateBase64 (juceCanonical, decoded, error));
+    CHECK (decoded.getSize() == 4);
+
+    auto nonCanonical = juceCanonical;
+    nonCanonical = nonCanonical.substring (0, nonCanonical.length() - 1) + "D";   // trailing padding bits
+    CHECK_FALSE (decodePluginStateBase64 (nonCanonical, decoded, error));
+    CHECK (error.containsIgnoreCase ("invalid"));
 }
 
 // Review B1: ONE definition of "an offline render owns the Edit" is shared by every

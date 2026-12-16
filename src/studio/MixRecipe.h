@@ -44,6 +44,7 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -366,6 +367,15 @@ namespace rrs::mixrecipe
                 return false;
             }
 
+            // Canonical JUCE MemoryBlock form only (re-encoding must match exactly;
+            // changed trailing padding bits decode to the same bytes but re-encode
+            // differently and are rejected).
+            if (out.toBase64Encoding() != text)
+            {
+                error = "invalid base64 plugin state";
+                return false;
+            }
+
             return true;
         }
 
@@ -432,7 +442,8 @@ namespace rrs::mixrecipe
         const auto needs = [] (const PluginRef& reference)
         {
             return ! reference.isBuiltin()
-                   && (reference.ordinal.value > 0 || reference.state.isNotEmpty());
+                   && ((reference.ordinal.specified && reference.ordinal.value > 0)
+                       || reference.state.isNotEmpty());
         };
 
         for (auto& entry : recipe.plugins)
@@ -457,11 +468,17 @@ namespace rrs::mixrecipe
         return needsVersion2 (recipe) ? 2 : 1;
     }
 
-    /** Duplicate-detection key: ONE external slot per (scope, ordinal), regardless
-        of which plugin is named there. */
-    inline juce::String externalSlotKey (const juce::String& scope, int ordinal)
+    /** Duplicate key: an EXPLICIT ordinal reserves one (scope, ordinal) slot
+        regardless of vendor/name; an implicit (v1 / omitted) ordinal keeps the
+        original duplicate-by-(scope, vendor, name) semantics. */
+    inline juce::String externalDuplicateKey (const juce::String& scope,
+                                              const PluginRef& reference)
     {
-        return scope + "\x1f" + juce::String (ordinal);
+        if (reference.ordinal.specified)
+            return "slot\x1f" + scope + "\x1f" + juce::String (reference.ordinal.value);
+
+        return "ident\x1f" + scope + "\x1f" + reference.vendor.trim() + "\x1f"
+               + reference.name.trim();
     }
 
     /** Finds an external plugin in a scope's identity list: exact (ordinal, vendor,
@@ -568,6 +585,70 @@ namespace rrs::mixrecipe
             return juce::String (value, 4) + " is outside " + juce::String (low, 4) + " .. "
                    + juce::String (high, 4);
         }
+    }
+
+    /** Assigns implicit (unspecified) ordinals sequentially per scope in recipe
+        order, skipping explicitly used ordinals. `specified` stays false, so the
+        writer / `needsVersion2` never turn a v1 or omitted-ordinal recipe into v2
+        because of an implicit >0. Idempotent. */
+    inline void assignImplicitOrdinals (Recipe& recipe)
+    {
+        const auto assignScope = [] (const std::vector<PluginRef*>& refs)
+        {
+            std::set<int> used;
+
+            for (auto* reference : refs)
+                if (reference->ordinal.specified)
+                    used.insert (reference->ordinal.value);
+
+            int next = 0;
+
+            for (auto* reference : refs)
+            {
+                if (reference->ordinal.specified)
+                    continue;
+
+                while (used.count (next) > 0)
+                    ++next;
+
+                reference->ordinal.value = next;
+                used.insert (next);
+                ++next;
+            }
+        };
+
+        std::map<int, std::vector<PluginRef*>> byTrack;
+
+        for (auto& entry : recipe.plugins)
+            if (! entry.plugin.isBuiltin())
+                byTrack[entry.trackIndex].push_back (&entry.plugin);
+
+        for (auto& [track, refs] : byTrack)
+        {
+            juce::ignoreUnused (track);
+            assignScope (refs);
+        }
+
+        std::map<juce::String, std::vector<PluginRef*>> byBus;
+
+        for (auto& bus : recipe.buses)
+            for (auto& reference : bus.plugins)
+                if (! reference.isBuiltin())
+                    byBus[bus.name].push_back (&reference);
+
+        for (auto& [busName, refs] : byBus)
+        {
+            juce::ignoreUnused (busName);
+            assignScope (refs);
+        }
+
+        std::vector<PluginRef*> masterRefs;
+
+        for (auto& reference : recipe.masterPlugins)
+            if (! reference.isBuiltin())
+                masterRefs.push_back (&reference);
+
+        assignScope (masterRefs);
     }
 
     /** Reads one plugin object (`vendor` + `name` [+ `optional`, `ordinal`, `state`]).
@@ -790,7 +871,7 @@ namespace rrs::mixrecipe
                 if (plugin.optional)
                     object->setProperty ("optional", true);
 
-                if (version >= 2 || plugin.ordinal.value > 0)
+                if (version >= 2)
                     object->setProperty ("ordinal", plugin.ordinal.value);
 
                 if (plugin.state.isNotEmpty())
@@ -1131,16 +1212,15 @@ namespace rrs::mixrecipe
 
                                 if (! reference.isBuiltin())
                                 {
-                                    const auto key = externalSlotKey ("bus:" + entry.name,
-                                                                      reference.ordinal.value);
+                                    const auto key = externalDuplicateKey ("bus:" + entry.name,
+                                                                           reference);
 
                                     if (! seenExternal.insert (key).second)
                                         return detail::setError (
                                             error, where + ".plugins[" + juce::String (p) + "]",
-                                            "duplicate external plugin ordinals on the bus \""
-                                                + entry.name + "\" (ordinal "
-                                                + juce::String (reference.ordinal.value)
-                                                + " is already used)");
+                                            "duplicate external plugin on the bus \""
+                                                + entry.name + "\" (same identity or "
+                                                  "explicit ordinal)");
                                 }
 
                                 entry.plugins.push_back (std::move (reference));
@@ -1252,17 +1332,16 @@ namespace rrs::mixrecipe
 
                     if (! entry.plugin.isBuiltin())
                     {
-                        const auto key = externalSlotKey ("track:"
-                                                              + juce::String (entry.trackIndex),
-                                                          entry.plugin.ordinal.value);
+                        const auto key = externalDuplicateKey ("track:"
+                                                                   + juce::String (entry.trackIndex),
+                                                               entry.plugin);
 
                         if (! seenExternal.insert (key).second)
                             return detail::setError (
                                 error, where,
-                                "duplicate external plugin ordinals on track "
-                                    + juce::String (entry.trackIndex) + " (ordinal "
-                                    + juce::String (entry.plugin.ordinal.value)
-                                    + " is already used)");
+                                "duplicate external plugin on track "
+                                    + juce::String (entry.trackIndex)
+                                    + " (same identity or explicit ordinal)");
                     }
 
                     out.plugins.push_back (std::move (entry));
@@ -1466,16 +1545,13 @@ namespace rrs::mixrecipe
 
                     if (! reference.isBuiltin())
                     {
-                        const auto key = externalSlotKey ("master",
-                                                          reference.ordinal.value);
+                        const auto key = externalDuplicateKey ("master", reference);
 
                         if (! seenExternal.insert (key).second)
                             return detail::setError (
                                 error, where,
-                                "duplicate external plugin ordinals on the master "
-                                "(ordinal "
-                                    + juce::String (reference.ordinal.value)
-                                    + " is already used)");
+                                "duplicate external plugin on the master "
+                                "(same identity or explicit ordinal)");
                     }
 
                     out.masterPlugins.push_back (std::move (reference));
@@ -1597,6 +1673,7 @@ namespace rrs::mixrecipe
             }
         }
 
+        assignImplicitOrdinals (out);
         return true;
     }
 

@@ -123,7 +123,7 @@ namespace rrs::mixrecipe
         return outcome;
     }
 
-    Outcome apply (Session& session, const Recipe& recipe, PluginHost& host,
+    Outcome apply (Session& session, const Recipe& recipeIn, PluginHost& host,
                    ApplyOptions options)
     {
         Outcome outcome;
@@ -133,6 +133,11 @@ namespace rrs::mixrecipe
             outcome.errors.add ("error: no session is open");
             return outcome;
         }
+
+        // Normalise implicit (unspecified) ordinals sequentially per scope; a copy
+        // keeps the caller's const recipe untouched and `specified` stays false.
+        Recipe recipe = recipeIn;
+        assignImplicitOrdinals (recipe);
 
         const auto numTracks = session.getNumAudioTracks();
 
@@ -164,6 +169,7 @@ namespace rrs::mixrecipe
             bool hasState = false;                                ///< external state decoded
             juce::MemoryBlock stateBytes;
             bool skipState = false;                               ///< missing optional plugin in chain
+            bool scanWarningAdded = false;
             bool alreadyThere = false;
         };
 
@@ -201,6 +207,47 @@ namespace rrs::mixrecipe
             const auto returnTrack = session.getCueMix (cue).returnTrackIndex;
             return returnTrack >= 0 ? session.getTrackPlugins (returnTrack)
                                     : std::vector<Session::PluginIdentity> {};
+        };
+
+        auto earlierSameIdentityFor = [&] (const PluginPlan& plan) -> bool
+        {
+            const auto vendor = plan.reference.vendor.trim();
+            const auto name = plan.reference.name.trim();
+            const auto currentOrdinal = plan.reference.ordinal.value;
+
+            const auto isEarlierSame = [&] (const PluginRef& other)
+            {
+                return ! other.isBuiltin() && other.vendor.trim() == vendor
+                       && other.name.trim() == name
+                       && other.ordinal.value < currentOrdinal;
+            };
+
+            if (plan.target == PluginPlan::Target::master)
+            {
+                for (auto& other : recipe.masterPlugins)
+                    if (isEarlierSame (other))
+                        return true;
+
+                return false;
+            }
+
+            if (plan.target == PluginPlan::Target::busReturn)
+            {
+                if (plan.busIndex < 0 || plan.busIndex >= (int) recipe.buses.size())
+                    return false;
+
+                for (auto& other : recipe.buses[(size_t) plan.busIndex].plugins)
+                    if (isEarlierSame (other))
+                        return true;
+
+                return false;
+            }
+
+            for (auto& entry : recipe.plugins)
+                if (entry.trackIndex == plan.trackIndex + 1 && isEarlierSame (entry.plugin))
+                    return true;
+
+            return false;
         };
 
         auto planPlugin = [&] (PluginPlan plan)
@@ -336,41 +383,59 @@ namespace rrs::mixrecipe
             }
 
             const auto identities = scopeIdentities (plan);
-            const auto match = findExternalIdentity (identities, plan.reference);
+            const auto exact = findExternalExact (identities, plan.reference);
+            const auto any = findExternalIdentity (identities, plan.reference);
+            const auto count = (int) identities.size();
+            const auto desiredOrdinal = plan.reference.ordinal.value;
 
-            if (match >= 0)
+            auto checkMissing = [&] (int index) -> bool
             {
+                if (index < 0)
+                    return false;
+
                 auto missing = false;
 
                 for (auto& identity : identities)
-                    if (identity.index == match)
+                    if (identity.index == index)
                     {
                         missing = identity.missing;
                         break;
                     }
 
-                if (missing)
+                if (! missing)
+                    return false;
+
+                const auto message = plan.where + ": plugin "
+                                     + quoted (plan.reference.vendor) + " / "
+                                     + quoted (plan.reference.name)
+                                     + " is missing in the chain";
+
+                if (plan.reference.optional)
                 {
-                    const auto message = plan.where + ": plugin "
-                                         + quoted (plan.reference.vendor) + " / "
-                                         + quoted (plan.reference.name)
-                                         + " is missing in the chain";
-
-                    if (plan.reference.optional)
-                    {
-                        outcome.warnings.add ("warning: " + message + " (state skipped)");
-                        plan.skipState = true;
-                    }
-                    else
-                    {
-                        outcome.errors.add ("error: " + message);
-                    }
-
-                    pluginPlans.push_back (std::move (plan));
-                    return;
+                    outcome.warnings.add ("warning: " + message + " (state skipped)");
+                    plan.skipState = true;
                 }
+                else
+                {
+                    outcome.errors.add ("error: " + message);
+                }
+
+                return true;
+            };
+
+            if (exact >= 0)
+            {
+                checkMissing (exact);
+                plan.alreadyThere = true;
+                pluginPlans.push_back (std::move (plan));
+                return;
             }
-            else
+
+            const auto earlierSameIdentity = earlierSameIdentityFor (plan);
+            const auto expectsInsert =
+                any < 0 || (desiredOrdinal == count && earlierSameIdentity);
+
+            if (expectsInsert)
             {
                 plan.description = findKnownPlugin (host, plan.reference);
 
@@ -383,10 +448,18 @@ namespace rrs::mixrecipe
 
                     (plan.reference.optional ? outcome.warnings : outcome.errors)
                         .add ((plan.reference.optional ? "warning: " : "error: ") + message);
+                    plan.scanWarningAdded = plan.reference.optional;
                 }
             }
+            else
+            {
+                // Conflict / hole: no insertion is expected; still honour the missing
+                // policy for an identity that IS present in the chain.
+                if (any >= 0)
+                    checkMissing (any);
+            }
 
-            plan.alreadyThere = match >= 0;
+            plan.alreadyThere = exact >= 0 || any >= 0;
             pluginPlans.push_back (std::move (plan));
         };
 
@@ -396,15 +469,14 @@ namespace rrs::mixrecipe
             if (reference.isBuiltin())
                 return false;
 
-            const auto key = externalSlotKey (scope, reference.ordinal.value);
+            const auto key = externalDuplicateKey (scope, reference);
 
             if (seenExternalSlots.insert (key).second)
                 return false;
 
             outcome.errors.add ("error: " + where
-                                + ": duplicate external plugin ordinal "
-                                + juce::String (reference.ordinal.value)
-                                + " in scope " + quoted (scope));
+                                + ": duplicate external plugin in scope "
+                                + quoted (scope) + " (same identity or explicit ordinal)");
             return true;
         };
 
@@ -807,7 +879,10 @@ namespace rrs::mixrecipe
             }
 
             if (plan.skipState)
+            {
+                finishSeen();
                 continue;   // a missing OPTIONAL plugin in the chain: no insert/state
+            }
 
             const auto desiredOrdinal = plan.reference.ordinal.value;
             auto identities = scopeIdentities (plan);
@@ -879,14 +954,47 @@ namespace rrs::mixrecipe
                 }
             }
 
+            // Minor M2/M4: re-check missing on a matched identity even in a
+            // conflict/hole branch after live chain changes.
+            if (! needInsert && match >= 0)
+            {
+                auto missing = false;
+
+                for (auto& identity : identities)
+                    if (identity.index == match)
+                    {
+                        missing = identity.missing;
+                        break;
+                    }
+
+                if (missing)
+                {
+                    finishSeen();
+                    continue;
+                }
+            }
+
             int actualIndex = match;
 
             if (needInsert)
             {
                 if (! plan.description.has_value())
                 {
+                    if (! plan.scanWarningAdded)
+                    {
+                        const auto message = plan.where + ": plugin "
+                                             + quoted (plan.reference.vendor) + " / "
+                                             + quoted (plan.reference.name)
+                                             + " is not in the scanned list";
+
+                        (plan.reference.optional ? outcome.warnings : outcome.errors)
+                            .add ((plan.reference.optional ? "warning: " : "error: ")
+                                  + message);
+                        plan.scanWarningAdded = plan.reference.optional;
+                    }
+
                     finishSeen();
-                    continue;   // optional missing plugin: warned in phase 1
+                    continue;
                 }
 
                 const auto before = (int) identities.size();

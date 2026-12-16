@@ -425,6 +425,10 @@ namespace rrs
             non-deterministic state bytes, so captures may differ run to run. Scenes
             carry this JSON in the Edit and the audit copy, and a plugin state may be
             up to 2 MiB, so a scene with many external plugins is large. */
+        /** `warnings` (optional, may be null): non-fatal capture notes (an oversized
+            state omitted, an external plugin with empty vendor/name skipped, state
+            read error). `error` stays EMPTY on success — callers that want the notes
+            must pass a warnings sink. */
         bool captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
                                           juce::StringArray* warnings = nullptr) const;
 

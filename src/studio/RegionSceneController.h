@@ -130,6 +130,11 @@ namespace rrs
 
         void notice (const juce::String& message, bool isError = false);
 
+        /** Captures the mix with a warnings sink; a NEW non-empty warning set is
+            surfaced once through `notice` (no per-tick spam). */
+        bool captureMixState (juce::String& outJson, juce::String& error);
+
+        juce::String lastCaptureWarning;
         Session& session;
 
         bool sceneMode = false;

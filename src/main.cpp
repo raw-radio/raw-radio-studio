@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -893,46 +894,95 @@ namespace
         if (! rrs::mixrecipe::needsPluginScan (recipe))
             return false;
 
-        auto hosted = [] (const std::vector<rrs::Session::PluginIdentity>& identities,
-                          const rrs::mixrecipe::PluginRef& reference)
+        // A scan is needed when the recipe would INSERT a plugin: an external entry
+        // with no identity in the chain, or a second instance at the next ordinal.
+        auto scopeNeedsScan = [] (const std::vector<const rrs::mixrecipe::PluginRef*>& refs,
+                                  const std::vector<rrs::Session::PluginIdentity>& identities)
         {
-            return rrs::mixrecipe::findExternalIdentity (identities, reference) >= 0;
+            const auto count = (int) identities.size();
+
+            for (auto* reference : refs)
+            {
+                if (reference == nullptr || reference->isBuiltin())
+                    continue;
+
+                if (rrs::mixrecipe::findExternalExact (identities, *reference) >= 0)
+                    continue;
+
+                if (rrs::mixrecipe::findExternalIdentity (identities, *reference) < 0)
+                    return true;
+
+                auto earlierSameIdentity = false;
+
+                for (auto* other : refs)
+                    if (other != nullptr && other != reference && ! other->isBuiltin()
+                        && other->vendor.trim() == reference->vendor.trim()
+                        && other->name.trim() == reference->name.trim()
+                        && other->ordinal.value < reference->ordinal.value)
+                    {
+                        earlierSameIdentity = true;
+                        break;
+                    }
+
+                if (reference->ordinal.value == count && earlierSameIdentity)
+                    return true;
+            }
+
+            return false;
         };
 
+        std::map<int, std::vector<const rrs::mixrecipe::PluginRef*>> byTrack;
+
         for (auto& entry : recipe.plugins)
-            if (! entry.plugin.isBuiltin()
-                && ! hosted (session.getTrackPlugins (entry.trackIndex - 1), entry.plugin))
+            if (! entry.plugin.isBuiltin())
+                byTrack[entry.trackIndex].push_back (&entry.plugin);
+
+        for (auto& [trackNumber, refs] : byTrack)
+        {
+            const auto trackIndex = trackNumber - 1;
+
+            if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+                continue;
+
+            if (scopeNeedsScan (refs, session.getTrackPlugins (trackIndex)))
                 return true;
+        }
+
+        std::map<juce::String, std::vector<const rrs::mixrecipe::PluginRef*>> byBus;
 
         for (auto& bus : recipe.buses)
             for (auto& reference : bus.plugins)
                 if (! reference.isBuiltin())
+                    byBus[bus.name].push_back (&reference);
+
+        for (auto& [busName, refs] : byBus)
+        {
+            int cueIndex = -1;
+
+            for (int c = 0; c < session.getNumCueMixes(); ++c)
+                if (session.getCueMix (c).name == busName)
                 {
-                    int cueIndex = -1;
-
-                    for (int c = 0; c < session.getNumCueMixes(); ++c)
-                        if (session.getCueMix (c).name == bus.name)
-                        {
-                            cueIndex = c;
-                            break;
-                        }
-
-                    if (cueIndex < 0)
-                        return true;
-
-                    const auto returnTrack = session.getCueMix (cueIndex).returnTrackIndex;
-
-                    if (returnTrack < 0
-                        || ! hosted (session.getTrackPlugins (returnTrack), reference))
-                        return true;
+                    cueIndex = c;
+                    break;
                 }
 
-        for (auto& reference : recipe.masterPlugins)
-            if (! reference.isBuiltin()
-                && ! hosted (session.getMasterPlugins(), reference))
+            if (cueIndex < 0)
                 return true;
 
-        return false;
+            const auto returnTrack = session.getCueMix (cueIndex).returnTrackIndex;
+
+            if (returnTrack < 0
+                || scopeNeedsScan (refs, session.getTrackPlugins (returnTrack)))
+                return true;
+        }
+
+        std::vector<const rrs::mixrecipe::PluginRef*> masterRefs;
+
+        for (auto& reference : recipe.masterPlugins)
+            if (! reference.isBuiltin())
+                masterRefs.push_back (&reference);
+
+        return scopeNeedsScan (masterRefs, session.getMasterPlugins());
     }
 
     /** Everything the `--open-project` run was asked to export after opening. */
@@ -1339,6 +1389,7 @@ namespace
 
                 rrs::regionexport::RegionSceneGuard sceneGuard (session);
                 juce::String sceneError;
+                juce::StringArray sceneWarnings;
 
                 if (request.applyScenes && selectedRegionMarkerId != 0)
                     ensureScenePluginsScanned (session,
@@ -1346,11 +1397,14 @@ namespace
                                                    selectedRegionMarkerId));
 
                 if (! sceneGuard.prepare (selectedRegionMarkerId, sceneError, request.applyScenes,
-                                          /*persist*/ false))
+                                          /*persist*/ false, &sceneWarnings))
                 {
                     std::cerr << "error: " << sceneError << std::endl;
                     return 1;
                 }
+
+                for (auto& warning : sceneWarnings)
+                    std::cout << "  " << warning << std::endl;
 
                 rrs::StemsExport::Range stemsRange;
                 stemsRange.startSeconds = selectionStart;
@@ -1466,6 +1520,9 @@ namespace
                         std::cout << std::endl;
                     },
                     /*timeoutMs*/ -1, request.mastering, request.applyScenes);
+
+                for (auto& warning : outcome.warnings)
+                    std::cout << "  " << warning << std::endl;
 
                 for (auto& error : outcome.errors)
                     std::cerr << error << std::endl;

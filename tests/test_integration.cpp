@@ -21488,6 +21488,75 @@ TEST_CASE ("mix recipe v2: external chain ordinal idempotency converges under sh
         }
     }
 
+    // --- v1: two different external plugins without ordinals in one scope -------
+    {
+        clearPlugins();
+        const auto json = juce::String ("{ \"version\": 1, \"plugins\": [ "
+                                        "{ \"trackIndex\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS A\" }, "
+                            "{ \"trackIndex\": "
+                          + juce::String (trackIndex + 1)
+                          + ", \"vendor\": \"RAW Radio\", \"name\": \"RRS B\" } ] }";
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 2);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B" });
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 4; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS B" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
+    // --- second instance of a plugin already in the chain: [A] + A(0), A(1) ------
+    {
+        clearPlugins();
+        REQUIRE (session.insertPlugin (trackIndex, namedGainDescription ("RRS A"), -1));
+
+        const auto json = recipeOf ({ entry ("RRS A", 0, 0.5f),
+                                      entry ("RRS A", 1, 0.25f) });
+
+        const auto first = applyJson (json);
+        for (auto& error : first.errors)
+            INFO (error.toStdString());
+
+        REQUIRE (first.ok);
+        CHECK (first.plugins == 1);
+        CHECK (first.externalStates == 2);
+        CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS A" });
+
+        juce::MemoryBlock stateFirst;
+        juce::MemoryBlock stateSecond;
+        juce::String stateError;
+        REQUIRE (session.getExternalPluginState (trackIndex, 0, stateFirst, stateError));
+        REQUIRE (session.getExternalPluginState (trackIndex, 1, stateSecond, stateError));
+        CHECK (gainFromBlock (stateFirst) == doctest::Approx (0.5f));
+        CHECK (gainFromBlock (stateSecond) == doctest::Approx (0.25f));
+
+        const auto saves = session.getSaveInvocationCountForTest();
+
+        for (int repeat = 0; repeat < 4; ++repeat)
+        {
+            const auto again = applyJson (json);
+            REQUIRE (again.ok);
+            CHECK (again.plugins == 0);
+            CHECK (again.externalStates == 0);
+            CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS A" });
+            CHECK (session.getSaveInvocationCountForTest() == saves);
+        }
+    }
+
     // --- same plugin twice at ordinals 0 and 1: two instances, stable -----------
     {
         clearPlugins();
@@ -21502,6 +21571,14 @@ TEST_CASE ("mix recipe v2: external chain ordinal idempotency converges under sh
         CHECK (first.plugins == 2);
         CHECK (first.externalStates == 2);
         CHECK (pluginNames() == std::vector<juce::String> { "RRS A", "RRS A" });
+
+        juce::MemoryBlock stateFirst;
+        juce::MemoryBlock stateSecond;
+        juce::String stateError;
+        REQUIRE (session.getExternalPluginState (trackIndex, 0, stateFirst, stateError));
+        REQUIRE (session.getExternalPluginState (trackIndex, 1, stateSecond, stateError));
+        CHECK (gainFromBlock (stateFirst) == doctest::Approx (0.5f));
+        CHECK (gainFromBlock (stateSecond) == doctest::Approx (0.25f));
 
         const auto saves = session.getSaveInvocationCountForTest();
 
@@ -21623,7 +21700,7 @@ TEST_CASE ("mix recipe v2: hand-built ordinal rules and missing plugin in the ch
         const auto dupOutcome = rrs::mixrecipe::apply (session, duplicateSlots, host);
         CHECK_FALSE (dupOutcome.ok);
         REQUIRE_FALSE (dupOutcome.errors.isEmpty());
-        CHECK (dupOutcome.errors[0].contains ("duplicate external plugin ordinal"));
+        CHECK (dupOutcome.errors[0].contains ("duplicate external plugin"));
         CHECK (session.getTrackGainDb (trackIndex) != doctest::Approx (-32.0f));
     }
 
@@ -21804,12 +21881,44 @@ TEST_CASE ("mix recipe v2: capture omits oversized state and skips empty vendor 
     CHECK (parsed.plugins[0].plugin.name == "RRS Huge");
     CHECK (parsed.plugins[0].plugin.state.isEmpty());
 
-    // Without a warnings sink the warning is surfaced through `error` (not silent).
+    // Without a warnings sink `error` stays empty on success (the caller opted out;
+    // production callers now pass a sink — see the UI/export warning test).
     juce::String error2;
     juce::String captured2;
     REQUIRE (session.captureMixStateAsRecipeJson (captured2, error2));
-    CHECK (error2.containsIgnoreCase ("warning"));
+    CHECK (error2.isEmpty());
     CHECK (captured2 == captured);
+
+    // UI contour: the Markup panel reports the capture warning after storing a scene.
+    REQUIRE (session.addRegion (0.05, 0.15));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    MarkerListPanel panel (session);
+    panel.refresh();
+    panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+
+    juce::String lastNotice;
+    bool lastWasError = false;
+    panel.setNoticeCallback ([&] (const juce::String& text, bool isError)
+                             {
+                                 lastNotice = text;
+                                 lastWasError = isError;
+                             });
+
+    panel.storeCurrentMixAsScene (regionId);
+    CHECK_FALSE (lastWasError);
+    const auto warningVisible = lastNotice.containsIgnoreCase ("omitted")
+                                || lastNotice.containsIgnoreCase ("cap")
+                                || lastNotice.containsIgnoreCase ("state");
+    CHECK (warningVisible);
+    CHECK (session.getMixSceneRecipeJson (regionId).isNotEmpty());
+
+    // Render contour: region export carries the capture warning into Outcome.
+    const auto exported = rrs::regionexport::exportMarkedRegions (
+        session, dir.getChildFile ("warning-out"), {}, /*timeoutMs*/ 0);
+
+    CHECK_FALSE (exported.warnings.isEmpty());
+    CHECK_FALSE (exported.errors.isEmpty());   // timeout, but the warning was surfaced
 
     session.close();
 }
@@ -21901,11 +22010,24 @@ TEST_CASE ("mix recipe v2: undo writes tree state, master state errors and trans
 
     session.removeChangeListener (&counter);
 
-    // Undo stack with a removed plugin stays safe (no crash / no stale pointers).
+    // Real undo-after-removal: undo #1 restores the plugin (removal transaction),
+    // undo #2 runs the external-state action by EditItemID on the restored plugin.
+    REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.5f), error));
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeOne, error, true));
+    CHECK (instance->gain == doctest::Approx (1.0f));
+
+    session.getEdit()->getUndoManager().beginNewTransaction ("remove plugin");
     REQUIRE (session.removePlugin (trackIndex, 0));
     CHECK (session.getNumPlugins (trackIndex) == 0);
-    session.undo();
-    CHECK (session.getNumPlugins (trackIndex) <= 1);
+
+    REQUIRE (session.undo());   // removal
+    CHECK (session.getNumPlugins (trackIndex) == 1);
+    instance = trackGainInstance (session, trackIndex, 0);
+    REQUIRE (instance != nullptr);
+    CHECK (instance->gain == doctest::Approx (1.0f));
+
+    REQUIRE (session.undo());   // external state 1.0 -> 0.5
+    CHECK (instance->gain == doctest::Approx (0.5f));
 
     session.close();
 }

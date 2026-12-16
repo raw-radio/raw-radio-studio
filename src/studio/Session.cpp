@@ -3757,9 +3757,6 @@ namespace rrs
         for (auto& identity : getMasterPlugins())
             appendExternal (recipe.masterPlugins, identity, -1, true);
 
-        if (warnings == nullptr && ! localWarnings.isEmpty())
-            error = localWarnings.joinIntoString ("\n");
-
         outJson = mixrecipe::toJson (recipe);
         return true;
     }
@@ -7325,6 +7322,16 @@ namespace rrs
             external->state.setProperty (te::IDs::state, state.toBase64Encoding(), nullptr);
         else
             external->state.removeProperty (te::IDs::state, nullptr);
+
+        // Keep the program number in sync too. KNOWN LIMITATION: a bus-layout change
+        // and Tracktion's changed-parameter markers are normally flushed by
+        // `flushPluginStateToValueTree`, which must not run inside undo/redo (it writes
+        // through the UndoManager). The raw state chunk is restored on reopen, so the
+        // live instance and the plugin state agree; the layout property may lag until
+        // the next normal save.
+        if (instance->getNumPrograms() > 0)
+            external->state.setProperty (te::IDs::programNum, instance->getCurrentProgram(),
+                                         nullptr);
 
         return true;
     }
