@@ -58,6 +58,44 @@ namespace rrs
             JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (IsolatedPropertyStorage)
         };
 
+        /** Headless stand-in for `PluginEditorWindow` (tests/headless engine).
+
+            Same owned-editor lifetime as the real window — `pluginToHost.createEditor()`
+            is called on creation and the editor is destroyed with this component —
+            but it is a plain off-screen Component: no desktop peer, no X/Quartz
+            display connection. The engine still stores it in `PluginWindowState::pluginWindow`
+            and closes it through `closeWindowExplicitly()` / `hideWindowForShutdown()`. */
+        class HeadlessPluginWindow final : public juce::Component
+        {
+        public:
+            HeadlessPluginWindow (te::Plugin& pluginToHost, te::PluginWindowState&)
+            {
+                editor = pluginToHost.createEditor();
+
+                if (editor != nullptr)
+                {
+                    addAndMakeVisible (*editor);
+                    setSize (juce::jmax (8, editor->getWidth()),
+                             juce::jmax (8, editor->getHeight()));
+                }
+                else
+                {
+                    setSize (260, 120);
+                }
+            }
+
+            void resized() override
+            {
+                if (editor != nullptr)
+                    editor->setBounds (getLocalBounds());
+            }
+
+        private:
+            std::unique_ptr<te::Plugin::EditorComponent> editor;
+
+            JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HeadlessPluginWindow)
+        };
+
         /** Top-level window that hosts a plugin's own editor (Epic 3).
 
             The engine creates it from `PluginWindowState::showWindow`; the state
@@ -125,7 +163,12 @@ namespace rrs
         StudioUIBehaviour::createPluginWindow (te::PluginWindowState& state)
     {
         if (auto* pluginState = dynamic_cast<te::Plugin::WindowState*> (&state))
+        {
+            if (useHeadlessWindow)
+                return std::make_unique<HeadlessPluginWindow> (pluginState->plugin, state);
+
             return std::make_unique<PluginEditorWindow> (pluginState->plugin, state);
+        }
 
         return {};
     }
@@ -185,7 +228,7 @@ namespace rrs
         // for engine-level warnings. When `useAudioDevices` is false (tests) the
         // behaviour also suppresses device auto-initialisation.
         auto behaviour = std::make_unique<StudioEngineBehaviour> (useAudioDevices);
-        auto uiBehaviour = std::make_unique<StudioUIBehaviour>();
+        auto uiBehaviour = std::make_unique<StudioUIBehaviour> (! useAudioDevices);
 
         if (useAudioDevices)
         {

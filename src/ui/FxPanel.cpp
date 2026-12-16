@@ -1,4 +1,4 @@
-// raw-radio-studio — per-track FX panel (see FxPanel.h).
+// raw-radio-studio — unified FX window (see FxPanel.h).
 
 #include "FxPanel.h"
 
@@ -7,10 +7,27 @@
 #include "studio/BuiltinEffects.h"
 #include "ui/EffectGuidance.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace rrs
 {
+    namespace te = tracktion;
+
     namespace
     {
+        constexpr int openInWindowWidth = 124;
+        constexpr int editorButtonGap = 8;
+
+        juce::String undoShortcutKey()
+        {
+           #if JUCE_MAC
+            return "Cmd+Z";
+           #else
+            return "Ctrl+Z";
+           #endif
+        }
+
         /** Slider that reports press/release so a drag maps onto ONE Session
             parameter gesture (begin on press, live updates while dragging, one
             save/undo step on release). */
@@ -65,9 +82,6 @@ namespace rrs
 
             if (guidance.scale == fxguide::Scale::InverseRatio)
             {
-                // Ratio: raw runs 1/ratio (larger = gentler), display runs N:1
-                // (larger = stronger). Map the slider from the gentlest ratio to
-                // the strongest; when raw reaches 0 (INF) cap the slider at 20:1.
                 const auto ratioMin = info.maxValue > 0.001f ? 1.0f / info.maxValue : 1.0f;
                 const auto ratioMax = info.minValue > 0.001f ? 1.0f / info.minValue : 20.0f;
                 displayMin = ratioMin;
@@ -100,6 +114,7 @@ namespace rrs
             slider.setTooltip (tip);
 
             resetButton.setTooltip (tip + "\nReset to " + guidance.format (neutralRaw));
+            resetButton.setWantsKeyboardFocus (false);
             resetButton.onClick = [this]
             {
                 slider.setValue ((double) guidance.toDisplay (neutralRaw),
@@ -177,8 +192,6 @@ namespace rrs
             g.setFont (brand::uiRegular (12.0f));
             g.drawText (displayLabel, labelBounds, juce::Justification::centredLeft, true);
 
-            // Guidance bar under the slider: red outside the typical window,
-            // green inside it, a white tick at the neutral/default value.
             const auto bar = barBounds.toFloat();
 
             if (bar.getWidth() > 1.0f)
@@ -269,10 +282,377 @@ namespace rrs
     };
 
     //==============================================================================
-    FxPanel::FxPanel (Session& sessionRef)
-        : session (sessionRef)
+    // Picklist combo with disabled items (MIDI clips)
+    void FxClipComboBox::clearItems()
     {
-        chainList.setRowHeight (22);
+        clear (juce::dontSendNotification);
+        enabledById.clear();
+    }
+
+    int FxClipComboBox::addClipItem (const juce::String& text, bool enabled)
+    {
+        const int id = getNumItems() + 1;
+        enabledById.add (enabled);
+        addItem (text, id);
+        return id;
+    }
+
+    bool FxClipComboBox::isItemEnabled (int itemId) const
+    {
+        return juce::isPositiveAndBelow (itemId - 1, enabledById.size())
+               && enabledById[itemId - 1];
+    }
+
+    void FxClipComboBox::showPopup()
+    {
+        juce::PopupMenu menu;
+
+        for (int i = 0; i < getNumItems(); ++i)
+            menu.addItem (i + 1, getItemText (i), isItemEnabled (i + 1), false);
+
+        juce::Component::SafePointer<FxClipComboBox> safe (this);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                            [safe] (int result)
+                            {
+                                if (auto* self = safe.getComponent())
+                                    if (result > 0 && self->isItemEnabled (result))
+                                        self->setSelectedId (result, juce::sendNotificationSync);
+                            });
+    }
+
+    void FxEditorHostComponent::setEditorFrame (juce::Rectangle<int> frame)
+    {
+        if (editorFrame == frame)
+            return;
+
+        editorFrame = frame;
+        repaint();
+    }
+
+    void FxEditorHostComponent::paint (juce::Graphics& g)
+    {
+        g.fillAll (brand::bgWindow);
+
+        if (! editorFrame.isEmpty())
+        {
+            g.setColour (brand::border);
+            g.drawRect (editorFrame.expanded (1), 1);
+        }
+    }
+
+    //==============================================================================
+    /** The embedded modal plugin picker (docs/UX_FX_WINDOW.md §3.5). It sits over
+        the whole FX window as a scrim + centred card. */
+    class FxPluginPicker final : public juce::Component,
+                                 private juce::ListBoxModel,
+                                 private juce::Timer
+    {
+    public:
+        FxPluginPicker (PluginHost& hostToUse,
+                        std::function<juce::String (const juce::PluginDescription&)> insertFn,
+                        std::function<void()> cancelFn)
+            : host (hostToUse), onInsert (std::move (insertFn)), onCancel (std::move (cancelFn))
+        {
+            setVisible (false);
+
+            search.setFont (brand::uiRegular (14.0f));
+            search.setTextToShowWhenEmpty ("Search plugins...", brand::textTertiary);
+            search.setColour (juce::TextEditor::backgroundColourId, brand::bgTertiary);
+            search.setColour (juce::TextEditor::outlineColourId, brand::border);
+            search.setColour (juce::TextEditor::focusedOutlineColourId, brand::borderFocus);
+            search.setColour (juce::TextEditor::textColourId, brand::textPrimary);
+            search.onTextChange = [this] { refreshKnown(); };
+            search.onReturnKey = [this] { tryInsertSelected(); };
+            search.onEscapeKey = [this] { cancel(); };
+
+            knownList.setRowHeight (24);
+            knownList.setColour (juce::ListBox::backgroundColourId, brand::bgTertiary);
+            knownList.setColour (juce::ListBox::outlineColourId, brand::border);
+            knownList.setOutlineThickness (1);
+            knownList.setColour (juce::ListBox::textColourId, brand::textPrimary);
+
+            scanButton.setTooltip ("Scan plugin folders for installed effects");
+            insertButton.setTooltip ("Insert the selected plugin at the end of the chain");
+            cancelButton.setTooltip ("Close the picker");
+            for (auto* b : { &scanButton, &insertButton, &cancelButton })
+                b->setWantsKeyboardFocus (false);
+
+            scanButton.onClick = [this] { startScan(); };
+            insertButton.onClick = [this] { tryInsertSelected(); };
+            cancelButton.onClick = [this] { cancel(); };
+
+            addAndMakeVisible (search);
+            addAndMakeVisible (knownList);
+            addAndMakeVisible (scanButton);
+            addAndMakeVisible (insertButton);
+            addAndMakeVisible (cancelButton);
+        }
+
+        ~FxPluginPicker() override
+        {
+            stopTimer();
+        }
+
+        void open (const juce::String& titleText)
+        {
+            title = titleText;
+            errorText.clear();
+            search.clear();
+            knownList.deselectAllRows();
+            refreshKnown();
+            lastKnownCount = host.getNumKnownPlugins();
+            scanning = host.isScanning();
+            updateButtons();
+            setVisible (true);
+            startTimerHz (5);
+            search.grabKeyboardFocus();
+            repaint();
+        }
+
+        void close()
+        {
+            stopTimer();
+            scanning = false;
+            setVisible (false);
+        }
+
+        void cancel()
+        {
+            if (onCancel != nullptr)
+                onCancel();
+        }
+
+        void tryInsertSelected()
+        {
+            if (scanning)
+                return;
+
+            const int row = knownList.getSelectedRow();
+
+            if (row < 0 || row >= known.size())
+                return;
+
+            if (onInsert == nullptr)
+                return;
+
+            errorText = onInsert (known.getReference (row));
+
+            if (errorText.isNotEmpty())
+                repaint();
+        }
+
+        bool handleKey (const juce::KeyPress& key)
+        {
+            const auto code = key.getKeyCode();
+
+            if (code == juce::KeyPress::escapeKey)
+            {
+                cancel();
+                return true;
+            }
+
+            if (code == juce::KeyPress::returnKey)
+            {
+                tryInsertSelected();
+                return true;
+            }
+
+            return false;
+        }
+
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            return handleKey (key);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! cardBounds.contains (e.getPosition()))
+                cancel();
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (brand::bgWindow.withAlpha (0.60f));
+
+            const auto card = cardBounds.toFloat();
+            g.setColour (brand::bgPanel);
+            g.fillRoundedRectangle (card, 6.0f);
+            g.setColour (brand::border);
+            g.drawRoundedRectangle (card.reduced (0.5f), 6.0f, 1.0f);
+
+            g.setColour (brand::textPrimary);
+            g.setFont (brand::uiSemiBold (16.0f));
+            g.drawText (title, titleBounds, juce::Justification::centredLeft, true);
+
+            const auto hint = [this]() -> juce::String
+            {
+                if (errorText.isNotEmpty())
+                    return errorText;
+
+                if (scanning)
+                    return fxwin::scanningText (host.getNumKnownPlugins());
+
+                if (known.isEmpty())
+                    return fxwin::pickerEmptyText();
+
+                return fxwin::pickerHint();
+            }();
+
+            g.setColour (errorText.isNotEmpty() ? brand::errorText : brand::textTertiary);
+            g.setFont (brand::uiRegular (11.0f));
+            g.drawText (hint, hintBounds, juce::Justification::centredLeft, true);
+        }
+
+        void resized() override
+        {
+            const int w = juce::jmax (200, juce::jmin (520, getWidth() - 24));
+            const int h = juce::jmax (160, juce::jmin (420, getHeight() - 24));
+            cardBounds = juce::Rectangle<int> (w, h).withCentre (getLocalBounds().getCentre());
+
+            auto inner = cardBounds.reduced (16);
+            titleBounds = inner.removeFromTop (28);
+            inner.removeFromTop (6);
+
+            auto searchRow = inner.removeFromTop (28);
+            scanButton.setBounds (searchRow.removeFromRight (90).withSizeKeepingCentre (90, 28));
+            searchRow.removeFromRight (8);
+            search.setBounds (searchRow);
+
+            inner.removeFromTop (8);
+
+            auto buttonRow = inner.removeFromBottom (28);
+            cancelButton.setBounds (buttonRow.removeFromRight (84).withSizeKeepingCentre (84, 28));
+            buttonRow.removeFromRight (8);
+            insertButton.setBounds (buttonRow.removeFromRight (92).withSizeKeepingCentre (92, 28));
+            inner.removeFromBottom (6);
+
+            hintBounds = inner.removeFromBottom (18);
+            inner.removeFromBottom (4);
+
+            knownList.setBounds (inner);
+        }
+
+    private:
+        int getNumRows() override                    { return known.size(); }
+
+        void paintListBoxItem (int row, juce::Graphics& g, int width, int height,
+                               bool rowIsSelected) override
+        {
+            if (row < 0 || row >= known.size())
+                return;
+
+            const auto& d = known.getReference (row);
+            g.fillAll (rowIsSelected ? brand::accentMuted : brand::bgTertiary);
+            g.setColour (rowIsSelected ? brand::textPrimary : brand::textSecondary);
+            g.setFont (brand::uiRegular (12.0f));
+            g.drawText (fxwin::pickerItemLabel (d.manufacturerName, d.name, d.pluginFormatName),
+                        8, 0, juce::jmax (0, width - 12), height,
+                        juce::Justification::centredLeft, true);
+        }
+
+        void selectedRowsChanged (int) override
+        {
+            updateButtons();
+        }
+
+        void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override
+        {
+            tryInsertSelected();
+        }
+
+        void returnKeyPressed (int) override
+        {
+            tryInsertSelected();
+        }
+
+        juce::Array<juce::PluginDescription> known;
+        juce::String title;
+        juce::String errorText;
+
+        void refreshKnown()
+        {
+            known = host.getKnownPlugins (search.getText(), PluginHost::PluginFilter::effectsOnly);
+            knownList.updateContent();
+            knownList.deselectAllRows();
+            updateButtons();
+            repaint();
+        }
+
+        void updateButtons()
+        {
+            const bool hasSelection = juce::isPositiveAndBelow (knownList.getSelectedRow(), known.size());
+            insertButton.setEnabled (hasSelection && ! scanning);
+            scanButton.setEnabled (! scanning);
+            scanButton.setButtonText (scanning ? "Scanning..." : "Scan");
+        }
+
+        void startScan()
+        {
+            if (host.isScanning())
+                return;
+
+            scanning = true;
+            errorText.clear();
+            updateButtons();
+            repaint();
+
+            juce::Component::SafePointer<FxPluginPicker> safe (this);
+            host.startScan (false, [safe] (int, juce::String)
+                                   {
+                                       if (auto* self = safe.getComponent())
+                                       {
+                                           self->scanning = false;
+                                           self->refreshKnown();
+                                       }
+                                   });
+        }
+
+        void timerCallback() override
+        {
+            if (! isVisible())
+                return;
+
+            if (scanning && ! host.isScanning())
+            {
+                scanning = false;
+                refreshKnown();
+            }
+            else if (host.getNumKnownPlugins() != lastKnownCount)
+            {
+                lastKnownCount = host.getNumKnownPlugins();
+                refreshKnown();
+            }
+            else
+            {
+                updateButtons();
+                repaint();
+            }
+        }
+
+        PluginHost& host;
+        std::function<juce::String (const juce::PluginDescription&)> onInsert;
+        std::function<void()> onCancel;
+
+        juce::TextEditor search;
+        juce::ListBox knownList { "fx-picker-known", this };
+        BrandButton scanButton { "Scan", BrandButton::Style::Secondary };
+        BrandButton insertButton { "Insert", BrandButton::Style::Secondary };
+        BrandButton cancelButton { "Cancel", BrandButton::Style::Secondary };
+
+        juce::Rectangle<int> cardBounds;
+        juce::Rectangle<int> titleBounds;
+        juce::Rectangle<int> hintBounds;
+        bool scanning = false;
+        int lastKnownCount = 0;
+    };
+
+    //==============================================================================
+    FxPanel::FxPanel (Session& sessionRef, PluginHost& hostRef)
+        : session (sessionRef), pluginHost (hostRef)
+    {
+        chainList.setRowHeight (fxwin::chainRowHeight);
         chainList.setColour (juce::ListBox::backgroundColourId, brand::bgTertiary);
         chainList.setColour (juce::ListBox::outlineColourId, brand::border);
         chainList.setOutlineThickness (1);
@@ -284,15 +664,31 @@ namespace rrs
         if (builtinBox.getNumItems() > 0)
             builtinBox.setSelectedId (1, juce::dontSendNotification);
 
-        builtinBox.setTooltip ("Built-in effect type to insert on the selected track");
-        addBuiltinButton.setTooltip ("Insert the selected built-in effect at the end of the FX chain");
-        removeButton.setTooltip ("Remove the selected effect from the track");
-        editButton.setTooltip ("Open the selected external plugin's own editor window");
+        builtinBox.setWantsKeyboardFocus (false);
+        clipBox.setWantsKeyboardFocus (false);
+        clipBox.onChange = [this] { onClipBoxChanged(); };
+
+        trackChip.setToggleState (true, juce::dontSendNotification);
+        trackChip.setClickingTogglesState (false);
+        clipChip.setClickingTogglesState (false);
+        trackChip.setOnColours (brand::accentMuted, brand::borderFocus, brand::textPrimary);
+        clipChip.setOnColours (brand::accentMuted, brand::borderFocus, brand::textPrimary);
+        trackChip.onClick = [this] { switchSource (fxwin::Source::Track); };
+        clipChip.onClick = [this] { switchSource (fxwin::Source::Clip); };
+
+        for (auto* b : { &trackChip, &clipChip, &addBuiltinButton, &addPluginButton, &removeButton,
+                         &closeButton, &openInWindowButton, &bringToFrontButton, &embedButton,
+                         &retryButton })
+            b->setWantsKeyboardFocus (false);
 
         addBuiltinButton.onClick = [this] { addBuiltin(); };
+        addPluginButton.onClick = [this] { openPicker(); };
         removeButton.onClick = [this] { removeSelected(); };
-        editButton.onClick = [this] { editSelected(); };
         closeButton.onClick = [this] { if (onClose != nullptr) onClose(); };
+        openInWindowButton.onClick = [this] { openInWindowSelected(); };
+        bringToFrontButton.onClick = [this] { bringToFrontSelected(); };
+        embedButton.onClick = [this] { embedSelected(); };
+        retryButton.onClick = [this] { retryEditor(); };
 
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
@@ -308,45 +704,180 @@ namespace rrs
         paramViewport.setViewedComponent (&paramContent, false);
         paramViewport.setScrollBarsShown (true, false);
 
+        editorViewport.setViewedComponent (&editorContainer, false);
+        editorViewport.setScrollBarsShown (true, true);
+
+        editorBlocker.setInterceptsMouseClicks (true, true);
+        editorBlocker.setWantsKeyboardFocus (true);
+
         addAndMakeVisible (chainList);
         addAndMakeVisible (builtinBox);
+        addAndMakeVisible (trackChip);
+        addAndMakeVisible (clipChip);
+        addChildComponent (clipBox);
         addAndMakeVisible (addBuiltinButton);
+        addAndMakeVisible (addPluginButton);
         addAndMakeVisible (removeButton);
-        addAndMakeVisible (editButton);
         addAndMakeVisible (closeButton);
         addAndMakeVisible (statusLabel);
-        addAndMakeVisible (paramViewport);
+        addChildComponent (openInWindowButton);
+        addChildComponent (bringToFrontButton);
+        addChildComponent (embedButton);
+        addChildComponent (retryButton);
+        addChildComponent (paramViewport);
+        addChildComponent (editorViewport);
+        addChildComponent (editorBlocker);
+
+        picker = std::make_unique<FxPluginPicker> (
+            pluginHost,
+            [this] (const juce::PluginDescription& d) -> juce::String
+            {
+                return insertPluginFromPicker (d);
+            },
+            [this] { closePicker(); });
+        addChildComponent (*picker);
 
         session.addChangeListener (this);
+        startTimerHz (5);
 
-        refresh();
+        updateSelectionUi();
     }
 
     FxPanel::~FxPanel()
     {
+        stopTimer();
         session.removeChangeListener (this);
+        releaseEditorNow();
+        picker.reset();
     }
 
+    //==============================================================================
     void FxPanel::setTrack (int newTrackIndex)
     {
         if (trackIndex == newTrackIndex)
             return;
 
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
+
         trackIndex = newTrackIndex;
         selectedRow = -1;
+        forcedSelectionRow = -2;
+        clipId.clear();
+        clipIndex = -1;
+        clipResolved = false;
+        releaseEditorNow();
         clearParameterRows();
+    }
+
+    void FxPanel::resetForOpen()
+    {
+        source = fxwin::Source::Track;
+        clipId.clear();
+        clipIndex = -1;
+        clipResolved = false;
+        selectedRow = -1;
+        forcedSelectionRow = -2;
+        releaseEditorNow();
+        clearParameterRows();
+        closePicker();
+        pickerTarget = {};
+        setStatus (juce::String(), false);
     }
 
     void FxPanel::changeListenerCallback (juce::ChangeBroadcaster*)
     {
-        if (updating || ! isVisible())
+        if (updating || locked || ! isVisible())
             return;
 
         refresh();
     }
 
+    void FxPanel::visibilityChanged()
+    {
+        if (! isVisible())
+        {
+            if (picker != nullptr && picker->isVisible())
+                closePicker();
+
+            releaseEditorNow();
+            resizing = false;
+        }
+    }
+
+    void FxPanel::timerCallback()
+    {
+        if (! isVisible() || locked)
+            return;
+
+        if (picker != nullptr && picker->isVisible())
+            return;
+
+        if (pollNeedsRefresh())
+            refresh();
+    }
+
+    bool FxPanel::pollNeedsRefresh()
+    {
+        if (source == fxwin::Source::Clip && trackIndex >= 0)
+        {
+            if (clipId.isNotEmpty())
+            {
+                const int idx = session.findClipIndexById (trackIndex, clipId);
+
+                if (idx != clipIndex || idx < 0 || ! session.isAudioClip (trackIndex, idx))
+                    return true;
+            }
+            else if (haveAudioClips)
+            {
+                return true;
+            }
+        }
+
+        const auto* entry = selectedEntry();
+
+        if (entry != nullptr && ! entry->builtin)
+        {
+            if (isSelectedWindowOpen() != windowOpenLast)
+                return true;
+
+            if (editorHadComponent && embeddedEditor == nullptr)
+                return true;
+        }
+        else if (windowOpenLast)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    void FxPanel::componentMovedOrResized (juce::Component& component, bool wasMoved,
+                                           bool wasResized)
+    {
+        if (embeddedEditor == nullptr || &component != embeddedEditor.getComponent())
+            return;
+
+        if (layingOutEditor || (! wasMoved && ! wasResized))
+            return;
+
+        auto* ec = dynamic_cast<te::Plugin::EditorComponent*> (embeddedEditor.getComponent());
+
+        if (ec != nullptr && ec->isEditorResizable() && ec->getBoundsConstrainer() != nullptr)
+        {
+            // The editor resized itself inside its constrainer: follow the frame,
+            // never fight it by re-forcing a size (would loop with the plugin).
+            editorContainer.setEditorFrame (component.getBounds());
+            repaint();
+            return;
+        }
+
+        layoutEditorHost();
+    }
+
     //==============================================================================
-    const FxPanel::ChainEntry* FxPanel::selectedEntry() const
+    // Chain model helpers
+    fxwin::ChainEntry* FxPanel::selectedEntry()
     {
         if (selectedRow < 0 || selectedRow >= (int) entries.size())
             return nullptr;
@@ -354,16 +885,81 @@ namespace rrs
         return &entries[(size_t) selectedRow];
     }
 
-    bool FxPanel::selectedIsBuiltin() const
+    const fxwin::ChainEntry* FxPanel::selectedEntry() const
+    {
+        if (selectedRow < 0 || selectedRow >= (int) entries.size())
+            return nullptr;
+
+        return &entries[(size_t) selectedRow];
+    }
+
+    bool FxPanel::isSelectedExternal() const
+    {
+        const auto* entry = selectedEntry();
+        return entry != nullptr && ! entry->builtin;
+    }
+
+    bool FxPanel::isSelectedBuiltin() const
     {
         const auto* entry = selectedEntry();
         return entry != nullptr && entry->builtin;
     }
 
-    bool FxPanel::selectedIsExternal() const
+    bool FxPanel::selectedIsMissing() const
     {
         const auto* entry = selectedEntry();
-        return entry != nullptr && ! entry->builtin;
+        return entry != nullptr && ! entry->builtin && entry->missing;
+    }
+
+    bool FxPanel::isClipResolved() const noexcept
+    {
+        return source == fxwin::Source::Clip && clipResolved && clipIndex >= 0;
+    }
+
+    bool FxPanel::isSelectedWindowOpen() const
+    {
+        const auto* entry = selectedEntry();
+
+        if (entry == nullptr || entry->builtin)
+            return false;
+
+        if (source == fxwin::Source::Track)
+            return session.isTrackPluginEditorWindowOpen (trackIndex, entry->index);
+
+        if (isClipResolved())
+            return session.isClipPluginEditorWindowOpen (trackIndex, clipIndex, entry->index);
+
+        return false;
+    }
+
+    juce::String FxPanel::selectedClipName() const
+    {
+        if (! isClipResolved())
+            return {};
+
+        Session::ClipInfo info;
+
+        if (session.getClipInfo (trackIndex, clipIndex, info) && info.name.isNotEmpty())
+            return info.name;
+
+        return "Clip";
+    }
+
+    fxwin::EditorKey FxPanel::selectedEditorKey() const
+    {
+        fxwin::EditorKey key;
+        key.source = source;
+        key.trackIndex = trackIndex;
+        key.clipId = source == fxwin::Source::Clip ? clipId : juce::String();
+
+        if (const auto* entry = selectedEntry())
+        {
+            key.builtin = entry->builtin;
+            key.index = entry->index;
+            key.typeId = entry->typeId;
+        }
+
+        return key;
     }
 
     int FxPanel::getNumRows()
@@ -380,11 +976,33 @@ namespace rrs
         const auto& entry = entries[(size_t) row];
 
         g.fillAll (rowIsSelected ? brand::accentMuted : brand::bgTertiary);
-        g.setColour (rowIsSelected ? brand::textPrimary
-                                   : (entry.builtin ? brand::textSecondary : brand::textPrimary));
+
+        const auto badgeFont = brand::uiMedium (10.0f);
+        const auto badgeWidth = juce::GlyphArrangement::getStringWidthInt (badgeFont, entry.badge)
+                                + 20;
+        const auto badgeHeight = 16;
+        const auto badgeRect = juce::Rectangle<int> (juce::jmax (0, width - 8 - badgeWidth),
+                                                     (height - badgeHeight) / 2, badgeWidth,
+                                                     badgeHeight);
+
+        g.setFont (brand::uiMedium (10.0f));
+        g.setColour (entry.missing ? brand::warning : brand::textTertiary);
+        g.drawText (juce::String (row + 1), 8, 0, 16, height, juce::Justification::centredLeft,
+                    false);
+
+        const auto labelX = 26;
+        const auto labelWidth = juce::jmax (0, badgeRect.getX() - 6 - labelX);
+        g.setColour (entry.missing ? brand::warning
+                                   : (rowIsSelected ? brand::textPrimary : brand::textSecondary));
         g.setFont (brand::uiRegular (12.0f));
-        g.drawText (entry.label, 8, 0, juce::jmax (0, width - 12), height,
+        g.drawText (entry.label, labelX, 0, labelWidth, height,
                     juce::Justification::centredLeft, true);
+
+        g.setColour (entry.missing ? brand::warning.withAlpha (0.22f) : brand::bgElevated);
+        g.fillRoundedRectangle (badgeRect.toFloat(), 3.0f);
+        g.setColour (entry.missing ? brand::warning : brand::textSecondary);
+        g.setFont (badgeFont);
+        g.drawText (entry.badge, badgeRect, juce::Justification::centred, true);
     }
 
     void FxPanel::selectedRowsChanged (int lastRowSelected)
@@ -400,30 +1018,210 @@ namespace rrs
     void FxPanel::rebuildChain()
     {
         entries.clear();
+        chainCount = 0;
 
         if (session.getEdit() == nullptr || trackIndex < 0
             || trackIndex >= session.getNumAudioTracks())
             return;
 
-        for (auto& builtin : session.getTrackBuiltinPlugins (trackIndex))
+        std::vector<fxwin::BuiltinRef> builtins;
+        std::vector<fxwin::ExternalRef> externals;
+
+        if (source == fxwin::Source::Track)
         {
-            const auto* type = rrs::builtin::find (builtin.typeId);
-            const auto label = type != nullptr ? type->displayName : builtin.typeId;
-            entries.push_back ({ true, builtin.pluginIndex, builtin.typeId, label });
+            for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+            {
+                const auto* type = rrs::builtin::find (info.typeId);
+                builtins.push_back ({ info.typeId,
+                                      type != nullptr ? type->displayName : info.typeId });
+            }
+
+            for (auto& id : session.getTrackPlugins (trackIndex))
+                externals.push_back ({ id.vendor, id.name, id.format, id.missing });
+
+            entries = fxwin::buildChain (builtins, externals);
+            chainCount = (int) entries.size();
+            return;
         }
 
-        const auto identities = session.getTrackPlugins (trackIndex);
+        if (! isClipResolved())
+            return;
 
-        for (int i = 0; i < (int) identities.size(); ++i)
+        for (auto& info : session.getClipBuiltinPlugins (trackIndex, clipIndex))
         {
-            const auto& identity = identities[(size_t) i];
-            juce::String label = identity.vendor.isNotEmpty()
-                                     ? identity.vendor + " / " + identity.name
-                                     : identity.name;
-            entries.push_back ({ false, i, {}, label });
+            const auto* type = rrs::builtin::find (info.typeId);
+            builtins.push_back ({ info.typeId,
+                                  type != nullptr ? type->displayName : info.typeId });
+        }
+
+        for (auto& id : session.getClipPlugins (trackIndex, clipIndex))
+            externals.push_back ({ id.vendor, id.name, id.format, id.missing });
+
+        entries = fxwin::buildChain (builtins, externals);
+        chainCount = session.getClipPluginListSize (trackIndex, clipIndex);
+    }
+
+    void FxPanel::chooseInitialClip()
+    {
+        clipId.clear();
+        clipIndex = -1;
+        clipResolved = false;
+
+        if (session.getEdit() == nullptr || trackIndex < 0
+            || trackIndex >= session.getNumAudioTracks())
+            return;
+
+        if (selectedClipIdProvider != nullptr)
+        {
+            const auto preferred = selectedClipIdProvider();
+
+            if (preferred.isNotEmpty())
+            {
+                const int preferredIndex = session.findClipIndexById (trackIndex, preferred);
+
+                if (preferredIndex >= 0 && session.isAudioClip (trackIndex, preferredIndex))
+                {
+                    clipId = preferred;
+                    clipIndex = preferredIndex;
+                    clipResolved = true;
+                    return;
+                }
+            }
+        }
+
+        for (auto& clipInfo : session.getClips (trackIndex))
+        {
+            if (! session.isAudioClip (trackIndex, clipInfo.clipIndex))
+                continue;
+
+            clipId = session.getClipId (trackIndex, clipInfo.clipIndex);
+            clipIndex = clipInfo.clipIndex;
+            clipResolved = clipId.isNotEmpty();
+            return;
         }
     }
 
+    void FxPanel::rebuildClipChoices()
+    {
+        const juce::ScopedValueSetter<bool> guard (updating, true);
+        clipBox.clearItems();
+        clipBoxIds.clear();
+        haveAudioClips = false;
+
+        if (session.getEdit() == nullptr || trackIndex < 0
+            || trackIndex >= session.getNumAudioTracks())
+        {
+            clipBox.addClipItem ("No audio clips", false);
+            clipBox.setSelectedId (1, juce::dontSendNotification);
+            return;
+        }
+
+        const auto clips = session.getClips (trackIndex);
+
+        for (auto& clipInfo : clips)
+            if (session.isAudioClip (trackIndex, clipInfo.clipIndex))
+            {
+                haveAudioClips = true;
+                break;
+            }
+
+        if (! haveAudioClips)
+        {
+            clipBox.addClipItem ("No audio clips", false);
+            clipBox.setSelectedId (1, juce::dontSendNotification);
+            return;
+        }
+
+        int selectedId = 1;
+
+        for (auto& clipInfo : clips)
+        {
+            const bool audio = session.isAudioClip (trackIndex, clipInfo.clipIndex);
+            const auto id = session.getClipId (trackIndex, clipInfo.clipIndex);
+
+            auto name = clipInfo.name;
+
+            if (name.isEmpty())
+                name = "Clip " + juce::String (clipInfo.clipIndex + 1);
+
+            const auto label = fxwin::clipItemLabel (name, clipInfo.startSeconds,
+                                                     clipInfo.endSeconds, ! audio);
+            const int itemId = clipBox.addClipItem (label, audio);
+            clipBoxIds.add (id);
+
+            if (audio && id == clipId)
+                selectedId = itemId;
+        }
+
+        clipBox.setSelectedId (selectedId, juce::dontSendNotification);
+    }
+
+    void FxPanel::onClipBoxChanged()
+    {
+        if (updating)
+            return;
+
+        const int itemId = clipBox.getSelectedId();
+
+        if (itemId <= 0)
+            return;
+
+        if (! clipBox.isItemEnabled (itemId))
+        {
+            // MIDI clip rows are disabled; restore the current audio selection.
+            int restoreId = 0;
+
+            for (int i = 0; i < clipBoxIds.size(); ++i)
+                if (clipBoxIds[i] == clipId)
+                    restoreId = i + 1;
+
+            clipBox.setSelectedId (restoreId, juce::dontSendNotification);
+            return;
+        }
+
+        if (! juce::isPositiveAndBelow (itemId - 1, clipBoxIds.size()))
+            return;
+
+        const auto newClipId = clipBoxIds[itemId - 1];
+
+        if (newClipId == clipId)
+            return;
+
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
+
+        clipId = newClipId;
+        clipIndex = session.findClipIndexById (trackIndex, clipId);
+        selectedRow = -1;
+        forcedSelectionRow = -2;
+        releaseEditorNow();
+        clearParameterRows();
+        setStatus (juce::String(), false);
+        refresh();
+    }
+
+    void FxPanel::switchSource (fxwin::Source newSource)
+    {
+        if (newSource == source)
+            return;
+
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
+
+        source = newSource;
+        selectedRow = -1;
+        forcedSelectionRow = -2;
+        releaseEditorNow();
+        clearParameterRows();
+        setStatus (juce::String(), false);
+
+        if (source == fxwin::Source::Clip)
+            chooseInitialClip();
+
+        refresh();
+    }
+
+    //==============================================================================
     void FxPanel::clearParameterRows()
     {
         for (auto& row : paramRows)
@@ -435,7 +1233,9 @@ namespace rrs
         }
 
         paramRows.clear();
+        paramClipScope = false;
         paramTrackIndex = -1;
+        paramClipIndex = -1;
         paramBuiltinIndex = -1;
         paramTypeId.clear();
     }
@@ -444,22 +1244,27 @@ namespace rrs
     {
         clearParameterRows();
 
-        const auto* entry = selectedEntry();
+        auto* entry = selectedEntry();
 
         if (entry == nullptr || ! entry->builtin)
             return;
 
+        paramClipScope = source == fxwin::Source::Clip;
         paramTrackIndex = trackIndex;
+        paramClipIndex = paramClipScope ? clipIndex : -1;
         paramBuiltinIndex = entry->index;
         paramTypeId = entry->typeId;
 
-        const auto parameters = session.getBuiltinPluginParameters (trackIndex, entry->index);
+        const auto parameters = paramClipScope
+                                    ? session.getClipBuiltinPluginParameters (trackIndex, clipIndex,
+                                                                              entry->index)
+                                    : session.getBuiltinPluginParameters (trackIndex,
+                                                                          entry->index);
 
         if (parameters.empty())
         {
             paramsHint.setText ("No adjustable parameters.", juce::dontSendNotification);
             paramsHint.setVisible (true);
-            setStatus ("", false);
             return;
         }
 
@@ -475,13 +1280,37 @@ namespace rrs
             row->onGestureStart = [this] { beginParameterGesture(); };
             row->onGestureEnd = [this] { endParameterGesture(); };
             row->onLiveValue = [this, paramId] (float raw) { applyParameterLive (paramId, raw); };
-            row->onCommitValue = [this, paramId] (float raw) { applyParameterCommit (paramId, raw); };
+            row->onCommitValue = [this, paramId] (float raw)
+            {
+                applyParameterCommit (paramId, raw);
+            };
 
             paramContent.addAndMakeVisible (*row);
             paramRows.push_back (std::move (row));
         }
+    }
 
-        setStatus ("", false);
+    void FxPanel::syncParametersForSelection()
+    {
+        auto* entry = selectedEntry();
+
+        if (entry == nullptr || ! entry->builtin)
+        {
+            clearParameterRows();
+            return;
+        }
+
+        const bool clipScope = source == fxwin::Source::Clip;
+        const int scopeClip = clipScope ? clipIndex : -1;
+        const bool same = paramTypeId.isNotEmpty() && paramTrackIndex == trackIndex
+                          && paramClipScope == clipScope && paramClipIndex == scopeClip
+                          && paramBuiltinIndex == entry->index
+                          && paramTypeId == entry->typeId;
+
+        if (same)
+            updateParameterValues();
+        else
+            rebuildParameters();
     }
 
     void FxPanel::updateParameterValues()
@@ -489,14 +1318,18 @@ namespace rrs
         if (paramRows.empty())
             return;
 
-        const auto parameters = session.getBuiltinPluginParameters (trackIndex, paramBuiltinIndex);
+        const auto parameters = paramClipScope
+                                    ? session.getClipBuiltinPluginParameters (trackIndex,
+                                                                              paramClipIndex,
+                                                                              paramBuiltinIndex)
+                                    : session.getBuiltinPluginParameters (trackIndex,
+                                                                          paramBuiltinIndex);
 
         for (size_t i = 0; i < paramRows.size() && i < parameters.size(); ++i)
         {
             if (paramRows[i] == nullptr)
                 continue;
 
-            // Match by paramID where possible (the catalogue order is stable too).
             const auto& wanted = paramRows[i]->getParamID();
 
             for (auto& fresh : parameters)
@@ -508,16 +1341,358 @@ namespace rrs
         }
     }
 
-    void FxPanel::updateControls()
+    void FxPanel::applyParameterLive (const juce::String& paramId, float raw)
+    {
+        if (! isSelectedBuiltin())
+            return;
+
+        juce::String error;
+        const bool ok = paramClipScope
+                            ? session.setClipBuiltinPluginParameter (trackIndex, paramClipIndex,
+                                                                     paramBuiltinIndex, paramId,
+                                                                     raw, error, true, true)
+                            : session.setBuiltinPluginParameter (trackIndex, paramBuiltinIndex,
+                                                                 paramId, raw, error, true, true);
+
+        if (! ok)
+        {
+            setStatus (error, true);
+
+            if (onNotice != nullptr)
+                onNotice (error, true);
+        }
+    }
+
+    void FxPanel::applyParameterCommit (const juce::String& paramId, float raw)
+    {
+        if (! isSelectedBuiltin())
+            return;
+
+        juce::String error;
+        const bool ok = paramClipScope
+                            ? session.setClipBuiltinPluginParameter (trackIndex, paramClipIndex,
+                                                                     paramBuiltinIndex, paramId,
+                                                                     raw, error, false, true)
+                            : session.setBuiltinPluginParameter (trackIndex, paramBuiltinIndex,
+                                                                 paramId, raw, error, false, true);
+
+        if (! ok)
+        {
+            setStatus (error, true);
+
+            if (onNotice != nullptr)
+                onNotice (error, true);
+        }
+        else
+        {
+            setStatus (juce::String(), false);
+        }
+    }
+
+    void FxPanel::beginParameterGesture()
+    {
+        if (paramClipScope)
+            session.beginClipBuiltinPluginParameterGesture();
+        else
+            session.beginBuiltinParameterGesture();
+    }
+
+    void FxPanel::endParameterGesture()
+    {
+        if (paramClipScope)
+            session.endClipBuiltinPluginParameterGesture();
+        else
+            session.endBuiltinParameterGesture();
+    }
+
+    //==============================================================================
+    fxwin::PanelInputs FxPanel::collectPanelInputs() const
+    {
+        const bool hasSession = session.getEdit() != nullptr;
+        const bool hasTrack = hasSession && trackIndex >= 0
+                              && trackIndex < session.getNumAudioTracks();
+        const auto* entry = selectedEntry();
+
+        fxwin::PanelInputs in;
+        in.hasSession = hasSession;
+        in.hasTrack = hasTrack;
+        in.source = source;
+        in.clipAvailable = source == fxwin::Source::Track || clipResolved;
+        in.hasSelection = entry != nullptr;
+        in.selectedBuiltin = entry != nullptr && entry->builtin;
+        in.selectedMissing = entry != nullptr && ! entry->builtin && entry->missing;
+        in.hasEmbeddedEditor = entry != nullptr && ! entry->builtin && embeddedEditor != nullptr;
+        in.editorWindowOpen = entry != nullptr && ! entry->builtin && isSelectedWindowOpen();
+        in.editorCreateFailed = entry != nullptr && ! entry->builtin && editorFailed;
+        return in;
+    }
+
+    fxwin::PanelState FxPanel::currentPanelState() const
+    {
+        return fxwin::decidePanelState (collectPanelInputs());
+    }
+
+    //==============================================================================
+    void FxPanel::detachEmbeddedEditor()
+    {
+        if (auto* component = embeddedEditor.getComponent())
+        {
+            component->removeComponentListener (this);
+            editorContainer.removeChildComponent (component);
+        }
+
+        embeddedEditor = nullptr;
+    }
+
+    void FxPanel::releaseEditorNow()
+    {
+        detachEmbeddedEditor();
+        session.releaseTrackPluginEditor();
+        session.releaseClipPluginEditor();
+        editorKey = {};
+        editorAttempted = false;
+        editorFailed = false;
+        editorHadComponent = false;
+        editorErrorText.clear();
+        windowOpenLast = false;
+        editorContainer.setEditorFrame ({});
+        editorViewport.setVisible (false);
+    }
+
+    void FxPanel::syncEditorForSelection()
+    {
+        auto* entry = selectedEntry();
+
+        if (entry == nullptr || entry->builtin)
+        {
+            if (embeddedEditor != nullptr || session.hasEmbeddedPluginEditor())
+                releaseEditorNow();
+            else
+            {
+                editorKey = {};
+                editorAttempted = false;
+                editorFailed = false;
+                editorHadComponent = false;
+                editorErrorText.clear();
+                windowOpenLast = false;
+                editorViewport.setVisible (false);
+            }
+
+            return;
+        }
+
+        const auto key = selectedEditorKey();
+        const bool windowOpen = isSelectedWindowOpen();
+
+        if (entry->missing)
+        {
+            // A missing plugin never creates or tries to create an editor; clear
+            // the attempt flag so a missing -> available transition (same key)
+            // loads the editor on the next refresh.
+            if (embeddedEditor != nullptr || session.hasEmbeddedPluginEditor())
+                releaseEditorNow();
+
+            editorKey = key;
+            editorAttempted = false;
+            editorFailed = false;
+            editorErrorText.clear();
+            editorHadComponent = false;
+            windowOpenLast = false;
+            editorViewport.setVisible (false);
+            return;
+        }
+
+        if (editorHadComponent && embeddedEditor == nullptr)
+        {
+            // The slot dropped the editor (e.g. undo/redo released it).
+            editorHadComponent = false;
+
+            if (! windowOpen)
+            {
+                editorAttempted = false;
+                editorFailed = false;
+                editorErrorText.clear();
+            }
+        }
+
+        if (windowOpen)
+        {
+            if (embeddedEditor != nullptr)
+            {
+                detachEmbeddedEditor();
+                session.releaseTrackPluginEditor();
+                session.releaseClipPluginEditor();
+                editorHadComponent = false;
+            }
+
+            editorKey = key;
+            editorAttempted = false;
+            editorFailed = false;
+            editorErrorText.clear();
+            windowOpenLast = true;
+            editorViewport.setVisible (false);
+            return;
+        }
+
+        if (key != editorKey)
+        {
+            releaseEditorNow();
+            editorKey = key;
+        }
+
+        if (embeddedEditor == nullptr
+            && fxwin::shouldAttemptEditor (false, windowOpen, editorAttempted))
+        {
+            juce::String error;
+            juce::Component* created = nullptr;
+
+            if (source == fxwin::Source::Clip)
+            {
+                if (isClipResolved())
+                    created = session.acquireClipPluginEditor (trackIndex, clipIndex, entry->index,
+                                                               error);
+                else
+                    error.clear();
+            }
+            else
+            {
+                created = session.acquireTrackPluginEditor (trackIndex, entry->index, error);
+            }
+
+            editorAttempted = true;
+
+            if (created != nullptr)
+            {
+                editorFailed = false;
+                editorErrorText.clear();
+                embeddedEditor = created;
+                editorHadComponent = true;
+                editorContainer.addAndMakeVisible (created);
+                created->addComponentListener (this);
+                editorContainer.repaint();
+            }
+            else if (error.isNotEmpty())
+            {
+                editorFailed = true;
+                editorErrorText = error;
+            }
+            else
+            {
+                editorFailed = false;
+                editorErrorText.clear();
+            }
+        }
+        else if (embeddedEditor != nullptr)
+        {
+            editorFailed = false;
+        }
+
+        windowOpenLast = false;
+    }
+
+    //==============================================================================
+    void FxPanel::updateSelectionUi()
+    {
+        const bool hasEdit = session.getEdit() != nullptr;
+        const bool hasTrack = hasEdit && trackIndex >= 0
+                              && trackIndex < session.getNumAudioTracks();
+        const auto state = currentPanelState();
+        const bool external = isSelectedExternal();
+        const bool windowOpen = isSelectedWindowOpen();
+
+        trackChip.setToggleState (source == fxwin::Source::Track, juce::dontSendNotification);
+        clipChip.setToggleState (source == fxwin::Source::Clip, juce::dontSendNotification);
+        clipBox.setVisible (source == fxwin::Source::Clip && hasTrack);
+
+        paramViewport.setVisible (state == fxwin::PanelState::Builtin);
+        editorViewport.setVisible (state == fxwin::PanelState::EmbeddedEditor);
+
+        openInWindowButton.setVisible (external && ! windowOpen);
+        bringToFrontButton.setVisible (state == fxwin::PanelState::SeparateWindow);
+        embedButton.setVisible (state == fxwin::PanelState::SeparateWindow);
+        retryButton.setVisible (state == fxwin::PanelState::EditorError);
+
+        updateControls();
+    }
+
+    void FxPanel::updateTooltips()
     {
         const bool hasTrack = session.getEdit() != nullptr && trackIndex >= 0
                               && trackIndex < session.getNumAudioTracks();
+        const int clipCount = isClipResolved() ? chainCount : 0;
+        const int count = source == fxwin::Source::Track ? (int) entries.size() : clipCount;
+        const bool atLimit = hasTrack && fxwin::sourceAtLimit (source, count);
 
-        chainList.setEnabled (hasTrack);
-        builtinBox.setEnabled (hasTrack);
-        addBuiltinButton.setEnabled (hasTrack && builtinBox.getNumItems() > 0);
-        removeButton.setEnabled (hasTrack && selectedEntry() != nullptr);
-        editButton.setEnabled (hasTrack && selectedIsExternal());
+        builtinBox.setTooltip (atLimit ? fxwin::clipLimitTooltip()
+                                       : "Built-in effect type to insert at the end of the chain");
+        addBuiltinButton.setTooltip (
+            atLimit ? fxwin::clipLimitTooltip()
+                    : "Insert the selected built-in effect at the end of the chain (current source)");
+        addPluginButton.setTooltip (
+            atLimit ? fxwin::clipLimitTooltip()
+                    : "Insert an external plugin at the end of the chain (current source)");
+        removeButton.setTooltip ("Remove the selected effect from the chain");
+        closeButton.setTooltip ("Close the FX window");
+        trackChip.setTooltip ("Edit effects on the whole track");
+        clipChip.setTooltip ("Edit effects on one audio clip (max 5 plugins)");
+        openInWindowButton.setTooltip (selectedIsMissing()
+                                           ? "Plugin is missing; no editor to open."
+                                           : "Open the selected plugin's editor in a separate window");
+
+        if (source == fxwin::Source::Clip)
+        {
+            if (! haveAudioClips)
+                clipBox.setTooltip ("This track has no audio clips");
+            else
+                clipBox.setTooltip (fxwin::counterTooltip (clipCount)
+                                    + ". Select the audio clip whose effects to edit.");
+        }
+        else
+        {
+            clipBox.setTooltip ({});
+        }
+    }
+
+    void FxPanel::updateControls()
+    {
+        const bool hasEdit = session.getEdit() != nullptr;
+        const bool hasTrack = hasEdit && trackIndex >= 0
+                              && trackIndex < session.getNumAudioTracks();
+        const bool clipOk = source == fxwin::Source::Track || isClipResolved();
+        const bool hasSource = hasTrack && clipOk;
+        const int count = source == fxwin::Source::Clip
+                              ? (isClipResolved() ? chainCount : 0)
+                              : (int) entries.size();
+        const bool atLimit = fxwin::sourceAtLimit (source, count);
+
+        const auto enable = fxwin::computeActionEnablement (hasSource, locked,
+                                                            builtinBox.getNumItems(),
+                                                            selectedEntry() != nullptr, atLimit);
+
+        chainList.setEnabled (enable.chainList);
+        builtinBox.setEnabled (enable.builtinBox);
+        addBuiltinButton.setEnabled (enable.addBuiltin);
+        addPluginButton.setEnabled (enable.addPlugin);
+        removeButton.setEnabled (enable.remove);
+        closeButton.setEnabled (enable.close);
+
+        trackChip.setEnabled (hasTrack && ! locked);
+        clipChip.setEnabled (hasTrack && ! locked);
+        clipBox.setEnabled (hasTrack && source == fxwin::Source::Clip && haveAudioClips
+                            && ! locked);
+
+        const bool external = isSelectedExternal();
+        const bool missing = selectedIsMissing();
+        const bool windowOpen = isSelectedWindowOpen();
+
+        openInWindowButton.setEnabled (
+            fxwin::canOpenInWindow (external, missing, windowOpen, locked));
+
+        bringToFrontButton.setEnabled (! locked);
+        embedButton.setEnabled (! locked);
+        retryButton.setEnabled (! locked);
+
+        updateTooltips();
     }
 
     void FxPanel::setStatus (const juce::String& text, bool isError)
@@ -529,41 +1704,568 @@ namespace rrs
                                isError ? brand::errorText : brand::textSecondary);
     }
 
+    void FxPanel::setLocked (bool shouldBeLocked)
+    {
+        if (locked == shouldBeLocked)
+            return;
+
+        locked = shouldBeLocked;
+
+        if (locked)
+        {
+            if (picker != nullptr && picker->isVisible())
+                closePicker();
+
+            // Move the keyboard focus OFF the foreign editor explicitly (some
+            // plugins ignore setEnabled(false)) and hand it to the blocker so no
+            // transport key reaches the plugin while a render owns the Edit.
+            if (auto* editor = embeddedEditor.getComponent())
+            {
+                auto* focused = juce::Component::getCurrentlyFocusedComponent();
+
+                if (focused != nullptr && (focused == editor || editor->isParentOf (focused)))
+                    focused->giveAwayKeyboardFocus();
+            }
+
+            editorBlocker.setVisible (true);
+            editorBlocker.toFront (false);
+            editorBlocker.grabKeyboardFocus();
+        }
+        else
+        {
+            editorBlocker.setVisible (false);
+        }
+
+        updateSelectionUi();
+
+        if (! locked && isVisible())
+            refresh();
+
+        resized();
+        repaint();
+    }
+
+    bool FxPanel::isPickerOpen() const
+    {
+        return picker != nullptr && picker->isVisible();
+    }
+
+    bool FxPanel::ownsEmbeddedEditorFocus() const
+    {
+        auto* editor = embeddedEditor.getComponent();
+
+        if (editor == nullptr)
+            return false;
+
+        auto* focused = juce::Component::getCurrentlyFocusedComponent();
+
+        if (focused == nullptr)
+            return false;
+
+        return focused == editor || editor->isParentOf (focused);
+    }
+
+    //==============================================================================
+    // Actions
+    void FxPanel::addBuiltin()
+    {
+        if (locked || updating || session.getEdit() == nullptr)
+            return;
+
+        if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+            return;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        const auto& types = rrs::builtin::effects();
+        const int row = builtinBox.getSelectedId() - 1;
+
+        if (row < 0 || row >= (int) types.size())
+            return;
+
+        const auto& type = types[(size_t) row];
+
+        if (source == fxwin::Source::Clip && fxwin::isAtClipLimit (chainCount))
+        {
+            const auto notice = fxwin::clipLimitNotice();
+            setStatus (notice, true);
+
+            if (onNotice != nullptr)
+                onNotice (notice, true);
+
+            return;
+        }
+
+        juce::String error;
+        const bool inserted = source == fxwin::Source::Track
+                                  ? session.insertBuiltinPlugin (trackIndex, type.typeId, error)
+                                  : session.insertClipBuiltinPlugin (trackIndex, clipIndex,
+                                                                     type.typeId, error);
+
+        if (! inserted)
+        {
+            auto message = error.isNotEmpty() ? error : session.getLastError();
+
+            if (source == fxwin::Source::Clip && message.containsIgnoreCase ("maximum"))
+                message = fxwin::clipLimitNotice();
+
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+
+            refresh();
+            return;
+        }
+
+        int newBuiltinIndex = -1;
+
+        if (source == fxwin::Source::Track)
+        {
+            for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+                if (info.typeId == type.typeId)
+                    newBuiltinIndex = info.pluginIndex;
+        }
+        else
+        {
+            for (auto& info : session.getClipBuiltinPlugins (trackIndex, clipIndex))
+                if (info.typeId == type.typeId)
+                    newBuiltinIndex = info.pluginIndex;
+        }
+
+        forcedSelectionRow = juce::jmax (0, newBuiltinIndex);
+        refresh();
+        setStatus (fxwin::addedStatus (type.displayName), false);
+    }
+
+    void FxPanel::removeSelected()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return;
+
+        auto* selected = selectedEntry();
+
+        if (selected == nullptr)
+            return;
+
+        const auto entry = *selected;
+        const int oldRow = juce::jmax (0, selectedRow);
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        // Destroy the in-window editor BEFORE the Session removes the plugin
+        // (destroy-before-create/remove on the message thread).
+        releaseEditorNow();
+        clearParameterRows();
+
+        juce::String error;
+        bool removed = false;
+
+        if (source == fxwin::Source::Track)
+        {
+            if (entry.builtin)
+            {
+                removed = session.removeBuiltinPlugin (trackIndex, entry.index, error);
+            }
+            else
+            {
+                removed = session.removePlugin (trackIndex, entry.index);
+                error = removed ? juce::String() : session.getLastError();
+            }
+        }
+        else
+        {
+            if (entry.builtin)
+                removed = session.removeClipBuiltinPlugin (trackIndex, clipIndex, entry.index,
+                                                           error);
+            else
+                removed = session.removeClipPlugin (trackIndex, clipIndex, entry.index, error);
+        }
+
+        if (! removed)
+        {
+            if (error.isEmpty())
+                error = session.getLastError();
+
+            if (error.isEmpty())
+                error = "Could not remove the selected effect.";
+
+            setStatus (error, true);
+
+            if (onNotice != nullptr)
+                onNotice (error, true);
+
+            refresh();
+            return;
+        }
+
+        forcedSelectionRow = oldRow;
+        refresh();
+        setStatus (fxwin::removedStatus (entry.label, undoShortcutKey()), false);
+    }
+
+    void FxPanel::openInWindowSelected()
+    {
+        if (locked)
+            return;
+
+        auto* selected = selectedEntry();
+
+        if (selected == nullptr || selected->builtin || selected->missing)
+            return;
+
+        if (isSelectedWindowOpen())
+            return;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        const int pluginIndex = selected->index;
+
+        // Destroy the in-window editor before the engine creates the separate
+        // window (one editor per instance).
+        releaseEditorNow();
+
+        const bool opened = source == fxwin::Source::Track
+                                ? session.showPluginEditor (trackIndex, pluginIndex)
+                                : session.showClipPluginEditor (trackIndex, clipIndex,
+                                                                pluginIndex);
+
+        if (! opened)
+        {
+            const juce::String message = "Could not open the plugin editor.";
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+
+            refresh();
+            return;
+        }
+
+        refresh();
+    }
+
+    void FxPanel::bringToFrontSelected()
+    {
+        if (locked)
+            return;
+
+        auto* selected = selectedEntry();
+
+        if (selected == nullptr || selected->builtin || selected->missing)
+            return;
+
+        const bool raised = source == fxwin::Source::Track
+                                ? session.bringTrackPluginEditorWindowToFront (trackIndex,
+                                                                                selected->index)
+                                : (isClipResolved()
+                                       ? session.bringClipPluginEditorWindowToFront (
+                                             trackIndex, clipIndex, selected->index)
+                                       : false);
+
+        if (! raised)
+        {
+            const juce::String message = "Could not bring the plugin editor to front.";
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+
+            refresh();
+        }
+    }
+
+    void FxPanel::embedSelected()
+    {
+        if (locked)
+            return;
+
+        auto* selected = selectedEntry();
+
+        if (selected == nullptr || selected->builtin)
+            return;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        if (! isSelectedWindowOpen())
+            return;
+
+        const int pluginIndex = selected->index;
+        const bool closed = source == fxwin::Source::Track
+                                ? session.closeTrackPluginEditorWindow (trackIndex, pluginIndex)
+                                : session.closeClipPluginEditorWindow (trackIndex, clipIndex,
+                                                                       pluginIndex);
+
+        if (! closed)
+        {
+            const juce::String message = "Could not close the plugin editor window.";
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+
+            refresh();
+            return;
+        }
+
+        editorKey = selectedEditorKey();
+        editorAttempted = false;
+        editorFailed = false;
+        editorErrorText.clear();
+        editorHadComponent = false;
+        refresh();
+
+        const auto state = currentPanelState();
+
+        if (state == fxwin::PanelState::NoInWindowEditor
+            || state == fxwin::PanelState::EditorError)
+        {
+            const juce::String message = "Could not create the plugin editor.";
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+        }
+    }
+
+    void FxPanel::retryEditor()
+    {
+        if (locked)
+            return;
+
+        releaseEditorNow();
+        refresh();
+    }
+
+    void FxPanel::selectRowAndRefresh (int row)
+    {
+        selectedRow = row;
+        refresh();
+    }
+
+    //==============================================================================
+    // Plugin picker
+    void FxPanel::openPicker()
+    {
+        if (locked || picker == nullptr || session.getEdit() == nullptr)
+            return;
+
+        if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+            return;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        const int count = source == fxwin::Source::Clip ? chainCount : (int) entries.size();
+
+        if (fxwin::sourceAtLimit (source, count))
+            return;
+
+        const auto target = fxwin::makePickerTarget (source, trackIndex,
+                                                     source == fxwin::Source::Clip ? clipId
+                                                                                   : juce::String(),
+                                                     source == fxwin::Source::Clip ? clipIndex : -1,
+                                                     session.getTrackName (trackIndex),
+                                                     selectedClipName());
+
+        if (! target.valid)
+            return;
+
+        pickerTarget = target;
+        picker->setBounds (getLocalBounds());
+        picker->open (target.title);
+        picker->toFront (true);
+    }
+
+    void FxPanel::closePicker()
+    {
+        if (picker != nullptr)
+            picker->close();
+
+        pickerTarget = {};
+    }
+
+    juce::String FxPanel::insertPluginFromPicker (const juce::PluginDescription& description)
+    {
+        if (session.getEdit() == nullptr)
+            return "No open session.";
+
+        // Insert into the target captured when the picker opened; never into
+        // whichever source/track happens to be selected when Insert is pressed.
+        const auto target = pickerTarget;
+
+        if (! target.valid)
+            return "No plugin target.";
+
+        int resolvedClipIndex = -1;
+        bool resolvedClipIsAudio = false;
+
+        if (target.source == fxwin::Source::Clip)
+        {
+            resolvedClipIndex = session.findClipIndexById (target.trackIndex, target.clipId);
+            resolvedClipIsAudio = resolvedClipIndex >= 0
+                                  && session.isAudioClip (target.trackIndex, resolvedClipIndex);
+        }
+
+        if (auto targetError = fxwin::pickerTargetError (target, session.getEdit() != nullptr,
+                                                         session.getNumAudioTracks(),
+                                                         resolvedClipIndex, resolvedClipIsAudio);
+            targetError.isNotEmpty())
+            return targetError;
+
+        juce::String error;
+        bool inserted = false;
+
+        if (target.source == fxwin::Source::Track)
+        {
+            inserted = session.insertPlugin (target.trackIndex, description, -1);
+
+            if (! inserted)
+                error = session.getLastError();
+        }
+        else
+        {
+            inserted = session.insertClipPlugin (target.trackIndex, resolvedClipIndex,
+                                                 description, error);
+
+            if (! inserted && error.isEmpty())
+                error = session.getLastError();
+        }
+
+        if (! inserted)
+        {
+            if (error.isEmpty())
+                error = "Could not insert the plugin.";
+
+            return error;
+        }
+
+        closePicker();
+
+        const bool stillShowingTarget = source == target.source
+                                        && trackIndex == target.trackIndex
+                                        && (source == fxwin::Source::Track
+                                            || clipId == target.clipId);
+
+        if (stillShowingTarget)
+        {
+            forcedSelectionRow = 1000000;
+            refresh();
+        }
+        else
+        {
+            refresh();
+        }
+
+        setStatus (fxwin::addedStatus (
+                       fxwin::externalLabel (description.manufacturerName, description.name)),
+                   false);
+        return {};
+    }
+
     //==============================================================================
     void FxPanel::refresh()
     {
-        if (updating)
+        if (updating || locked)
             return;
 
         const juce::ScopedValueSetter<bool> guard (updating, true);
 
-        const bool hasTrack = session.getEdit() != nullptr && trackIndex >= 0
+        const bool hasEdit = session.getEdit() != nullptr;
+        const bool hasTrack = hasEdit && trackIndex >= 0
                               && trackIndex < session.getNumAudioTracks();
 
-        if (! hasTrack)
+        if (! hasEdit || ! hasTrack)
         {
-            titleText = "FX";
+            if (picker != nullptr && picker->isVisible())
+                closePicker();
+
+            releaseEditorNow();
+            clearParameterRows();
             entries.clear();
             selectedRow = -1;
+            forcedSelectionRow = -2;
+            chainCount = 0;
+            clipResolved = false;
+            haveAudioClips = false;
+            titleText = "FX";
             chainList.updateContent();
-            chainList.repaint();
-            clearParameterRows();
-            chainCaption = "Chain";
-            paramsCaption = "Parameters";
-            paramsHint.setText (session.getEdit() == nullptr ? "No open session."
-                                                             : "No track selected.",
-                                juce::dontSendNotification);
-            paramsHint.setVisible (true);
-            setStatus ("", false);
-            updateControls();
+            chainList.deselectAllRows();
+            updateSelectionUi();
             resized();
             repaint();
             return;
         }
 
-        titleText = "FX - " + session.getTrackName (trackIndex);
+        titleText = fxwin::titleText (trackIndex, session.getTrackName (trackIndex));
 
-        // Preserve the selection across rebuilds by identity (kind + index + type).
+        if (source == fxwin::Source::Clip)
+        {
+            if (clipId.isEmpty())
+            {
+                chooseInitialClip();
+            }
+            else
+            {
+                const int found = session.findClipIndexById (trackIndex, clipId);
+
+                if (found < 0)
+                {
+                    // The clip disappeared under the Clip source: never keep a dead
+                    // Clip selected — switch to Track and report it.
+                    if (picker != nullptr && picker->isVisible())
+                        closePicker();
+
+                    source = fxwin::Source::Track;
+                    clipId.clear();
+                    clipIndex = -1;
+                    clipResolved = false;
+                    selectedRow = -1;
+                    forcedSelectionRow = -2;
+                    releaseEditorNow();
+                    clearParameterRows();
+
+                    const auto notice = fxwin::clipGoneNotice();
+                    setStatus (notice, true);
+
+                    if (onNotice != nullptr)
+                        onNotice (notice, true);
+                }
+                else if (! session.isAudioClip (trackIndex, found))
+                {
+                    clipId.clear();
+                    clipIndex = -1;
+                    clipResolved = false;
+                    chooseInitialClip();
+                }
+            }
+
+            if (source == fxwin::Source::Clip)
+            {
+                if (clipId.isNotEmpty())
+                {
+                    clipIndex = session.findClipIndexById (trackIndex, clipId);
+                    clipResolved = clipIndex >= 0 && session.isAudioClip (trackIndex, clipIndex);
+                }
+                else
+                {
+                    clipIndex = -1;
+                    clipResolved = false;
+                }
+            }
+
+            rebuildClipChoices();
+        }
+        else
+        {
+            clipIndex = -1;
+            clipResolved = false;
+        }
+
         bool hadSelection = false;
         bool oldBuiltin = false;
         int oldIndex = -1;
@@ -581,7 +2283,14 @@ namespace rrs
 
         selectedRow = -1;
 
-        if (hadSelection)
+        if (forcedSelectionRow != -2)
+        {
+            if (! entries.empty())
+                selectedRow = juce::jlimit (0, (int) entries.size() - 1, forcedSelectionRow);
+
+            forcedSelectionRow = -2;
+        }
+        else if (hadSelection)
         {
             for (int i = 0; i < (int) entries.size(); ++i)
             {
@@ -606,254 +2315,517 @@ namespace rrs
         else
             chainList.deselectAllRows();
 
-        chainCaption = "Chain (" + juce::String ((int) entries.size()) + ")";
-
-        const auto* selected = selectedEntry();
-        paramsCaption = selected != nullptr ? "Parameters - " + selected->label : "Parameters";
-
-        if (selected != nullptr && selected->builtin)
-        {
-            if (paramTrackIndex != trackIndex || paramBuiltinIndex != selected->index
-                || paramTypeId != selected->typeId)
-                rebuildParameters();
-            else
-                updateParameterValues();
-        }
-        else
-        {
-            clearParameterRows();
-            paramsHint.setText (selected != nullptr
-                                    ? "External plugin: use Edit to open its own window."
-                                    : "No effects on this track. Add a built-in effect below.",
-                                juce::dontSendNotification);
-            paramsHint.setVisible (true);
-            setStatus ("", false);
-        }
-
-        updateControls();
+        syncParametersForSelection();
+        syncEditorForSelection();
+        updateSelectionUi();
         resized();
         repaint();
     }
 
     //==============================================================================
-    void FxPanel::applyParameterLive (const juce::String& paramId, float raw)
-    {
-        if (! selectedIsBuiltin())
-            return;
-
-        juce::String error;
-
-        if (! session.setBuiltinPluginParameter (trackIndex, paramBuiltinIndex, paramId, raw,
-                                                 error, true))
-        {
-            setStatus (error, true);
-
-            if (onNotice != nullptr)
-                onNotice (error, true);
-        }
-    }
-
-    void FxPanel::applyParameterCommit (const juce::String& paramId, float raw)
-    {
-        if (! selectedIsBuiltin())
-            return;
-
-        juce::String error;
-
-        if (! session.setBuiltinPluginParameter (trackIndex, paramBuiltinIndex, paramId, raw,
-                                                 error, false))
-        {
-            setStatus (error, true);
-
-            if (onNotice != nullptr)
-                onNotice (error, true);
-        }
-        else
-        {
-            setStatus ("", false);
-        }
-    }
-
-    void FxPanel::beginParameterGesture()
-    {
-        session.beginBuiltinParameterGesture();
-    }
-
-    void FxPanel::endParameterGesture()
-    {
-        session.endBuiltinParameterGesture();
-    }
-
-    //==============================================================================
-    void FxPanel::addBuiltin()
-    {
-        if (session.getEdit() == nullptr || trackIndex < 0
-            || trackIndex >= session.getNumAudioTracks())
-            return;
-
-        const auto& types = rrs::builtin::effects();
-        const auto row = builtinBox.getSelectedId() - 1;
-
-        if (row < 0 || row >= (int) types.size())
-            return;
-
-        const auto& type = types[(size_t) row];
-        juce::String error;
-
-        if (! session.insertBuiltinPlugin (trackIndex, type.typeId, error))
-        {
-            setStatus (error, true);
-
-            if (onNotice != nullptr)
-                onNotice (error, true);
-            return;
-        }
-
-        // Select the newly inserted built-in (the last one in the track's list).
-        int newIndex = -1;
-
-        for (auto& builtin : session.getTrackBuiltinPlugins (trackIndex))
-            if (builtin.typeId == type.typeId)
-                newIndex = builtin.pluginIndex;
-
-        refresh();
-
-        for (int i = 0; i < (int) entries.size(); ++i)
-            if (entries[(size_t) i].builtin && entries[(size_t) i].index == newIndex
-                && entries[(size_t) i].typeId == type.typeId)
-            {
-                selectedRow = i;
-                break;
-            }
-
-        if (selectedRow >= 0)
-        {
-            chainList.selectRow (selectedRow, true, true);
-            refresh();
-        }
-
-        setStatus ("Added " + type.displayName + ".", false);
-    }
-
-    void FxPanel::removeSelected()
-    {
-        const auto* entry = selectedEntry();
-
-        if (entry == nullptr)
-            return;
-
-        const auto removedBuiltin = entry->builtin;
-        const auto removedIndex = entry->index;
-
-        juce::String error;
-
-        if (removedBuiltin)
-        {
-            if (! session.removeBuiltinPlugin (trackIndex, removedIndex, error))
-            {
-                setStatus (error, true);
-
-                if (onNotice != nullptr)
-                    onNotice (error, true);
-                return;
-            }
-        }
-        else
-        {
-            if (! session.removePlugin (trackIndex, removedIndex))
-            {
-                const auto message = session.getLastError();
-                setStatus (message, true);
-
-                if (onNotice != nullptr)
-                    onNotice (message, true);
-                return;
-            }
-        }
-
-        // Force a re-read of the chain; the removed entry can no longer be kept.
-        selectedRow = -1;
-        clearParameterRows();
-        refresh();
-        setStatus ("Removed.", false);
-    }
-
-    void FxPanel::editSelected()
-    {
-        const auto* entry = selectedEntry();
-
-        if (entry == nullptr || entry->builtin)
-            return;
-
-        if (! session.showPluginEditor (trackIndex, entry->index))
-            setStatus ("Could not open the plugin editor.", true);
-    }
-
-    //==============================================================================
+    // Paint / layout
     void FxPanel::paint (juce::Graphics& g)
     {
         g.fillAll (brand::bgPanel);
         g.setColour (brand::border);
         g.drawRect (getLocalBounds(), 1);
 
-        auto titleArea = getLocalBounds().removeFromTop (34).reduced (14, 0);
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
-        g.drawText (titleText, titleArea, juce::Justification::centredLeft, true);
+        g.drawText (titleText, titleTextBounds, juce::Justification::centredLeft, true);
 
-        g.setColour (brand::textSecondary);
-        g.setFont (brand::uiRegular (11.0f));
-        g.drawText (chainCaption, chainCaptionBounds, juce::Justification::centredLeft, true);
-        g.drawText (paramsCaption, paramsCaptionBounds, juce::Justification::centredLeft, true);
+        const bool hasEdit = session.getEdit() != nullptr;
+        const bool hasTrack = hasEdit && trackIndex >= 0
+                              && trackIndex < session.getNumAudioTracks();
 
+        if (hasTrack)
+        {
+            g.setColour (brand::textTertiary);
+            g.setFont (brand::uiRegular (11.0f));
+            g.drawFittedText (fxwin::sourceHint (source, trackIndex), sourceHintBounds,
+                              juce::Justification::topLeft, 2);
+
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::uiRegular (11.0f));
+            g.drawText (fxwin::chainCaption (source, chainCount), chainCaptionBounds,
+                        juce::Justification::centredLeft, true);
+        }
+        else
+        {
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::uiRegular (11.0f));
+            g.drawText ("Chain", chainCaptionBounds, juce::Justification::centredLeft, true);
+        }
+
+        // Clip counter chip (painted; only in Clip mode).
+        if (source == fxwin::Source::Clip && hasTrack)
+        {
+            const int count = isClipResolved() ? chainCount : 0;
+            const bool atLimit = fxwin::isAtClipLimit (count);
+            g.setColour (brand::bgElevated);
+            g.fillRoundedRectangle (counterBounds.toFloat(), 4.0f);
+            g.setColour (atLimit ? brand::warning : brand::textSecondary);
+            g.setFont (brand::uiMedium (10.0f));
+            g.drawText (fxwin::counterText (count), counterBounds,
+                        juce::Justification::centred, true);
+        }
+
+        const auto state = currentPanelState();
+        const auto* entry = selectedEntry();
+
+        // Right header: name + badge (the Open in window button is a child).
+        if (entry != nullptr && hasTrack)
+        {
+            auto nameArea = rightHeaderBounds;
+
+            if (openInWindowButton.isVisible())
+                nameArea.setRight (openInWindowButton.getX() - 8);
+
+            const auto badgeFont = brand::uiMedium (10.0f);
+            const auto badgeWidth = juce::GlyphArrangement::getStringWidthInt (badgeFont,
+                                                                               entry->badge) + 20;
+            const auto badgeHeight = 16;
+            const auto nameFont = brand::uiSemiBold (12.0f);
+            const auto maxNameWidth = juce::jmax (0, nameArea.getWidth() - badgeWidth - 8);
+            const auto nameWidth = juce::jmin (maxNameWidth,
+                                               juce::GlyphArrangement::getStringWidthInt (nameFont,
+                                                                                          entry->label));
+
+            g.setFont (nameFont);
+            g.setColour (brand::textPrimary);
+            g.drawText (entry->label, nameArea.getX(), nameArea.getY(), maxNameWidth,
+                        nameArea.getHeight(), juce::Justification::centredLeft, true);
+
+            const auto badgeX = juce::jmin (nameArea.getRight() - badgeWidth,
+                                            nameArea.getX() + nameWidth + 8);
+            const auto badgeRect = juce::Rectangle<int> (badgeX,
+                                                         rightHeaderBounds.getCentreY()
+                                                             - badgeHeight / 2,
+                                                         badgeWidth, badgeHeight);
+
+            g.setColour (entry->missing ? brand::warning.withAlpha (0.22f) : brand::bgElevated);
+            g.fillRoundedRectangle (badgeRect.toFloat(), 3.0f);
+            g.setColour (entry->missing ? brand::warning : brand::textSecondary);
+            g.setFont (badgeFont);
+            g.drawText (entry->badge, badgeRect, juce::Justification::centred, true);
+        }
+
+        const auto footer = fxwin::footerText (state);
+
+        if (footer.isNotEmpty())
+        {
+            g.setColour (brand::textTertiary);
+            g.setFont (brand::uiRegular (11.0f));
+            g.drawText (footer, rightFooterBounds, juce::Justification::centredLeft, true);
+        }
+
+        if (state == fxwin::PanelState::Builtin || state == fxwin::PanelState::EmbeddedEditor)
+            return;
+
+        const auto title = state == fxwin::PanelState::EditorError
+                               ? (editorErrorText.isNotEmpty() ? editorErrorText
+                                                               : fxwin::panelTitle (state, source))
+                               : fxwin::panelTitle (state, source);
+        const auto body = fxwin::panelBody (state);
+
+        if (! fxwin::panelIsCard (state))
+        {
+            auto area = rightContentBounds.reduced (16);
+            const int titleH = 20;
+            const int bodyH = body.isNotEmpty() ? 36 : 0;
+            area = area.withSizeKeepingCentre (area.getWidth(), titleH + bodyH);
+
+            g.setColour (state == fxwin::PanelState::Missing ? brand::warning
+                                                             : brand::textPrimary);
+            g.setFont (brand::uiMedium (12.0f));
+            g.drawText (title, area.removeFromTop (titleH), juce::Justification::centred, true);
+
+            if (bodyH > 0)
+            {
+                g.setColour (brand::textSecondary);
+                g.setFont (brand::uiRegular (12.0f));
+                g.drawFittedText (body, area, juce::Justification::centred, 2);
+            }
+
+            return;
+        }
+
+        const auto card = cardBounds;
+
+        if (card.getWidth() <= 0 || card.getHeight() <= 0)
+            return;
+
+        g.setColour (brand::bgTertiary);
+        g.fillRoundedRectangle (card.toFloat(), 6.0f);
+        g.setColour (brand::border);
+        g.drawRoundedRectangle (card.toFloat().reduced (0.5f), 6.0f, 1.0f);
+
+        auto inner = card.reduced (16, 14);
+        auto titleRow = inner.removeFromTop (22);
+
+        g.setColour (state == fxwin::PanelState::Missing ? brand::warning : brand::textPrimary);
+        g.setFont (brand::uiMedium (12.0f));
+        g.drawText (title, titleRow, juce::Justification::centredLeft, true);
+
+        inner.removeFromTop (6);
+
+        auto bodyText = body;
+
+        if (state == fxwin::PanelState::EditorError && editorErrorText.isNotEmpty()
+            && editorErrorText != title)
+            bodyText = editorErrorText;
+
+        if (bodyText.isNotEmpty())
+        {
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::uiRegular (12.0f));
+            g.drawFittedText (bodyText, inner, juce::Justification::topLeft, 4);
+        }
+    }
+
+    void FxPanel::paintOverChildren (juce::Graphics& g)
+    {
+        if (! locked)
+            return;
+
+        g.setColour (brand::bgWindow.withAlpha (0.60f));
+        g.fillRect (contentWholeBounds);
+
+        g.setColour (brand::textPrimary);
+        g.setFont (brand::uiMedium (12.0f));
+        g.drawText (fxwin::busyText(), contentWholeBounds, juce::Justification::centred, true);
+
+        // The busy scrim replaces the ordinary status line.
+        g.setColour (brand::bgPanel);
+        g.fillRect (statusBounds);
+        g.setColour (brand::textPrimary);
+        g.setFont (brand::uiMedium (12.0f));
+        g.drawText (fxwin::busyText(), statusBounds, juce::Justification::centredLeft, true);
     }
 
     void FxPanel::resized()
     {
         auto area = getLocalBounds().reduced (14);
-        area.removeFromTop (34); // painted title
+        titleBounds = area.removeFromTop (fxwin::titleHeight);
 
-        auto bottom = area.removeFromBottom (84);
+        // Title row: source chips + clip combo + counter live in the right strip;
+        // the strip is removed from the row's RIGHT edge so the painted title can
+        // never run underneath the controls.
+        {
+            const auto layout = fxwin::layoutTitleRow (titleBounds, source);
+            titleTextBounds = layout.titleText;
+            trackChip.setBounds (layout.trackChip);
+            clipChip.setBounds (layout.clipChip);
+            clipBox.setBounds (layout.clipBox);
+            counterBounds = layout.counter;
+        }
+
+        auto bottom = area.removeFromBottom (fxwin::bottomZoneHeight);
         area.removeFromBottom (8);
+        contentWholeBounds = getLocalBounds().reduced (14);
+        contentWholeBounds.removeFromTop (fxwin::titleHeight);
+        contentWholeBounds.removeFromBottom (fxwin::bottomZoneHeight);
+        editorBlocker.setBounds (contentWholeBounds);
 
-        auto addRow = bottom.removeFromTop (28);
-        builtinBox.setBounds (addRow.removeFromLeft (juce::jmin (240, addRow.getWidth() / 2)));
-        addRow.removeFromLeft (8);
-        addRow.removeFromLeft (juce::jmax (0, addRow.getWidth() - 110));
-        addBuiltinButton.setBounds (addRow);
+        // Bottom zone: action row + status centred vertically in its 96 px.
+        {
+            const int rowsHeight = fxwin::actionRowHeight + 8 + fxwin::statusHeight;
+            const int topPad = juce::jmax (0, (bottom.getHeight() - rowsHeight) / 2);
+            auto rows = bottom.withTrimmedTop (topPad);
 
-        bottom.removeFromTop (6);
+            auto actionRow = rows.removeFromTop (fxwin::actionRowHeight);
+            auto row = actionRow;
+            builtinBox.setBounds (row.removeFromLeft (240).withSizeKeepingCentre (240, 28));
+            row.removeFromLeft (8);
+            addBuiltinButton.setBounds (row.removeFromLeft (112).withSizeKeepingCentre (112, 28));
+            row.removeFromLeft (8);
+            addPluginButton.setBounds (row.removeFromLeft (112).withSizeKeepingCentre (112, 28));
 
-        auto actionRow = bottom.removeFromTop (28);
-        removeButton.setBounds (actionRow.removeFromLeft (92));
-        actionRow.removeFromLeft (8);
-        editButton.setBounds (actionRow.removeFromLeft (72));
-        closeButton.setBounds (actionRow.removeFromRight (84));
+            closeButton.setBounds (row.removeFromRight (84).withSizeKeepingCentre (84, 28));
+            row.removeFromRight (8);
+            removeButton.setBounds (row.removeFromRight (92).withSizeKeepingCentre (92, 28));
 
-        bottom.removeFromTop (6);
-        statusLabel.setBounds (bottom);
+            rows.removeFromTop (8);
+            statusBounds = rows.removeFromTop (fxwin::statusHeight);
+            statusLabel.setBounds (statusBounds);
+        }
 
-        auto captions = area.removeFromTop (18);
-        auto main = area;
-        auto left = main.removeFromLeft (220);
-        main.removeFromLeft (10);
-        chainCaptionBounds = captions.removeFromLeft (220);
-        captions.removeFromLeft (10);
-        paramsCaptionBounds = captions;
+        auto left = area.removeFromLeft (fxwin::chainColumnWidth);
+        area.removeFromLeft (10);
+        rightBounds = area;
 
-        chainList.setBounds (left);
-        paramViewport.setBounds (main);
+        {
+            auto leftContent = left;
+            sourceHintBounds = leftContent.removeFromTop (30);
+            chainCaptionBounds = leftContent.removeFromTop (18);
+            leftContent.removeFromTop (4);
+            chainListBounds = leftContent;
+            chainList.setBounds (chainListBounds);
+        }
 
-        const int contentWidth = juce::jmax (120, paramViewport.getMaximumVisibleWidth());
-        const int contentHeight = paramRows.empty()
-                                      ? juce::jmax (40, paramViewport.getHeight() - 2)
-                                      : (int) paramRows.size() * ParamRow::rowHeight;
-        paramContent.setSize (contentWidth, contentHeight);
-        paramsHint.setBounds (0, 8, contentWidth, juce::jmin (60, contentHeight));
+        {
+            auto r = rightBounds;
+            rightHeaderBounds = r.removeFromTop (fxwin::rightHeaderHeight);
+            {
+                auto headerRow = rightHeaderBounds;
+                openInWindowButton.setBounds (
+                    headerRow.removeFromRight (openInWindowWidth)
+                        .withSizeKeepingCentre (openInWindowWidth, 24));
+            }
 
-        for (int i = 0; i < (int) paramRows.size(); ++i)
-            if (paramRows[(size_t) i] != nullptr)
-                paramRows[(size_t) i]->setBounds (0, i * ParamRow::rowHeight, contentWidth,
-                                                  ParamRow::rowHeight);
+            rightFooterBounds = r.removeFromBottom (fxwin::footerHeight);
+            rightContentBounds = r;
+        }
+
+        paramViewport.setBounds (rightContentBounds);
+        editorViewport.setBounds (rightContentBounds);
+
+        const auto state = currentPanelState();
+        cardBounds = rightContentBounds.reduced (10);
+
+        if (state == fxwin::PanelState::SeparateWindow)
+        {
+            auto btnRow = cardBounds.reduced (16, 14).removeFromBottom (28);
+            embedButton.setBounds (btnRow.removeFromRight (92).withSizeKeepingCentre (92, 28));
+            btnRow.removeFromRight (editorButtonGap);
+            bringToFrontButton.setBounds (
+                btnRow.removeFromRight (124).withSizeKeepingCentre (124, 28));
+        }
+        else if (state == fxwin::PanelState::EditorError)
+        {
+            auto btnRow = cardBounds.reduced (16, 14).removeFromBottom (28);
+            retryButton.setBounds (btnRow.removeFromRight (84).withSizeKeepingCentre (84, 28));
+        }
+
+        if (state == fxwin::PanelState::Builtin)
+        {
+            const int contentWidth = juce::jmax (120, paramViewport.getMaximumVisibleWidth());
+            const int contentHeight = paramRows.empty()
+                                          ? juce::jmax (40, paramViewport.getHeight() - 2)
+                                          : (int) paramRows.size() * ParamRow::rowHeight;
+            paramContent.setSize (contentWidth, contentHeight);
+            paramsHint.setBounds (0, 8, contentWidth, juce::jmin (60, contentHeight));
+
+            for (int i = 0; i < (int) paramRows.size(); ++i)
+                if (paramRows[(size_t) i] != nullptr)
+                    paramRows[(size_t) i]->setBounds (0, i * ParamRow::rowHeight, contentWidth,
+                                                      ParamRow::rowHeight);
+        }
+
+        if (state == fxwin::PanelState::EmbeddedEditor)
+            layoutEditorHost();
+
+        editorBlocker.setBounds (contentWholeBounds);
+
+        if (picker != nullptr)
+            picker->setBounds (getLocalBounds());
     }
-}
+
+    void FxPanel::layoutEditorHost()
+    {
+        if (layingOutEditor)
+            return;
+
+        auto* editor = embeddedEditor.getComponent();
+
+        if (editor == nullptr)
+            return;
+
+        const juce::ScopedValueSetter<bool> guard (layingOutEditor, true);
+
+        auto* editorComponent = dynamic_cast<te::Plugin::EditorComponent*> (editor);
+
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            const int viewportWidth = juce::jmax (0, editorViewport.getMaximumVisibleWidth());
+            const int viewportHeight = juce::jmax (0, editorViewport.getMaximumVisibleHeight());
+
+            const auto* constrainer = editorComponent != nullptr
+                                          ? editorComponent->getBoundsConstrainer()
+                                          : nullptr;
+            const bool resizable = editorComponent != nullptr
+                                   && editorComponent->isEditorResizable()
+                                   && constrainer != nullptr;
+
+            int minW = 0, minH = 0, maxW = 0, maxH = 0;
+
+            if (resizable && constrainer != nullptr)
+            {
+                minW = constrainer->getMinimumWidth();
+                minH = constrainer->getMinimumHeight();
+                maxW = constrainer->getMaximumWidth();
+                maxH = constrainer->getMaximumHeight();
+            }
+
+            const auto layout = fxwin::layoutEditorHost (
+                viewportWidth, viewportHeight, editor->getWidth(), editor->getHeight(),
+                resizable, minW, minH, maxW, maxH, fxwin::editorInset);
+
+            editorContainer.setSize (layout.containerWidth, layout.containerHeight);
+
+            const juce::Rectangle<int> editorBounds (layout.editorX, layout.editorY,
+                                                     layout.editorWidth, layout.editorHeight);
+            editor->setBounds (editorBounds);
+            editorContainer.setEditorFrame (editorBounds);
+        }
+    }
+
+    //==============================================================================
+    // Window resize (edge/corner) and keyboard
+    namespace
+    {
+        enum ResizeEdges
+        {
+            edgeLeft = 1,
+            edgeRight = 2,
+            edgeTop = 4,
+            edgeBottom = 8
+        };
+    }
+
+    int FxPanel::edgesAt (juce::Point<int> position) const noexcept
+    {
+        const int w = getWidth();
+        const int h = getHeight();
+        const int b = fxwin::resizeBorder;
+        const int c = fxwin::resizeCorner;
+
+        int edges = 0;
+        const bool nearLeft = position.x <= b;
+        const bool nearRight = position.x >= w - b;
+        const bool nearTop = position.y <= b;
+        const bool nearBottom = position.y >= h - b;
+
+        const bool cornerTL = position.x <= c && position.y <= c;
+        const bool cornerTR = position.x >= w - c && position.y <= c;
+        const bool cornerBL = position.x <= c && position.y >= h - c;
+        const bool cornerBR = position.x >= w - c && position.y >= h - c;
+
+        if (nearLeft || cornerTL || cornerBL)
+            edges |= edgeLeft;
+
+        if (nearRight || cornerTR || cornerBR)
+            edges |= edgeRight;
+
+        if (nearTop || cornerTL || cornerTR)
+            edges |= edgeTop;
+
+        if (nearBottom || cornerBL || cornerBR)
+            edges |= edgeBottom;
+
+        return edges;
+    }
+
+    juce::MouseCursor FxPanel::cursorForEdges (int edges) noexcept
+    {
+        const bool left = (edges & edgeLeft) != 0;
+        const bool right = (edges & edgeRight) != 0;
+        const bool top = (edges & edgeTop) != 0;
+        const bool bottom = (edges & edgeBottom) != 0;
+
+        if ((left && top) || (right && bottom))
+            return juce::MouseCursor::TopLeftCornerResizeCursor;
+
+        if ((right && top) || (left && bottom))
+            return juce::MouseCursor::TopRightCornerResizeCursor;
+
+        if (left || right)
+            return juce::MouseCursor::LeftRightResizeCursor;
+
+        if (top || bottom)
+            return juce::MouseCursor::UpDownResizeCursor;
+
+        return juce::MouseCursor::NormalCursor;
+    }
+
+    void FxPanel::mouseMove (const juce::MouseEvent& e)
+    {
+        if (locked)
+        {
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            return;
+        }
+
+        setMouseCursor (cursorForEdges (edgesAt (e.getPosition())));
+    }
+
+    void FxPanel::mouseExit (const juce::MouseEvent&)
+    {
+        if (! resizing)
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+
+    void FxPanel::mouseDown (const juce::MouseEvent& e)
+    {
+        if (locked)
+            return;
+
+        const int edges = edgesAt (e.getPosition());
+
+        if (edges == 0)
+            return;
+
+        resizing = true;
+        resizeEdges = edges;
+        resizeStartWidth = getWidth();
+        resizeStartHeight = getHeight();
+        resizeStartScreenPos = e.getScreenPosition();
+        setMouseCursor (cursorForEdges (resizeEdges));
+    }
+
+    void FxPanel::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (! resizing)
+            return;
+
+        const auto screen = e.getScreenPosition();
+        const int dx = screen.x - resizeStartScreenPos.x;
+        const int dy = screen.y - resizeStartScreenPos.y;
+
+        int newWidth = resizeStartWidth + ((resizeEdges & edgeRight) != 0 ? dx : 0)
+                       + ((resizeEdges & edgeLeft) != 0 ? -dx : 0);
+        int newHeight = resizeStartHeight + ((resizeEdges & edgeBottom) != 0 ? dy : 0)
+                        + ((resizeEdges & edgeTop) != 0 ? -dy : 0);
+
+        newWidth = juce::jmax (fxwin::minWidth, newWidth);
+        newHeight = juce::jmax (fxwin::minHeight, newHeight);
+
+        if (onResizeRequest != nullptr)
+            onResizeRequest (newWidth, newHeight, false);
+    }
+
+    void FxPanel::mouseUp (const juce::MouseEvent& e)
+    {
+        if (! resizing)
+            return;
+
+        resizing = false;
+
+        if (onResizeRequest != nullptr)
+            onResizeRequest (getWidth(), getHeight(), true);
+
+        setMouseCursor (cursorForEdges (edgesAt (e.getPosition())));
+    }
+
+    bool FxPanel::keyPressed (const juce::KeyPress& key)
+    {
+        if (picker != nullptr && picker->isVisible())
+            return picker->handleKey (key);
+
+        if (ownsEmbeddedEditorFocus())
+            return false;
+
+        if (key.getKeyCode() == juce::KeyPress::escapeKey && ! locked)
+        {
+            if (onClose != nullptr)
+                onClose();
+
+            return true;
+        }
+
+        return false;
+    }
+
+    //==============================================================================
+    // Clip list interaction is intentionally not editable through Session here.
+} // namespace rrs

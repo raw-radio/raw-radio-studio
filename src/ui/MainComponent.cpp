@@ -192,6 +192,18 @@ namespace rrs
         {
             showStatus (message, isError);
         };
+        fxPanel.onResizeRequest = [this] (int width, int height, bool isFinal)
+        {
+            fxPanelResizeRequested (width, height, isFinal);
+        };
+        fxPanel.selectedClipIdProvider = [this]() -> juce::String
+        {
+            if (selectedTrackIndex < 0 || selectedClipIndex < 0
+                || ! session.isAudioClip (selectedTrackIndex, selectedClipIndex))
+                return {};
+
+            return session.getClipId (selectedTrackIndex, selectedClipIndex);
+        };
 
         // Epic 9 markup: the overlay authors markers/regions; refusals and invalid
         // inline edits go to the status line (the same channel the Inputs panel uses).
@@ -1018,6 +1030,7 @@ namespace rrs
         markerListPanel.setEnabled (! busy);
         pianoRoll.setEnabled (! busy);
         routingPanel.setEnabled (! busy);
+        fxPanel.setLocked (busy);
         fxPanel.setEnabled (! busy);
         pluginBrowser.setEnabled (! busy);
 
@@ -2544,6 +2557,9 @@ namespace rrs
         // Remove track can never target a track index from the previous edit.
         selectClip (-1, -1);
 
+        // C3: the FX window describes the previous session's tracks/plugins.
+        fxPanel.setVisible (false);
+
         // Concert provenance belongs to the concert-master import only. Set it on
         // every open (startup restore and the ordinary Open chooser take this
         // path too), never only in the "Open concert session" handler.
@@ -2967,6 +2983,8 @@ namespace rrs
         settings->setValue ("ui.waveformScale", clipwave::waveformScaleToString (waveformScale));
         settings->setValue ("ui.waveformNormalise",
                            clipwave::waveformNormaliseToString (waveformNormalise));
+        settings->setValue (fxwin::windowWidthKey, fxWindowPreferredSize.width);
+        settings->setValue (fxwin::windowHeightKey, fxWindowPreferredSize.height);
         settings->saveIfNeeded();
     }
 
@@ -2991,6 +3009,12 @@ namespace rrs
         waveformScale = clipwave::waveformScaleFromString (settings->getValue ("ui.waveformScale"));
         waveformNormalise = clipwave::waveformNormaliseFromString (
             settings->getValue ("ui.waveformNormalise"));
+
+        // C3: the FX window remembers its SIZE only (position is always centred);
+        // missing/garbage values fall back to 1000x640 and are clamped on layout.
+        fxWindowPreferredSize = fxwin::readSavedWindowSize (
+            settings->getIntValue (fxwin::windowWidthKey, 0),
+            settings->getIntValue (fxwin::windowHeightKey, 0));
 
         // R2-A3: the meter panel's collapse is a USER choice (the width never
         // follows the transport, so the layout must not jump).
@@ -3710,8 +3734,7 @@ namespace rrs
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
-        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible()
-            || fxPanel.isVisible())
+        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible())
         {
             auto overlay = getLocalBounds().reduced (20);
             const auto w = juce::jmin (780, overlay.getWidth());
@@ -3719,10 +3742,6 @@ namespace rrs
             auto r = juce::Rectangle<int> (w, h).withCentre (overlay.getCentre());
             pluginBrowser.setBounds (r);
             routingPanel.setBounds (r);
-            fxPanel.setBounds (juce::Rectangle<int> (
-                                   juce::jmin (FxPanel::preferredWidth, overlay.getWidth()),
-                                   juce::jmin (FxPanel::preferredHeight, overlay.getHeight()))
-                                   .withCentre (overlay.getCentre()));
 
             // F3 (review C2): the Markup list has its own PREFERRED size (narrower and
             // shorter than the browser/routing panels — it covers less of the
@@ -3732,6 +3751,11 @@ namespace rrs
                 juce::jmin (MarkerListPanel::preferredHeight, overlay.getHeight()))
                                            .withCentre (overlay.getCentre()));
         }
+
+        // C3: the unified FX window keeps its user-chosen (persisted) size,
+        // clamped to the overlay area and always centred in the main window.
+        if (fxPanel.isVisible())
+            layoutFxPanel();
 
         // Epic 5: the piano roll uses almost the whole window (it needs room for
         // four octaves of pitch rows and the beat grid).
@@ -4091,6 +4115,15 @@ namespace rrs
         selectedTrackIndex = clipIndex >= 0 ? trackIndex : -1;
         selectedClipIndex = clipIndex >= 0 ? clipIndex : -1;
         pluginBrowser.setTargetTrack (selectedTrackIndex);
+
+        // C3: an open FX window follows the selected track (source preserved).
+        if (fxPanel.isVisible() && session.getEdit() != nullptr && selectedTrackIndex >= 0
+            && selectedTrackIndex != fxPanel.getTrackIndex())
+        {
+            fxPanel.setTrack (selectedTrackIndex);
+            fxPanel.refresh();
+        }
+
         refreshEditButtons();
         repaint();
     }
@@ -4102,6 +4135,17 @@ namespace rrs
                                  : -1;
         selectedClipIndex = -1;
         pluginBrowser.setTargetTrack (selectedTrackIndex);
+
+        // C3: an open FX window follows the selected track (source preserved;
+        // a Clip source re-picks the arrangement's selected audio clip or the first
+        // audio clip of the new track).
+        if (fxPanel.isVisible() && session.getEdit() != nullptr && selectedTrackIndex >= 0
+            && selectedTrackIndex != fxPanel.getTrackIndex())
+        {
+            fxPanel.setTrack (selectedTrackIndex);
+            fxPanel.refresh();
+        }
+
         refreshEditButtons();
         repaint();
     }
@@ -4127,10 +4171,15 @@ namespace rrs
             return;
         }
 
+        const bool wasVisible = fxPanel.isVisible();
+
+        if (! wasVisible)
+            fxPanel.resetForOpen();     // owner decision: every open starts on Track
+
         fxPanel.setTrack (target);
         fxPanel.refresh();
 
-        if (fxPanel.isVisible())
+        if (wasVisible)
         {
             // A different track while the overlay is open: switch and stay up.
             fxPanel.toFront (false);
@@ -4139,6 +4188,32 @@ namespace rrs
         }
 
         toggleOverlay (fxPanel);
+    }
+
+    void MainComponent::layoutFxPanel()
+    {
+        auto overlay = getLocalBounds().reduced (20);
+        const auto size = fxwin::clampWindowSize (fxWindowPreferredSize, overlay.getWidth(),
+                                                  overlay.getHeight());
+        fxPanel.setBounds (juce::Rectangle<int> (size.width, size.height)
+                               .withCentre (overlay.getCentre()));
+    }
+
+    void MainComponent::fxPanelResizeRequested (int width, int height, bool isFinal)
+    {
+        auto overlay = getLocalBounds().reduced (20);
+        const auto clamped = fxwin::clampWindowSize ({ width, height }, overlay.getWidth(),
+                                                      overlay.getHeight());
+        fxWindowPreferredSize = clamped;
+        fxPanel.setBounds (juce::Rectangle<int> (clamped.width, clamped.height)
+                               .withCentre (overlay.getCentre()));
+
+        if (isFinal && settings != nullptr)
+        {
+            settings->setValue (fxwin::windowWidthKey, clamped.width);
+            settings->setValue (fxwin::windowHeightKey, clamped.height);
+            settings->saveIfNeeded();
+        }
     }
 
     void MainComponent::commitClipDrag()
@@ -4748,6 +4823,12 @@ namespace rrs
         // otherwise start the transport/record mid-edit).
         const auto* focusedComponent = juce::Component::getCurrentlyFocusedComponent();
         const bool statusLineHasFocus = focusedComponent == &statusLabel;
+
+        // C3: while the keyboard focus is inside a plugin's native editor (embedded
+        // in the FX window), the keys belong to the plugin - the host does not
+        // hijack Space/R/A/Home/Z or Esc.
+        if (fxPanel.ownsEmbeddedEditorFocus())
+            return false;
 
         auto focusKind = hotkeys::Focus::OtherControl;
 

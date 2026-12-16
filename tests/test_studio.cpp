@@ -20,6 +20,7 @@
 #include "ui/StemSelection.h"
 #include "ui/EditActionLock.h"
 #include "ui/EffectGuidance.h"
+#include "ui/FxWindowModel.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
 #include "ui/TimelineMapping.h"
@@ -10037,4 +10038,372 @@ TEST_CASE ("mix recipe v2: clipPlugins writer normalises implicit ordinals and s
         CHECK (reparsed.masterPlugins[0].builtin == "compressor");
         CHECK (reparsed.masterPlugins[0].optional);
     }
+}
+
+//==============================================================================
+// C3 — unified FX window model (docs/UX_FX_WINDOW.md)
+TEST_CASE ("fx window: saved size sanitation and overlay clamp")
+{
+    using namespace rrs::fxwin;
+
+    const auto def = defaultWindowSize();
+    CHECK (def.width == 1000);
+    CHECK (def.height == 640);
+    CHECK (minWidth == 840);
+    CHECK (minHeight == 560);
+    CHECK (juce::String (windowWidthKey) == "ui.fxWindowWidth");
+    CHECK (juce::String (windowHeightKey) == "ui.fxWindowHeight");
+
+    CHECK (readSavedWindowSize (0, 0).width == 1000);
+    CHECK (readSavedWindowSize (-10, 700).width == 1000);
+    CHECK (readSavedWindowSize (1200, -1).height == 640);
+    CHECK (readSavedWindowSize (maxPlausibleSavedDimension + 1, 700).width == 1000);
+    CHECK (readSavedWindowSize (1200, 700).width == 1200);
+    CHECK (readSavedWindowSize (1200, 700).height == 700);
+
+    const auto minClamped = clampWindowSize ({ 600, 400 }, 1600, 1000);
+    CHECK (minClamped.width == 840);
+    CHECK (minClamped.height == 560);
+
+    const auto maxClamped = clampWindowSize ({ 1900, 1200 }, 1600, 1000);
+    CHECK (maxClamped.width == 1600);
+    CHECK (maxClamped.height == 1000);
+
+    const auto inside = clampWindowSize ({ 1000, 640 }, 1440, 900);
+    CHECK (inside.width == 1000);
+    CHECK (inside.height == 640);
+
+    // Parent smaller than the minimum: the overlay wins (never exceeds the parent).
+    const auto tiny = clampWindowSize ({ 1000, 640 }, 700, 500);
+    CHECK (tiny.width == 700);
+    CHECK (tiny.height == 500);
+    CHECK (clampWindowSize ({ 1000, 640 }, 0, 0).width == 0);
+}
+
+TEST_CASE ("fx window: clip formatting and chain model")
+{
+    using namespace rrs::fxwin;
+
+    CHECK (formatClipTime (0.0) == "0:00.0");
+    CHECK (formatClipTime (12.5) == "0:12.5");
+    CHECK (formatClipTime (48.2) == "0:48.2");
+    CHECK (formatClipTime (125.34) == "2:05.3");
+    CHECK (formatClipTime (-3.0) == "0:00.0");
+    CHECK (formatClipTime (std::numeric_limits<double>::quiet_NaN()) == "0:00.0");
+
+    CHECK (clipItemLabel ("vocal", 12.5, 48.2) == "vocal  0:12.5-0:48.2");
+    CHECK (clipItemLabel ("midi", 0.0, 4.0, true).endsWith ("(MIDI - no plugins)"));
+    CHECK (clipItemLabel ("midi", 0.0, 4.0, true).contains ("0:00.0-0:04.0"));
+
+    CHECK (externalLabel ("Dragonfly", "Hall") == "Dragonfly / Hall");
+    CHECK (externalLabel ("  ", "Hall") == "Hall");
+    CHECK (externalBadge ("VST3", false) == "VST");
+    CHECK (externalBadge ("", false) == "VST");
+    CHECK (externalBadge ("AudioUnit", false) == "AU");
+    CHECK (externalBadge ("AU", false) == "AU");
+    CHECK (externalBadge ("LV2", false) == "LV2");
+    CHECK (externalBadge ("VST3", true) == "Missing");
+
+    std::vector<BuiltinRef> builtins { { "reverb", "Reverb" } };
+    std::vector<ExternalRef> externals { { "Dragon", "Hall", "VST3", false },
+                                         { "Gone", "Synth", "VST3", true } };
+    const auto chain = buildChain (builtins, externals);
+    REQUIRE (chain.size() == 3);
+    CHECK (chain[0].builtin);
+    CHECK (chain[0].index == 0);
+    CHECK (chain[0].typeId == "reverb");
+    CHECK (chain[0].label == "Reverb");
+    CHECK (chain[0].badge == "Built-in");
+    CHECK_FALSE (chain[1].builtin);
+    CHECK (chain[1].index == 0);
+    CHECK (chain[1].label == "Dragon / Hall");
+    CHECK (chain[1].badge == "VST");
+    CHECK_FALSE (chain[1].missing);
+    CHECK (chain[2].index == 1);
+    CHECK (chain[2].missing);
+    CHECK (chain[2].badge == "Missing");
+
+    CHECK (chainCaption (Source::Track, 2) == "Chain (2)");
+    CHECK (chainCaption (Source::Clip, 2) == "Chain (2/5)");
+    CHECK (chainCaption (Source::Clip, 0) == "Chain (0/5)");
+    CHECK (counterText (5) == "5/5");
+    CHECK (counterTooltip (2) == "2 of 5 plugin slots used (built-in + VST)");
+    CHECK (titleText (2, "Vocal") == "FX - TRK 3 Vocal");
+    CHECK (titleText (-1, "Vocal") == "FX");
+    CHECK (sourceHint (Source::Track, 2).contains ("TRK 3"));
+    CHECK (sourceHint (Source::Track, 2).contains ("whole track"));
+    CHECK (sourceHint (Source::Clip, 2).contains ("only while it plays"));
+    CHECK_FALSE (isAtClipLimit (4));
+    CHECK (isAtClipLimit (5));
+    CHECK_FALSE (sourceAtLimit (Source::Track, 5));
+    CHECK (sourceAtLimit (Source::Clip, 5));
+    CHECK (addedStatus ("Reverb") == "Added Reverb.");
+    CHECK (removedStatus ("Reverb", "Ctrl+Z") == "Removed Reverb. Undo: Ctrl+Z.");
+    CHECK (clipGoneNotice().contains ("Switched to Track"));
+    CHECK (clipLimitNotice() == "Clip is at the plugin limit (5).");
+    CHECK (busyText() == "Offline render in progress - editing locked");
+}
+
+TEST_CASE ("fx window: action rules, picker titles and state machine")
+{
+    using namespace rrs::fxwin;
+
+    const auto enabled = computeActionEnablement (true, false, 8, true, false);
+    CHECK (enabled.chainList);
+    CHECK (enabled.builtinBox);
+    CHECK (enabled.addBuiltin);
+    CHECK (enabled.addPlugin);
+    CHECK (enabled.remove);
+    CHECK (enabled.close);
+
+    const auto noSource = computeActionEnablement (false, false, 8, false, false);
+    CHECK_FALSE (noSource.chainList);
+    CHECK_FALSE (noSource.builtinBox);
+    CHECK_FALSE (noSource.addBuiltin);
+    CHECK_FALSE (noSource.addPlugin);
+    CHECK_FALSE (noSource.remove);
+    CHECK (noSource.close);
+
+    const auto busy = computeActionEnablement (true, true, 8, true, false);
+    CHECK_FALSE (busy.chainList);
+    CHECK_FALSE (busy.builtinBox);
+    CHECK_FALSE (busy.addBuiltin);
+    CHECK_FALSE (busy.addPlugin);
+    CHECK_FALSE (busy.remove);
+    CHECK_FALSE (busy.close);
+
+    const auto atLimit = computeActionEnablement (true, false, 8, true, true);
+    CHECK_FALSE (atLimit.builtinBox);
+    CHECK_FALSE (atLimit.addBuiltin);
+    CHECK_FALSE (atLimit.addPlugin);
+    CHECK (atLimit.remove);
+    CHECK (atLimit.close);
+
+    const auto noItems = computeActionEnablement (true, false, 0, false, false);
+    CHECK_FALSE (noItems.builtinBox);
+    CHECK_FALSE (noItems.addBuiltin);
+    CHECK (noItems.addPlugin);
+    CHECK_FALSE (noItems.remove);
+
+    CHECK (canOpenInWindow (true, false, false, false));
+    CHECK_FALSE (canOpenInWindow (true, true, false, false));
+    CHECK_FALSE (canOpenInWindow (true, false, true, false));
+    CHECK_FALSE (canOpenInWindow (false, false, false, false));
+    CHECK_FALSE (canOpenInWindow (true, false, false, true));
+    CHECK (canInsertFromPicker (true, false, false));
+    CHECK_FALSE (canInsertFromPicker (false, false, false));
+    CHECK_FALSE (canInsertFromPicker (true, true, false));
+    CHECK_FALSE (canInsertFromPicker (true, false, true));
+
+    CHECK (pickerTitle (Source::Track, 2, "Vocal", "") == "Add plugin - TRK 3 Vocal");
+    CHECK (pickerTitle (Source::Clip, 2, "Vocal", "vocal") == "Add plugin - Clip \"vocal\"");
+    CHECK (pickerEmptyText().contains ("No known plugins yet"));
+    CHECK (pickerItemLabel ("Dragonfly", "Hall", "VST3") == "Dragonfly / Hall  (VST3)");
+
+    PanelInputs in;
+    CHECK (decidePanelState (in) == PanelState::NoSession);
+    in.hasSession = true;
+    CHECK (decidePanelState (in) == PanelState::NoTrack);
+    in.hasTrack = true;
+    CHECK (decidePanelState (in) == PanelState::EmptyChain);
+    in.source = Source::Clip;
+    in.clipAvailable = false;
+    CHECK (decidePanelState (in) == PanelState::NoAudioClips);
+    in.clipAvailable = true;
+    in.hasSelection = true;
+    in.selectedBuiltin = true;
+    CHECK (decidePanelState (in) == PanelState::Builtin);
+    in.selectedBuiltin = false;
+    in.selectedMissing = true;
+    CHECK (decidePanelState (in) == PanelState::Missing);
+    in.selectedMissing = false;
+    in.editorWindowOpen = true;
+    CHECK (decidePanelState (in) == PanelState::SeparateWindow);
+    in.editorWindowOpen = false;
+    in.editorCreateFailed = true;
+    CHECK (decidePanelState (in) == PanelState::EditorError);
+    in.editorCreateFailed = false;
+    in.hasEmbeddedEditor = true;
+    CHECK (decidePanelState (in) == PanelState::EmbeddedEditor);
+    in.hasEmbeddedEditor = false;
+    CHECK (decidePanelState (in) == PanelState::NoInWindowEditor);
+
+    CHECK (panelTitle (PanelState::Missing, Source::Track) == "Plugin not found.");
+    CHECK (panelBody (PanelState::NoInWindowEditor).contains ("editor window"));
+    CHECK (panelIsCard (PanelState::Missing));
+    CHECK_FALSE (panelIsCard (PanelState::EmptyChain));
+    CHECK (footerText (PanelState::Builtin).startsWith ("Drag = one undo step"));
+    CHECK (footerText (PanelState::EmbeddedEditor).contains ("not undoable"));
+    CHECK (footerText (PanelState::SeparateWindow).contains ("not undoable"));
+    CHECK (footerText (PanelState::NoInWindowEditor).isEmpty());
+}
+
+TEST_CASE ("fx window: editor key covers source/track/clip/kind/index/type")
+{
+    using namespace rrs::fxwin;
+
+    EditorKey base;
+    base.source = Source::Track;
+    base.trackIndex = 1;
+    base.index = 0;
+    base.builtin = false;
+    CHECK (base.isValid());
+
+    EditorKey other = base;
+    CHECK (other == base);
+
+    other.trackIndex = 2;
+    CHECK (other != base);
+
+    other = base;
+    other.source = Source::Clip;
+    other.clipId = "clip-1";
+    CHECK (other.isValid());
+    CHECK (other != base);
+
+    other.index = 1;
+    CHECK (other != base);
+
+    EditorKey builtin = base;
+    builtin.builtin = true;
+    builtin.typeId = "reverb";
+    CHECK (builtin != base);
+
+    EditorKey another = builtin;
+    another.typeId = "delay";
+    CHECK (another != builtin);
+
+    EditorKey invalid;
+    invalid.trackIndex = -1;
+    CHECK_FALSE (invalid.isValid());
+
+    EditorKey clipNoId = base;
+    clipNoId.source = Source::Clip;
+    CHECK_FALSE (clipNoId.isValid());
+}
+
+TEST_CASE ("fx window: editor host layout (fixed vs resizable)")
+{
+    using namespace rrs::fxwin;
+
+    const auto fixed = layoutEditorHost (600, 400, 300, 200, false, 0, 0, 0, 0);
+    CHECK (fixed.containerWidth == 600);
+    CHECK (fixed.containerHeight == 400);
+    CHECK (fixed.editorX == (600 - 300) / 2);
+    CHECK (fixed.editorY == 8);
+    CHECK (fixed.editorWidth == 300);
+    CHECK (fixed.editorHeight == 200);
+
+    const auto fixedBig = layoutEditorHost (300, 200, 500, 400, false, 0, 0, 0, 0);
+    CHECK (fixedBig.editorX == 8);
+    CHECK (fixedBig.editorY == 8);
+    CHECK (fixedBig.containerWidth == 516);
+    CHECK (fixedBig.containerHeight == 416);
+
+    const auto resized = layoutEditorHost (600, 400, 300, 200, true, 180, 120, 900, 700);
+    CHECK (resized.editorX == 8);
+    CHECK (resized.editorY == 8);
+    CHECK (resized.editorWidth == 584);
+    CHECK (resized.editorHeight == 384);
+    CHECK (resized.containerWidth == 600);
+    CHECK (resized.containerHeight == 400);
+
+    const auto maxed = layoutEditorHost (1000, 500, 0, 0, true, 200, 100, 640, 320);
+    CHECK (maxed.editorWidth == 640);
+    CHECK (maxed.editorHeight == 320);
+    CHECK (maxed.containerWidth == 1000);
+    CHECK (maxed.containerHeight == 500);
+
+    const auto minned = layoutEditorHost (300, 200, 0, 0, true, 400, 250, 900, 700);
+    CHECK (minned.editorWidth == 400);
+    CHECK (minned.editorHeight == 250);
+    CHECK (minned.containerWidth == 416);
+    CHECK (minned.containerHeight == 266);
+}
+
+TEST_CASE ("fx window: title row reserves the control strip on the right (no overlap)")
+{
+    using namespace rrs::fxwin;
+
+    const juce::Rectangle<int> titleArea (14, 14, 972, 36);
+    const auto trackLayout = layoutTitleRow (titleArea, Source::Track);
+    const auto clipLayout = layoutTitleRow (titleArea, Source::Clip);
+
+    // The title text gets the left part; its right edge stops at the control strip.
+    CHECK (trackLayout.titleText.getX() == titleArea.getX());
+    CHECK (trackLayout.titleText.getRight() == titleArea.getRight() - titleRightStripWidth);
+    CHECK (trackLayout.titleText.getRight() <= trackLayout.trackChip.getX());
+    CHECK (trackLayout.titleText.getWidth() > 0);
+
+    // Chips do not jump between Track and Clip (fixed strip / segments stay put).
+    CHECK (trackLayout.trackChip == clipLayout.trackChip);
+    CHECK (trackLayout.clipChip == clipLayout.clipChip);
+    CHECK (trackLayout.clipBox == clipLayout.clipBox);
+    CHECK (trackLayout.counter == clipLayout.counter);
+    CHECK_FALSE (trackLayout.clipControlsVisible);
+    CHECK (clipLayout.clipControlsVisible);
+
+    // Exact geometry inside the right strip, in order: Track, Clip, clipBox, counter.
+    CHECK (trackLayout.trackChip.getX() == titleArea.getRight() - titleRightStripWidth);
+    CHECK (trackLayout.trackChip.getWidth() == titleChipWidth);
+    CHECK (trackLayout.clipChip.getX() == trackLayout.trackChip.getRight() + titleChipGap);
+    CHECK (trackLayout.clipBox.getX() == trackLayout.clipChip.getRight() + titleControlGap);
+    CHECK (trackLayout.clipBox.getWidth() == titleClipBoxWidth);
+    CHECK (trackLayout.counter.getX() == trackLayout.clipBox.getRight() + titleControlGap);
+    CHECK (trackLayout.counter.getRight() == titleArea.getRight());
+    CHECK (trackLayout.counter.getWidth() == titleCounterWidth);
+
+    // Every control sits inside the title row and inside the row's bounds.
+    CHECK (titleArea.contains (trackLayout.trackChip));
+    CHECK (titleArea.contains (trackLayout.clipChip));
+    CHECK (titleArea.contains (trackLayout.clipBox));
+    CHECK (titleArea.contains (trackLayout.counter));
+
+    // Tiny row: never negative widths / never overlaps the title area.
+    const juce::Rectangle<int> tiny (0, 0, 120, 36);
+    const auto tinyLayout = layoutTitleRow (tiny, Source::Clip);
+    CHECK (tinyLayout.titleText.getWidth() == 0);
+    CHECK (tinyLayout.titleText.getRight() <= 0);
+}
+
+TEST_CASE ("fx window: missing plugin releases the editor attempt; picker target is captured")
+{
+    using namespace rrs::fxwin;
+
+    CHECK_FALSE (shouldAttemptEditor (true, false, false));
+    CHECK_FALSE (shouldAttemptEditor (false, true, false));
+    CHECK_FALSE (shouldAttemptEditor (false, false, true));
+    CHECK (shouldAttemptEditor (false, false, false));
+
+    const auto target = makePickerTarget (Source::Clip, 2, "clip-1", 4, "Vocal", "vocal");
+    CHECK (target.valid);
+    CHECK (target.source == Source::Clip);
+    CHECK (target.trackIndex == 2);
+    CHECK (target.clipId == "clip-1");
+    CHECK (target.clipIndex == 4);
+    CHECK (target.title == "Add plugin - Clip \"vocal\"");
+
+    // Captured title/target do not follow later UI changes.
+    auto changed = target;
+    changed.source = Source::Track;
+    changed.clipId.clear();
+    CHECK (target.title == "Add plugin - Clip \"vocal\"");
+
+    // Valid target: error empty; vanished clip / missing track / missing session.
+    CHECK (pickerTargetError (target, true, 3, 4, true).isEmpty());
+    CHECK (pickerTargetError (target, false, 3, 4, true) == "No open session.");
+    CHECK (pickerTargetError (target, true, 2, 4, true) == "No such track.");
+    CHECK (pickerTargetError (target, true, 3, -1, false) == "The clip no longer exists.");
+    CHECK (pickerTargetError (target, true, 3, 4, false) == "The clip no longer exists.");
+
+    const auto trackTarget = makePickerTarget (Source::Track, 1, "ignored", 9, "Vocal", "");
+    CHECK (trackTarget.valid);
+    CHECK (trackTarget.clipId.isEmpty());
+    CHECK (trackTarget.clipIndex == -1);
+    CHECK (trackTarget.title == "Add plugin - TRK 2 Vocal");
+    CHECK (pickerTargetError (trackTarget, true, 3, -1, false).isEmpty());
+
+    const auto missingClipTarget = makePickerTarget (Source::Clip, 1, "", -1, "Vocal", "");
+    CHECK_FALSE (missingClipTarget.valid);
+    CHECK (pickerTargetError (missingClipTarget, true, 3, -1, false) == "No plugin target.");
 }

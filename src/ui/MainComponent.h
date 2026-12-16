@@ -35,6 +35,7 @@
 #include "ui/EditActionLock.h"
 #include "studio/RegionSceneController.h"
 #include "ui/FxPanel.h"
+#include "ui/FxWindowModel.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/MeterPanel.h"
@@ -363,8 +364,14 @@ namespace rrs
         PluginBrowser pluginBrowser { pluginHost, session };
         RoutingPanel routingPanel { session };
 
-        /** Per-track FX overlay (built-in effects, parameters, guidance). */
-        FxPanel fxPanel { session };
+        /** Per-track/clip FX overlay (unified FX window). */
+        FxPanel fxPanel { session, pluginHost };
+
+        /** C3: the user-chosen FX window size (persisted as ui.fxWindowWidth /
+            ui.fxWindowHeight; position is never stored — always centred). */
+        fxwin::WindowSize fxWindowPreferredSize = fxwin::defaultWindowSize();
+        void layoutFxPanel();
+        void fxPanelResizeRequested (int width, int height, bool isFinal);
 
         /** Epic 9 markup: the marker/region list. It AUTHORS through the Session;
             the ruler only keeps drawing them (gestures unchanged). */
