@@ -445,20 +445,21 @@ survive the rename.
 
 ---
 
-## 13. Open a concert-master session and mix it (import delivered, mixing planned)
+## 13. Open a concert-master session and mix it (import and headless mixing delivered, GUI planned)
 
-> **Status: session import is implemented (Epic 9 stage R1); the rest of the section is
-> planned.** Opening a cm project or a bare recording root **read-only** works in the current
-> build: toolbar action **Open concert session** (or headless
+> **Status: session import and the headless mixing tools (region export, mix recipe v1/v2, region
+> mix scenes, LUFS/true-peak render) are implemented (Epic 9 stages R1, C8–C12, R6, C1); the rest of
+> the section is planned.** Opening a cm project or a bare recording root **read-only** works in the
+> current build: toolbar action **Open concert session** (or headless
 > `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
 > regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. Markers and regions are
 > **drawn and authored** (the `Markup` panel and a drag on the ruler, §14); the cm project's `.tracktionedit`/audio are never
 > edited, the markup audit is `studio/notes.json` only. **Not yet
-> implemented:** region-as-scope (focus/solo/zoom-to-region/render by region), the link-pair mixer UI,
-> automation, the master plugin
-> chain and the LUFS/true-peak render — see [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
-> `docs/STUDIO_SPEC.md` §3.9 and [`adr/0002`](adr/0002-cm-session-import.md). This section pins the
-> intended workflow so it is not reinvented during implementation.
+> implemented:** region-as-scope (focus/solo/zoom-to-region), the link-pair mixer UI in concert
+> mode, the automation lane UI, GUI for the master plugin chain and A/B against the `cm` reference —
+> see [`EPIC9_GAPS.md`](EPIC9_GAPS.md), `docs/STUDIO_SPEC.md` §3.9 and
+> [`adr/0002`](adr/0002-cm-session-import.md). This section pins the intended workflow so it is not
+> reinvented during implementation; the headless CLI and scene rules that exist today are below.
 
 The concert is recorded and imported **in `concert-master`**; the studio only mixes it.
 
@@ -482,6 +483,43 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
    reference master (measured −13.6 LUFS / −1.9 dBTP on the reference session).
 7. **Deliver.** The studio produces **24-bit WAV at 48 kHz**: session, region, selected-track
    stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the `cm`/ffmpeg CLI.
+
+### Region mix scenes, external VST state, and the headless CLI (C1 delivered 2026-12-16)
+
+A **region mix scene** stores the mix for one region as a `MixRecipe` JSON document (in the Edit and
+the audit copy `<project>/studio/mix/regions/<markerId>.json`). Since C1 it is schema **v2** and
+carries the **state of external VST plugins** on tracks, bus returns and the master. Existing v1
+scenes keep working and are **not rewritten automatically** — a scene becomes v2 only on an explicit
+**Store current mix as scene** / new capture.
+
+- **External entry fields (v2 only):** `vendor`, `name`, `optional`, optional `ordinal` (0-based
+  among the scope's external plugins, chain order; default 0) and `state` (non-empty canonical
+  base64, decoded limit **2 MiB**). `params` stay built-in only; a `version: 1` document refuses
+  `ordinal`, `state` and external entries in `masterPlugins[]`. The writer emits version 2 only
+  when an external entry has `state` or an explicit `ordinal > 0`; a capture with no external
+  plugins stays byte-identical to v1.
+- **Capture warnings** (Markup **Store current mix as scene**, live scenes, `--export-regions`,
+  `--export-stems --region`): a plugin state over 2 MiB is **omitted**, an external plugin with an
+  empty vendor/name is **skipped**, a state read failure is reported — each as a warning; the rest
+  of the scene is still stored.
+- **Missing plugins:** a required (`optional: false`, the default) plugin missing from the chain
+  or not installed is an error and **nothing is applied**; `optional: true` produces a warning and
+  its state is skipped. Re-applying the same recipe is idempotent: a plugin already present at
+  another ordinal is not duplicated (warning), a hole ordinal is clamped with a warning.
+- **CLI (headless):**
+  - `--apply-mix <file.json>` accepts **v1 and v2** and needs `--open-project`. Plugins are scanned
+    only when the recipe (or a scene body) names an external plugin; `--apply-mix` also saves
+    `scenes[]` into the Edit without applying them to the base mix.
+  - `--export-regions` / `--export-stems --region` apply the region's scene through a transient
+    snapshot and run the same pre-scan when the scene names an external plugin; capture/apply
+    warnings are printed. `--no-scenes` disables scene application; `--verify` and
+    `--plain-render` are unaffected.
+- **Undo/redo:** setting external plugin state is one undo step; undo/redo restore the state chunk
+  (layout/changed-parameter markers are not restored — known limitation).
+- **Limitations:** a structural scene insert (a new plugin) still saves the project even on the
+  transient path and is not rolled back by the snapshot restore; some VSTs return non-stable state
+  bytes; a scene grows by the base64 state (up to 2 MiB per plugin); there is no GUI for the
+  external master chain; clip plugin instances and a unified FX window are not implemented yet.
 
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session

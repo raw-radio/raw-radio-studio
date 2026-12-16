@@ -5,8 +5,16 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.6
-> **Last updated:** 2026-12-15 (Epic 9 — **delivery note, no requirement change**: **live region
+> **Document version:** 1.14.7
+> **Last updated:** 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C1 of package
+> (a) — external plugin state in mix recipe v2, scenes and renders** — `MixRecipe` schema v2 carries
+> `ordinal` and base64 `state` (decoded cap 2 MiB) for external plugins on tracks, bus returns and the
+> master; capture emits warnings for an oversized state, an empty vendor/name and a state read
+> failure; `Session` get/set external/master plugin state (one undo transaction) and
+> `insertMasterPlugin`; `MixRecipeApply` phase 1 read-only / phase 2 positional insert, idempotent
+> re-apply; `--apply-mix` accepts v1/v2 and `--export-regions`/`--export-stems --region` pre-scan
+> scenes with external plugins; scenes stay v1 until an explicit store. changelog 1.14.7.) Previously,
+> 2026-12-15 (Epic 9 — **delivery note, no requirement change**: **live region
 > scenes** (the active region follows the playhead; switching regions auto-saves the previous region's
 > edits and applies the new scene or the base mix; 800 ms debounce autosave), the **fader trims the
 > track volume automation** (`offsetTrackVolumeAutomation`; one drag = one gesture/undo/save, during
@@ -758,7 +766,8 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 
 > **Delivery note (2026-12-15, delivery only — no wording changed).** Track **volume** automation is
 > in the tree as a `Session` API and a recipe field — `setTrackVolumeAutomation` /
-> `clearTrackVolumeAutomation` / `getTrackVolumeAutomation`, `automation[]` in `MixRecipe` v1, one
+> `clearTrackVolumeAutomation` / `getTrackVolumeAutomation`, `automation[]` in `MixRecipe` v1/v2
+> (v2 since 1.14.7; the field is unchanged), one
 > undo transaction per curve, the curve live in the Edit (FR-AUT-1/2/5/7 in part; `EPIC9_GAPS.md`
 > §5.4j C11). Still open: pan, master/pair curves, `read/touch/latch/write`, write-on-move, the lane
 > UI (FR-AUT-3/4/6).
@@ -2298,6 +2307,27 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.14.7] — 2026-12-16 — Epic 9: external plugin state in MixRecipe v2, scenes and renders — C1 of package (a) (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **C1 «внешние плагины как встроенные»,
+  часть 1/3** (`403a195`, `a0f95d0`, `2ad48e3`, merge `4a82e98`): `MixRecipe` schema **v2** —
+  external entries in `plugins[]` / `buses[].plugins[]` / `masterPlugins[]` carry `ordinal` (int ≥ 0,
+  0-based among the scope's external plugins) and `state` (non-empty canonical base64, decoded cap
+  2 MiB); `params` remain built-in only; v1 stays strict (no `ordinal`/`state`, no external master
+  plugins); `toJson` writes version 2 only for external state or explicit `ordinal > 0`. Capture
+  (`captureMixStateAsRecipeJson`) takes external state on tracks/bus returns/master and reports
+  oversized state, empty vendor/name and read failures through the new `warnings` sink.
+  `Session`: `get/setExternalPluginState` (one undo transaction, undo/redo restore the state,
+  `persist=false` writes nothing), `getMasterPlugins`, `insertMasterPlugin` (before the monitor
+  limiter), `get/setMasterPluginState`. `MixRecipeApply`: read-only phase 1 (missing required → error
+  before any mutation, optional → warning + state skipped), positional insert phase 2 (occupied slot
+  → warning, no duplicate; hole → clamp + warning), idempotent re-apply. CLI: `--apply-mix` v1/v2;
+  pre-scan for `--export-regions` / `--export-stems --region` when a scene names an external plugin.
+  Review `approve with comments` on `2ad48e3`; gate 2 Release/ASan 12/12 on the 105 box. Statuses and
+  requirement wording are unchanged; follow-ups and live state — [`EPIC9_GAPS.md`](EPIC9_GAPS.md)
+  §5.4m, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.6.
+- Bumped document version to **1.14.7**.
 
 ### [1.14.6] — 2026-12-15 — Epic 9: live region scenes, the automation fader trim, the release render (delivery note; no requirement change)
 

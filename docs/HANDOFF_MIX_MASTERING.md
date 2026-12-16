@@ -1,9 +1,10 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
-> Снимок на **2026-12-15** (после сведения `concert-2026-12-12`, пакетов R6-рендер / экспорт /
-> сцены / FX-панель, live-сцен, fader trim и релиз-рендера), ветка **`main`** (`5ef016a`).
+> Снимок на **2026-12-16** (после сведения `concert-2026-12-12`, пакетов R6-рендер / экспорт /
+> сцены / FX-панель, live-сцен, fader trim, релиз-рендера и C1 «внешние плагины как встроенные»),
+> ветка **`main`** (`4a82e98`).
 > Источник истины по **требованиям** —
-> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.6), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.7), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > по **процессу** — [`DEVELOPMENT.md`](DEVELOPMENT.md) §1. Этот файл — оперативный снимок «где мы
 > сейчас»; он устаревает быстрее обоих и не пересказывает спеку.
 > **План следующей стадии** (GUI-инструменты, R6, агент) — [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md).
@@ -16,20 +17,21 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main`** / **`5ef016a`** — `merge: fader trims track volume automation; empty automation list clears it` (docs-HEAD `f6aab44`); в `main` также `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
+| Ветка / HEAD кода | **`main`** / **`4a82e98`** — `merge: external plugin state in mix recipe v2, scenes and renders` (C1 пакета (a)); под ним `403a195` (feat), `a0f95d0`, `2ad48e3` (фиксы по ревью), docs-HEAD — этот коммит; в `main` также `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
 | Пакеты 2026-12-15 | R6-рендер: `adb74ea`, `8ea9a25`; экспорт: `b06c660`, `f3ea9fb`; сцены: `be29fa0`, `b22a2af`; FX-панель: `dca0e55`, `3fd93f3` — §6.6, `EPIC9_GAPS.md` §5.4k. **Позже в тот же день:** live-сцены `58f0a49`, `ea6a72a` (merge `e354ccc`); fader trim `e368593`, `bec17cf` (merge `5ef016a`) — `EPIC9_GAPS.md` §5.4l [git] |
+| Пакет 2026-12-16 | **C1 пакета (a) «Внешние плагины как встроенные», часть 1/3** — `403a195` (feat), `a0f95d0`, `2ad48e3` (ревью-фиксы), merge `4a82e98`: MixRecipe v2 (`ordinal`/`state`), capture warnings, Session API external state трека/шин/мастера, `MixRecipeApply` фазы 1/2, pre-scan в CLI — §6.6, `EPIC9_GAPS.md` §5.4m [git] |
 | Стадия разметки + драг | `7d2bf2a` … `a1e4077` (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`, `a90782e`, `a1e4077`; `approve` на `7d2bf2a`, драг — `approve` на `a1e4077`) [git] |
 | Пакет инструментов C8–C12 | `0f59bf9` (экспорт регионов), `0663c9a` (рецепт микса), `d42eeee` (автоскан), `eadf6fb` (сериализация экспортов, `--list-plugins`), `bd8bb3b`/`bfb5648` (локи рендера), `d79427d`/`a982e20` (встроенные эффекты), `75c4bae` (автоматизация громкости) — §6.1 [git] |
 | Стадия R3/R4/R4b (история) | `d91b3b2`, `0a3d9ee`, `0142bac` (R3/R4b), `5a5a04c`/`52dc88a`/`97ecc83`/`d46fa2c`/`cb97db9`/`8ed2175` (S1/P0 Inputs), `7691d63`/`660b3fa`/`915bb86`/`94d5906`/`3c2e925` (R4b) [git] |
 | Дерево / пуш | дерево чисто; `main` совпадает с `origin/main` (этот docs-пакет — коммит в `main`) [git] |
-| Ревью (гейт 3) | последний **записанный** вердикт — `approve` на `a1e4077` (`EPIC9_GAPS.md` §5.4h) и `approve with comments` на `46f2549` (`EPIC8_GAPS.md` фаза 1a). **Вердикты по пакетам C8–C12 и 2026-12-15 (R6-рендер, экспорт, сцены, FX-панель) в доках не записаны — уточнить у владельца/ревьюера** [файл] |
-| Гейт 2 (Linux-бокс) | последний записанный — **12/12** (Release + ASan) на `a1e4077` и на `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [файл] |
+| Ревью (гейт 3) | последний **записанный** вердикт — **`approve with comments` на `2ad48e3`** (C1 пакета (a), `EPIC9_GAPS.md` §5.4m); ранее `approve` на `a1e4077` (`§5.4h`) и `approve with comments` на `46f2549` (`EPIC8_GAPS.md` фаза 1a). **Вердикты по пакетам C8–C12 и 2026-12-15 (R6-рендер, экспорт, сцены, FX-панель) в доках не записаны — уточнить у владельца/ревьюера** [файл] |
+| Гейт 2 (Linux-бокс) | последний записанный — **Release 12/12 и ASan 12/12 на 105** для C1 (маркеры sha256 сверены); ранее **12/12** на `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
 | CI (необязателен, **рекомендуем**) | политика — local-first (`DEVELOPMENT.md` §1, 2026-12-15): CI **не гейт** мержа/приёмки, но **рекомендуется** один `gh workflow run ci.yml --ref main` (`workflow_dispatch`) на кандидата (~6 мин warm, бесплатно, self-hosted 105 box + Mac; даёт Linux + macOS + упаковку + ASan на чистых окружениях); триггеры только dispatch/`v*`; вопросы CI закрыты — не переоткрывать [файл] |
 | CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — пакет инструментов новых не добавлял [файл] |
-| Кейсы | последний замер (macOS Release, `a1e4077`-эпоха): unit **167 кейсов / 26 462 ассерта**, integration **215 / 4 410**, 0 failed, 0 skipped [прогон]. После пакета C8–C12 и `46f2549` **не перемерялось** — требует прогона; **канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
+| Кейсы | последний замер — C1 (2026-12-16): unit **184 passed / 27 297 assertions**, fast-set 3/3, `ui_ascii` чист [прогон] (integration после C1 не перемерялось — требует прогона). Ранее (macOS Release, `a1e4077`-эпоха): unit 167 / 26 462, integration 215 / 4 410. **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
 | Версия | **0.1.3** (`CMakeLists.txt:23`), имя артефакта `raw-radio-studio-0.1.3-macos` [файл] |
-| Спека | `STUDIO_SPEC.md` **1.14.6** (delivery note 2026-12-15: live-сцены, fader trim, релиз-рендер; ранее 1.14.5 — R6-рендер/экспорт/сцены/FX-панель; ID не добавлялись) [файл] |
-| Сведение концерта | `~/concerts/concert-2026-12-12` — размечен (8 регионов), нарезан (`studio/songs`), сведён (§6.2); **сцены** 8 регионов — `studio/mix/regions/1..8.json` + Edit `rrsMixScenes` (в сценах мастер-компрессор 2:1); **релиз-рендер** — `studio/Renders/release/` (8 WAV + `.report.json` + `mp3/` + `checksums.txt`), §6.6; `studio/Renders/listen/` пуст (старые прослушивания убраны) |
+| Спека | `STUDIO_SPEC.md` **1.14.7** (delivery note 2026-12-16: C1 — external plugin state в MixRecipe v2, сценах и рендерах; ранее 1.14.6 — live-сцены, fader trim, релиз-рендер; ID не добавлялись) [файл] |
+| Сведение концерта | `~/concerts/concert-2026-12-12` — размечен (8 регионов), нарезан (`studio/songs`), сведён (§6.2); **сцены** 8 регионов — `studio/mix/regions/1..8.json` + Edit `rrsMixScenes` (в сценах мастер-компрессор 2:1; все 8 сцен остались **v1** — ленивая миграция, C1 их не переписал); **релиз-рендер** — `studio/Renders/release/` (8 WAV + `.report.json` + `mp3/` + `checksums.txt`), §6.6; `studio/Renders/listen/` пуст (старые прослушивания убраны) |
 | Артефакт установки | `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 365 622 B**, mtime **2026-12-13 12:58**, sha256 `f377f72a32cb986c68b061e7c5a72ca7e6b852d3c85635abf34abb5cca774aea`; mtime позже коммита `7d2bf2a` (12:40) — вероятно, собран с него, но привязка к коммиту **не записана**. Для приёмки драга нужен dmg из `a1e4077` — `sha256` фиксируется при сборке/приёмке, не выдумывать [файл] |
 | Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — ранее установленная сборка `0142bac`, 13.6M [файл] |
 | Данные пользователя | `~/Library/raw-radio-studio`, `~/concerts` установкой не тронуты [отчёт] |
@@ -41,7 +43,9 @@
 [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) [файл: `ls src/ui`; `EPIC9_GAPS.md` §4.1, §5.4j,
 §5.4k, §5.5–5.7]. Что уже есть: R6-рендер и отчёт (`.report.json`), `--measure`, `--export-session`,
 `--export-multitrack`/`--export-stems`, `--region`/`--range`/`--tracks`, сцены регионов, FX-панель
-с `EffectGuidance`, мастер built-in эффекты через `masterPlugins[]` — §6.6.
+с `EffectGuidance`, мастер built-in эффекты через `masterPlugins[]`, external state плагинов в
+сценах/рендерах (MixRecipe v2) — §6.6. **Новые (C1, 2026-12-16) ограничения:** клип-плагины (C2) и
+объединённое окно FX (C3) не сделаны; GUI внешней мастер-цепи нет (FR-MM-8).
 
 ## 2. Процесс — обязателен, без исключений
 
@@ -570,6 +574,30 @@ OpenAI-совместимая LLM / Ollama на Linux-боксе, раннер, 
   hold-back усиления, не brickwall-лимитер, поэтому −13.5 LUFS при TP −1.0 без лимитера недостижим;
   путь — лимитер (внешний VST или ffmpeg на доставке) — решается в `PLAN_MIX_GUI_AGENT.md` §5b (a).
 
+**C1 пакета (a) — внешние плагины в сценах и рендерах (2026-12-16, `403a195`, `a0f95d0`, `2ad48e3`,
+merge `4a82e98`).** `MixRecipe` **v2**: external-записи в `plugins[]` / `buses[].plugins[]` /
+`masterPlugins[]` несут `ordinal` (0-based среди external своего scope) и `state` (канонический
+base64, декодированный кэп **2 MiB**); `params` — только built-in; v1 строгий (external в
+`masterPlugins[]`, `ordinal`/`state` запрещены). Writer пишет version 2 лишь при external со
+`state` или явным `ordinal > 0`, иначе v1 — capture без external байт-в-байт прежний.
+`captureMixStateAsRecipeJson` снимает external на треках/возвратах шин/мастере (`optional: true`),
+пропускает state > 2 MiB и плагины с пустым vendor/name + warning, ошибку чтения state — warning
+(новый `StringArray* warnings`; проброшен в `MarkerListPanel::storeCurrentMixAsScene`,
+`RegionSceneController`, `RegionSceneExport::Outcome::warnings` / `RegionSceneGuard::prepare` и
+`main.cpp`). Session API: `get/setExternalPluginState` (одна undo-транзакция, undo/redo возвращают
+state, равные байты — no-op, `persist=false` ничего не пишет), `getMasterPlugins` /
+`insertMasterPlugin` / `get/setMasterPluginState`. `MixRecipeApply`: фаза 1 read-only (missing
+required → error до мутаций, optional → warning + пропуск state), фаза 2 — позиционная вставка по
+`ordinal` (занятый слот → warning без дубля, дыра → clamp + warning), state с `persist=false`,
+повтор идемпотентен. CLI: pre-scan для `--export-regions` / `--export-stems --region` при внешнем
+плагине в сцене; `--apply-mix` принимает v1/v2. Ревью: `approve with comments` на `2ad48e3`;
+гейт 2 — Release/ASan 12/12 на 105; локально unit 184 / 27 297. Подробности и ограничения —
+`EPIC9_GAPS.md` §5.4m. **Состояние концерта:** 8 сцен `~/concerts/concert-2026-12-12/studio/mix/
+regions/1..8.json` остались **v1** (ленивая миграция; `"version": 1` во всех восьми); «Dragonfly
+Hall Reverb» на возврате `Reverb` попадёт в v2-сцену только при явном `Store current mix as scene`
+/ новом capture; **релиз-рендер не тронут**. **Впереди:** C2 (клип-инстансы) и C3 (объединённое
+окно FX), brickwall-лимитер / −13.5 LUFS — отдельный пакет.
+
 ## 7. Открытые пункты и долги
 
 ### 7.1 Миноры ревью `cda2405` (не блокеры, но закрыть)
@@ -646,6 +674,14 @@ OpenAI-совместимая LLM / Ollama на Linux-боксе, раннер, 
 вне `studio/`, guard'ы без тестов, D6 — по вердикту ревью, `updateFrame` используется только
 тестами) — §5.4i, без записи закрытыми не считать.
 
+**C1 (2026-12-16, `EPIC9_GAPS.md` §5.4m, не fixed):** undo/redo восстанавливает state-chunk, но не
+layout/changed-param маркеры; структурная вставка сцены (новый плагин) сохраняет проект даже при
+`persist=false` и не откатывается RAII-снимком; дублированная `earlierSameIdentity`-логика в
+`MixRecipeApply` и `main.cpp`; `RegionSceneController` notice может быть перебит; нет тестов
+смешанных явных/неявных `ordinal` и round-trip `toJson` v2 с явным `ordinal` 0; `RegionExport`
+warnings default; нестабильные байты `getStateInformation` у части VST → лишние undo/change
+(гасится baseline после apply); рост сцен на base64 state до 2 MiB/плагин/сцена.
+
 ### 7.6 Известные ограничения (проверено в коде, не переоткрывать)
 
 `TRK→MON` не звучит (send-плагина нет) · дубль-тейк = побайтовая копия файла · RF64-writer для
@@ -653,7 +689,10 @@ merged > 4 GiB отсутствует (мультисегментный тейк
 per-track routing на произвольные пары выходов XR18 — `later` · headless-тест `MON` ограничен
 (`AudioEngine(false)`, alias-guard) · нет runtime-восстановления по журналу, `cm-record
 verify|repair` не обёрнуты, `record.json` в CI со схемой не сверяется, 32-канальная запись не
-замерена.
+замерена · внешний state плагина в сцене/рецепте — до 2 MiB base64 на плагин (сцена растёт);
+нестабильные байты `getStateInformation` у части VST; undo/redo внешнего state не пишет
+layout/changed-param маркеры (state-chunk — да); GUI внешней мастер-цепи нет (FR-MM-8); клип-плагины
+(C2) и объединённое окно FX (C3) не сделаны.
 
 ## 8. Сборка, гейты, установка
 
@@ -813,29 +852,34 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
 
 ```text
-Repo: raw-radio-studio, branch main, code HEAD 5ef016a (fader trims track volume automation, live
-region scenes, R6 mastering render + report, region/range stems & multitrack export, FX panel with
-guidance, markup/ruler drag, all merged; tree clean).
-Where things are: ~/concerts/concert-2026-12-12 — 8 region scenes in studio/mix/regions/1..8.json (+
-Edit property rrsMixScenes; master compressor 2:1 in all 8; Group 1 scenes 1-3 clear the vocal curve
-with automation points: [] — owner's GUI levels, do not overwrite); release render in
-studio/Renders/release/ (8 WAV 24/48 + .report.json with scene + masterChain Compressor + mp3/ +
-checksums.txt; measured -18.4...-20.8 LUFS, TP -1.0 dBTP). studio/Renders/listen/ is empty (old
-listens removed); stems in studio/songs/; final per-song recipes in the volatile $TMPDIR/mix-analysis/
-(v4-01..03, v6-04..08 + tmp*-fin-*; copy out if they matter). Backups: studio.bak-20261215-164410
-(optional) and studio/session.tracktionedit.bak-before-scenes (pre-scenes, has the stray reverb/delay
-that was removed from bd). Session state: studio/session.tracktionedit.
+Repo: raw-radio-studio, branch main, code HEAD 4a82e98 (C1 of package (a): external plugin state in
+MixRecipe v2, scenes and renders; plus fader trim, live region scenes, R6 mastering render + report,
+region/range stems & multitrack export, FX panel with guidance, markup/ruler drag, all merged; tree
+clean).
+Where things are: ~/concerts/concert-2026-12-12 — 8 region scenes in studio/mix/regions/1..8.json,
+still v1 (lazy migration; + Edit property rrsMixScenes; master compressor 2:1 in all 8; Group 1
+scenes 1-3 clear the vocal curve with automation points: [] — owner's GUI levels, do not overwrite);
+release render in studio/Renders/release/ (8 WAV 24/48 + .report.json with scene + masterChain
+Compressor + mp3/ + checksums.txt; measured -18.4...-20.8 LUFS, TP -1.0 dBTP — untouched by C1).
+Dragonfly Hall Reverb on the Reverb return enters a v2 scene only on an explicit "Store current mix
+as scene" / new capture. studio/Renders/listen/ is empty (old listens removed); stems in
+studio/songs/; final per-song recipes in the volatile $TMPDIR/mix-analysis/ (v4-01..03, v6-04..08 +
+tmp*-fin-*; copy out if they matter). Backups: studio.bak-20261215-164410 (optional) and
+studio/session.tracktionedit.bak-before-scenes (pre-scenes, has the stray reverb/delay that was
+removed from bd). Session state: studio/session.tracktionedit.
 Read first: docs/HANDOFF_MIX_MASTERING.md §6.1-6.2, §6.6, §7.4; docs/PLAN_MIX_GUI_AGENT.md §5a/§5b
-(the queue a-h); docs/EPIC9_GAPS.md §5.4j-5.4l, §5.5-5.7; docs/STUDIO_SPEC.md (1.14.6), §3.9-3.13,
+(the queue a-h); docs/EPIC9_GAPS.md §5.4j-5.4m, §5.5-5.7; docs/STUDIO_SPEC.md (1.14.7), §3.9-3.13,
 §12 (D26-D33); docs/DEVELOPMENT.md §1.
-Queue (docs/PLAN_MIX_GUI_AGENT.md §5b): (a) external VST as scene/clip state + unified plugin window
-(FX chain + native editor; UX via designer); (b) GUI automation lane/curve/Bezier (FR-AUT-6);
-(c) sends/Reverb bus + mixer access in concert mode; (d) trackpad scroll axis lock (horizontal pan vs
-vertical lane scroll); (e) R6 follow-ups (version in masterChain, background report measure, A/B,
-master section with LUFS meters; declip/HPF/gate outside NG9 or via external plugins); (f) recorder
-prealloc-tail package (EPIC9_GAPS.md §4.2 n.20); (g) agent (Ollama on 105, tool-calling model,
-MIXING_GUIDE.md). Note: -13.5 LUFS at TP -1.0 is unreachable with the engine's gain hold-back alone -
-a brickwall limiter (external VST / ffmpeg at delivery) is the path; this is decided in (a).
+Queue (docs/PLAN_MIX_GUI_AGENT.md §5b): (a) external VST as built-in — C1 done (MixRecipe v2, state,
+scenes/renders, Session API); next C2 clip plugin state/params and C3 unified plugin window (FX chain
++ native editor; UX via designer); (b) GUI automation lane/curve/Bezier (FR-AUT-6); (c) sends/Reverb
+bus + mixer access in concert mode; (d) trackpad scroll axis lock (horizontal pan vs vertical lane
+scroll); (e) R6 follow-ups (version in masterChain, background report measure, A/B, master section
+with LUFS meters; declip/HPF/gate outside NG9 or via external plugins); (f) recorder prealloc-tail
+package (EPIC9_GAPS.md §4.2 n.20); (g) agent (Ollama on 105, tool-calling model, MIXING_GUIDE.md).
+Note: -13.5 LUFS at TP -1.0 is unreachable with the engine's gain hold-back alone - a brickwall
+limiter (external VST / ffmpeg at delivery) is the path; this is decided in (a) and is a separate
+package after C2/C3.
 Invariants: Session/MixRecipe is the only mutation layer; raw/ read-only (FR-CM-3); Edit is source of
 truth, studio/notes.json audit copy (D27/D33); no own DSP (NG9); solo bypassed in offline renders
 (use mute); master limiter bypassed in every offline render; no allocations in the audio callback.

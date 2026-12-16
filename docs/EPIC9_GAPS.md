@@ -1229,6 +1229,92 @@ integrated LUFS: 01 −20.0, 02 −18.2, 03 −18.6, 04 −19.6, 05 −19.0, 06 
 peaks near the ceiling the −13.5 LUFS target is not reached — that needs the limiter (FR-MST-2 note /
 A/B plan, `PLAN_MIX_GUI_AGENT.md` §3).
 
+### 5.4m External plugin state in mix recipe v2, scenes and renders — C1 of package (a), part 1 of 3 **delivered** (2026-12-16)
+
+> **Commits** `403a195` (feat), `a0f95d0`, `2ad48e3` (review fixes), merge `4a82e98` in `main`.
+> **Review:** `approve with comments` on `2ad48e3`. **Gate 2:** Release 12/12 and ASan 12/12 on
+> the 105 box (sha256 markers verified). **Local:** unit **184 passed / 27 297 assertions**,
+> fast-set 3/3, `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` clean [прогон]. No new spec
+> requirement IDs; `STUDIO_SPEC.md` **1.14.7** is a delivery note. Owner queue item: «Внешние
+> плагины как встроенные», package (a) part 1 — **C2 (clip plugin instances)** and **C3 (unified
+> FX window)** are ahead and **not** delivered.
+
+- **MixRecipe schema v2** (`src/studio/MixRecipe.h`): `schemaVersion = 2`, the parser accepts
+  `version` 1 and 2 (anything else → unsupported); unknown key is still an error. `v1` stays strict:
+  `ordinal`, `state`, `params` with an external plugin, external entries in `masterPlugins[]` are all
+  refused. External entries in `plugins[]`, `buses[].plugins[]`, `masterPlugins[]` may carry
+  `ordinal` (int ≥ 0, default 0, 0-based among the scope's external plugins; chain order =
+  `getTrackPlugins` / `pluginIndex`), `state` (non-empty canonical base64, decoded cap **2 MiB**,
+  external only — with `builtin` an error, refused in v1), `params` stay built-in only;
+  `optional` defaults to `false`. Duplicates: an explicit ordinal is unique per `(scope, ordinal)`;
+  an implicit one keeps the old `(scope, vendor, name)` semantics, and `assignImplicitOrdinals`
+  assigns the implicit ordinals sequentially per scope in recipe order, skipping explicitly used
+  slots (`specified` stays `false`). `toJson` writes version 2 **only** when an external entry has
+  `state` or an explicit `ordinal > 0`; otherwise version 1 — a capture without external plugins is
+  byte-identical to the previous v1 document.
+- **Capture** (`Session::captureMixStateAsRecipeJson`): external plugins on tracks, bus returns and
+  the master are captured as vendor/name/`ordinal`/`optional: true`/`state` (live
+  `getStateInformation`, falling back to the Edit's ValueTree when the instance is missing). An
+  over-2 MiB state is not emitted, an external plugin with an empty vendor/name is skipped and a
+  state read failure is reported — all three as warnings. New optional parameter `warnings`
+  (`juce::StringArray*`): `error` stays empty on success and the notes go only to `warnings`;
+  wired into `MarkerListPanel::storeCurrentMixAsScene` (notice), `RegionSceneController` (notice
+  without per-tick spam), `RegionSceneExport::Outcome::warnings` + `RegionSceneGuard::prepare(...,
+  warnings)`, and `main.cpp` prints them for `--export-regions` and `--export-stems --region`.
+- **Session API** (message thread): `getExternalPluginState` / `setExternalPluginState(track,
+  plugin, MemoryBlock, error, persist = true)` — **one undo transaction**, undo/redo restore the
+  state, equal bytes are a no-op, `persist = false` writes/sends nothing; the undo action addresses
+  the track and plugin by `EditItemID` (no `flushPluginStateToValueTree` inside undo/redo; tree
+  `state` + `programNum` are written, while layout/changed-param markers are a known limitation —
+  the state chunk restores on reopen). `suspendProcessing` around get/setStateInformation;
+  `PluginIdentity` extended with `index`/`missing`; `getMasterPlugins` /
+  `insertMasterPlugin(desc, error)` (inserts before `rrsMonitorLimiter`, one undo + save) /
+  `getMasterPluginState` / `setMasterPluginState`.
+- **MixRecipeApply:** phase 1 is read-only (base64/cap, match by `(scope, vendor, name, ordinal)`,
+  scan of known plugins); a missing plugin in the chain — required → error **before any mutation**,
+  optional → warning + state skipped; a missing plugin itself is optional/required as before.
+  Phase 2 inserts when absent (positional by `ordinal`; a slot occupied by another plugin → warning,
+  no duplicate; a hole ordinal → clamped + warning), state is applied with `persist = false`. A
+  repeated recipe is idempotent (instances do not grow, equal state is a no-op, a pure-external
+  converging recipe does not save the project); master external plugins insert before the limiter.
+  `Outcome`: `externalStates`, `warnings`.
+- **CLI** (`src/main.cpp`): pre-scan for `--export-regions` / `--export-stems --region` when the
+  scene names an external plugin that is missing or a second instance (same as `--apply-mix`);
+  `--no-scenes`, `--verify`, `--plain-render` untouched. `--apply-mix` help says v1/v2.
+- **Scenes / controller:** `RegionSceneGuard` and `RegionSceneController` go through the same
+  capture/apply, carrying warnings/notice.
+- **State of `~/concerts/concert-2026-12-12`:** the 8 scenes in `studio/mix/regions/1..8.json` are
+  **still v1** (lazy migration, verified `"version": 1` in all eight) — the existing release render
+  and scenes are untouched. «Dragonfly Hall Reverb» on the `Reverb` return enters a v2 scene only
+  on an explicit `Store current mix as scene` / new capture.
+
+**Known limitations (verified in the code, not fixed):**
+- a **structural** scene insert (a new plugin) still saves the project even at `persist = false`;
+  structural inserts are not rolled back by the RAII snapshot;
+- undo/redo restores the state chunk but **not** layout/changed-param markers;
+- some VSTs return non-stable state bytes → extra undo/change entries (a post-apply baseline
+  suppresses them);
+- scene size grows by the base64 state (up to 2 MiB per plugin per scene);
+- no GUI for the external master chain (FR-MM-8); the brickwall limiter and −13.5 LUFS are a
+  separate package; clip plugins (C2) and the unified FX window (C3) are not done.
+
+**Review follow-ups (recorded, not fixed):** duplicated `earlierSameIdentity` logic in
+`MixRecipeApply` vs `main.cpp`; `RegionSceneController` notice can be overwritten; no tests for
+mixed explicit/implicit ordinals and `toJson` round-trip v2 with explicit ordinal 0;
+`RegionExport` warnings default; all documented here.
+
+**Tests (existing binaries, no new CTest):** unit — `mix recipe: v2 parses external state and
+refuses it in v1`, `mix recipe: toJson writes version 2 only for external state or ordinal`,
+`mix recipe: a master external plugin needs the scan`, `mix recipe: plugin state base64 cap,
+canonical padding and invalids`; integration — `mix recipe v2: external plugin state is captured,
+applied, undone and reopened`, `mix recipe v2: external state on a bus return and the master;
+missing plugin policy`, `mix scenes v2: external state survives scenes, v1 ignores it, render
+restores base and raw/ is untouched`, `mix recipe v2: external chain ordinal idempotency converges
+under shifts, reorder, deletion, holes`, `mix recipe v2: hand-built ordinal rules and missing
+plugin in the chain`, `mix recipe v2: capture omits oversized state and skips empty vendor
+entries`, `mix recipe v2: undo writes tree state, master state errors and transient silence`
+[файл: `grep TEST_CASE tests/test_studio.cpp tests/test_integration.cpp`].
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)

@@ -332,6 +332,13 @@ merge `4969faf`): `WavExport::Mastering` → `Renderer::Parameters`, `.report.js
 - **FX-панель:** Debug `jassertfalse` в `UndoManager::perform` при undo/redo built-in-параметра
   (двойная запись; Release корректен); undo-action адресует плагин по `(track, builtinIndex)`, не по
   `EditItemID`; мелочи (`begin` дважды без `end`, двойной refresh, −14 px на стрипе).
+- **C1 (внешние плагины в сценах/рендерах, 2026-12-16; `EPIC9_GAPS.md` §5.4m):** undo/redo
+  восстанавливает state-chunk, но не layout/changed-param маркеры; структурная вставка сцены
+  сохраняет проект даже при `persist=false` и не откатывается RAII-снимком; дублированная
+  `earlierSameIdentity`-логика в `MixRecipeApply` и `main.cpp`; `RegionSceneController` notice может
+  быть перебит; нет тестов смешанных явных/неявных `ordinal` и round-trip `toJson` v2 с явным
+  `ordinal` 0; `RegionExport` warnings default; нестабильные байты `getStateInformation` у части VST;
+  рост сцен на base64 state (до 2 MiB/плагин/сцена); GUI внешней мастер-цепи нет (FR-MM-8).
 
 ## 5b. Очередь следующей сессии (2026-12-15) — (a)…(h)
 
@@ -339,9 +346,12 @@ merge `4969faf`): `WavExport::Mastering` → `Renderer::Parameters`, `.report.js
 сделан (`~/concerts/concert-2026-12-12/studio/Renders/release/`, `HANDOFF_MIX_MASTERING.md` §6.6);
 fader trims track volume automation доставлен (`5ef016a`, `EPIC9_GAPS.md` §5.4l).
 
-- **(a) Внешние плагины как встроенные** — пери-сценовые (и на клип) state/параметры, снапшот и
-  восстановление `ExternalPlugin` state, применение при переключении сцены/рендере; объединить окна
-  внешних и встроенных плагинов (FX-цепочка + нативный редактор); UX — через дизайнера.
+- **(a) Внешние плагины как встроенные** — **частично доставлено (2026-12-16, `4a82e98`): C1 —
+  ядро external state** (MixRecipe v2, `ordinal`/`state`, capture с warnings, Session API
+  get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2, сцены/рендеры, скан в CLI;
+  `EPIC9_GAPS.md` §5.4m, спека 1.14.7). **Открыто:** C2 — клип-инстансы плагинов (state/параметры
+  на клип), C3 — объединённое окно FX (внешние + встроенные, нативный редактор; UX — через
+  дизайнера), brickwall-лимитер / −13.5 LUFS — отдельный пакет.
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
   видимость кривых (сейчас — API/рецепт + trim фейдером).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
