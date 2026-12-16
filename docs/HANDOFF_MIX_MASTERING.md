@@ -676,9 +676,9 @@ removeCueMix/`~Session`; `insertPlugin`/`removePlugin` — своя undo-тра�
 `removeCueMix` без release) → `approve with comments` на `0917fb7`; гейт 2 — Release 12/12
 (307.90 s) и ASan 12/12 (347.06 s) на 105 (headless-интеграция без X прошла); локально unit 193 /
 27 641, fast-set 3/3, integration `fx editor slot*`/`fx window*` 6/6 (162), регресс 23/23 (1295).
-CI: run `49848620280` — на момент записи общий `in_progress` (conclusion пуст): `ubuntu-24.04`
-completed/success, `macos-latest` completed/success, `asan (linux)` in_progress (build instrumented
-targets) — не завершён/не зелёный целиком. UX-спека — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) (статус
+CI: run `49848620280` — **completed / success** (`ubuntu-24.04` completed/success,
+`macos-latest` completed/success, `asan (linux)` completed/success; `publish GitHub Release`
+skipped) [gh]. UX-спека — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) (статус
 обновлён, §1.4.1 — fixed-редактор центрируется по горизонтали сверху). Подробности и ограничения —
 `EPIC9_GAPS.md` §5.4o; ручной чек-лист — [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md). **Состояние
 концерта:** не тронуто (C3 — GUI/настройки приложения; сцены 1..8 остались v1, без `clipPlugins`,
