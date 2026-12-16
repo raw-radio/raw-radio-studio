@@ -1454,12 +1454,10 @@ duplicated logic in `planPlugin`; all documented here.
 > assertions**, fast-set 3/3, integration `fx editor slot*` / `fx window*` 6/6 (162 assertions),
 > regression `inserted hosted plugin*` / `plugin presets*` / `mix recipe*` / `clip plugins*`
 > 23/23 (1295), `grep -c add_test CMakeLists.txt` = 12, `ui_ascii` OK [прогон]. **CI (optional,
-> recommended):** run `49848620280` — at check time (`gh run view 49848620280 --json
-> status,conclusion,jobs`) overall `status: in_progress`, conclusion empty; jobs:
+> recommended):** run `49848620280` — **completed / success**; jobs:
 > `build + package (ubuntu-24.04)` completed/success, `build + package (macos-latest)`
-> completed/success, `asan (linux)` in_progress (build instrumented targets) — **not finished /
-> not green as a whole**, verify later [gh]. No new spec requirement IDs; `STUDIO_SPEC.md`
-> **1.14.9** is a delivery note.
+> completed/success, `asan (linux)` completed/success (`publish GitHub Release` skipped) [gh].
+> No new spec requirement IDs; `STUDIO_SPEC.md` **1.14.9** is a delivery note.
 > Owner decisions (closed): source always Track on open; `Embed` is mandatory (returns the editor
 > from the separate window into the FX window); FX window **size** persists between launches (width
 > and height only, position never stored — window centred) via the existing `MainComponent`
