@@ -82,6 +82,12 @@ licensing/corresponding-source section).
 - [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) — **C3 unified FX window — UX spec (implemented, C3 `160867c`)**:
   one Track/Clip FX window with built-in parameter guidance and an embedded native plugin editor,
   plugin picker and empty/missing/busy states; status/limitations — `EPIC9_GAPS.md` §5.4o.
+- [`MIXING_GUIDE.md`](MIXING_GUIDE.md) — **practical mixing & mastering guide (Russian)**: delivery
+  targets (−13.5 LUFS / TP ≤ −1.0 dBTP), channel chain and gain staging, raw Tracktion/AU parameter
+  facts, role-by-role starting ranges, bleed/phase/room mics, reverb bus (Dragonfly), volume-only
+  automation, master chain (incl. `AUPeakLimiter` and the true-peak hold-back caveat), scenes /
+  recipe v2 / clip plugins / FX window, step-by-step workflow, the `concert-2026-12-12` worked
+  example, sources and the "verify on our hardware" list.
 - [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md) — manual acceptance checklist for C3 (FX window Track/Clip,
   embedded editor, picker, limit 5, busy lock, size persistence, scenes/CLI); C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).

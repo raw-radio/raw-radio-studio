@@ -460,6 +460,8 @@ survive the rename.
 > see [`EPIC9_GAPS.md`](EPIC9_GAPS.md), `docs/STUDIO_SPEC.md` §3.9 and
 > [`adr/0002`](adr/0002-cm-session-import.md). This section pins the intended workflow so it is not
 > reinvented during implementation; the headless CLI and scene rules that exist today are below.
+> Practical starting values, the channel/master chain, LUFS/true-peak targets and the step-by-step
+> workflow are in [`MIXING_GUIDE.md`](MIXING_GUIDE.md) (Russian).
 
 The concert is recorded and imported **in `concert-master`**; the studio only mixes it.
 
