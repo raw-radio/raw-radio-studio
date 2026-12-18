@@ -8,6 +8,7 @@
 
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <atomic>
@@ -1070,6 +1071,44 @@ namespace
                 runPluginScan();
         };
 
+        // P1-1 headless reopen: an Edit saved with external plugins opens with an
+        // EMPTY engine known-plugin list (only the GUI scans by default), so those
+        // plugins showed as "missing" and rendered bypassed. When the open session
+        // carries any missing external plugin, scan once and re-initialise them.
+        if (! verify)
+        {
+            auto hasMissingExternal = [&session] ()
+            {
+                for (int t = 0; t < session.getNumAudioTracks(); ++t)
+                {
+                    for (auto& identity : session.getTrackPlugins (t))
+                        if (identity.missing)
+                            return true;
+
+                    for (auto& clipInfo : session.getClips (t))
+                        if (clipInfo.isWave)
+                            for (auto& identity : session.getClipPlugins (t, clipInfo.clipIndex))
+                                if (identity.missing)
+                                    return true;
+                }
+
+                for (auto& identity : session.getMasterPlugins())
+                    if (identity.missing)
+                        return true;
+
+                return false;
+            };
+
+            if (hasMissingExternal())
+            {
+                runPluginScan();
+                const auto recovered = session.reinitialiseMissingExternalPlugins();
+
+                if (recovered > 0)
+                    std::cout << "external plugins re-initialised: " << recovered << std::endl;
+            }
+        }
+
         // C3 (layer H): headless authoring. Applied AFTER the open, one Session API
         // call per flag (each is one undo step and persists itself). The values were
         // validated BEFORE anything was opened or written (see `main()`), so a typo
@@ -1543,19 +1582,17 @@ namespace
             return 0;
         }
 
-        // Structural verification (no writes).
-        bool tracksMatch = session.getNumAudioTracks() == (int) project.getChannels().size();
-        bool everyTrackHasOneClip = true;
-        bool nothingArmed = true;
-
-        for (int i = 0; i < session.getNumAudioTracks(); ++i)
-        {
-            if (session.getClips (i).size() != 1)
-                everyTrackHasOneClip = false;
-
-            if (session.isTrackArmed (i))
-                nothingArmed = false;
-        }
+        // Structural verification (no writes). P1-1: multi-clip aware and
+        // return-track aware — a cue-return track is not a channel; every channel
+        // (non-return) track must carry at least one clip and all sources must resolve
+        // with absolute paths.
+        const auto structure = session.checkConcertStructure ((int) project.getChannels().size());
+        const int nonReturnTracks = structure.nonReturnTracks;
+        const int returnTrackCount = structure.returnTracks;
+        const int totalClips = structure.totalClips;
+        const bool everyChannelHasClips = structure.everyChannelHasClips;
+        const bool tracksMatch = structure.tracksMatch;
+        const bool nothingArmed = structure.nothingArmed;
 
         // C3: every IMPORT marker must be represented in the engine by the same KIND
         // and the same BOUNDS within one frame (the 48 kHz authoring grid): a region's
@@ -1603,9 +1640,8 @@ namespace
             if (group.trackIndices.size() != group.roles.size())
                 linkGroupsValid = false;
 
-        const bool ok = tracksMatch && everyTrackHasOneClip && nothingArmed
+        const bool ok = structure.ok && nothingArmed
                         && markersMatch && linkGroupsValid
-                        && resolution.missing.isEmpty() && resolution.total > 0
                         && editLength > 0.0;
 
         auto* root = new juce::DynamicObject();
@@ -1694,10 +1730,15 @@ namespace
 
         auto* checks = new juce::DynamicObject();
         checks->setProperty ("tracksMatch", tracksMatch);
-        checks->setProperty ("oneClipPerTrack", everyTrackHasOneClip);
+        checks->setProperty ("oneClipPerTrack", everyChannelHasClips);   // >= 1 clip per channel
+        checks->setProperty ("everyChannelHasClips", everyChannelHasClips);
+        checks->setProperty ("nonReturnTracks", nonReturnTracks);
+        checks->setProperty ("returnTracks", returnTrackCount);
+        checks->setProperty ("totalClips", totalClips);
         checks->setProperty ("nothingArmed", nothingArmed);
         checks->setProperty ("markersMatch", markersMatch);
         checks->setProperty ("linkGroupsValid", linkGroupsValid);
+        checks->setProperty ("noRelativeSources", structure.noRelativeSources);
         root->setProperty ("checks", juce::var (checks));
 
         std::cout << juce::JSON::toString (juce::var (root), true) << std::endl;

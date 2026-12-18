@@ -214,6 +214,16 @@ namespace rrs::mixrecipe
 
         std::vector<ExactScope> exactScopes;
 
+        struct ClipEditPlan
+        {
+            int trackIndex = -1;
+            juce::String clipId;
+            int clipIndex = -1;
+            mixrecipe::ClipEditEntry entry;
+        };
+
+        std::vector<ClipEditPlan> clipEditPlans;
+
         auto findParameter = [] (const std::vector<Session::BuiltinParameterInfo>& catalogue,
                                  const juce::String& key)
             -> const Session::BuiltinParameterInfo*
@@ -1046,6 +1056,78 @@ namespace rrs::mixrecipe
                            session.getClipPlugins (clipKey.first, clipIndex),
                            session.getClipPluginListSize (clipKey.first, clipIndex));
             }
+        }
+
+        // --- clipEdits (v3): validate every target BEFORE any mutation --------------
+        for (int i = 0; i < (int) recipe.clipEdits.size(); ++i)
+        {
+            const auto& entry = recipe.clipEdits[(size_t) i];
+            const auto where = "clipEdits[" + juce::String (i) + "]";
+            const auto trackIndex = entry.trackIndex - 1;
+            bool valid = true;
+
+            if (trackIndex < 0 || trackIndex >= numTracks)
+            {
+                outcome.errors.add ("error: " + where + ": there is no track "
+                                    + juce::String (entry.trackIndex));
+                continue;
+            }
+
+            auto checkRange = [&] (const std::optional<double>& value, double low, double high,
+                                   const char* name)
+            {
+                if (! value.has_value())
+                    return;
+
+                if (! std::isfinite (*value) || *value < low || *value > high)
+                {
+                    outcome.errors.add ("error: " + where + "." + name + ": "
+                                        + juce::String (*value, 4) + " is outside "
+                                        + juce::String (low, 4) + " .. "
+                                        + juce::String (high, 4));
+                    valid = false;
+                }
+            };
+
+            auto checkNonNegative = [&] (const std::optional<double>& value, const char* name)
+            {
+                if (! value.has_value())
+                    return;
+
+                if (! std::isfinite (*value) || *value < 0.0)
+                {
+                    outcome.errors.add ("error: " + where + "." + name
+                                        + ": must be a finite number >= 0");
+                    valid = false;
+                }
+            };
+
+            checkRange (entry.gainDb, mixrecipe::minGainDb, mixrecipe::maxGainDb, "gainDb");
+            checkRange (entry.pan, mixrecipe::minPan, mixrecipe::maxPan, "pan");
+            checkRange (entry.pitchSemitones, mixrecipe::minPitchSemitones,
+                        mixrecipe::maxPitchSemitones, "pitchSemitones");
+            checkNonNegative (entry.offsetSeconds, "offsetSeconds");
+
+            if (! valid)
+                continue;
+
+            const auto clipIndex = session.findClipIndexById (trackIndex, entry.clipId);
+            Session::ClipInfo info;
+            const bool available = clipIndex >= 0
+                                   && session.getClipInfo (trackIndex, clipIndex, info)
+                                   && info.isWave;
+
+            if (! available)
+            {
+                const auto message = where + ": missing clip \"" + entry.clipId
+                                     + "\" on track " + juce::String (entry.trackIndex);
+
+                (entry.optional ? outcome.warnings : outcome.errors)
+                    .add ((entry.optional ? "warning: " : "error: ") + message);
+                continue;
+            }
+
+            clipEditPlans.push_back ({ trackIndex, entry.clipId, clipIndex, entry });
         }
 
         // Volume automation is validated here too: the parser refuses a malformed JSON,
@@ -2376,6 +2458,59 @@ namespace rrs::mixrecipe
             }
         }
 
+        // --- clipEdits (v3): gain / pan / source offset / pitch -------------------
+        for (auto& plan : clipEditPlans)
+        {
+            const auto clipIndex = session.findClipIndexById (plan.trackIndex, plan.clipId);
+            Session::ClipInfo info;
+
+            if (clipIndex < 0
+                || ! session.getClipInfo (plan.trackIndex, clipIndex, info)
+                || ! info.isWave)
+            {
+                const auto message = "clip \"" + plan.clipId + "\" on track "
+                                     + juce::String (plan.trackIndex + 1) + " disappeared";
+
+                if (plan.entry.optional)
+                    outcome.warnings.add ("warning: " + message);
+                else
+                    outcome.errors.add ("error: " + message);
+                continue;
+            }
+
+            bool changed = false;
+
+            if (plan.entry.gainDb.has_value()
+                && std::abs (info.gainDb - (float) *plan.entry.gainDb) > 1.0e-4f)
+                changed = session.setClipGainDb (plan.trackIndex, clipIndex,
+                                                 (float) *plan.entry.gainDb,
+                                                 /*persist*/ false)
+                          || changed;
+
+            if (plan.entry.pan.has_value()
+                && std::abs (info.pan - (float) *plan.entry.pan) > 1.0e-4f)
+                changed = session.setClipPan (plan.trackIndex, clipIndex,
+                                              (float) *plan.entry.pan, false)
+                          || changed;
+
+            if (plan.entry.offsetSeconds.has_value()
+                && std::abs (info.offsetSeconds - *plan.entry.offsetSeconds) > 1.0e-6)
+                changed = session.setClipOffsetSeconds (plan.trackIndex, clipIndex,
+                                                        *plan.entry.offsetSeconds, false)
+                          || changed;
+
+            if (plan.entry.pitchSemitones.has_value()
+                && std::abs (info.pitchSemitones - (float) *plan.entry.pitchSemitones)
+                       > 1.0e-4f)
+                changed = session.setClipPitchSemitones (plan.trackIndex, clipIndex,
+                                                         (float) *plan.entry.pitchSemitones,
+                                                         false)
+                          || changed;
+
+            if (changed)
+                ++outcome.clipEdits;
+        }
+
         // --- volume automation (last: a curve rides on the track's volume plugin) ---
         for (int i = 0; i < (int) recipe.automation.size(); ++i)
         {
@@ -2433,7 +2568,8 @@ namespace rrs::mixrecipe
                 bool onlyExternalRecipe = ! recipe.masterGainDb.has_value()
                                           && recipe.tracks.empty()
                                           && recipe.sends.empty()
-                                          && recipe.automation.empty();
+                                          && recipe.automation.empty()
+                                          && recipe.clipEdits.empty();
 
                 if (onlyExternalRecipe)
                 {

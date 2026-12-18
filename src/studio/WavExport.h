@@ -120,15 +120,23 @@ namespace rrs
         {
         public:
             Handle (std::shared_ptr<tracktion::EditRenderer::Handle> rendererHandle,
-                    std::shared_ptr<std::atomic<bool>> livenessToken)
+                    std::shared_ptr<std::atomic<bool>> livenessToken,
+                    std::shared_ptr<juce::File> tempFileToClean = nullptr)
                 : renderer (std::move (rendererHandle)),
-                  alive (std::move (livenessToken))
+                  alive (std::move (livenessToken)),
+                  tempFile (std::move (tempFileToClean))
             {
             }
 
             ~Handle()
             {
                 cancel();
+
+                // An aborted/cancelled render must not leave its `.part-<uuid>` sibling
+                // behind; a successful render already renamed it away (so it no longer
+                // exists and this is a no-op).
+                if (tempFile != nullptr && tempFile->existsAsFile())
+                    tempFile->deleteFile();
             }
 
             /** Cancels the render and invalidates any pending deferred work. */
@@ -150,6 +158,7 @@ namespace rrs
         private:
             std::shared_ptr<tracktion::EditRenderer::Handle> renderer;
             std::shared_ptr<std::atomic<bool>> alive;
+            std::shared_ptr<juce::File> tempFile;
 
             JUCE_DECLARE_NON_COPYABLE (Handle)
         };

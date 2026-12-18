@@ -553,6 +553,24 @@ namespace rrs
 
         ClipResolution inspectConcertClips() const;
 
+        /** P1-1 structural check used by `--verify`: multi-clip aware (each non-return
+            channel track has >= 1 clip), return tracks are not channels, all sources
+            resolve and none are relative. Markers/link groups are checked separately. */
+        struct ConcertStructureCheck
+        {
+            int nonReturnTracks = 0;
+            int returnTracks = 0;
+            int totalClips = 0;
+            bool tracksMatch = false;
+            bool everyChannelHasClips = false;
+            bool nothingArmed = true;
+            bool noRelativeSources = true;
+            ClipResolution clips;
+            bool ok = false;
+        };
+
+        ConcertStructureCheck checkConcertStructure (int expectedChannels) const;
+
         /** True when the transport owns a live playback context (the graph that
             feeds the device). Diagnostic: a playing transport with no context
             moves the playhead but cannot make a sound. */
@@ -921,6 +939,10 @@ namespace rrs
             bool isWave = false;
             bool isLooping = false;
             bool isMuted = false;
+            /** P1-1 clip edits (v3 `clipEdits[]`): live clip gain/pan/pitch. */
+            float gainDb = 0.0f;
+            float pan = 0.0f;
+            float pitchSemitones = 0.0f;
             /** The clip's source audio file (Epic 8 phase 2 waveform): the file
                 the engine reads / writes for this clip. Empty for non-wave clips. */
             juce::File sourceFile;
@@ -1021,6 +1043,22 @@ namespace rrs
         bool setClipLoop (int trackIndex, int clipIndex, int numLoops);
 
         bool setClipMuted (int trackIndex, int clipIndex, bool shouldMute);
+
+        // --- P1-1 clip edits (v3 `clipEdits[]`) -----------------------------------
+        // Per-AUDIO-clip gain/pan/source offset/pitch. Message-thread only: one
+        // UndoManager transaction per change, equal value is a no-op, `persist = false`
+        // skips save/change (the transient scene path). Values are clamped to the v3
+        // schema ranges: gain -60..+12 dB, pan -1..+1, offset >= 0 s, pitch -24..+24.
+        float getClipGainDb (int trackIndex, int clipIndex) const;
+        bool setClipGainDb (int trackIndex, int clipIndex, float db, bool persist = true);
+        float getClipPan (int trackIndex, int clipIndex) const;
+        bool setClipPan (int trackIndex, int clipIndex, float panValue, bool persist = true);
+        double getClipOffsetSeconds (int trackIndex, int clipIndex) const;
+        bool setClipOffsetSeconds (int trackIndex, int clipIndex, double seconds,
+                                   bool persist = true);
+        float getClipPitchSemitones (int trackIndex, int clipIndex) const;
+        bool setClipPitchSemitones (int trackIndex, int clipIndex, float semitones,
+                                    bool persist = true);
 
         // --- Fades + crossfades (FR-ED-3) ---
         /** Sets the fade-in / fade-out length in seconds (clamped to the clip
@@ -1359,6 +1397,11 @@ namespace rrs
             master's built-ins, same numbering as `getMasterBuiltinPlugins`) as ONE undo
             step. Never removes the monitor limiter or level meter. */
         bool removeMasterBuiltinPlugin (int builtinIndex, juce::String& error);
+
+        /** P1-1 headless reopen: after a plugin scan, re-initialise every external
+            plugin that opened as missing once its plugin is now in the engine's known
+            list (`ExternalPlugin::forceFullReinitialise`). Returns how many loaded. */
+        int reinitialiseMissingExternalPlugins();
 
         /** Master external siblings of the track state API (same contracts). */
         bool getMasterPluginState (int pluginIndex, juce::MemoryBlock& out,
@@ -2505,7 +2548,8 @@ namespace rrs
 
         /** Mix scenes storage helpers (see the public per-region mix scenes block). */
         std::map<int, juce::String> readMixScenesMap() const;
-        void storeMixScenesMap (const std::map<int, juce::String>&, const juce::String& transactionName);
+        void storeMixScenesMap (const std::map<int, juce::String>&, const juce::String& transactionName,
+                                bool beginTransaction = true);
         juce::File mixScenesDirectory() const;
         bool writeMixSceneAuditFile (int markerId, const juce::String& recipeJson,
                                      juce::String& error) const;

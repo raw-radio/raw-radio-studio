@@ -2,6 +2,8 @@
 
 #include "WavExport.h"
 
+#include <cstdio>
+
 #include "AudioEngine.h"
 #include "BuiltinEffects.h"
 
@@ -87,6 +89,26 @@ namespace rrs
 
     namespace
     {
+        /** Atomically replaces `destination` with the finished render temp file
+            (same directory -> POSIX rename is atomic; the old destination is never
+            appended to or truncated in place). */
+        bool replaceFileAtomically (const juce::File& source, const juce::File& destination)
+        {
+            if (! source.existsAsFile())
+                return false;
+
+           #if JUCE_MAC || JUCE_LINUX || JUCE_ANDROID
+            return std::rename (source.getFullPathName().toRawUTF8(),
+                                destination.getFullPathName().toRawUTF8())
+                   == 0;
+           #else
+            if (destination.existsAsFile() && ! destination.deleteFile())
+                return false;
+
+            return source.moveFileTo (destination);
+           #endif
+        }
+
         /** FR-MST-6: the render report next to the WAV. Pure bookkeeping - the numbers
             are the ENGINE's readings; the chain is what was in the master list. */
         void writeRenderReport (const juce::File& wavFile, const WavExportRange& range,
@@ -187,8 +209,22 @@ namespace rrs
                 clickState->setProperty (te::IDs::active, metronomeWasEnabled, nullptr);
         };
 
-        const auto fail = [callback, destination, restoreMetronome, alive] (const juce::String& message)
+        // P1-1: render into a sibling `.part-<uuid>` file and atomically replace the
+        // destination on success. JUCE's FileOutputStream opens an existing file
+        // O_RDWR at EOF (no O_TRUNC), so rendering directly into a non-empty WAV used
+        // to append a SECOND RIFF header. A failed/cancelled render deletes the temp
+        // and leaves the previous destination untouched.
+        const juce::File tempDestination =
+            destination.getSiblingFile (destination.getFileName() + ".part-"
+                                        + juce::Uuid().toString());
+        auto tempFile = std::make_shared<juce::File> (tempDestination);
+
+        const auto fail = [callback, destination, restoreMetronome, alive, tempFile]
+                          (const juce::String& message)
         {
+            if (tempFile->existsAsFile())
+                tempFile->deleteFile();
+
             juce::MessageManager::callAsync ([callback, destination, message, restoreMetronome]
                                              {
                                                  restoreMetronome();
@@ -199,7 +235,7 @@ namespace rrs
 
             // Still hand back a Handle so the caller can invalidate the queued
             // restore by destroying/cancelling it during teardown.
-            return std::make_shared<Handle> (nullptr, alive);
+            return std::make_shared<Handle> (nullptr, alive, tempFile);
         };
 
         if (! destination.getParentDirectory().createDirectory())
@@ -207,7 +243,7 @@ namespace rrs
                          + destination.getParentDirectory().getFullPathName());
 
         te::Renderer::Parameters params (edit);
-        params.destFile           = destination;
+        params.destFile           = tempDestination;
         params.audioFormat        = edit.engine.getAudioFileFormatManager().getWavFormat();
         params.bitDepth           = bitDepth;
 
@@ -288,17 +324,40 @@ namespace rrs
         params.time = { te::TimePosition::fromSeconds (rangeStart),
                         te::TimePosition::fromSeconds (juce::jmax (rangeStart, rangeEnd)) };
 
-        auto handle = te::EditRenderer::render (
+        const auto rendererHandle = te::EditRenderer::render (
             params,
-            [callback, destination, restoreMetronome, range, mastering, masterChain]
+            [callback, destination, tempDestination, restoreMetronome, range, mastering,
+             masterChain]
             (tl::expected<juce::File, std::string> result)
             {
-                const bool success = result.has_value();
-                const auto file = success ? result.value() : destination;
-                const auto error = success ? juce::String() : juce::String (result.error());
+                bool success = result.has_value();
+                juce::String error;
 
-                juce::MessageManager::callAsync ([callback, success, file, error, restoreMetronome,
-                                                  range, mastering, masterChain]
+                if (success)
+                {
+                    if (! tempDestination.existsAsFile())
+                    {
+                        success = false;
+                        error = "The render produced no file.";
+                    }
+                    else if (! replaceFileAtomically (tempDestination, destination))
+                    {
+                        success = false;
+                        error = "Could not replace the destination file:\n"
+                                + destination.getFullPathName();
+                    }
+                }
+                else
+                {
+                    error = juce::String (result.error());
+                }
+
+                if (! success && tempDestination.existsAsFile())
+                    tempDestination.deleteFile();
+
+                juce::MessageManager::callAsync ([callback, success, destination, error,
+                                                  restoreMetronome, range, mastering,
+                                                  masterChain]
                                                  {
                                                      // Restore before the caller's callback so the
                                                      // Session/UI sees the click back in its original
@@ -308,17 +367,17 @@ namespace rrs
                                                      // FR-MST-6: the report belongs to a SUCCESSFUL
                                                      // render (a failed one has no audio to measure).
                                                      if (success)
-                                                         writeRenderReport (file, range, mastering,
-                                                                            masterChain);
+                                                         writeRenderReport (destination, range,
+                                                                            mastering, masterChain);
 
                                                      if (callback)
-                                                         callback (success, file, error);
+                                                         callback (success, destination, error);
                                                  });
             });
 
-        if (handle == nullptr)
+        if (rendererHandle == nullptr)
             return fail ("Could not start the render. The session may be empty.");
 
-        return std::make_shared<Handle> (handle, alive);
+        return std::make_shared<Handle> (rendererHandle, alive, tempFile);
     }
 }

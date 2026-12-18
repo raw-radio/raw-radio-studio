@@ -2745,6 +2745,10 @@ namespace rrs
         // and recording sessions only; an ordinary session has no cm sidecar).
         writeMarkerAuditCopy();
 
+        // P1-1: keep the scene audit files in step with the marker set (a removed
+        // region's scene file is pruned; an undo restores it with the map entry).
+        syncMixSceneAuditFiles();
+
         notifyChanged();
     }
 
@@ -2992,6 +2996,16 @@ namespace rrs
         // Edit's UndoManager, which is exactly why this is one step. The `marker`
         // pointer is dead after this call — never touch it again.
         marker->removeFromParent();
+
+        // P1-1: prune the removed marker's mix scene in the SAME transaction so a
+        // deleted region never leaves an orphan scene (and a future marker reusing
+        // the id can never inherit it); the audit file is removed by the sync below.
+        {
+            auto scenes = readMixScenesMap();
+
+            if (scenes.erase (markerId) > 0)
+                storeMixScenesMap (scenes, "Delete marker", /*beginTransaction*/ false);
+        }
 
         // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
         // must stay visible (a successful save clears it itself).
@@ -3326,7 +3340,8 @@ namespace rrs
     }
 
     void Session::storeMixScenesMap (const std::map<int, juce::String>& scenes,
-                                     const juce::String& transactionName)
+                                     const juce::String& transactionName,
+                                     bool beginTransaction)
     {
         if (edit == nullptr)
             return;
@@ -3342,7 +3357,10 @@ namespace rrs
         }
 
         const auto text = juce::JSON::toString (juce::var (array), false);
-        edit->getUndoManager().beginNewTransaction (transactionName);
+
+        if (beginTransaction)
+            edit->getUndoManager().beginNewTransaction (transactionName);
+
         edit->state.setProperty (idMixScenes, text, &edit->getUndoManager());
     }
 
@@ -5657,6 +5675,9 @@ namespace rrs
             info.isWave = true;
             info.fadeInSeconds = audioClip->getFadeIn().inSeconds();
             info.fadeOutSeconds = audioClip->getFadeOut().inSeconds();
+            info.gainDb = audioClip->getGainDB();
+            info.pan = audioClip->getPan();
+            info.pitchSemitones = audioClip->getPitchChange();
         }
 
         // Epic 8 phase 2: expose the source file so the UI can draw a waveform
@@ -6059,6 +6080,126 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction (shouldMute ? "Mute clip" : "Unmute clip");
         clip->setMuted (shouldMute);
         afterClipEdit();
+        return true;
+    }
+
+    //==============================================================================
+    // P1-1 clip edits (v3 clipEdits[]): gain / pan / source offset / pitch.
+    float Session::getClipGainDb (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getGainDB() : 0.0f;
+    }
+
+    bool Session::setClipGainDb (int trackIndex, int clipIndex, float db, bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (db))
+            return false;
+
+        const auto clamped = juce::jlimit (-60.0f, 12.0f, db);
+
+        if (std::abs (clip->getGainDB() - clamped) < 1.0e-5f)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip gain");
+        clip->setGainDB (clamped);
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+
+        return true;
+    }
+
+    float Session::getClipPan (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getPan() : 0.0f;
+    }
+
+    bool Session::setClipPan (int trackIndex, int clipIndex, float panValue, bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (panValue))
+            return false;
+
+        const auto clamped = juce::jlimit (-1.0f, 1.0f, panValue);
+
+        if (std::abs (clip->getPan() - clamped) < 1.0e-5f)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip pan");
+        clip->setPan (clamped);
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+
+        return true;
+    }
+
+    double Session::getClipOffsetSeconds (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getPosition().offset.inSeconds() : 0.0;
+    }
+
+    bool Session::setClipOffsetSeconds (int trackIndex, int clipIndex, double seconds,
+                                        bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (seconds))
+            return false;
+
+        const auto clamped = juce::jmax (0.0, seconds);
+
+        if (std::abs (clip->getPosition().offset.inSeconds() - clamped) < 1.0e-9)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip offset");
+        clip->setOffset (te::TimeDuration::fromSeconds (clamped));
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+
+        return true;
+    }
+
+    float Session::getClipPitchSemitones (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getPitchChange() : 0.0f;
+    }
+
+    bool Session::setClipPitchSemitones (int trackIndex, int clipIndex, float semitones,
+                                         bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (semitones))
+            return false;
+
+        const auto clamped = juce::jlimit (-24.0f, 24.0f, semitones);
+
+        if (std::abs (clip->getPitchChange() - clamped) < 1.0e-5f)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip pitch");
+        clip->setPitchChange (clamped);
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+
         return true;
     }
 
@@ -8396,6 +8537,47 @@ namespace rrs
         commitStructural();
         clearLastError();
         return true;
+    }
+
+    int Session::reinitialiseMissingExternalPlugins()
+    {
+        if (edit == nullptr)
+            return 0;
+
+        // No known plugins at all: a re-init would just fail again; wait for a scan.
+        if (edit->engine.getPluginManager().knownPluginList.getNumTypes() <= 0)
+            return 0;
+
+        int recovered = 0;
+        std::vector<te::EditItemID> tried;
+
+        for (auto* plugin : te::getAllPlugins (*edit, true))
+        {
+            auto* external = dynamic_cast<te::ExternalPlugin*> (plugin);
+
+            if (external == nullptr)
+                continue;
+
+            if (! external->isMissing() && external->getLoadError().isEmpty())
+                continue;
+
+            if (std::find (tried.begin(), tried.end(), external->itemID) != tried.end())
+                continue;
+
+            tried.push_back (external->itemID);
+            external->forceFullReinitialise();
+
+            if (! external->isMissing() && external->getAudioPluginInstance() != nullptr)
+                ++recovered;
+        }
+
+        if (recovered > 0)
+        {
+            edit->restartPlayback();
+            notifyChanged();
+        }
+
+        return recovered;
     }
 
     bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
@@ -14751,7 +14933,10 @@ namespace rrs
         bool changed = false;
 
         // Track order == channel order for a concert session (the recording path
-        // builds them that way; the import path uses the same order).
+        // builds them that way; the import path uses the same order). P1-1: EVERY
+        // clip on the track is visited in place — a split/duplicated clip keeps its
+        // clipId, position, length, offset, fades, loop, gain/pan/pitch and clip
+        // plugins; only its source reference is re-pointed at the canonical file.
         for (size_t i = 0; i < channels.size() && i < (size_t) audioTracks.size(); ++i)
         {
             const auto& channel = channels[i];
@@ -14776,65 +14961,72 @@ namespace rrs
             if (lengthSeconds <= 0.0)
                 continue;
 
-            const auto clipsOnTrack = track->getClips();
+            const auto roleLower = channel.role.trim().toLowerCase();
+            const auto canonicalStem = channel.file.getFileNameWithoutExtension().toLowerCase();
 
-            // Fast path: exactly one wave clip on the canonical file, stored as an
-            // ABSOLUTE path. Nothing to do (idempotent).
-            if (clipsOnTrack.size() == 1)
+            for (auto* clip : track->getClips())
             {
-                if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clipsOnTrack.getFirst()))
+                auto* audioClip = dynamic_cast<te::AudioClipBase*> (clip);
+
+                if (audioClip == nullptr)
+                    continue;
+
+                const auto stored = audioClip->getSourceFileReference().source.get();
+                const auto resolved = audioClip->getOriginalFile();
+                const auto storedLower = stored.toLowerCase();
+                const auto resolvedNameLower = resolved.getFileName().toLowerCase();
+                const auto resolvedLower = resolved.getFullPathName().toLowerCase();
+
+                bool belongs = resolved == channel.file
+                               || resolvedLower == canonical.toLowerCase()
+                               || storedLower == canonical.toLowerCase();
+
+                if (! belongs && roleLower.isNotEmpty())
+                    belongs = storedLower.contains (roleLower)
+                              || resolvedNameLower.contains (roleLower);
+
+                if (! belongs && canonicalStem.isNotEmpty())
+                    belongs = storedLower.contains (canonicalStem)
+                              || resolvedNameLower.contains (canonicalStem);
+
+                if (! belongs)
                 {
-                    const auto stored = audioClip->getSourceFileReference().source.get();
-                    const auto resolved = audioClip->getOriginalFile();
-
-                    if (juce::File::isAbsolutePath (stored) && resolved == channel.file
-                        && resolved.existsAsFile())
-                        continue;
-
-                    // Same clip, wrong/relative source: re-point it IN PLACE (keeps
-                    // the name/fades and cannot lose the clip).
-                    audioClip->getSourceFileReference().setToFile (
-                        channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
-
-                    if (lengthSeconds > 0.0
-                        && audioClip->getPosition().getLength().inSeconds() > lengthSeconds + 0.001)
-                        audioClip->setEnd (audioClip->getPosition().getStart()
-                                           + te::TimeDuration::fromSeconds (lengthSeconds),
-                                           false);
-
-                    changed = true;
+                    if (! stored.isEmpty() && ! resolved.existsAsFile())
+                        addStudioWarning ("Clip \"" + audioClip->getName()
+                                          + "\" references a missing source: "
+                                          + (resolved.getFullPathName().isNotEmpty()
+                                                 ? resolved.getFullPathName()
+                                                 : stored));
                     continue;
                 }
-            }
 
-            // Otherwise rebuild the channel's clips: one full-length clip on the
-            // canonical file, absolute path.
-            const auto toRemove = track->getClips();
+                // Already canonical + absolute: nothing to do (idempotent).
+                if (juce::File::isAbsolutePath (stored) && resolved == channel.file
+                    && resolved.existsAsFile())
+                    continue;
 
-            for (auto* clip : toRemove)
-                if (clip != nullptr)
-                {
-                    releaseEmbeddedEditorIfOwnedByClip (clip->itemID);
-                    clip->removeFromParent();
-                }
-
-            const te::ClipPosition position { { te::TimePosition(),
-                                                te::TimeDuration::fromSeconds (lengthSeconds) }, {} };
-
-            auto clip = track->insertWaveClip (channel.role, channel.file, position, false);
-
-            if (clip != nullptr)
-            {
-                clip->getSourceFileReference().setToFile (
+                // Re-point IN PLACE (keeps clipId and every clip setting).
+                audioClip->getSourceFileReference().setToFile (
                     channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
-                clip->setName (channel.name.isNotEmpty() ? channel.name : channel.role);
+
+                // A clip longer than the canonical source is trimmed to the file length
+                // (the old single-clip behaviour); split/duplicate clips shorter than
+                // or equal to the source keep their exact length.
+                if (lengthSeconds > 0.0
+                    && audioClip->getPosition().getLength().inSeconds() > lengthSeconds + 0.001)
+                    audioClip->setEnd (audioClip->getPosition().getStart()
+                                       + te::TimeDuration::fromSeconds (lengthSeconds),
+                                       false);
+
                 changed = true;
             }
         }
 
         if (changed)
         {
-        commitStructural();
+            edit->restartPlayback();
+            save();
+            notifyChanged();
         }
 
         return changed;
@@ -14870,6 +15062,55 @@ namespace rrs
         }
 
         return result;
+    }
+
+    Session::ConcertStructureCheck Session::checkConcertStructure (int expectedChannels) const
+    {
+        ConcertStructureCheck check;
+        check.clips = inspectConcertClips();
+
+        if (edit == nullptr)
+            return check;
+
+        std::vector<int> returnTracks;
+
+        for (int c = 0; c < getNumCueMixes(); ++c)
+            if (const auto info = getCueMix (c); info.returnTrackIndex >= 0)
+                returnTracks.push_back (info.returnTrackIndex);
+
+        auto isReturnTrack = [&returnTracks] (int trackIndex)
+        {
+            return std::find (returnTracks.begin(), returnTracks.end(), trackIndex)
+                   != returnTracks.end();
+        };
+
+        check.everyChannelHasClips = true;
+
+        for (int i = 0; i < getNumAudioTracks(); ++i)
+        {
+            if (isTrackArmed (i))
+                check.nothingArmed = false;
+
+            if (isReturnTrack (i))
+            {
+                ++check.returnTracks;
+                continue;
+            }
+
+            ++check.nonReturnTracks;
+            const auto clips = getClips (i);
+            check.totalClips += (int) clips.size();
+
+            if (clips.empty())
+                check.everyChannelHasClips = false;
+        }
+
+        check.tracksMatch = check.nonReturnTracks == expectedChannels;
+        check.noRelativeSources = check.clips.relativeSources.isEmpty();
+        check.ok = check.tracksMatch && check.everyChannelHasClips && check.nothingArmed
+                   && check.noRelativeSources && check.clips.missing.isEmpty()
+                   && check.clips.total > 0;
+        return check;
     }
 
     //==============================================================================

@@ -66,6 +66,7 @@ namespace rrs
             int sends = 0;     ///< `sends[]` entries applied.
             int plugins = 0;   ///< plugins actually inserted (skipped ones are not counted).
             int pluginsRemoved = 0; ///< exact chains: extra plugins removed (P1-3).
+            int clipEdits = 0; ///< v3 clipEdits applied (P1-1).
             int externalStates = 0; ///< external plugin state blobs applied.
             int automation = 0;///< volume automation curves applied.
             juce::StringArray warnings;
