@@ -39,6 +39,20 @@ namespace rrs
         /** True while a scan is running. */
         bool isScanning() const noexcept            { return isThreadRunning(); }
 
+        /** True once a scan ran to its natural end (not cancelled/timed out). The
+            known-plugin list being non-empty is NOT the same thing after a partial
+            timed-out scan. */
+        bool hasCompletedScan() const noexcept       { return scanCompleted.load(); }
+
+       #if RRS_STUDIO_TEST_HOOKS
+        /** Tests cannot wait for a real system plugin scan; let them mark the flag the
+            same way a natural scan completion would. Not compiled into shipping app. */
+        void markScanCompletedForTest() noexcept
+        {
+            scanCompleted.store (true, std::memory_order_release);
+        }
+       #endif
+
         /** How many scans this host has STARTED (a no-op call while one is already
             running does not count). Diagnostic/test hook: a code path that must not
             scan (a mix recipe naming no plugin) is checked on this counter, not on
@@ -97,6 +111,7 @@ namespace rrs
 
         std::atomic<float> progress { -1.0f };
         std::atomic<int> scanInvocationCount { 0 };
+        std::atomic<bool> scanCompleted { false };
         bool rescan = false;
         CompletionCallback completion;
         mutable juce::CriticalSection nameLock;

@@ -37,6 +37,22 @@ namespace rrs
         header (`InputLevels.h`) so the audio-thread maths can be unit-tested
         without Tracktion; Session adds the choc-buffer adapters below. */
 
+    /** Options for `Session::captureMixStateAsRecipeJson`. `fullChains = true` (P1-2):
+        a COMPLETE v3 snapshot for scenes — `pluginsExact: true`, full plugin chains
+        (built-in + external + clip plugins) with `enabled: false` where bypassed,
+        and `clipEdits[]` for clips whose gain/pan/offset/pitch differ from default.
+        The default (false) keeps the legacy sparse v1/v2 capture byte-identical. */
+    struct CaptureOptions
+    {
+        bool fullChains = false;
+    };
+
+    namespace plugintransfer
+    {
+        struct PluginSelector;
+        struct ScopeAddress;
+    }
+
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
                           private juce::Timer,
@@ -405,6 +421,55 @@ namespace rrs
             exact same JSON is a no-op that still refreshes the audit copy. */
         bool setMixScene (int markerId, const juce::String& recipeJson, juce::String& error);
 
+        /** P1-5: batch scene storage — validates EVERY marker + scene body first
+            (nothing written on a bad entry), then writes all scenes in ONE undo
+            transaction + one save and syncs the audit copies. An empty recipe string
+            clears that marker's scene. */
+        bool setMixScenes (const std::map<int, juce::String>& scenes, juce::String& error);
+
+        /** P1-5: copies one plugin's settings (builtin params / external state +
+            enabled) from `sourceMarkerId`'s scene (or the CURRENT mix when
+            `sourceMarkerId < 0`) into every target region's scene. Targets without a
+            scene are skipped with a warning (never created implicitly); a missing/
+            incompatible plugin warns without mutating. All changed scenes are written
+            in ONE batch/undo transaction. */
+        bool applyPluginSettingsToScenes (int sourceMarkerId,
+                                          const std::vector<int>& targetMarkerIds,
+                                          const plugintransfer::PluginSelector& selector,
+                                          juce::String& error,
+                                          juce::StringArray* warnings = nullptr);
+
+        /** P1-5: copies the selected scope's whole chain (builtin + external) from
+            `sourceMarkerId`'s scene (or the CURRENT mix when < 0) into the target
+            regions' scenes as an exact v3 chain (`pluginsExact: true`), batch/undo. */
+        bool applyChainToScenes (int sourceMarkerId,
+                                 const std::vector<int>& targetMarkerIds,
+                                 const plugintransfer::ScopeAddress& scope,
+                                 juce::String& error,
+                                 juce::StringArray* warnings = nullptr);
+
+        /** P1-5: applies extracted plugin settings to a LIVE target track (cross-track
+            copy): matching builtin type / external vendor+name on `targetTrackIndex`,
+            params/state/`enabled` via the existing Session setters with `persist=false`
+            and ONE write at the end when `persist` is true. Missing/incompatible target
+            plugin is a warning + no mutation. `sourceMarkerId <= 0` reads the current
+            mix. */
+        bool applyPluginSettingsToTrack (int sourceMarkerId,
+                                         const plugintransfer::PluginSelector& selector,
+                                         int targetTrackIndex, juce::String& error,
+                                         juce::StringArray* warnings = nullptr,
+                                         bool persist = true);
+
+        /** P1-5: replaces the live target track's whole chain with the source scope's
+            chain (source must be a complete exact snapshot: `pluginsExact == true`).
+            All mutations run under one write-suppression scope (`persist=false`) and
+            the caller's one `save()` happens at the end when `persist` is true. */
+        bool applyChainToTrack (int sourceMarkerId,
+                                const plugintransfer::ScopeAddress& sourceScope,
+                                int targetTrackIndex, juce::String& error,
+                                juce::StringArray* warnings = nullptr,
+                                bool persist = true);
+
         /** Removes the region's scene (one undo transaction) and deletes its audit
             file. Clearing a region that has no scene succeeds as a no-op. */
         bool clearMixScene (int markerId, juce::String& error);
@@ -434,18 +499,47 @@ namespace rrs
             read error). `error` stays EMPTY on success — callers that want the notes
             must pass a warnings sink. */
         bool captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
-                                          juce::StringArray* warnings = nullptr) const;
+                                          juce::StringArray* warnings = nullptr,
+                                          const CaptureOptions& options = {}) const;
+
+        /** P1-3: RAII write suppression for structural applies. While active
+            `save()` is a no-op and structural Session calls neither write the project
+            nor emit per-step change messages; an explicit `save()` after the scope is
+            the ONE write. Message thread only. */
+        void beginWriteSuppression();
+        void endWriteSuppression();
+        bool isWriteSuppressed() const noexcept { return writeSuppressionDepth > 0; }
+
+        class ScopedWriteSuppression
+        {
+        public:
+            explicit ScopedWriteSuppression (Session& target) : session (target)
+            {
+                session.beginWriteSuppression();
+            }
+
+            ~ScopedWriteSuppression() { session.endWriteSuppression(); }
+
+            ScopedWriteSuppression (const ScopedWriteSuppression&) = delete;
+            ScopedWriteSuppression& operator= (const ScopedWriteSuppression&) = delete;
+
+        private:
+            Session& session;
+        };
 
         /** Applies the region's stored scene through the existing `MixRecipeApply`.
             No scene -> false with `error` set. `persist = false` is used by the
-            transient region-render path (no final save/audit copy). */
-        bool applyMixSceneToSession (int markerId, juce::String& error, bool persist = true);
+            transient region-render path (no final save/audit copy). `warnings`
+            (optional) receives the non-fatal apply notes. */
+        bool applyMixSceneToSession (int markerId, juce::String& error, bool persist = true,
+                                     juce::StringArray* warnings = nullptr);
 
         /** Parses `recipeJson` (a scene body: nested `scenes` refused) and applies it
             through `MixRecipeApply`. Used by the render snapshot restore and by
             `applyMixSceneToSession`. */
         bool applyMixRecipeJsonToSession (const juce::String& recipeJson, juce::String& error,
-                                          bool persist = true);
+                                          bool persist = true,
+                                          juce::StringArray* warnings = nullptr);
 
         //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
@@ -513,6 +607,29 @@ namespace rrs
         };
 
         ClipResolution inspectConcertClips() const;
+
+        /** P1-1 structural check used by `--verify`: multi-clip aware (each non-return
+            channel track has >= 1 clip), return tracks are not channels, and every
+            clip source must resolve on disk. Relative stored source strings (legacy
+            Tracktion / fresh recording-root convention) are reported in
+            `noRelativeSources`/`clips.relativeSources` as INFORMATIONAL data only —
+            the engine resolves them, so they never fail `ok` (missing still fails).
+            Markers/link groups are checked separately. */
+        struct ConcertStructureCheck
+        {
+            int nonReturnTracks = 0;
+            int returnTracks = 0;
+            int totalClips = 0;
+            bool tracksMatch = false;
+            bool everyChannelHasClips = false;
+            bool nothingArmed = true;
+            /** Informational: false when any stored source is relative (still resolves). */
+            bool noRelativeSources = true;
+            ClipResolution clips;
+            bool ok = false;
+        };
+
+        ConcertStructureCheck checkConcertStructure (int expectedChannels) const;
 
         /** True when the transport owns a live playback context (the graph that
             feeds the device). Diagnostic: a playing transport with no context
@@ -882,6 +999,10 @@ namespace rrs
             bool isWave = false;
             bool isLooping = false;
             bool isMuted = false;
+            /** P1-1 clip edits (v3 `clipEdits[]`): live clip gain/pan/pitch. */
+            float gainDb = 0.0f;
+            float pan = 0.0f;
+            float pitchSemitones = 0.0f;
             /** The clip's source audio file (Epic 8 phase 2 waveform): the file
                 the engine reads / writes for this clip. Empty for non-wave clips. */
             juce::File sourceFile;
@@ -966,12 +1087,16 @@ namespace rrs
         bool trimClipEnd (int trackIndex, int clipIndex, double newEndSeconds);
 
         /** Splits the clip at `timeSeconds` (strictly inside the clip) into two
-            adjacent clips that reference the same source content. Returns false
-            when the split point is not inside the clip. */
+            adjacent clips that reference the same source content. The clip's own
+            plugin list is copied to the new clip (`ClipCopy`/ValueTree copy with
+            remapped EditItemIDs): the original keeps its `clipId`, the copy gets a
+            new one. Returns false when the split point is not inside the clip. */
         bool splitClip (int trackIndex, int clipIndex, double timeSeconds);
 
         /** Duplicates the clip, placing the copy immediately after the original.
-            Returns the new clip's index in `track->getClips()`, or -1 on failure. */
+            The clip's own plugin list is copied; the original keeps its `clipId`, the
+            copy gets a new one. Returns the new clip's index in `track->getClips()`,
+            or -1 on failure. */
         int duplicateClip (int trackIndex, int clipIndex);
 
         bool deleteClip (int trackIndex, int clipIndex);
@@ -982,6 +1107,22 @@ namespace rrs
         bool setClipLoop (int trackIndex, int clipIndex, int numLoops);
 
         bool setClipMuted (int trackIndex, int clipIndex, bool shouldMute);
+
+        // --- P1-1 clip edits (v3 `clipEdits[]`) -----------------------------------
+        // Per-AUDIO-clip gain/pan/source offset/pitch. Message-thread only: one
+        // UndoManager transaction per change, equal value is a no-op, `persist = false`
+        // skips save/change (the transient scene path). Values are clamped to the v3
+        // schema ranges: gain -60..+12 dB, pan -1..+1, offset >= 0 s, pitch -24..+24.
+        float getClipGainDb (int trackIndex, int clipIndex) const;
+        bool setClipGainDb (int trackIndex, int clipIndex, float db, bool persist = true);
+        float getClipPan (int trackIndex, int clipIndex) const;
+        bool setClipPan (int trackIndex, int clipIndex, float panValue, bool persist = true);
+        double getClipOffsetSeconds (int trackIndex, int clipIndex) const;
+        bool setClipOffsetSeconds (int trackIndex, int clipIndex, double seconds,
+                                   bool persist = true);
+        float getClipPitchSemitones (int trackIndex, int clipIndex) const;
+        bool setClipPitchSemitones (int trackIndex, int clipIndex, float semitones,
+                                    bool persist = true);
 
         // --- Fades + crossfades (FR-ED-3) ---
         /** Sets the fade-in / fade-out length in seconds (clamped to the clip
@@ -1277,6 +1418,8 @@ namespace rrs
             /** Hosted format name (`PluginDescription::pluginFormatName`), for the
                 FX chain badge (`VST`/`AU`/`LV2`). Empty when unknown. */
             juce::String format;
+            /** v3 (P1-4): engine `Plugin::isEnabled()` — false = bypassed. */
+            bool enabled = true;
         };
 
         std::vector<PluginIdentity> getTrackPlugins (int trackIndex) const;
@@ -1309,6 +1452,21 @@ namespace rrs
         bool insertMasterPlugin (const juce::PluginDescription&, juce::String& error,
                                  int externalOrdinal = -1);
 
+        /** Removes the hosted plugin at `masterPluginIndex` (index AMONG the master's
+            external plugins; the monitor limiter and level meter are never addressable)
+            as ONE undo step, then commits (suppressed under `ScopedWriteSuppression`). */
+        bool removeMasterPlugin (int pluginIndex, juce::String& error);
+
+        /** Removes the built-in master effect at `builtinIndex` (index AMONG the
+            master's built-ins, same numbering as `getMasterBuiltinPlugins`) as ONE undo
+            step. Never removes the monitor limiter or level meter. */
+        bool removeMasterBuiltinPlugin (int builtinIndex, juce::String& error);
+
+        /** P1-1 headless reopen: after a plugin scan, re-initialise every external
+            plugin that opened as missing once its plugin is now in the engine's known
+            list (`ExternalPlugin::forceFullReinitialise`). Returns how many loaded. */
+        int reinitialiseMissingExternalPlugins();
+
         /** Master external siblings of the track state API (same contracts). */
         bool getMasterPluginState (int pluginIndex, juce::MemoryBlock& out,
                                    juce::String& error) const;
@@ -1329,6 +1487,8 @@ namespace rrs
             juce::String typeId;      ///< "reverb", "eq", ...
             juce::String xmlTypeName; ///< the engine's plugin type name
             int pluginIndex = -1;     ///< index among this track's built-ins
+            /** v3 (P1-4): engine `Plugin::isEnabled()` — false = bypassed. */
+            bool enabled = true;
         };
 
         std::vector<BuiltinPluginInfo> getTrackBuiltinPlugins (int trackIndex) const;
@@ -1561,6 +1721,54 @@ namespace rrs
                                             const juce::String& nameOrId, float value,
                                             juce::String& error, bool joinGesture = false,
                                             bool persist = true);
+
+        //==============================================================================
+        // P1-4: per-plugin bypass (`enabled`) + transient monitoring bypass (A/B).
+        //
+        // Per-plugin: `te::Plugin::setEnabled` (engine flag, undo-able, persisted in
+        // the Edit + captured as `enabled` in v3 scenes/recipes). Equal value is a
+        // no-op; `persist = false` skips save + change message; a plugin that cannot
+        // be disabled (`canBeDisabled() == false`) is refused with `error`.
+        bool setPluginEnabled (int trackIndex, int pluginIndex, bool shouldBeEnabled,
+                               juce::String& error, bool persist = true);
+        bool setBuiltinPluginEnabled (int trackIndex, int builtinIndex, bool shouldBeEnabled,
+                                      juce::String& error, bool persist = true);
+        bool setMasterPluginEnabled (int pluginIndex, bool shouldBeEnabled,
+                                     juce::String& error, bool persist = true);
+        bool setMasterBuiltinPluginEnabled (int builtinIndex, bool shouldBeEnabled,
+                                            juce::String& error, bool persist = true);
+        bool setClipPluginEnabled (int trackIndex, int clipIndex, int pluginIndex,
+                                   bool shouldBeEnabled, juce::String& error,
+                                   bool persist = true);
+        bool setClipBuiltinPluginEnabled (int trackIndex, int clipIndex, int builtinIndex,
+                                          bool shouldBeEnabled, juce::String& error,
+                                          bool persist = true);
+
+        enum class MonitoringBypassScope
+        {
+            none,
+            trackFx,          ///< the track's effect chain + its audio clips' plugins
+            trackInstrument,  ///< the MIDI track's instrument
+            masterFx,         ///< the master chain (never the monitor limiter or meter)
+            allFx             ///< every track's FX/instrument/clips + master FX
+        };
+
+        /** Transient A/B bypass: disables the plugins in `scope` WITHOUT undo, save,
+            project/scene data or touching `rrsMonitorLimiter` / `LevelMeterPlugin`.
+            Calling it again replaces the previous bypass; `clearMonitoringBypass()`
+            restores every plugin it disabled. Never written to the Edit: `save()`,
+            render/export and `close()` lift the bypass first. */
+        bool setMonitoringBypass (MonitoringBypassScope scope, int trackIndex = -1);
+        void clearMonitoringBypass();
+        bool isMonitoringBypassActive() const noexcept { return monitoringBypassActive; }
+        MonitoringBypassScope getMonitoringBypassScope() const noexcept
+        {
+            return monitoringBypassScope;
+        }
+        int getMonitoringBypassTrackIndex() const noexcept
+        {
+            return monitoringBypassTrackIndex;
+        }
 
         /** Opens one undo transaction for a slider drag on a clip built-in: subsequent
             `setClipBuiltinPluginParameter(..., joinGesture = true)` calls record into it
@@ -2317,6 +2525,75 @@ namespace rrs
         /** Sticky reason of a deferred save that failed while a session was replaced. */
         juce::String pendingSaveError;
 
+        /** Shared per-plugin enabled setter (undo transaction name, no-op equal,
+            persist flag, `canBeDisabled()` refusal). */
+        bool setPluginEnabledInternal (tracktion::Plugin* plugin, bool shouldBeEnabled,
+                                       const juce::String& transactionName, bool persist,
+                                       juce::String& error);
+
+        /** The plugin's DATA enabled state: while a transient monitoring bypass holds
+            the plugin disabled its original enabled (true) is reported, so captures/
+            scenes/UI never see the temporary bypass as real mix data. */
+        bool isPluginEnabledForData (const tracktion::Plugin& plugin) const;
+
+        bool monitoringBypassActive = false;
+        MonitoringBypassScope monitoringBypassScope = MonitoringBypassScope::none;
+        int monitoringBypassTrackIndex = -1;
+        std::vector<tracktion::EditItemID> monitoringBypassIds;
+
+        void clearMonitoringBypassInternal (bool notify, bool restartPlayback = true);
+        void restoreMonitoringBypassState (const std::vector<tracktion::EditItemID>& ids,
+                                           MonitoringBypassScope scope, int trackIndex,
+                                           bool restartPlayback = true);
+
+        /** Starts ONE UndoManager transaction unless a composite Session operation
+            (e.g. `applyChainToTrack`) already opened an overriding transaction. */
+        void beginUndoTransaction (const juce::String& transactionName);
+        int undoTransactionOverrideDepth = 0;
+
+        /** Runs a project/temp write with any transient monitoring bypass lifted, then
+            reinstates the bypass (the same pattern as `withRecordPassMutesLifted`):
+            the recovered `.tmp_` Edit must never contain bypass-disabled plugins.
+            NOTE: PluginNode reads `Plugin::isEnabled()` every audio block, so the
+            brief `enabled=true` window is only safe when no transport playback is
+            running; the autosave caller skips this while a monitoring bypass is active
+            during playback. No playback-graph restart is done here. */
+        template <typename WriteFn>
+        void withMonitoringBypassLifted (WriteFn&& write)
+        {
+            const bool wasActive = monitoringBypassActive;
+            const auto savedIds = monitoringBypassIds;
+            const auto savedScope = monitoringBypassScope;
+            const int savedTrack = monitoringBypassTrackIndex;
+
+            // Do NOT restart the playback graph (twice). NOTE: PluginNode reads
+            // `Plugin::isEnabled()` on every block, so the caller must ensure no
+            // transport playback is running while the state tree is briefly lifted
+            // (the autosave path skips this tick during playback + active bypass).
+            if (wasActive)
+                clearMonitoringBypassInternal (/*notify*/ false,
+                                               /*restartPlayback*/ false);
+
+            write();
+
+            if (wasActive)
+            {
+                restoreMonitoringBypassState (savedIds, savedScope, savedTrack,
+                                              /*restartPlayback*/ false);
+                notifyChanged();
+            }
+        }
+
+        /** Commits a structural change: restart playback + save + change message when
+            writes are not suppressed; under `ScopedWriteSuppression` it only records
+            the pending notification and the outmost scope end emits it once. */
+        void notifyChanged();
+        void commitStructural();
+
+        int writeSuppressionDepth = 0;
+        bool suppressedChangePending = false;
+        bool suppressedRestartPending = false;
+
         /** The engine marker with this ID on the open edit, or nullptr. BORROWED: it is
             owned by the Edit's marker track and dies at `removeFromParent()`, at an
             undo/redo that deletes it, or when the Edit is replaced — never keep it
@@ -2378,7 +2655,8 @@ namespace rrs
 
         /** Mix scenes storage helpers (see the public per-region mix scenes block). */
         std::map<int, juce::String> readMixScenesMap() const;
-        void storeMixScenesMap (const std::map<int, juce::String>&, const juce::String& transactionName);
+        void storeMixScenesMap (const std::map<int, juce::String>&, const juce::String& transactionName,
+                                bool beginTransaction = true);
         juce::File mixScenesDirectory() const;
         bool writeMixSceneAuditFile (int markerId, const juce::String& recipeJson,
                                      juce::String& error) const;

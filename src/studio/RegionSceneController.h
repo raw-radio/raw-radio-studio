@@ -44,7 +44,10 @@
 // before an export/save/close instead.
 //
 // Scope / known limits (documented, same as the scene model):
-//   * a snapshot is `Session::captureMixStateAsRecipeJson`: faders/pan/mute/solo,
+//   * a snapshot is `Session::captureMixStateAsRecipeJson` with
+//     `CaptureOptions{fullChains = true}` (v3: `pluginsExact: true`, full builtin /
+//     external / clip chains with `enabled: false` where bypassed, `clipEdits[]` for
+//     clips whose gain/pan/offset/pitch differ from default): faders/pan/mute/solo,
 //     sends, buses (+ return gain + built-in/external plugins), track/master
 //     built-in and EXTERNAL hosted plugins (vendor/name/ordinal/base64 state, always
 //     optional), CLIP plugins on audio clips (`clipPlugins[]` — built-in effects
@@ -53,8 +56,11 @@
 //     master gain and track volume automation. Large states are capped by the recipe
 //     schema;
 //   * switching applies through the existing `MixRecipeApply` (persist=false: no
-//     save on every switch); scenes are sparse overrides, so STRUCTURAL additions a
-//     scene made (a bus / a plugin) are not undone by the next region's base;
+//     save on every switch). A new v3 scene is EXACT: chains the scene does not list
+//     are removed and missing ones inserted, so structural additions/removals a scene
+//     made are undone by the next region's base (its own snapshot carries the full
+//     chains). Legacy v1/v2 scenes stay sparse overrides (structural additions are
+//     not removed); existing scene files are never rewritten by switching/rendering;
 //   * a switch is not required to be one undo step (it is a series of ordinary
 //     Session edits; manual edits stay undo-able as before).
 //
@@ -200,6 +206,7 @@ namespace rrs
         bool captureMixState (juce::String& outJson, juce::String& error);
 
         juce::String lastCaptureWarning;
+        juce::String lastApplyWarning;
         Session& session;
 
         bool sceneMode = false;

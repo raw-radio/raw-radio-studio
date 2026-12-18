@@ -1,5 +1,7 @@
 // raw-radio-studio - session model (Epic 1 walking skeleton + Epic 2 multitrack).
 
+#include "MonitorLimiterPlugin.h"
+#include "PluginSettingsTransfer.h"
 #include "Session.h"
 
 #include "BuiltinEffects.h"
@@ -441,6 +443,9 @@ namespace rrs
     {
         stopTimer();
 
+        if (edit != nullptr && monitoringBypassActive)
+            clearMonitoringBypass();
+
         audio.deviceManager().deviceManager.removeChangeListener (this);
 
         if (inputTap != nullptr)
@@ -524,7 +529,7 @@ namespace rrs
         writeInterruptionMarker();
         configureTracks();
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -578,7 +583,7 @@ namespace rrs
             writeInterruptionMarker();
 
         configureTracks();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -839,7 +844,7 @@ namespace rrs
             return false;
 
         track->setName (name);
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -968,9 +973,7 @@ namespace rrs
             return -1;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return index;
     }
@@ -1228,9 +1231,7 @@ namespace rrs
             pruneRoutingToModel();
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -1424,7 +1425,7 @@ namespace rrs
             edit->restartPlayback();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -1472,7 +1473,7 @@ namespace rrs
         if (persist)
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -1537,9 +1538,7 @@ namespace rrs
             result->clamped        = std::abs (appliedGainDb - requestedGainDb) > 0.01f;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -2057,7 +2056,7 @@ namespace rrs
         inputsConfigured = false;
         configureTracks();
         save();
-        sendChangeMessage();
+        notifyChanged();
 
         ensureTrackGainStagePlugins();
         return getNumAudioTracks() - 1;
@@ -2114,7 +2113,7 @@ namespace rrs
         inputsConfigured = false;
         configureTracks();
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -2196,7 +2195,7 @@ namespace rrs
 
         edit->restartPlayback();
         const bool saved = save();
-        sendChangeMessage();
+        notifyChanged();
 
         if (! saved)
             return false;
@@ -2363,7 +2362,7 @@ namespace rrs
             }
         }
 
-        sendChangeMessage();
+        notifyChanged();
 
         // The sidecar is the audit trail for a reopened project; failing to write
         // it is reported in `lastError` but does not invalidate the open session.
@@ -2748,7 +2747,11 @@ namespace rrs
         // and recording sessions only; an ordinary session has no cm sidecar).
         writeMarkerAuditCopy();
 
-        sendChangeMessage();
+        // P1-1: keep the scene audit files in step with the marker set (a removed
+        // region's scene file is pruned; an undo restores it with the map entry).
+        syncMixSceneAuditFiles();
+
+        notifyChanged();
     }
 
     bool Session::addMarker (double atSeconds)
@@ -2996,6 +2999,16 @@ namespace rrs
         // pointer is dead after this call — never touch it again.
         marker->removeFromParent();
 
+        // P1-1: prune the removed marker's mix scene in the SAME transaction so a
+        // deleted region never leaves an orphan scene (and a future marker reusing
+        // the id can never inherit it); the audit file is removed by the sync below.
+        {
+            auto scenes = readMixScenesMap();
+
+            if (scenes.erase (markerId) > 0)
+                storeMixScenesMap (scenes, "Delete marker", /*beginTransaction*/ false);
+        }
+
         // No `clearLastError()` here: `afterMarkerEdit()` saves, and a failed write
         // must stay visible (a successful save clears it itself).
         afterMarkerEdit();
@@ -3212,7 +3225,7 @@ namespace rrs
             }
 
             ++markerRevision;
-            sendChangeMessage();
+            notifyChanged();
             clearLastError();
             return true;
         }
@@ -3227,7 +3240,7 @@ namespace rrs
         // otherwise become part of this drag and be undone with it.
         edit->getUndoManager().beginNewTransaction();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -3329,7 +3342,8 @@ namespace rrs
     }
 
     void Session::storeMixScenesMap (const std::map<int, juce::String>& scenes,
-                                     const juce::String& transactionName)
+                                     const juce::String& transactionName,
+                                     bool beginTransaction)
     {
         if (edit == nullptr)
             return;
@@ -3345,7 +3359,10 @@ namespace rrs
         }
 
         const auto text = juce::JSON::toString (juce::var (array), false);
-        edit->getUndoManager().beginNewTransaction (transactionName);
+
+        if (beginTransaction)
+            beginUndoTransaction (transactionName);
+
         edit->state.setProperty (idMixScenes, text, &edit->getUndoManager());
     }
 
@@ -3546,7 +3563,7 @@ namespace rrs
         const bool saved = save();
         juce::String auditError;
         const bool auditWritten = writeMixSceneAuditFile (markerId, recipeJson, auditError);
-        sendChangeMessage();
+        notifyChanged();
 
         if (! saved)
         {
@@ -3604,7 +3621,7 @@ namespace rrs
         const bool saved = save();
         juce::String auditError;
         const bool auditRemoved = removeMixSceneAuditFile (markerId, auditError);
-        sendChangeMessage();
+        notifyChanged();
 
         if (! saved)
         {
@@ -3622,6 +3639,1324 @@ namespace rrs
         return true;
     }
 
+    bool Session::setMixScenes (const std::map<int, juce::String>& scenes, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        // Validate EVERY entry BEFORE mutating anything.
+        for (auto& [markerId, recipeJson] : scenes)
+        {
+            if (! isRegionMarker (markerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            if (recipeJson.isNotEmpty())
+            {
+                mixrecipe::Recipe parsed;
+                juce::String parseError;
+
+                if (! mixrecipe::parseScene (recipeJson, getNumAudioTracks(), parsed,
+                                             parseError))
+                {
+                    error = lastError = parseError;
+                    return false;
+                }
+            }
+        }
+
+        auto all = readMixScenesMap();
+        bool changed = false;
+
+        for (auto& [markerId, recipeJson] : scenes)
+        {
+            if (recipeJson.isEmpty())
+            {
+                if (all.erase (markerId) > 0)
+                    changed = true;
+                continue;
+            }
+
+            const auto existing = all.find (markerId);
+
+            if (existing == all.end() || existing->second != recipeJson)
+            {
+                all[markerId] = recipeJson;
+                changed = true;
+            }
+        }
+
+        if (! changed)
+        {
+            syncMixSceneAuditFiles();
+            clearLastError();
+            return true;
+        }
+
+        storeMixScenesMap (all, "Set region mix scenes");
+        ++markerRevision;
+        const bool saved = save();
+        syncMixSceneAuditFiles();
+        notifyChanged();
+
+        if (! saved)
+        {
+            error = lastError;
+            return false;
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyPluginSettingsToScenes (int sourceMarkerId,
+                                               const std::vector<int>& targetMarkerIds,
+                                               const plugintransfer::PluginSelector& selector,
+                                               juce::String& error,
+                                               juce::StringArray* warnings)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        juce::String extractError;
+        const auto settings = plugintransfer::extractPluginSettings (sourceRecipe, selector,
+                                                                     &extractError);
+
+        if (! settings.has_value())
+        {
+            error = lastError = extractError.isNotEmpty()
+                                    ? extractError
+                                    : juce::String ("The selected plugin is not in the source scene.");
+            return false;
+        }
+
+        std::map<int, juce::String> changedScenes;
+
+        for (int targetId : targetMarkerIds)
+        {
+            if (! isRegionMarker (targetId))
+            {
+                addWarning ("skipped: unknown region " + juce::String (targetId));
+                continue;
+            }
+
+            const auto targetJson = getMixSceneRecipeJson (targetId);
+
+            if (targetJson.isEmpty())
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has no scene");
+                continue;
+            }
+
+            mixrecipe::Recipe targetRecipe;
+
+            if (! mixrecipe::parseScene (targetJson, getNumAudioTracks(), targetRecipe,
+                                         parseError))
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has an invalid scene: " + parseError);
+                continue;
+            }
+
+            const auto report = plugintransfer::applyPluginSettings (targetRecipe, *settings,
+                                                                     selector.scope);
+
+            for (auto& warning : report.warnings)
+                addWarning (warning);
+
+            if (! report.changed)
+                continue;
+
+            if (! plugintransfer::validateRecipe (targetRecipe, getNumAudioTracks(),
+                                                  parseError))
+            {
+                error = lastError = "region " + juce::String (targetId) + ": "
+                                    + parseError;
+                return false;
+            }
+
+            changedScenes[targetId] = mixrecipe::toJson (targetRecipe);
+        }
+
+        if (changedScenes.empty())
+        {
+            clearLastError();
+            return true;
+        }
+
+        if (! setMixScenes (changedScenes, error))
+            return false;
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyChainToScenes (int sourceMarkerId,
+                                      const std::vector<int>& targetMarkerIds,
+                                      const plugintransfer::ScopeAddress& scope,
+                                      juce::String& error, juce::StringArray* warnings)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        juce::String chainError;
+        const auto chain = plugintransfer::extractChain (sourceRecipe, scope, &chainError);
+
+        if (! chain.has_value())
+        {
+            error = lastError = chainError.isNotEmpty()
+                                    ? chainError
+                                    : juce::String ("Could not extract the source chain.");
+            return false;
+        }
+
+        std::map<int, juce::String> changedScenes;
+
+        for (int targetId : targetMarkerIds)
+        {
+            if (! isRegionMarker (targetId))
+            {
+                addWarning ("skipped: unknown region " + juce::String (targetId));
+                continue;
+            }
+
+            const auto targetJson = getMixSceneRecipeJson (targetId);
+
+            if (targetJson.isEmpty())
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has no scene");
+                continue;
+            }
+
+            mixrecipe::Recipe targetRecipe;
+
+            if (! mixrecipe::parseScene (targetJson, getNumAudioTracks(), targetRecipe,
+                                         parseError))
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has an invalid scene: " + parseError);
+                continue;
+            }
+
+            juce::String applyError;
+            const auto report = plugintransfer::applyChain (
+                targetRecipe, scope, *chain, sourceRecipe.pluginsExact,
+                /*exactChains*/ true, getNumAudioTracks(), &applyError);
+
+            for (auto& warning : report.warnings)
+                addWarning (warning);
+
+            if (applyError.isNotEmpty())
+            {
+                error = lastError = "region " + juce::String (targetId) + ": "
+                                    + applyError;
+                return false;
+            }
+
+            if (! report.changed)
+                continue;
+
+            if (! plugintransfer::validateRecipe (targetRecipe, getNumAudioTracks(),
+                                                  parseError))
+            {
+                error = lastError = "region " + juce::String (targetId) + ": "
+                                    + parseError;
+                return false;
+            }
+
+            changedScenes[targetId] = mixrecipe::toJson (targetRecipe);
+        }
+
+        if (changedScenes.empty())
+        {
+            clearLastError();
+            return true;
+        }
+
+        if (! setMixScenes (changedScenes, error))
+            return false;
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyPluginSettingsToTrack (int sourceMarkerId,
+                                               const plugintransfer::PluginSelector& selector,
+                                               int targetTrackIndex, juce::String& error,
+                                               juce::StringArray* warnings, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (targetTrackIndex < 0 || targetTrackIndex >= getNumAudioTracks())
+        {
+            error = lastError = "No such target track.";
+            return false;
+        }
+
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        juce::String extractError;
+        const auto settings = plugintransfer::extractPluginSettings (sourceRecipe, selector,
+                                                                     &extractError);
+
+        if (! settings.has_value())
+        {
+            error = lastError = extractError.isNotEmpty()
+                                    ? extractError
+                                    : juce::String ("The selected plugin is not in the source scene.");
+            return false;
+        }
+
+        bool changed = false;
+        bool mutated = false;
+        std::unique_ptr<juce::ScopedValueSetter<int>> undoGuard;
+
+        auto beginSettingsTransaction = [&] ()
+        {
+            if (undoGuard != nullptr || edit == nullptr)
+                return;
+
+            edit->getUndoManager().beginNewTransaction ("Apply plugin settings");
+            undoGuard = std::make_unique<juce::ScopedValueSetter<int>> (
+                undoTransactionOverrideDepth, undoTransactionOverrideDepth + 1);
+        };
+
+        auto rollback = [&] ()
+        {
+            if (mutated && edit != nullptr)
+            {
+                edit->getUndoManager().undo();
+                edit->restartPlayback();
+                notifyChanged();
+            }
+
+            mutated = false;
+            changed = false;
+        };
+
+        if (settings->builtin)
+        {
+            // Copy the vector: a pointer into the temporary `getTrackBuiltinPlugins()`
+            // result would dangle immediately (UAF).
+            const auto builtins = getTrackBuiltinPlugins (targetTrackIndex);
+            int builtinIndex = -1;
+            bool wasEnabled = true;
+
+            for (auto& info : builtins)
+                if (info.typeId == settings->typeId)
+                {
+                    builtinIndex = info.pluginIndex;
+                    wasEnabled = info.enabled;
+                    break;
+                }
+
+            if (builtinIndex < 0)
+            {
+                addWarning ("skipped: incompatible plugin - no built-in \""
+                            + settings->typeId + "\" in target track "
+                            + juce::String (targetTrackIndex + 1));
+                clearLastError();
+                return true;
+            }
+
+            const bool hasTransferable =
+                ! settings->params.empty() || settings->enabled.has_value()
+                || settings->sourceExact;
+
+            if (! hasTransferable)
+            {
+                addWarning ("skipped: incompatible - no transferable settings for built-in \""
+                            + settings->typeId + "\"");
+                clearLastError();
+                return true;
+            }
+
+            beginSettingsTransaction();
+            juce::String failure;
+
+            for (auto& [paramId, value] : settings->params)
+            {
+                const auto catalogue = getBuiltinPluginParameters (targetTrackIndex,
+                                                                  builtinIndex);
+                const Session::BuiltinParameterInfo* info = nullptr;
+
+                for (auto& candidate : catalogue)
+                    if (candidate.paramID.equalsIgnoreCase (paramId)
+                        || candidate.name.equalsIgnoreCase (paramId))
+                    {
+                        info = &candidate;
+                        break;
+                    }
+
+                if (info == nullptr)
+                {
+                    // Let the Session setter produce the standard "Unknown parameter"
+                    // error without mutating anything.
+                    juce::String paramError;
+
+                    if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex, paramId,
+                                                     (float) value, paramError,
+                                                     /*joinGesture*/ false,
+                                                     /*persist*/ false))
+                        failure = paramError;
+
+                    if (failure.isNotEmpty())
+                        break;
+
+                    continue;
+                }
+
+                const float clamped = juce::jlimit (info->minValue, info->maxValue,
+                                                    (float) value);
+
+                if (info->currentValue == clamped)
+                    continue;   // equal value: no action, no change
+
+                juce::String paramError;
+
+                if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex, paramId,
+                                                 (float) value, paramError,
+                                                 /*joinGesture*/ false, /*persist*/ false))
+                {
+                    failure = paramError;
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            if (failure.isEmpty() && (settings->enabled.has_value()
+                                      || settings->sourceExact))
+            {
+                const bool targetEnabled = settings->enabled.value_or (true);
+
+                if (wasEnabled != targetEnabled)
+                {
+                    juce::String enabledError;
+
+                    if (! setBuiltinPluginEnabled (targetTrackIndex, builtinIndex,
+                                                   targetEnabled, enabledError, false))
+                        failure = enabledError;
+                    else
+                    {
+                        mutated = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (failure.isNotEmpty())
+            {
+                rollback();
+                error = lastError = failure;
+                return false;
+            }
+        }
+        else
+        {
+            const auto identities = getTrackPlugins (targetTrackIndex);
+            int externalIndex = -1;
+            bool wasEnabled = true;
+
+            for (auto& identity : identities)
+                if (identity.vendor.trim() == settings->vendor.trim()
+                    && identity.name.trim() == settings->name.trim()
+                    && (selector.ordinal < 0 || identity.index == selector.ordinal))
+                {
+                    externalIndex = identity.index;
+                    wasEnabled = identity.enabled;
+                    break;
+                }
+
+            if (externalIndex < 0)
+                for (auto& identity : identities)
+                    if (identity.vendor.trim() == settings->vendor.trim()
+                        && identity.name.trim() == settings->name.trim())
+                    {
+                        externalIndex = identity.index;
+                        wasEnabled = identity.enabled;
+                        break;
+                    }
+
+            if (externalIndex < 0)
+            {
+                addWarning ("skipped: incompatible plugin - no external \""
+                            + settings->vendor + " / " + settings->name
+                            + "\" in target track " + juce::String (targetTrackIndex + 1));
+                clearLastError();
+                return true;
+            }
+
+            const bool hasTransferable = settings->state.isNotEmpty()
+                                         || settings->enabled.has_value()
+                                         || settings->sourceExact;
+
+            if (! hasTransferable)
+            {
+                addWarning ("skipped: incompatible - no transferable settings for external \""
+                            + settings->vendor + " / " + settings->name + "\"");
+                clearLastError();
+                return true;
+            }
+
+            auto blocksEqual = [] (const juce::MemoryBlock& a, const juce::MemoryBlock& b)
+            {
+                return a.getSize() == b.getSize()
+                       && (a.getSize() == 0
+                           || std::memcmp (a.getData(), b.getData(), a.getSize()) == 0);
+            };
+
+            beginSettingsTransaction();
+            juce::String failure;
+
+            if (settings->state.isNotEmpty())
+            {
+                juce::MemoryBlock stateBytes;
+                juce::String stateError;
+
+                if (! mixrecipe::decodePluginStateBase64 (settings->state, stateBytes,
+                                                          stateError))
+                {
+                    error = lastError = stateError;
+                    return false;
+                }
+
+                juce::MemoryBlock oldState;
+                juce::String readError;
+                const bool haveOldState = getExternalPluginState (targetTrackIndex,
+                                                                   externalIndex, oldState,
+                                                                   readError);
+
+                if (! haveOldState || ! blocksEqual (oldState, stateBytes))
+                {
+                    juce::String stateApplyError;
+
+                    if (! setExternalPluginState (targetTrackIndex, externalIndex,
+                                                  stateBytes, stateApplyError,
+                                                  /*persist*/ false))
+                    {
+                        failure = stateApplyError;
+                    }
+                    else
+                    {
+                        mutated = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (failure.isEmpty() && (settings->enabled.has_value()
+                                      || settings->sourceExact))
+            {
+                const bool targetEnabled = settings->enabled.value_or (true);
+
+                if (wasEnabled != targetEnabled)
+                {
+                    juce::String enabledError;
+
+                    if (! setPluginEnabled (targetTrackIndex, externalIndex, targetEnabled,
+                                            enabledError, false))
+                    {
+                        addWarning ("warning: could not set enabled: " + enabledError);
+                    }
+                    else
+                    {
+                        mutated = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (failure.isNotEmpty())
+            {
+                rollback();
+                error = lastError = failure;
+                return false;
+            }
+        }
+
+        if (changed)
+        {
+            if (edit != nullptr)
+                edit->restartPlayback();
+
+            if (persist)
+            {
+                if (! save())
+                {
+                    error = lastError;
+                    return false;
+                }
+            }
+
+            notifyChanged();
+        }
+
+        undoGuard.reset();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyChainToTrack (int sourceMarkerId,
+                                     const plugintransfer::ScopeAddress& sourceScope,
+                                     int targetTrackIndex, juce::String& error,
+                                     juce::StringArray* warnings, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (targetTrackIndex < 0 || targetTrackIndex >= getNumAudioTracks())
+        {
+            error = lastError = "No such target track.";
+            return false;
+        }
+
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        if (! sourceRecipe.pluginsExact)
+        {
+            error = lastError = "The source chain is sparse (pluginsExact is false); "
+                                "copy a chain only from a full snapshot.";
+            return false;
+        }
+
+        juce::String chainError;
+        const auto chain = plugintransfer::extractChain (sourceRecipe, sourceScope,
+                                                         &chainError);
+
+        if (! chain.has_value())
+        {
+            error = lastError = chainError.isNotEmpty()
+                                    ? chainError
+                                    : juce::String ("Could not extract the source chain.");
+            return false;
+        }
+
+        auto findKnownDescription = [this] (const juce::String& vendor,
+                                            const juce::String& name)
+            -> std::optional<juce::PluginDescription>
+        {
+            if (edit == nullptr)
+                return std::nullopt;
+
+            for (auto& d : edit->engine.getPluginManager().knownPluginList.getTypes())
+                if (d.manufacturerName.trim() == vendor.trim()
+                    && d.name.trim() == name.trim())
+                    return d;
+
+            return std::nullopt;
+        };
+
+        // Build the desired chains, validating every external plugin BEFORE any
+        // mutation (a required missing plugin fails with nothing changed).
+        struct DesiredBuiltin
+        {
+            int refIndex = -1;
+            mixrecipe::PluginRef ref;
+            bool matched = false;
+            bool insert = false;
+        };
+        struct DesiredExternal
+        {
+            int refIndex = -1;
+            mixrecipe::PluginRef ref;
+            juce::PluginDescription description;
+            bool matched = false;
+            bool insert = false;
+        };
+
+        std::vector<DesiredBuiltin> desiredBuiltins;
+        std::vector<DesiredExternal> desiredExternals;
+
+        for (int i = 0; i < (int) chain->size(); ++i)
+        {
+            auto ref = chain->at ((size_t) i);
+
+            if (ref.isBuiltin())
+            {
+                desiredBuiltins.push_back ({ i, ref, false, false });
+                continue;
+            }
+
+            const auto description = findKnownDescription (ref.vendor, ref.name);
+
+            if (description.has_value() && description->isInstrument)
+            {
+                addWarning ("skipped: instrument \"" + ref.vendor + " / " + ref.name
+                            + "\" is not transferred (the target instrument is preserved)");
+                continue;
+            }
+
+            if (description.has_value())
+            {
+                desiredExternals.push_back ({ i, ref, *description, false, false });
+                continue;
+            }
+
+            if (ref.optional)
+            {
+                addWarning ("skipped: external plugin \"" + ref.vendor + " / " + ref.name
+                            + "\" is not in the known-plugin list");
+                continue;
+            }
+
+            error = lastError = "plugin \"" + ref.vendor + " / " + ref.name
+                                + "\" is not in the known-plugin list.";
+            return false;
+        }
+
+        std::stable_sort (desiredExternals.begin(), desiredExternals.end(),
+                          [] (const DesiredExternal& a, const DesiredExternal& b)
+                          {
+                              return a.ref.ordinal.value < b.ref.ordinal.value;
+                          });
+
+        if (desiredBuiltins.empty() && desiredExternals.empty())
+        {
+            addWarning ("skipped: no copyable plugins in the source chain");
+            clearLastError();
+            return true;
+        }
+
+        // Snapshot the target's EFFECT chain (never its instrument / synth plugins).
+        auto* targetTrack = getTrack (targetTrackIndex);
+        std::vector<int> synthExternalIndices;
+        int externalCounter = 0;
+
+        if (targetTrack != nullptr)
+        {
+            for (auto* plugin : targetTrack->pluginList)
+            {
+                auto* external = dynamic_cast<te::ExternalPlugin*> (plugin);
+
+                if (external == nullptr)
+                    continue;
+
+                if (plugin->isSynth() || external->desc.isInstrument)
+                    synthExternalIndices.push_back (externalCounter);
+
+                ++externalCounter;
+            }
+        }
+
+        auto isSynthExternalIndex = [&synthExternalIndices] (int index)
+        {
+            return std::find (synthExternalIndices.begin(), synthExternalIndices.end(),
+                              index)
+                   != synthExternalIndices.end();
+        };
+
+        const auto allCurrentExternal = getTrackPlugins (targetTrackIndex);
+        std::vector<Session::PluginIdentity> currentExternals;
+
+        for (auto& identity : allCurrentExternal)
+            if (! isSynthExternalIndex (identity.index))
+                currentExternals.push_back (identity);
+
+        const auto currentBuiltins = getTrackBuiltinPlugins (targetTrackIndex);
+
+        // Exact matching (same rules as MixRecipeApply's exact chain planner).
+        std::vector<bool> builtinUsed (currentBuiltins.size(), false);
+
+        for (auto& desired : desiredBuiltins)
+        {
+            int found = -1;
+
+            for (int k = 0; k < (int) currentBuiltins.size(); ++k)
+                if (! builtinUsed[(size_t) k]
+                    && currentBuiltins[(size_t) k].typeId == desired.ref.builtin)
+                {
+                    found = k;
+                    break;
+                }
+
+            if (found >= 0)
+            {
+                builtinUsed[(size_t) found] = true;
+                desired.matched = true;
+            }
+            else
+            {
+                desired.insert = true;
+            }
+        }
+
+        std::vector<int> removeBuiltinIndices;
+
+        for (int k = 0; k < (int) currentBuiltins.size(); ++k)
+            if (! builtinUsed[(size_t) k])
+                removeBuiltinIndices.push_back (currentBuiltins[(size_t) k].pluginIndex);
+
+        std::sort (removeBuiltinIndices.rbegin(), removeBuiltinIndices.rend());
+
+        std::vector<bool> externalUsed (currentExternals.size(), false);
+
+        for (auto& desired : desiredExternals)
+        {
+            const int found = mixrecipe::selectExactExternalIndex (currentExternals,
+                                                                   externalUsed,
+                                                                   desired.ref);
+
+            if (found >= 0)
+            {
+                externalUsed[(size_t) found] = true;
+                desired.matched = true;
+            }
+            else
+            {
+                desired.insert = true;
+            }
+        }
+
+        std::vector<int> removeExternalIndices;
+
+        for (int k = 0; k < (int) currentExternals.size(); ++k)
+            if (! externalUsed[(size_t) k])
+                removeExternalIndices.push_back (currentExternals[(size_t) k].index);
+
+        std::sort (removeExternalIndices.rbegin(), removeExternalIndices.rend());
+
+        bool changed = false;
+        bool mutated = false;
+        juce::String failure;
+
+        edit->getUndoManager().beginNewTransaction ("Apply plugin chain");
+        const juce::ScopedValueSetter<int> undoGuard (undoTransactionOverrideDepth,
+                                                      undoTransactionOverrideDepth + 1);
+
+        {
+            ScopedWriteSuppression suppression (*this);
+
+            // 1) Remove only the extra EFFECT plugins (the instrument is preserved).
+            for (int index : removeExternalIndices)
+            {
+                if (! removePlugin (targetTrackIndex, index))
+                {
+                    failure = lastError.isNotEmpty() ? lastError
+                                                     : juce::String ("Could not remove plugin.");
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            for (int index : removeBuiltinIndices)
+            {
+                if (failure.isNotEmpty())
+                    break;
+
+                juce::String removeError;
+
+                if (! removeBuiltinPlugin (targetTrackIndex, index, removeError))
+                {
+                    failure = removeError;
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            // 2) Insert missing built-ins.
+            for (auto& desired : desiredBuiltins)
+            {
+                if (failure.isNotEmpty())
+                    break;
+
+                if (! desired.insert)
+                    continue;
+
+                juce::String insertError;
+
+                if (! insertBuiltinPlugin (targetTrackIndex, desired.ref.builtin,
+                                           insertError))
+                {
+                    failure = insertError;
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            // 3) Insert missing externals (positional; ordinal adjusted past the
+            //    preserved instrument external plugins). LIMITATION: this assumes the
+            //    instrument's external plugin(s) sit BEFORE the effects in the track's
+            //    external chain (the Tracktion/studio convention: instruments first).
+            //    A track with an external instrument positioned after FX would need
+            //    ordinal remapping per position.
+            const int synthCount = (int) synthExternalIndices.size();
+
+            for (auto& desired : desiredExternals)
+            {
+                if (failure.isNotEmpty())
+                    break;
+
+                if (! desired.insert)
+                    continue;
+
+                const int ordinal = juce::jmax (0, desired.ref.ordinal.value + synthCount);
+
+                if (! insertPluginAtExternalOrdinal (targetTrackIndex,
+                                                     desired.description, ordinal))
+                {
+                    failure = lastError.isNotEmpty()
+                                  ? lastError
+                                  : juce::String ("Could not insert external plugin.");
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            if (failure.isNotEmpty())
+            {
+                // Roll back the whole partial apply (one undo transaction) and do
+                // NOT save anything on failure.
+                if (mutated)
+                {
+                    edit->getUndoManager().undo();
+                    edit->restartPlayback();
+                }
+
+                changed = false;
+            }
+            else
+            {
+                // 4) Params / state / enabled on the final chains (matched instances
+                //    are reused in place — no re-creation, state preserved).
+                const auto finalBuiltins = getTrackBuiltinPlugins (targetTrackIndex);
+                std::map<juce::String, std::vector<int>> builtinQueue;
+
+                for (auto& info : finalBuiltins)
+                    builtinQueue[info.typeId].push_back (info.pluginIndex);
+
+                for (auto& desired : desiredBuiltins)
+                {
+                    auto& queue = builtinQueue[desired.ref.builtin];
+
+                    if (queue.empty())
+                    {
+                        failure = "The built-in \"" + desired.ref.builtin
+                                  + "\" disappeared from the target track.";
+                        break;
+                    }
+
+                    const int builtinIndex = queue.front();
+                    queue.erase (queue.begin());
+                    bool currentEnabled = true;
+
+                    for (auto& info : finalBuiltins)
+                        if (info.pluginIndex == builtinIndex)
+                        {
+                            currentEnabled = info.enabled;
+                            break;
+                        }
+
+                    for (auto& [paramId, value] : desired.ref.params)
+                    {
+                        const auto catalogue = getBuiltinPluginParameters (
+                            targetTrackIndex, builtinIndex);
+                        const Session::BuiltinParameterInfo* info = nullptr;
+
+                        for (auto& candidate : catalogue)
+                            if (candidate.paramID.equalsIgnoreCase (paramId)
+                                || candidate.name.equalsIgnoreCase (paramId))
+                            {
+                                info = &candidate;
+                                break;
+                            }
+
+                        if (info != nullptr)
+                        {
+                            const auto clamped = juce::jlimit (info->minValue,
+                                                               info->maxValue,
+                                                               (float) value);
+
+                            if (info->currentValue == clamped)
+                                continue;
+                        }
+
+                        juce::String paramError;
+
+                        if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex,
+                                                         paramId, (float) value,
+                                                         paramError, false, false))
+                        {
+                            failure = paramError;
+                            break;
+                        }
+
+                        mutated = true;
+                        changed = true;
+                    }
+
+                    if (failure.isNotEmpty())
+                        break;
+
+                    const bool targetEnabled = desired.ref.enabled.value_or (true);
+
+                    if (currentEnabled != targetEnabled)
+                    {
+                        juce::String enabledError;
+
+                        if (! setBuiltinPluginEnabled (targetTrackIndex, builtinIndex,
+                                                       targetEnabled, enabledError,
+                                                       false))
+                            addWarning ("warning: could not set enabled: " + enabledError);
+                        else
+                        {
+                            mutated = true;
+                            changed = true;
+                        }
+                    }
+                }
+
+                if (failure.isEmpty())
+                {
+                    const auto allFinalExternal = getTrackPlugins (targetTrackIndex);
+                    std::vector<Session::PluginIdentity> finalExternals;
+
+                    for (auto& identity : allFinalExternal)
+                        if (! isSynthExternalIndex (identity.index))
+                            finalExternals.push_back (identity);
+
+                    std::vector<bool> finalUsed (finalExternals.size(), false);
+
+                    for (auto& desired : desiredExternals)
+                    {
+                        const int found = mixrecipe::selectExactExternalIndex (
+                            finalExternals, finalUsed, desired.ref);
+
+                        if (found < 0)
+                        {
+                            failure = "The external plugin \"" + desired.ref.vendor
+                                      + " / " + desired.ref.name
+                                      + "\" disappeared from the target track.";
+                            break;
+                        }
+
+                        finalUsed[(size_t) found] = true;
+                        const auto& identity = finalExternals[(size_t) found];
+                        const int actualIndex = identity.index;
+
+                        if (desired.ref.state.isNotEmpty())
+                        {
+                            juce::MemoryBlock stateBytes;
+                            juce::String stateError;
+
+                            if (! mixrecipe::decodePluginStateBase64 (desired.ref.state,
+                                                                      stateBytes,
+                                                                      stateError))
+                            {
+                                failure = stateError;
+                                break;
+                            }
+
+                            juce::MemoryBlock currentState;
+                            juce::String readError;
+                            const bool haveCurrent = getExternalPluginState (
+                                targetTrackIndex, actualIndex, currentState, readError);
+
+                            if (! haveCurrent || currentState != stateBytes)
+                            {
+                                juce::String stateApplyError;
+
+                                if (! setExternalPluginState (targetTrackIndex, actualIndex,
+                                                              stateBytes, stateApplyError,
+                                                              false))
+                                {
+                                    failure = stateApplyError;
+                                    break;
+                                }
+
+                                mutated = true;
+                                changed = true;
+                            }
+                        }
+
+                        const bool targetEnabled = desired.ref.enabled.value_or (true);
+
+                        if (identity.enabled != targetEnabled)
+                        {
+                            juce::String enabledError;
+
+                            if (! setPluginEnabled (targetTrackIndex, actualIndex,
+                                                    targetEnabled, enabledError, false))
+                                addWarning ("warning: could not set enabled: "
+                                            + enabledError);
+                            else
+                            {
+                                mutated = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+
+                if (failure.isNotEmpty() && mutated)
+                {
+                    edit->getUndoManager().undo();
+                    edit->restartPlayback();
+                    changed = false;
+                }
+            }
+        }
+
+        if (failure.isNotEmpty())
+        {
+            // NEVER save a failed/partial chain transfer.
+            error = lastError = failure;
+            return false;
+        }
+
+        if (changed)
+        {
+            if (persist)
+            {
+                if (! save())
+                {
+                    error = lastError;
+                    return false;
+                }
+            }
+
+            notifyChanged();
+        }
+
+        clearLastError();
+        return true;
+    }
+
     juce::String Session::getMixSceneRecipeJson (int markerId) const
     {
         const auto scenes = readMixScenesMap();
@@ -3630,7 +4965,8 @@ namespace rrs
     }
 
     bool Session::captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
-                                               juce::StringArray* warnings) const
+                                               juce::StringArray* warnings,
+                                               const CaptureOptions& options) const
     {
         outJson.clear();
         error.clear();
@@ -3672,6 +5008,9 @@ namespace rrs
             reference.name = name;
             reference.ordinal = identity.index;
             reference.optional = true;
+
+            if (! identity.enabled)
+                reference.enabled = false;
 
             juce::MemoryBlock state;
             juce::String stateError;
@@ -3741,6 +5080,9 @@ namespace rrs
                 mixrecipe::PluginRef reference;
                 reference.builtin = builtin.typeId;
 
+                if (! builtin.enabled)
+                    reference.enabled = false;
+
                 for (auto& parameter : getBuiltinPluginParameters (i, builtin.pluginIndex))
                     if (parameter.paramID.isNotEmpty())
                         reference.params.emplace_back (parameter.paramID,
@@ -3796,6 +5138,9 @@ namespace rrs
                     mixrecipe::PluginRef reference;
                     reference.builtin = builtin.typeId;
 
+                    if (! builtin.enabled)
+                        reference.enabled = false;
+
                     for (auto& parameter : getBuiltinPluginParameters (info.returnTrackIndex,
                                                                         builtin.pluginIndex))
                         if (parameter.paramID.isNotEmpty())
@@ -3837,6 +5182,9 @@ namespace rrs
             mixrecipe::PluginRef reference;
             reference.builtin = builtin.typeId;
 
+            if (! builtin.enabled)
+                reference.enabled = false;
+
             for (auto& parameter : getMasterBuiltinPluginParameters (builtin.pluginIndex))
                 if (parameter.paramID.isNotEmpty())
                     reference.params.emplace_back (parameter.paramID,
@@ -3855,11 +5203,49 @@ namespace rrs
             for (auto& clipInfo : getClips (trackIndex))
             {
                 const auto clipIndex = clipInfo.clipIndex;
+                auto* audioClip = audioClipAt (trackIndex, clipIndex);
 
-                if (audioClipAt (trackIndex, clipIndex) == nullptr)
+                if (audioClip == nullptr)
                     continue;
 
                 const auto clipId = getClipId (trackIndex, clipIndex);
+
+                if (options.fullChains)
+                {
+                    // v3 exact snapshot: clipEdits only for clips whose gain/pan/
+                    // source offset/pitch differ from the defaults.
+                    const auto gain = (double) audioClip->getGainDB();
+                    const auto pan = (double) audioClip->getPan();
+                    const auto offset = audioClip->getPosition().offset.inSeconds();
+                    const auto pitch = (double) audioClip->getPitchChange();
+
+                    if (std::abs (gain) > 1.0e-4 || std::abs (pan) > 1.0e-4
+                        || std::abs (offset) > 1.0e-6 || std::abs (pitch) > 1.0e-4)
+                    {
+                        mixrecipe::ClipEditEntry edit;
+                        edit.trackIndex = trackIndex + 1;
+                        edit.clipId = clipId;
+                        edit.optional = true;
+
+                        if (std::abs (gain) > 1.0e-4)
+                            edit.gainDb = juce::jlimit (mixrecipe::minGainDb,
+                                                       mixrecipe::maxGainDb, gain);
+
+                        if (std::abs (pan) > 1.0e-4)
+                            edit.pan = juce::jlimit (mixrecipe::minPan, mixrecipe::maxPan,
+                                                     pan);
+
+                        if (std::abs (offset) > 1.0e-6)
+                            edit.offsetSeconds = juce::jmax (0.0, offset);
+
+                        if (std::abs (pitch) > 1.0e-4)
+                            edit.pitchSemitones = juce::jlimit (mixrecipe::minPitchSemitones,
+                                                                mixrecipe::maxPitchSemitones,
+                                                                pitch);
+
+                        recipe.clipEdits.push_back (std::move (edit));
+                    }
+                }
 
                 if (clipId.isEmpty())
                 {
@@ -3878,6 +5264,9 @@ namespace rrs
                     // like a captured external clip plugin: a missing clip must be a
                     // warning in apply, never a dead recipe/render.
                     reference.optional = true;
+
+                    if (! builtin.enabled)
+                        reference.enabled = false;
 
                     for (auto& parameter : getClipBuiltinPluginParameters (
                              trackIndex, clipIndex, builtin.pluginIndex))
@@ -3904,12 +5293,16 @@ namespace rrs
             }
         }
 
+        if (options.fullChains)
+            recipe.pluginsExact = true;
+
         outJson = mixrecipe::toJson (recipe);
         return true;
     }
 
     bool Session::applyMixRecipeJsonToSession (const juce::String& recipeJson,
-                                               juce::String& error, bool persist)
+                                               juce::String& error, bool persist,
+                                               juce::StringArray* warnings)
     {
         error.clear();
 
@@ -3931,6 +5324,10 @@ namespace rrs
         PluginHost host (audio.engine());
         const auto outcome = mixrecipe::apply (*this, recipe, host, { persist });
 
+        for (auto& warning : outcome.warnings)
+            if (warnings != nullptr)
+                warnings->add (warning);
+
         if (! outcome.ok)
         {
             error = lastError = outcome.errors.joinIntoString ("\n");
@@ -3941,7 +5338,8 @@ namespace rrs
         return true;
     }
 
-    bool Session::applyMixSceneToSession (int markerId, juce::String& error, bool persist)
+    bool Session::applyMixSceneToSession (int markerId, juce::String& error, bool persist,
+                                          juce::StringArray* warnings)
     {
         error.clear();
 
@@ -3953,7 +5351,7 @@ namespace rrs
             return false;
         }
 
-        return applyMixRecipeJsonToSession (recipeJson, error, persist);
+        return applyMixRecipeJsonToSession (recipeJson, error, persist, warnings);
     }
 
     juce::String Session::markerAuditSignature() const
@@ -4090,7 +5488,7 @@ namespace rrs
         if (configureTracks())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::isTrackInputChannelAvailable (int trackIndex) const
@@ -4235,7 +5633,7 @@ namespace rrs
             return false;
         }
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -4311,7 +5709,7 @@ namespace rrs
             monitoringEnabled = false;
             monitoringMode = MonitoringMode::console;
             refreshMonitorMix();
-            sendChangeMessage();
+            notifyChanged();
             return false;
         }
 
@@ -4339,7 +5737,7 @@ namespace rrs
                     monitoringEnabled = false;
                     monitoringMode = MonitoringMode::console;
                     refreshMonitorMix();
-                    sendChangeMessage();
+                    notifyChanged();
                     return false;
                 }
         }
@@ -4365,7 +5763,7 @@ namespace rrs
         }
 
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -4751,7 +6149,7 @@ namespace rrs
         writeConcertRecordingNotes();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -4856,7 +6254,7 @@ namespace rrs
         }
 
         if (created)
-            sendChangeMessage();
+            notifyChanged();
 
         return created;
     }
@@ -5181,7 +6579,7 @@ namespace rrs
             concertRestartPending = false;
             removeConcertRecordingNamer();
             restoreConcertRecordingFormat();
-            sendChangeMessage();
+            notifyChanged();
             return;
         }
 
@@ -5283,7 +6681,7 @@ namespace rrs
         concertSettling = false;
         removeConcertRecordingNamer();
         restoreConcertRecordingFormat();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::restartConcertTake()
@@ -5536,9 +6934,7 @@ namespace rrs
             return;
 
         // A clip edit changes the graph; rebuild it, persist, and notify the UI.
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
     }
 
     std::vector<Session::ClipInfo> Session::getClips (int trackIndex) const
@@ -5599,6 +6995,9 @@ namespace rrs
             info.isWave = true;
             info.fadeInSeconds = audioClip->getFadeIn().inSeconds();
             info.fadeOutSeconds = audioClip->getFadeOut().inSeconds();
+            info.gainDb = audioClip->getGainDB();
+            info.pan = audioClip->getPan();
+            info.pitchSemitones = audioClip->getPitchChange();
         }
 
         // Epic 8 phase 2: expose the source file so the UI can draw a waveform
@@ -6001,6 +7400,154 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction (shouldMute ? "Mute clip" : "Unmute clip");
         clip->setMuted (shouldMute);
         afterClipEdit();
+        return true;
+    }
+
+    //==============================================================================
+    // P1-1 clip edits (v3 clipEdits[]): gain / pan / source offset / pitch.
+    float Session::getClipGainDb (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getGainDB() : 0.0f;
+    }
+
+    bool Session::setClipGainDb (int trackIndex, int clipIndex, float db, bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (db))
+            return false;
+
+        const auto clamped = juce::jlimit (-60.0f, 12.0f, db);
+
+        if (std::abs (clip->getGainDB() - clamped) < 1.0e-5f)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip gain");
+        clip->setGainDB (clamped);
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+        else
+        {
+            if (edit != nullptr)
+                edit->restartPlayback();
+
+            notifyChanged();
+        }
+
+        return true;
+    }
+
+    float Session::getClipPan (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getPan() : 0.0f;
+    }
+
+    bool Session::setClipPan (int trackIndex, int clipIndex, float panValue, bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (panValue))
+            return false;
+
+        const auto clamped = juce::jlimit (-1.0f, 1.0f, panValue);
+
+        if (std::abs (clip->getPan() - clamped) < 1.0e-5f)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip pan");
+        clip->setPan (clamped);
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+        else
+        {
+            if (edit != nullptr)
+                edit->restartPlayback();
+
+            notifyChanged();
+        }
+
+        return true;
+    }
+
+    double Session::getClipOffsetSeconds (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getPosition().offset.inSeconds() : 0.0;
+    }
+
+    bool Session::setClipOffsetSeconds (int trackIndex, int clipIndex, double seconds,
+                                        bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (seconds))
+            return false;
+
+        const auto clamped = juce::jmax (0.0, seconds);
+
+        if (std::abs (clip->getPosition().offset.inSeconds() - clamped) < 1.0e-9)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip offset");
+        clip->setOffset (te::TimeDuration::fromSeconds (clamped));
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+        else
+        {
+            if (edit != nullptr)
+                edit->restartPlayback();
+
+            notifyChanged();
+        }
+
+        return true;
+    }
+
+    float Session::getClipPitchSemitones (int trackIndex, int clipIndex) const
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        return clip != nullptr ? clip->getPitchChange() : 0.0f;
+    }
+
+    bool Session::setClipPitchSemitones (int trackIndex, int clipIndex, float semitones,
+                                         bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+
+        if (edit == nullptr || clip == nullptr || ! std::isfinite (semitones))
+            return false;
+
+        const auto clamped = juce::jlimit (-24.0f, 24.0f, semitones);
+
+        if (std::abs (clip->getPitchChange() - clamped) < 1.0e-5f)
+            return true;
+
+        edit->getUndoManager().beginNewTransaction ("Clip pitch");
+        clip->setPitchChange (clamped);
+
+        if (persist)
+            afterClipEdit();
+        else if (isWriteSuppressed())
+            notifyChanged();
+        else
+        {
+            if (edit != nullptr)
+                edit->restartPlayback();
+
+            notifyChanged();
+        }
+
         return true;
     }
 
@@ -6418,7 +7965,7 @@ namespace rrs
         writeMarkerAuditCopy();
         syncMixSceneAuditFiles();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6445,7 +7992,7 @@ namespace rrs
         save();
         writeMarkerAuditCopy();
         syncMixSceneAuditFiles();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6708,7 +8255,7 @@ namespace rrs
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
             volume->setVolumeDb (juce::jlimit (-100.0f, 12.0f, db));
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -6732,7 +8279,7 @@ namespace rrs
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -6762,7 +8309,7 @@ namespace rrs
 
         const bool derived = ! soloBypassForRender && hasSoloedTrack() && ! track->isSolo (false);
         track->setMute (shouldMute || derived);
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6833,7 +8380,7 @@ namespace rrs
 
         // Recompute the LISTENING mutes for every track (solo silences the rest).
         setSoloBypassForRender (soloBypassForRender);
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6957,7 +8504,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         lastError.clear();
@@ -6990,7 +8537,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         lastError.clear();
@@ -7083,7 +8630,7 @@ namespace rrs
         if (persist)
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         lastError.clear();
         return true;
     }
@@ -7140,7 +8687,7 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -7182,7 +8729,7 @@ namespace rrs
         masterGainDb = juce::jlimit (-100.0f, 12.0f, db);
         applyMasterGain();
         storeMasterState();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -7199,7 +8746,7 @@ namespace rrs
         if (auto volume = edit->getMasterVolumePlugin())
         {
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -7223,7 +8770,7 @@ namespace rrs
         masterMuted = shouldMute;
         applyMasterGain();
         storeMasterState();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -7454,7 +9001,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName });
+                                     external->desc.pluginFormatName, isPluginEnabledForData (*external) });
 
         return plugins;
     }
@@ -7480,7 +9027,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName });
+                                     external->desc.pluginFormatName, isPluginEnabledForData (*external) });
         }
 
         return plugins;
@@ -7620,14 +9167,14 @@ namespace rrs
             return true;   // equal bytes: no undo step, no save, no change message
         }
 
-        edit->getUndoManager().beginNewTransaction ("Set external plugin state");
+        beginUndoTransaction ("Set external plugin state");
         edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
             *this, false, trackIndex, track->itemID, external->itemID, current, state));
 
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         clearLastError();
@@ -7689,14 +9236,14 @@ namespace rrs
             return true;
         }
 
-        edit->getUndoManager().beginNewTransaction ("Set master plugin state");
+        beginUndoTransaction ("Set master plugin state");
         edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
             *this, true, -1, te::EditItemID(), external->itemID, current, state));
 
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         clearLastError();
@@ -7800,7 +9347,7 @@ namespace rrs
             }
         }
 
-        edit->getUndoManager().beginNewTransaction ("Insert master plugin");
+        beginUndoTransaction ("Insert master plugin");
         list.insertPlugin (plugin, insertIndex, nullptr);
 
         bool present = false;
@@ -7819,9 +9366,7 @@ namespace rrs
             return false;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -7904,7 +9449,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size() });
+                                      (int) builtins.size(), isPluginEnabledForData (*plugin) });
         }
 
         return builtins;
@@ -7970,12 +9515,10 @@ namespace rrs
         }
 
         // Exactly ONE undo step for the insert (the plugin's state joins the track's).
-        edit->getUndoManager().beginNewTransaction ("Insert built-in effect");
+        beginUndoTransaction ("Insert built-in effect");
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -8010,12 +9553,10 @@ namespace rrs
         }
 
         // ONE undo step: the plugin's state leaves the track's ValueTree.
-        edit->getUndoManager().beginNewTransaction ("Remove built-in effect");
+        beginUndoTransaction ("Remove built-in effect");
         plugin->deleteFromParent();
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -8104,7 +9645,7 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        edit->getUndoManager().beginNewTransaction (transactionName);
+        beginUndoTransaction (transactionName);
         builtinGestureActive = true;
     }
 
@@ -8123,7 +9664,7 @@ namespace rrs
 
         builtinGestureDirty = false;
         save();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::setBuiltinPluginParameter (int trackIndex, int pluginIndex,
@@ -8167,7 +9708,7 @@ namespace rrs
             const bool inGesture = joinGesture && builtinGestureActive;
 
             if (! inGesture)
-                edit->getUndoManager().beginNewTransaction ("Set built-in effect parameter");
+                beginUndoTransaction ("Set built-in effect parameter");
 
             edit->getUndoManager().perform (new BuiltinParameterUndoAction (
                 *this, false, trackIndex, pluginIndex, parameter->paramID, oldValue, clamped));
@@ -8179,7 +9720,7 @@ namespace rrs
             else if (persist)
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
 
             lastError.clear();
@@ -8205,7 +9746,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size() });
+                                      (int) builtins.size(), isPluginEnabledForData (*plugin) });
         }
 
         return builtins;
@@ -8268,14 +9809,123 @@ namespace rrs
             ++insertIndex;
         }
 
-        edit->getUndoManager().beginNewTransaction ("Insert master built-in effect");
+        beginUndoTransaction ("Insert master built-in effect");
         list.insertPlugin (plugin, insertIndex, nullptr);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
+    }
+
+    bool Session::removeMasterPlugin (int pluginIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* external = masterExternalPluginAt (*edit, pluginIndex);
+
+        if (external == nullptr)
+        {
+            error = "No such master plugin.";
+            lastError = error;
+            return false;
+        }
+
+        // Never remove the protection/level nodes: the external lookup already
+        // skips rrsMonitorLimiter and LevelMeterPlugin; this is a belt-and-braces
+        // guard in case that list ever changes.
+        const auto type = external->getPluginType();
+
+        if (type == MonitorLimiterPlugin::xmlTypeName
+            || type == te::LevelMeterPlugin::xmlTypeName)
+        {
+            error = "The monitor limiter and level meter cannot be removed.";
+            lastError = error;
+            return false;
+        }
+
+        releaseEmbeddedEditorIfOwnedBy (*external);
+        beginUndoTransaction ("Remove master plugin");
+        external->deleteFromParent();
+
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::removeMasterBuiltinPlugin (int builtinIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* plugin = builtinEffectInList (edit->getMasterPluginList(), builtinIndex);
+
+        if (plugin == nullptr)
+        {
+            error = "No such master built-in effect.";
+            lastError = error;
+            return false;
+        }
+
+        beginUndoTransaction ("Remove master built-in effect");
+        plugin->deleteFromParent();
+
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    int Session::reinitialiseMissingExternalPlugins()
+    {
+        if (edit == nullptr)
+            return 0;
+
+        // No known plugins at all: a re-init would just fail again; wait for a scan.
+        if (edit->engine.getPluginManager().knownPluginList.getNumTypes() <= 0)
+            return 0;
+
+        int recovered = 0;
+        std::vector<te::EditItemID> tried;
+
+        for (auto* plugin : te::getAllPlugins (*edit, true))
+        {
+            auto* external = dynamic_cast<te::ExternalPlugin*> (plugin);
+
+            if (external == nullptr)
+                continue;
+
+            if (! external->isMissing() && external->getLoadError().isEmpty())
+                continue;
+
+            if (std::find (tried.begin(), tried.end(), external->itemID) != tried.end())
+                continue;
+
+            tried.push_back (external->itemID);
+            external->forceFullReinitialise();
+
+            if (! external->isMissing() && external->getAudioPluginInstance() != nullptr)
+                ++recovered;
+        }
+
+        if (recovered > 0)
+        {
+            edit->restartPlayback();
+            notifyChanged();
+        }
+
+        return recovered;
     }
 
     bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
@@ -8328,7 +9978,7 @@ namespace rrs
             if (persist)
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
 
             lastError.clear();
@@ -8387,7 +10037,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName });
+                                     external->desc.pluginFormatName, isPluginEnabledForData (*external) });
 
         return plugins;
     }
@@ -8517,9 +10167,7 @@ namespace rrs
             return false;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -8548,9 +10196,7 @@ namespace rrs
         releaseEmbeddedEditorIfOwnedBy (*external);
         external->deleteFromParent();
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -8670,7 +10316,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         clearLastError();
@@ -8935,7 +10581,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size() });
+                                      (int) builtins.size(), isPluginEnabledForData (*plugin) });
         }
 
         return builtins;
@@ -9003,9 +10649,7 @@ namespace rrs
             return false;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -9034,9 +10678,7 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction ("Remove clip built-in effect");
         plugin->deleteFromParent();
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -9097,7 +10739,7 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        edit->getUndoManager().beginNewTransaction (transactionName);
+        beginUndoTransaction (transactionName);
         clipBuiltinGestureActive = true;
     }
 
@@ -9116,7 +10758,381 @@ namespace rrs
 
         clipBuiltinGestureDirty = false;
         save();
-        sendChangeMessage();
+        notifyChanged();
+    }
+
+    bool Session::isPluginEnabledForData (const tracktion::Plugin& plugin) const
+    {
+        for (auto& id : monitoringBypassIds)
+            if (id == plugin.itemID)
+                return true;
+
+        return plugin.isEnabled();
+    }
+
+    bool Session::setPluginEnabledInternal (tracktion::Plugin* plugin, bool shouldBeEnabled,
+                                            const juce::String& transactionName, bool persist,
+                                            juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr || plugin == nullptr)
+        {
+            error = lastError = "No such plugin.";
+            return false;
+        }
+
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
+        if (plugin->isEnabled() == shouldBeEnabled)
+        {
+            clearLastError();
+            return true;   // equal value: no undo step, no save, no change
+        }
+
+        if (! shouldBeEnabled && ! plugin->canBeDisabled())
+        {
+            error = lastError = "This plugin cannot be disabled.";
+            return false;
+        }
+
+        beginUndoTransaction (transactionName);
+        plugin->setEnabled (shouldBeEnabled);
+
+        if (plugin->isEnabled() != shouldBeEnabled)
+        {
+            error = lastError = "The plugin refused the bypass change.";
+            return false;
+        }
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::setPluginEnabled (int trackIndex, int pluginIndex, bool shouldBeEnabled,
+                                    juce::String& error, bool persist)
+    {
+        auto* track = getTrack (trackIndex);
+        auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = lastError = "No such plugin.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (external, shouldBeEnabled, "Bypass plugin", persist,
+                                         error);
+    }
+
+    bool Session::setBuiltinPluginEnabled (int trackIndex, int builtinIndex,
+                                           bool shouldBeEnabled, juce::String& error,
+                                           bool persist)
+    {
+        auto* track = getTrack (trackIndex);
+        auto* plugin = track != nullptr ? builtinEffectAt (*track, builtinIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such built-in effect.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled, "Bypass built-in effect",
+                                         persist, error);
+    }
+
+    bool Session::setMasterPluginEnabled (int pluginIndex, bool shouldBeEnabled,
+                                          juce::String& error, bool persist)
+    {
+        auto* plugin = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled, "Bypass master plugin",
+                                         persist, error);
+    }
+
+    bool Session::setMasterBuiltinPluginEnabled (int builtinIndex, bool shouldBeEnabled,
+                                                 juce::String& error, bool persist)
+    {
+        auto* plugin = edit != nullptr
+                           ? builtinEffectInList (edit->getMasterPluginList(), builtinIndex)
+                           : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled,
+                                         "Bypass master built-in effect", persist, error);
+    }
+
+    bool Session::setClipPluginEnabled (int trackIndex, int clipIndex, int pluginIndex,
+                                        bool shouldBeEnabled, juce::String& error,
+                                        bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = lastError = "No such clip plugin.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (external, shouldBeEnabled, "Bypass clip plugin",
+                                         persist, error);
+    }
+
+    bool Session::setClipBuiltinPluginEnabled (int trackIndex, int clipIndex,
+                                               int builtinIndex, bool shouldBeEnabled,
+                                               juce::String& error, bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+        auto* plugin = list != nullptr ? builtinEffectInList (*list, builtinIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such clip built-in effect.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled,
+                                         "Bypass clip built-in effect", persist, error);
+    }
+
+    bool Session::setMonitoringBypass (MonitoringBypassScope scope, int trackIndex)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        clearMonitoringBypass();
+
+        if (scope == MonitoringBypassScope::none)
+            return true;
+
+        monitoringBypassTrackIndex = trackIndex;
+
+        if ((scope == MonitoringBypassScope::trackFx
+             || scope == MonitoringBypassScope::trackInstrument)
+            && (trackIndex < 0 || trackIndex >= getNumAudioTracks()))
+        {
+            lastError = "No such track.";
+            return false;
+        }
+
+        std::vector<te::Plugin*> targets;
+
+        auto addPlugin = [&] (te::Plugin* plugin)
+        {
+            if (plugin == nullptr || targets.end() != std::find (targets.begin(), targets.end(), plugin))
+                return;
+
+            const auto type = plugin->getPluginType();
+
+            if (type == MonitorLimiterPlugin::xmlTypeName
+                || type == te::LevelMeterPlugin::xmlTypeName)
+                return;
+
+            if (! plugin->canBeDisabled() || ! plugin->isEnabled())
+                return;
+
+            targets.push_back (plugin);
+        };
+
+        auto addClipFx = [&] (int track, te::AudioClipBase& clip)
+        {
+            juce::ignoreUnused (track);
+            auto* list = clip.getPluginList();
+
+            if (list == nullptr)
+                return;
+
+            for (auto* plugin : *list)
+                if (plugin != nullptr
+                    && (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
+                        || rrs::builtin::findByXmlTypeName (plugin->getPluginType()) != nullptr))
+                    addPlugin (plugin);
+        };
+
+        auto addTrackFx = [&] (int trackIndexToScan)
+        {
+            auto* track = getTrack (trackIndexToScan);
+
+            if (track == nullptr)
+                return;
+
+            for (auto* plugin : track->pluginList)
+                if (plugin != nullptr
+                    && (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
+                        || rrs::builtin::findByXmlTypeName (plugin->getPluginType()) != nullptr))
+                    addPlugin (plugin);
+
+            for (auto& clipInfo : getClips (trackIndexToScan))
+                if (auto* audioClip = audioClipAt (trackIndexToScan, clipInfo.clipIndex))
+                    addClipFx (trackIndexToScan, *audioClip);
+        };
+
+        auto addInstrument = [&] (int trackIndexToScan)
+        {
+            auto* track = getTrack (trackIndexToScan);
+
+            if (track == nullptr)
+                return;
+
+            for (auto* plugin : track->pluginList)
+                if (plugin != nullptr && plugin->isSynth())
+                    addPlugin (plugin);
+        };
+
+        auto addMasterFx = [&] ()
+        {
+            for (auto* plugin : edit->getMasterPluginList())
+            {
+                if (plugin == nullptr)
+                    continue;
+
+                const auto type = plugin->getPluginType();
+
+                if (type == MonitorLimiterPlugin::xmlTypeName
+                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    continue;
+
+                if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
+                    || rrs::builtin::findByXmlTypeName (type) != nullptr)
+                    addPlugin (plugin);
+            }
+        };
+
+        switch (scope)
+        {
+            case MonitoringBypassScope::none:
+                break;
+            case MonitoringBypassScope::trackFx:
+                addTrackFx (trackIndex);
+                break;
+            case MonitoringBypassScope::trackInstrument:
+                addInstrument (trackIndex);
+                break;
+            case MonitoringBypassScope::masterFx:
+                addMasterFx();
+                break;
+            case MonitoringBypassScope::allFx:
+                for (int t = 0; t < getNumAudioTracks(); ++t)
+                {
+                    addTrackFx (t);
+                    addInstrument (t);
+                }
+
+                addMasterFx();
+                break;
+        }
+
+        // Disable WITHOUT undo/save: a direct ValueTree property write (nullptr
+        // UndoManager) so a monitoring A/B never becomes a mix edit.
+        monitoringBypassScope = scope;
+        monitoringBypassTrackIndex = (scope == MonitoringBypassScope::trackFx
+                                      || scope == MonitoringBypassScope::trackInstrument)
+                                         ? trackIndex
+                                         : -1;
+
+        for (auto* plugin : targets)
+        {
+            monitoringBypassIds.push_back (plugin->itemID);
+            plugin->state.setProperty (te::IDs::enabled, false, nullptr);
+        }
+
+        monitoringBypassActive = true;
+
+        if (! targets.empty() && edit != nullptr)
+            edit->restartPlayback();
+
+        notifyChanged();
+        return true;
+    }
+
+    void Session::clearMonitoringBypass()
+    {
+        clearMonitoringBypassInternal (/*notify*/ true);
+    }
+
+    void Session::clearMonitoringBypassInternal (bool notify, bool restartPlayback)
+    {
+        const bool wasActive = monitoringBypassActive;
+        monitoringBypassActive = false;
+        monitoringBypassScope = MonitoringBypassScope::none;
+        monitoringBypassTrackIndex = -1;
+
+        if (edit != nullptr && ! monitoringBypassIds.empty())
+        {
+            for (auto* plugin : te::getAllPlugins (*edit, true))
+            {
+                if (plugin == nullptr)
+                    continue;
+
+                for (auto& id : monitoringBypassIds)
+                    if (plugin->itemID == id)
+                    {
+                        plugin->state.setProperty (te::IDs::enabled, true, nullptr);
+                        break;
+                    }
+            }
+
+            if (restartPlayback)
+                edit->restartPlayback();
+        }
+
+        monitoringBypassIds.clear();
+
+        if (wasActive && notify)
+            notifyChanged();
+    }
+
+    void Session::restoreMonitoringBypassState (const std::vector<te::EditItemID>& ids,
+                                                MonitoringBypassScope scope, int trackIndex,
+                                                bool restartPlayback)
+    {
+        monitoringBypassActive = true;
+        monitoringBypassScope = scope;
+        monitoringBypassTrackIndex = trackIndex;
+        monitoringBypassIds = ids;
+
+        if (edit == nullptr || monitoringBypassIds.empty())
+            return;
+
+        for (auto* plugin : te::getAllPlugins (*edit, true))
+        {
+            if (plugin == nullptr)
+                continue;
+
+            for (auto& id : monitoringBypassIds)
+                if (plugin->itemID == id)
+                {
+                    plugin->state.setProperty (te::IDs::enabled, false, nullptr);
+                    break;
+                }
+        }
+
+        if (restartPlayback)
+            edit->restartPlayback();
     }
 
     bool Session::setClipBuiltinPluginParameter (int trackIndex, int clipIndex,
@@ -9179,7 +11195,7 @@ namespace rrs
             else if (persist)
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
 
             lastError.clear();
@@ -9248,7 +11264,7 @@ namespace rrs
         // ONE undo step: lazy gain-stage taps created below and the insert itself
         // both belong to this transaction (the taps count as part of the insert,
         // never as a stray untracked edit).
-        edit->getUndoManager().beginNewTransaction ("Insert plugin");
+        beginUndoTransaction ("Insert plugin");
 
         // R4: user FX must live in the FX zone — after the pre-FX tap and BEFORE
         // the post-FX makeup/fader, otherwise the FX/F meters lie and the FX would
@@ -9316,9 +11332,7 @@ namespace rrs
 
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9358,7 +11372,7 @@ namespace rrs
         // in-window editor of this plugin first too.
         const bool removedInstrument = external->isSynth();
         releaseEmbeddedEditorIfOwnedBy (*external);
-        edit->getUndoManager().beginNewTransaction ("Remove plugin");
+        beginUndoTransaction ("Remove plugin");
         external->deleteFromParent();
 
         // Removing the last instrument from a track that was converted from an
@@ -9368,9 +11382,7 @@ namespace rrs
         if (removedInstrument && ! trackHasInstrument (trackIndex))
             restoreInputStateFromMarker (trackIndex);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9411,9 +11423,7 @@ namespace rrs
         if (! trackHasInstrument (trackIndex))
             restoreInputStateFromMarker (trackIndex);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9580,9 +11590,7 @@ namespace rrs
         lastInstrumentInsertTrack = target;
         lastInstrumentInsertCreatedTrackFlag = createdNew;
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9646,9 +11654,7 @@ namespace rrs
         lastInstrumentInsertTrack = target;
         lastInstrumentInsertCreatedTrackFlag = createdNew;
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9704,7 +11710,7 @@ namespace rrs
         device->setEnabled (enabled);
         audio.deviceManager().dispatchPendingUpdates();
         clearLastError();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -9750,7 +11756,7 @@ namespace rrs
 
         audio.deviceManager().dispatchPendingUpdates();
         save();
-        sendChangeMessage();
+        notifyChanged();
         clearLastError();
         return true;
     }
@@ -9842,7 +11848,7 @@ namespace rrs
         }
 
         clearLastError();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -10237,7 +12243,7 @@ namespace rrs
             edit->restartPlayback();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         clearLastError();
         return true;
     }
@@ -10373,9 +12379,7 @@ namespace rrs
         }
 
         track->getOutput().setOutputToDeviceID (deviceID);
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10391,9 +12395,7 @@ namespace rrs
         }
 
         track->getOutput().setOutputToDefaultDevice (false);
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10459,9 +12461,7 @@ namespace rrs
         folder->setName (name.isNotEmpty() ? name
                                            : ("Bus " + juce::String (getNumSubmixFolders() + 1)));
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return getNumSubmixFolders() - 1;
     }
@@ -10505,9 +12505,7 @@ namespace rrs
         te::Track::Ptr trackPtr (track);
         edit->moveTrack (trackPtr, te::TrackInsertPoint (folders[folderIndex]->itemID, {}));
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10525,9 +12523,7 @@ namespace rrs
         te::Track::Ptr trackPtr (track);
         edit->moveTrack (trackPtr, te::TrackInsertPoint::getEndOfTracks (*edit));
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10597,9 +12593,7 @@ namespace rrs
         if (auto deviceID = defaultCueOutputDeviceID (audio, returns); deviceID.isNotEmpty())
             track->getOutput().setOutputToDeviceID (deviceID);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return (int) returns.size();
     }
@@ -10621,9 +12615,7 @@ namespace rrs
         // host an embedded FX editor — drop it before the track (and plugins) go.
         releaseEmbeddedEditor();
         edit->deleteTrack (returns[(size_t) cueIndex].track);
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10664,7 +12656,7 @@ namespace rrs
         returns[(size_t) cueIndex].track->setName (name);
         returns[(size_t) cueIndex].track->state.setProperty (idCueName, name, nullptr);
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -10693,9 +12685,7 @@ namespace rrs
         else
             track->getOutput().setOutputToDeviceID (deviceID);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10780,9 +12770,7 @@ namespace rrs
         if (send != nullptr)
             send->setEnabled (shouldEnable);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10828,9 +12816,7 @@ namespace rrs
         send->setGainDb (juce::jlimit (-100.0f, 12.0f, db));
         send->setEnabled (true);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10843,7 +12829,7 @@ namespace rrs
             return;
 
         edit->clickTrackEnabled = shouldEnable;
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::isMetronomeEnabled() const
@@ -10856,7 +12842,7 @@ namespace rrs
         if (edit != nullptr)
         {
             edit->clickTrackRecordingOnly = recordingOnly;
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -10882,7 +12868,7 @@ namespace rrs
             edit->state.setProperty (idCountInMode, (int) clamped, nullptr);
         }
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     tracktion::Edit::CountIn Session::getCountInMode() const
@@ -10900,7 +12886,7 @@ namespace rrs
         if (edit != nullptr)
         {
             edit->setClickTrackVolume (juce::jlimit (0.2f, 1.0f, gain));
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -10909,9 +12895,74 @@ namespace rrs
         return edit != nullptr ? edit->getClickTrackVolume() : 0.5f;
     }
 
+    void Session::beginUndoTransaction (const juce::String& transactionName)
+    {
+        if (edit == nullptr || undoTransactionOverrideDepth > 0)
+            return;
+
+        edit->getUndoManager().beginNewTransaction (transactionName);
+    }
+
     //==============================================================================
+    void Session::notifyChanged()
+    {
+        if (writeSuppressionDepth > 0)
+        {
+            suppressedChangePending = true;
+            return;
+        }
+
+        sendChangeMessage();
+    }
+
+    void Session::commitStructural()
+    {
+        if (writeSuppressionDepth > 0)
+        {
+            suppressedChangePending = true;
+            suppressedRestartPending = true;
+            return;
+        }
+
+        if (edit != nullptr)
+            edit->restartPlayback();
+
+        save();
+        sendChangeMessage();
+    }
+
+    void Session::beginWriteSuppression()
+    {
+        ++writeSuppressionDepth;
+    }
+
+    void Session::endWriteSuppression()
+    {
+        if (writeSuppressionDepth <= 0)
+            return;
+
+        if (--writeSuppressionDepth > 0)
+            return;
+
+        const bool changed = suppressedChangePending;
+        const bool restart = suppressedRestartPending;
+        suppressedChangePending = false;
+        suppressedRestartPending = false;
+
+        if (restart && edit != nullptr)
+            edit->restartPlayback();
+
+        if (changed)
+            sendChangeMessage();
+    }
+
     bool Session::save()
     {
+        // A transient monitoring bypass must never leak into the project: lift it
+        // (restoring the real `enabled` values) before the Edit is serialised.
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
         return saveInternal (/*warnOfFailure*/ true);
     }
 
@@ -10919,6 +12970,9 @@ namespace rrs
     {
         if (edit == nullptr || editFile == juce::File())
             return false;
+
+        if (writeSuppressionDepth > 0)
+            return true;   // transient structural apply: the caller saves once after
 
         ++saveInvocationCount;
 
@@ -10951,6 +13005,9 @@ namespace rrs
     {
         if (edit == nullptr)
             return false;
+
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
 
         if (! file.getParentDirectory().createDirectory())
         {
@@ -10994,7 +13051,7 @@ namespace rrs
                   << std::endl;
         ensureInputChannelsOpen();
         splitRequestAttempts = 0; // fresh session: reset the split-retry budget
-        sendChangeMessage();
+        notifyChanged();
         clearLastError();
         return true;
     }
@@ -11002,6 +13059,11 @@ namespace rrs
     //==============================================================================
     void Session::close()
     {
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
+        monitoringBypassIds.clear();
+
         // Hardware monitoring is a *device-level* setting (WaveInputDevice), not
         // part of the Edit, so it would survive the teardown below and leave the
         // microphone live-monitored in the "No session" state (feedback risk).
@@ -11137,7 +13199,7 @@ namespace rrs
         // state and is cleared as before.
         clearLastError();
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::hasUnsavedChanges() const
@@ -11371,9 +13433,7 @@ namespace rrs
 
         if (lastRecordingRecovery.imported > 0)
         {
-            edit->restartPlayback();
-            save();
-            sendChangeMessage();
+        commitStructural();
         }
 
         return lastRecordingRecovery.imported;
@@ -11513,7 +13573,7 @@ namespace rrs
         // above; the DISCRETE caller persists — the panel saves on mouse-up /
         // action end (`InputsTracksPanel::applyModel`), and `setTrackInputMapping`
         // saves on its own when the engine mapping changes.
-        sendChangeMessage();
+        notifyChanged();
     }
 
     void Session::adoptConcertInputModel (int channels, const juce::StringArray& roles)
@@ -11725,7 +13785,7 @@ namespace rrs
         lastRoutingPresetName = presetName.isNotEmpty() ? presetName : juce::String ("manual");
         lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
 
         // Same durable path as a cell edit: the Edit state + the audit copy are written
         // now, the `save()` is deferred while a pass rolls (FR-RTM-13 covers presets
@@ -11814,7 +13874,7 @@ namespace rrs
         clearLastError();
         markRoutingEdited();
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
 
         if (persist)
             persistRoutingState();
@@ -11841,7 +13901,7 @@ namespace rrs
         clearLastError();
         markRoutingEdited();
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
 
         if (persist)
             persistRoutingState();
@@ -12178,7 +14238,7 @@ namespace rrs
         if (! isRecording())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -12204,7 +14264,7 @@ namespace rrs
         if (! isRecording())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return removed;
     }
 
@@ -12321,7 +14381,7 @@ namespace rrs
             endMonitorGate();
 
         storeMonitoringStateInEdit();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     void Session::beginMonitorGate()
@@ -12365,7 +14425,7 @@ namespace rrs
         inputsConfigured = false;
         applyInputTrackModelToEngine();
         storeInputTrackModelInEdit();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::applyInputTrackModelToEngine()
@@ -12621,7 +14681,7 @@ namespace rrs
         if (changed)
         {
             storeInputTrackModelInEdit();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         // A refused arm is a failed apply: the caller (the Inputs/Tracks panel)
@@ -12738,7 +14798,7 @@ namespace rrs
             ml->setLimiterEnabled (shouldEnable);
 
         storeMonitorLimiterState();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::isMonitorLimiterEnabled() const noexcept
@@ -12757,7 +14817,7 @@ namespace rrs
             ml->setCeilingDb (db);
 
         storeMonitorLimiterState();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     float Session::getMonitorLimiterCeilingDb() const noexcept
@@ -12870,7 +14930,7 @@ namespace rrs
         if (auto* p = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 1)))
         {
             p->setMakeupDb (db);
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -12989,7 +15049,7 @@ namespace rrs
         if (persist && ! isRecording())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -13065,7 +15125,7 @@ namespace rrs
         if (armRefused)
         {
             storeInputTrackModelInEdit();
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -13205,7 +15265,7 @@ namespace rrs
             }
 
             storeInputTrackModelInEdit();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         return unmatched;
@@ -13573,7 +15633,7 @@ namespace rrs
             // Never touch the engine mid-take: the label (and the take namer) follow after
             // the pass. The MODEL is already stored, so nothing is lost.
             pendingTrackRenames.push_back ({ modelTrackIndex, trimmed });
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -13582,7 +15642,7 @@ namespace rrs
                 track->setName (trimmed);
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -13600,7 +15660,7 @@ namespace rrs
         }
 
         pendingTrackRenames.clear();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
@@ -13640,14 +15700,14 @@ namespace rrs
             refreshMonitorMix();
             storeInputTrackModelInEdit();
             writeRoutingAuditCopy();
-            sendChangeMessage();
+            notifyChanged();
             return -1;
         }
 
         storeInputTrackModelInEdit();
         writeRoutingAuditCopy();
         save();
-        sendChangeMessage();
+        notifyChanged();
         return modelIndex;
     }
 
@@ -13693,7 +15753,7 @@ namespace rrs
             return false;
 
         lastError.clear();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -14100,7 +16160,7 @@ namespace rrs
             storeInputTrackModelInEdit();
             save();
             writeStudioTakeNotes();
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -14264,7 +16324,10 @@ namespace rrs
         bool changed = false;
 
         // Track order == channel order for a concert session (the recording path
-        // builds them that way; the import path uses the same order).
+        // builds them that way; the import path uses the same order). P1-1: EVERY
+        // clip on the track is visited in place — a split/duplicated clip keeps its
+        // clipId, position, length, offset, fades, loop, gain/pan/pitch and clip
+        // plugins; only its source reference is re-pointed at the canonical file.
         for (size_t i = 0; i < channels.size() && i < (size_t) audioTracks.size(); ++i)
         {
             const auto& channel = channels[i];
@@ -14289,59 +16352,92 @@ namespace rrs
             if (lengthSeconds <= 0.0)
                 continue;
 
-            const auto clipsOnTrack = track->getClips();
+            const auto roleLower = channel.role.trim().toLowerCase();
+            const auto canonicalStem = channel.file.getFileNameWithoutExtension().toLowerCase();
+            int matchedClips = 0;
 
-            // Fast path: exactly one wave clip on the canonical file, stored as an
-            // ABSOLUTE path. Nothing to do (idempotent).
-            if (clipsOnTrack.size() == 1)
+            for (auto* clip : track->getClips())
             {
-                if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clipsOnTrack.getFirst()))
+                auto* audioClip = dynamic_cast<te::AudioClipBase*> (clip);
+
+                if (audioClip == nullptr)
+                    continue;
+
+                const auto stored = audioClip->getSourceFileReference().source.get();
+                const auto resolved = audioClip->getOriginalFile();
+                const auto storedLower = stored.toLowerCase();
+                const auto resolvedNameLower = resolved.getFileName().toLowerCase();
+                const auto resolvedLower = resolved.getFullPathName().toLowerCase();
+
+                bool belongs = resolved == channel.file
+                               || resolvedLower == canonical.toLowerCase()
+                               || storedLower == canonical.toLowerCase();
+
+                if (! belongs && roleLower.isNotEmpty())
+                    belongs = storedLower.contains (roleLower)
+                              || resolvedNameLower.contains (roleLower);
+
+                if (! belongs && canonicalStem.isNotEmpty())
+                    belongs = storedLower.contains (canonicalStem)
+                              || resolvedNameLower.contains (canonicalStem);
+
+                if (! belongs)
                 {
-                    const auto stored = audioClip->getSourceFileReference().source.get();
-                    const auto resolved = audioClip->getOriginalFile();
-
-                    if (juce::File::isAbsolutePath (stored) && resolved == channel.file
-                        && resolved.existsAsFile())
-                        continue;
-
-                    // Same clip, wrong/relative source: re-point it IN PLACE (keeps
-                    // the name/fades and cannot lose the clip).
-                    audioClip->getSourceFileReference().setToFile (
-                        channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
-
-                    if (lengthSeconds > 0.0
-                        && audioClip->getPosition().getLength().inSeconds() > lengthSeconds + 0.001)
-                        audioClip->setEnd (audioClip->getPosition().getStart()
-                                           + te::TimeDuration::fromSeconds (lengthSeconds),
-                                           false);
-
-                    changed = true;
+                    if (! stored.isEmpty() && ! resolved.existsAsFile())
+                        addStudioWarning ("Clip \"" + audioClip->getName()
+                                          + "\" references a missing source: "
+                                          + (resolved.getFullPathName().isNotEmpty()
+                                                 ? resolved.getFullPathName()
+                                                 : stored));
                     continue;
                 }
+
+                ++matchedClips;
+
+                // Already canonical + absolute: nothing to do (idempotent).
+                if (juce::File::isAbsolutePath (stored) && resolved == channel.file
+                    && resolved.existsAsFile())
+                    continue;
+
+                // Re-point IN PLACE (keeps clipId and every clip setting).
+                audioClip->getSourceFileReference().setToFile (
+                    channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
+
+                // A clip longer than the canonical source is trimmed to the file length
+                // (the old single-clip behaviour); split/duplicate clips shorter than
+                // or equal to the source keep their exact length.
+                if (lengthSeconds > 0.0
+                    && audioClip->getPosition().getLength().inSeconds() > lengthSeconds + 0.001)
+                    audioClip->setEnd (audioClip->getPosition().getStart()
+                                       + te::TimeDuration::fromSeconds (lengthSeconds),
+                                       false);
+
+                changed = true;
             }
 
-            // Otherwise rebuild the channel's clips: one full-length clip on the
-            // canonical file, absolute path.
-            const auto toRemove = track->getClips();
+            // No clip on the track matched the channel (an empty track or only
+            // foreign/unrelated clips): never leave it silently empty — report it
+            // and insert the canonical full-length clip like the old import.
+            if (matchedClips == 0)
+            {
+                addStudioWarning ("Track " + juce::String ((int) i + 1) + " (channel \""
+                                  + channel.role + "\") has no clip matching "
+                                  + channel.file.getFileName()
+                                  + "; inserted the canonical clip.");
 
-            for (auto* clip : toRemove)
+                const te::ClipPosition position {
+                    { te::TimePosition(), te::TimeDuration::fromSeconds (lengthSeconds) }, {} };
+                auto clip = track->insertWaveClip (channel.role, channel.file, position,
+                                                   false);
+
                 if (clip != nullptr)
                 {
-                    releaseEmbeddedEditorIfOwnedByClip (clip->itemID);
-                    clip->removeFromParent();
+                    clip->getSourceFileReference().setToFile (
+                        channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute,
+                        false);
+                    clip->setName (channel.name.isNotEmpty() ? channel.name : channel.role);
+                    changed = true;
                 }
-
-            const te::ClipPosition position { { te::TimePosition(),
-                                                te::TimeDuration::fromSeconds (lengthSeconds) }, {} };
-
-            auto clip = track->insertWaveClip (channel.role, channel.file, position, false);
-
-            if (clip != nullptr)
-            {
-                clip->getSourceFileReference().setToFile (
-                    channel.file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);
-                clip->setName (channel.name.isNotEmpty() ? channel.name : channel.role);
-                changed = true;
             }
         }
 
@@ -14349,7 +16445,7 @@ namespace rrs
         {
             edit->restartPlayback();
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         return changed;
@@ -14385,6 +16481,56 @@ namespace rrs
         }
 
         return result;
+    }
+
+    Session::ConcertStructureCheck Session::checkConcertStructure (int expectedChannels) const
+    {
+        ConcertStructureCheck check;
+        check.clips = inspectConcertClips();
+
+        if (edit == nullptr)
+            return check;
+
+        std::vector<int> returnTracks;
+
+        for (int c = 0; c < getNumCueMixes(); ++c)
+            if (const auto info = getCueMix (c); info.returnTrackIndex >= 0)
+                returnTracks.push_back (info.returnTrackIndex);
+
+        auto isReturnTrack = [&returnTracks] (int trackIndex)
+        {
+            return std::find (returnTracks.begin(), returnTracks.end(), trackIndex)
+                   != returnTracks.end();
+        };
+
+        check.everyChannelHasClips = true;
+
+        for (int i = 0; i < getNumAudioTracks(); ++i)
+        {
+            if (isTrackArmed (i))
+                check.nothingArmed = false;
+
+            if (isReturnTrack (i))
+            {
+                ++check.returnTracks;
+                continue;
+            }
+
+            ++check.nonReturnTracks;
+            const auto clips = getClips (i);
+            check.totalClips += (int) clips.size();
+
+            if (clips.empty())
+                check.everyChannelHasClips = false;
+        }
+
+        check.tracksMatch = check.nonReturnTracks == expectedChannels;
+        check.noRelativeSources = check.clips.relativeSources.isEmpty();
+        // Relative stored source strings are valid (the Edit resolves them); only
+        // unresolved files fail. `noRelativeSources` is informational for `--verify`.
+        check.ok = check.tracksMatch && check.everyChannelHasClips && check.nothingArmed
+                   && check.clips.missing.isEmpty() && check.clips.total > 0;
+        return check;
     }
 
     //==============================================================================
@@ -14891,7 +17037,7 @@ namespace rrs
             {
                 concertArmPending = false;
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
         }
 
@@ -14907,7 +17053,7 @@ namespace rrs
             if (configureTracks())
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
         }
         else
@@ -14977,9 +17123,7 @@ namespace rrs
 
                 if (changed)
                 {
-                    edit->restartPlayback();
-                    save();
-                    sendChangeMessage();
+        commitStructural();
                 }
             }
         }
@@ -14993,7 +17137,7 @@ namespace rrs
             lastPlaying = playing;
             lastRecording = recording;
             lastArmed = armed;
-            sendChangeMessage();
+            notifyChanged();
         }
 
         // FR-REC-8 (Epic 7): while a take is rolling, keep its WAV header valid on
@@ -15022,9 +17166,24 @@ namespace rrs
                 {
                     te::EditFileOperations ops (*edit);
 
-                    // Autosave can fire during a record pass: lift the transient
-                    // pass mutes so the recovered `.tmp_` edit has audible takes.
-                    withRecordPassMutesLifted ([&] { ops.saveTempVersion (true); });
+                    // Autosave can fire during a record pass or a monitoring A/B:
+                    // lift the transient pass mutes AND any monitoring bypass so the
+                    // recovered `.tmp_` edit has audible takes and the real enabled
+                    // values (never the temporary A/B bypass), then reinstate them.
+                    //
+                    // LIMITATION: PluginNode reads Plugin::isEnabled() on every audio
+                    // block, so flipping `enabled=true` while the transport is PLAYING
+                    // would audibly enable the bypassed plugins for the duration of the
+                    // save. While a monitoring bypass is active during playback we skip
+                    // this autosave tick (the next tick after stop/bypass-clear writes
+                    // the lifted real state).
+                    if (! (monitoringBypassActive && isPlaying()))
+                    {
+                        withMonitoringBypassLifted ([&]
+                        {
+                            withRecordPassMutesLifted ([&] { ops.saveTempVersion (true); });
+                        });
+                    }
                 }
             }
         }

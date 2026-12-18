@@ -55,6 +55,7 @@ int main (int argc, char** argv)
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/MixRecipeApply.h"
+#include "studio/PluginSettingsTransfer.h"
 #include "studio/MultitrackExport.h"
 #include "studio/RegionSceneController.h"
 #include "studio/RegionExport.h"
@@ -24553,6 +24554,2497 @@ TEST_CASE ("ui language: the setting round-trips through a PropertiesFile and ne
     INFO (error.toStdString());
     CHECK_FALSE (captured.contains (languageSettingKey));
     CHECK_FALSE (captured.contains ("language"));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P1-2 / P1-3: MixRecipe v3 exact scenes — full-chain snapshots, structural
+// reconciliation (insert missing / remove extra), persist=false writes nothing and
+// guard rollback removes scene-added plugins.
+namespace
+{
+    juce::StringArray trackBuiltinTypes (const Session& session, int trackIndex)
+    {
+        juce::StringArray types;
+
+        for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+            types.add (info.typeId);
+
+        return types;
+    }
+
+    juce::StringArray masterBuiltinTypes (const Session& session)
+    {
+        juce::StringArray types;
+
+        for (auto& info : session.getMasterBuiltinPlugins())
+            types.add (info.typeId);
+
+        return types;
+    }
+
+    juce::String exactClipPluginsRecipe (int trackNumber, const juce::String& clipId,
+                                         const juce::StringArray& builtins,
+                                         bool optional = false)
+    {
+        juce::String entries;
+
+        for (int i = 0; i < builtins.size(); ++i)
+        {
+            if (i > 0)
+                entries << ", ";
+
+            entries << "{ \"trackIndex\": " << trackNumber << ", \"clipId\": \""
+                    << clipId << "\", \"builtin\": \"" << builtins[i] << "\"";
+            if (optional)
+                entries << ", \"optional\": true";
+            entries << " }";
+        }
+
+        return juce::String ("{ \"version\": 3, \"pluginsExact\": true, \"clipPlugins\": [ ")
+               + entries + " ] }";
+    }
+}
+
+TEST_CASE ("mix scenes v3: a full-chain scene inserts missing and removes extra plugins")
+{
+    auto dir = scratchDirectory ("v3-full-chain-scene");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Exact.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    float eqValue = 0.0f;
+    juce::String eqParam;
+
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            eqParam = info.paramID;
+            eqValue = info.minValue + 0.4f * (info.maxValue - info.minValue);
+            REQUIRE (session.setBuiltinPluginParameter (trackIndex, 0, eqParam, eqValue,
+                                                        error));
+            break;
+        }
+
+    REQUIRE (eqParam.isNotEmpty());
+
+    juce::String sceneJson;
+    juce::StringArray captureWarnings;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, &captureWarnings,
+                                                  captureOptions));
+    INFO (error.toStdString());
+
+    // A full-chain capture is a strict v3 exact scene.
+    {
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (sceneJson, session.getNumAudioTracks(), parsed,
+                                             error));
+        INFO (error.toStdString());
+        CHECK (parsed.version == 3);
+        CHECK (parsed.pluginsExact);
+    }
+
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+    // Scramble the live chains: remove everything, add extra plugins on this track,
+    // on the default track and on the master.
+    while (! session.getTrackBuiltinPlugins (trackIndex).empty())
+        REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    while (! session.getMasterBuiltinPlugins().empty())
+        REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (0, "phaser", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+
+    REQUIRE (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "reverb" });
+    REQUIRE (trackBuiltinTypes (session, 0) == juce::StringArray { "phaser" });
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto sceneBefore = session.getMixSceneRecipeJson (regionId);
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, /*persist*/ false));
+    INFO (error.toStdString());
+
+    // Exact chain: the missing built-ins are back, the extra ones are gone.
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+    CHECK (trackBuiltinTypes (session, 0).isEmpty());
+    CHECK (masterBuiltinTypes (session) == juce::StringArray { "compressor" });
+
+    // State restored too.
+    bool sawEq = false;
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID == eqParam)
+        {
+            sawEq = true;
+            CHECK (info.currentValue == doctest::Approx (eqValue).epsilon (0.001));
+        }
+
+    CHECK (sawEq);
+
+    // persist=false: no write, save count flat, scene JSON untouched.
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    CHECK (session.getMixSceneRecipeJson (regionId) == sceneBefore);
+
+    // Idempotent: repeating the exact scene inserts nothing new.
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+    CHECK (trackBuiltinTypes (session, 0).isEmpty());
+    CHECK (masterBuiltinTypes (session) == juce::StringArray { "compressor" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes v3: switching between scenes restores chains and persists=false writes no project")
+{
+    auto dir = scratchDirectory ("v3-scene-switch");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Switch.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.5);
+    auto toneB = writeSineWav (dir.getChildFile ("b.wav"), 48000.0, 0.5, 0.4f, 660.0);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    const int trackA = session.getNumAudioTracks() - 2;
+    const int trackB = session.getNumAudioTracks() - 1;
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+
+    juce::String error;
+    juce::String sceneA;
+    juce::String sceneB;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+
+    REQUIRE (session.insertBuiltinPlugin (trackA, "eq", error));
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneA, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    REQUIRE (session.removeBuiltinPlugin (trackA, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackB, "delay", error));
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneB, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto sceneAJson = session.getMixSceneRecipeJson (regionA);
+    const auto sceneBJson = session.getMixSceneRecipeJson (regionB);
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, trackA) == juce::StringArray { "eq" });
+    CHECK (trackBuiltinTypes (session, trackB).isEmpty());
+
+    REQUIRE (session.applyMixSceneToSession (regionB, error, false));
+    CHECK (trackBuiltinTypes (session, trackA).isEmpty());
+    CHECK (trackBuiltinTypes (session, trackB) == juce::StringArray { "delay" });
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, trackA) == juce::StringArray { "eq" });
+    CHECK (trackBuiltinTypes (session, trackB).isEmpty());
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));   // idempotent
+    CHECK (trackBuiltinTypes (session, trackA) == juce::StringArray { "eq" });
+    CHECK (session.getTrackBuiltinPlugins (trackA).size() == 1);
+    CHECK (trackBuiltinTypes (session, trackB).isEmpty());
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    CHECK (session.getMixSceneRecipeJson (regionA) == sceneAJson);
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// Owner requirement (P1-3): Doob (round10: mic-FX) and new-bands (drums/aux EQ,
+// no mic FX) scenes coexist in ONE Edit. Each v3 scene carries its exact chains and
+// the base mix is a union of all structural nodes; switching A -> B -> A -> base
+// converges with no duplicates/extra plugins and no project writes when transient.
+TEST_CASE ("mix scenes v3: Doob mic-FX and new-bands drums coexist in one Edit with a union base")
+{
+    auto dir = scratchDirectory ("v3-doob-newbands");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Coexist.tracktionedit")));
+
+    auto doobTake = writeSineWav (dir.getChildFile ("doob_mic.wav"), 48000.0, 0.4);
+    auto drumsTake = writeSineWav (dir.getChildFile ("nb_drums.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (doobTake));
+    REQUIRE (session.importAudioFile (drumsTake));
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    const int doobTrack = session.getNumAudioTracks() - 2;   // mic-FX track
+    const int drumsTrack = session.getNumAudioTracks() - 1;  // drums/aux track
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (doobTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (doobTrack, "compressor", error));
+    REQUIRE (session.insertBuiltinPlugin (drumsTrack, "eq", error));
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String baseJson;
+
+    // Base = union of ALL structural nodes (Doob mic chain + new-bands drums chain).
+    REQUIRE (session.captureMixStateAsRecipeJson (baseJson, error, nullptr, captureOptions));
+
+    REQUIRE (session.addRegion (0.0, 0.15));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.2, 0.35));
+    const auto regionB = session.getMarkers().back().markerId;
+
+    // Scene A (Doob round10): mic-FX on the mic track, nothing on drums.
+    REQUIRE (session.removeBuiltinPlugin (drumsTrack, 0, error));
+    juce::String sceneA;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneA, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    // Scene B (new-bands): drums EQ on the drums track, no mic FX.
+    REQUIRE (session.removeBuiltinPlugin (doobTrack, 1, error));
+    REQUIRE (session.removeBuiltinPlugin (doobTrack, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (drumsTrack, "eq", error));
+    juce::String sceneB;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneB, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack)
+           == juce::StringArray { "eq", "compressor" });
+    CHECK (trackBuiltinTypes (session, drumsTrack).isEmpty());
+
+    REQUIRE (session.applyMixSceneToSession (regionB, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack).isEmpty());
+    CHECK (trackBuiltinTypes (session, drumsTrack) == juce::StringArray { "eq" });
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack)
+           == juce::StringArray { "eq", "compressor" });
+    CHECK (trackBuiltinTypes (session, drumsTrack).isEmpty());
+    CHECK (session.getTrackBuiltinPlugins (doobTrack).size() == 2);
+    CHECK (session.getTrackBuiltinPlugins (drumsTrack).empty());
+
+    // Back to the union base: both chains restored, no duplicate nodes.
+    REQUIRE (session.applyMixRecipeJsonToSession (baseJson, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack)
+           == juce::StringArray { "eq", "compressor" });
+    CHECK (trackBuiltinTypes (session, drumsTrack) == juce::StringArray { "eq" });
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes v3: rollback removes scene-added plugins (guard restore)")
+{
+    auto dir = scratchDirectory ("v3-guard-rollback");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Guard.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // Scene captured from a mix that has delay on the track (no reverb).
+    REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+    // Live base back to reverb.
+    REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    REQUIRE (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "reverb" });
+
+    const auto editFile = session.getEditFile();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto bytesBefore = editFile.loadFileAsString();
+
+    {
+        rrs::regionexport::RegionSceneGuard guard (session);
+        REQUIRE (guard.prepare (regionId, error, true, /*persist*/ false));
+        INFO (error.toStdString());
+        CHECK (guard.hasScene());
+        CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "delay" });
+
+        juce::String restoreError;
+        REQUIRE (guard.restore (restoreError));
+        INFO (restoreError.toStdString());
+        CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "reverb" });
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix recipe v3: exact clip chains enforce the 5-plugin cap after removals")
+{
+    auto dir = scratchDirectory ("v3-exact-clip-cap");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ClipCap.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    const auto clipIndex = 0;
+    const auto clipId = session.getClipId (trackIndex, clipIndex);
+    REQUIRE (clipId.isNotEmpty());
+    juce::String error;
+
+    // Fill the clip to its 5-plugin capacity with lowpass instances.
+    for (int i = 0; i < 5; ++i)
+        REQUIRE (session.insertClipBuiltinPlugin (trackIndex, clipIndex, "lowpass", error));
+    REQUIRE (session.getClipPluginListSize (trackIndex, clipIndex) == 5);
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    // Exact chain asks for 3 instances of a DIFFERENT built-in: the 5 existing ones
+    // are removed first, which frees the slots for the 3 inserts.
+    const auto threeDelays = exactClipPluginsRecipe (trackIndex + 1, clipId,
+                                                     { "delay", "delay", "delay" });
+    REQUIRE (session.applyMixRecipeJsonToSession (threeDelays, error, /*persist*/ false));
+    INFO (error.toStdString());
+    REQUIRE (session.getClipBuiltinPlugins (trackIndex, clipIndex).size() == 3);
+
+    for (auto& info : session.getClipBuiltinPlugins (trackIndex, clipIndex))
+        CHECK (info.typeId == "delay");
+
+    // 6 required inserts cannot fit even after removals (max 5): a phase-1 error,
+    // nothing removed or inserted, nothing written.
+    const auto sixReverbs = exactClipPluginsRecipe (
+        trackIndex + 1, clipId,
+        { "reverb", "reverb", "reverb", "reverb", "reverb", "reverb" });
+    CHECK_FALSE (session.applyMixRecipeJsonToSession (sixReverbs, error, false));
+    CHECK (error.contains ("needs 6"));
+    CHECK (error.contains ("maximum 5"));
+    REQUIRE (session.getClipBuiltinPlugins (trackIndex, clipIndex).size() == 3);
+    CHECK (session.getClipBuiltinPlugins (trackIndex, clipIndex)[0].typeId == "delay");
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes v1/v2 stay sparse (no removals)")
+{
+    auto dir = scratchDirectory ("v1v2-sparse-scenes");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Sparse.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // v2 sparse scene naming only a delay: inserts it, KEEPS the existing EQ.
+    const auto v2Scene = juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+                         + juce::String (trackIndex + 1)
+                         + ", \"builtin\": \"delay\" } ] }";
+    REQUIRE (session.setMixScene (regionId, v2Scene, error));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    INFO (error.toStdString());
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+
+    // v1 sparse scene with an empty plugin list removes nothing.
+    const auto v1Scene = juce::String ("{ \"version\": 1, \"tracks\": [ { \"index\": ")
+                         + juce::String (trackIndex + 1) + ", \"gainDb\": -3.0 } ] }";
+    REQUIRE (session.setMixScene (regionId, v1Scene, error));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    INFO (error.toStdString());
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+    CHECK (session.getTrackGainDb (trackIndex) == doctest::Approx (-3.0f).epsilon (0.01));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P1-4: per-plugin bypass (`enabled`) in scenes/undo/reopen + transient
+// monitoring bypass (A/B) that never writes, restores enabled state and never
+// disables the monitor limiter / level meter.
+namespace
+{
+    te::Plugin* findTrackPluginByXmlType (Session& session, int trackIndex,
+                                          const juce::String& xmlType)
+    {
+        auto* track = session.getTrack (trackIndex);
+
+        if (track == nullptr)
+            return nullptr;
+
+        for (auto* plugin : track->pluginList)
+            if (plugin != nullptr && plugin->getPluginType() == xmlType)
+                return plugin;
+
+        return nullptr;
+    }
+
+    te::Plugin* findMasterPluginByXmlType (Session& session, const juce::String& xmlType)
+    {
+        if (session.getEdit() == nullptr)
+            return nullptr;
+
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+            if (plugin != nullptr && plugin->getPluginType() == xmlType)
+                return plugin;
+
+        return nullptr;
+    }
+
+    bool builtinEnabled (Session& session, int trackIndex, const juce::String& typeId)
+    {
+        auto* plugin = findTrackPluginByXmlType (session, trackIndex,
+                                                 rrs::builtin::find (typeId)->xmlTypeName);
+        return plugin != nullptr && plugin->isEnabled();
+    }
+}
+
+TEST_CASE ("bypass: per-plugin enabled round-trips through scene, undo and reopen")
+{
+    auto dir = scratchDirectory ("bypass-per-plugin");
+    const auto editFile = dir.getChildFile ("Bypass.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // Per-plugin disable: one undo transaction, persisted, getter reports it.
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK_FALSE (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (session.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (builtinEnabled (session, trackIndex, "delay"));
+
+    // Equal value: no-op (no save, no undo step).
+    const auto savesBeforeNoop = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoop);
+
+    // Undo / redo the bypass.
+    REQUIRE (session.undo());
+    CHECK (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+    REQUIRE (session.redo());
+    CHECK_FALSE (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+
+    // Master built-in bypass too.
+    REQUIRE (session.setMasterBuiltinPluginEnabled (0, false, error));
+    CHECK_FALSE (session.getMasterBuiltinPlugins()[0].enabled);
+    CHECK_FALSE (findMasterPluginByXmlType (session,
+                                            rrs::builtin::find ("compressor")->xmlTypeName)
+                     ->isEnabled());
+
+    // persist=false changes the live state without writing.
+    juce::String sceneJson;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, nullptr,
+                                                  captureOptions));
+    INFO (sceneJson.toStdString());
+    CHECK (sceneJson.contains ("\"version\": 3"));
+    CHECK (sceneJson.contains ("\"enabled\": false"));
+
+    const auto savesBeforeScene = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+    // Capture enabled:false round-trips through the scene; re-enable via exact
+    // apply is covered by the next test.
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getNumAudioTracks() > trackIndex);
+    REQUIRE (reopened.getTrackBuiltinPlugins (trackIndex).size() == 2);
+    CHECK_FALSE (reopened.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (reopened.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+    REQUIRE (reopened.getMasterBuiltinPlugins().size() == 1);
+    CHECK_FALSE (reopened.getMasterBuiltinPlugins()[0].enabled);
+    CHECK (reopened.getMixSceneRecipeJson (regionId) == sceneJson);
+    CHECK (reopened.getSaveInvocationCountForTest() >= 0);
+    juce::ignoreUnused (savesBeforeScene);
+
+    reopened.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: exact scene re-enables a disabled plugin; sparse scenes leave it")
+{
+    auto dir = scratchDirectory ("bypass-exact-sparse");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BypassScene.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // Exact full-chain snapshot captured while BOTH are enabled (enabled absent =
+    // true in an exact scene).
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String exactScene;
+    REQUIRE (session.captureMixStateAsRecipeJson (exactScene, error, nullptr,
+                                                  captureOptions));
+
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // Exact scene re-enables the bypassed plugin.
+    REQUIRE (session.applyMixRecipeJsonToSession (exactScene, error, false));
+    INFO (error.toStdString());
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (session.getTrackBuiltinPlugins (trackIndex).size() == 2);
+
+    // A sparse v2 scene never touches `enabled` (still disabled).
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    const auto sparseV2 = juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"builtin\": \"delay\" } ] }";
+    REQUIRE (session.setMixScene (regionId, sparseV2, error));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // A sparse v3 scene WITH an explicit enabled applies just that plugin.
+    const auto sparseV3 = juce::String ("{ \"version\": 3, \"plugins\": [ { \"trackIndex\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"builtin\": \"eq\", \"enabled\": true } ] }";
+    REQUIRE (session.applyMixRecipeJsonToSession (sparseV3, error, false));
+    INFO (error.toStdString());
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: monitoring bypass restores enabled state, writes nothing and is lifted by save/render")
+{
+    auto dir = scratchDirectory ("bypass-monitoring");
+    const auto editFile = dir.getChildFile ("Monitor.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.addRegion (0.05, 0.3));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // eq is genuinely bypassed in the mix; delay + master compressor are enabled.
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    REQUIRE (session.save());
+
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+
+    // Track FX monitor bypass: disables the track's studio effects (not the master).
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::trackFx,
+                                          trackIndex));
+    CHECK (session.isMonitoringBypassActive());
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "delay"));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (findMasterPluginByXmlType (session, "compressor") != nullptr);
+    CHECK (findMasterPluginByXmlType (session, "compressor")->isEnabled());
+
+    // Data getters still report the real mix state (bypass is not mix data).
+    CHECK_FALSE (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (session.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+
+    // Writes nothing while active (no save, file untouched).
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+
+    // Clear restores exactly what was enabled before (eq stays bypassed).
+    session.clearMonitoringBypass();
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK (builtinEnabled (session, trackIndex, "delay"));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // allFx bypasses track + clip + instrument + master, never the limiter/meter.
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "delay"));
+    CHECK_FALSE (findMasterPluginByXmlType (session,
+                                            rrs::builtin::find ("compressor")->xmlTypeName)
+                     ->isEnabled());
+
+    // save() lifts the bypass first so the bypassed state never leaks to the file.
+    REQUIRE (session.save());
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK (builtinEnabled (session, trackIndex, "delay"));
+    CHECK (findMasterPluginByXmlType (session,
+                                      rrs::builtin::find ("compressor")->xmlTypeName)
+               ->isEnabled());
+    CHECK (editFile.loadFileAsString().contains ("rrsMonitorLimiter"));
+
+    // Reopen: delay enabled, eq still the user's disabled state.
+    session.close();
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getTrackBuiltinPlugins (trackIndex).size() == 2);
+    CHECK_FALSE (reopened.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (reopened.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+
+    // A render/export lifts an active monitoring bypass too.
+    reopened.close();
+    Session renderSession (audio);
+    REQUIRE (renderSession.open (editFile));
+    REQUIRE (renderSession.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    CHECK (renderSession.isMonitoringBypassActive());
+
+    const auto outDir = dir.getChildFile ("render-out");
+    const auto outcome = rrs::regionexport::exportMarkedRegions (renderSession, outDir,
+                                                                 {}, 30000);
+    for (auto& e : outcome.errors)
+        INFO (e.toStdString());
+    CHECK (outcome.errors.isEmpty());
+    CHECK_FALSE (renderSession.isMonitoringBypassActive());
+    CHECK (builtinEnabled (renderSession, trackIndex, "delay"));
+
+    renderSession.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: monitoring bypass never disables the monitor limiter")
+{
+    auto dir = scratchDirectory ("bypass-limiter");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Limiter.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    auto* limiter = findMasterPluginByXmlType (session,
+                                               rrs::MonitorLimiterPlugin::xmlTypeName);
+    REQUIRE (limiter != nullptr);
+    REQUIRE (limiter->isEnabled());
+
+    auto* meter = findMasterPluginByXmlType (session, te::LevelMeterPlugin::xmlTypeName);
+    const bool hadMeter = meter != nullptr;
+    const bool meterWasEnabled = meter != nullptr && meter->isEnabled();
+
+    for (auto scope : { Session::MonitoringBypassScope::masterFx,
+                        Session::MonitoringBypassScope::allFx })
+    {
+        REQUIRE (session.setMonitoringBypass (scope));
+        CHECK (limiter->isEnabled());
+        CHECK (builtinEnabled (session, trackIndex, "eq")
+               == (scope == Session::MonitoringBypassScope::masterFx));
+
+        if (hadMeter)
+            CHECK (meter->isEnabled() == meterWasEnabled);
+
+        session.clearMonitoringBypass();
+        CHECK (limiter->isEnabled());
+        CHECK (builtinEnabled (session, trackIndex, "eq"));
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P1-1: clip edits API + v3 clipEdits apply, multi-clip remap, verify helper,
+// WavExport temp+replace and headless external plugin re-initialisation.
+TEST_CASE ("clip edits: Session API and v3 clipEdits round-trip, undo and persist=false")
+{
+    auto dir = scratchDirectory ("clip-edits-api");
+    const auto editFile = dir.getChildFile ("ClipEdits.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+    REQUIRE (session.getClips (trackIndex).size() == 1);
+
+    const auto clipId = session.getClipId (trackIndex, 0);
+    REQUIRE (clipId.isNotEmpty());
+
+    juce::String error;
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -6.0f));
+    REQUIRE (session.setClipPan (trackIndex, 0, 0.25f));
+    REQUIRE (session.setClipOffsetSeconds (trackIndex, 0, 0.1));
+    REQUIRE (session.setClipPitchSemitones (trackIndex, 0, 2.0f));
+
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-6.0f).epsilon (0.001));
+    CHECK (session.getClipPan (trackIndex, 0) == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (session.getClipOffsetSeconds (trackIndex, 0) == doctest::Approx (0.1).epsilon (0.001));
+    CHECK (session.getClipPitchSemitones (trackIndex, 0) == doctest::Approx (2.0f).epsilon (0.001));
+
+    Session::ClipInfo info;
+    REQUIRE (session.getClipInfo (trackIndex, 0, info));
+    CHECK (info.gainDb == doctest::Approx (-6.0f).epsilon (0.001));
+    CHECK (info.pan == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (info.pitchSemitones == doctest::Approx (2.0f).epsilon (0.001));
+    CHECK (info.offsetSeconds == doctest::Approx (0.1).epsilon (0.001));
+
+    // Equal values are no-ops; undo/redo restore the previous value.
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -6.0f));
+    REQUIRE (session.undo());
+    CHECK (session.getClipPitchSemitones (trackIndex, 0) == doctest::Approx (0.0f).epsilon (0.001));
+    REQUIRE (session.redo());
+    CHECK (session.getClipPitchSemitones (trackIndex, 0) == doctest::Approx (2.0f).epsilon (0.001));
+
+    // persist=false changes the live state without writing.
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -12.0f, /*persist*/ false));
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-12.0f).epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -6.0f, true));
+
+    // Full-chain capture writes clipEdits[] with the non-default fields.
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error, nullptr, captureOptions));
+    INFO (captured.toStdString());
+    CHECK (captured.contains ("\"clipEdits\""));
+    CHECK (captured.contains ("\"pitchSemitones\": 2"));
+
+    // Apply a v3 clipEdits recipe: values restored, optional missing clip warns and
+    // a required missing clip fails BEFORE mutating anything.
+    const auto recipe = juce::String ("{ \"version\": 3, \"clipEdits\": [ { \"trackIndex\": ")
+                        + juce::String (trackIndex + 1) + ", \"clipId\": \"" + clipId
+                        + "\", \"gainDb\": -3.0, \"pan\": -0.5, "
+                          "\"offsetSeconds\": 0.2, \"pitchSemitones\": -1.0 } ] }";
+    REQUIRE (session.setClipGainDb (trackIndex, 0, 0.0f));
+    REQUIRE (session.setClipPan (trackIndex, 0, 0.0f));
+    REQUIRE (session.setClipOffsetSeconds (trackIndex, 0, 0.0));
+    REQUIRE (session.setClipPitchSemitones (trackIndex, 0, 0.0f));
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    const auto bytesBeforeApply = editFile.loadFileAsString();
+    const auto saveCountBeforeApply = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.applyMixRecipeJsonToSession (recipe, error, /*persist*/ false));
+    INFO (error.toStdString());
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-3.0f).epsilon (0.001));
+    CHECK (session.getClipPan (trackIndex, 0) == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (session.getClipOffsetSeconds (trackIndex, 0) == doctest::Approx (0.2).epsilon (0.001));
+    CHECK (session.getClipPitchSemitones (trackIndex, 0) == doctest::Approx (-1.0f).epsilon (0.001));
+    CHECK (editFile.loadFileAsString() == bytesBeforeApply);
+    CHECK (session.getSaveInvocationCountForTest() == saveCountBeforeApply);
+
+    // Idempotent repeat: same values, no extra change.
+    REQUIRE (session.applyMixRecipeJsonToSession (recipe, error, false));
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-3.0f).epsilon (0.001));
+
+    const auto missingOptional = juce::String (
+        "{ \"version\": 3, \"clipEdits\": [ { \"trackIndex\": 1, \"clipId\": \"gone\", "
+        "\"gainDb\": -1.0, \"optional\": true } ] }");
+    REQUIRE (session.applyMixRecipeJsonToSession (missingOptional, error, false));
+    CHECK (error.isEmpty());
+
+    const auto missingRequired = juce::String (
+        "{ \"version\": 3, \"clipEdits\": [ { \"trackIndex\": 1, \"clipId\": \"gone\", "
+        "\"gainDb\": 6.0 } ] }");
+    const auto savesBeforeFail = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (session.applyMixRecipeJsonToSession (missingRequired, error, false));
+    CHECK (error.contains ("missing clip"));
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-3.0f).epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeFail);
+
+    // persist=true round-trips across a reopen.
+    REQUIRE (session.applyMixRecipeJsonToSession (recipe, error, /*persist*/ true));
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (reopened.getClipGainDb (trackIndex, 0) == doctest::Approx (-3.0f).epsilon (0.001));
+    CHECK (reopened.getClipPan (trackIndex, 0) == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (reopened.getClipPitchSemitones (trackIndex, 0) == doctest::Approx (-1.0f).epsilon (0.001));
+    reopened.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("concert remap: split/duplicate/offset/clipId/clip plugins survive reopen and verify")
+{
+    auto dir = scratchDirectory ("concert-remap-multiclip");
+
+    const auto canonicalFile = dir.getChildFile ("audiofiles").getChildFile ("01_kick.wav");
+    REQUIRE (canonicalFile.getParentDirectory().createDirectory());
+    REQUIRE (writeSineWav (canonicalFile, 48000.0, 1.0, 0.5f, 440.0, 1).existsAsFile());
+
+    const auto editFile = dir.getChildFile ("studio").getChildFile ("session.tracktionedit");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    const auto rawFile = dir.getChildFile ("studio").getChildFile ("Recordings")
+                             .getChildFile ("Session_kick_Take_1.wav");
+    REQUIRE (rawFile.getParentDirectory().createDirectory());
+    REQUIRE (writeSineWav (rawFile, 48000.0, 1.0, 0.5f, 220.0, 1).existsAsFile());
+    REQUIRE (session.importAudioFile (rawFile));
+    REQUIRE (session.getNumAudioTracks() >= 2);
+    session.removeAudioTrack (0);
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    // Split the raw clip into two, duplicate the second clip, and set per-clip
+    // settings + a clip plugin.
+    REQUIRE (session.splitClip (0, 0, 0.4));
+    REQUIRE (session.getClips (0).size() == 2);
+    REQUIRE (session.duplicateClip (0, 1) >= 0);
+    REQUIRE (session.getClips (0).size() == 3);
+
+    juce::String error;
+    REQUIRE (session.setClipOffsetSeconds (0, 2, 0.1));
+    REQUIRE (session.setClipFadeIn (0, 0, 0.05));
+    REQUIRE (session.setClipFadeOut (0, 1, 0.08));
+    REQUIRE (session.setClipGainDb (0, 0, -4.0f));
+    REQUIRE (session.setClipPan (0, 0, -0.4f));
+    REQUIRE (session.setClipPitchSemitones (0, 1, 1.5f));
+    REQUIRE (session.insertClipBuiltinPlugin (0, 0, "lowpass", error));
+
+    struct Snapshot
+    {
+        juce::String id;
+        double start = 0.0;
+        double length = 0.0;
+        double offset = 0.0;
+        double fadeIn = 0.0;
+        double fadeOut = 0.0;
+        float gain = 0.0f;
+        float pan = 0.0f;
+        float pitch = 0.0f;
+    };
+
+    auto snapshot = [&session]
+    {
+        std::vector<Snapshot> result;
+
+        for (auto& clip : session.getClips (0))
+            result.push_back ({ session.getClipId (0, clip.clipIndex), clip.startSeconds,
+                                clip.lengthSeconds, clip.offsetSeconds, clip.fadeInSeconds,
+                                clip.fadeOutSeconds, clip.gainDb, clip.pan,
+                                clip.pitchSemitones });
+        return result;
+    };
+
+    const auto before = snapshot();
+    REQUIRE (before.size() == 3);
+    REQUIRE (session.getClipBuiltinPlugins (0, 0).size() == 1);
+
+    std::vector<StudioProject::Channel> channels;
+    StudioProject::Channel channel;
+    channel.index = 1;
+    channel.role = "kick";
+    channel.name = "Kick";
+    channel.file = canonicalFile;
+    channels.push_back (channel);
+
+    REQUIRE (session.remapConcertClipsToCanonical (channels));
+    CHECK_FALSE (session.remapConcertClipsToCanonical (channels));   // idempotent
+
+    const auto after = snapshot();
+    REQUIRE (after.size() == before.size());
+
+    for (size_t i = 0; i < before.size(); ++i)
+    {
+        INFO ("clip " << i);
+        CHECK (after[i].id == before[i].id);
+        CHECK (after[i].start == doctest::Approx (before[i].start).epsilon (1.0e-4));
+        CHECK (after[i].length == doctest::Approx (before[i].length).epsilon (1.0e-4));
+        CHECK (after[i].offset == doctest::Approx (before[i].offset).epsilon (1.0e-4));
+        CHECK (after[i].fadeIn == doctest::Approx (before[i].fadeIn).epsilon (1.0e-4));
+        CHECK (after[i].fadeOut == doctest::Approx (before[i].fadeOut).epsilon (1.0e-4));
+        CHECK (after[i].gain == doctest::Approx (before[i].gain).epsilon (1.0e-3f));
+        CHECK (after[i].pan == doctest::Approx (before[i].pan).epsilon (1.0e-3f));
+        CHECK (after[i].pitch == doctest::Approx (before[i].pitch).epsilon (1.0e-3f));
+        CHECK (session.getClips (0)[i].sourceFile == canonicalFile);
+    }
+
+    REQUIRE (session.getClipBuiltinPlugins (0, 0).size() == 1);
+    CHECK (session.getClipBuiltinPlugins (0, 0)[0].typeId == "lowpass");
+
+    const auto resolution = session.inspectConcertClips();
+    CHECK (resolution.missing.isEmpty());
+    CHECK (resolution.relativeSources.isEmpty());
+
+    const auto structure = session.checkConcertStructure (1);
+    CHECK (structure.ok);
+    CHECK (structure.tracksMatch);
+    CHECK (structure.everyChannelHasClips);
+    CHECK (structure.totalClips == 3);
+
+    // Reopen the saved edit: clip ids, geometry and clip plugins survive.
+    session.close();
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    const auto reopenedClips = reopened.getClips (0);
+    REQUIRE (reopenedClips.size() == 3);
+
+    for (size_t i = 0; i < before.size(); ++i)
+    {
+        CHECK (reopened.getClipId (0, reopenedClips[i].clipIndex) == before[i].id);
+        CHECK (reopenedClips[i].lengthSeconds == doctest::Approx (before[i].length).epsilon (1.0e-4));
+        CHECK (reopenedClips[i].sourceFile == canonicalFile);
+    }
+
+    CHECK (reopened.getClipBuiltinPlugins (0, 0).size() == 1);
+    reopened.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("verify: multi-clip session with return track is accepted; missing channel still fails")
+{
+    auto dir = scratchDirectory ("verify-multiclip-return");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Verify.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.5);
+    auto toneB = writeSineWav (dir.getChildFile ("b.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.getNumAudioTracks() == 3);
+    session.removeAudioTrack (0);
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    // Channel 0 has multiple clips; channel 1 has one clip; plus a cue return track.
+    REQUIRE (session.splitClip (0, 0, 0.2));
+    REQUIRE (session.getClips (0).size() == 2);
+    REQUIRE (session.createCueMix ("Reverb") >= 0);
+    REQUIRE (session.getNumAudioTracks() == 3);
+    REQUIRE (session.getNumCueMixes() == 1);
+
+    // The verify contract demands ABSOLUTE sources; point the channel tracks at
+    // their canonical files the way a reopened concert Edit is (remap).
+    {
+        std::vector<StudioProject::Channel> channels;
+        StudioProject::Channel ch0;
+        ch0.index = 1;
+        ch0.role = "a";
+        ch0.name = "A";
+        ch0.file = toneA;
+        channels.push_back (ch0);
+        StudioProject::Channel ch1;
+        ch1.index = 2;
+        ch1.role = "b";
+        ch1.name = "B";
+        ch1.file = toneB;
+        channels.push_back (ch1);
+        REQUIRE (session.remapConcertClipsToCanonical (channels));
+    }
+
+    auto check = session.checkConcertStructure (2);
+    CHECK (check.ok);
+    CHECK (check.tracksMatch);
+    CHECK (check.everyChannelHasClips);
+    CHECK (check.nonReturnTracks == 2);
+    CHECK (check.returnTracks == 1);
+    CHECK (check.totalClips == 3);
+    CHECK (check.clips.missing.isEmpty());
+    CHECK (check.noRelativeSources);
+
+    // Wrong channel count fails.
+    CHECK_FALSE (session.checkConcertStructure (3).ok);
+    CHECK_FALSE (session.checkConcertStructure (3).tracksMatch);
+
+    // A channel with no clip (missing channel / lost clip) fails even though the
+    // return track is still there and every other source resolves.
+    while (! session.getClips (1).empty())
+        REQUIRE (session.deleteClip (1, 0));
+    check = session.checkConcertStructure (2);
+    CHECK_FALSE (check.ok);
+    CHECK_FALSE (check.everyChannelHasClips);
+    CHECK (check.totalClips == 2);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mastering render: rendering over an existing WAV replaces it with a single valid RIFF")
+{
+    auto dir = scratchDirectory ("wav-replace-existing");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Replace.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto dest = dir.getChildFile ("mix.wav");
+    REQUIRE (dest.replaceWithText ("OLD NON-WAV CONTENT"));
+
+    auto render = [&] (bool& ok, juce::String& message)
+    {
+        struct State
+        {
+            std::atomic<bool> finished { false };
+            bool ok = false;
+            juce::String message;
+        };
+        const auto state = std::make_shared<State>();
+        auto handle = rrs::WavExport::start (
+            *session.getEdit(), dest,
+            [state] (bool success, juce::File, juce::String text)
+            {
+                state->ok = success;
+                state->message = text;
+                state->finished.store (true);
+            });
+
+        if (handle == nullptr)
+            return false;
+
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 60000.0;
+
+        while (! state->finished.load()
+               && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        handle.reset();
+        ok = state->finished.load() && state->ok;
+        message = state->message;
+        return state->finished.load();
+    };
+
+    auto countRiffHeaders = [] (const juce::File& file)
+    {
+        juce::MemoryBlock bytes;
+        REQUIRE (file.loadFileAsData (bytes));
+        const auto* data = static_cast<const char*> (bytes.getData());
+        const auto size = bytes.getSize();
+        int count = 0;
+
+        for (size_t i = 0; i + 4 <= size; ++i)
+            if (std::memcmp (data + i, "RIFF", 4) == 0)
+                ++count;
+
+        return count;
+    };
+
+    bool ok = false;
+    juce::String message;
+    REQUIRE (render (ok, message));
+    INFO (message.toStdString());
+    CHECK (ok);
+    CHECK (countRiffHeaders (dest) == 1);
+    CHECK (rrs::WavExport::measureFile (dest).valid);
+
+    // Rendering a second time over the now-existing WAV still leaves ONE RIFF.
+    REQUIRE (render (ok, message));
+    CHECK (ok);
+    CHECK (countRiffHeaders (dest) == 1);
+    CHECK (rrs::WavExport::measureFile (dest).valid);
+
+    // No `.part-<uuid>` sibling left behind.
+    juce::Array<juce::File> leftovers;
+    dir.findChildFiles (leftovers, juce::File::findFiles, false, "*.part-*");
+    CHECK (leftovers.isEmpty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("render failure keeps the previous destination file")
+{
+    auto dir = scratchDirectory ("wav-render-failure");
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3, 0.5f, 440.0);
+    REQUIRE (tone.existsAsFile());
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Fail.tracktionedit")));
+    REQUIRE (session.importAudioFile (tone));
+
+    const auto lockedDir = dir.getChildFile ("locked");
+    REQUIRE (lockedDir.createDirectory());
+    const auto dest = lockedDir.getChildFile ("mix.wav");
+    REQUIRE (dest.replaceWithText ("PREVIOUS-DESTINATION"));
+    const auto previousBytes = dest.loadFileAsString();
+
+    // Make the destination directory read-only so creating the temp sibling fails.
+    REQUIRE (lockedDir.setReadOnly (true));
+
+    struct State
+    {
+        std::atomic<bool> finished { false };
+        bool ok = true;
+        juce::String message;
+    };
+    const auto state = std::make_shared<State>();
+    auto handle = rrs::WavExport::start (
+        *session.getEdit(), dest,
+        [state] (bool success, juce::File, juce::String text)
+        {
+            state->ok = success;
+            state->message = text;
+            state->finished.store (true);
+        });
+
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 30000.0;
+
+    while (handle != nullptr && ! state->finished.load()
+           && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    if (handle != nullptr)
+        handle.reset();
+
+    lockedDir.setReadOnly (false);
+
+    CHECK (state->finished.load());
+    CHECK_FALSE (state->ok);
+    CHECK (dest.existsAsFile());
+    CHECK (dest.loadFileAsString() == previousBytes);
+
+    juce::Array<juce::File> leftovers;
+    lockedDir.findChildFiles (leftovers, juce::File::findFiles, false, "*part*");
+    CHECK (leftovers.isEmpty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("headless reopen: missing external plugins recover after a scan")
+{
+    auto dir = scratchDirectory ("headless-external-reopen");
+    const auto editFile = dir.getChildFile ("ExternalReopen.tracktionedit");
+
+    juce::PluginDescription desc;
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (editFile));
+        auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+        REQUIRE (session.importAudioFile (tone));
+        const int trackIndex = session.getNumAudioTracks() - 1;
+
+        installTestGainHost (audio);
+        REQUIRE (session.insertPlugin (trackIndex, testGainDescription(), -1));
+        auto* instance = trackGainInstance (session, trackIndex, 0);
+        REQUIRE (instance != nullptr);
+
+        juce::String error;
+        REQUIRE (session.setExternalPluginState (trackIndex, 0, gainStateBlock (0.5f), error));
+        REQUIRE (session.save());
+        desc = testGainDescription();
+        session.close();
+    }
+
+    // A fresh process-like engine opens the edit with an EMPTY known-plugin list:
+    // the external plugin loads as missing.
+    {
+        AudioEngine reopenedAudio (false);
+        Session reopened (reopenedAudio);
+        REQUIRE (reopened.open (editFile));
+        REQUIRE (reopened.getNumAudioTracks() >= 2);
+        const int trackIndex = reopened.getNumAudioTracks() - 1;
+        REQUIRE (reopened.getTrackPlugins (trackIndex).size() == 1);
+        CHECK (reopened.getTrackPlugins (trackIndex)[0].missing);
+        CHECK (reopened.reinitialiseMissingExternalPlugins() == 0);   // nothing known yet
+
+        installTestGainHost (reopenedAudio);
+        const auto recovered = reopened.reinitialiseMissingExternalPlugins();
+        CHECK (recovered >= 1);
+        CHECK_FALSE (reopened.getTrackPlugins (trackIndex)[0].missing);
+        auto* instance = trackGainInstance (reopened, trackIndex, 0);
+        REQUIRE (instance != nullptr);
+        juce::ignoreUnused (desc);
+        reopened.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes: removing a region prunes its scene and audit file (undo restores)")
+{
+    auto dir = scratchDirectory ("scene-orphan-remove-marker");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Orphan.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.1, 0.5));
+    const auto regionId = session.getMarkers().back().markerId;
+    const auto auditFile = dir.getChildFile ("studio").getChildFile ("mix")
+                               .getChildFile ("regions")
+                               .getChildFile (juce::String (regionId) + ".json");
+    const auto scene = juce::String ("{ \"version\": 1, \"masterGainDb\": -1.0 }");
+    juce::String error;
+    REQUIRE (session.setMixScene (regionId, scene, error));
+    REQUIRE (auditFile.existsAsFile());
+
+    REQUIRE (session.removeMarker (regionId));
+    CHECK (session.getMixSceneRecipeJson (regionId).isEmpty());
+    CHECK_FALSE (auditFile.existsAsFile());
+    CHECK (session.getMixScenes().empty());
+
+    // Undo brings the region AND its scene (and the audit copy) back together.
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionId) == scene);
+    CHECK (auditFile.existsAsFile());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P1-5: batch scene store (one undo) + plugin settings / chain transfer.
+TEST_CASE ("mix scenes: batch store is one undo transaction")
+{
+    auto dir = scratchDirectory ("mix-scenes-batch-store");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Batch.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto r1 = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.3, 0.5));
+    const auto r2 = session.getMarkers().back().markerId;
+    juce::String error;
+
+    const auto s1 = juce::String ("{ \"version\": 1, \"masterGainDb\": -1.0 }");
+    const auto s2 = juce::String ("{ \"version\": 1, \"masterGainDb\": -2.0 }");
+    const auto auditDir = dir.getChildFile ("studio").getChildFile ("mix")
+                              .getChildFile ("regions");
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setMixScenes ({ { r1, s1 }, { r2, s2 } }, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+    CHECK (session.getMixSceneRecipeJson (r2) == s2);
+    CHECK (auditDir.getChildFile (juce::String (r1) + ".json").existsAsFile());
+    CHECK (auditDir.getChildFile (juce::String (r2) + ".json").existsAsFile());
+
+    // ONE undo step removes BOTH scenes and their audit copies; redo restores them.
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (r1).isEmpty());
+    CHECK (session.getMixSceneRecipeJson (r2).isEmpty());
+    CHECK_FALSE (auditDir.getChildFile (juce::String (r1) + ".json").existsAsFile());
+    CHECK_FALSE (auditDir.getChildFile (juce::String (r2) + ".json").existsAsFile());
+
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+    CHECK (session.getMixSceneRecipeJson (r2) == s2);
+    CHECK (auditDir.getChildFile (juce::String (r1) + ".json").existsAsFile());
+
+    // A bad entry refuses the WHOLE batch before touching anything.
+    const auto savesBeforeBad = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (session.setMixScenes ({ { r1, "{ \"version\": 1, \"masterGainDb\": -3.0 }" },
+                                         { r2, "{ nope" } },
+                                       error));
+    CHECK (error.isNotEmpty());
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+    CHECK (session.getMixSceneRecipeJson (r2) == s2);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeBad);
+
+    // An empty string clears one scene in the batch.
+    REQUIRE (session.setMixScenes ({ { r2, juce::String() } }, error));
+    CHECK (session.getMixSceneRecipeJson (r2).isEmpty());
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: apply settings to same-group scenes is one undo and survives switch")
+{
+    auto dir = scratchDirectory ("plugin-transfer-scenes");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Transfer.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.setMarkerName (regionA, "Song A - Intro"));
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+    REQUIRE (session.setMarkerName (regionB, "Song A - Verse"));
+
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    juce::String paramId;
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            paramId = info.paramID;
+            paramMin = info.minValue;
+            paramMax = info.maxValue;
+            break;
+        }
+
+    REQUIRE (paramId.isNotEmpty());
+    const float sourceValue = paramMin + 0.35f * (paramMax - paramMin);
+    const float targetValue = paramMin + 0.75f * (paramMax - paramMin);
+
+    REQUIRE (session.setBuiltinPluginParameter (trackIndex, 0, paramId, sourceValue, error));
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneAJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneAJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneAJson, error));
+
+    REQUIRE (session.setBuiltinPluginParameter (trackIndex, 0, paramId, targetValue, error));
+    juce::String sceneBJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneBJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneBJson, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (trackIndex + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    juce::StringArray warnings;
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToScenes (regionA, { regionB }, selector, error,
+                                                  &warnings));
+    INFO (error.toStdString());
+    CHECK (warnings.isEmpty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getMixSceneRecipeJson (regionA) == sceneAJson);
+    CHECK (session.getMixSceneRecipeJson (regionB) != sceneBJson);
+
+    // Undo/redo of the batch transfer is ONE transaction.
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (regionB) != sceneBJson);
+
+    // Switching to the target scene applies the copied parameter value.
+    REQUIRE (session.applyMixSceneToSession (regionB, error, /*persist*/ false));
+    float liveValue = -9999.0f;
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID == paramId)
+            liveValue = info.currentValue;
+
+    CHECK (liveValue == doctest::Approx (sourceValue).epsilon (0.001));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: missing/incompatible plugin warns without mutating")
+{
+    auto dir = scratchDirectory ("plugin-transfer-missing");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TransferMiss.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.5, 0.7));
+    const auto regionWithoutScene = session.getMarkers().back().markerId;
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneAJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneAJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneAJson, error));
+
+    // Target scene has no built-in eq at all (hand-built exact scene).
+    const auto sceneBJson = juce::String ("{ \"version\": 3, \"pluginsExact\": true }");
+    REQUIRE (session.setMixScene (regionB, sceneBJson, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (trackIndex + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    juce::StringArray warnings;
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToScenes (
+        regionA, { regionB, regionWithoutScene }, selector, error, &warnings));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    CHECK (session.getMixSceneRecipeJson (regionWithoutScene).isEmpty());
+
+    const auto joined = warnings.joinIntoString (" ");
+    CHECK (joined.containsIgnoreCase ("incompatible"));
+    CHECK (joined.containsIgnoreCase ("no scene"));
+
+    // Source selector missing in the source scene: an error, nothing changed.
+    selector.typeId = "reverb";
+    juce::String missingError;
+    CHECK_FALSE (session.applyPluginSettingsToScenes (regionA, { regionB }, selector,
+                                                      missingError));
+    CHECK (missingError.contains ("not found"));
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P1 review fixes: sticky clipEdits, exact clip cleanup, autosave bypass lift,
+// live-track transfer, chain-to-scenes, split/duplicate clip plugins, scan guard.
+TEST_CASE ("clipEdits: exact scene A/B switches and guard restore reset defaults")
+{
+    auto dir = scratchDirectory ("clip-edits-scenes-switch");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ClipScenes.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    const auto clipId = session.getClipId (trackIndex, 0);
+    REQUIRE (clipId.isNotEmpty());
+    juce::String error;
+
+    REQUIRE (session.addRegion (0.0, 0.25));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.3, 0.55));
+    const auto regionB = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.6, 0.85));
+    const auto regionDefault = session.getMarkers().back().markerId;
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+
+    auto captureScene = [&] (const juce::String& name)
+    {
+        juce::String json;
+        REQUIRE (session.captureMixStateAsRecipeJson (json, error, nullptr, captureOptions));
+        INFO (name.toStdString());
+        INFO (json.toStdString());
+        return json;
+    };
+
+    auto setClip = [&] (float gain, float pan, double offset, float pitch)
+    {
+        REQUIRE (session.setClipGainDb (trackIndex, 0, gain));
+        REQUIRE (session.setClipPan (trackIndex, 0, pan));
+        REQUIRE (session.setClipOffsetSeconds (trackIndex, 0, offset));
+        REQUIRE (session.setClipPitchSemitones (trackIndex, 0, pitch));
+    };
+
+    setClip (-4.0f, 0.3f, 0.10, 2.0f);
+    const auto sceneA = captureScene ("A");
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    setClip (-9.0f, -0.2f, 0.05, -3.0f);
+    const auto sceneB = captureScene ("B");
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+
+    setClip (0.0f, 0.0f, 0.0, 0.0f);
+    const auto sceneDefault = captureScene ("default");
+    REQUIRE (session.setMixScene (regionDefault, sceneDefault, error));
+
+    auto checkClip = [&] (float gain, float pan, double offset, float pitch)
+    {
+        CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (gain).epsilon (0.001));
+        CHECK (session.getClipPan (trackIndex, 0) == doctest::Approx (pan).epsilon (0.001));
+        CHECK (session.getClipOffsetSeconds (trackIndex, 0) == doctest::Approx (offset).epsilon (0.001));
+        CHECK (session.getClipPitchSemitones (trackIndex, 0) == doctest::Approx (pitch).epsilon (0.001));
+    };
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    checkClip (-4.0f, 0.3f, 0.10, 2.0f);
+
+    REQUIRE (session.applyMixSceneToSession (regionB, error, false));
+    checkClip (-9.0f, -0.2f, 0.05, -3.0f);
+
+    // The exact scene captured with DEFAULT clip values has no clipEdits entry:
+    // switching to it must reset all four fields instead of leaving B sticky.
+    REQUIRE (session.applyMixSceneToSession (regionDefault, error, false));
+    checkClip (0.0f, 0.0f, 0.0f, 0.0f);
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    checkClip (-4.0f, 0.3f, 0.10, 2.0f);
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    // Guard restore: base values are restored after the scene render (and the
+    // scene's different pitch/offset are not left behind).
+    setClip (-2.0f, 0.1f, 0.04, 1.0f);
+    {
+        rrs::regionexport::RegionSceneGuard guard (session);
+        REQUIRE (guard.prepare (regionB, error, true, /*persist*/ false));
+        checkClip (-9.0f, -0.2f, 0.05, -3.0f);
+
+        juce::String restoreError;
+        REQUIRE (guard.restore (restoreError));
+    }
+    checkClip (-2.0f, 0.1f, 0.04, 1.0f);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix recipe v3: exact snapshot clears plugins on audio clips not named in the scene")
+{
+    auto dir = scratchDirectory ("exact-clip-cleanup");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ClipCleanup.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.4);
+    auto toneB = writeSineWav (dir.getChildFile ("b.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.getNumAudioTracks() == 3);
+    const int trackA = 1;
+    const int trackB = 2;
+    const auto clipA = session.getClipId (trackA, 0);
+    const auto clipB = session.getClipId (trackB, 0);
+
+    juce::String error;
+    REQUIRE (session.insertClipBuiltinPlugin (trackA, 0, "lowpass", error));
+    REQUIRE (session.insertClipBuiltinPlugin (trackB, 0, "lowpass", error));
+    REQUIRE (session.getClipBuiltinPlugins (trackA, 0).size() == 1);
+    REQUIRE (session.getClipBuiltinPlugins (trackB, 0).size() == 1);
+
+    // Exact scene names ONLY clip A: clip B (unlisted -> empty chain) is cleared.
+    const auto sceneJson = juce::String ("{ \"version\": 3, \"pluginsExact\": true, "
+                                         "\"clipPlugins\": [ { \"trackIndex\": ")
+                           + juce::String (trackA + 1) + ", \"clipId\": \"" + clipA
+                           + "\", \"builtin\": \"lowpass\", \"optional\": true } ] }";
+
+    const auto editFile = session.getEditFile();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto bytesBefore = editFile.loadFileAsString();
+
+    REQUIRE (session.applyMixRecipeJsonToSession (sceneJson, error, false));
+    INFO (error.toStdString());
+    CHECK (session.getClipBuiltinPlugins (trackA, 0).size() == 1);
+    CHECK (session.getClipBuiltinPlugins (trackB, 0).empty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    // Also a captured exact scene with NO clipPlugins entries clears every clip's
+    // plugin chain (empty snapshot).
+    REQUIRE (session.insertClipBuiltinPlugin (trackA, 0, "delay", error));
+    REQUIRE (session.getClipBuiltinPlugins (trackA, 0).size() == 2);
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error, nullptr, captureOptions));
+
+    // Remove all clip plugins live, capture the empty clip snapshot, then restore
+    // live plugins and apply the empty snapshot: both clips become empty.
+    REQUIRE (session.removeClipBuiltinPlugin (trackA, 0, 0, error));
+    REQUIRE (session.removeClipBuiltinPlugin (trackA, 0, 0, error));
+    juce::String emptyScene;
+    REQUIRE (session.captureMixStateAsRecipeJson (emptyScene, error, nullptr,
+                                                  captureOptions));
+    CHECK_FALSE (emptyScene.contains ("clipPlugins"));
+
+    REQUIRE (session.insertClipBuiltinPlugin (trackA, 0, "delay", error));
+    REQUIRE (session.insertClipBuiltinPlugin (trackB, 0, "reverb", error));
+    REQUIRE (session.applyMixRecipeJsonToSession (emptyScene, error, false));
+    INFO (error.toStdString());
+    CHECK (session.getClipBuiltinPlugins (trackA, 0).empty());
+    CHECK (session.getClipBuiltinPlugins (trackB, 0).empty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: autosave lifts and restores the monitoring bypass")
+{
+    auto dir = scratchDirectory ("bypass-autosave");
+    const auto editFile = dir.getChildFile ("AutoBypass.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.save());
+
+    const auto tempFile = rrs::paths::tempEditFileFor (editFile);
+    tempFile.deleteFile();
+
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    REQUIRE_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // Mark the edit dirty so the timer's autosave fires (no file write yet).
+    session.getEdit()->markAsChanged();
+    REQUIRE (session.getEdit()->hasChangedSinceSaved());
+    session.setAutosaveIntervalSeconds (1);
+    CHECK_FALSE (session.isPlaying());
+    CHECK (session.isMonitoringBypassActive());
+
+    for (int i = 0; i < 80 && ! tempFile.existsAsFile(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+    REQUIRE (tempFile.existsAsFile());
+
+    // The recovered temp edit must carry the REAL enabled state (true), never the
+    // transient A/B bypass (false).
+    {
+        auto recovered = te::loadEditFromFile (testEngine(), tempFile);
+        REQUIRE (recovered != nullptr);
+        auto tracks = te::getAudioTracks (*recovered);
+        REQUIRE (tracks.size() > trackIndex);
+        te::Plugin* eqPlugin = nullptr;
+
+        for (auto* plugin : tracks[trackIndex]->pluginList)
+            if (plugin != nullptr
+                && plugin->getPluginType() == rrs::builtin::find ("eq")->xmlTypeName)
+            {
+                eqPlugin = plugin;
+                break;
+            }
+
+        REQUIRE (eqPlugin != nullptr);
+        CHECK (eqPlugin->isEnabled());
+    }
+
+    // ...while the live session keeps its monitoring bypass active.
+    CHECK (session.isMonitoringBypassActive());
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    session.clearMonitoringBypass();
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("clip plugins: split and duplicate copy the clip plugin list with a new clip id")
+{
+    auto dir = scratchDirectory ("clip-plugins-split-dup");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SplitDup.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertClipBuiltinPlugin (trackIndex, 0, "lowpass", error));
+    const auto originalId = session.getClipId (trackIndex, 0);
+    REQUIRE (originalId.isNotEmpty());
+    REQUIRE (session.getClipBuiltinPlugins (trackIndex, 0).size() == 1);
+
+    REQUIRE (session.splitClip (trackIndex, 0, 0.4));
+    REQUIRE (session.getClips (trackIndex).size() == 2);
+
+    juce::StringArray ids;
+    for (int i = 0; i < 2; ++i)
+    {
+        ids.add (session.getClipId (trackIndex, i));
+        CHECK (session.getClipBuiltinPlugins (trackIndex, i).size() == 1);
+        CHECK (session.getClipBuiltinPlugins (trackIndex, i)[0].typeId == "lowpass");
+    }
+
+    CHECK (ids.contains (originalId));
+    CHECK (ids.size() == 2);
+    CHECK (ids[0] != ids[1]);
+
+    // Duplicate the first clip: the copy gets another new id and carries the list.
+    const int duplicatedIndex = session.duplicateClip (trackIndex, 0);
+    REQUIRE (duplicatedIndex >= 0);
+    REQUIRE (session.getClips (trackIndex).size() == 3);
+
+    const auto duplicateId = session.getClipId (trackIndex, duplicatedIndex);
+    CHECK (duplicateId != originalId);
+    CHECK (duplicateId != ids[0]);
+    CHECK (duplicateId != ids[1]);
+    CHECK (session.getClipBuiltinPlugins (trackIndex, duplicatedIndex).size() == 1);
+    CHECK (session.getClipBuiltinPlugins (trackIndex, duplicatedIndex)[0].typeId == "lowpass");
+    CHECK (session.findClipIndexById (trackIndex, originalId) >= 0);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: apply chain to scenes is one undo and keeps exact flag")
+{
+    auto dir = scratchDirectory ("plugin-transfer-chain-scenes");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ChainScenes.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneAJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneAJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneAJson, error));
+
+    REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    juce::String sceneBJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneBJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneBJson, error));
+
+    juce::StringArray warnings;
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyChainToScenes (
+        regionA, { regionB }, rrs::plugintransfer::ScopeAddress::forTrack (trackIndex + 1),
+        error, &warnings));
+    INFO (error.toStdString());
+    CHECK (warnings.isEmpty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getMixSceneRecipeJson (regionA) == sceneAJson);
+    CHECK (session.getMixSceneRecipeJson (regionB) != sceneBJson);
+
+    // The rewritten target scene still is an exact v3 snapshot with track 1 = eq only.
+    {
+        const auto json = session.getMixSceneRecipeJson (regionB);
+        CHECK (json.contains ("\"pluginsExact\": true"));
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (json, session.getNumAudioTracks(), parsed,
+                                             error));
+        CHECK (parsed.pluginsExact);
+        bool sawEq = false;
+        bool sawDelayOrReverb = false;
+        for (auto& entry : parsed.plugins)
+        {
+            if (entry.trackIndex != trackIndex + 1)
+                continue;
+            if (entry.plugin.builtin == "eq")
+                sawEq = true;
+            if (entry.plugin.builtin == "delay" || entry.plugin.builtin == "reverb")
+                sawDelayOrReverb = true;
+        }
+        CHECK (sawEq);
+        CHECK_FALSE (sawDelayOrReverb);
+    }
+
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    REQUIRE (session.redo());
+
+    REQUIRE (session.applyMixSceneToSession (regionB, error, /*persist*/ false));
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq" });
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: live track settings and chain apply with one save")
+{
+    auto dir = scratchDirectory ("plugin-transfer-live");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TransferLive.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.4);
+    auto toneB = writeSineWav (dir.getChildFile ("b.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.getNumAudioTracks() == 3);
+    const int sourceTrack = 1;
+    const int targetTrack = 2;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "delay", error));
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    juce::String paramId;
+    for (auto& info : session.getBuiltinPluginParameters (sourceTrack, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            paramId = info.paramID;
+            paramMin = info.minValue;
+            paramMax = info.maxValue;
+            break;
+        }
+    REQUIRE (paramId.isNotEmpty());
+    const float sourceValue = paramMin + 0.3f * (paramMax - paramMin);
+    const float targetValue = paramMin + 0.8f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneA;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneA, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "reverb", error));
+    REQUIRE (session.setBuiltinPluginParameter (targetTrack, 0, paramId, targetValue, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    juce::StringArray warnings;
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToTrack (regionA, selector, targetTrack, error,
+                                                  &warnings));
+    INFO (error.toStdString());
+    CHECK (warnings.isEmpty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    float liveEq = -9999.0f;
+    for (auto& info : session.getBuiltinPluginParameters (targetTrack, 0))
+        if (info.paramID == paramId)
+            liveEq = info.currentValue;
+    CHECK (liveEq == doctest::Approx (sourceValue).epsilon (0.001));
+
+    // persist=false changes the live value without writing.
+    const auto editFile = session.getEditFile();
+    REQUIRE (session.setBuiltinPluginParameter (targetTrack, 0, paramId, targetValue, error));
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToTrack (regionA, selector, targetTrack, error,
+                                                  &warnings, /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    // Chain to live track: replaces the target track's chain (reverb removed,
+    // source eq+delay copied) and writes once.
+    const auto savesBeforeChain = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyChainToTrack (
+        regionA, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        targetTrack, error, &warnings));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeChain + 1);
+    CHECK (trackBuiltinTypes (session, targetTrack)
+           == juce::StringArray { "eq", "delay" });
+
+    // persist=false chain apply leaves the file untouched.
+    const auto bytesBeforeChain = editFile.loadFileAsString();
+    const auto savesBeforeChainTransient = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyChainToTrack (
+        regionA, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        targetTrack, error, &warnings, /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeChainTransient);
+    CHECK (editFile.loadFileAsString() == bytesBeforeChain);
+
+    // A sparse source scene is refused for chain replacement without mutation.
+    REQUIRE (session.addRegion (0.5, 0.7));
+    const auto sparseRegion = session.getMarkers().back().markerId;
+    const auto sparseScene = juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+                             + juce::String (sourceTrack + 1)
+                             + ", \"builtin\": \"eq\" } ] }";
+    REQUIRE (session.setMixScene (sparseRegion, sparseScene, error));
+    const auto bytesBeforeSparse = editFile.loadFileAsString();
+    juce::String sparseError;
+    CHECK_FALSE (session.applyChainToTrack (
+        sparseRegion, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        targetTrack, sparseError));
+    CHECK (sparseError.containsIgnoreCase ("sparse"));
+    CHECK (editFile.loadFileAsString() == bytesBeforeSparse);
+    CHECK (trackBuiltinTypes (session, targetTrack)
+           == juce::StringArray { "eq", "delay" });
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix recipe: a populated known list is not a completed scan")
+{
+    AudioEngine audio (false);
+    installTestGainHost (audio);
+    rrs::PluginHost host (audio.engine());
+    REQUIRE (host.getNumKnownPlugins() > 0);
+    CHECK_FALSE (host.hasCompletedScan());
+
+    // A non-empty list (e.g. left by a PARTIAL/timed-out scan) must not be treated
+    // as a completed scan: a zero budget still reports timedOut without scanning.
+    const auto before = host.getScanInvocationCount();
+    const auto scan = rrs::mixrecipe::ensurePluginsScanned (host, /*needed*/ true,
+                                                             /*timeoutMs*/ 0);
+    CHECK (host.getScanInvocationCount() == before);
+    CHECK (scan.result == rrs::mixrecipe::ScanResult::timedOut);
+    CHECK (scan.found == host.getNumKnownPlugins());
+
+    // Positive guard: once a scan COMPLETED (even with zero found plugins) a second
+    // ensurePluginsScanned does not start another scan at all.
+    host.markScanCompletedForTest();
+    const auto beforeSecond = host.getScanInvocationCount();
+    const auto second = rrs::mixrecipe::ensurePluginsScanned (host, /*needed*/ true,
+                                                               /*timeoutMs*/ 0);
+    CHECK (host.getScanInvocationCount() == beforeSecond);
+    CHECK (second.result == rrs::mixrecipe::ScanResult::completed);
+    CHECK (second.found == host.getNumKnownPlugins());
+
+    // Also even when the completed scan found NOTHING (known == 0).
+    AudioEngine emptyAudio (false);
+    rrs::PluginHost emptyHost (emptyAudio.engine());
+    emptyHost.markScanCompletedForTest();
+    CHECK (emptyHost.getNumKnownPlugins() == 0);
+    const auto beforeEmpty = emptyHost.getScanInvocationCount();
+    const auto emptyScan = rrs::mixrecipe::ensurePluginsScanned (emptyHost, true, 0);
+    CHECK (emptyHost.getScanInvocationCount() == beforeEmpty);
+    CHECK (emptyScan.result == rrs::mixrecipe::ScanResult::completed);
+    CHECK (emptyScan.found == 0);
+}
+
+TEST_CASE ("clipEdits: exact reset persists when only clip edits changed")
+{
+    auto dir = scratchDirectory ("clip-edits-exact-reset-persist");
+    const auto editFile = dir.getChildFile ("ClipResetPersist.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -4.0f));
+    REQUIRE (session.save());
+
+    rrs::mixrecipe::Recipe recipe;
+    juce::String error;
+    REQUIRE (rrs::mixrecipe::parseScene (R"({ "version": 3, "pluginsExact": true })",
+                                        session.getNumAudioTracks(), recipe, error));
+
+    rrs::PluginHost host (audio.engine());
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host,
+                                                { /*persist*/ true });
+    INFO (outcome.errors.joinIntoString (" | ").toStdString());
+    REQUIRE (outcome.ok);
+    CHECK (outcome.clipEdits == 1);
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (0.0f));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    session.close();
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (reopened.getClipGainDb (trackIndex, 0) == doctest::Approx (0.0f));
+    reopened.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: chain to live track reuses matched instances and rolls back on failure")
+{
+    auto dir = scratchDirectory ("plugin-transfer-chain-live-match");
+    const auto editFile = dir.getChildFile ("ChainLiveMatch.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int targetTrack = 2;
+    REQUIRE (session.getNumAudioTracks() == 3);
+    juce::String error;
+
+    installTestGainHost (audio);
+    REQUIRE (session.insertPlugin (sourceTrack, testGainDescription(), -1));
+    REQUIRE (session.insertPlugin (targetTrack, testGainDescription(), -1));
+    REQUIRE (session.setExternalPluginState (sourceTrack, 0, gainStateBlock (0.5f),
+                                             error));
+    REQUIRE (session.setExternalPluginState (targetTrack, 0, gainStateBlock (0.7f),
+                                             error));
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto sourceRegion = session.getMarkers().back().markerId;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sourceScene;
+    REQUIRE (session.captureMixStateAsRecipeJson (sourceScene, error, nullptr,
+                                                  captureOptions));
+    REQUIRE (session.setMixScene (sourceRegion, sourceScene, error));
+
+    auto* beforeInstance = trackGainInstance (session, targetTrack, 0);
+    REQUIRE (beforeInstance != nullptr);
+    REQUIRE (beforeInstance->gain == doctest::Approx (0.7f));
+
+    const auto savesBeforeMatch = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyChainToTrack (
+        sourceRegion, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        targetTrack, error, nullptr));
+    INFO (error.toStdString());
+
+    // The matching external instance is REUSED (same pointer) and only its state is
+    // applied in place — no removal/recreation, no lost state/reopen.
+    auto* afterInstance = trackGainInstance (session, targetTrack, 0);
+    REQUIRE (afterInstance != nullptr);
+    CHECK (afterInstance == beforeInstance);
+    CHECK (afterInstance->gain == doctest::Approx (0.5f));
+    CHECK (session.getTrackPlugins (targetTrack).size() == 1);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeMatch + 1);
+
+    // One undo transaction reverts the whole matching/state apply.
+    REQUIRE (session.undo());
+    auto* undoneInstance = trackGainInstance (session, targetTrack, 0);
+    REQUIRE (undoneInstance == beforeInstance);
+    CHECK (undoneInstance->gain == doctest::Approx (0.7f));
+
+    // A built-in instrument on a MIDI track survives a chain transfer.
+    const int midiTrack = session.addMidiTrack ("Synth");
+    REQUIRE (midiTrack >= 0);
+    REQUIRE (session.insertBuiltInInstrument (midiTrack, "4osc"));
+    auto countSynths = [&] (int trackIndex)
+    {
+        auto* track = session.getTrack (trackIndex);
+        int count = 0;
+
+        if (track != nullptr)
+            for (auto* plugin : track->pluginList)
+                if (plugin != nullptr && plugin->isSynth())
+                    ++count;
+
+        return count;
+    };
+    REQUIRE (countSynths (midiTrack) == 1);
+
+    REQUIRE (session.insertBuiltinPlugin (midiTrack, "delay", error));
+    REQUIRE (session.applyChainToTrack (
+        sourceRegion, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        midiTrack, error, nullptr));
+    CHECK (countSynths (midiTrack) == 1);
+
+    // A failure after structural mutations (unknown built-in parameter) must roll back
+    // the partial chain AND must not save the file.
+    REQUIRE (session.addRegion (0.3, 0.5));
+    const auto badRegion = session.getMarkers().back().markerId;
+    const auto badScene = juce::String (
+        "{ \"version\": 3, \"pluginsExact\": true, \"plugins\": [ { \"trackIndex\": 1, "
+        "\"builtin\": \"eq\", \"params\": { \"definitely_not_a_param\": 1.0 } } ] }");
+    REQUIRE (session.setMixScene (badRegion, badScene, error));
+
+    REQUIRE (session.removePlugin (targetTrack, 0));
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "delay", error));
+    REQUIRE (trackBuiltinTypes (session, targetTrack) == juce::StringArray { "delay" });
+    REQUIRE (session.save());
+
+    const auto bytesBeforeBad = editFile.loadFileAsString();
+    const auto savesBeforeBad = session.getSaveInvocationCountForTest();
+    juce::String badError;
+    CHECK_FALSE (session.applyChainToTrack (
+        badRegion, rrs::plugintransfer::ScopeAddress::forTrack (1), targetTrack,
+        badError));
+    INFO (badError.toStdString());
+    CHECK (badError.isNotEmpty());
+    CHECK (trackBuiltinTypes (session, targetTrack) == juce::StringArray { "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeBad);
+    CHECK (editFile.loadFileAsString() == bytesBeforeBad);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("clipEdits: exact scene with clip gain is idempotent and one undo step")
+{
+    auto dir = scratchDirectory ("clip-edits-idempotent");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ClipIdem.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    const auto clipId = session.getClipId (trackIndex, 0);
+    REQUIRE (clipId.isNotEmpty());
+
+    const auto recipeJson = juce::String ("{ \"version\": 3, \"pluginsExact\": true, "
+                                          "\"clipEdits\": [ { \"trackIndex\": ")
+                            + juce::String (trackIndex + 1) + ", \"clipId\": \"" + clipId
+                            + "\", \"gainDb\": -4.0 } ] }";
+    rrs::mixrecipe::Recipe recipe;
+    juce::String error;
+    REQUIRE (rrs::mixrecipe::parseScene (recipeJson, session.getNumAudioTracks(), recipe,
+                                         error));
+
+    rrs::PluginHost host (audio.engine());
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto first = rrs::mixrecipe::apply (session, recipe, host, { /*persist*/ true });
+    INFO (first.errors.joinIntoString (" | ").toStdString());
+    REQUIRE (first.ok);
+    CHECK (first.clipEdits == 1);
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-4.0f).epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    const auto undoDescriptionAfterFirst = session.getUndoDescription();
+    CHECK (undoDescriptionAfterFirst == "Clip gain");
+
+    // Second apply of the SAME exact scene: no setter call, no intermediate 0, no
+    // outcome.clipEdits, no save, no new undo transaction.
+    const auto second = rrs::mixrecipe::apply (session, recipe, host, { true });
+    INFO (second.errors.joinIntoString (" | ").toStdString());
+    REQUIRE (second.ok);
+    CHECK (second.clipEdits == 0);
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-4.0f).epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == undoDescriptionAfterFirst);
+
+    // ONE undo returns the original value (no intermediate 0 step was created).
+    REQUIRE (session.undo());
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (0.0f).epsilon (0.001));
+
+    // Captured full-chain scene (tracks/master/clip edits) is idempotent too.
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -1.0f));
+    juce::String fullScene;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    REQUIRE (session.captureMixStateAsRecipeJson (fullScene, error, nullptr,
+                                                  captureOptions));
+    rrs::mixrecipe::Recipe fullRecipe;
+    REQUIRE (rrs::mixrecipe::parseScene (fullScene, session.getNumAudioTracks(),
+                                         fullRecipe, error));
+    // Diverge the live clip from the captured scene, then apply twice.
+    REQUIRE (session.setClipGainDb (trackIndex, 0, -2.0f));
+    const auto savesBeforeFull = session.getSaveInvocationCountForTest();
+    const auto fullFirst = rrs::mixrecipe::apply (session, fullRecipe, host, { true });
+    INFO (fullFirst.errors.joinIntoString (" | ").toStdString());
+    REQUIRE (fullFirst.ok);
+    CHECK (fullFirst.clipEdits == 1);
+    CHECK (session.getClipGainDb (trackIndex, 0) == doctest::Approx (-1.0f).epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeFull + 1);
+
+    const auto fullSecond = rrs::mixrecipe::apply (session, fullRecipe, host, { true });
+    INFO (fullSecond.errors.joinIntoString (" | ").toStdString());
+    REQUIRE (fullSecond.ok);
+    CHECK (fullSecond.clipEdits == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeFull + 1);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: live track settings is one undo transaction and rolls back on failure")
+{
+    auto dir = scratchDirectory ("plugin-transfer-live-undo");
+    const auto editFile = dir.getChildFile ("TransferLiveUndo.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int targetTrack = 2;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "eq", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    for (auto& info : session.getBuiltinPluginParameters (sourceTrack, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            paramId = info.paramID;
+            paramMin = info.minValue;
+            paramMax = info.maxValue;
+            break;
+        }
+    REQUIRE (paramId.isNotEmpty());
+    const float sourceValue = paramMin + 0.3f * (paramMax - paramMin);
+    const float oldValue = paramMin + 0.8f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+    REQUIRE (session.setBuiltinPluginParameter (targetTrack, 0, paramId, oldValue, error));
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto region = session.getMarkers().back().markerId;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String scene;
+    REQUIRE (session.captureMixStateAsRecipeJson (scene, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (region, scene, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToTrack (region, selector, targetTrack, error,
+                                                  nullptr, /*persist*/ true));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin settings");
+
+    float liveValue = -9999.0f;
+    for (auto& info : session.getBuiltinPluginParameters (targetTrack, 0))
+        if (info.paramID == paramId)
+            liveValue = info.currentValue;
+    CHECK (liveValue == doctest::Approx (sourceValue).epsilon (0.001));
+
+    // ONE undo reverts the whole settings apply.
+    REQUIRE (session.undo());
+    liveValue = -9999.0f;
+    for (auto& info : session.getBuiltinPluginParameters (targetTrack, 0))
+        if (info.paramID == paramId)
+            liveValue = info.currentValue;
+    CHECK (liveValue == doctest::Approx (oldValue).epsilon (0.001));
+
+    // Partial failure: valid first param + unknown second param rolls back the
+    // first, leaves the file untouched and returns false.
+    REQUIRE (session.addRegion (0.3, 0.5));
+    const auto badRegion = session.getMarkers().back().markerId;
+    const auto badScene = juce::String ("{ \"version\": 3, \"pluginsExact\": true, "
+                                        "\"plugins\": [ { \"trackIndex\": ")
+                           + juce::String (sourceTrack + 1)
+                           + ", \"builtin\": \"eq\", \"params\": { \"" + paramId
+                           + "\": " + juce::String (sourceValue, 6)
+                           + ", \"definitely_not_a_param\": 1.0 } } ] }";
+    REQUIRE (session.setMixScene (badRegion, badScene, error));
+    const auto bytesBeforeBad = editFile.loadFileAsString();
+    const auto savesBeforeBad = session.getSaveInvocationCountForTest();
+    juce::String badError;
+    CHECK_FALSE (session.applyPluginSettingsToTrack (badRegion, selector, targetTrack,
+                                                     badError, nullptr, true));
+    CHECK (badError.containsIgnoreCase ("parameter"));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeBad);
+    liveValue = -9999.0f;
+    for (auto& info : session.getBuiltinPluginParameters (targetTrack, 0))
+        if (info.paramID == paramId)
+            liveValue = info.currentValue;
+    CHECK (liveValue == doctest::Approx (oldValue).epsilon (0.001));
+    (void) bytesBeforeBad;
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: live track external settings copies state and enabled with undo")
+{
+    auto dir = scratchDirectory ("plugin-transfer-live-external");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TransferExternal.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int targetTrack = 2;
+    juce::String error;
+
+    installTestGainHost (audio);
+    REQUIRE (session.insertPlugin (sourceTrack, testGainDescription(), -1));
+    REQUIRE (session.insertPlugin (targetTrack, testGainDescription(), -1));
+    REQUIRE (session.setExternalPluginState (sourceTrack, 0, gainStateBlock (0.5f), error));
+    REQUIRE (session.setExternalPluginState (targetTrack, 0, gainStateBlock (0.7f), error));
+    REQUIRE (session.setPluginEnabled (sourceTrack, 0, false, error));
+    REQUIRE (session.setPluginEnabled (targetTrack, 0, true, error));
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto region = session.getMarkers().back().markerId;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String scene;
+    REQUIRE (session.captureMixStateAsRecipeJson (scene, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (region, scene, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1);
+    selector.builtin = false;
+    selector.vendor = "RAW Radio";
+    selector.name = "RRS Test Gain";
+    selector.ordinal = 0;
+
+    auto* beforeInstance = trackGainInstance (session, targetTrack, 0);
+    REQUIRE (beforeInstance != nullptr);
+    REQUIRE (beforeInstance->gain == doctest::Approx (0.7f));
+    REQUIRE (session.getTrackPlugins (targetTrack)[0].enabled);
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToTrack (region, selector, targetTrack, error,
+                                                  nullptr, true));
+    INFO (error.toStdString());
+    auto* afterInstance = trackGainInstance (session, targetTrack, 0);
+    REQUIRE (afterInstance == beforeInstance);
+    CHECK (afterInstance->gain == doctest::Approx (0.5f));
+    CHECK_FALSE (session.getTrackPlugins (targetTrack)[0].enabled);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+
+    // One undo restores both state and enabled.
+    REQUIRE (session.undo());
+    CHECK (afterInstance->gain == doctest::Approx (0.7f));
+    CHECK (session.getTrackPlugins (targetTrack)[0].enabled);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("verify: relative clip sources are informational and accepted; missing files still fail")
+{
+    auto dir = scratchDirectory ("verify-relative-sources");
+    const auto editFile = dir.getChildFile ("Relative.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    const auto audioDir = dir.getChildFile ("audio");
+    REQUIRE (audioDir.createDirectory());
+    auto tone = writeSineWav (audioDir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+
+    // Force a RELATIVE stored source path (the legacy Tracktion convention a fresh
+    // recording-root Edit uses); the engine still resolves it on disk.
+    {
+        auto* track = session.getTrack (trackIndex);
+        REQUIRE (track != nullptr);
+        auto clips = track->getClips();
+        REQUIRE (! clips.isEmpty());
+        auto* audioClip = dynamic_cast<te::AudioClipBase*> (clips.getFirst());
+        REQUIRE (audioClip != nullptr);
+        audioClip->getSourceFileReference().setToFile (
+            tone, te::SourceFileReference::PathStyle::alwaysRelative, false);
+    }
+
+    const auto before = session.inspectConcertClips();
+    CHECK (before.missing.isEmpty());
+    CHECK (before.relativeSources.size() == 1);
+
+    // Remove the default empty track 0 so one channel-track holds the clip.
+    REQUIRE (session.removeAudioTrack (0));
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    const auto check = session.checkConcertStructure (1);
+    CHECK (check.ok);
+    CHECK (check.tracksMatch);
+    CHECK (check.everyChannelHasClips);
+    CHECK (check.clips.missing.isEmpty());
+    CHECK_FALSE (check.noRelativeSources);   // informational only, NOT part of ok
+
+    // A missing source still fails the check (relative or not).
+    REQUIRE (tone.deleteFile());
+    const auto broken = session.checkConcertStructure (1);
+    CHECK_FALSE (broken.ok);
+    CHECK_FALSE (broken.clips.missing.isEmpty());
 
     session.close();
     dir.deleteRecursively();

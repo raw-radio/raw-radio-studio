@@ -728,7 +728,16 @@
     X(Main_WaveformHeader) \
     X(Main_ScaleLinear) \
     X(Main_ScaleDb) \
-    X(Main_NormalisePeaks)
+    X(Main_NormalisePeaks) \
+    X(Fx_BypassButton) \
+    X(Fx_EnableButton) \
+    X(Fx_BypassedBadge) \
+    X(Fx_BypassTip) \
+    X(Fx_BypassStatus) \
+    X(Mixer_FxBypassChip) \
+    X(Mixer_MonitorBypassTip) \
+    X(Mixer_MonitorBypassBanner) \
+    X(Mixer_TrackBypassTip)
 
 namespace rrs
 {

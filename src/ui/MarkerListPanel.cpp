@@ -1102,8 +1102,10 @@ constexpr int sceneWidth = 46;
         juce::String json;
         juce::String error;
         juce::StringArray warnings;
+        rrs::CaptureOptions captureOptions;
+        captureOptions.fullChains = true;   // v3 exact scene snapshot (P1-2/P1-3)
 
-        if (! session.captureMixStateAsRecipeJson (json, error, &warnings))
+        if (! session.captureMixStateAsRecipeJson (json, error, &warnings, captureOptions))
         {
             report (error.isNotEmpty() ? error : tr (TextKey::Marker_CaptureMixFailed),
                     true);
@@ -1134,15 +1136,21 @@ constexpr int sceneWidth = 46;
             return;
 
         juce::String error;
+        juce::StringArray warnings;
 
-        if (! session.applyMixSceneToSession (markerId, error))
+        if (! session.applyMixSceneToSession (markerId, error, /*persist*/ true, &warnings))
         {
             report (error, true);
             return;
         }
 
         rebuildRows();
-        report (tr (TextKey::Marker_SceneApplied, { { "name", markerLabel (markerId) } }));
+        juce::String message = tr (TextKey::Marker_SceneApplied, { { "name", markerLabel (markerId) } });
+
+        if (! warnings.isEmpty())
+            message << " " << warnings.joinIntoString (" ");
+
+        report (message);
 
         if (onSceneActionDone != nullptr)
             onSceneActionDone();
@@ -1419,6 +1427,7 @@ constexpr int sceneWidth = 46;
         report (tr (TextKey::Marker_ExportingMultitrack,
                     { { "n", juce::String ((int) tracks.size()) } }));
 
+        session.clearMonitoringBypass();
         const auto outcome = rrs::multitrack::exportRange (session, directory, start, end,
                                                            tracks);
 
@@ -1467,6 +1476,7 @@ constexpr int sceneWidth = 46;
 
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
+        session.clearMonitoringBypass();
         stemsHandle = rrs::StemsExport::start (
             *session.getEdit(), directory,
             [safe, sceneGuard] (bool ok, juce::File resultDirectory, int files,

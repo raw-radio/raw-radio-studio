@@ -1,4 +1,4 @@
-// raw-radio-studio — JSON mix recipe (v1/v2): schema + STRICT parser (pure, header-only).
+// raw-radio-studio — JSON mix recipe (v1/v2/v3): schema + STRICT parser (pure, header-only).
 //
 // Owner request 2026-12-14: a mix must apply and REPEAT headlessly, without the GUI,
 // so the whole "session tweaking" stage can be scripted. The recipe is a small JSON
@@ -30,6 +30,27 @@
 // external entry has state / an explicit ordinal, so a built-in-only capture without
 // clip plugins stays byte-identical to the v1 document.
 //
+// Version 3 (P1-2) adds three additive fields:
+//   * `clipEdits[]`: per-AUDIO-clip gain/pan/offset/pitch edits, addressed like
+//     `clipPlugins[]` by 1-based `trackIndex` + `clipId`, with an optional flag:
+//     `{ "trackIndex": 1, "clipId": "1042", "gainDb": -3.0, "pan": 0.25,
+//        "offsetSeconds": 0.0, "pitchSemitones": 0.0, "optional": true }`.
+//     Ranges: gainDb -60..+12, pan -1..+1, offsetSeconds >= 0 finite,
+//     pitchSemitones -24..+24. Duplicate (trackIndex, clipId) entries are refused.
+//   * `enabled` on every `PluginRef` (plugins, buses[].plugins, masterPlugins,
+//     clipPlugins; built-in and external): false = bypassed (`Plugin::setEnabled`).
+//     Absent means "not specified": a sparse recipe leaves the plugin untouched, an
+//     EXACT snapshot (`pluginsExact: true`) means enabled (true). Capture writes
+//     only `false`.
+//   * `pluginsExact`: top-level bool (v3 only, default false). True = the recipe is
+//     a COMPLETE snapshot of every plugin chain: all audio tracks, the return tracks
+//     of the listed buses, the master and all clips named in `clipPlugins[]` —
+//     missing plugins are inserted, extra plugins are removed, state/params/enabled
+//     are applied. Bus creation/removal (`buses[]`) stays sparse.
+// All three fields are refused in a version < 3 document; the writer emits version 3
+// only when v3 data exists (v1/v2 documents stay byte-identical). A scene body may
+// carry them too; nested `scenes` are still refused.
+//
 // Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
 //   * every field except `version` is optional; `version` must be 1 or 2;
 //   * track numbers (`index`, `trackIndex`) are 1-BASED, like the mixer's TRK 1.., and
@@ -60,7 +81,7 @@
 
 namespace rrs::mixrecipe
 {
-    inline constexpr int schemaVersion = 2;
+    inline constexpr int schemaVersion = 3;
     inline constexpr int minSchemaVersion = 1;
     inline constexpr int maxPluginStateBytes = 2 * 1024 * 1024;
 
@@ -74,6 +95,8 @@ namespace rrs::mixrecipe
     inline constexpr double maxAutomationDb = 12.0;
     inline constexpr double minAutomationCurve = -1.0;
     inline constexpr double maxAutomationCurve = 1.0;
+    inline constexpr double minPitchSemitones = -24.0;
+    inline constexpr double maxPitchSemitones = 24.0;
 
     /** The `ordinal` field: remembers whether it was explicitly present, so a
         hand-built recipe that sets `ordinal = 0` is still distinguishable from the
@@ -114,6 +137,11 @@ namespace rrs::mixrecipe
         /** External only, v2: base64 of the plugin state (max 2 MiB decoded). Empty
             means "no state carried". */
         juce::String state;
+
+        /** v3: explicit bypass flag. `nullopt` = not specified (sparse recipe leaves
+            the plugin untouched; exact snapshot treats it as enabled). Capture writes
+            only `false`. */
+        std::optional<bool> enabled;
 
         bool isBuiltin() const noexcept { return builtin.isNotEmpty(); }
     };
@@ -163,6 +191,21 @@ namespace rrs::mixrecipe
         PluginRef plugin;
     };
 
+    /** One `clipEdits[]` entry (v3 only): per-clip level/pan/source-offset/pitch
+        edits addressed by the same 1-based track + clip id as `clipPlugins[]`. A
+        missing clip is an error before mutations when required, or a warning + skip
+        when `optional` (capture writes `optional: true`, exactly like clipPlugins). */
+    struct ClipEditEntry
+    {
+        int trackIndex = 0;
+        juce::String clipId;
+        std::optional<double> gainDb;
+        std::optional<double> pan;
+        std::optional<double> offsetSeconds;
+        std::optional<double> pitchSemitones;
+        bool optional = false;
+    };
+
     /** One point of a track's volume automation curve. */
     struct AutomationPoint
     {
@@ -209,7 +252,11 @@ namespace rrs::mixrecipe
         std::vector<SendEntry> sends;
         std::vector<TrackPluginEntry> plugins;
         std::vector<ClipPluginEntry> clipPlugins;
+        std::vector<ClipEditEntry> clipEdits;
         std::vector<AutomationEntry> automation;
+
+        /** v3: true = COMPLETE snapshot of every plugin chain (see the header note). */
+        bool pluginsExact = false;
 
         /** `masterPlugins[]`: BUILT-IN effects on the master bus (FR-MM-8) in v1, plus
             EXTERNAL hosted plugins in v2 (vendor/name/optional/ordinal/state). */
@@ -518,9 +565,45 @@ namespace rrs::mixrecipe
         return false;
     }
 
-    /** The schema version `toJson` writes: 2 only when v2 data exists, else 1. */
+    /** True when the recipe carries any v3-only field: `clipEdits`, an explicit
+        `enabled`, or `pluginsExact`. */
+    inline bool needsVersion3 (const Recipe& recipe) noexcept
+    {
+        if (recipe.pluginsExact || ! recipe.clipEdits.empty())
+            return true;
+
+        const auto hasEnabled = [] (const PluginRef& reference)
+        {
+            return reference.enabled.has_value();
+        };
+
+        for (auto& entry : recipe.plugins)
+            if (hasEnabled (entry.plugin))
+                return true;
+
+        for (auto& bus : recipe.buses)
+            for (auto& reference : bus.plugins)
+                if (hasEnabled (reference))
+                    return true;
+
+        for (auto& reference : recipe.masterPlugins)
+            if (hasEnabled (reference))
+                return true;
+
+        for (auto& entry : recipe.clipPlugins)
+            if (hasEnabled (entry.plugin))
+                return true;
+
+        return false;
+    }
+
+    /** The schema version `toJson` writes: 3 only when v3 data exists, else 2 when
+        v2 data exists, else 1 (minimal version; v1/v2 stay byte-identical). */
     inline int effectiveVersion (const Recipe& recipe) noexcept
     {
+        if (needsVersion3 (recipe))
+            return 3;
+
         return needsVersion2 (recipe) ? 2 : 1;
     }
 
@@ -569,6 +652,62 @@ namespace rrs::mixrecipe
         for (auto& identity : identities)
             if (identity.vendor.trim() == vendor && identity.name.trim() == name)
                 return identity.index;
+
+        return -1;
+    }
+
+    /** P1-3 exact-chain matching: the first unused identity matching (ordinal, vendor,
+        name), else the first unused identity with the same vendor/name at another
+        ordinal. Returns the POSITION in `identities` (for the caller's `used` mask),
+        or -1. Pure; shared by `MixRecipeApply` and the unit tests. */
+    template <typename Identity>
+    inline int selectExactExternalIndex (const std::vector<Identity>& identities,
+                                         const std::vector<bool>& used,
+                                         const PluginRef& reference)
+    {
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (int i = 0; i < (int) identities.size(); ++i)
+        {
+            if (i < (int) used.size() && used[(size_t) i])
+                continue;
+
+            const auto& identity = identities[(size_t) i];
+
+            if (identity.index == reference.ordinal.value
+                && identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return i;
+        }
+
+        for (int i = 0; i < (int) identities.size(); ++i)
+        {
+            if (i < (int) used.size() && used[(size_t) i])
+                continue;
+
+            const auto& identity = identities[(size_t) i];
+
+            if (identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return i;
+        }
+
+        return -1;
+    }
+
+    /** P1-3 exact-chain matching for built-in effects: the first unused occurrence of
+        `typeId` (duplicates match one-by-one in recipe order). Returns the POSITION. */
+    inline int selectExactBuiltinIndex (const std::vector<juce::String>& typeIds,
+                                        const std::vector<bool>& used,
+                                        const juce::String& typeId)
+    {
+        for (int i = 0; i < (int) typeIds.size(); ++i)
+        {
+            if (i < (int) used.size() && used[(size_t) i])
+                continue;
+
+            if (typeIds[(size_t) i] == typeId)
+                return i;
+        }
 
         return -1;
     }
@@ -807,7 +946,7 @@ namespace rrs::mixrecipe
 
                 if (key == "vendor" || key == "name" || key == "optional"
                     || key == "builtin" || key == "params" || key == "ordinal"
-                    || key == "state" || extraKeys.contains (key))
+                    || key == "state" || key == "enabled" || extraKeys.contains (key))
                     continue;
 
                 return key;
@@ -824,6 +963,7 @@ namespace rrs::mixrecipe
         const auto hasName = object->hasProperty ("name");
         const auto hasOrdinal = object->hasProperty ("ordinal");
         const auto hasState = object->hasProperty ("state");
+        const auto hasEnabled = object->hasProperty ("enabled");
 
         if (hasBuiltin && (hasVendor || hasName))
             return detail::setError (error, where,
@@ -856,6 +996,9 @@ namespace rrs::mixrecipe
 
         if (hasState && version < 2)
             return detail::setError (error, where + ".state", "requires version 2");
+
+        if (hasEnabled && version < 3)
+            return detail::setError (error, where + ".enabled", "requires version 3");
 
         PluginRef reference;
 
@@ -967,6 +1110,16 @@ namespace rrs::mixrecipe
             reference.optional = (bool) flag;
         }
 
+        if (hasEnabled)
+        {
+            const auto flag = object->getProperty ("enabled");
+
+            if (! flag.isBool())
+                return detail::setError (error, where + ".enabled", "must be true or false");
+
+            reference.enabled = (bool) flag;
+        }
+
         out = std::move (reference);
         return true;
     }
@@ -1021,11 +1174,19 @@ namespace rrs::mixrecipe
             if (plugin.optional)
                 object->setProperty ("optional", true);
 
+            // v3: enabled is emitted only when explicitly known (capture writes it only
+            // for a bypassed plugin; a parsed explicit `true` round-trips).
+            if (plugin.enabled.has_value())
+                object->setProperty ("enabled", *plugin.enabled);
+
             return juce::var (object.get());
         };
 
         juce::DynamicObject::Ptr root (new juce::DynamicObject());
         root->setProperty ("version", version);
+
+        if (recipe.pluginsExact)
+            root->setProperty ("pluginsExact", true);
 
         if (recipe.masterGainDb.has_value())
             root->setProperty ("masterGainDb", *recipe.masterGainDb);
@@ -1138,6 +1299,37 @@ namespace rrs::mixrecipe
             root->setProperty ("clipPlugins", juce::var (clipPlugins));
         }
 
+        if (! recipe.clipEdits.empty())
+        {
+            juce::Array<juce::var> clipEdits;
+
+            for (auto& entry : recipe.clipEdits)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("trackIndex", entry.trackIndex);
+                object->setProperty ("clipId", entry.clipId);
+
+                if (entry.gainDb.has_value())
+                    object->setProperty ("gainDb", *entry.gainDb);
+
+                if (entry.pan.has_value())
+                    object->setProperty ("pan", *entry.pan);
+
+                if (entry.offsetSeconds.has_value())
+                    object->setProperty ("offsetSeconds", *entry.offsetSeconds);
+
+                if (entry.pitchSemitones.has_value())
+                    object->setProperty ("pitchSemitones", *entry.pitchSemitones);
+
+                if (entry.optional)
+                    object->setProperty ("optional", true);
+
+                clipEdits.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("clipEdits", juce::var (clipEdits));
+        }
+
         if (! recipe.automation.empty())
         {
             juce::Array<juce::var> automation;
@@ -1196,12 +1388,13 @@ namespace rrs::mixrecipe
         const auto unknown = allowScenes
             ? detail::firstUnknownKey (*root,
                                        { "version", "masterGainDb", "tracks", "buses",
-                                         "sends", "plugins", "clipPlugins", "automation",
-                                         "masterPlugins", "scenes" })
+                                         "sends", "plugins", "clipPlugins", "clipEdits",
+                                         "automation", "masterPlugins", "pluginsExact",
+                                         "scenes" })
             : detail::firstUnknownKey (*root,
                                        { "version", "masterGainDb", "tracks", "buses",
-                                         "sends", "plugins", "clipPlugins", "automation",
-                                         "masterPlugins" });
+                                         "sends", "plugins", "clipPlugins", "clipEdits",
+                                         "automation", "masterPlugins", "pluginsExact" });
 
         if (unknown.isNotEmpty())
             return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
@@ -1209,7 +1402,7 @@ namespace rrs::mixrecipe
         int version = 0;
 
         if (! root->hasProperty ("version"))
-            return detail::setError (error, "version", "missing (expected 1 or 2)");
+            return detail::setError (error, "version", "missing (expected 1 .. 3)");
 
         if (! detail::readInteger (root->getProperty ("version"), version))
             return detail::setError (error, "version", "not an integer");
@@ -1224,6 +1417,22 @@ namespace rrs::mixrecipe
 
         if (root->hasProperty ("clipPlugins") && version < 2)
             return detail::setError (error, "clipPlugins", "requires version 2");
+
+        if (root->hasProperty ("clipEdits") && version < 3)
+            return detail::setError (error, "clipEdits", "requires version 3");
+
+        if (root->hasProperty ("pluginsExact") && version < 3)
+            return detail::setError (error, "pluginsExact", "requires version 3");
+
+        if (root->hasProperty ("pluginsExact"))
+        {
+            const auto flag = root->getProperty ("pluginsExact");
+
+            if (! flag.isBool())
+                return detail::setError (error, "pluginsExact", "must be true or false");
+
+            out.pluginsExact = (bool) flag;
+        }
 
         auto parseOptionalGain = [&error] (const juce::DynamicObject& object,
                                            const char* key, const juce::String& where,
@@ -1474,7 +1683,7 @@ namespace rrs::mixrecipe
                                                                 { "trackIndex", "vendor",
                                                                   "name", "optional", "builtin",
                                                                   "params", "ordinal",
-                                                                  "state" });
+                                                                  "state", "enabled" });
                         unknown.isNotEmpty())
                         return detail::setError (error, where,
                                                  "unknown key \"" + unknown + "\"");
@@ -1577,6 +1786,111 @@ namespace rrs::mixrecipe
             else
             {
                 return detail::setError (error, "clipPlugins", "must be an array");
+            }
+        }
+
+        // --- clipEdits (v3 only: per-clip gain/pan/offset/pitch edits) -------------
+        if (root->hasProperty ("clipEdits"))
+        {
+            const auto clipEdits = root->getProperty ("clipEdits");
+
+            if (const auto* array = clipEdits.getArray())
+            {
+                std::set<juce::String> seenClips;
+
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("clipEdits", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object,
+                                                                { "trackIndex", "clipId",
+                                                                  "gainDb", "pan",
+                                                                  "offsetSeconds",
+                                                                  "pitchSemitones",
+                                                                  "optional" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    ClipEditEntry entry;
+
+                    if (! detail::readInteger (object->getProperty ("trackIndex"),
+                                               entry.trackIndex))
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "missing or not an integer");
+
+                    if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
+                        return false;
+
+                    if (! object->hasProperty ("clipId"))
+                        return detail::setError (error, where + ".clipId",
+                                                 "missing (expected a clip id string)");
+
+                    if (! object->getProperty ("clipId").isString())
+                        return detail::setError (error, where + ".clipId",
+                                                 "must be a string");
+
+                    entry.clipId = object->getProperty ("clipId").toString().trim();
+
+                    if (entry.clipId.isEmpty())
+                        return detail::setError (error, where + ".clipId",
+                                                 "missing or empty");
+
+                    const auto clipKey = juce::String (entry.trackIndex) + "\x1f"
+                                         + entry.clipId;
+
+                    if (! seenClips.insert (clipKey).second)
+                        return detail::setError (error, where,
+                                                 "duplicate clip edit on track "
+                                                     + juce::String (entry.trackIndex)
+                                                     + " clip \"" + entry.clipId + "\"");
+
+                    if (! parseOptionalGain (*object, "gainDb", where, entry.gainDb,
+                                             minGainDb, maxGainDb)
+                        || ! parseOptionalGain (*object, "pan", where, entry.pan,
+                                                minPan, maxPan)
+                        || ! parseOptionalGain (*object, "pitchSemitones", where,
+                                                entry.pitchSemitones,
+                                                minPitchSemitones, maxPitchSemitones))
+                        return false;
+
+                    if (object->hasProperty ("offsetSeconds"))
+                    {
+                        double offset = 0.0;
+
+                        if (! detail::readNumber (object->getProperty ("offsetSeconds"),
+                                                  offset))
+                            return detail::setError (error, where + ".offsetSeconds",
+                                                     "not a number");
+
+                        if (offset < 0.0)
+                            return detail::setError (error, where + ".offsetSeconds",
+                                                     "must be >= 0");
+
+                        entry.offsetSeconds = offset;
+                    }
+
+                    if (object->hasProperty ("optional"))
+                    {
+                        const auto flag = object->getProperty ("optional");
+
+                        if (! flag.isBool())
+                            return detail::setError (error, where + ".optional",
+                                                     "must be true or false");
+
+                        entry.optional = (bool) flag;
+                    }
+
+                    out.clipEdits.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "clipEdits", "must be an array");
             }
         }
 

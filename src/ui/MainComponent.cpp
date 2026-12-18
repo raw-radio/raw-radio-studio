@@ -2147,6 +2147,8 @@ namespace rrs
 
         // SOLO BYPASS: solo mutes the non-solo tracks for LISTENING only; the
         // export must contain every track (and the bypass is always lifted after).
+        // A monitoring FX bypass is also listening-only: lift it before the render.
+        session.clearMonitoringBypass();
         session.setSoloBypassForRender (true);
 
         exportHandle = WavExport::start (
@@ -2339,6 +2341,7 @@ namespace rrs
 
                                   juce::Component::SafePointer<MainComponent> safe (this);
 
+                                  session.clearMonitoringBypass();
                                   session.setSoloBypassForRender (true);
 
                                   stemsHandle = StemsExport::start (
