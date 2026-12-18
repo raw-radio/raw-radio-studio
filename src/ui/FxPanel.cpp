@@ -111,6 +111,12 @@ namespace rrs
             };
             slider.setDoubleClickReturnValue (true, (double) guidance.toDisplay (neutralRaw));
 
+            // Owner bug (0.1.3): the slider has to start at the LIVE plugin value
+            // (currentValue), never at Slider's own zero/default — otherwise opening
+            // the plugin shows defaults until the first drag triggers a refresh.
+            paramKey = info.paramID.isNotEmpty() ? info.paramID : info.name;
+            setRawValue (info.currentValue);
+
             const auto tip = buildTooltip();
             setTooltip (tip);
             slider.setTooltip (tip);
@@ -167,11 +173,21 @@ namespace rrs
             addAndMakeVisible (resetButton);
         }
 
-        const juce::String& getParamID() const noexcept { return info.paramID; }
+        /** Stable lookup key: paramID, or the displayed name when the plugin leaves
+            its paramID empty (same fallback the commit callbacks use). */
+        const juce::String& getParamKey() const noexcept { return paramKey; }
+
+        bool matchesKey (const Session::BuiltinParameterInfo& parameter) const noexcept
+        {
+            const auto key = parameter.paramID.isNotEmpty() ? parameter.paramID
+                                                            : parameter.name;
+            return key.equalsIgnoreCase (paramKey);
+        }
 
         /** Updates the slider without firing the change callback (refresh). */
         void setRawValue (float raw)
         {
+            info.currentValue = raw;
             const juce::ScopedValueSetter<bool> guard (updating, true);
             slider.setValue ((double) guidance.toDisplay (raw), juce::dontSendNotification);
         }
@@ -183,6 +199,15 @@ namespace rrs
         }
 
         float getDefaultRaw() const noexcept { return neutralRaw; }
+        bool isDragging() const noexcept { return dragging; }
+
+        /** True when the slider still shows the live value (within display
+            round-trip tolerance). */
+        bool showsRawValue (float raw) const noexcept
+        {
+            const auto range = juce::jmax (1.0e-4f, info.maxValue - info.minValue);
+            return std::abs (getRawValue() - raw) <= 1.0e-4f * range;
+        }
 
         std::function<void (float raw)> onLiveValue;
         std::function<void (float raw)> onCommitValue;
@@ -271,6 +296,7 @@ namespace rrs
 
         Session::BuiltinParameterInfo info;
         fxguide::ParamGuidance guidance;
+        juce::String paramKey;
         juce::String displayLabel;
         float displayMin = 0.0f;
         float displayMax = 1.0f;
@@ -856,6 +882,46 @@ namespace rrs
             return true;
         }
 
+        // Built-in selected: the live parameter values must reach the sliders even
+        // when the change did not broadcast a session change message (a live region
+        // scene switch applies with persist=false). Compare against the catalogue —
+        // an active drag owns its slider and is skipped.
+        if (entry != nullptr && entry->builtin && ! paramRows.empty()
+            && ! (paramClipScope ? (clipIndex < 0 || paramClipIndex < 0)
+                                 : paramBuiltinIndex < 0))
+        {
+            const auto parameters = paramClipScope
+                                        ? session.getClipBuiltinPluginParameters (
+                                              trackIndex, paramClipIndex, paramBuiltinIndex)
+                                        : session.getBuiltinPluginParameters (trackIndex,
+                                                                              paramBuiltinIndex);
+
+            if (parameters.size() != paramRows.size())
+                return true;
+
+            for (size_t i = 0; i < paramRows.size(); ++i)
+            {
+                if (paramRows[i] == nullptr || paramRows[i]->isDragging())
+                    continue;
+
+                bool found = false;
+
+                for (auto& fresh : parameters)
+                    if (paramRows[i]->matchesKey (fresh))
+                    {
+                        found = true;
+
+                        if (! paramRows[i]->showsRawValue (fresh.currentValue))
+                            return true;
+
+                        break;
+                    }
+
+                if (! found)
+                    return true;
+            }
+        }
+
         return false;
     }
 
@@ -1334,7 +1400,7 @@ namespace rrs
             const auto guidance = fxguide::resolve (entry->typeId, info.paramID, info.name);
             auto row = std::make_unique<ParamRow> (info, guidance);
 
-            const auto paramId = info.paramID.isNotEmpty() ? info.paramID : info.name;
+            const auto paramId = row->getParamKey();
 
             row->onGestureStart = [this] { beginParameterGesture(); };
             row->onGestureEnd = [this] { endParameterGesture(); };
@@ -1389,10 +1455,8 @@ namespace rrs
             if (paramRows[i] == nullptr)
                 continue;
 
-            const auto& wanted = paramRows[i]->getParamID();
-
             for (auto& fresh : parameters)
-                if (fresh.paramID.equalsIgnoreCase (wanted))
+                if (paramRows[i]->matchesKey (fresh))
                 {
                     paramRows[i]->setRawValue (fresh.currentValue);
                     break;
@@ -3085,4 +3149,19 @@ namespace rrs
 
     //==============================================================================
     // Clip list interaction is intentionally not editable through Session here.
+
+#if RRS_STUDIO_TEST_HOOKS
+    std::vector<FxPanel::ParamDisplayInfo> FxPanel::getDisplayedParametersForTest() const
+    {
+        std::vector<ParamDisplayInfo> displayed;
+        displayed.reserve (paramRows.size());
+
+        for (const auto& row : paramRows)
+            if (row != nullptr)
+                displayed.push_back ({ row->getParamKey(), row->getRawValue(),
+                                       row->getDefaultRaw() });
+
+        return displayed;
+    }
+#endif
 } // namespace rrs
