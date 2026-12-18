@@ -192,29 +192,32 @@ namespace rrs
         {
             showStatus (message, isError);
         };
-        fxPanel.onResizeRequest = [this] (int width, int height, bool isFinal)
+        fxPanel.onResizeRequest = [this] (int x, int y, int width, int height, bool isFinal,
+                                          bool cancelled)
         {
-            fxPanelResizeRequested (width, height, isFinal);
+            fxPanelResizeRequested (x, y, width, height, isFinal, cancelled);
         };
         fxPanel.onMoveBegin = [this] { fxWindowDragStartGeometry = fxWindowGeometry; };
         fxPanel.onMoveDrag = [this] (int deltaX, int deltaY)
         {
             const auto overlay = getLocalBounds().reduced (20);
-            fxWindowGeometry = overlaywin::clampToOverlay (
-                overlaywin::moveBy (fxWindowDragStartGeometry, deltaX, deltaY), overlay,
-                fxwin::minWidth, fxwin::minHeight);
-            fxPanel.setBounds (overlaywin::boundsOf (fxWindowGeometry));
+            auto moved = overlaywin::moveBy (fxWindowDragStartGeometry, deltaX, deltaY);
+            const auto clamped = overlaywin::clampToOverlay (moved, overlay,
+                                                             fxwin::minWidth, fxwin::minHeight);
+            // Keep the user's preferred size; only the origin is clamped by the move.
+            moved.x = clamped.x;
+            moved.y = clamped.y;
+            fxWindowGeometry = moved;
+            fxPanel.setBounds (overlaywin::boundsOf (
+                overlaywin::clampToOverlay (fxWindowGeometry, overlay, fxwin::minWidth,
+                                            fxwin::minHeight)));
         };
         fxPanel.onMoveEnd = [this] (bool cancelled)
         {
-            const auto overlay = getLocalBounds().reduced (20);
-
             if (cancelled)
             {
-                fxWindowGeometry = overlaywin::clampToOverlay (fxWindowDragStartGeometry,
-                                                               overlay, fxwin::minWidth,
-                                                               fxwin::minHeight);
-                fxPanel.setBounds (overlaywin::boundsOf (fxWindowGeometry));
+                fxWindowGeometry = fxWindowDragStartGeometry;
+                layoutFxPanel();
                 return;
             }
 
@@ -242,29 +245,32 @@ namespace rrs
         markerListPanel.onMoveDrag = [this] (int deltaX, int deltaY)
         {
             const auto overlay = getLocalBounds().reduced (20);
-            markupWindowGeometry = overlaywin::clampToOverlay (
-                overlaywin::moveBy (markupWindowDragStartGeometry, deltaX, deltaY), overlay,
-                MarkerListPanel::minWidth, MarkerListPanel::minHeight);
-            markerListPanel.setBounds (overlaywin::boundsOf (markupWindowGeometry));
+            auto moved = overlaywin::moveBy (markupWindowDragStartGeometry, deltaX, deltaY);
+            const auto clamped = overlaywin::clampToOverlay (
+                moved, overlay, MarkerListPanel::minWidth, MarkerListPanel::minHeight);
+            moved.x = clamped.x;
+            moved.y = clamped.y;
+            markupWindowGeometry = moved;
+            markerListPanel.setBounds (overlaywin::boundsOf (
+                overlaywin::clampToOverlay (markupWindowGeometry, overlay,
+                                            MarkerListPanel::minWidth,
+                                            MarkerListPanel::minHeight)));
         };
         markerListPanel.onMoveEnd = [this] (bool cancelled)
         {
-            const auto overlay = getLocalBounds().reduced (20);
-
             if (cancelled)
             {
-                markupWindowGeometry = overlaywin::clampToOverlay (
-                    markupWindowDragStartGeometry, overlay, MarkerListPanel::minWidth,
-                    MarkerListPanel::minHeight);
-                markerListPanel.setBounds (overlaywin::boundsOf (markupWindowGeometry));
+                markupWindowGeometry = markupWindowDragStartGeometry;
+                layoutMarkupPanel();
                 return;
             }
 
             persistMarkupWindowGeometry();
         };
-        markerListPanel.onResizeRequest = [this] (int width, int height, bool isFinal)
+        markerListPanel.onResizeRequest = [this] (int x, int y, int width, int height,
+                                                  bool isFinal, bool cancelled)
         {
-            markupWindowResizeRequested (width, height, isFinal);
+            markupWindowResizeRequested (x, y, width, height, isFinal, cancelled);
         };
 
         // Owner request 2026-12-14: the Markup row can render its region. Two
@@ -2653,6 +2659,21 @@ namespace rrs
             {
                 sceneController.setSceneModeEnabled (false, sceneModeError);
             }
+
+            // P0-3: the stored preference follows the ACTUAL controller mode after the
+            // restore attempt — a failed restore turns it OFF instead of leaving the
+            // checkbox OFF while the file still says ON (and silently retrying later).
+            const bool storedBefore = scenesFollowRegionsPreference;
+            scenesFollowRegionsPreference = regionscenes::syncFollowRegionsPreference (
+                scenesFollowRegionsPreference, sceneController.isSceneModeEnabled());
+
+            if (scenesFollowRegionsPreference != storedBefore && settings != nullptr)
+            {
+                settings->setValue (
+                    regionscenes::followRegionsSettingKey,
+                    regionscenes::serializeFollowRegionsSetting (scenesFollowRegionsPreference));
+                settings->saveIfNeeded();
+            }
         }
 
         // Concert provenance belongs to the concert-master import only. Set it on
@@ -4351,30 +4372,51 @@ namespace rrs
                 fxwin::preferredHeight, fxwin::minWidth, fxwin::minHeight);
             fxWindowGeometryInitialised = true;
         }
-        else
-        {
-            fxWindowGeometry = overlaywin::clampToOverlay (fxWindowGeometry, overlay,
-                                                           fxwin::minWidth, fxwin::minHeight);
-        }
 
-        fxPanel.setBounds (overlaywin::boundsOf (fxWindowGeometry));
+        // Clamp ONLY the displayed bounds: a temporarily shrunken main window must
+        // not permanently eat the user's saved overlay size/position.
+        const auto shown = overlaywin::clampToOverlay (fxWindowGeometry, overlay,
+                                                       fxwin::minWidth, fxwin::minHeight);
+        fxPanel.setBounds (overlaywin::boundsOf (shown));
     }
 
-    void MainComponent::fxPanelResizeRequested (int width, int height, bool isFinal)
+    void MainComponent::fxPanelResizeRequested (int x, int y, int width, int height,
+                                                bool isFinal, bool cancelled)
     {
         if (! fxWindowGeometryInitialised)
             layoutFxPanel();
 
+        if (cancelled)
+        {
+            if (fxWindowResizeActive)
+            {
+                fxWindowGeometry = fxWindowResizeStartGeometry;
+                fxWindowResizeActive = false;
+                layoutFxPanel();
+            }
+
+            return;
+        }
+
+        if (! fxWindowResizeActive)
+        {
+            fxWindowResizeStartGeometry = fxWindowGeometry;
+            fxWindowResizeActive = true;
+        }
+
         const auto overlay = getLocalBounds().reduced (20);
-        fxWindowGeometry.width = width;
-        fxWindowGeometry.height = height;
-        fxWindowGeometry = overlaywin::clampToOverlay (fxWindowGeometry, overlay,
+        fxWindowGeometry = overlaywin::clampToOverlay ({ x, y, width, height }, overlay,
                                                        fxwin::minWidth, fxwin::minHeight);
         fxWindowPreferredSize = { fxWindowGeometry.width, fxWindowGeometry.height };
         fxPanel.setBounds (overlaywin::boundsOf (fxWindowGeometry));
 
-        if (isFinal && settings != nullptr)
-            persistFxWindowGeometry();
+        if (isFinal)
+        {
+            fxWindowResizeActive = false;
+
+            if (settings != nullptr)
+                persistFxWindowGeometry();
+        }
     }
 
     void MainComponent::persistFxWindowGeometry()
@@ -4402,31 +4444,52 @@ namespace rrs
                 MarkerListPanel::minHeight);
             markupWindowGeometryInitialised = true;
         }
-        else
-        {
-            markupWindowGeometry = overlaywin::clampToOverlay (
-                markupWindowGeometry, overlay, MarkerListPanel::minWidth,
-                MarkerListPanel::minHeight);
-        }
 
-        markerListPanel.setBounds (overlaywin::boundsOf (markupWindowGeometry));
+        // Clamp only the displayed bounds (the saved geometry is not shrunk by a
+        // temporarily small main window).
+        const auto shown = overlaywin::clampToOverlay (
+            markupWindowGeometry, overlay, MarkerListPanel::minWidth,
+            MarkerListPanel::minHeight);
+        markerListPanel.setBounds (overlaywin::boundsOf (shown));
     }
 
-    void MainComponent::markupWindowResizeRequested (int width, int height, bool isFinal)
+    void MainComponent::markupWindowResizeRequested (int x, int y, int width, int height,
+                                                     bool isFinal, bool cancelled)
     {
         if (! markupWindowGeometryInitialised)
             layoutMarkupPanel();
 
+        if (cancelled)
+        {
+            if (markupWindowResizeActive)
+            {
+                markupWindowGeometry = markupWindowResizeStartGeometry;
+                markupWindowResizeActive = false;
+                layoutMarkupPanel();
+            }
+
+            return;
+        }
+
+        if (! markupWindowResizeActive)
+        {
+            markupWindowResizeStartGeometry = markupWindowGeometry;
+            markupWindowResizeActive = true;
+        }
+
         const auto overlay = getLocalBounds().reduced (20);
-        markupWindowGeometry.width = width;
-        markupWindowGeometry.height = height;
         markupWindowGeometry = overlaywin::clampToOverlay (
-            markupWindowGeometry, overlay, MarkerListPanel::minWidth,
+            { x, y, width, height }, overlay, MarkerListPanel::minWidth,
             MarkerListPanel::minHeight);
         markerListPanel.setBounds (overlaywin::boundsOf (markupWindowGeometry));
 
-        if (isFinal && settings != nullptr)
-            persistMarkupWindowGeometry();
+        if (isFinal)
+        {
+            markupWindowResizeActive = false;
+
+            if (settings != nullptr)
+                persistMarkupWindowGeometry();
+        }
     }
 
     void MainComponent::persistMarkupWindowGeometry()

@@ -745,6 +745,22 @@ namespace rrs::fxwin
         return presentation;
     }
 
+    /** True when an editor that resized ITSELF (resizable plugin inside its
+        constrainer) still fits wholly inside the viewport with the inset. */
+    inline bool editorBoundsFitViewport (juce::Rectangle<int> editorBounds, int viewportWidth,
+                                         int viewportHeight, int inset = editorInset) noexcept
+    {
+        const int vw = std::max (0, viewportWidth);
+        const int vh = std::max (0, viewportHeight);
+        const int safeInset = std::max (0, inset);
+
+        return editorBounds.getWidth() > 0 && editorBounds.getHeight() > 0
+               && editorBounds.getX() >= 0 && editorBounds.getY() >= 0
+               && editorBounds.getRight() <= vw && editorBounds.getBottom() <= vh
+               && editorBounds.getWidth() + 2 * safeInset <= vw
+               && editorBounds.getHeight() + 2 * safeInset <= vh;
+    }
+
     /** Card title when the embedded editor is larger than the FX viewport. */
     inline juce::String editorTooLargeTitle (int width, int height)
     {

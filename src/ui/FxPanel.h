@@ -105,11 +105,14 @@ namespace rrs
         /** Routes refusals/errors to the host status line too. */
         std::function<void (const juce::String& message, bool isError)> onNotice;
 
-        /** Called when the user resizes the window by an edge/corner: the host
-            clamps to the overlay area (preserving the window position);
-            `isFinal` (mouse-up) is the moment the host writes the geometry to the
-            app settings. */
-        std::function<void (int width, int height, bool isFinal)> onResizeRequest;
+        /** Called when the user resizes the window by an edge/corner: the panel
+            passes the FULL geometry (left/top edges keep the opposite edge
+            anchored); the host clamps to the overlay area; `isFinal` (mouse-up)
+            writes the geometry to the app settings. A cancelled gesture restores
+            the gesture-start geometry with `isFinal == false`. */
+        std::function<void (int x, int y, int width, int height, bool isFinal,
+                            bool cancelled)>
+            onResizeRequest;
 
         /** Header drag (empty title area): the host moves the window from its
             gesture-start geometry and persists on `onMoveEnd`. */
@@ -274,7 +277,9 @@ namespace rrs
 
         // Window resize gesture (edge/corner) and header move gesture (P0-2).
         bool resizing = false;
-        int resizeEdges = 0;   ///< bit 0 left, 1 right, 2 top, 3 bottom
+        int resizeEdges = 0;   ///< overlaywin::EdgeBits
+        int resizeStartX = 0;
+        int resizeStartY = 0;
         int resizeStartWidth = 0;
         int resizeStartHeight = 0;
         juce::Point<int> resizeStartScreenPos;

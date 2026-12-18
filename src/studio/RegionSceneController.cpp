@@ -124,7 +124,10 @@ namespace rrs
 
         if (! applyRecipe (sceneJson, error))
         {
+            // The stored scene is unusable in this Edit: report it once and do not
+            // retry the same region on every tick while the playhead stays in it.
             activeRegionId = 0;
+            restoreFailedRegionId = playheadRegion;
             return false;
         }
 
@@ -192,6 +195,7 @@ namespace rrs
         lastChangeMs = 0.0;
         lastStoreFailed = false;
         pendingRestoreApply = false;
+        restoreFailedRegionId = 0;
 
         if (! sceneMode || session.getEdit() == nullptr)
             return;
@@ -247,6 +251,7 @@ namespace rrs
             sceneMode = false;
             dirty = false;
             pendingRestoreApply = false;
+            restoreFailedRegionId = 0;
             return true;
         }
 
@@ -276,6 +281,7 @@ namespace rrs
         lastChangeMs = 0.0;
         lastStoreFailed = false;
         pendingRestoreApply = false;
+        restoreFailedRegionId = 0;
 
         if (! applyActiveRegionScene)
             return true;
@@ -290,6 +296,7 @@ namespace rrs
             baseJson.clear();
             lastCapturedJson.clear();
             pendingRestoreApply = false;
+            restoreFailedRegionId = 0;
             dirty = false;
             error = "Could not apply the active region's scene: " + restoreError;
             return false;
@@ -403,6 +410,7 @@ namespace rrs
         activeRegionId = markerId;
         dirty = false;
         pendingRestoreApply = false;
+        restoreFailedRegionId = 0;
         lastChangeMs = 0.0;
         lastStoreFailed = false;
 
@@ -499,7 +507,11 @@ namespace rrs
         //    playhead in a gap leaves the current state alone).
         const auto playheadRegion = getPlayheadRegionId();
 
-        if (playheadRegion != 0 && playheadRegion != activeRegionId)
+        if (restoreFailedRegionId != 0 && playheadRegion != restoreFailedRegionId)
+            restoreFailedRegionId = 0;
+
+        if (playheadRegion != 0 && playheadRegion != activeRegionId
+            && playheadRegion != restoreFailedRegionId)
         {
             juce::String switchError;
 

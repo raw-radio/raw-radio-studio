@@ -10378,6 +10378,16 @@ TEST_CASE ("fx window: editor host reports fit and hides a too-large editor")
     // ASCII card strings name the editor size and point to Open in window.
     CHECK (editorTooLargeTitle (500, 400) == "Editor 500x400 does not fit");
     CHECK (editorTooLargeBody() == "Enlarge the FX window or use Open in window.");
+
+    // Resizable plugin that resized ITSELF: re-check its bounds against the viewport
+    // (same fit-or-hide rule, no recreation).
+    CHECK (editorBoundsFitViewport ({ 8, 8, 500, 400 }, 600, 500));
+    CHECK_FALSE (editorBoundsFitViewport ({ 8, 8, 700, 400 }, 600, 500));
+    CHECK (editorBoundsFitViewport ({ 8, 8, 584, 384 }, 600, 400));
+    CHECK_FALSE (editorBoundsFitViewport ({ 8, 8, 585, 384 }, 600, 400));
+    CHECK_FALSE (editorBoundsFitViewport ({ 8, 8, 0, 0 }, 600, 500));
+    CHECK (editorBoundsFitViewport ({ 0, 0, 584, 384 }, 600, 400));
+    CHECK_FALSE (editorBoundsFitViewport ({ 8, 8, 610, 400 }, 600, 500));
 }
 
 TEST_CASE ("overlay geometry: clamp keeps a window inside a shrinking area")
@@ -10466,6 +10476,40 @@ TEST_CASE ("overlay geometry: header drag moves and edge resize respects the min
     const auto minTop = resizeBy (start, edgeTop, 0, 2000, 420, 280);
     CHECK (minTop.height == 280);
     CHECK (minTop.y == 80 + 420 - 280);
+
+    // Left/top anchor + full-geometry cancel: the resized geometry carries the
+    // moved origin; restoring the gesture-start geometry (cancel) returns the exact
+    // original origin AND size after the overlay clamp.
+    const auto leftAnchored = resizeBy (start, edgeLeft, -40, 0, 420, 280);
+    CHECK (leftAnchored.x == 60);
+    CHECK (leftAnchored.width == 640);
+    const auto leftClamped = clampToOverlay (leftAnchored, overlay, 420, 280);
+    CHECK (leftClamped.x == 60);
+    CHECK (leftClamped.width == 640);
+    const auto topAnchored = resizeBy (start, edgeTop, 0, -30, 420, 280);
+    CHECK (topAnchored.y == 50);
+    CHECK (topAnchored.height == 450);
+    // A resize that pushed past the overlay is clamped, then cancelling restores the
+    // whole start geometry (not just width/height, which used to leave x/y shifted).
+    const auto pastEdge = clampToOverlay (resizeBy (start, edgeLeft, -300, 0, 420, 280),
+                                          overlay, 420, 280);
+    CHECK (pastEdge.x == overlay.getX());
+    const auto cancelled = clampToOverlay (start, overlay, 420, 280);
+    CHECK (cancelled.x == start.x);
+    CHECK (cancelled.y == start.y);
+    CHECK (cancelled.width == start.width);
+    CHECK (cancelled.height == start.height);
+
+    // A shrinking main window clamps only the DISPLAYED geometry: the preferred
+    // geometry variable itself is untouched when the area grows back.
+    const Geometry preferred = start;
+    const auto shrunkDisplay = clampToOverlay (preferred, { 20, 20, 400, 300 }, 420, 280);
+    CHECK (shrunkDisplay.width == 400);
+    CHECK (preferred.width == 600);   // preferred was not mutated by the display clamp
+    CHECK (preferred.height == 420);
+    const auto regrownDisplay = clampToOverlay (preferred, overlay, 420, 280);
+    CHECK (regrownDisplay.width == 600);
+    CHECK (regrownDisplay.height == 420);
 
     // Header drag hit test only hits the exposed title rectangle.
     const juce::Rectangle<int> title (14, 14, 400, 36);
@@ -10556,6 +10600,13 @@ TEST_CASE ("region scenes: the follow-regions setting defaults off and tolerates
     CHECK (serializeFollowRegionsSetting (false) == "0");
     CHECK (parseFollowRegionsSetting (serializeFollowRegionsSetting (true)));
     CHECK_FALSE (parseFollowRegionsSetting (serializeFollowRegionsSetting (false)));
+
+    // A failed restore turns the stored preference OFF (it follows the controller's
+    // ACTUAL mode instead of leaving ON while the checkbox reads OFF).
+    CHECK_FALSE (syncFollowRegionsPreference (true, false));
+    CHECK (syncFollowRegionsPreference (false, true));
+    CHECK (syncFollowRegionsPreference (true, true));
+    CHECK_FALSE (syncFollowRegionsPreference (false, false));
 }
 
 TEST_CASE ("fx window: title row reserves the control strip on the right (no overlap)")

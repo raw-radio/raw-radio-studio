@@ -867,9 +867,33 @@ namespace rrs
 
         if (ec != nullptr && ec->isEditorResizable() && ec->getBoundsConstrainer() != nullptr)
         {
-            // The editor resized itself inside its constrainer: follow the frame,
-            // never fight it by re-forcing a size (would loop with the plugin).
-            editorContainer.setEditorFrame (component.getBounds());
+            // The editor resized itself inside its constrainer: NEVER fight it by
+            // re-forcing a size, but re-check that the new bounds still fit the
+            // viewport (fit-or-hide): a resizable plugin that grew too large must
+            // not draw its native view outside the FX right zone.
+            const int viewportWidth = juce::jmax (0, editorViewport.getMaximumVisibleWidth());
+            const int viewportHeight = juce::jmax (0, editorViewport.getMaximumVisibleHeight());
+            const auto bounds = component.getBounds();
+            const bool fits = fxwin::editorBoundsFitViewport (bounds, viewportWidth,
+                                                              viewportHeight,
+                                                              fxwin::editorInset);
+
+            const juce::ScopedValueSetter<bool> guard (layingOutEditor, true);
+            component.setVisible (false);
+            editorViewport.setVisible (false);
+
+            editorNativeWidth = bounds.getWidth();
+            editorNativeHeight = bounds.getHeight();
+            editorHostFits = fits;
+            editorContainer.setEditorFrame (fits ? bounds : juce::Rectangle<int>());
+
+            if (fits)
+            {
+                component.setVisible (true);
+                editorViewport.setVisible (true);
+            }
+
+            editorContainer.repaint();
             repaint();
             return;
         }
@@ -2738,17 +2762,6 @@ namespace rrs
 
     //==============================================================================
     // Window resize (edge/corner) and keyboard
-    namespace
-    {
-        enum ResizeEdges
-        {
-            edgeLeft = 1,
-            edgeRight = 2,
-            edgeTop = 4,
-            edgeBottom = 8
-        };
-    }
-
     int FxPanel::edgesAt (juce::Point<int> position) const noexcept
     {
         return overlaywin::hitEdges (getLocalBounds(), position);
@@ -2763,12 +2776,16 @@ namespace rrs
 
     void FxPanel::cancelWindowGesture()
     {
+        bool cancelledSomething = false;
+
         if (resizing)
         {
             resizing = false;
+            cancelledSomething = true;
 
             if (onResizeRequest != nullptr)
-                onResizeRequest (resizeStartWidth, resizeStartHeight, false);
+                onResizeRequest (resizeStartX, resizeStartY, resizeStartWidth,
+                                 resizeStartHeight, false, true);
         }
 
         titleDragPending = false;
@@ -2776,18 +2793,22 @@ namespace rrs
         if (titleDragActive)
         {
             titleDragActive = false;
+            cancelledSomething = true;
 
             if (onMoveEnd != nullptr)
                 onMoveEnd (true);
         }
+
+        if (cancelledSomething)
+            setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
     juce::MouseCursor FxPanel::cursorForEdges (int edges) noexcept
     {
-        const bool left = (edges & edgeLeft) != 0;
-        const bool right = (edges & edgeRight) != 0;
-        const bool top = (edges & edgeTop) != 0;
-        const bool bottom = (edges & edgeBottom) != 0;
+        const bool left = (edges & overlaywin::edgeLeft) != 0;
+        const bool right = (edges & overlaywin::edgeRight) != 0;
+        const bool top = (edges & overlaywin::edgeTop) != 0;
+        const bool bottom = (edges & overlaywin::edgeBottom) != 0;
 
         if ((left && top) || (right && bottom))
             return juce::MouseCursor::TopLeftCornerResizeCursor;
@@ -2845,6 +2866,8 @@ namespace rrs
         {
             resizing = true;
             resizeEdges = edges;
+            resizeStartX = getX();
+            resizeStartY = getY();
             resizeStartWidth = getWidth();
             resizeStartHeight = getHeight();
             resizeStartScreenPos = e.getScreenPosition();
@@ -2871,11 +2894,12 @@ namespace rrs
             const int dy = screen.y - resizeStartScreenPos.y;
 
             const auto resized = overlaywin::resizeBy (
-                { 0, 0, resizeStartWidth, resizeStartHeight }, resizeEdges, dx, dy,
-                fxwin::minWidth, fxwin::minHeight);
+                { resizeStartX, resizeStartY, resizeStartWidth, resizeStartHeight },
+                resizeEdges, dx, dy, fxwin::minWidth, fxwin::minHeight);
 
             if (onResizeRequest != nullptr)
-                onResizeRequest (resized.width, resized.height, false);
+                onResizeRequest (resized.x, resized.y, resized.width, resized.height, false,
+                                 false);
 
             return;
         }
@@ -2911,7 +2935,7 @@ namespace rrs
             resizing = false;
 
             if (onResizeRequest != nullptr)
-                onResizeRequest (getWidth(), getHeight(), true);
+                onResizeRequest (getX(), getY(), getWidth(), getHeight(), true, false);
 
             setMouseCursor (edgesAt (e.getPosition()) != 0
                                 ? cursorForEdges (edgesAt (e.getPosition()))

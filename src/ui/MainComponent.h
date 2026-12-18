@@ -374,11 +374,14 @@ namespace rrs
         overlaywin::Geometry fxWindowGeometry { 0, 0, fxwin::preferredWidth,
                                                  fxwin::preferredHeight };
         overlaywin::Geometry fxWindowDragStartGeometry;
+        overlaywin::Geometry fxWindowResizeStartGeometry;
+        bool fxWindowResizeActive = false;
         int savedFxWindowX = -1;
         int savedFxWindowY = -1;
         bool fxWindowGeometryInitialised = false;
         void layoutFxPanel();
-        void fxPanelResizeRequested (int width, int height, bool isFinal);
+        void fxPanelResizeRequested (int x, int y, int width, int height, bool isFinal,
+                                     bool cancelled);
         void persistFxWindowGeometry();
 
         /** Epic 9 markup: the marker/region list. It AUTHORS through the Session;
@@ -390,13 +393,16 @@ namespace rrs
         overlaywin::Geometry markupWindowGeometry { 0, 0, MarkerListPanel::preferredWidth,
                                                      MarkerListPanel::preferredHeight };
         overlaywin::Geometry markupWindowDragStartGeometry;
+        overlaywin::Geometry markupWindowResizeStartGeometry;
+        bool markupWindowResizeActive = false;
         int savedMarkupWindowX = -1;
         int savedMarkupWindowY = -1;
         int savedMarkupWindowWidth = 0;
         int savedMarkupWindowHeight = 0;
         bool markupWindowGeometryInitialised = false;
         void layoutMarkupPanel();
-        void markupWindowResizeRequested (int width, int height, bool isFinal);
+        void markupWindowResizeRequested (int x, int y, int width, int height, bool isFinal,
+                                          bool cancelled);
         void persistMarkupWindowGeometry();
 
         /** Epic 5: piano-roll MIDI editor overlay. */

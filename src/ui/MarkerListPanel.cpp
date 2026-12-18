@@ -610,12 +610,16 @@ constexpr int sceneWidth = 46;
 
     void MarkerListPanel::cancelWindowGesture()
     {
+        bool cancelledSomething = false;
+
         if (resizing)
         {
             resizing = false;
+            cancelledSomething = true;
 
             if (onResizeRequest != nullptr)
-                onResizeRequest (resizeStartWidth, resizeStartHeight, false);
+                onResizeRequest (resizeStartX, resizeStartY, resizeStartWidth,
+                                 resizeStartHeight, false, true);
         }
 
         titleDragPending = false;
@@ -623,10 +627,14 @@ constexpr int sceneWidth = 46;
         if (titleDragActive)
         {
             titleDragActive = false;
+            cancelledSomething = true;
 
             if (onMoveEnd != nullptr)
                 onMoveEnd (true);
         }
+
+        if (cancelledSomething)
+            setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
     void MarkerListPanel::mouseMove (const juce::MouseEvent& e)
@@ -670,6 +678,8 @@ constexpr int sceneWidth = 46;
         {
             resizing = true;
             resizeEdges = edges;
+            resizeStartX = getX();
+            resizeStartY = getY();
             resizeStartWidth = getWidth();
             resizeStartHeight = getHeight();
             resizeStartScreenPos = e.getScreenPosition();
@@ -696,11 +706,12 @@ constexpr int sceneWidth = 46;
             const int dy = screen.y - resizeStartScreenPos.y;
 
             const auto resized = overlaywin::resizeBy (
-                { 0, 0, resizeStartWidth, resizeStartHeight }, resizeEdges, dx, dy,
-                minWidth, minHeight);
+                { resizeStartX, resizeStartY, resizeStartWidth, resizeStartHeight },
+                resizeEdges, dx, dy, minWidth, minHeight);
 
             if (onResizeRequest != nullptr)
-                onResizeRequest (resized.width, resized.height, false);
+                onResizeRequest (resized.x, resized.y, resized.width, resized.height, false,
+                                 false);
 
             return;
         }
@@ -736,7 +747,7 @@ constexpr int sceneWidth = 46;
             resizing = false;
 
             if (onResizeRequest != nullptr)
-                onResizeRequest (getWidth(), getHeight(), true);
+                onResizeRequest (getX(), getY(), getWidth(), getHeight(), true, false);
 
             setMouseCursor (edgesAt (e.getPosition()) != 0
                                 ? cursorForEdges (edgesAt (e.getPosition()))

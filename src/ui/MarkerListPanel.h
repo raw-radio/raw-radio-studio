@@ -142,7 +142,9 @@ namespace rrs
         std::function<void()> onMoveBegin;
         std::function<void (int deltaX, int deltaY)> onMoveDrag;
         std::function<void (bool cancelled)> onMoveEnd;
-        std::function<void (int width, int height, bool isFinal)> onResizeRequest;
+        std::function<void (int x, int y, int width, int height, bool isFinal,
+                            bool cancelled)>
+            onResizeRequest;
 
         /** Overlay size requested by the panel; `MainComponent::resized()` reads these
             (narrower/shorter than the plugin/routing overlays, so less of the
@@ -232,6 +234,8 @@ namespace rrs
         juce::Point<int> titleDragStartScreenPos;
         bool resizing = false;
         int resizeEdges = 0;
+        int resizeStartX = 0;
+        int resizeStartY = 0;
         int resizeStartWidth = 0;
         int resizeStartHeight = 0;
         juce::Point<int> resizeStartScreenPos;

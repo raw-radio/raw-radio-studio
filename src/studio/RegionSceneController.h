@@ -93,6 +93,15 @@ namespace rrs
         {
             return enabled ? "1" : "0";
         }
+
+        /** The stored preference follows the controller's ACTUAL mode after an
+            attempted restore/toggle: a failed restore turns it OFF instead of
+            retrying silently on every open while the UI checkbox reads OFF. */
+        inline bool syncFollowRegionsPreference (bool /*storedPreference*/,
+                                                 bool sceneModeEnabled) noexcept
+        {
+            return sceneModeEnabled;
+        }
     }
 
     class RegionSceneController
@@ -200,6 +209,10 @@ namespace rrs
         /** A restore/apply was deferred because a render owned the Edit (or a new
             Edit arrived during one); `tick()` retries it once `isBusy` clears. */
         bool pendingRestoreApply = false;
+        /** The active region whose stored scene could not be applied on a new Edit:
+            suppress the automatic playhead retry until the playhead leaves it (one
+            notice instead of a failed switch every tick). */
+        int restoreFailedRegionId = 0;
 
         /** Re-entrancy guard: changes we cause ourselves must not schedule a save. */
         bool applying = false;
