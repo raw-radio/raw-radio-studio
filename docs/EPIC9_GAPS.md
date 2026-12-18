@@ -1899,7 +1899,13 @@ duplicated logic in `planPlugin`; all documented here.
 > time `status: queued`, conclusion empty; jobs: `build + package (ubuntu-24.04)` in_progress,
 > `build + package (macos-latest)` queued, `asan (linux)` queued — **not finished yet**; verify
 > later [gh]. Spec unchanged (1.16.0; bug fix, no requirement change). Manual checklist —
-> `MANUAL_TEST_C3.md` / `MANUAL_TEST_P1.md`.
+> `MANUAL_TEST_C3.md` / `MANUAL_TEST_P1.md`. **Артефакт установлен (2026-12-18 22:43):** dmg
+> `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — 14 798 160 B, mtime 2026-12-18 22:43:37, sha256
+> `901656e78e2a46f08a79483aa240222169686646d5995c48b62c40f4d0e3f16f`; `/Applications/raw-radio-studio.app`
+> — версия 0.1.3, бинарь sha256 `9ba8bdde116b9804c659c6f0e24759fa729f54ec5898553c722e3a68702926ec`
+> (совпадает с build-macos, код `833cf2f`) — **installed — awaiting owner acceptance** (приложение
+> после установки не запускалось); старая сборка P1 в rollback — `Applications-raw-radio-studio.app.20261218T194343Z/`
+> (бинарь `991fd7f3…`); подробнее — `HANDOFF_MIX_MASTERING.md` §1 [файл].
 >
 > **Состояние концерта/релиза (обновлено после P1, 2026-12-18):** live `studio/` — объединённый
 > Edit (base union **34 плагина** + **30 сцен v3 exact**: Doob 1–8 с новыми правками владельца
