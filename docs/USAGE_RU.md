@@ -437,9 +437,9 @@ applies after the take stops»). **Маршрутизация канала пр�
 
 ## 13. Открыть сессию concert-master и свести (импорт и headless-сведение доставлены, GUI planned)
 
-> **Статус: импорт сессии и headless-инструменты сведения (экспорт регионов, рецепт микса v1/v2,
-> сцены регионов, LUFS/true-peak-рендер, клип-плагины) реализованы (эпик 9, стадии R1, C8–C12, R6,
-> C1, C2); остальное в разделе — planned.** Открыть cm-проект или «голый» корень записи **только на чтение**
+> **Статус: импорт сессии и headless-инструменты сведения (экспорт регионов, рецепт микса v1–v3,
+> сцены регионов, LUFS/true-peak-рендер, клип-плагины, точные сцены/P1) реализованы (эпик 9, стадии R1, C8–C12, R6,
+> C1, C2, P1); остальное в разделе — planned.** Открыть cm-проект или «голый» корень записи **только на чтение**
 > уже можно: кнопка на панели **Open concert session** (или headless
 > `raw-radio-studio --open-project <dir> [--verify]`), по дорожке на канал воспроизведения, маркеры и
 > регионы в Edit, линк-пары `*_l`/`*_r`, всё состояние в `<project>/studio/`. Маркеры и регионы
@@ -510,10 +510,12 @@ applies after the take stops»). **Маршрутизация канала пр�
     `--plain-render` не затронуты.
 - **Undo/redo:** установка state внешнего плагина — один undo-шаг; undo/redo восстанавливают
   state-chunk (маркеры layout/changed-param не восстанавливаются — известное ограничение).
-- **Ограничения:** структурная вставка сцены (новый плагин) всё ещё сохраняет проект даже на
-  временном пути и не откатывается снапшотом; часть VST отдаёт нестабильные байты state; сцена растёт
-  на base64 state (до 2 MiB на плагин); GUI внешней мастер-цепи нет; объединённое окно FX (C3, §15)
-  и клип-плагины (C2, ниже) доставлены.
+- **Ограничения:** часть VST отдаёт нестабильные байты state; сцена растёт на base64 state (до 2 MiB
+  на плагин); GUI внешней мастер-цепи нет; объединённое окно FX (C3, §15) и клип-плагины (C2, ниже)
+  доставлены. ~~Структурная вставка сцены всё ещё сохраняет проект даже на временном пути и не
+  откатывается снапшотом~~ — **исправлено в P1** (точные структурные сцены: `pluginsExact:true`,
+  удаление лишних/вставка недостающих плагинов, `persist=false` не пишет `.tracktionedit`, откат
+  guard'а; см. ниже «P1: точные сцены, bypass, клипы v3»).
 
 ### Плагины на клипе (clip plugins, C2 доставлен 2026-12-16)
 
@@ -560,9 +562,76 @@ applies after the take stops»). **Маршрутизация канала пр�
   state-chunk, но не layout/changed-param маркеры.
 - **Ограничения:** GUI для клип-плагинов — окно FX (C3, §15: Track/Clip, лимит 5, встроенный
   редактор и пикер; `showClipPluginEditor` в API открывает отдельное окно, покрыт C3-интеграцией
-  через слот); структурная вставка (новый плагин) сохраняет проект даже на временном пути и не
-  откатывается RAII-снимком; сцена растёт на base64 state (до 2 MiB/плагин); C1-ограничения
-  сохраняются; brickwall-лимитер / −13.5 LUFS — отдельный пакет; GUI внешней мастер-цепи нет.
+  через слот); сцена растёт на base64 state (до 2 MiB/плагин); C1-ограничения сохраняются;
+  brickwall-лимитер / −13.5 LUFS — отдельный пакет; GUI внешней мастер-цепи нет. Структурная
+  вставка/удаление клип-плагинов сценой с `persist=false` больше не пишет проект — **P1**
+  (`ScopedWriteSuppression`); split/duplicate копируют список клип-плагинов с новым `clipId`.
+
+### P1: точные сцены плагинов v3, bypass, клипы и перенос настроек (доставлено 2026-12-18, `e12d9f2`)
+
+**MixRecipe v3** (`schemaVersion = 3`, парсер принимает 1..3; v1/v2 строгие, новые поля в них —
+ошибка; writer пишет версию 3 только при v3-данных):
+
+- **`clipEdits[]`** — правки аудиоклипа: `{ trackIndex, clipId, gainDb? [-60..+12], pan? [-1..+1],
+  offsetSeconds? [≥0, конечный], pitchSemitones? [-24..+24], optional? }`; адресация как у
+  `clipPlugins`; неизвестный ключ — ошибка; отсутствующий клип: required → ошибка до мутаций,
+  optional → warning + пропуск (захват пишет `optional:true`). Session API: `setClipGainDb`,
+  `setClipPan`, `setClipOffsetSeconds`, `setClipPitchSemitones` (одна undo-транзакция, `persist=false`
+  уважается, равное значение — no-op). **GUI-контролов clipEdits пока нет** (API/рецепт/сцена;
+  UI — позже).
+- **`enabled`** в каждом `PluginRef` (built-in и external: треки, шины, мастер, клипы) — `false` =
+  bypass; по умолчанию `true`; в разреженном режиме отсутствие = «не трогать», в точном — `enabled`;
+  захват пишет `enabled` только когда `false`.
+- **`pluginsExact: true`** — рецепт/сцена = **полный снимок цепей**: лишние плагины в треках, return-
+  треках шин, мастере и клипах **удаляются**, недостающие **вставляются**, `state`/`params`/`enabled`
+  применяются; ёмкость клипа 5 проверяется **после** удалений. Монитор-лимитер и `LevelMeterPlugin`
+  никогда не удаляются и не пересоздаются. Создание/удаление шин (`buses[]`) остаётся разреженным.
+  `pluginsExact:false` (v1/v2 и обычные рецепты) — прежнее разреженное поведение без удалений.
+- **Точные структурные сцены:** `Store current mix as scene`/live-сцены пишут v3-снимок
+  (`pluginsExact:true`, полные цепи + `clipEdits[]` где отличается от default + `enabled:false`);
+  переключение сцены точное и идемпотентное; `ScopedWriteSuppression` гарантирует, что
+  `persist=false` (рендер/экспорт/откат) **не пишет** `.tracktionedit`; откат guard'а удаляет
+  добавленные сценой плагины и возвращает удалённые. Старые v1/v2-сцены применяются разреженно и
+  **автоматически не переписываются** (только явный `Store`). Сироты сцен чистятся при удалении
+  региона (`undo` возвращает). Doob mic-FX и new-bands drums могут сосуществовать в одном Edit.
+- **Bypass (A/B):**
+  - **Персистентный per-plugin:** `enabled` в данных микса — кнопка **`Bypass` / `Enable`** в окне FX
+    для выбранного плагина (в RU — `Обход`/`Включить`), приглушённая строка и бейдж **`BYP`** (`ОБХ`);
+    один undo-шаг, переживает reopen. API: `setPluginEnabled`, `setBuiltinPluginEnabled`,
+    `setMasterPluginEnabled`, `setMasterBuiltinPluginEnabled`, `setClipPluginEnabled`,
+    `setClipBuiltinPluginEnabled`.
+  - **Временный monitoring bypass (не данные микса, не в рендере):** в микшере — чип **`B`** на треке
+    (обход всех эффектов этого трека) и глобальный чип **`FX BYP`** (`ОБХОД FX`); при активном
+    обходе — баннер **`MONITOR BYPASS - not in render`** (`ОБХОД МОНИТОРИНГА - не в рендере`).
+    Никогда не выключает монитор-лимитер и `LevelMeterPlugin`; без undo/записи; снимается при
+    `Save`, экспорте/рендере и закрытии; autosave пропускается, пока bypass активен и идёт playback.
+    API: `setMonitoringBypass(scope)` (`trackFx`/`trackInstrument`/`masterFx`/`allFx`),
+    `clearMonitoringBypass()`, `isMonitoringBypassActive()`.
+- **Multi-clip и долги:** `remapConcertClipsToCanonical` обновляет источник **каждого** клипа in
+  place — split/duplicate/offset/fades/gain/pan/pitch/клип-плагины/`clipId` переживают reopen и
+  verify. `splitClip`/`duplicateClip` переносят список клип-плагинов; оригинал сохраняет `clipId`,
+  копия получает **новый** `clipId`. `WavExport` рендерит в временный файл-сосед и атомарно
+  заменяет назначение — повторный рендер в непустую папку больше не дописывает второй RIFF (при
+  ошибке прежний файл не портится). Headless reopen: после скана missing external-плагины
+  переинициализируются (`hasCompletedScan`; заполненный known-list ≠ завершённый скан).
+- **`--verify`:** multi-clip/return-aware — каждый не-return канал имеет ≥1 клип; missing файлы/
+  каналы по-прежнему `fail`; новые поля `checks.everyChannelHasClips`, `checks.nonReturnTracks`,
+  `checks.returnTracks`, `checks.totalClips` (`checks.oneClipPerTrack` оставлен алиасом
+  `everyChannelHasClips`); `clips.relativeSources` и `checks.noRelativeSources` —
+  **информационные** (в `ok` не входят; свежий Edit из recording-root имеет relative sources и
+  проходит verify).
+- **Перенос настроек/цепей (P1-5, Session API + `PluginSettingsTransfer.h`):** single/chain transfer
+  по identity (builtin params / external state + фактический `enabled`; `optional` не переносится;
+  sparse→exact guard — в точную сцену только точная цепь, иначе `skipped`/`incompatible` с
+  предупреждением). `setMixScenes(map<int,String>)` — одна undo-транзакция + аудит-файлы;
+  `applyPluginSettingsToScenes` / `applyChainToScenes` (точная сверка, один undo, откат без save;
+  регион без сцены → warning/пропуск), `applyPluginSettingsToTrack` / `applyChainToTrack` (живой
+  трек, один save/undo, переиспользование совпавших инстансов, откат при ошибке). **UI-команд/
+  пикера пока нет — P3-3.**
+- **Чек-лист приёмки P1:** [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md).
+- **Известные миноры P1:** лишний change/undo при установке равных значений в exact-sends; residual
+  automation cleanup; redo после rollback; autosave пропуск при bypass+playback; `applyText`
+  (сообщение); INFO `relativeSources` в verify-доках.
 
 > Пошаговый чек-лист ручной приёмки C1+C2 на установленной сборке (копии в `$TMPDIR`, CLI и GUI) —
 > [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
@@ -707,6 +776,12 @@ applies after the take stops»). **Маршрутизация канала пр�
 - **`Remove`** (без подтверждения) удаляет выбранный элемент из цепи текущего источника —
   встроенный редактор уничтожается **до** удаления плагина; в статусе `Removed <label>. Undo:
   Cmd/Ctrl+Z.` Вставка/удаление built-in и external — undo-шаги.
+- **Bypass выбранного плагина (P1):** кнопка **`Bypass`** / **`Enable`** (RU: `Обход` /
+  `Включить`) в правой зоне переключает `enabled` выбранного плагина — один undo-шаг, состояние
+  сохраняется в сцене/проекте; выключенная строка цепи приглушена и несёт бейдж **`BYP`** (`ОБХ`),
+  статус — `Bypass toggled: <name>` (`Обход переключен: <name>`). Временный monitoring bypass
+  (чипы **`B`** на треке и **`FX BYP`** в микшере, баннер «MONITOR BYPASS - not in render») —
+  см. §13 «Bypass (A/B)»; он не пишется в проект и не попадает в рендер.
 - **Busy-lock:** во время офлайн-рендера (session export / stems / region export) окно остаётся
   видимым, затемняется scrim'ом `Offline render in progress - editing locked`, контролы
   недоступны, поверх области редактора — blocker (клики/клавиши в плагин не доходят), сам
@@ -733,7 +808,8 @@ applies after the take stops»). **Маршрутизация канала пр�
   (чекбокс и файл настроек согласованы).
 - **Чек-листы приёмки:** C1+C2 — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md); C3 —
   [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md); P0 (fit-or-hide, окна, persist сцен) —
-  [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md).
+  [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md); P1 (точные сцены, bypass, клипы,
+  verify) — [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md).
 
 ---
 

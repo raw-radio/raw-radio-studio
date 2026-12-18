@@ -5,8 +5,25 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.15.0
-> **Last updated:** 2026-12-18 (Epic 9 — **delivery note, no requirement change**: **P0 and P0.5**
+> **Document version:** 1.16.0
+> **Last updated:** 2026-12-18 (Epic 9 — **delivery note, no requirement change**: **P1**
+> (`864029c`…`24e326e`, merge `e12d9f2`) — **MixRecipe v3**: `clipEdits[]` (per-audio-clip
+> `gainDb`/`pan`/`offsetSeconds`/`pitchSemitones`, addressed like `clipPlugins`), per-plugin
+> `enabled` (builtin/external/clip/master), `pluginsExact` (full-chain snapshot: extra plugins
+> removed, missing inserted, state/params/enabled applied; sparse v1/v2 unchanged); **exact
+> structural scenes**: `ScopedWriteSuppression` — `persist=false` writes no `.tracktionedit`,
+> scene rollback removes scene-added plugins / restores removed ones, idempotent switching,
+> monitor limiter/`LevelMeterPlugin` never removed; **bypass**: persistent `enabled` API + transient
+> monitoring bypass (`trackFx`/`trackInstrument`/`masterFx`/`allFx`; never disables monitor
+> limiter/meter; lifted by save/export/close, autosave skipped during bypass+playback; UI FxPanel
+> Bypass/Enable + BYP, MixerPanel B / FX BYP / banner); **multi-clip**: `remapConcertClipsToCanonical`
+> keeps split/duplicate/offset/fades/gain/pan/pitch/clip plugins/`clipId`, `clipEdits` Session API,
+> `WavExport` temp+atomic replace (single RIFF), `--verify` multi-clip/return-aware (`relativeSources`
+> / `noRelativeSources` informational, missing still fails), headless reopen recovers external
+> plugins after a scan, split/duplicate copy clip plugins with a new `clipId`; **plugin settings /
+> chain transfer** (`PluginSettingsTransfer.h`, `setMixScenes`, `applyPluginSettingsToScenes`/
+> `applyChainToScenes`/`applyPluginSettingsToTrack`/`applyChainToTrack`, one undo, sparse→exact
+> guard; UI commands deferred to P3-3). Previously, P0 and P0.5
 > — **P0** (`ce31589`→`2827807`, merge `c877ab9`): FX editor fit-or-hide (`Editor WxH does not fit`,
 > `Enlarge the FX window or use Open in window.`), draggable/resizable FX and Markup windows with
 > persisted geometry (`ui.fxWindowX/Y/Width/Height`, `ui.markupWindowX/Y/Width/Height`, `Esc`
@@ -17,7 +34,7 @@
 > `UiLanguage.h`, `UiText.{h,cpp}`, app setting `ui.language` (`system|en|ru`, default `system`,
 > applied after restart), `check_ui_ascii.py --i18n`; engine messages (`src/studio`) remain EN
 > (P0.5b). **i18n rule:** UI source strings stay ASCII **except** the single allowlisted
-> `src/ui/UiTranslationsRu.cpp`. changelog 1.15.0.) Previously,
+> `src/ui/UiTranslationsRu.cpp`. changelog 1.16.0.) Previously,
 > 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C3 of package
 > (a) — unified FX window (Track/Clip, embedded plugin editor, built-in picker)** — the per-track
 > `FxPanel` becomes one Track/Clip FX window (source always `Track` on open): built-in sliders +
@@ -2355,6 +2372,51 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.16.0] — 2026-12-18 — Epic 9: P1 MixRecipe v3, exact structural scenes, bypass, multi-clip remap, plugin transfer (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **P1** (`864029c`, `f2f8a80`, `57b64dc`,
+  `af4e2f8`, `6b915e3`, `d2bb7ea`, `df441ea`, `76cf77b`, `24e326e`, merge `e12d9f2`):
+  **MixRecipe v3** — `schemaVersion = 3`, parser accepts 1..3, v1/v2 stay strict; `clipEdits[]`
+  (per-audio-clip `gainDb` [-60..+12], `pan` [-1..+1], `offsetSeconds` ≥0 finite, `pitchSemitones`
+  [-24..+24], addressed `(trackIndex, clipId)` like `clipPlugins`, optional semantics, unknown key =
+  error); `enabled` on every `PluginRef` (builtin/external, track/bus/master/clip; default `true`;
+  absence = «do not touch» in sparse mode and `enabled` in exact mode; capture writes `enabled`
+  only when `false`); `pluginsExact` (v3 only; full snapshot — extra plugins removed, missing
+  inserted, state/params/enabled applied; bus creation remains sparse); writer emits minimal
+  version (3 only with v3 data; v1/v2 captures byte-identical). **Exact structural scenes** —
+  phase 1 read-only diff, phase 2 structural edits under `ScopedWriteSuppression` so
+  `persist=false` writes no `.tracktionedit`; clip cap 5 enforced after removals; monitor
+  limiter/`LevelMeterPlugin` never removed/recreated; rollback (guard) removes scene-added plugins
+  and restores removed ones; idempotent switching; scene chains stored as full base64 state
+  (`pluginsExact:true`), old v1/v2 scenes applied sparsely (lazy migration). **Bypass** —
+  persistent per-plugin `enabled` API (`setPluginEnabled`, `setBuiltinPluginEnabled`,
+  `setMasterPluginEnabled`, `setMasterBuiltinPluginEnabled`, `setClipPluginEnabled`,
+  `setClipBuiltinPluginEnabled`; one undo, `persist=false`, equal value no-op); transient
+  monitoring bypass (`setMonitoringBypass(scope)`/`clearMonitoringBypass()`; scopes `trackFx`,
+  `trackInstrument`, `masterFx`, `allFx`; never disables the monitor limiter/meter; lifted by
+  `save()`, export/render and `close()`; autosave skipped while bypass + playback); UI: `FxPanel`
+  Bypass/Enable + BYP badge, `MixerPanel` per-track **B**, global **FX BYP**, banner
+  «MONITOR BYPASS - not in render» (EN/RU catalogue keys). **Multi-clip & debts** —
+  `remapConcertClipsToCanonical` updates each clip in place (split/duplicate/offset/fades/gain/pan/
+  pitch/clip plugins/`clipId` survive); `clipEdits` Session API (`setClipGainDb`, `setClipPan`,
+  `setClipOffsetSeconds`, `setClipPitchSemitones`); split/duplicate copy clip plugins with a new
+  `clipId`; `WavExport` renders to a temp neighbour and atomically replaces the destination;
+  `--verify` is multi-clip/return-aware (`checks.everyChannelHasClips`/`nonReturnTracks`/
+  `returnTracks`/`totalClips`; `clips.relativeSources` and `checks.noRelativeSources` are
+  **informational**, not part of `ok`; missing files/channels still fail); headless reopen
+  recovers missing external plugins after a scan. **Plugin transfer (P1-5)** —
+  `PluginSettingsTransfer.h` single/chain transfer by identity (builtin params / external state +
+  effective `enabled`; `optional` never transferred; sparse→exact guard, skipped/incompatible
+  reported), `setMixScenes` (one undo + audits), `applyPluginSettingsToScenes`/
+  `applyChainToScenes`/`applyPluginSettingsToTrack`/`applyChainToTrack` (exact reconciliation, one
+  undo/save, rollback on failure); UI commands/picker deferred to P3-3. Review: several
+  `changes requested` rounds → **`approve`** on `24e326e`; gate 2 Release 12/12 (`327.69 s`) +
+  ASan 12/12 (`369.75 s`) on the 105 box; local fast 3/3, unit 210 / 77 791 assertions, targeted
+  integration green, `check_ui_ascii.py src --i18n` OK. Statuses and requirement wording unchanged;
+  details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4s, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)
+  §7.10, manual checklist — [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md).
+- Bumped document version to **1.16.0**.
 
 ### [1.15.0] — 2026-12-18 — Epic 9: P0 FX fit-or-hide / overlay windows / persisted scenes; P0.5 UI localization EN/RU (delivery note; no requirement change)
 

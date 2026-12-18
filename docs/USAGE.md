@@ -447,9 +447,9 @@ survive the rename.
 
 ## 13. Open a concert-master session and mix it (import and headless mixing delivered, GUI planned)
 
-> **Status: session import and the headless mixing tools (region export, mix recipe v1/v2, region
-> mix scenes, LUFS/true-peak render, clip plugins) are implemented (Epic 9 stages R1, C8–C12, R6, C1,
-> C2); the rest of the section is planned.** Opening a cm project or a bare recording root **read-only** works in the
+> **Status: session import and the headless mixing tools (region export, mix recipe v1–v3, region
+> mix scenes, LUFS/true-peak render, clip plugins, exact scenes/P1) are implemented (Epic 9 stages R1, C8–C12, R6, C1,
+> C2, P1); the rest of the section is planned.** Opening a cm project or a bare recording root **read-only** works in the
 > current build: toolbar action **Open concert session** (or headless
 > `raw-radio-studio --open-project <dir> [--verify]`), one playback track per channel, markers and
 > regions in the Edit, `*_l`/`*_r` link pairs, all state in `<project>/studio/`. Markers and regions are
@@ -518,10 +518,13 @@ scenes keep working and are **not rewritten automatically** — a scene becomes 
     `--plain-render` are unaffected.
 - **Undo/redo:** setting external plugin state is one undo step; undo/redo restore the state chunk
   (layout/changed-parameter markers are not restored — known limitation).
-- **Limitations:** a structural scene insert (a new plugin) still saves the project even on the
-  transient path and is not rolled back by the snapshot restore; some VSTs return non-stable state
-  bytes; a scene grows by the base64 state (up to 2 MiB per plugin); there is no GUI for the
-  external master chain; the unified FX window (C3, §15) and clip plugins (C2, below) are delivered.
+- **Limitations:** some VSTs return non-stable state bytes; a scene grows by the base64 state (up to
+  2 MiB per plugin); there is no GUI for the external master chain; the unified FX window (C3, §15)
+  and clip plugins (C2, below) are delivered. ~~A structural scene insert (a new plugin) still saves
+  the project even on the transient path and is not rolled back by the snapshot restore~~ — **fixed
+  in P1** (exact structural scenes: `pluginsExact:true`, extra plugins removed/missing inserted,
+  `persist=false` writes no `.tracktionedit`, guard rollback; see «P1: exact plugin scenes v3,
+  bypass, clips and settings transfer» below).
 
 ### Clip plugins (C2 delivered 2026-12-16)
 
@@ -567,10 +570,77 @@ no plugin list; native track `<EFFECTS>/<EFFECT>` are untouched.
   not layout/changed-param markers.
 - **Limitations:** the clip-plugin GUI is the FX window (C3, §15: Track/Clip, limit 5, embedded
   editor and picker; `showClipPluginEditor` in the API opens a separate window and is covered by C3
-  integration through the editor slot); a structural insert (a new plugin) saves the project even on
-  the transient path and is not rolled back by the RAII snapshot; a scene grows by the base64 state
-  (up to 2 MiB per plugin); C1 limitations remain; the brickwall limiter / −13.5 LUFS is a separate
-  package; there is no GUI for the external master chain.
+  integration through the editor slot); a scene grows by the base64 state (up to 2 MiB per plugin);
+  C1 limitations remain; the brickwall limiter / −13.5 LUFS is a separate package; there is no GUI
+  for the external master chain. A structural clip-plugin insert/remove from a `persist=false` scene
+  no longer writes the project — **P1** (`ScopedWriteSuppression`); split/duplicate copy the clip
+  plugin list with a new `clipId`.
+
+### P1: exact plugin scenes v3, bypass, clips and settings transfer (delivered 2026-12-18, `e12d9f2`)
+
+**MixRecipe v3** (`schemaVersion = 3`, parser accepts 1..3; v1/v2 stay strict — new fields in them
+are an error; the writer emits version 3 only when v3 data exists):
+
+- **`clipEdits[]`** — audio clip edits: `{ trackIndex, clipId, gainDb? [-60..+12], pan? [-1..+1],
+  offsetSeconds? [>=0, finite], pitchSemitones? [-24..+24], optional? }`, addressed like
+  `clipPlugins`; unknown key = error; missing clip: required → error before mutations, optional →
+  warning + skip (capture writes `optional:true`). Session API: `setClipGainDb`, `setClipPan`,
+  `setClipOffsetSeconds`, `setClipPitchSemitones` (one undo transaction, `persist=false` respected,
+  equal value = no-op). **No GUI controls for clipEdits yet** (API/recipe/scene only; UI later).
+- **`enabled`** on every `PluginRef` (built-in and external: tracks, buses, master, clips) — `false`
+  = bypass; default `true`; in sparse mode absence = «do not touch», in exact mode it means
+  `enabled`; capture writes `enabled` only when `false`.
+- **`pluginsExact: true`** — the recipe/scene is a **full chain snapshot**: extra plugins on tracks,
+  bus return tracks, master and clips are **removed**, missing ones **inserted**, `state`/`params`/
+  `enabled` applied; clip cap 5 is checked **after** removals. The monitor limiter and
+  `LevelMeterPlugin` are never removed or recreated. Creating/removing buses (`buses[]`) stays
+  sparse. `pluginsExact:false` (v1/v2 and normal recipes) keeps the sparse behaviour without
+  removals.
+- **Exact structural scenes:** `Store current mix as scene`/live scenes capture a v3 snapshot
+  (`pluginsExact:true`, full chains + `clipEdits[]` where different from default + `enabled:false`);
+  switching is exact and idempotent; `ScopedWriteSuppression` guarantees `persist=false`
+  (render/export/rollback) writes **no** `.tracktionedit`; guard rollback removes scene-added
+  plugins and restores removed ones. Old v1/v2 scenes are applied sparsely and are **not rewritten
+  automatically** (explicit `Store` only). Scene orphans are pruned when a region is removed (undo
+  restores). Doob mic-FX and new-bands drums can coexist in one Edit.
+- **Bypass (A/B):**
+  - **Persistent per-plugin:** `enabled` in the mix data — **`Bypass` / `Enable`** button in the FX
+    window for the selected plugin (RU: `Обход`/`Включить`), dimmed chain row and **`BYP`** badge
+    (RU `ОБХ`); one undo step, survives reopen. API: `setPluginEnabled`, `setBuiltinPluginEnabled`,
+    `setMasterPluginEnabled`, `setMasterBuiltinPluginEnabled`, `setClipPluginEnabled`,
+    `setClipBuiltinPluginEnabled`.
+  - **Transient monitoring bypass (not mix data, not in render):** in the mixer — a **`B`** chip on
+    a track (bypass all effects on that track) and the global **`FX BYP`** chip; while active a
+    banner reads **`MONITOR BYPASS - not in render`**. Never disables the monitor limiter and
+    `LevelMeterPlugin`; no undo/write; lifted by `Save`, export/render and close; autosave is
+    skipped while the bypass is active during playback. API: `setMonitoringBypass(scope)`
+    (`trackFx`/`trackInstrument`/`masterFx`/`allFx`), `clearMonitoringBypass()`,
+    `isMonitoringBypassActive()`.
+- **Multi-clip and debts:** `remapConcertClipsToCanonical` updates **every** clip's source in place
+  — split/duplicate/offset/fades/gain/pan/pitch/clip plugins/`clipId` survive reopen and verify.
+  `splitClip`/`duplicateClip` copy the clip plugin list; the original keeps its `clipId`, the copy
+  gets a **new** `clipId`. `WavExport` renders to a temp neighbour and atomically replaces the
+  destination — rendering over a non-empty folder no longer appends a second RIFF (a failure keeps
+  the previous file). Headless reopen: after a scan, missing external plugins are re-initialised
+  (`hasCompletedScan`; a populated known list is not a completed scan).
+- **`--verify`:** multi-clip/return-aware — every non-return channel has >= 1 clip; missing files/
+  channels still fail; new fields `checks.everyChannelHasClips`, `checks.nonReturnTracks`,
+  `checks.returnTracks`, `checks.totalClips` (`checks.oneClipPerTrack` kept as an alias of
+  `everyChannelHasClips`); `clips.relativeSources` and `checks.noRelativeSources` are
+  **informational** (not part of `ok`; a fresh Edit from a recording root has relative sources and
+  verifies).
+- **Plugin settings/chain transfer (P1-5, Session API + `PluginSettingsTransfer.h`):** single/chain
+  transfer by identity (built-in params / external state + effective `enabled`; `optional` is never
+  transferred; sparse→exact guard — only an exact chain transfers into an exact scene, otherwise
+  `skipped`/`incompatible` with a warning). `setMixScenes(map<int,String>)` — one undo transaction +
+  audit files; `applyPluginSettingsToScenes` / `applyChainToScenes` (exact reconciliation, one
+  undo, rollback without save; a region without a scene → warning/skip),
+  `applyPluginSettingsToTrack` / `applyChainToTrack` (live track, one save/undo, reuses matched
+  instances, rolls back on failure). **No UI commands/picker yet — P3-3.**
+- **P1 acceptance checklist:** [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md).
+- **Known P1 minors:** a redundant change/undo when setting equal values in exact sends; residual
+  automation cleanup; redo after rollback; autosave skip during bypass+playback; `applyText`
+  (message); INFO `relativeSources` in the verify docs.
 
 > A step-by-step manual acceptance checklist for C1+C2 on the installed build (copies in `$TMPDIR`,
 > CLI and GUI) is in [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
@@ -711,6 +781,12 @@ source (never remembered).
 - **`Remove`** (no confirmation) removes the selected item from the current source's chain — the
   embedded editor is destroyed **before** the plugin is removed; status `Removed <label>. Undo:
   Cmd/Ctrl+Z.` Inserting/removing a built-in or external plugin is an undo step.
+- **Bypass for the selected plugin (P1):** the **`Bypass`** / **`Enable`** button toggles the
+  selected plugin's `enabled` — one undo step, stored in the scene/project; a disabled chain row is
+  dimmed and carries a **`BYP`** badge, status `Bypass toggled: <name>`. Transient monitoring
+  bypass (the **`B`** chip on a track and **`FX BYP`** in the mixer, banner «MONITOR BYPASS - not in
+  render») is described in §13 «Bypass (A/B)»; it is not written to the project and never enters a
+  render.
 - **Busy lock:** during an offline render (session export / stems / region export) the window stays
   visible under a scrim `Offline render in progress - editing locked`, controls are disabled, a
   blocker sits over the editor viewport (clicks/keys do not reach the plugin) and the editor is not
@@ -736,7 +812,8 @@ source (never remembered).
   failed restore shows one notice and turns the setting off (checkbox and file stay in sync).
 - **Acceptance checklists:** C1+C2 — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md); C3 —
   [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md); P0 (fit-or-hide, windows, persisted scenes) —
-  [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md).
+  [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md); P1 (exact scenes, bypass, clips, verify) —
+  [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md).
 
 ---
 

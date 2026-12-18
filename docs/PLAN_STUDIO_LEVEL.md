@@ -303,6 +303,15 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 2. Пакет P1 — данные микса v3: клипы, сцены как полный снимок, bypass, перенос настроек
 
+> **Статус:** **доставлено (2026-12-18, merge `e12d9f2`; коммиты `864029c`, `f2f8a80`, `57b64dc`,
+> `af4e2f8`, `6b915e3`, `d2bb7ea`, `df441ea`, `76cf77b`, `24e326e`)** — ревью `approve` на
+> `24e326e` (несколько раундов `changes requested` → фикс; миноры — `HANDOFF_MIX_MASTERING.md`
+> §7.10), гейт 2 Release/ASan 12/12, локально unit 210 / 77 791 assertions, targeted integration
+> зелёные; статус доставки, тесты, ограничения — `EPIC9_GAPS.md` §5.4s, ручной чек-лист —
+> `MANUAL_TEST_P1.md`, спека — `STUDIO_SPEC.md` 1.16.0 (delivery note). Дизайн ниже — проектный
+> план (реализация ему соответствует). Следующий шаг после P1 — объединить Doob + new-bands сцены
+> в живой студии; далее P2/P3/P4 и P0.5b (ошибки `src/studio` — разблокирован после P1-2).
+
 Базовый план P1 (multi-clip/double-track/clipEdits + долги) объединён с новыми требованиями 4–6;
 общий фундамент — **MixRecipe v3** (P1-2).
 
@@ -444,7 +453,8 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   `bypass: exact scene re-enables a disabled plugin; sparse scenes leave it`, `bypass: monitoring
   bypass restores enabled state, writes nothing and is lifted by save/render`, `bypass: monitoring
   bypass never disables the monitor limiter`. Unit: валидация `enabled` в v3/планнере.
-  **Оценка:** L. **Зависимости:** P1-2, P1-3. **UI** — P3-2.
+  **Оценка:** L. **Зависимости:** P1-2, P1-3. **UI:** базовый bypass доставлен в P1 (`FxPanel`
+  Bypass/Enable + BYP, `MixerPanel` B / FX BYP / баннер); расширенная индикация/P3-2 — см. §4.
 
 ### P1-5. Копирование/применение настроек плагинов и цепей между сценами/регионами (API)
 
@@ -499,7 +509,9 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   индикацией (баннер/бейдж «MONITOR BYPASS — не в рендере»); пер-инструментальный bypass; состояние
   `enabled:false` визуально (приглушённая строка/иконка), undo для персистентного тумблера;
   мониторинговый bypass снимается перед экспортом (сообщение); `UX_FX_WINDOW.md` §расширить
-  (designer). Зависит от P1-4.
+  (designer). Зависит от P1-4. **Частично доставлено в P1 (`e12d9f2`):** `FxPanel` Bypass/Enable +
+  BYP-бейдж, `MixerPanel` B на трек / FX BYP / баннер «MONITOR BYPASS - not in render», tooltips
+  EN/RU; остальное (расширенная индикация, пер-инструмент и пр.) — P3-2.
 - **P3-3 (req 5 UI):** действия в FX-окне `Copy settings` / `Paste settings` / `Copy chain` /
   `Paste chain`; в меню региона: `Apply plugin settings to same group…`, `Apply chain to selected
   regions…` (диалог с чекбоксами регионов, предпросмотр/отчёт skipped/incompatible, одна
@@ -572,11 +584,11 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 | 1 | P0-2 окна (FX+Markup) | P0 | P0-1 | L | раздвинуть окно → увидеть плагин целиком (P0-1 `fit`) |
 | 1 | P0-3 persist scenes toggle | P0 | — | S | независимо, можно параллельно |
 | 1.5 | P0.5 локализация UI (EN/RU) | P0/P1 | P0 | L/XL | **доставлено `c8c35b7`** (2026-12-18); EN дословно = текущие строки; P0.5-1…5; миноры — HANDOFF §7.9 |
-| 2 | P1-1 multi-clip/verify/WavExport/clip API | P1 | — | L | фундамент данных; независим от окон |
-| 3 | P1-2 MixRecipe v3 | P1 | P1-1 (clip API) | M | контракт для P1-3…P1-5, P2 |
-| 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | ядро «плагины посценно»; резать на a/b |
-| 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | API + тесты; UI — P3-2 |
-| 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | UI — P3-3 |
+| 2 | P1-1 multi-clip/verify/WavExport/clip API | P1 | — | L | **доставлено `e12d9f2`** (2026-12-18); фундамент данных; независим от окон |
+| 3 | P1-2 MixRecipe v3 | P1 | P1-1 (clip API) | M | **доставлено `e12d9f2`**; контракт для P1-3…P1-5, P2 |
+| 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | **доставлено `e12d9f2`**; ядро «плагины посценно»; резать на a/b |
+| 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | **доставлено `e12d9f2`** (API + UI FxPanel/MixerPanel); миноры — HANDOFF §7.10 |
+| 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | **доставлено `e12d9f2`**; UI-команды/пикер — P3-3 |
 | 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | можно параллельно P3 |
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | часть A3/A5 можно раньше, после P1-2 |
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | designer + docs-writer |
@@ -597,6 +609,9 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
   плагинов, `enabled` не трогается). `RegionSceneGuard`-снимок нового образца (v3 `pluginsExact`)
   используется только для отката транзитного рендера (в памяти, не персистится) — файлы сцен не
   меняются; `--export-regions` с v1-сценой даёт тот же результат, что до изменений (тест-регресс).
+  **P1 доставлен (2026-12-18, `e12d9f2`):** живая студия концерта не трогалась; следующий
+  операционный шаг — объединить Doob + new-bands сцены в одном Edit (копия, чек-лист
+  `MANUAL_TEST_P1.md`).
 - **Новые сцены** (`Store current mix as scene`, live-сцена при первом capture, copy/paste-сцены)
   получают **v3** (`pluginsExact:true`, полные цепи, `enabled:false` где выключено, `clipEdits`):
   переключение становится точным (лишние плагины удаляются). Старые сборки (0.1.3) **не смогут

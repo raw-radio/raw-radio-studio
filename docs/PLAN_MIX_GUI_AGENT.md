@@ -372,9 +372,18 @@ C1–C3 пакета (a) доставлены в `main` (ядро пакета (
 `c8c35b7`): локализация UI EN/RU — каталог `TextKey`/`RRS_UI_TEXT_KEYS` (713 ключей), `UiLanguage.h`,
 `UiText.{h,cpp}`, RU-таблица `UiTranslationsRu.cpp`, настройка `ui.language`, селектор в Settings +
 prompt о перезапуске, миграция всех user-facing строк UI; `EPIC9_GAPS.md` §5.4r,
-`MANUAL_TEST_I18N.md`; сборка установлена, ожидает приёмки владельца. **Следующий шаг — P1**
-(данные микса v3, структурные сцены, bypass, копирование настроек), затем P2–P4; P0.5b (перевод
-ошибок `src/studio`) — после P1-2 — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
+`MANUAL_TEST_I18N.md`; сборка установлена, ожидает приёмки владельца. **На 2026-12-18 P1 доставлен**
+(`864029c`…`24e326e`, merge `e12d9f2`): MixRecipe v3 (`clipEdits[]`, `enabled`, `pluginsExact`),
+точные структурные сцены (`persist=false` без записи, rollback, идемпотентность, сироты сцен),
+bypass per-plugin + временный monitoring bypass (UI FxPanel BYP + MixerPanel B/FX BYP/баннер),
+multi-clip remap (split/dup/offset/fades/gain/pan/pitch/clip-плагины/`clipId`), `clipEdits` API+apply,
+`WavExport` temp+rename, `--verify` multi-clip/return-aware (`relativeSources` информативный),
+headless скан-recovery, `PluginSettingsTransfer.h` + `setMixScenes`/`apply*ToScenes`/`apply*ToTrack`,
+split/duplicate копируют clip-плагины с новым `clipId`; ревью **`approve`** на `24e326e`; гейт 2
+Release/ASan 12/12 на 105; локально unit 210 / 77 791 assertions; `EPIC9_GAPS.md` §5.4s,
+`MANUAL_TEST_P1.md`; спека 1.16.0. **Следующий шаг — объединить Doob + new-bands сцены в живой
+студии**, затем P2–P4; P0.5b (перевод ошибок `src/studio`) разблокирован после P1-2 —
+[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
   закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
@@ -399,12 +408,16 @@ prompt о перезапуске, миграция всех user-facing стро
   `UiLanguage.h`/`UiText.{h,cpp}`/`UiTranslationsRu.cpp`, 713 ключей, `ui.language`, селектор в
   настройках + prompt, миграция строк панелей, тесты, `MANUAL_TEST_I18N.md`; `EPIC9_GAPS.md`
   §5.4r, установлено — ожидает приёмки владельца, миноры §7.9 HANDOFF; P0.5b — ошибки
-  `src/studio` после P1-2); **следующий — P1**:
-  [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md): P1 — MixRecipe v3 (`clipEdits`/`enabled`/
-  `pluginsExact`), структурные сцены с `persist=false` и откатом, bypass per-plugin/track/global,
-  копирование настроек, multi-clip/remap, `WavExport` append, headless reopen external missing,
-  `--verify` return-трек; P2–P4 — автоматизация, шины/мастер/`mix.json` UI, R6-A/B/живые метры,
-  VST-набор.
+  `src/studio` после P1-2); **P1 доставлен** (`864029c`…`24e326e`, merge `e12d9f2`): MixRecipe v3
+  (`clipEdits`/`enabled`/`pluginsExact`), точные структурные сцены (`persist=false` + откат),
+  bypass per-plugin и monitoring, перенос настроек/цепей (API), multi-clip/remap, `WavExport`
+  temp+rename, `--verify` multi-clip/return (`relativeSources` — INFO), headless скан-recovery;
+  ревью `approve` на `24e326e`, миноры §7.10 HANDOFF, `EPIC9_GAPS.md` §5.4s, `MANUAL_TEST_P1.md`;
+  **следующий шаг — объединить Doob + new-bands сцены в живой студии; затем P2/P3/P4 и P0.5b**:
+  [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md): P2 — автоматизация (pan/master/linked-pair,
+  read/touch/latch/write, write-on-move, lane UI); P3 — шины/мастер/`mix.json` UI, UI-команды/
+  пикер переноса настроек (P3-3), `PluginBrowser`/`Routing` drag/resize; P4 — R6/A-B/живые метры,
+  VST-набор; P0.5b — ошибки `src/studio` после P1-2 (разблокирован).
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
   видимость кривых (сейчас — API/рецепт + trim фейдером).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
@@ -414,9 +427,10 @@ prompt о перезапуске, миграция всех user-facing стро
   мастер-секция с LUFS-метрами; declip/HPF/gate — вне студии (NG9) или внешними плагинами.
 - **(f) Пакет R** — рекордер prealloc-tail (`§2a`, `EPIC9_GAPS.md` §4.2 п. 20).
 - **(g) Агент** — Ollama/105, tool-calling модель, `MIXING_GUIDE.md` (`§4`).
-- **(h) Известные follow-up'ы** — сцены: сироты, структурные сцены не откатываются, paste-to-group
-  = N транзакций; автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back
-  усиления, а не лимитер (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
+- **(h) Известные follow-up'ы** — сцены: сироты и структурный откат/точные сцены и `paste-to-group`
+  закрыты в P1 (`e12d9f2`, `EPIC9_GAPS.md` §5.4s; миноры §7.10 HANDOFF); остаются — автоматизация
+  выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back усиления, а не лимитер
+  (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
   `concert-2026-12-12` цель −13.5 LUFS / TP −1.0 **достигнута** (2026-12-18, все 30 песен:
   −13.50 LUFS, TP ≤ −1.0) через external `AUPeakLimiter` Pre-Gain в сценах + master-компрессор
   (`EPIC9_GAPS.md` §5.4p); отдельный brickwall-лимитер остаётся пакетом/решением в P4
@@ -425,8 +439,8 @@ prompt о перезапуске, миграция всех user-facing стро
   §6.6).
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
-уровня (P0 и P0.5 доставлены; следующий — P1; P0.5b после P1-2; P2–P4, новые требования владельца,
-2026-12-18).
+уровня (P0, P0.5, P1 доставлены; следующий — объединить Doob + new-bands сцены в живой студии,
+затем P2–P4; P0.5b после P1-2 разблокирован, новые требования владельца, 2026-12-18).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

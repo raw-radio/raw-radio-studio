@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.14.9). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.16.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -78,8 +78,10 @@ licensing/corresponding-source section).
   dependencies, acceptance criteria. **No requirement IDs yet** (a separate spec package).
 - [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного уровня
   (P0, P0.5, P1–P4, 2026-12-18): **P0 доставлен** (fit-or-hide FX, окна FX/Markup, persist сцен);
-  **P0.5 i18n EN/RU доставлен** (`c8c35b7`); следующий — P1; P1–P4 — данные микса v3, bypass,
-  автоматизация, UI/R6; новые требования владельца; новых FR-ID пока нет.
+  **P0.5 i18n EN/RU доставлен** (`c8c35b7`); **P1 доставлен** (`e12d9f2`: MixRecipe v3, точные
+  сцены, bypass, multi-clip remap, перенос настроек); следующий — объединить Doob + new-bands
+  сцены в живой студии, затем P2–P4; P0.5b после P1-2 разблокирован; новые требования владельца;
+  новых FR-ID пока нет.
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
@@ -96,7 +98,10 @@ licensing/corresponding-source section).
   embedded editor, picker, limit 5, busy lock, size persistence, scenes/CLI); [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md) —
   P0 manual checklist (fit-or-hide, draggable/resizable FX+Markup, persisted scenes);
   [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md) — P0.5 manual checklist (EN/RU UI, `ui.language`,
-  System/English/Russian, restart prompt, locale resolution, old settings); C1/C2 checklist —
+  System/English/Russian, restart prompt, locale resolution, old settings);
+  [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md) — P1 manual checklist (exact plugin scenes v3, bypass
+  per-plugin/monitoring, clipEdits, split/duplicate clip plugins, `--verify` multi-clip/return/
+  relativeSources, WavExport replace, P1-5 API); C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`

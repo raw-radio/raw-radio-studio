@@ -1711,10 +1711,10 @@ duplicated logic in `planPlugin`; all documented here.
 > `ui language: the setting round-trips through a PropertiesFile and never touches the edit or
 > recipe` + **33/33** targeted, `grep -c add_test CMakeLists.txt` = **12** (no new CTest),
 > `python3 tools/check_ui_ascii.py src --i18n` → `ui-ascii: OK (src)` / `ui-i18n: OK (src)`
-> [прогон]. **CI:** run `50312197689` — at check time `status: queued`, conclusion empty; jobs:
-> `build + package (macos-latest)` queued, `build + package (ubuntu-24.04)` queued, `asan (linux)`
-> in_progress — **not finished yet**; verify later [gh]. No new spec requirement IDs; spec bumped
-> **1.15.0** (delivery note + i18n rule). Manual checklist —
+> [прогон]. **CI:** run `50312197689` — **completed / cancelled**: `build + package (ubuntu-24.04)`
+> success, `asan (linux)` success, `build + package (macos-latest)` cancelled, `publish GitHub
+> Release` cancelled (зафиксировано позже, после мержа P0.5) [gh]. No new spec requirement IDs;
+> spec bumped **1.15.0** (delivery note + i18n rule). Manual checklist —
 > [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md). **Status:** installed into
 > `/Applications/raw-radio-studio.app` (2026-12-18 17:11; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`
 > **14 562 061 B**, sha256 `0ce79e078da9cda7f852958270565ed7376ad6b7a02a2ebdfa393e63538862ee`,
@@ -1783,6 +1783,111 @@ duplicated logic in `planPlugin`; all documented here.
   path allowlist by suffix).
 - **State of `~/concerts/concert-2026-12-12`:** untouched by P0.5 — only UI strings and the app
   setting `ui.language` changed; old settings without the key behave as `system`.
+
+### 5.4s P1 package — MixRecipe v3, exact per-scene plugin chains, bypass, multi-clip remap, plugin transfer — delivered (2026-12-18)
+
+> **Commits** `864029c` (v3 schema), `f2f8a80` (exact scenes), `57b64dc` (bypass), `af4e2f8`
+> (multi-clip/verify/WavExport/headless), `6b915e3` (P1-5 transfer + batch scenes), `d2bb7ea`,
+> `df441ea`, `76cf77b` (review fixes), `24e326e` (relative sources informational), merge `e12d9f2`
+> in `main`. **Review:** several `changes requested` rounds → **`approve`** on `24e326e` (no
+> blockers/majors; minors — `HANDOFF_MIX_MASTERING.md` §7.10). **Gate 2:** Release **12/12**
+> (`327.69 s`) and ASan **12/12** (`369.75 s`) on the 105 box (first run failed
+> `open_project_verify` due to `noRelativeSources` → fixed by `24e326e`). **Local:** fast-set 3/3,
+> unit **210 / 77 791 assertions**, targeted integration green, `grep -c add_test CMakeLists.txt`
+> = **12**, `check_ui_ascii.py src --i18n` OK [прогон]. **CI:** run `50354049465` — at check time
+> `status: queued`, conclusion empty; jobs: `build + package (ubuntu-24.04)` in_progress,
+> `build + package (macos-latest)` queued, `asan (linux)` queued — **not finished yet**; verify
+> later [gh]. Spec bumped **1.16.0** (delivery note, no new FR IDs). Manual checklist —
+> [`MANUAL_TEST_P1.md`](MANUAL_TEST_P1.md). **Artifact:** P1 dmg/app build is **not recorded** yet
+> (installed app is still the P0.5 build) — build/install status to be filled after packaging.
+> **Next stage after P1:** merge the Doob + new-bands scenes in the live studio (owner), then
+> P2/P3/P4; P0.5b (engine strings) after P1-2 is now unblocked.
+
+- **MixRecipe v3 (`src/studio/MixRecipe.h`, `MixRecipeApply.cpp`):** `schemaVersion = 3` (parser
+  accepts 1..3; v1/v2 stay strict — v3 fields are refused in `< 3`); new top-level `clipEdits[]`
+  (`{ trackIndex, clipId, gainDb? [-60..+12], pan? [-1..+1], offsetSeconds? [>=0, finite],
+  pitchSemitones? [-24..+24], optional? }`, addressed like `clipPlugins`, unknown key = error,
+  missing clip: required = error before mutations, optional = warning + skip), `enabled` on every
+  `PluginRef` (`plugins[]`, `buses[].plugins[]`, `masterPlugins[]`, `clipPlugins[]`, builtin and
+  external; default `true`; in sparse mode absence = «do not touch», in exact mode absence =
+  `enabled`), `pluginsExact` (top-level bool, v3 only, default `false`). Writer emits the minimal
+  version — 3 only when v3 data exists; captures without v3 data stay byte-identical v1/v2. Sparse
+  capture writes `enabled` only when `false`.
+- **Exact structural scenes (P1-3):** `pluginsExact: true` = full snapshot of plugin chains (audio
+  tracks, bus return tracks, master, clips): phase 1 read-only diff (identity `(ordinal, vendor,
+  name)` with type fallback; insert/remove/update `params`/`state`/`enabled`; clip capacity 5
+  enforced **after** removals; missing required = error before mutations, optional = warning),
+  phase 2 removes extra plugins (releasing embedded editors), applies state/params/`enabled`,
+  inserts missing positionally — no reorder; monitor limiter (`rrsMonitorLimiter`) and
+  `LevelMeterPlugin` are never removed/recreated. `ScopedWriteSuppression` (RAII) suppresses
+  project writes/change emissions for structural operations, so `persist=false` writes **no**
+  `.tracktionedit`; explicit save after the scope is the only write when `persist=true`.
+  `RegionSceneGuard`/`RegionSceneController` capture the base in `fullChains` (v3,
+  `pluginsExact:true`) and rollback removes scene-added plugins / restores removed ones; live
+  `Store current mix as scene` writes v3 snapshots; old v1/v2 scenes stay sparse (no removals,
+  lazy migration); `mix` audit/export v3; scene orphans pruned on `removeMarker` (undo restores);
+  Doob mic-FX and new-bands drums coexist in one Edit with a union base. Switch/apply is
+  idempotent; undo per structural step remains.
+- **Bypass (P1-4):** persistent per-plugin `enabled` API for built-in/external/clip/master/master
+  built-in (`setPluginEnabled`, `setBuiltinPluginEnabled`, `setMasterPluginEnabled`,
+  `setMasterBuiltinPluginEnabled`, `setClipPluginEnabled`, `setClipBuiltinPluginEnabled`) — one
+  undo transaction, `persist=false` respected, equal value = no-op; captured as `enabled:false`,
+  applied in phase 2 (`MixRecipeApply`), exact scenes re-enable, sparse scenes leave it. Transient
+  monitoring bypass: `setMonitoringBypass(scope)` / `clearMonitoringBypass()` /
+  `isMonitoringBypassActive()` with `MonitoringBypassScope { none, trackFx, trackInstrument,
+  masterFx, allFx }` — no undo/save, restores previous `enabled` on clear; **never** disables
+  `rrsMonitorLimiter`/`LevelMeterPlugin`; lifted by `Session::save()` (before write), render/export
+  and `close()`; autosave is skipped while a monitoring bypass is active during playback
+  (restored/lifted afterwards), otherwise the bypass is lifted without restart. UI: `FxPanel`
+  selected-plugin **Bypass/Enable** button (`Обход`/`Включить` in RU), dimmed entry + **BYP/ОБХ**
+  chip + tooltip; `MixerPanel` per-track **B** chip (monitoring bypass of that track), global
+  **FX BYP/ОБХОД FX** chip, banner **MONITOR BYPASS - not in render/ОБХОД МОНИТОРИНГА - не в
+  рендере** + tooltips; new keys in EN/RU catalogue (`Fx_BypassButton`, `Fx_EnableButton`,
+  `Fx_BypassedBadge`, `Fx_BypassTip`, `Fx_BypassStatus`, `Mixer_FxBypassChip`,
+  `Mixer_MonitorBypassTip`, `Mixer_MonitorBypassBanner`, `Mixer_TrackBypassTip`).
+- **Multi-clip / debts (P1-1):** `remapConcertClipsToCanonical` updates every clip's source in
+  place — split/duplicate/offset/fades/gain/pan/pitch/clip plugins/`clipId` survive reopen and
+  verify; `clipEdits` Session API (`setClipGainDb`, `setClipPan`, `setClipOffsetSeconds`,
+  `setClipPitchSemitones`, ranges as v3, one undo, `persist=false`, equal value no-op) + apply;
+  `splitClip`/`duplicateClip` copy the clip plugin list with a **new** `clipId` (original keeps
+  its id); `WavExport` renders to a temp neighbour and atomically replaces the destination (no
+  second RIFF; failure keeps the previous file); `--verify` is multi-clip/return-aware — every
+  non-return channel has >= 1 clip, missing files/channels still fail, `checks.oneClipPerTrack`
+  kept as alias for `everyChannelHasClips`, new `checks.everyChannelHasClips`/`nonReturnTracks`/
+  `returnTracks`/`totalClips` and `clips.relativeSources` + `checks.noRelativeSources` are
+  **informational** (not part of `ok`); headless reopen recovers missing external plugins after a
+  scan (`hasCompletedScan` early-return; a populated known list is not a completed scan).
+- **P1-5 plugin settings/chain transfer (`src/studio/PluginSettingsTransfer.h`):**
+  `plugintransfer::` transfer of single-plugin settings (built-in params / external state +
+  effective `enabled`, `optional` never transferred) and whole chains by identity/scope; sparse →
+  exact guard (exact targets require exact chain transfer, otherwise skipped/incompatible with
+  warning, never silent). `Session`: `setMixScenes(map<int,String>)` — one undo transaction + audit
+  files; `applyPluginSettingsToScenes` / `applyChainToScenes` (exact reconciliation, one undo,
+  rollback without save, targets without a scene = skipped + warning), `applyPluginSettingsToTrack`
+  / `applyChainToTrack` (live track, one save/undo, reuses matched instances, rolls back on
+  failure; `noteExternalStateChange()` when `sceneMode` active). **UI commands/picker deferred to
+  P3-3.**
+- **Tests (new):** unit **6** — `mix recipe v3: clipEdits and plugin enabled parse strictly and
+  stay v3`, `mix recipe v3: pluginsExact is refused in v1/v2 and round-trips`, `mix recipe v3:
+  writer stays v1/v2 unless v3 data exists`, `mix recipe v3: exact chain matching prefers exact
+  identity and consumes duplicates`, `plugin transfer: built-in params and external state copy by
+  identity; mismatches are reported`, `plugin transfer: chain copy rewrites scene JSON and keeps
+  v3 exact flag` (unit total **210 / 77 791 assertions**); integration **33** new cases (exact
+  chain/structural scenes, Doob+new-bands union base, rollback, clip capacity after removals,
+  sparse v1/v2, bypass per-plugin/exact/sparse/monitoring/limiter/autosave, clipEdits round-trip &
+  A/B & idempotent reset, concert remap, verify multi-clip/return/relative, WAV replace/failure,
+  headless scan recovery, scene orphan prune, batch store one undo, plugin transfer
+  scenes/track/rollback/mismatch, split/duplicate clip plugins, populated known list not a
+  completed scan) [файл: `git diff 9d5a238..e12d9f2 -- tests/`].
+- **Known boundaries / minors (follow-up, `HANDOFF_MIX_MASTERING.md` §7.10):** exact sends/equal
+  setters may produce a redundant change/undo; residual automation cleanup; redo after rollback;
+  autosave skipped while bypass + playback; `applyText` message; `relativeSources` informational
+  only (documented in verify docs). No reorder of saved chain order (out of scope); plugins
+  removed/recreated on scene switch during playback remain a known delay risk; large base64 state
+  in scenes; undo of a scene switch = series of steps (documented in `RegionSceneController.h`).
+- **State of `~/concerts/concert-2026-12-12`:** untouched by P1 — only code, tests and docs;
+  live studio scenes/Edit are to be updated by the owner (next operational step: merge Doob +
+  new-bands scenes in the live studio).
 
 ### 5.5 R5 — automation (fader + pan)
 
