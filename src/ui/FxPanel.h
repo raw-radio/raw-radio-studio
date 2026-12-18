@@ -160,6 +160,17 @@ namespace rrs
         void mouseUp (const juce::MouseEvent&) override;
         bool keyPressed (const juce::KeyPress&) override;
 
+#if RRS_STUDIO_TEST_HOOKS
+        struct ParamDisplayInfo
+        {
+            juce::String paramID;
+            float rawValue = 0.0f;
+            float defaultRaw = 0.0f;
+        };
+        /** What the built-in sliders CURRENTLY display (read-only; test only). */
+        std::vector<ParamDisplayInfo> getDisplayedParametersForTest() const;
+#endif
+
     private:
         //==============================================================================
         // Chain list model

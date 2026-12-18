@@ -80,6 +80,7 @@ int main (int argc, char** argv)
 #include "ui/TimelineWindowTracker.h"
 #include "ui/InputMenuModel.h"
 #include "ui/PluginBrowser.h"
+#include "ui/FxPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/RoutingListModel.h"
 #include "ui/TrackLaneLayout.h"
@@ -27045,6 +27046,213 @@ TEST_CASE ("verify: relative clip sources are informational and accepted; missin
     const auto broken = session.checkConcertStructure (1);
     CHECK_FALSE (broken.ok);
     CHECK_FALSE (broken.clips.missing.isEmpty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// Owner bug (0.1.3, FX window): opening a built-in plugin showed DEFAULT values
+// on its sliders until the first drag triggered a refresh. The sliders must start
+// at — and keep showing — the live Session `currentValue` on every refresh/open;
+// a drag is ONE undo step and Cmd+Z returns the previous value in one step; a
+// scene switch and a re-open must show the newly applied values without a drag.
+TEST_CASE ("fx panel: built-in sliders show the live parameter values on open, refresh, scene switch and undo")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("fx-param-display");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("FxParamDisplay.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (track >= 0);
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+    INFO (error.toStdString());
+    const auto builtins = session.getTrackBuiltinPlugins (track);
+    REQUIRE (! builtins.empty());
+    const int pluginIndex = builtins.back().pluginIndex;
+
+    auto findParameter = [&] (const juce::String& paramId) -> Session::BuiltinParameterInfo
+    {
+        for (auto& info : session.getBuiltinPluginParameters (track, pluginIndex))
+            if (info.paramID.equalsIgnoreCase (paramId) || info.name.equalsIgnoreCase (paramId))
+                return info;
+
+        return {};
+    };
+
+    auto valueOf = [&] (const juce::String& paramId)
+    {
+        return findParameter (paramId).currentValue;
+    };
+
+    const auto wetDefault = findParameter ("wet level").defaultValue;
+    const auto roomDefault = findParameter ("room size").defaultValue;
+    REQUIRE (wetDefault != doctest::Approx (0.37f));
+    REQUIRE (roomDefault != doctest::Approx (0.13f));
+
+    // Configure the plugin BEFORE opening the FX window (the owner's scenario: the
+    // plugin was edited earlier and the window is opened afterwards).
+    REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "wet level", 0.37f, error));
+    REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "room size", 0.13f, error));
+    INFO (error.toStdString());
+
+    const auto savesBeforeOpen = session.getSaveInvocationCountForTest();
+    const auto undoBeforeOpen = session.getUndoDescription();
+
+    PluginHost host (audio.engine());
+
+    {
+        FxPanel panel (session, host);
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+
+        auto displayedValue = [&] (const juce::String& key)
+        {
+            for (auto& info : panel.getDisplayedParametersForTest())
+                if (info.paramID.equalsIgnoreCase (key))
+                    return info.rawValue;
+
+            return -999.0f;
+        };
+
+        auto displayedDefault = [&] (const juce::String& key)
+        {
+            for (auto& info : panel.getDisplayedParametersForTest())
+                if (info.paramID.equalsIgnoreCase (key))
+                    return info.defaultRaw;
+
+            return -999.0f;
+        };
+
+        // Opening shows the LIVE values immediately — not the defaults.
+        const auto catalogue = session.getBuiltinPluginParameters (track, pluginIndex);
+        REQUIRE (panel.getDisplayedParametersForTest().size() == catalogue.size());
+
+        for (auto& info : catalogue)
+            CHECK (displayedValue (info.paramID) == doctest::Approx (info.currentValue));
+
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.37f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.13f));
+        // The row's neutral/default is still the guidance neutral, not the live value.
+        CHECK (displayedDefault ("wet level") != doctest::Approx (0.37f));
+        CHECK (displayedDefault ("room size") != doctest::Approx (0.13f));
+
+        // No false changed/undo from building or refreshing the rows.
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeOpen);
+        CHECK (session.getUndoDescription() == undoBeforeOpen);
+        CHECK (valueOf ("wet level") == doctest::Approx (0.37f));
+        CHECK (valueOf ("room size") == doctest::Approx (0.13f));
+
+        panel.refresh();
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeOpen);
+        CHECK (session.getUndoDescription() == undoBeforeOpen);
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.37f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.13f));
+
+        // A session edit followed by refresh updates ONLY that parameter row.
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "wet level", 0.61f,
+                                                     error));
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.61f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.13f));
+
+        // A drag gesture is ONE undo step; undo/redo return previous/new values in
+        // one step without showing intermediate defaults.
+        const auto savesBeforeGesture = session.getSaveInvocationCountForTest();
+        const auto wetBeforeGesture = valueOf ("wet level");
+        const auto roomBeforeGesture = valueOf ("room size");
+
+        session.beginBuiltinParameterGesture();
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "wet level", 0.42f,
+                                                     error, true));
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "wet level", 0.24f,
+                                                     error, true));
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "room size", 0.66f,
+                                                     error, true));
+        session.endBuiltinParameterGesture();
+
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeGesture + 1);
+        CHECK (session.getUndoDescription() == "Set built-in effect parameter");
+
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.24f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.66f));
+
+        REQUIRE (session.undo());
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (wetBeforeGesture));
+        CHECK (displayedValue ("room size") == doctest::Approx (roomBeforeGesture));
+
+        REQUIRE (session.redo());
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.24f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.66f));
+
+        // Re-opening the panel (resetForOpen -> setTrack -> refresh) starts at the
+        // live values again, with no drag required.
+        panel.resetForOpen();
+        panel.setTrack (track);
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.24f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.66f));
+
+        // Scene switch: store a scene with different built-in parameters, return to a
+        // different live mix, then apply the scene transiently (the live
+        // "scenes follow regions" path). The visible sliders must follow it.
+        REQUIRE (session.addRegion (0.0, 0.2));
+        const auto regionId = session.getMarkers().back().markerId;
+
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "wet level", 0.72f,
+                                                     error));
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "room size", 0.31f,
+                                                     error));
+        juce::String sceneJson;
+        rrs::CaptureOptions captureOptions;
+        captureOptions.fullChains = true;
+        REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, nullptr,
+                                                      captureOptions));
+        REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "wet level", 0.18f,
+                                                     error));
+        REQUIRE (session.setBuiltinPluginParameter (track, pluginIndex, "room size", 0.82f,
+                                                     error));
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.18f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.82f));
+
+        panel.setVisible (true);
+        REQUIRE (session.applyMixSceneToSession (regionId, error, /*persist*/ false));
+        CHECK (valueOf ("wet level") == doctest::Approx (0.72f));
+        CHECK (valueOf ("room size") == doctest::Approx (0.31f));
+
+        // The transient scene apply sends no change message; the visible panel's
+        // poll must update the sliders (no first drag) within a few timer ticks.
+        bool sceneShown = false;
+
+        for (int attempt = 0; attempt < 40 && ! sceneShown; ++attempt)
+        {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+            sceneShown = std::abs (displayedValue ("wet level") - 0.72f) < 1.0e-3f
+                         && std::abs (displayedValue ("room size") - 0.31f) < 1.0e-3f;
+        }
+
+        // Explicit refresh also shows the scene values (even if the poll did not run).
+        panel.refresh();
+        CHECK (displayedValue ("wet level") == doctest::Approx (0.72f));
+        CHECK (displayedValue ("room size") == doctest::Approx (0.31f));
+        CHECK (sceneShown);
+        panel.setVisible (false);
+    }
 
     session.close();
     dir.deleteRecursively();
