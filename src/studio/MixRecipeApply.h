@@ -33,6 +33,15 @@
 // failure`; the recipe's own final save (faders/pans/sends) does not run then. On
 // success the caller's one `save()` + audit copy is done here.
 //
+// `pluginsExact: true` (v3, P1-3): the recipe is a COMPLETE plugin-chain snapshot.
+// Every non-return audio track, the return track of every listed bus, the master and
+// every clip named in `clipPlugins[]` is reconciled exactly: extra plugins are removed,
+// missing ones inserted, params/state/`enabled` applied. The monitor limiter and the
+// level meter are never removed. Bus creation remains sparse. Both paths run their
+// structural mutations under `Session::ScopedWriteSuppression` when `persist = false`
+// (and the exact path always does, so a persisted exact apply writes the project ONCE
+// at the end).
+//
 // Message thread only. Nothing here touches the audio thread or the cm `raw/`.
 
 #pragma once
@@ -56,6 +65,7 @@ namespace rrs
             int buses = 0;     ///< `buses[]` entries created OR reused.
             int sends = 0;     ///< `sends[]` entries applied.
             int plugins = 0;   ///< plugins actually inserted (skipped ones are not counted).
+            int pluginsRemoved = 0; ///< exact chains: extra plugins removed (P1-3).
             int externalStates = 0; ///< external plugin state blobs applied.
             int automation = 0;///< volume automation curves applied.
             juce::StringArray warnings;

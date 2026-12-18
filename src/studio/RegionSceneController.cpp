@@ -20,7 +20,10 @@ namespace rrs
     bool RegionSceneController::captureMixState (juce::String& outJson, juce::String& error)
     {
         juce::StringArray warnings;
-        const auto ok = session.captureMixStateAsRecipeJson (outJson, error, &warnings);
+        CaptureOptions options;
+        options.fullChains = true;
+        const auto ok = session.captureMixStateAsRecipeJson (outJson, error, &warnings,
+                                                             options);
 
         if (ok && ! warnings.isEmpty())
         {
@@ -190,6 +193,7 @@ namespace rrs
         baseJson.clear();
         lastCapturedJson.clear();
         lastCaptureWarning.clear();
+        lastApplyWarning.clear();
         dirty = false;
         applying = false;
         lastChangeMs = 0.0;
@@ -316,7 +320,24 @@ namespace rrs
         // like an operator edit (and the capture-based compare in `tick` would ignore
         // them anyway).
         const juce::ScopedValueSetter<bool> guard (applying, true);
-        return session.applyMixRecipeJsonToSession (recipeJson, error, /*persist*/ false);
+
+        juce::StringArray warnings;
+        const auto applied = session.applyMixRecipeJsonToSession (recipeJson, error,
+                                                                  /*persist*/ false,
+                                                                  &warnings);
+
+        if (! warnings.isEmpty())
+        {
+            const auto joined = warnings.joinIntoString (" ");
+
+            if (joined != lastApplyWarning)
+            {
+                lastApplyWarning = joined;
+                notice (joined);
+            }
+        }
+
+        return applied;
     }
 
     bool RegionSceneController::storeActiveRegionNow (juce::String& error)

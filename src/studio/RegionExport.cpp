@@ -211,10 +211,13 @@ namespace rrs::regionexport
 
         juce::String captureError;
         juce::StringArray localWarnings;
+        CaptureOptions captureOptions;
+        captureOptions.fullChains = true;   // exact snapshot: rollback removes scene-added plugins
 
         if (! session.captureMixStateAsRecipeJson (snapshotJson, captureError,
                                                    warnings != nullptr ? warnings
-                                                                       : &localWarnings))
+                                                                       : &localWarnings,
+                                                   captureOptions))
         {
             error = "could not capture the current mix: " + captureError;
             return false;
@@ -225,7 +228,7 @@ namespace rrs::regionexport
 
         juce::String applyError;
 
-        if (! session.applyMixSceneToSession (markerId, applyError, persist))
+        if (! session.applyMixSceneToSession (markerId, applyError, persist, warnings))
         {
             juce::String restoreError;
             restore (restoreError);

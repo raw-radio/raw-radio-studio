@@ -656,6 +656,62 @@ namespace rrs::mixrecipe
         return -1;
     }
 
+    /** P1-3 exact-chain matching: the first unused identity matching (ordinal, vendor,
+        name), else the first unused identity with the same vendor/name at another
+        ordinal. Returns the POSITION in `identities` (for the caller's `used` mask),
+        or -1. Pure; shared by `MixRecipeApply` and the unit tests. */
+    template <typename Identity>
+    inline int selectExactExternalIndex (const std::vector<Identity>& identities,
+                                         const std::vector<bool>& used,
+                                         const PluginRef& reference)
+    {
+        const auto vendor = reference.vendor.trim();
+        const auto name = reference.name.trim();
+
+        for (int i = 0; i < (int) identities.size(); ++i)
+        {
+            if (i < (int) used.size() && used[(size_t) i])
+                continue;
+
+            const auto& identity = identities[(size_t) i];
+
+            if (identity.index == reference.ordinal.value
+                && identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return i;
+        }
+
+        for (int i = 0; i < (int) identities.size(); ++i)
+        {
+            if (i < (int) used.size() && used[(size_t) i])
+                continue;
+
+            const auto& identity = identities[(size_t) i];
+
+            if (identity.vendor.trim() == vendor && identity.name.trim() == name)
+                return i;
+        }
+
+        return -1;
+    }
+
+    /** P1-3 exact-chain matching for built-in effects: the first unused occurrence of
+        `typeId` (duplicates match one-by-one in recipe order). Returns the POSITION. */
+    inline int selectExactBuiltinIndex (const std::vector<juce::String>& typeIds,
+                                        const std::vector<bool>& used,
+                                        const juce::String& typeId)
+    {
+        for (int i = 0; i < (int) typeIds.size(); ++i)
+        {
+            if (i < (int) used.size() && used[(size_t) i])
+                continue;
+
+            if (typeIds[(size_t) i] == typeId)
+                return i;
+        }
+
+        return -1;
+    }
+
     /** True when `refs` (one scope's recipe entries, in recipe order) contains an
         earlier external entry with the same vendor/name and a lower ordinal. */
     inline bool hasEarlierSameExternalIdentity (const std::vector<const PluginRef*>& refs,

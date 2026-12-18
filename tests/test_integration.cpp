@@ -24557,3 +24557,465 @@ TEST_CASE ("ui language: the setting round-trips through a PropertiesFile and ne
     session.close();
     dir.deleteRecursively();
 }
+
+//==============================================================================
+// P1-2 / P1-3: MixRecipe v3 exact scenes — full-chain snapshots, structural
+// reconciliation (insert missing / remove extra), persist=false writes nothing and
+// guard rollback removes scene-added plugins.
+namespace
+{
+    juce::StringArray trackBuiltinTypes (const Session& session, int trackIndex)
+    {
+        juce::StringArray types;
+
+        for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+            types.add (info.typeId);
+
+        return types;
+    }
+
+    juce::StringArray masterBuiltinTypes (const Session& session)
+    {
+        juce::StringArray types;
+
+        for (auto& info : session.getMasterBuiltinPlugins())
+            types.add (info.typeId);
+
+        return types;
+    }
+
+    juce::String exactClipPluginsRecipe (int trackNumber, const juce::String& clipId,
+                                         const juce::StringArray& builtins,
+                                         bool optional = false)
+    {
+        juce::String entries;
+
+        for (int i = 0; i < builtins.size(); ++i)
+        {
+            if (i > 0)
+                entries << ", ";
+
+            entries << "{ \"trackIndex\": " << trackNumber << ", \"clipId\": \""
+                    << clipId << "\", \"builtin\": \"" << builtins[i] << "\"";
+            if (optional)
+                entries << ", \"optional\": true";
+            entries << " }";
+        }
+
+        return juce::String ("{ \"version\": 3, \"pluginsExact\": true, \"clipPlugins\": [ ")
+               + entries + " ] }";
+    }
+}
+
+TEST_CASE ("mix scenes v3: a full-chain scene inserts missing and removes extra plugins")
+{
+    auto dir = scratchDirectory ("v3-full-chain-scene");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Exact.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    float eqValue = 0.0f;
+    juce::String eqParam;
+
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            eqParam = info.paramID;
+            eqValue = info.minValue + 0.4f * (info.maxValue - info.minValue);
+            REQUIRE (session.setBuiltinPluginParameter (trackIndex, 0, eqParam, eqValue,
+                                                        error));
+            break;
+        }
+
+    REQUIRE (eqParam.isNotEmpty());
+
+    juce::String sceneJson;
+    juce::StringArray captureWarnings;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, &captureWarnings,
+                                                  captureOptions));
+    INFO (error.toStdString());
+
+    // A full-chain capture is a strict v3 exact scene.
+    {
+        rrs::mixrecipe::Recipe parsed;
+        REQUIRE (rrs::mixrecipe::parseScene (sceneJson, session.getNumAudioTracks(), parsed,
+                                             error));
+        INFO (error.toStdString());
+        CHECK (parsed.version == 3);
+        CHECK (parsed.pluginsExact);
+    }
+
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+    // Scramble the live chains: remove everything, add extra plugins on this track,
+    // on the default track and on the master.
+    while (! session.getTrackBuiltinPlugins (trackIndex).empty())
+        REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    while (! session.getMasterBuiltinPlugins().empty())
+        REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (0, "phaser", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+
+    REQUIRE (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "reverb" });
+    REQUIRE (trackBuiltinTypes (session, 0) == juce::StringArray { "phaser" });
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto sceneBefore = session.getMixSceneRecipeJson (regionId);
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, /*persist*/ false));
+    INFO (error.toStdString());
+
+    // Exact chain: the missing built-ins are back, the extra ones are gone.
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+    CHECK (trackBuiltinTypes (session, 0).isEmpty());
+    CHECK (masterBuiltinTypes (session) == juce::StringArray { "compressor" });
+
+    // State restored too.
+    bool sawEq = false;
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID == eqParam)
+        {
+            sawEq = true;
+            CHECK (info.currentValue == doctest::Approx (eqValue).epsilon (0.001));
+        }
+
+    CHECK (sawEq);
+
+    // persist=false: no write, save count flat, scene JSON untouched.
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    CHECK (session.getMixSceneRecipeJson (regionId) == sceneBefore);
+
+    // Idempotent: repeating the exact scene inserts nothing new.
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+    CHECK (trackBuiltinTypes (session, 0).isEmpty());
+    CHECK (masterBuiltinTypes (session) == juce::StringArray { "compressor" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes v3: switching between scenes restores chains and persists=false writes no project")
+{
+    auto dir = scratchDirectory ("v3-scene-switch");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Switch.tracktionedit")));
+
+    auto toneA = writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.5);
+    auto toneB = writeSineWav (dir.getChildFile ("b.wav"), 48000.0, 0.5, 0.4f, 660.0);
+    REQUIRE (session.importAudioFile (toneA));
+    REQUIRE (session.importAudioFile (toneB));
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    const int trackA = session.getNumAudioTracks() - 2;
+    const int trackB = session.getNumAudioTracks() - 1;
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+
+    juce::String error;
+    juce::String sceneA;
+    juce::String sceneB;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+
+    REQUIRE (session.insertBuiltinPlugin (trackA, "eq", error));
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneA, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    REQUIRE (session.removeBuiltinPlugin (trackA, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackB, "delay", error));
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneB, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto sceneAJson = session.getMixSceneRecipeJson (regionA);
+    const auto sceneBJson = session.getMixSceneRecipeJson (regionB);
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, trackA) == juce::StringArray { "eq" });
+    CHECK (trackBuiltinTypes (session, trackB).isEmpty());
+
+    REQUIRE (session.applyMixSceneToSession (regionB, error, false));
+    CHECK (trackBuiltinTypes (session, trackA).isEmpty());
+    CHECK (trackBuiltinTypes (session, trackB) == juce::StringArray { "delay" });
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, trackA) == juce::StringArray { "eq" });
+    CHECK (trackBuiltinTypes (session, trackB).isEmpty());
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));   // idempotent
+    CHECK (trackBuiltinTypes (session, trackA) == juce::StringArray { "eq" });
+    CHECK (session.getTrackBuiltinPlugins (trackA).size() == 1);
+    CHECK (trackBuiltinTypes (session, trackB).isEmpty());
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+    CHECK (session.getMixSceneRecipeJson (regionA) == sceneAJson);
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+// Owner requirement (P1-3): Doob (round10: mic-FX) and new-bands (drums/aux EQ,
+// no mic FX) scenes coexist in ONE Edit. Each v3 scene carries its exact chains and
+// the base mix is a union of all structural nodes; switching A -> B -> A -> base
+// converges with no duplicates/extra plugins and no project writes when transient.
+TEST_CASE ("mix scenes v3: Doob mic-FX and new-bands drums coexist in one Edit with a union base")
+{
+    auto dir = scratchDirectory ("v3-doob-newbands");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Coexist.tracktionedit")));
+
+    auto doobTake = writeSineWav (dir.getChildFile ("doob_mic.wav"), 48000.0, 0.4);
+    auto drumsTake = writeSineWav (dir.getChildFile ("nb_drums.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (doobTake));
+    REQUIRE (session.importAudioFile (drumsTake));
+    REQUIRE (session.getNumAudioTracks() == 3);
+
+    const int doobTrack = session.getNumAudioTracks() - 2;   // mic-FX track
+    const int drumsTrack = session.getNumAudioTracks() - 1;  // drums/aux track
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (doobTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (doobTrack, "compressor", error));
+    REQUIRE (session.insertBuiltinPlugin (drumsTrack, "eq", error));
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String baseJson;
+
+    // Base = union of ALL structural nodes (Doob mic chain + new-bands drums chain).
+    REQUIRE (session.captureMixStateAsRecipeJson (baseJson, error, nullptr, captureOptions));
+
+    REQUIRE (session.addRegion (0.0, 0.15));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.2, 0.35));
+    const auto regionB = session.getMarkers().back().markerId;
+
+    // Scene A (Doob round10): mic-FX on the mic track, nothing on drums.
+    REQUIRE (session.removeBuiltinPlugin (drumsTrack, 0, error));
+    juce::String sceneA;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneA, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    // Scene B (new-bands): drums EQ on the drums track, no mic FX.
+    REQUIRE (session.removeBuiltinPlugin (doobTrack, 1, error));
+    REQUIRE (session.removeBuiltinPlugin (doobTrack, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (drumsTrack, "eq", error));
+    juce::String sceneB;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneB, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack)
+           == juce::StringArray { "eq", "compressor" });
+    CHECK (trackBuiltinTypes (session, drumsTrack).isEmpty());
+
+    REQUIRE (session.applyMixSceneToSession (regionB, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack).isEmpty());
+    CHECK (trackBuiltinTypes (session, drumsTrack) == juce::StringArray { "eq" });
+
+    REQUIRE (session.applyMixSceneToSession (regionA, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack)
+           == juce::StringArray { "eq", "compressor" });
+    CHECK (trackBuiltinTypes (session, drumsTrack).isEmpty());
+    CHECK (session.getTrackBuiltinPlugins (doobTrack).size() == 2);
+    CHECK (session.getTrackBuiltinPlugins (drumsTrack).empty());
+
+    // Back to the union base: both chains restored, no duplicate nodes.
+    REQUIRE (session.applyMixRecipeJsonToSession (baseJson, error, false));
+    CHECK (trackBuiltinTypes (session, doobTrack)
+           == juce::StringArray { "eq", "compressor" });
+    CHECK (trackBuiltinTypes (session, drumsTrack) == juce::StringArray { "eq" });
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes v3: rollback removes scene-added plugins (guard restore)")
+{
+    auto dir = scratchDirectory ("v3-guard-rollback");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Guard.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // Scene captured from a mix that has delay on the track (no reverb).
+    REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+    // Live base back to reverb.
+    REQUIRE (session.removeBuiltinPlugin (trackIndex, 0, error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "reverb", error));
+    REQUIRE (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "reverb" });
+
+    const auto editFile = session.getEditFile();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto bytesBefore = editFile.loadFileAsString();
+
+    {
+        rrs::regionexport::RegionSceneGuard guard (session);
+        REQUIRE (guard.prepare (regionId, error, true, /*persist*/ false));
+        INFO (error.toStdString());
+        CHECK (guard.hasScene());
+        CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "delay" });
+
+        juce::String restoreError;
+        REQUIRE (guard.restore (restoreError));
+        INFO (restoreError.toStdString());
+        CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "reverb" });
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix recipe v3: exact clip chains enforce the 5-plugin cap after removals")
+{
+    auto dir = scratchDirectory ("v3-exact-clip-cap");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ClipCap.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    REQUIRE (trackIndex >= 1);
+
+    const auto clipIndex = 0;
+    const auto clipId = session.getClipId (trackIndex, clipIndex);
+    REQUIRE (clipId.isNotEmpty());
+    juce::String error;
+
+    // Fill the clip to its 5-plugin capacity with lowpass instances.
+    for (int i = 0; i < 5; ++i)
+        REQUIRE (session.insertClipBuiltinPlugin (trackIndex, clipIndex, "lowpass", error));
+    REQUIRE (session.getClipPluginListSize (trackIndex, clipIndex) == 5);
+
+    const auto editFile = session.getEditFile();
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    // Exact chain asks for 3 instances of a DIFFERENT built-in: the 5 existing ones
+    // are removed first, which frees the slots for the 3 inserts.
+    const auto threeDelays = exactClipPluginsRecipe (trackIndex + 1, clipId,
+                                                     { "delay", "delay", "delay" });
+    REQUIRE (session.applyMixRecipeJsonToSession (threeDelays, error, /*persist*/ false));
+    INFO (error.toStdString());
+    REQUIRE (session.getClipBuiltinPlugins (trackIndex, clipIndex).size() == 3);
+
+    for (auto& info : session.getClipBuiltinPlugins (trackIndex, clipIndex))
+        CHECK (info.typeId == "delay");
+
+    // 6 required inserts cannot fit even after removals (max 5): a phase-1 error,
+    // nothing removed or inserted, nothing written.
+    const auto sixReverbs = exactClipPluginsRecipe (
+        trackIndex + 1, clipId,
+        { "reverb", "reverb", "reverb", "reverb", "reverb", "reverb" });
+    CHECK_FALSE (session.applyMixRecipeJsonToSession (sixReverbs, error, false));
+    CHECK (error.contains ("needs 6"));
+    CHECK (error.contains ("maximum 5"));
+    REQUIRE (session.getClipBuiltinPlugins (trackIndex, clipIndex).size() == 3);
+    CHECK (session.getClipBuiltinPlugins (trackIndex, clipIndex)[0].typeId == "delay");
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("mix scenes v1/v2 stay sparse (no removals)")
+{
+    auto dir = scratchDirectory ("v1v2-sparse-scenes");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Sparse.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // v2 sparse scene naming only a delay: inserts it, KEEPS the existing EQ.
+    const auto v2Scene = juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+                         + juce::String (trackIndex + 1)
+                         + ", \"builtin\": \"delay\" } ] }";
+    REQUIRE (session.setMixScene (regionId, v2Scene, error));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    INFO (error.toStdString());
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+
+    // v1 sparse scene with an empty plugin list removes nothing.
+    const auto v1Scene = juce::String ("{ \"version\": 1, \"tracks\": [ { \"index\": ")
+                         + juce::String (trackIndex + 1) + ", \"gainDb\": -3.0 } ] }";
+    REQUIRE (session.setMixScene (regionId, v1Scene, error));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    INFO (error.toStdString());
+    CHECK (trackBuiltinTypes (session, trackIndex) == juce::StringArray { "eq", "delay" });
+    CHECK (session.getTrackGainDb (trackIndex) == doctest::Approx (-3.0f).epsilon (0.01));
+
+    session.close();
+    dir.deleteRecursively();
+}

@@ -10344,6 +10344,68 @@ TEST_CASE ("mix recipe v3: writer stays v1/v2 unless v3 data exists")
     }
 }
 
+TEST_CASE ("mix recipe v3: exact chain matching prefers exact identity and consumes duplicates")
+{
+    using namespace rrs::mixrecipe;
+
+    struct FakeIdentity
+    {
+        juce::String vendor;
+        juce::String name;
+        int index = 0;
+        bool missing = false;
+        juce::String format;
+    };
+
+    // Externals: exact (ordinal, vendor, name) wins over another ordinal; used entries
+    // are skipped; duplicate identities match one by one.
+    std::vector<FakeIdentity> identities {
+        { "V", "A", 0 }, { "V", "B", 1 }, { "V", "A", 2 }, { "W", "A", 3 } };
+
+    PluginRef wanted;
+    wanted.vendor = "V";
+    wanted.name = "A";
+    wanted.ordinal = 2;
+    std::vector<bool> used (identities.size(), false);
+
+    int match = selectExactExternalIndex (identities, used, wanted);
+    REQUIRE (match == 2);
+    used[(size_t) match] = true;
+
+    // Next "V / A" falls back to the remaining identity at another ordinal (0).
+    wanted.ordinal = 2;
+    match = selectExactExternalIndex (identities, used, wanted);
+    CHECK (match == 0);
+    used[(size_t) match] = true;
+
+    // No unused vendor/name identity: no match (never duplicates silently).
+    CHECK (selectExactExternalIndex (identities, used, wanted) == -1);
+
+    wanted.vendor = "W";
+    wanted.name = "A";
+    wanted.ordinal = 3;
+    CHECK (selectExactExternalIndex (identities, used, wanted) == 3);
+
+    wanted.vendor = "Other";
+    CHECK (selectExactExternalIndex (identities, used, wanted) == -1);
+
+    // Built-ins: duplicates match by type id in order, one occurrence per desired entry.
+    const std::vector<juce::String> types { "eq", "reverb", "eq", "delay" };
+    std::vector<bool> builtinUsed (types.size(), false);
+
+    const int firstEq = selectExactBuiltinIndex (types, builtinUsed, "eq");
+    REQUIRE (firstEq == 0);
+    builtinUsed[(size_t) firstEq] = true;
+
+    const int secondEq = selectExactBuiltinIndex (types, builtinUsed, "eq");
+    REQUIRE (secondEq == 2);
+    builtinUsed[(size_t) secondEq] = true;
+
+    CHECK (selectExactBuiltinIndex (types, builtinUsed, "eq") == -1);
+    CHECK (selectExactBuiltinIndex (types, builtinUsed, "reverb") == 1);
+    CHECK (selectExactBuiltinIndex (types, builtinUsed, "bogus") == -1);
+}
+
 //==============================================================================
 // C3 — unified FX window model (docs/UX_FX_WINDOW.md)
 TEST_CASE ("fx window: saved size sanitation and overlay clamp")

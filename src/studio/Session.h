@@ -37,6 +37,16 @@ namespace rrs
         header (`InputLevels.h`) so the audio-thread maths can be unit-tested
         without Tracktion; Session adds the choc-buffer adapters below. */
 
+    /** Options for `Session::captureMixStateAsRecipeJson`. `fullChains = true` (P1-2):
+        a COMPLETE v3 snapshot for scenes — `pluginsExact: true`, full plugin chains
+        (built-in + external + clip plugins) with `enabled: false` where bypassed,
+        and `clipEdits[]` for clips whose gain/pan/offset/pitch differ from default.
+        The default (false) keeps the legacy sparse v1/v2 capture byte-identical. */
+    struct CaptureOptions
+    {
+        bool fullChains = false;
+    };
+
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
                           private juce::Timer,
@@ -434,18 +444,47 @@ namespace rrs
             read error). `error` stays EMPTY on success — callers that want the notes
             must pass a warnings sink. */
         bool captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
-                                          juce::StringArray* warnings = nullptr) const;
+                                          juce::StringArray* warnings = nullptr,
+                                          const CaptureOptions& options = {}) const;
+
+        /** P1-3: RAII write suppression for structural applies. While active
+            `save()` is a no-op and structural Session calls neither write the project
+            nor emit per-step change messages; an explicit `save()` after the scope is
+            the ONE write. Message thread only. */
+        void beginWriteSuppression();
+        void endWriteSuppression();
+        bool isWriteSuppressed() const noexcept { return writeSuppressionDepth > 0; }
+
+        class ScopedWriteSuppression
+        {
+        public:
+            explicit ScopedWriteSuppression (Session& target) : session (target)
+            {
+                session.beginWriteSuppression();
+            }
+
+            ~ScopedWriteSuppression() { session.endWriteSuppression(); }
+
+            ScopedWriteSuppression (const ScopedWriteSuppression&) = delete;
+            ScopedWriteSuppression& operator= (const ScopedWriteSuppression&) = delete;
+
+        private:
+            Session& session;
+        };
 
         /** Applies the region's stored scene through the existing `MixRecipeApply`.
             No scene -> false with `error` set. `persist = false` is used by the
-            transient region-render path (no final save/audit copy). */
-        bool applyMixSceneToSession (int markerId, juce::String& error, bool persist = true);
+            transient region-render path (no final save/audit copy). `warnings`
+            (optional) receives the non-fatal apply notes. */
+        bool applyMixSceneToSession (int markerId, juce::String& error, bool persist = true,
+                                     juce::StringArray* warnings = nullptr);
 
         /** Parses `recipeJson` (a scene body: nested `scenes` refused) and applies it
             through `MixRecipeApply`. Used by the render snapshot restore and by
             `applyMixSceneToSession`. */
         bool applyMixRecipeJsonToSession (const juce::String& recipeJson, juce::String& error,
-                                          bool persist = true);
+                                          bool persist = true,
+                                          juce::StringArray* warnings = nullptr);
 
         //==============================================================================
         // Recording / monitoring (per-track, Epic 2; track 0 singular forms keep
@@ -1277,6 +1316,8 @@ namespace rrs
             /** Hosted format name (`PluginDescription::pluginFormatName`), for the
                 FX chain badge (`VST`/`AU`/`LV2`). Empty when unknown. */
             juce::String format;
+            /** v3 (P1-4): engine `Plugin::isEnabled()` — false = bypassed. */
+            bool enabled = true;
         };
 
         std::vector<PluginIdentity> getTrackPlugins (int trackIndex) const;
@@ -1309,6 +1350,16 @@ namespace rrs
         bool insertMasterPlugin (const juce::PluginDescription&, juce::String& error,
                                  int externalOrdinal = -1);
 
+        /** Removes the hosted plugin at `masterPluginIndex` (index AMONG the master's
+            external plugins; the monitor limiter and level meter are never addressable)
+            as ONE undo step, then commits (suppressed under `ScopedWriteSuppression`). */
+        bool removeMasterPlugin (int pluginIndex, juce::String& error);
+
+        /** Removes the built-in master effect at `builtinIndex` (index AMONG the
+            master's built-ins, same numbering as `getMasterBuiltinPlugins`) as ONE undo
+            step. Never removes the monitor limiter or level meter. */
+        bool removeMasterBuiltinPlugin (int builtinIndex, juce::String& error);
+
         /** Master external siblings of the track state API (same contracts). */
         bool getMasterPluginState (int pluginIndex, juce::MemoryBlock& out,
                                    juce::String& error) const;
@@ -1329,6 +1380,8 @@ namespace rrs
             juce::String typeId;      ///< "reverb", "eq", ...
             juce::String xmlTypeName; ///< the engine's plugin type name
             int pluginIndex = -1;     ///< index among this track's built-ins
+            /** v3 (P1-4): engine `Plugin::isEnabled()` — false = bypassed. */
+            bool enabled = true;
         };
 
         std::vector<BuiltinPluginInfo> getTrackBuiltinPlugins (int trackIndex) const;
@@ -2316,6 +2369,16 @@ namespace rrs
 
         /** Sticky reason of a deferred save that failed while a session was replaced. */
         juce::String pendingSaveError;
+
+        /** Commits a structural change: restart playback + save + change message when
+            writes are not suppressed; under `ScopedWriteSuppression` it only records
+            the pending notification and the outmost scope end emits it once. */
+        void notifyChanged();
+        void commitStructural();
+
+        int writeSuppressionDepth = 0;
+        bool suppressedChangePending = false;
+        bool suppressedRestartPending = false;
 
         /** The engine marker with this ID on the open edit, or nullptr. BORROWED: it is
             owned by the Edit's marker track and dies at `removeFromParent()`, at an

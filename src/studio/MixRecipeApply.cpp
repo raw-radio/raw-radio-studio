@@ -3,6 +3,7 @@
 #include "MixRecipeApply.h"
 
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <set>
 
@@ -172,6 +173,7 @@ namespace rrs::mixrecipe
             juce::MemoryBlock stateBytes;
             bool skipState = false;                               ///< missing optional plugin in chain
             bool scanWarningAdded = false;
+            bool scanMissingReported = false;
             bool alreadyThere = false;
             bool exactInsert = false;  ///< phase-1 exact simulation: this entry inserts
             bool capacitySkip = false; ///< optional entry skipped by the clip capacity plan
@@ -180,6 +182,31 @@ namespace rrs::mixrecipe
         std::vector<PluginPlan> pluginPlans;
         std::set<juce::String> seenExternalSlots;
         bool clipBuiltinChanged = false;
+
+        // P1-3 exact chain reconciliation (read-only phase-1 plan + phase-2 apply).
+        struct ExactDesired
+        {
+            PluginPlan* plan = nullptr;
+            bool matched = false;
+            bool insert = false;
+            bool skip = false;   // optional unavailable / clip capacity
+        };
+
+        struct ExactScope
+        {
+            enum class Kind { track, busReturn, master, clip };
+            Kind kind = Kind::track;
+            int trackIndex = -1;
+            int busIndex = -1;
+            juce::String clipId;
+            int clipIndex = -1;
+            std::vector<int> removeExternals;   // current external ordinals (descending)
+            std::vector<int> removeBuiltins;    // current builtin indices (descending)
+            std::vector<ExactDesired> builtins; // recipe order
+            std::vector<ExactDesired> externals;// stable ordinal order
+        };
+
+        std::vector<ExactScope> exactScopes;
 
         auto findParameter = [] (const std::vector<Session::BuiltinParameterInfo>& catalogue,
                                  const juce::String& key)
@@ -463,6 +490,7 @@ namespace rrs::mixrecipe
                     (plan.reference.optional ? outcome.warnings : outcome.errors)
                         .add ((plan.reference.optional ? "warning: " : "error: ") + message);
                     plan.scanWarningAdded = plan.reference.optional;
+                    plan.scanMissingReported = true;
                 }
             }
             else
@@ -614,6 +642,8 @@ namespace rrs::mixrecipe
         // not fit are a phase-1 error before any mutation; OPTIONAL inserts over the
         // limit are skipped with a warning (required entries get the slots first), so
         // a captured scene on a full/replaced clip still applies the rest.
+        // (exact chain planning replaces the sparse clip-capacity simulation below)
+        if (! recipe.pluginsExact)
         {
             const auto limit = session.getEdit() != nullptr
                                    ? session.getEdit()
@@ -747,6 +777,271 @@ namespace rrs::mixrecipe
             }
         }
 
+        // --- exact chain planning (v3 `pluginsExact`, phase 1 read-only) -----------
+        // Every non-return audio track, every listed bus return track, the master and
+        // every clip named in `clipPlugins[]` is compared against the recipe's complete
+        // chain: extra current plugins are removed, missing desired ones inserted.
+        if (recipe.pluginsExact)
+        {
+            const auto clipLimit = session.getEdit() != nullptr
+                                       ? session.getEdit()
+                                             ->engine.getEngineBehaviour()
+                                             .getEditLimits()
+                                             .maxPluginsOnClip
+                                       : 5;
+
+            std::map<int, std::vector<PluginPlan*>> trackPlans;
+            std::map<int, std::vector<PluginPlan*>> busPlans;
+            std::vector<PluginPlan*> masterPlanPtrs;
+            std::map<std::pair<int, juce::String>, std::vector<PluginPlan*>> clipPlans;
+
+            for (auto& plan : pluginPlans)
+            {
+                if (plan.target == PluginPlan::Target::track)
+                    trackPlans[plan.trackIndex].push_back (&plan);
+                else if (plan.target == PluginPlan::Target::busReturn)
+                    busPlans[plan.busIndex].push_back (&plan);
+                else if (plan.target == PluginPlan::Target::master)
+                    masterPlanPtrs.push_back (&plan);
+                else
+                    clipPlans[{ plan.trackIndex, plan.clipId }].push_back (&plan);
+            }
+
+            std::set<int> returnTracks;
+
+            for (int c = 0; c < session.getNumCueMixes(); ++c)
+                if (const auto info = session.getCueMix (c); info.returnTrackIndex >= 0)
+                    returnTracks.insert (info.returnTrackIndex);
+
+            auto splitPlans = [] (const std::vector<PluginPlan*>& plans)
+            {
+                std::pair<std::vector<PluginPlan*>, std::vector<PluginPlan*>> split;
+
+                for (auto* p : plans)
+                    (p->reference.isBuiltin() ? split.first : split.second).push_back (p);
+
+                return split;
+            };
+
+            auto planScope = [&] (ExactScope scope,
+                                  const std::vector<PluginPlan*>& plans,
+                                  std::vector<Session::BuiltinPluginInfo> currentBuiltins,
+                                  std::vector<Session::PluginIdentity> currentExternals,
+                                  int clipListSize)
+            {
+                auto [builtinPlans, externalPlans] = splitPlans (plans);
+
+                for (auto* p : builtinPlans)
+                    if (p->reference.isBuiltin())
+                        scope.builtins.push_back ({ p, false, false, false });
+
+                for (auto* p : externalPlans)
+                    if (! p->reference.isBuiltin())
+                        scope.externals.push_back ({ p, false, false, false });
+
+                std::stable_sort (scope.externals.begin(), scope.externals.end(),
+                                  [] (const ExactDesired& a, const ExactDesired& b)
+                                  {
+                                      return a.plan->reference.ordinal.value
+                                             < b.plan->reference.ordinal.value;
+                                  });
+
+                // Built-ins match by type id (first unused occurrence).
+                std::vector<juce::String> currentBuiltinTypes;
+
+                for (auto& info : currentBuiltins)
+                    currentBuiltinTypes.push_back (info.typeId);
+
+                std::vector<bool> builtinUsed (currentBuiltins.size(), false);
+
+                for (auto& desired : scope.builtins)
+                {
+                    const int found = selectExactBuiltinIndex (
+                        currentBuiltinTypes, builtinUsed, desired.plan->reference.builtin);
+
+                    if (found >= 0)
+                    {
+                        builtinUsed[(size_t) found] = true;
+                        desired.matched = true;
+                    }
+                    else
+                    {
+                        desired.insert = true;
+                    }
+                }
+
+                for (int k = 0; k < (int) currentBuiltins.size(); ++k)
+                    if (! builtinUsed[(size_t) k])
+                        scope.removeBuiltins.push_back (currentBuiltins[(size_t) k].pluginIndex);
+
+                std::sort (scope.removeBuiltins.rbegin(), scope.removeBuiltins.rend());
+
+                // Externals match by exact (ordinal, vendor, name), then by identity at
+                // another ordinal (first unused occurrence).
+                std::vector<bool> externalUsed (currentExternals.size(), false);
+
+                for (auto& desired : scope.externals)
+                {
+                    const auto& ref = desired.plan->reference;
+                    const int found = selectExactExternalIndex (currentExternals,
+                                                                externalUsed, ref);
+
+                    if (found >= 0)
+                    {
+                        externalUsed[(size_t) found] = true;
+                        desired.matched = true;
+                    }
+                    else if (! desired.plan->description.has_value())
+                    {
+                        if (! desired.plan->scanMissingReported)
+                        {
+                            const auto message = desired.plan->where + ": plugin "
+                                                 + quoted (ref.vendor) + " / "
+                                                 + quoted (ref.name)
+                                                 + " is not in the scanned list";
+                            (ref.optional ? outcome.warnings : outcome.errors)
+                                .add ((ref.optional ? "warning: " : "error: ") + message);
+                            desired.plan->scanMissingReported = true;
+                        }
+
+                        desired.skip = true;
+                    }
+                    else
+                    {
+                        desired.insert = true;
+                    }
+                }
+
+                for (int k = 0; k < (int) currentExternals.size(); ++k)
+                    if (! externalUsed[(size_t) k])
+                        scope.removeExternals.push_back (currentExternals[(size_t) k].index);
+
+                std::sort (scope.removeExternals.rbegin(), scope.removeExternals.rend());
+
+                // Clip capacity is computed AFTER the planned removals.
+                if (clipListSize >= 0 && scope.kind == ExactScope::Kind::clip)
+                {
+                    const auto removed = (int) scope.removeBuiltins.size()
+                                         + (int) scope.removeExternals.size();
+                    const auto remaining = juce::jmax (0, clipListSize - removed);
+                    const auto freeSlots = juce::jmax (0, clipLimit - remaining);
+                    int requiredInserts = 0;
+
+                    for (auto& d : scope.builtins)
+                        if (d.insert && ! d.skip && ! d.plan->reference.optional)
+                            ++requiredInserts;
+
+                    for (auto& d : scope.externals)
+                        if (d.insert && ! d.skip && ! d.plan->reference.optional)
+                            ++requiredInserts;
+
+                    if (requiredInserts > freeSlots)
+                    {
+                        outcome.errors.add ("error: clip \"" + scope.clipId + "\" on track "
+                                            + juce::String (scope.trackIndex + 1)
+                                            + " needs " + juce::String (requiredInserts)
+                                            + " plugin slot(s) but only "
+                                            + juce::String (freeSlots) + " free ("
+                                            + juce::String (clipListSize) + " of "
+                                            + juce::String (clipLimit)
+                                            + " used, maximum "
+                                            + juce::String (clipLimit) + ")");
+                    }
+
+                    int optionalLeft = juce::jmax (0, freeSlots - requiredInserts);
+
+                    auto allowOptional = [&] (ExactDesired& d)
+                    {
+                        if (! d.insert || d.skip || ! d.plan->reference.optional)
+                            return;
+
+                        if (optionalLeft > 0)
+                        {
+                            --optionalLeft;
+                            return;
+                        }
+
+                        d.skip = true;
+                        outcome.warnings.add ("warning: " + d.plan->where + ": clip \""
+                                              + scope.clipId + "\" on track "
+                                              + juce::String (scope.trackIndex + 1)
+                                              + " is at the plugin limit ("
+                                              + juce::String (clipLimit)
+                                              + "); optional plugin skipped");
+                    };
+
+                    for (auto& d : scope.builtins)
+                        allowOptional (d);
+
+                    for (auto& d : scope.externals)
+                        allowOptional (d);
+                }
+
+                exactScopes.push_back (std::move (scope));
+            };
+
+            for (int t = 0; t < numTracks; ++t)
+            {
+                if (returnTracks.count (t) > 0)
+                    continue;
+
+                ExactScope scope;
+                scope.kind = ExactScope::Kind::track;
+                scope.trackIndex = t;
+                auto it = trackPlans.find (t);
+                planScope (std::move (scope),
+                           it != trackPlans.end() ? it->second
+                                                  : std::vector<PluginPlan*> {},
+                           session.getTrackBuiltinPlugins (t),
+                           session.getTrackPlugins (t), -1);
+            }
+
+            for (int b = 0; b < (int) recipe.buses.size(); ++b)
+            {
+                ExactScope scope;
+                scope.kind = ExactScope::Kind::busReturn;
+                scope.busIndex = b;
+                const auto cue = findBus (session, recipe.buses[(size_t) b].name);
+                const auto returnTrack = cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
+
+                auto it = busPlans.find (b);
+                planScope (std::move (scope),
+                           it != busPlans.end() ? it->second
+                                                : std::vector<PluginPlan*> {},
+                           returnTrack >= 0 ? session.getTrackBuiltinPlugins (returnTrack)
+                                            : std::vector<Session::BuiltinPluginInfo> {},
+                           returnTrack >= 0 ? session.getTrackPlugins (returnTrack)
+                                            : std::vector<Session::PluginIdentity> {},
+                           -1);
+            }
+
+            {
+                ExactScope scope;
+                scope.kind = ExactScope::Kind::master;
+                planScope (std::move (scope), masterPlanPtrs,
+                           session.getMasterBuiltinPlugins(), session.getMasterPlugins(), -1);
+            }
+
+            for (auto& [clipKey, plans] : clipPlans)
+            {
+                const auto clipIndex = session.findClipIndexById (clipKey.first,
+                                                                  clipKey.second);
+
+                if (clipIndex < 0)
+                    continue;
+
+                ExactScope scope;
+                scope.kind = ExactScope::Kind::clip;
+                scope.trackIndex = clipKey.first;
+                scope.clipId = clipKey.second;
+                scope.clipIndex = clipIndex;
+                planScope (std::move (scope), plans,
+                           session.getClipBuiltinPlugins (clipKey.first, clipIndex),
+                           session.getClipPlugins (clipKey.first, clipIndex),
+                           session.getClipPluginListSize (clipKey.first, clipIndex));
+            }
+        }
+
         // Volume automation is validated here too: the parser refuses a malformed JSON,
         // but a hand-built Recipe can still name a bad point, and nothing may be written
         // in that case either.
@@ -778,6 +1073,16 @@ namespace rrs::mixrecipe
                                                .getEditLimits()
                                                .maxPluginsOnClip
                                          : 5;
+
+        // P1-3: `persist = false` never writes the Edit (not even through a structural
+        // insert/remove/bus step); an exact apply also defers every structural write so
+        // `persist = true` writes the project ONCE at the end. The suppression is lifted
+        // before the final save below so that save is the only write.
+        const bool writesSuppressed = ! options.persist || recipe.pluginsExact;
+        std::unique_ptr<Session::ScopedWriteSuppression> writeSuppression;
+
+        if (writesSuppressed)
+            writeSuppression = std::make_unique<Session::ScopedWriteSuppression> (session);
 
         // The master fader first: every later step is relative to the same mix.
         if (recipe.masterGainDb.has_value()
@@ -916,11 +1221,369 @@ namespace rrs::mixrecipe
             ++outcome.sends;
         }
 
+        // --- exact plugin chains (v3 `pluginsExact`): removals, inserts, params/state -
+        if (recipe.pluginsExact)
+        {
+            auto scopeTrackIndex = [&] (const ExactScope& scope) -> int
+            {
+                if (scope.kind == ExactScope::Kind::master)
+                    return -1;
+
+                if (scope.kind == ExactScope::Kind::busReturn)
+                {
+                    if (scope.busIndex < 0
+                        || scope.busIndex >= (int) recipe.buses.size())
+                        return -1;
+
+                    const auto cue = findBus (session,
+                                              recipe.buses[(size_t) scope.busIndex].name);
+                    return cue >= 0 ? session.getCueMix (cue).returnTrackIndex : -1;
+                }
+
+                return scope.trackIndex;
+            };
+
+            auto scopeClipIndex = [&] (const ExactScope& scope) -> int
+            {
+                if (scope.kind != ExactScope::Kind::clip)
+                    return -1;
+
+                const auto index = session.findClipIndexById (scope.trackIndex,
+                                                             scope.clipId);
+                return index >= 0 ? index : scope.clipIndex;
+            };
+
+            auto scopeLabel = [] (const ExactScope& scope)
+            {
+                if (scope.kind == ExactScope::Kind::master)
+                    return juce::String ("master");
+
+                if (scope.kind == ExactScope::Kind::clip)
+                    return "clip \"" + scope.clipId + "\" on track "
+                           + juce::String (scope.trackIndex + 1);
+
+                return "track " + juce::String (scope.trackIndex + 1);
+            };
+
+            // 1) remove the plugins the exact chain does not contain.
+            for (auto& scope : exactScopes)
+            {
+                const int trackIndex = scopeTrackIndex (scope);
+                const int clipIndex = scopeClipIndex (scope);
+
+                if (scope.kind != ExactScope::Kind::master && trackIndex < 0)
+                    continue;
+
+                if (scope.kind == ExactScope::Kind::clip && clipIndex < 0)
+                    continue;
+
+                for (int index : scope.removeExternals)
+                {
+                    juce::String error;
+                    bool removed = false;
+
+                    if (scope.kind == ExactScope::Kind::master)
+                        removed = session.removeMasterPlugin (index, error);
+                    else if (scope.kind == ExactScope::Kind::clip)
+                        removed = session.removeClipPlugin (trackIndex, clipIndex, index,
+                                                            error);
+                    else
+                    {
+                        removed = session.removePlugin (trackIndex, index);
+                        error = session.getLastError();
+                    }
+
+                    if (! removed)
+                    {
+                        outcome.errors.add ("error: " + scopeLabel (scope)
+                                            + ": could not remove plugin: " + error);
+                        continue;
+                    }
+
+                    ++outcome.pluginsRemoved;
+                    structuralWrite = true;
+                }
+
+                for (int index : scope.removeBuiltins)
+                {
+                    juce::String error;
+                    bool removed = false;
+
+                    if (scope.kind == ExactScope::Kind::master)
+                        removed = session.removeMasterBuiltinPlugin (index, error);
+                    else if (scope.kind == ExactScope::Kind::clip)
+                        removed = session.removeClipBuiltinPlugin (trackIndex, clipIndex,
+                                                                   index, error);
+                    else
+                        removed = session.removeBuiltinPlugin (trackIndex, index, error);
+
+                    if (! removed)
+                    {
+                        outcome.errors.add ("error: " + scopeLabel (scope)
+                                            + ": could not remove built-in effect: "
+                                            + error);
+                        continue;
+                    }
+
+                    ++outcome.pluginsRemoved;
+                    structuralWrite = true;
+                }
+            }
+
+            // 2) insert the missing plugins.
+            for (auto& scope : exactScopes)
+            {
+                const int trackIndex = scopeTrackIndex (scope);
+                const int clipIndex = scopeClipIndex (scope);
+
+                if (scope.kind != ExactScope::Kind::master && trackIndex < 0
+                    && scope.kind != ExactScope::Kind::busReturn)
+                    continue;
+
+                if (scope.kind == ExactScope::Kind::busReturn && trackIndex < 0)
+                    continue;
+
+                if (scope.kind == ExactScope::Kind::clip && clipIndex < 0)
+                    continue;
+
+                for (auto& desired : scope.builtins)
+                {
+                    if (! desired.insert || desired.skip)
+                        continue;
+
+                    juce::String error;
+                    bool inserted = false;
+
+                    if (scope.kind == ExactScope::Kind::master)
+                        inserted = session.insertMasterBuiltinPlugin (
+                            desired.plan->reference.builtin, error);
+                    else if (scope.kind == ExactScope::Kind::clip)
+                        inserted = session.insertClipBuiltinPlugin (
+                            trackIndex, clipIndex, desired.plan->reference.builtin,
+                            error);
+                    else
+                        inserted = session.insertBuiltinPlugin (
+                            trackIndex, desired.plan->reference.builtin, error);
+
+                    if (! inserted)
+                    {
+                        (desired.plan->reference.optional ? outcome.warnings
+                                                          : outcome.errors)
+                            .add ((desired.plan->reference.optional ? "warning: "
+                                                                    : "error: ")
+                                  + desired.plan->where + ": " + error);
+                        desired.skip = true;
+                        continue;
+                    }
+
+                    structuralWrite = true;
+                    ++outcome.plugins;
+                }
+
+                for (auto& desired : scope.externals)
+                {
+                    if (! desired.insert || desired.skip)
+                        continue;
+
+                    if (! desired.plan->description.has_value())
+                    {
+                        desired.skip = true;
+                        continue;
+                    }
+
+                    juce::String error;
+                    bool inserted = false;
+                    const auto ordinal = desired.plan->reference.ordinal.value;
+
+                    if (scope.kind == ExactScope::Kind::master)
+                        inserted = session.insertMasterPlugin (
+                            *desired.plan->description, error, ordinal);
+                    else if (scope.kind == ExactScope::Kind::clip)
+                        inserted = session.insertClipPluginAtExternalOrdinal (
+                            trackIndex, clipIndex, *desired.plan->description,
+                            ordinal, error);
+                    else
+                    {
+                        inserted = session.insertPluginAtExternalOrdinal (
+                            trackIndex, *desired.plan->description, ordinal);
+                        error = session.getLastError();
+                    }
+
+                    if (! inserted)
+                    {
+                        (desired.plan->reference.optional ? outcome.warnings
+                                                          : outcome.errors)
+                            .add ((desired.plan->reference.optional ? "warning: "
+                                                                    : "error: ")
+                                  + desired.plan->where + ": " + error);
+                        desired.skip = true;
+                        continue;
+                    }
+
+                    structuralWrite = true;
+                    ++outcome.plugins;
+                }
+            }
+
+            // 3) apply built-in params and external state to the final chains.
+            for (auto& scope : exactScopes)
+            {
+                const int trackIndex = scopeTrackIndex (scope);
+                const int clipIndex = scopeClipIndex (scope);
+
+                if (scope.kind != ExactScope::Kind::master && trackIndex < 0)
+                    continue;
+
+                if (scope.kind == ExactScope::Kind::clip && clipIndex < 0)
+                    continue;
+
+                // Built-ins: consume the current list by type id in recipe order.
+                std::vector<Session::BuiltinPluginInfo> currentBuiltins;
+
+                if (scope.kind == ExactScope::Kind::master)
+                    currentBuiltins = session.getMasterBuiltinPlugins();
+                else if (scope.kind == ExactScope::Kind::clip)
+                    currentBuiltins = session.getClipBuiltinPlugins (trackIndex,
+                                                                     clipIndex);
+                else
+                    currentBuiltins = session.getTrackBuiltinPlugins (trackIndex);
+
+                std::map<juce::String, std::vector<int>> builtinQueue;
+
+                for (auto& info : currentBuiltins)
+                    builtinQueue[info.typeId].push_back (info.pluginIndex);
+
+                for (auto& desired : scope.builtins)
+                {
+                    if (desired.skip || ! desired.plan->reference.isBuiltin())
+                        continue;
+
+                    auto& queue = builtinQueue[desired.plan->reference.builtin];
+
+                    if (queue.empty())
+                        continue;
+
+                    const auto actualIndex = queue.front();
+                    queue.erase (queue.begin());
+
+                    for (auto& [paramId, value] : desired.plan->params)
+                    {
+                        juce::String error;
+                        bool ok = false;
+
+                        if (scope.kind == ExactScope::Kind::master)
+                            ok = session.setMasterBuiltinPluginParameter (
+                                actualIndex, paramId, value, error, /*persist*/ false);
+                        else if (scope.kind == ExactScope::Kind::clip)
+                        {
+                            ok = session.setClipBuiltinPluginParameter (
+                                trackIndex, clipIndex, actualIndex, paramId, value, error,
+                                /*joinGesture*/ false, /*persist*/ false);
+
+                            if (ok)
+                                clipBuiltinChanged = true;
+                        }
+                        else
+                            ok = session.setBuiltinPluginParameter (
+                                trackIndex, actualIndex, paramId, value, error,
+                                /*joinGesture*/ false, /*persist*/ false);
+
+                        if (! ok)
+                            outcome.errors.add ("error: " + desired.plan->where
+                                                + ".params: " + error);
+                    }
+                }
+
+                // Externals: consume the current list in recipe order (prefer exact
+                // ordinal, then first same identity).
+                std::vector<Session::PluginIdentity> currentExternals;
+
+                if (scope.kind == ExactScope::Kind::master)
+                    currentExternals = session.getMasterPlugins();
+                else if (scope.kind == ExactScope::Kind::clip)
+                    currentExternals = session.getClipPlugins (trackIndex, clipIndex);
+                else
+                    currentExternals = session.getTrackPlugins (trackIndex);
+
+                std::vector<bool> externalUsed (currentExternals.size(), false);
+
+                for (auto& desired : scope.externals)
+                {
+                    if (desired.skip || desired.plan->reference.isBuiltin())
+                        continue;
+
+                    const auto& ref = desired.plan->reference;
+                    const int found = selectExactExternalIndex (currentExternals,
+                                                                externalUsed, ref);
+
+                    if (found < 0)
+                        continue;
+
+                    externalUsed[(size_t) found] = true;
+                    const auto actualIndex = currentExternals[(size_t) found].index;
+
+                    if (! desired.plan->hasState || desired.plan->skipState)
+                        continue;
+
+                    juce::MemoryBlock currentState;
+                    bool haveCurrent = false;
+                    juce::String readError;
+
+                    if (scope.kind == ExactScope::Kind::master)
+                        haveCurrent = session.getMasterPluginState (actualIndex,
+                                                                     currentState,
+                                                                     readError);
+                    else if (scope.kind == ExactScope::Kind::clip)
+                        haveCurrent = session.getClipPluginState (trackIndex, clipIndex,
+                                                                   actualIndex,
+                                                                   currentState,
+                                                                   readError);
+                    else
+                        haveCurrent = session.getExternalPluginState (trackIndex,
+                                                                       actualIndex,
+                                                                       currentState,
+                                                                       readError);
+
+                    if (haveCurrent && sameBlock (currentState,
+                                                  desired.plan->stateBytes))
+                        continue;
+
+                    juce::String error;
+                    bool stateApplied = false;
+
+                    if (scope.kind == ExactScope::Kind::master)
+                        stateApplied = session.setMasterPluginState (
+                            actualIndex, desired.plan->stateBytes, error, false);
+                    else if (scope.kind == ExactScope::Kind::clip)
+                        stateApplied = session.setClipPluginState (
+                            trackIndex, clipIndex, actualIndex, desired.plan->stateBytes,
+                            error, false);
+                    else
+                        stateApplied = session.setExternalPluginState (
+                            trackIndex, actualIndex, desired.plan->stateBytes, error,
+                            false);
+
+                    if (! stateApplied)
+                    {
+                        (ref.optional ? outcome.warnings : outcome.errors)
+                            .add ((ref.optional ? "warning: " : "error: ")
+                                  + desired.plan->where + ".state: " + error);
+                        continue;
+                    }
+
+                    ++outcome.externalStates;
+                }
+            }
+        }
+
         // --- the resolved plugins (last: a bus insert needs its return track) ------
         // Built-ins first (in recipe order), then external hosted plugins sorted by
         // scope + ordinal so position shifts are deterministic regardless of JSON order.
         for (auto& plan : pluginPlans)
         {
+            if (recipe.pluginsExact)
+                break;
+
             if (! plan.reference.isBuiltin())
                 continue;
 
@@ -1182,6 +1845,9 @@ namespace rrs::mixrecipe
 
         for (auto* planPtr : externalPlans)
         {
+            if (recipe.pluginsExact)
+                break;   // exact chains were applied above
+
             auto& plan = *planPtr;
             const auto scopeKey = plan.target == PluginPlan::Target::clip
                                       ? juce::String ((int) plan.target) + ":"
@@ -1530,6 +2196,12 @@ namespace rrs::mixrecipe
 
         outcome.ok = outcome.errors.isEmpty();
 
+        // End the write-suppression scope BEFORE the single final save (or the
+        // failure bookkeeping below); the destructor emits one coalesced change
+        // message + playback restart if anything structural changed.
+        if (writeSuppression)
+            writeSuppression.reset();
+
         if (outcome.ok)
         {
             if (options.persist)
@@ -1583,9 +2255,24 @@ namespace rrs::mixrecipe
         }
         else if (structuralWrite)
         {
-            // Those Session calls save by themselves: the project on disk is NOT the
-            // pre-run one, and saying otherwise would be a lie.
-            outcome.warnings.add ("warning: the project was saved before the failure");
+            if (writesSuppressed)
+            {
+                // A transient apply (`persist = false`) must leave the file as it was;
+                // an exact persisted apply saved structural changes only in memory, so
+                // write them once now (same honest contract as the sparse path).
+                if (options.persist && recipe.pluginsExact)
+                {
+                    session.save();
+                    session.writeMarkerAuditCopy();
+                    outcome.warnings.add ("warning: the project was saved before the failure");
+                }
+            }
+            else
+            {
+                // Those Session calls save by themselves: the project on disk is NOT the
+                // pre-run one, and saying otherwise would be a lie.
+                outcome.warnings.add ("warning: the project was saved before the failure");
+            }
         }
 
         return outcome;

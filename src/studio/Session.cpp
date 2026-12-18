@@ -524,7 +524,7 @@ namespace rrs
         writeInterruptionMarker();
         configureTracks();
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -578,7 +578,7 @@ namespace rrs
             writeInterruptionMarker();
 
         configureTracks();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -839,7 +839,7 @@ namespace rrs
             return false;
 
         track->setName (name);
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -968,9 +968,7 @@ namespace rrs
             return -1;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return index;
     }
@@ -1228,9 +1226,7 @@ namespace rrs
             pruneRoutingToModel();
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -1424,7 +1420,7 @@ namespace rrs
             edit->restartPlayback();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -1472,7 +1468,7 @@ namespace rrs
         if (persist)
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -1537,9 +1533,7 @@ namespace rrs
             result->clamped        = std::abs (appliedGainDb - requestedGainDb) > 0.01f;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -2057,7 +2051,7 @@ namespace rrs
         inputsConfigured = false;
         configureTracks();
         save();
-        sendChangeMessage();
+        notifyChanged();
 
         ensureTrackGainStagePlugins();
         return getNumAudioTracks() - 1;
@@ -2114,7 +2108,7 @@ namespace rrs
         inputsConfigured = false;
         configureTracks();
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -2196,7 +2190,7 @@ namespace rrs
 
         edit->restartPlayback();
         const bool saved = save();
-        sendChangeMessage();
+        notifyChanged();
 
         if (! saved)
             return false;
@@ -2363,7 +2357,7 @@ namespace rrs
             }
         }
 
-        sendChangeMessage();
+        notifyChanged();
 
         // The sidecar is the audit trail for a reopened project; failing to write
         // it is reported in `lastError` but does not invalidate the open session.
@@ -2748,7 +2742,7 @@ namespace rrs
         // and recording sessions only; an ordinary session has no cm sidecar).
         writeMarkerAuditCopy();
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::addMarker (double atSeconds)
@@ -3212,7 +3206,7 @@ namespace rrs
             }
 
             ++markerRevision;
-            sendChangeMessage();
+            notifyChanged();
             clearLastError();
             return true;
         }
@@ -3227,7 +3221,7 @@ namespace rrs
         // otherwise become part of this drag and be undone with it.
         edit->getUndoManager().beginNewTransaction();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -3546,7 +3540,7 @@ namespace rrs
         const bool saved = save();
         juce::String auditError;
         const bool auditWritten = writeMixSceneAuditFile (markerId, recipeJson, auditError);
-        sendChangeMessage();
+        notifyChanged();
 
         if (! saved)
         {
@@ -3604,7 +3598,7 @@ namespace rrs
         const bool saved = save();
         juce::String auditError;
         const bool auditRemoved = removeMixSceneAuditFile (markerId, auditError);
-        sendChangeMessage();
+        notifyChanged();
 
         if (! saved)
         {
@@ -3630,7 +3624,8 @@ namespace rrs
     }
 
     bool Session::captureMixStateAsRecipeJson (juce::String& outJson, juce::String& error,
-                                               juce::StringArray* warnings) const
+                                               juce::StringArray* warnings,
+                                               const CaptureOptions& options) const
     {
         outJson.clear();
         error.clear();
@@ -3672,6 +3667,9 @@ namespace rrs
             reference.name = name;
             reference.ordinal = identity.index;
             reference.optional = true;
+
+            if (! identity.enabled)
+                reference.enabled = false;
 
             juce::MemoryBlock state;
             juce::String stateError;
@@ -3741,6 +3739,9 @@ namespace rrs
                 mixrecipe::PluginRef reference;
                 reference.builtin = builtin.typeId;
 
+                if (! builtin.enabled)
+                    reference.enabled = false;
+
                 for (auto& parameter : getBuiltinPluginParameters (i, builtin.pluginIndex))
                     if (parameter.paramID.isNotEmpty())
                         reference.params.emplace_back (parameter.paramID,
@@ -3796,6 +3797,9 @@ namespace rrs
                     mixrecipe::PluginRef reference;
                     reference.builtin = builtin.typeId;
 
+                    if (! builtin.enabled)
+                        reference.enabled = false;
+
                     for (auto& parameter : getBuiltinPluginParameters (info.returnTrackIndex,
                                                                         builtin.pluginIndex))
                         if (parameter.paramID.isNotEmpty())
@@ -3837,6 +3841,9 @@ namespace rrs
             mixrecipe::PluginRef reference;
             reference.builtin = builtin.typeId;
 
+            if (! builtin.enabled)
+                reference.enabled = false;
+
             for (auto& parameter : getMasterBuiltinPluginParameters (builtin.pluginIndex))
                 if (parameter.paramID.isNotEmpty())
                     reference.params.emplace_back (parameter.paramID,
@@ -3855,11 +3862,49 @@ namespace rrs
             for (auto& clipInfo : getClips (trackIndex))
             {
                 const auto clipIndex = clipInfo.clipIndex;
+                auto* audioClip = audioClipAt (trackIndex, clipIndex);
 
-                if (audioClipAt (trackIndex, clipIndex) == nullptr)
+                if (audioClip == nullptr)
                     continue;
 
                 const auto clipId = getClipId (trackIndex, clipIndex);
+
+                if (options.fullChains)
+                {
+                    // v3 exact snapshot: clipEdits only for clips whose gain/pan/
+                    // source offset/pitch differ from the defaults.
+                    const auto gain = (double) audioClip->getGainDB();
+                    const auto pan = (double) audioClip->getPan();
+                    const auto offset = audioClip->getPosition().offset.inSeconds();
+                    const auto pitch = (double) audioClip->getPitchChange();
+
+                    if (std::abs (gain) > 1.0e-4 || std::abs (pan) > 1.0e-4
+                        || std::abs (offset) > 1.0e-6 || std::abs (pitch) > 1.0e-4)
+                    {
+                        mixrecipe::ClipEditEntry edit;
+                        edit.trackIndex = trackIndex + 1;
+                        edit.clipId = clipId;
+                        edit.optional = true;
+
+                        if (std::abs (gain) > 1.0e-4)
+                            edit.gainDb = juce::jlimit (mixrecipe::minGainDb,
+                                                       mixrecipe::maxGainDb, gain);
+
+                        if (std::abs (pan) > 1.0e-4)
+                            edit.pan = juce::jlimit (mixrecipe::minPan, mixrecipe::maxPan,
+                                                     pan);
+
+                        if (std::abs (offset) > 1.0e-6)
+                            edit.offsetSeconds = juce::jmax (0.0, offset);
+
+                        if (std::abs (pitch) > 1.0e-4)
+                            edit.pitchSemitones = juce::jlimit (mixrecipe::minPitchSemitones,
+                                                                mixrecipe::maxPitchSemitones,
+                                                                pitch);
+
+                        recipe.clipEdits.push_back (std::move (edit));
+                    }
+                }
 
                 if (clipId.isEmpty())
                 {
@@ -3878,6 +3923,9 @@ namespace rrs
                     // like a captured external clip plugin: a missing clip must be a
                     // warning in apply, never a dead recipe/render.
                     reference.optional = true;
+
+                    if (! builtin.enabled)
+                        reference.enabled = false;
 
                     for (auto& parameter : getClipBuiltinPluginParameters (
                              trackIndex, clipIndex, builtin.pluginIndex))
@@ -3904,12 +3952,16 @@ namespace rrs
             }
         }
 
+        if (options.fullChains)
+            recipe.pluginsExact = true;
+
         outJson = mixrecipe::toJson (recipe);
         return true;
     }
 
     bool Session::applyMixRecipeJsonToSession (const juce::String& recipeJson,
-                                               juce::String& error, bool persist)
+                                               juce::String& error, bool persist,
+                                               juce::StringArray* warnings)
     {
         error.clear();
 
@@ -3931,6 +3983,10 @@ namespace rrs
         PluginHost host (audio.engine());
         const auto outcome = mixrecipe::apply (*this, recipe, host, { persist });
 
+        for (auto& warning : outcome.warnings)
+            if (warnings != nullptr)
+                warnings->add (warning);
+
         if (! outcome.ok)
         {
             error = lastError = outcome.errors.joinIntoString ("\n");
@@ -3941,7 +3997,8 @@ namespace rrs
         return true;
     }
 
-    bool Session::applyMixSceneToSession (int markerId, juce::String& error, bool persist)
+    bool Session::applyMixSceneToSession (int markerId, juce::String& error, bool persist,
+                                          juce::StringArray* warnings)
     {
         error.clear();
 
@@ -3953,7 +4010,7 @@ namespace rrs
             return false;
         }
 
-        return applyMixRecipeJsonToSession (recipeJson, error, persist);
+        return applyMixRecipeJsonToSession (recipeJson, error, persist, warnings);
     }
 
     juce::String Session::markerAuditSignature() const
@@ -4090,7 +4147,7 @@ namespace rrs
         if (configureTracks())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::isTrackInputChannelAvailable (int trackIndex) const
@@ -4235,7 +4292,7 @@ namespace rrs
             return false;
         }
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -4311,7 +4368,7 @@ namespace rrs
             monitoringEnabled = false;
             monitoringMode = MonitoringMode::console;
             refreshMonitorMix();
-            sendChangeMessage();
+            notifyChanged();
             return false;
         }
 
@@ -4339,7 +4396,7 @@ namespace rrs
                     monitoringEnabled = false;
                     monitoringMode = MonitoringMode::console;
                     refreshMonitorMix();
-                    sendChangeMessage();
+                    notifyChanged();
                     return false;
                 }
         }
@@ -4365,7 +4422,7 @@ namespace rrs
         }
 
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -4751,7 +4808,7 @@ namespace rrs
         writeConcertRecordingNotes();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -4856,7 +4913,7 @@ namespace rrs
         }
 
         if (created)
-            sendChangeMessage();
+            notifyChanged();
 
         return created;
     }
@@ -5181,7 +5238,7 @@ namespace rrs
             concertRestartPending = false;
             removeConcertRecordingNamer();
             restoreConcertRecordingFormat();
-            sendChangeMessage();
+            notifyChanged();
             return;
         }
 
@@ -5283,7 +5340,7 @@ namespace rrs
         concertSettling = false;
         removeConcertRecordingNamer();
         restoreConcertRecordingFormat();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::restartConcertTake()
@@ -5536,9 +5593,7 @@ namespace rrs
             return;
 
         // A clip edit changes the graph; rebuild it, persist, and notify the UI.
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
     }
 
     std::vector<Session::ClipInfo> Session::getClips (int trackIndex) const
@@ -6418,7 +6473,7 @@ namespace rrs
         writeMarkerAuditCopy();
         syncMixSceneAuditFiles();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6445,7 +6500,7 @@ namespace rrs
         save();
         writeMarkerAuditCopy();
         syncMixSceneAuditFiles();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6708,7 +6763,7 @@ namespace rrs
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
             volume->setVolumeDb (juce::jlimit (-100.0f, 12.0f, db));
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -6732,7 +6787,7 @@ namespace rrs
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -6762,7 +6817,7 @@ namespace rrs
 
         const bool derived = ! soloBypassForRender && hasSoloedTrack() && ! track->isSolo (false);
         track->setMute (shouldMute || derived);
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6833,7 +6888,7 @@ namespace rrs
 
         // Recompute the LISTENING mutes for every track (solo silences the rest).
         setSoloBypassForRender (soloBypassForRender);
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -6957,7 +7012,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         lastError.clear();
@@ -6990,7 +7045,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         lastError.clear();
@@ -7083,7 +7138,7 @@ namespace rrs
         if (persist)
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         lastError.clear();
         return true;
     }
@@ -7140,7 +7195,7 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -7182,7 +7237,7 @@ namespace rrs
         masterGainDb = juce::jlimit (-100.0f, 12.0f, db);
         applyMasterGain();
         storeMasterState();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -7199,7 +7254,7 @@ namespace rrs
         if (auto volume = edit->getMasterVolumePlugin())
         {
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -7223,7 +7278,7 @@ namespace rrs
         masterMuted = shouldMute;
         applyMasterGain();
         storeMasterState();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -7454,7 +7509,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName });
+                                     external->desc.pluginFormatName, external->isEnabled() });
 
         return plugins;
     }
@@ -7480,7 +7535,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName });
+                                     external->desc.pluginFormatName, external->isEnabled() });
         }
 
         return plugins;
@@ -7627,7 +7682,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         clearLastError();
@@ -7696,7 +7751,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         clearLastError();
@@ -7819,9 +7874,7 @@ namespace rrs
             return false;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -7904,7 +7957,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size() });
+                                      (int) builtins.size(), plugin->isEnabled() });
         }
 
         return builtins;
@@ -7973,9 +8026,7 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction ("Insert built-in effect");
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -8013,9 +8064,7 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction ("Remove built-in effect");
         plugin->deleteFromParent();
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -8123,7 +8172,7 @@ namespace rrs
 
         builtinGestureDirty = false;
         save();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::setBuiltinPluginParameter (int trackIndex, int pluginIndex,
@@ -8179,7 +8228,7 @@ namespace rrs
             else if (persist)
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
 
             lastError.clear();
@@ -8205,7 +8254,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size() });
+                                      (int) builtins.size(), plugin->isEnabled() });
         }
 
         return builtins;
@@ -8271,10 +8320,78 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction ("Insert master built-in effect");
         list.insertPlugin (plugin, insertIndex, nullptr);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
+        return true;
+    }
+
+    bool Session::removeMasterPlugin (int pluginIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* external = masterExternalPluginAt (*edit, pluginIndex);
+
+        if (external == nullptr)
+        {
+            error = "No such master plugin.";
+            lastError = error;
+            return false;
+        }
+
+        // Never remove the protection/level nodes: the external lookup already
+        // skips rrsMonitorLimiter and LevelMeterPlugin; this is a belt-and-braces
+        // guard in case that list ever changes.
+        const auto type = external->getPluginType();
+
+        if (type == MonitorLimiterPlugin::xmlTypeName
+            || type == te::LevelMeterPlugin::xmlTypeName)
+        {
+            error = "The monitor limiter and level meter cannot be removed.";
+            lastError = error;
+            return false;
+        }
+
+        releaseEmbeddedEditorIfOwnedBy (*external);
+        edit->getUndoManager().beginNewTransaction ("Remove master plugin");
+        external->deleteFromParent();
+
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::removeMasterBuiltinPlugin (int builtinIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            lastError = error;
+            return false;
+        }
+
+        auto* plugin = builtinEffectInList (edit->getMasterPluginList(), builtinIndex);
+
+        if (plugin == nullptr)
+        {
+            error = "No such master built-in effect.";
+            lastError = error;
+            return false;
+        }
+
+        edit->getUndoManager().beginNewTransaction ("Remove master built-in effect");
+        plugin->deleteFromParent();
+
+        commitStructural();
+        clearLastError();
         return true;
     }
 
@@ -8328,7 +8445,7 @@ namespace rrs
             if (persist)
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
 
             lastError.clear();
@@ -8387,7 +8504,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName });
+                                     external->desc.pluginFormatName, external->isEnabled() });
 
         return plugins;
     }
@@ -8517,9 +8634,7 @@ namespace rrs
             return false;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -8548,9 +8663,7 @@ namespace rrs
         releaseEmbeddedEditorIfOwnedBy (*external);
         external->deleteFromParent();
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -8670,7 +8783,7 @@ namespace rrs
         if (persist)
         {
             save();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         clearLastError();
@@ -8935,7 +9048,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size() });
+                                      (int) builtins.size(), plugin->isEnabled() });
         }
 
         return builtins;
@@ -9003,9 +9116,7 @@ namespace rrs
             return false;
         }
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -9034,9 +9145,7 @@ namespace rrs
         edit->getUndoManager().beginNewTransaction ("Remove clip built-in effect");
         plugin->deleteFromParent();
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         lastError.clear();
         return true;
     }
@@ -9116,7 +9225,7 @@ namespace rrs
 
         clipBuiltinGestureDirty = false;
         save();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::setClipBuiltinPluginParameter (int trackIndex, int clipIndex,
@@ -9179,7 +9288,7 @@ namespace rrs
             else if (persist)
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
 
             lastError.clear();
@@ -9316,9 +9425,7 @@ namespace rrs
 
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9368,9 +9475,7 @@ namespace rrs
         if (removedInstrument && ! trackHasInstrument (trackIndex))
             restoreInputStateFromMarker (trackIndex);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9411,9 +9516,7 @@ namespace rrs
         if (! trackHasInstrument (trackIndex))
             restoreInputStateFromMarker (trackIndex);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9580,9 +9683,7 @@ namespace rrs
         lastInstrumentInsertTrack = target;
         lastInstrumentInsertCreatedTrackFlag = createdNew;
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9646,9 +9747,7 @@ namespace rrs
         lastInstrumentInsertTrack = target;
         lastInstrumentInsertCreatedTrackFlag = createdNew;
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -9704,7 +9803,7 @@ namespace rrs
         device->setEnabled (enabled);
         audio.deviceManager().dispatchPendingUpdates();
         clearLastError();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -9750,7 +9849,7 @@ namespace rrs
 
         audio.deviceManager().dispatchPendingUpdates();
         save();
-        sendChangeMessage();
+        notifyChanged();
         clearLastError();
         return true;
     }
@@ -9842,7 +9941,7 @@ namespace rrs
         }
 
         clearLastError();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -10237,7 +10336,7 @@ namespace rrs
             edit->restartPlayback();
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         clearLastError();
         return true;
     }
@@ -10373,9 +10472,7 @@ namespace rrs
         }
 
         track->getOutput().setOutputToDeviceID (deviceID);
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10391,9 +10488,7 @@ namespace rrs
         }
 
         track->getOutput().setOutputToDefaultDevice (false);
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10459,9 +10554,7 @@ namespace rrs
         folder->setName (name.isNotEmpty() ? name
                                            : ("Bus " + juce::String (getNumSubmixFolders() + 1)));
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return getNumSubmixFolders() - 1;
     }
@@ -10505,9 +10598,7 @@ namespace rrs
         te::Track::Ptr trackPtr (track);
         edit->moveTrack (trackPtr, te::TrackInsertPoint (folders[folderIndex]->itemID, {}));
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10525,9 +10616,7 @@ namespace rrs
         te::Track::Ptr trackPtr (track);
         edit->moveTrack (trackPtr, te::TrackInsertPoint::getEndOfTracks (*edit));
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10597,9 +10686,7 @@ namespace rrs
         if (auto deviceID = defaultCueOutputDeviceID (audio, returns); deviceID.isNotEmpty())
             track->getOutput().setOutputToDeviceID (deviceID);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return (int) returns.size();
     }
@@ -10621,9 +10708,7 @@ namespace rrs
         // host an embedded FX editor — drop it before the track (and plugins) go.
         releaseEmbeddedEditor();
         edit->deleteTrack (returns[(size_t) cueIndex].track);
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10664,7 +10749,7 @@ namespace rrs
         returns[(size_t) cueIndex].track->setName (name);
         returns[(size_t) cueIndex].track->state.setProperty (idCueName, name, nullptr);
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -10693,9 +10778,7 @@ namespace rrs
         else
             track->getOutput().setOutputToDeviceID (deviceID);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10780,9 +10863,7 @@ namespace rrs
         if (send != nullptr)
             send->setEnabled (shouldEnable);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10828,9 +10909,7 @@ namespace rrs
         send->setGainDb (juce::jlimit (-100.0f, 12.0f, db));
         send->setEnabled (true);
 
-        edit->restartPlayback();
-        save();
-        sendChangeMessage();
+        commitStructural();
         clearLastError();
         return true;
     }
@@ -10843,7 +10922,7 @@ namespace rrs
             return;
 
         edit->clickTrackEnabled = shouldEnable;
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::isMetronomeEnabled() const
@@ -10856,7 +10935,7 @@ namespace rrs
         if (edit != nullptr)
         {
             edit->clickTrackRecordingOnly = recordingOnly;
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -10882,7 +10961,7 @@ namespace rrs
             edit->state.setProperty (idCountInMode, (int) clamped, nullptr);
         }
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     tracktion::Edit::CountIn Session::getCountInMode() const
@@ -10900,7 +10979,7 @@ namespace rrs
         if (edit != nullptr)
         {
             edit->setClickTrackVolume (juce::jlimit (0.2f, 1.0f, gain));
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -10910,6 +10989,58 @@ namespace rrs
     }
 
     //==============================================================================
+    void Session::notifyChanged()
+    {
+        if (writeSuppressionDepth > 0)
+        {
+            suppressedChangePending = true;
+            return;
+        }
+
+        sendChangeMessage();
+    }
+
+    void Session::commitStructural()
+    {
+        if (writeSuppressionDepth > 0)
+        {
+            suppressedChangePending = true;
+            suppressedRestartPending = true;
+            return;
+        }
+
+        if (edit != nullptr)
+            edit->restartPlayback();
+
+        save();
+        sendChangeMessage();
+    }
+
+    void Session::beginWriteSuppression()
+    {
+        ++writeSuppressionDepth;
+    }
+
+    void Session::endWriteSuppression()
+    {
+        if (writeSuppressionDepth <= 0)
+            return;
+
+        if (--writeSuppressionDepth > 0)
+            return;
+
+        const bool changed = suppressedChangePending;
+        const bool restart = suppressedRestartPending;
+        suppressedChangePending = false;
+        suppressedRestartPending = false;
+
+        if (restart && edit != nullptr)
+            edit->restartPlayback();
+
+        if (changed)
+            sendChangeMessage();
+    }
+
     bool Session::save()
     {
         return saveInternal (/*warnOfFailure*/ true);
@@ -10919,6 +11050,9 @@ namespace rrs
     {
         if (edit == nullptr || editFile == juce::File())
             return false;
+
+        if (writeSuppressionDepth > 0)
+            return true;   // transient structural apply: the caller saves once after
 
         ++saveInvocationCount;
 
@@ -10994,7 +11128,7 @@ namespace rrs
                   << std::endl;
         ensureInputChannelsOpen();
         splitRequestAttempts = 0; // fresh session: reset the split-retry budget
-        sendChangeMessage();
+        notifyChanged();
         clearLastError();
         return true;
     }
@@ -11137,7 +11271,7 @@ namespace rrs
         // state and is cleared as before.
         clearLastError();
 
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::hasUnsavedChanges() const
@@ -11371,9 +11505,7 @@ namespace rrs
 
         if (lastRecordingRecovery.imported > 0)
         {
-            edit->restartPlayback();
-            save();
-            sendChangeMessage();
+        commitStructural();
         }
 
         return lastRecordingRecovery.imported;
@@ -11513,7 +11645,7 @@ namespace rrs
         // above; the DISCRETE caller persists — the panel saves on mouse-up /
         // action end (`InputsTracksPanel::applyModel`), and `setTrackInputMapping`
         // saves on its own when the engine mapping changes.
-        sendChangeMessage();
+        notifyChanged();
     }
 
     void Session::adoptConcertInputModel (int channels, const juce::StringArray& roles)
@@ -11725,7 +11857,7 @@ namespace rrs
         lastRoutingPresetName = presetName.isNotEmpty() ? presetName : juce::String ("manual");
         lastRoutingChangedAt = juce::Time::getCurrentTime().toISO8601 (true);
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
 
         // Same durable path as a cell edit: the Edit state + the audit copy are written
         // now, the `save()` is deferred while a pass rolls (FR-RTM-13 covers presets
@@ -11814,7 +11946,7 @@ namespace rrs
         clearLastError();
         markRoutingEdited();
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
 
         if (persist)
             persistRoutingState();
@@ -11841,7 +11973,7 @@ namespace rrs
         clearLastError();
         markRoutingEdited();
         refreshMonitorMix();
-        sendChangeMessage();
+        notifyChanged();
 
         if (persist)
             persistRoutingState();
@@ -12178,7 +12310,7 @@ namespace rrs
         if (! isRecording())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -12204,7 +12336,7 @@ namespace rrs
         if (! isRecording())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return removed;
     }
 
@@ -12321,7 +12453,7 @@ namespace rrs
             endMonitorGate();
 
         storeMonitoringStateInEdit();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     void Session::beginMonitorGate()
@@ -12365,7 +12497,7 @@ namespace rrs
         inputsConfigured = false;
         applyInputTrackModelToEngine();
         storeInputTrackModelInEdit();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::applyInputTrackModelToEngine()
@@ -12621,7 +12753,7 @@ namespace rrs
         if (changed)
         {
             storeInputTrackModelInEdit();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         // A refused arm is a failed apply: the caller (the Inputs/Tracks panel)
@@ -12738,7 +12870,7 @@ namespace rrs
             ml->setLimiterEnabled (shouldEnable);
 
         storeMonitorLimiterState();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     bool Session::isMonitorLimiterEnabled() const noexcept
@@ -12757,7 +12889,7 @@ namespace rrs
             ml->setCeilingDb (db);
 
         storeMonitorLimiterState();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     float Session::getMonitorLimiterCeilingDb() const noexcept
@@ -12870,7 +13002,7 @@ namespace rrs
         if (auto* p = dynamic_cast<TrackGainStagePlugin*> (findGainStagePlugin (trackIndex, 1)))
         {
             p->setMakeupDb (db);
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -12989,7 +13121,7 @@ namespace rrs
         if (persist && ! isRecording())
             save();
 
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -13065,7 +13197,7 @@ namespace rrs
         if (armRefused)
         {
             storeInputTrackModelInEdit();
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -13205,7 +13337,7 @@ namespace rrs
             }
 
             storeInputTrackModelInEdit();
-            sendChangeMessage();
+            notifyChanged();
         }
 
         return unmatched;
@@ -13573,7 +13705,7 @@ namespace rrs
             // Never touch the engine mid-take: the label (and the take namer) follow after
             // the pass. The MODEL is already stored, so nothing is lost.
             pendingTrackRenames.push_back ({ modelTrackIndex, trimmed });
-            sendChangeMessage();
+            notifyChanged();
             return true;
         }
 
@@ -13582,7 +13714,7 @@ namespace rrs
                 track->setName (trimmed);
 
         save();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -13600,7 +13732,7 @@ namespace rrs
         }
 
         pendingTrackRenames.clear();
-        sendChangeMessage();
+        notifyChanged();
     }
 
     int Session::createTrackFromInput (int afterTrackIndex, int hardwareInput)
@@ -13640,14 +13772,14 @@ namespace rrs
             refreshMonitorMix();
             storeInputTrackModelInEdit();
             writeRoutingAuditCopy();
-            sendChangeMessage();
+            notifyChanged();
             return -1;
         }
 
         storeInputTrackModelInEdit();
         writeRoutingAuditCopy();
         save();
-        sendChangeMessage();
+        notifyChanged();
         return modelIndex;
     }
 
@@ -13693,7 +13825,7 @@ namespace rrs
             return false;
 
         lastError.clear();
-        sendChangeMessage();
+        notifyChanged();
         return true;
     }
 
@@ -14100,7 +14232,7 @@ namespace rrs
             storeInputTrackModelInEdit();
             save();
             writeStudioTakeNotes();
-            sendChangeMessage();
+            notifyChanged();
         }
     }
 
@@ -14347,9 +14479,7 @@ namespace rrs
 
         if (changed)
         {
-            edit->restartPlayback();
-            save();
-            sendChangeMessage();
+        commitStructural();
         }
 
         return changed;
@@ -14891,7 +15021,7 @@ namespace rrs
             {
                 concertArmPending = false;
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
         }
 
@@ -14907,7 +15037,7 @@ namespace rrs
             if (configureTracks())
             {
                 save();
-                sendChangeMessage();
+                notifyChanged();
             }
         }
         else
@@ -14977,9 +15107,7 @@ namespace rrs
 
                 if (changed)
                 {
-                    edit->restartPlayback();
-                    save();
-                    sendChangeMessage();
+        commitStructural();
                 }
             }
         }
@@ -14993,7 +15121,7 @@ namespace rrs
             lastPlaying = playing;
             lastRecording = recording;
             lastArmed = armed;
-            sendChangeMessage();
+            notifyChanged();
         }
 
         // FR-REC-8 (Epic 7): while a take is rolling, keep its WAV header valid on
