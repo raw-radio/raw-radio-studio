@@ -1584,8 +1584,10 @@ namespace
 
         // Structural verification (no writes). P1-1: multi-clip aware and
         // return-track aware — a cue-return track is not a channel; every channel
-        // (non-return) track must carry at least one clip and all sources must resolve
-        // with absolute paths.
+        // (non-return) track must carry at least one clip and all sources must
+        // resolve. Relative stored source paths are reported (`relativeSources` /
+        // `checks.noRelativeSources`) but are INFORMATIONAL only: the Edit resolves
+        // them, so they do not fail verify (a fresh recording-root Edit has them).
         const auto structure = session.checkConcertStructure ((int) project.getChannels().size());
         const int nonReturnTracks = structure.nonReturnTracks;
         const int returnTrackCount = structure.returnTracks;

@@ -26284,8 +26284,9 @@ TEST_CASE ("bypass: autosave lifts and restores the monitoring bypass")
     REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
     REQUIRE_FALSE (builtinEnabled (session, trackIndex, "eq"));
 
-    // Mark the edit as changed so the timer's autosave fires.
-    REQUIRE (session.setTrackGainDb (trackIndex, -3.0f));
+    // Mark the edit dirty so the timer's autosave fires (no file write yet).
+    session.getEdit()->markAsChanged();
+    REQUIRE (session.getEdit()->hasChangedSinceSaved());
     session.setAutosaveIntervalSeconds (1);
     CHECK_FALSE (session.isPlaying());
     CHECK (session.isMonitoringBypassActive());
@@ -26990,6 +26991,60 @@ TEST_CASE ("plugin transfer: live track external settings copies state and enabl
     REQUIRE (session.undo());
     CHECK (afterInstance->gain == doctest::Approx (0.7f));
     CHECK (session.getTrackPlugins (targetTrack)[0].enabled);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("verify: relative clip sources are informational and accepted; missing files still fail")
+{
+    auto dir = scratchDirectory ("verify-relative-sources");
+    const auto editFile = dir.getChildFile ("Relative.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    const auto audioDir = dir.getChildFile ("audio");
+    REQUIRE (audioDir.createDirectory());
+    auto tone = writeSineWav (audioDir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (tone.existsAsFile());
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+
+    // Force a RELATIVE stored source path (the legacy Tracktion convention a fresh
+    // recording-root Edit uses); the engine still resolves it on disk.
+    {
+        auto* track = session.getTrack (trackIndex);
+        REQUIRE (track != nullptr);
+        auto clips = track->getClips();
+        REQUIRE (! clips.isEmpty());
+        auto* audioClip = dynamic_cast<te::AudioClipBase*> (clips.getFirst());
+        REQUIRE (audioClip != nullptr);
+        audioClip->getSourceFileReference().setToFile (
+            tone, te::SourceFileReference::PathStyle::alwaysRelative, false);
+    }
+
+    const auto before = session.inspectConcertClips();
+    CHECK (before.missing.isEmpty());
+    CHECK (before.relativeSources.size() == 1);
+
+    // Remove the default empty track 0 so one channel-track holds the clip.
+    REQUIRE (session.removeAudioTrack (0));
+    REQUIRE (session.getNumAudioTracks() == 1);
+
+    const auto check = session.checkConcertStructure (1);
+    CHECK (check.ok);
+    CHECK (check.tracksMatch);
+    CHECK (check.everyChannelHasClips);
+    CHECK (check.clips.missing.isEmpty());
+    CHECK_FALSE (check.noRelativeSources);   // informational only, NOT part of ok
+
+    // A missing source still fails the check (relative or not).
+    REQUIRE (tone.deleteFile());
+    const auto broken = session.checkConcertStructure (1);
+    CHECK_FALSE (broken.ok);
+    CHECK_FALSE (broken.clips.missing.isEmpty());
 
     session.close();
     dir.deleteRecursively();

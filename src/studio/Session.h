@@ -609,8 +609,12 @@ namespace rrs
         ClipResolution inspectConcertClips() const;
 
         /** P1-1 structural check used by `--verify`: multi-clip aware (each non-return
-            channel track has >= 1 clip), return tracks are not channels, all sources
-            resolve and none are relative. Markers/link groups are checked separately. */
+            channel track has >= 1 clip), return tracks are not channels, and every
+            clip source must resolve on disk. Relative stored source strings (legacy
+            Tracktion / fresh recording-root convention) are reported in
+            `noRelativeSources`/`clips.relativeSources` as INFORMATIONAL data only —
+            the engine resolves them, so they never fail `ok` (missing still fails).
+            Markers/link groups are checked separately. */
         struct ConcertStructureCheck
         {
             int nonReturnTracks = 0;
@@ -619,6 +623,7 @@ namespace rrs
             bool tracksMatch = false;
             bool everyChannelHasClips = false;
             bool nothingArmed = true;
+            /** Informational: false when any stored source is relative (still resolves). */
             bool noRelativeSources = true;
             ClipResolution clips;
             bool ok = false;

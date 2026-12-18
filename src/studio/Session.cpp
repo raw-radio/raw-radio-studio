@@ -16526,9 +16526,10 @@ namespace rrs
 
         check.tracksMatch = check.nonReturnTracks == expectedChannels;
         check.noRelativeSources = check.clips.relativeSources.isEmpty();
+        // Relative stored source strings are valid (the Edit resolves them); only
+        // unresolved files fail. `noRelativeSources` is informational for `--verify`.
         check.ok = check.tracksMatch && check.everyChannelHasClips && check.nothingArmed
-                   && check.noRelativeSources && check.clips.missing.isEmpty()
-                   && check.clips.total > 0;
+                   && check.clips.missing.isEmpty() && check.clips.total > 0;
         return check;
     }
 
