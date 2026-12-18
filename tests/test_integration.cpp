@@ -82,6 +82,8 @@ int main (int argc, char** argv)
 #include "ui/InputsTracksPanel.h"
 #include "ui/RoutingListModel.h"
 #include "ui/TrackLaneLayout.h"
+#include "ui/UiLanguage.h"
+#include "ui/UiText.h"
 
 #include <array>
 #include <atomic>
@@ -24484,4 +24486,74 @@ TEST_CASE ("fx editor slot: a missing plugin becomes available under the same ke
     CHECK (FxEditorCounters::live == 1);
     session.releaseTrackPluginEditor();
     CHECK (FxEditorCounters::live == 0);
+}
+
+//==============================================================================
+// P0.5: the language setting lives in the app PropertiesFile only — it
+// round-trips there and never reaches the `.tracktionedit` or a mix recipe.
+TEST_CASE ("ui language: the setting round-trips through a PropertiesFile and never touches the edit or recipe")
+{
+    auto dir = scratchDirectory ("ui-language");
+    dir.createDirectory();
+
+    juce::PropertiesFile::Options options;
+    options.applicationName = "raw-radio-studio-tests";
+    options.filenameSuffix = ".settings";
+    options.storageFormat = juce::PropertiesFile::storeAsXML;
+
+    const auto settingsFile = dir.getChildFile ("raw-radio-studio.settings");
+
+    {
+        juce::PropertiesFile settings (settingsFile, options);
+        settings.setValue (languageSettingKey, languageSettingToString (LanguageSetting::Ru));
+        settings.saveIfNeeded();
+    }
+
+    {
+        juce::PropertiesFile settings (settingsFile, options);
+        const auto stored = settings.getValue (languageSettingKey);
+        CHECK (stored == "ru");
+        CHECK (parseLanguageSetting (stored) == LanguageSetting::Ru);
+        CHECK (resolveLanguage (parseLanguageSetting (stored), "en-US") == UiLanguage::Ru);
+
+        settings.setValue (languageSettingKey, "garbage");
+        settings.saveIfNeeded();
+    }
+
+    {
+        juce::PropertiesFile settings (settingsFile, options);
+        const auto stored = settings.getValue (languageSettingKey);
+        CHECK (parseLanguageSetting (stored) == LanguageSetting::System);
+        CHECK (resolveLanguage (parseLanguageSetting (stored), "ru-RU") == UiLanguage::Ru);
+        CHECK (resolveLanguage (parseLanguageSetting (stored), "en-US") == UiLanguage::En);
+    }
+
+    // The setting round-trip above must never write the edit or the recipe.
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("Language.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+    REQUIRE (session.save());
+
+    const auto editBefore = editFile.loadFileAsString();
+    REQUIRE (editBefore.isNotEmpty());
+
+    {
+        juce::PropertiesFile settings (settingsFile, options);
+        settings.setValue (languageSettingKey, languageSettingToString (LanguageSetting::En));
+        settings.saveIfNeeded();
+    }
+
+    CHECK (editFile.loadFileAsString() == editBefore);
+    CHECK_FALSE (editBefore.contains (languageSettingKey));
+
+    juce::String captured;
+    juce::String error;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    INFO (error.toStdString());
+    CHECK_FALSE (captured.contains (languageSettingKey));
+    CHECK_FALSE (captured.contains ("language"));
+
+    session.close();
+    dir.deleteRecursively();
 }
