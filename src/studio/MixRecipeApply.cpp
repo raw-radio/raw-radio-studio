@@ -65,8 +65,10 @@ namespace rrs::mixrecipe
         // pre-scan already completed, then `--apply-mix` asks for a scan again). Only a
         // scan that ran to its natural end counts: a non-empty list after a PARTIAL
         // (timed-out/cancelled) scan must not be mistaken for a completed one.
-        if (host.hasCompletedScan() && host.getNumKnownPlugins() > 0)
+        if (host.hasCompletedScan())
         {
+            // A scan already ran to its natural end in this process (even if it found
+            // zero plugins): do not scan again on every call.
             outcome.found = host.getNumKnownPlugins();
             outcome.result = ScanResult::completed;
             return outcome;
@@ -200,6 +202,9 @@ namespace rrs::mixrecipe
         bool clipBuiltinChanged = false;
         bool enabledChanged = false;
         bool clipEditsChanged = false;
+        bool exactFormChanged = false;
+        bool builtinParamsChanged = false;
+        bool automationChanged = false;
 
         // P1-3 exact chain reconciliation (read-only phase-1 plan + phase-2 apply).
         struct ExactDesired
@@ -1216,9 +1221,15 @@ namespace rrs::mixrecipe
             writeSuppression = std::make_unique<Session::ScopedWriteSuppression> (session);
 
         // The master fader first: every later step is relative to the same mix.
-        if (recipe.masterGainDb.has_value()
-            && ! session.setMasterGainDb ((float) *recipe.masterGainDb))
-            outcome.errors.add ("error: the master fader could not be set");
+        if (recipe.masterGainDb.has_value())
+        {
+            if (std::abs (session.getMasterGainDb() - (float) *recipe.masterGainDb)
+                > 1.0e-4f)
+                exactFormChanged = true;
+
+            if (! session.setMasterGainDb ((float) *recipe.masterGainDb))
+                outcome.errors.add ("error: the master fader could not be set");
+        }
 
         // --- per-track fader / pan / mute / solo -----------------------------------
         for (int i = 0; i < (int) recipe.tracks.size(); ++i)
@@ -1238,16 +1249,38 @@ namespace rrs::mixrecipe
             bool applied = true;
 
             if (entry.gainDb.has_value())
+            {
+                if (std::abs (session.getTrackGainDb (trackIndex) - (float) *entry.gainDb)
+                    > 1.0e-4f)
+                    exactFormChanged = true;
+
                 applied = session.setTrackGainDb (trackIndex, (float) *entry.gainDb) && applied;
+            }
 
             if (entry.pan.has_value())
+            {
+                if (std::abs (session.getTrackPan (trackIndex) - (float) *entry.pan)
+                    > 1.0e-4f)
+                    exactFormChanged = true;
+
                 applied = session.setTrackPan (trackIndex, (float) *entry.pan) && applied;
+            }
 
             if (entry.mute.has_value())
+            {
+                if (session.isTrackMuted (trackIndex) != *entry.mute)
+                    exactFormChanged = true;
+
                 applied = session.setTrackMute (trackIndex, *entry.mute) && applied;
+            }
 
             if (entry.solo.has_value())
+            {
+                if (session.isTrackSolo (trackIndex) != *entry.solo)
+                    exactFormChanged = true;
+
                 applied = session.setTrackSolo (trackIndex, *entry.solo) && applied;
+            }
 
             if (! applied)
             {
@@ -1301,10 +1334,19 @@ namespace rrs::mixrecipe
                 structuralWrite = true;
             }
 
-            if (bus.returnGainDb.has_value()
-                && ! session.setTrackGainDb (info.returnTrackIndex, (float) *bus.returnGainDb))
-                outcome.errors.add ("error: " + where + ": the return fader could not be set: "
-                                    + session.getLastError());
+            if (bus.returnGainDb.has_value())
+            {
+                if (std::abs (session.getTrackGainDb (info.returnTrackIndex)
+                              - (float) *bus.returnGainDb)
+                    > 1.0e-4f)
+                    exactFormChanged = true;
+
+                if (! session.setTrackGainDb (info.returnTrackIndex,
+                                              (float) *bus.returnGainDb))
+                    outcome.errors.add ("error: " + where
+                                        + ": the return fader could not be set: "
+                                        + session.getLastError());
+            }
 
             ++outcome.buses;   // created OR reused: the same recipe converges
         }
@@ -1331,6 +1373,16 @@ namespace rrs::mixrecipe
             }
 
             bool applied = true;
+
+            if (send.levelDb.has_value()
+                && std::abs (session.getCueSendLevelDb (trackIndex, cueIndex)
+                             - (float) *send.levelDb)
+                       > 1.0e-4f)
+                exactFormChanged = true;
+
+            if (send.enabled.has_value()
+                && session.isCueSendEnabled (trackIndex, cueIndex) != *send.enabled)
+                exactFormChanged = true;
 
             // Level first: `setCueSendLevelDb` creates a send and enables it, so a
             // captured DISABLED send must be disabled AFTER the level is restored.
@@ -1599,29 +1651,32 @@ namespace rrs::mixrecipe
 
                     for (auto& [paramId, value] : desired.plan->params)
                     {
-                        if (scope.kind == ExactScope::Kind::clip)
-                        {
-                            // Equal value is a no-op: do not mark clipBuiltinChanged
-                            // (and do not enter a transaction) unless it really differs.
-                            const auto catalogue = session.getClipBuiltinPluginParameters (
-                                trackIndex, clipIndex, actualIndex);
-                            bool equal = false;
-                            bool known = false;
+                        // Equal value is a no-op: do not mark changed/flags (and do
+                        // not enter a transaction) unless it really differs.
+                        const auto catalogue =
+                            scope.kind == ExactScope::Kind::master
+                                ? session.getMasterBuiltinPluginParameters (actualIndex)
+                                : scope.kind == ExactScope::Kind::clip
+                                      ? session.getClipBuiltinPluginParameters (
+                                            trackIndex, clipIndex, actualIndex)
+                                      : session.getBuiltinPluginParameters (
+                                            trackIndex, actualIndex);
+                        bool equal = false;
+                        bool known = false;
 
-                            for (auto& info : catalogue)
-                                if (info.paramID.equalsIgnoreCase (paramId)
-                                    || info.name.equalsIgnoreCase (paramId))
-                                {
-                                    known = true;
-                                    const auto clamped = juce::jlimit (
-                                        info.minValue, info.maxValue, (float) value);
-                                    equal = info.currentValue == clamped;
-                                    break;
-                                }
+                        for (auto& info : catalogue)
+                            if (info.paramID.equalsIgnoreCase (paramId)
+                                || info.name.equalsIgnoreCase (paramId))
+                            {
+                                known = true;
+                                const auto clamped = juce::jlimit (
+                                    info.minValue, info.maxValue, (float) value);
+                                equal = info.currentValue == clamped;
+                                break;
+                            }
 
-                            if (known && equal)
-                                continue;
-                        }
+                        if (known && equal)
+                            continue;
 
                         juce::String error;
                         bool ok = false;
@@ -1646,6 +1701,8 @@ namespace rrs::mixrecipe
                         if (! ok)
                             outcome.errors.add ("error: " + desired.plan->where
                                                 + ".params: " + error);
+                        else if (scope.kind != ExactScope::Kind::clip)
+                            builtinParamsChanged = true;
                     }
 
                     // P1-4: exact snapshots treat an absent `enabled` as enabled, so a
@@ -2552,16 +2609,12 @@ namespace rrs::mixrecipe
         }
 
         // --- clipEdits (v3): gain / pan / source offset / pitch -------------------
-        // P1-3/4 exact snapshot: clip edits are a COMPLETE snapshot too. Absence of a
-        // field/clip means "default", so reset every audio clip to the defaults before
-        // applying the explicit clipEdits[] (otherwise a scene/base without a clip
-        // edit would leave the previous scene's gain/pan/offset/pitch sticky). Sparse
-        // (non-exact) recipes keep touching only the entries they list.
-        //
-        // Sparse persists=true otherwise runs each clip setter with persist=false and
-        // without a suppression scope: each one would restart playback + emit a change
-        // message (up to 4 per clip) before the final save. A local suppression scope
-        // coalesces them into ONE restart/change at the end of the clip-edit block.
+        // In an EXACT snapshot clip edits are a COMPLETE snapshot: every audio clip's
+        // target values come from its clipEdits[] entry (absent field/clip = default
+        // 0). Compare CURRENT against TARGET and call each setter only when it differs:
+        // re-applying the same scene is a no-op (no 0 intermediate step, no extra undo
+        // transaction, no outcome.clipEdits increment, no save). Sparse (non-exact)
+        // recipes keep touching only the fields/entries they list.
         std::unique_ptr<Session::ScopedWriteSuppression> clipEditSuppression;
 
         if (writeSuppression == nullptr
@@ -2570,6 +2623,12 @@ namespace rrs::mixrecipe
 
         if (recipe.pluginsExact)
         {
+            std::map<std::pair<int, juce::String>, const mixrecipe::ClipEditEntry*>
+                exactEdits;
+
+            for (auto& plan : clipEditPlans)
+                exactEdits[{ plan.trackIndex, plan.clipId }] = &plan.entry;
+
             for (int t = 0; t < numTracks; ++t)
             {
                 for (auto& clipInfo : session.getClips (t))
@@ -2578,26 +2637,59 @@ namespace rrs::mixrecipe
                         continue;
 
                     const int clipIndex = clipInfo.clipIndex;
-                    bool clipReset = false;
+                    const auto clipId = session.getClipId (t, clipIndex);
+                    const mixrecipe::ClipEditEntry* edit = nullptr;
 
-                    if (std::abs (session.getClipGainDb (t, clipIndex)) > 1.0e-5f)
-                        clipReset = session.setClipGainDb (t, clipIndex, 0.0f, false)
-                                    || clipReset;
+                    if (clipId.isNotEmpty())
+                    {
+                        const auto it = exactEdits.find ({ t, clipId });
 
-                    if (std::abs (session.getClipPan (t, clipIndex)) > 1.0e-5f)
-                        clipReset = session.setClipPan (t, clipIndex, 0.0f, false)
-                                    || clipReset;
+                        if (it != exactEdits.end())
+                            edit = it->second;
+                    }
 
-                    if (std::abs (session.getClipOffsetSeconds (t, clipIndex)) > 1.0e-9)
-                        clipReset = session.setClipOffsetSeconds (t, clipIndex, 0.0, false)
-                                    || clipReset;
+                    const auto targetGain = (float) (edit != nullptr && edit->gainDb.has_value()
+                                                         ? *edit->gainDb
+                                                         : 0.0);
+                    const auto targetPan = (float) (edit != nullptr && edit->pan.has_value()
+                                                        ? *edit->pan
+                                                        : 0.0);
+                    const auto targetOffset = edit != nullptr
+                                                  && edit->offsetSeconds.has_value()
+                                                  ? *edit->offsetSeconds
+                                                  : 0.0;
+                    const auto targetPitch =
+                        (float) (edit != nullptr && edit->pitchSemitones.has_value()
+                                      ? *edit->pitchSemitones
+                                      : 0.0);
 
-                    if (std::abs (session.getClipPitchSemitones (t, clipIndex)) > 1.0e-5f)
-                        clipReset = session.setClipPitchSemitones (t, clipIndex, 0.0f,
-                                                                   false)
-                                    || clipReset;
+                    bool clipChanged = false;
 
-                    if (clipReset)
+                    if (std::abs (session.getClipGainDb (t, clipIndex) - targetGain)
+                        > 1.0e-5f)
+                        clipChanged = session.setClipGainDb (t, clipIndex, targetGain, false)
+                                      || clipChanged;
+
+                    if (std::abs (session.getClipPan (t, clipIndex) - targetPan)
+                        > 1.0e-5f)
+                        clipChanged = session.setClipPan (t, clipIndex, targetPan, false)
+                                      || clipChanged;
+
+                    if (std::abs (session.getClipOffsetSeconds (t, clipIndex)
+                                  - targetOffset)
+                        > 1.0e-9)
+                        clipChanged = session.setClipOffsetSeconds (t, clipIndex,
+                                                                    targetOffset, false)
+                                      || clipChanged;
+
+                    if (std::abs (session.getClipPitchSemitones (t, clipIndex)
+                                  - targetPitch)
+                        > 1.0e-5f)
+                        clipChanged = session.setClipPitchSemitones (
+                                          t, clipIndex, targetPitch, false)
+                                      || clipChanged;
+
+                    if (clipChanged)
                     {
                         ++outcome.clipEdits;
                         clipEditsChanged = true;
@@ -2605,59 +2697,64 @@ namespace rrs::mixrecipe
                 }
             }
         }
-
-        for (auto& plan : clipEditPlans)
+        else
         {
-            const auto clipIndex = session.findClipIndexById (plan.trackIndex, plan.clipId);
-            Session::ClipInfo info;
-
-            if (clipIndex < 0
-                || ! session.getClipInfo (plan.trackIndex, clipIndex, info)
-                || ! info.isWave)
+            for (auto& plan : clipEditPlans)
             {
-                const auto message = "clip \"" + plan.clipId + "\" on track "
-                                     + juce::String (plan.trackIndex + 1) + " disappeared";
+                const auto clipIndex = session.findClipIndexById (plan.trackIndex,
+                                                                  plan.clipId);
+                Session::ClipInfo info;
 
-                if (plan.entry.optional)
-                    outcome.warnings.add ("warning: " + message);
-                else
-                    outcome.errors.add ("error: " + message);
-                continue;
-            }
+                if (clipIndex < 0
+                    || ! session.getClipInfo (plan.trackIndex, clipIndex, info)
+                    || ! info.isWave)
+                {
+                    const auto message = "clip \"" + plan.clipId + "\" on track "
+                                         + juce::String (plan.trackIndex + 1)
+                                         + " disappeared";
 
-            bool changed = false;
+                    if (plan.entry.optional)
+                        outcome.warnings.add ("warning: " + message);
+                    else
+                        outcome.errors.add ("error: " + message);
+                    continue;
+                }
 
-            if (plan.entry.gainDb.has_value()
-                && std::abs (info.gainDb - (float) *plan.entry.gainDb) > 1.0e-4f)
-                changed = session.setClipGainDb (plan.trackIndex, clipIndex,
-                                                 (float) *plan.entry.gainDb,
-                                                 /*persist*/ false)
-                          || changed;
+                bool changed = false;
 
-            if (plan.entry.pan.has_value()
-                && std::abs (info.pan - (float) *plan.entry.pan) > 1.0e-4f)
-                changed = session.setClipPan (plan.trackIndex, clipIndex,
-                                              (float) *plan.entry.pan, false)
-                          || changed;
+                if (plan.entry.gainDb.has_value()
+                    && std::abs (info.gainDb - (float) *plan.entry.gainDb) > 1.0e-4f)
+                    changed = session.setClipGainDb (plan.trackIndex, clipIndex,
+                                                     (float) *plan.entry.gainDb,
+                                                     /*persist*/ false)
+                              || changed;
 
-            if (plan.entry.offsetSeconds.has_value()
-                && std::abs (info.offsetSeconds - *plan.entry.offsetSeconds) > 1.0e-6)
-                changed = session.setClipOffsetSeconds (plan.trackIndex, clipIndex,
-                                                        *plan.entry.offsetSeconds, false)
-                          || changed;
+                if (plan.entry.pan.has_value()
+                    && std::abs (info.pan - (float) *plan.entry.pan) > 1.0e-4f)
+                    changed = session.setClipPan (plan.trackIndex, clipIndex,
+                                                  (float) *plan.entry.pan, false)
+                              || changed;
 
-            if (plan.entry.pitchSemitones.has_value()
-                && std::abs (info.pitchSemitones - (float) *plan.entry.pitchSemitones)
-                       > 1.0e-4f)
-                changed = session.setClipPitchSemitones (plan.trackIndex, clipIndex,
-                                                         (float) *plan.entry.pitchSemitones,
-                                                         false)
-                          || changed;
+                if (plan.entry.offsetSeconds.has_value()
+                    && std::abs (info.offsetSeconds - *plan.entry.offsetSeconds) > 1.0e-6)
+                    changed = session.setClipOffsetSeconds (
+                                  plan.trackIndex, clipIndex,
+                                  *plan.entry.offsetSeconds, false)
+                              || changed;
 
-            if (changed)
-            {
-                ++outcome.clipEdits;
-                clipEditsChanged = true;
+                if (plan.entry.pitchSemitones.has_value()
+                    && std::abs (info.pitchSemitones - (float) *plan.entry.pitchSemitones)
+                           > 1.0e-4f)
+                    changed = session.setClipPitchSemitones (
+                                  plan.trackIndex, clipIndex,
+                                  (float) *plan.entry.pitchSemitones, false)
+                              || changed;
+
+                if (changed)
+                {
+                    ++outcome.clipEdits;
+                    clipEditsChanged = true;
+                }
             }
         }
 
@@ -2676,6 +2773,26 @@ namespace rrs::mixrecipe
             for (auto& point : entry.points)
                 points.push_back ({ point.timeSeconds, (float) point.gainDb,
                                     (float) point.curve });
+
+            const auto currentCurve = session.getTrackVolumeAutomation (entry.trackIndex - 1);
+            bool sameCurve = currentCurve.size() == points.size();
+
+            if (sameCurve)
+                for (size_t p = 0; p < points.size(); ++p)
+                    if (std::abs (currentCurve[p].timeSeconds - points[p].timeSeconds)
+                            > 1.0e-9
+                        || std::abs (currentCurve[p].gainDb - points[p].gainDb) > 1.0e-4f
+                        || std::abs (currentCurve[p].curve - points[p].curve) > 1.0e-4f)
+                    {
+                        sameCurve = false;
+                        break;
+                    }
+
+            if (recipe.pluginsExact && sameCurve)
+                continue;   // exact repeat: no transaction, no change
+
+            if (! sameCurve)
+                automationChanged = true;
 
             juce::String error;
 
@@ -2713,53 +2830,70 @@ namespace rrs::mixrecipe
         {
             if (options.persist)
             {
-                // A recipe that only names external plugins (or clip plugins) and
-                // changed nothing (all instances/states already converged) writes
-                // NOTHING: repeating it N times adds no save. Any non-external field
-                // keeps the old contract: one save for the whole recipe + the audit
-                // copy. Clip built-in parameter changes are tracked by
-                // `clipBuiltinChanged` (a converged clip built-in updates nothing).
-                bool onlyExternalRecipe = ! recipe.masterGainDb.has_value()
-                                          && recipe.tracks.empty()
-                                          && recipe.sends.empty()
-                                          && recipe.automation.empty()
-                                          && recipe.clipEdits.empty();
-
-                if (onlyExternalRecipe)
+                if (recipe.pluginsExact)
                 {
-                    for (auto& bus : recipe.buses)
-                    {
-                        if (bus.returnGainDb.has_value())
-                            onlyExternalRecipe = false;
+                    // Exact snapshot: write ONLY when something actually changed.
+                    // Re-applying the same scene (same chains/states/params/enabled,
+                    // same faders/sends/automation/clip edits) is a no-op for the file.
+                    const bool anythingChanged = structuralWrite
+                                                 || outcome.externalStates > 0
+                                                 || clipBuiltinChanged
+                                                 || builtinParamsChanged
+                                                 || enabledChanged
+                                                 || clipEditsChanged
+                                                 || exactFormChanged
+                                                 || automationChanged;
 
-                        for (auto& plugin : bus.plugins)
-                            if (plugin.isBuiltin())
+                    if (anythingChanged)
+                    {
+                        session.save();
+                        session.writeMarkerAuditCopy();
+                    }
+                }
+                else
+                {
+                    // Sparse recipe: a recipe that only names external plugins (or clip
+                    // plugins/clip edits) and changed nothing writes NOTHING: repeating
+                    // it N times adds no save. Any non-external form field keeps the old
+                    // contract: one save for the whole recipe + the audit copy.
+                    bool onlyExternalRecipe = ! recipe.masterGainDb.has_value()
+                                              && recipe.tracks.empty()
+                                              && recipe.sends.empty()
+                                              && recipe.automation.empty();
+
+                    if (onlyExternalRecipe)
+                    {
+                        for (auto& bus : recipe.buses)
+                        {
+                            if (bus.returnGainDb.has_value())
+                                onlyExternalRecipe = false;
+
+                            for (auto& plugin : bus.plugins)
+                                if (plugin.isBuiltin())
+                                    onlyExternalRecipe = false;
+                        }
+
+                        for (auto& entry : recipe.plugins)
+                            if (entry.plugin.isBuiltin())
+                                onlyExternalRecipe = false;
+
+                        for (auto& reference : recipe.masterPlugins)
+                            if (reference.isBuiltin())
                                 onlyExternalRecipe = false;
                     }
 
-                    for (auto& entry : recipe.plugins)
-                        if (entry.plugin.isBuiltin())
-                            onlyExternalRecipe = false;
+                    const bool convergedExternalOnly = onlyExternalRecipe
+                                                       && ! structuralWrite
+                                                       && outcome.externalStates == 0
+                                                       && ! clipBuiltinChanged
+                                                       && ! enabledChanged
+                                                       && ! clipEditsChanged;
 
-                    for (auto& reference : recipe.masterPlugins)
-                        if (reference.isBuiltin())
-                            onlyExternalRecipe = false;
-
-                    // Clip plugins (built-in or external) never disqualify the
-                    // converged recipe: an actual change is tracked below.
-                }
-
-                const bool convergedExternalOnly = onlyExternalRecipe
-                                                   && ! structuralWrite
-                                                   && outcome.externalStates == 0
-                                                   && ! clipBuiltinChanged
-                                                   && ! enabledChanged
-                                                   && ! clipEditsChanged;
-
-                if (! convergedExternalOnly)
-                {
-                    session.save();
-                    session.writeMarkerAuditCopy();
+                    if (! convergedExternalOnly)
+                    {
+                        session.save();
+                        session.writeMarkerAuditCopy();
+                    }
                 }
             }
         }

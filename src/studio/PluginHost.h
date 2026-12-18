@@ -44,6 +44,15 @@ namespace rrs
             timed-out scan. */
         bool hasCompletedScan() const noexcept       { return scanCompleted.load(); }
 
+       #if RRS_STUDIO_TEST_HOOKS
+        /** Tests cannot wait for a real system plugin scan; let them mark the flag the
+            same way a natural scan completion would. Not compiled into shipping app. */
+        void markScanCompletedForTest() noexcept
+        {
+            scanCompleted.store (true, std::memory_order_release);
+        }
+       #endif
+
         /** How many scans this host has STARTED (a no-op call while one is already
             running does not count). Diagnostic/test hook: a code path that must not
             scan (a mix recipe naming no plugin) is checked on this counter, not on

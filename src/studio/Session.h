@@ -2548,7 +2548,11 @@ namespace rrs
 
         /** Runs a project/temp write with any transient monitoring bypass lifted, then
             reinstates the bypass (the same pattern as `withRecordPassMutesLifted`):
-            the recovered `.tmp_` Edit must never contain bypass-disabled plugins. */
+            the recovered `.tmp_` Edit must never contain bypass-disabled plugins.
+            NOTE: PluginNode reads `Plugin::isEnabled()` every audio block, so the
+            brief `enabled=true` window is only safe when no transport playback is
+            running; the autosave caller skips this while a monitoring bypass is active
+            during playback. No playback-graph restart is done here. */
         template <typename WriteFn>
         void withMonitoringBypassLifted (WriteFn&& write)
         {
@@ -2557,9 +2561,10 @@ namespace rrs
             const auto savedScope = monitoringBypassScope;
             const int savedTrack = monitoringBypassTrackIndex;
 
-            // Do NOT restart the playback graph (twice) and do not let the brief
-            // enabled=true state rebuild the live graph: only the Edit state tree is
-            // serialised lifted, the audio graph stays on the bypassed variant.
+            // Do NOT restart the playback graph (twice). NOTE: PluginNode reads
+            // `Plugin::isEnabled()` on every block, so the caller must ensure no
+            // transport playback is running while the state tree is briefly lifted
+            // (the autosave path skips this tick during playback + active bypass).
             if (wasActive)
                 clearMonitoringBypassInternal (/*notify*/ false,
                                                /*restartPlayback*/ false);

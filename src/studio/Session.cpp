@@ -4081,6 +4081,31 @@ namespace rrs
         }
 
         bool changed = false;
+        bool mutated = false;
+        std::unique_ptr<juce::ScopedValueSetter<int>> undoGuard;
+
+        auto beginSettingsTransaction = [&] ()
+        {
+            if (undoGuard != nullptr || edit == nullptr)
+                return;
+
+            edit->getUndoManager().beginNewTransaction ("Apply plugin settings");
+            undoGuard = std::make_unique<juce::ScopedValueSetter<int>> (
+                undoTransactionOverrideDepth, undoTransactionOverrideDepth + 1);
+        };
+
+        auto rollback = [&] ()
+        {
+            if (mutated && edit != nullptr)
+            {
+                edit->getUndoManager().undo();
+                edit->restartPlayback();
+                notifyChanged();
+            }
+
+            mutated = false;
+            changed = false;
+        };
 
         if (settings->builtin)
         {
@@ -4119,12 +4144,7 @@ namespace rrs
                 return true;
             }
 
-            struct AppliedParam
-            {
-                juce::String paramId;
-                float oldValue = 0.0f;
-            };
-            std::vector<AppliedParam> appliedParams;
+            beginSettingsTransaction();
             juce::String failure;
 
             for (auto& [paramId, value] : settings->params)
@@ -4151,10 +4171,10 @@ namespace rrs
                                                      (float) value, paramError,
                                                      /*joinGesture*/ false,
                                                      /*persist*/ false))
-                    {
                         failure = paramError;
+
+                    if (failure.isNotEmpty())
                         break;
-                    }
 
                     continue;
                 }
@@ -4163,10 +4183,8 @@ namespace rrs
                                                     (float) value);
 
                 if (info->currentValue == clamped)
-                    continue;   // equal value: no transaction, no change
+                    continue;   // equal value: no action, no change
 
-                const auto oldValue = info->currentValue;
-                const auto canonicalId = info->paramID;
                 juce::String paramError;
 
                 if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex, paramId,
@@ -4177,7 +4195,8 @@ namespace rrs
                     break;
                 }
 
-                appliedParams.push_back ({ canonicalId, oldValue });
+                mutated = true;
+                changed = true;
             }
 
             if (failure.isEmpty() && (settings->enabled.has_value()
@@ -4191,11 +4210,10 @@ namespace rrs
 
                     if (! setBuiltinPluginEnabled (targetTrackIndex, builtinIndex,
                                                    targetEnabled, enabledError, false))
-                    {
                         failure = enabledError;
-                    }
                     else
                     {
+                        mutated = true;
                         changed = true;
                     }
                 }
@@ -4203,30 +4221,10 @@ namespace rrs
 
             if (failure.isNotEmpty())
             {
-                // Roll back any parameters applied before the failure (one-shot
-                // notification so the UI reflects the restored values).
-                for (auto it = appliedParams.rbegin(); it != appliedParams.rend(); ++it)
-                {
-                    juce::String ignored;
-                    setBuiltinPluginParameter (targetTrackIndex, builtinIndex, it->paramId,
-                                               it->oldValue, ignored, /*joinGesture*/ false,
-                                               /*persist*/ false);
-                }
-
-                if (changed || ! appliedParams.empty())
-                {
-                    if (edit != nullptr)
-                        edit->restartPlayback();
-
-                    notifyChanged();
-                }
-
+                rollback();
                 error = lastError = failure;
                 return false;
             }
-
-            if (! appliedParams.empty())
-                changed = true;
         }
         else
         {
@@ -4282,6 +4280,9 @@ namespace rrs
                            || std::memcmp (a.getData(), b.getData(), a.getSize()) == 0);
             };
 
+            beginSettingsTransaction();
+            juce::String failure;
+
             if (settings->state.isNotEmpty())
             {
                 juce::MemoryBlock stateBytes;
@@ -4308,22 +4309,18 @@ namespace rrs
                                                   stateBytes, stateApplyError,
                                                   /*persist*/ false))
                     {
-                        if (haveOldState)
-                        {
-                            juce::String ignored;
-                            setExternalPluginState (targetTrackIndex, externalIndex,
-                                                    oldState, ignored, false);
-                        }
-
-                        error = lastError = stateApplyError;
-                        return false;
+                        failure = stateApplyError;
                     }
-
-                    changed = true;
+                    else
+                    {
+                        mutated = true;
+                        changed = true;
+                    }
                 }
             }
 
-            if (settings->enabled.has_value() || settings->sourceExact)
+            if (failure.isEmpty() && (settings->enabled.has_value()
+                                      || settings->sourceExact))
             {
                 const bool targetEnabled = settings->enabled.value_or (true);
 
@@ -4338,9 +4335,17 @@ namespace rrs
                     }
                     else
                     {
+                        mutated = true;
                         changed = true;
                     }
                 }
+            }
+
+            if (failure.isNotEmpty())
+            {
+                rollback();
+                error = lastError = failure;
+                return false;
             }
         }
 
@@ -4361,6 +4366,7 @@ namespace rrs
             notifyChanged();
         }
 
+        undoGuard.reset();
         clearLastError();
         return true;
     }
@@ -4702,7 +4708,11 @@ namespace rrs
             }
 
             // 3) Insert missing externals (positional; ordinal adjusted past the
-            //    preserved instrument external plugins).
+            //    preserved instrument external plugins). LIMITATION: this assumes the
+            //    instrument's external plugin(s) sit BEFORE the effects in the track's
+            //    external chain (the Tracktion/studio convention: instruments first).
+            //    A track with an external instrument positioned after FX would need
+            //    ordinal remapping per position.
             const int synthCount = (int) synthExternalIndices.size();
 
             for (auto& desired : desiredExternals)
@@ -17159,10 +17169,20 @@ namespace rrs
                     // lift the transient pass mutes AND any monitoring bypass so the
                     // recovered `.tmp_` edit has audible takes and the real enabled
                     // values (never the temporary A/B bypass), then reinstate them.
-                    withMonitoringBypassLifted ([&]
+                    //
+                    // LIMITATION: PluginNode reads Plugin::isEnabled() on every audio
+                    // block, so flipping `enabled=true` while the transport is PLAYING
+                    // would audibly enable the bypassed plugins for the duration of the
+                    // save. While a monitoring bypass is active during playback we skip
+                    // this autosave tick (the next tick after stop/bypass-clear writes
+                    // the lifted real state).
+                    if (! (monitoringBypassActive && isPlaying()))
                     {
-                        withRecordPassMutesLifted ([&] { ops.saveTempVersion (true); });
-                    });
+                        withMonitoringBypassLifted ([&]
+                        {
+                            withRecordPassMutesLifted ([&] { ops.saveTempVersion (true); });
+                        });
+                    }
                 }
             }
         }
