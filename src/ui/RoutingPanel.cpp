@@ -4,6 +4,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -30,23 +31,23 @@ namespace rrs
         addAndMakeVisible (sendLabel);
         addAndMakeVisible (statusLabel);
 
-        trackBox.setTooltip ("Track whose output/send is being edited");
-        outputBox.setTooltip ("Hardware output pair this track plays to");
-        submixBox.setTooltip ("Submix folder (bus/group) to assign the track to");
-        cueBox.setTooltip ("Software cue mix (per-performer monitor mix)");
-        cueOutputBox.setTooltip ("Hardware output pair the cue is sent to");
+        trackBox.setTooltip (tr (TextKey::Routing_TrackBoxTip));
+        outputBox.setTooltip (tr (TextKey::Routing_OutputBoxTip));
+        submixBox.setTooltip (tr (TextKey::Routing_SubmixBoxTip));
+        cueBox.setTooltip (tr (TextKey::Routing_CueBoxTip));
+        cueOutputBox.setTooltip (tr (TextKey::Routing_CueOutputBoxTip));
 
-        sendToggle.setTooltip ("Enable the selected track's send into the cue");
+        sendToggle.setTooltip (tr (TextKey::Routing_SendToggleTip));
         sendSlider.setRange (-100.0, 12.0, 0.5);
         sendSlider.setTextValueSuffix (" dB");
-        sendSlider.setTooltip ("Cue send level (post-fader)");
+        sendSlider.setTooltip (tr (TextKey::Routing_SendSliderTip));
         sendSlider.setColour (juce::Slider::textBoxTextColourId, brand::textPrimary);
         sendSlider.setColour (juce::Slider::textBoxOutlineColourId, brand::border);
 
         sendLabel.setFont (brand::uiRegular (12.0f));
         sendLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         sendLabel.setJustificationType (juce::Justification::centredRight);
-        sendLabel.setText ("Send", juce::dontSendNotification);
+        sendLabel.setText (tr (TextKey::Routing_SendLabel), juce::dontSendNotification);
 
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
@@ -148,13 +149,13 @@ namespace rrs
 
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
-        g.drawText ("Routing & Cue Mixes", getLocalBounds().removeFromTop (34).reduced (14, 0),
+        g.drawText (tr (TextKey::Routing_Title), getLocalBounds().removeFromTop (34).reduced (14, 0),
                     juce::Justification::centredLeft);
 
         g.setColour (brand::textSecondary);
         g.setFont (brand::uiSemiBold (12.0f));
         const auto submixHeader = juce::Rectangle<int> (14, 34 + 34 + 10 - 2, 200, 14);
-        g.drawText ("Submix folder", submixHeader, juce::Justification::centredLeft);
+        g.drawText (tr (TextKey::Routing_SubmixHeader), submixHeader, juce::Justification::centredLeft);
     }
 
     void RoutingPanel::resized()
@@ -219,10 +220,10 @@ namespace rrs
             auto name = session.getTrackName (i);
 
             if (name.isEmpty())
-                name = "Track " + juce::String (i + 1);
+                name = tr (TextKey::Plugin_TrackFallback, { { "n", juce::String (i + 1) } });
 
             if (session.isCueReturnTrack (i))
-                name << " (cue)";
+                name << tr (TextKey::Routing_CueSuffix);
 
             trackBox.addItem (name, i + 1);
         }
@@ -234,7 +235,7 @@ namespace rrs
     void RoutingPanel::rebuildOutputList (juce::ComboBox& box, const juce::String& currentID)
     {
         box.clear (juce::dontSendNotification);
-        box.addItem ("Default output", defaultOutputItemId);
+        box.addItem (tr (TextKey::Routing_DefaultOutput), defaultOutputItemId);
 
         const auto ids = session.getAvailableOutputDeviceIDs();
         const auto names = session.getAvailableOutputDeviceNames();
@@ -320,11 +321,11 @@ namespace rrs
 
     void RoutingPanel::updateStatus()
     {
-        juce::String text;
-        text << session.getNumAudioTracks() << " track(s), "
-             << session.getNumSubmixFolders() << " bus(es), "
-             << session.getNumCueMixes() << " cue mix(es), "
-             << session.getAvailableOutputDeviceIDs().size() << " output device(s)";
+        auto text = tr (TextKey::Routing_StatusCounts,
+                        { { "tracks", juce::String (session.getNumAudioTracks()) },
+                          { "buses", juce::String (session.getNumSubmixFolders()) },
+                          { "cues", juce::String (session.getNumCueMixes()) },
+                          { "outputs", juce::String (session.getAvailableOutputDeviceIDs().size()) } });
 
         if (session.getLastError().isNotEmpty())
             text << "   -   " << session.getLastError();

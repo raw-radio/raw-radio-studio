@@ -5,6 +5,7 @@
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/IconCache.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -95,9 +96,9 @@ namespace rrs
     {
         switch (section)
         {
-            case Device:   return "Device";
-            case Channels: return "Channels";
-            case Status:   return "Status";
+            case Device:   return tr (TextKey::Sidebar_Device);
+            case Channels: return tr (TextKey::Sidebar_Channels);
+            case Status:   return tr (TextKey::Sidebar_Status);
             default:       return {};
         }
     }

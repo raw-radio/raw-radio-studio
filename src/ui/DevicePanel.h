@@ -14,6 +14,7 @@
 
 #include "studio/AudioEngine.h"
 #include "ui/BrandButton.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -54,8 +55,8 @@ namespace rrs
         AudioEngine& audio;
 
         juce::ComboBox typeBox, inputBox, outputBox, rateBox, bufferBox;
-        BrandButton applyButton { "Apply" };
-        BrandButton rescanButton { "Rescan" };
+        BrandButton applyButton { tr (TextKey::Device_ApplyButton) };
+        BrandButton rescanButton { tr (TextKey::Device_RescanButton) };
         juce::Label typeLabel, inputLabel, outputLabel, rateLabel, bufferLabel;
         juce::Label statusLabel, errorLabel;
 

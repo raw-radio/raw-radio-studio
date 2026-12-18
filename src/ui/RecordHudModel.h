@@ -16,6 +16,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "ui/UiText.h"
+
 namespace rrs::recordhud
 {
     /** The cm recording contract: 24-bit mono WAV per channel at 48 kHz (DATA-06). */
@@ -126,23 +128,25 @@ namespace rrs::recordhud
         A take with less than five minutes of disk gets ` | LOW DISK`. */
     inline juce::String formatHud (const State& state)
     {
-        juce::String head ("REC");
+        juce::String head (tr (TextKey::RecordHud_Active));
 
         if (! state.active)
-            head = state.deviceLost ? "REC DEVICE LOST"
-                                    : (state.interrupted ? "REC interrupted" : "REC done");
+            head = state.deviceLost ? tr (TextKey::RecordHud_DeviceLostHead)
+                                    : (state.interrupted ? tr (TextKey::RecordHud_InterruptedHead)
+                                                         : tr (TextKey::RecordHud_DoneHead));
 
-        juce::String line;
-        line << head << " " << formatElapsed (state.elapsedMs)
-             << " | " << juce::String (juce::jmax (0, state.channels)) << " ch"
-             << " | xrun " << juce::String (juce::jmax (0, state.xruns))
-             << " | free " << formatBytes (state.freeBytes);
+        auto line = tr (TextKey::RecordHud_Line,
+                        { { "head", head },
+                          { "time", formatElapsed (state.elapsedMs) },
+                          { "ch", juce::String (juce::jmax (0, state.channels)) },
+                          { "xruns", juce::String (juce::jmax (0, state.xruns)) },
+                          { "free", formatBytes (state.freeBytes) } });
 
         if (! hasRoomForMinutes (state.freeBytes, state.channels, 5.0))
-            line << " | LOW DISK";
+            line << tr (TextKey::RecordHud_LowDiskSuffix);
 
         if (state.active && state.interrupted)
-            line << " | interrupted";
+            line << tr (TextKey::RecordHud_InterruptedSuffix);
 
         return line;
     }
@@ -157,19 +161,14 @@ namespace rrs::recordhud
     /** The alert body: what happened, that nothing was silently discarded, what to do. */
     inline juce::String deviceLostAlertText (const State& state)
     {
-        juce::String text;
-        text << "The audio device disappeared, so recording stopped.\n\n"
-             << "The take was finalized \"degraded\". Everything recorded up to the "
-                "moment of the loss is on disk (record.json + audiofiles/)";
+        auto text = tr (TextKey::RecordHud_LostBodyHead);
 
         if (state.elapsedMs > 0)
-            text << " - about " << formatElapsed (state.elapsedMs) << " of "
-                 << juce::jmax (0, state.channels) << " channels";
+            text << tr (TextKey::RecordHud_LostElapsed,
+                        { { "time", formatElapsed (state.elapsedMs) },
+                          { "channels", juce::String (juce::jmax (0, state.channels)) } });
 
-        text << ".\n\n"
-             << "Reconnect the interface, check the session folder, and start a NEW "
-                "concert session for the rest - this one does not resume.";
-
+        text << tr (TextKey::RecordHud_LostBodyTail);
         return text;
     }
 }

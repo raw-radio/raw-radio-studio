@@ -20,6 +20,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "ui/UiText.h"
+
 #include <cmath>
 #include <vector>
 
@@ -131,99 +133,110 @@ namespace rrs::fxguide
         std::vector<ParamGuidance> parameters;
     };
 
-    /** The whole catalogue, in BuiltinEffects order. Chorus and Phaser expose no
-        automatable parameters (empty list); the entry still exists so a test can
-        assert every built-in type is accounted for. */
-    inline const std::vector<EffectGuidance>& catalogue()
+    /** The whole catalogue, in BuiltinEffects order, built for one language.
+        Chorus and Phaser expose no automatable parameters (empty list); the entry
+        still exists so a test can assert every built-in type is accounted for. */
+    inline std::vector<EffectGuidance> buildCatalogue (UiLanguage language)
     {
-        static const std::vector<EffectGuidance> entries
+        auto label = [language] (TextKey key) { return uiText (key, language); };
+
+        std::vector<EffectGuidance> entries
         {
             { "reverb",
               {
-                  { "room size", "Room size", "", Scale::Linear, 2, true, 0.5f, 0.8f, true, 0.6f,
-                    "Size of the room: 0.5-0.8 is a natural hall without turning into a wash." },
-                  { "damping", "Damping", "", Scale::Linear, 2, true, 0.3f, 0.6f, true, 0.45f,
-                    "High-frequency decay: 0.3-0.6 keeps the tail smooth; higher sounds darker." },
-                  { "wet level", "Wet level", "", Scale::Linear, 2, true, 0.8f, 1.0f, true, 0.85f,
-                    "Wet amount: 0.8-1.0 when used inline; on a send bus set dry to 0." },
-                  { "dry level", "Dry level", "", Scale::Linear, 2, true, 0.0f, 0.5f, true, 0.5f,
-                    "0 on a send bus; 0.5-1.0 when the reverb sits inline on a track." },
-                  { "width", "Width", "", Scale::Linear, 2, true, 0.8f, 1.0f, true, 1.0f,
-                    "Stereo spread of the tail: 0.8-1.0 wide, lower to keep it centred." },
-                  { "mode", "Freeze", "", Scale::Linear, 0, true, 0.0f, 0.49f, true, 0.0f,
-                    "Freeze sustains the tail: 0 = off, 0.5 and above = frozen." },
+                  { "room size", label (TextKey::Guide_Reverb_RoomSize), "", Scale::Linear, 2, true, 0.5f, 0.8f, true, 0.6f,
+                    label (TextKey::Guide_Reverb_RoomSize_Hint) },
+                  { "damping", label (TextKey::Guide_Reverb_Damping), "", Scale::Linear, 2, true, 0.3f, 0.6f, true, 0.45f,
+                    label (TextKey::Guide_Reverb_Damping_Hint) },
+                  { "wet level", label (TextKey::Guide_Reverb_Wet), "", Scale::Linear, 2, true, 0.8f, 1.0f, true, 0.85f,
+                    label (TextKey::Guide_Reverb_Wet_Hint) },
+                  { "dry level", label (TextKey::Guide_Reverb_Dry), "", Scale::Linear, 2, true, 0.0f, 0.5f, true, 0.5f,
+                    label (TextKey::Guide_Reverb_Dry_Hint) },
+                  { "width", label (TextKey::Guide_Reverb_Width), "", Scale::Linear, 2, true, 0.8f, 1.0f, true, 1.0f,
+                    label (TextKey::Guide_Reverb_Width_Hint) },
+                  { "mode", label (TextKey::Guide_Reverb_Mode), "", Scale::Linear, 0, true, 0.0f, 0.49f, true, 0.0f,
+                    label (TextKey::Guide_Reverb_Mode_Hint) },
               } },
             { "delay",
               {
-                  { "feedback", "Feedback", "dB", Scale::Linear, 1, true, -12.0f, -3.0f, true, -6.0f,
-                    "Echo decay in dB: -12 to -3 dB gives a few audible repeats; keep below -3 dB." },
-                  { "mix proportion", "Mix", "", Scale::Percent, 0, true, 0.0f, 0.5f, true, 0.3f,
-                    "Wet mix: 10-30% for a slapback, up to 50% for an obvious throw." },
+                  { "feedback", label (TextKey::Guide_Delay_Feedback), "dB", Scale::Linear, 1, true, -12.0f, -3.0f, true, -6.0f,
+                    label (TextKey::Guide_Delay_Feedback_Hint) },
+                  { "mix proportion", label (TextKey::Guide_Delay_Mix), "", Scale::Percent, 0, true, 0.0f, 0.5f, true, 0.3f,
+                    label (TextKey::Guide_Delay_Mix_Hint) },
               } },
             { "chorus", {} },
             { "phaser", {} },
             { "eq",
               {
-                  { "Low-shelf freq", "Low shelf freq", "Hz", Scale::Linear, 0, true, 30.0f, 120.0f,
+                  { "Low-shelf freq", label (TextKey::Guide_Eq_LowFreq), "Hz", Scale::Linear, 0, true, 30.0f, 120.0f,
                     true, 80.0f,
-                    "Low shelf corner: 30-120 Hz for kick/bass, 80-120 Hz for voice/guitar." },
-                  { "Low-shelf gain", "Low shelf gain", "dB", Scale::Linear, 1, true, -4.0f, 4.0f,
+                    label (TextKey::Guide_Eq_LowFreq_Hint) },
+                  { "Low-shelf gain", label (TextKey::Guide_Eq_LowGain), "dB", Scale::Linear, 1, true, -4.0f, 4.0f,
                     true, 0.0f,
-                    "Low shelf gain: +/-2-4 dB is musical; cut 250-500 Hz to remove mud." },
-                  { "Low-shelf Q", "Low shelf Q", "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
-                    "Shelf slope: 0.7-1.4 is broad and musical; higher = steeper." },
-                  { "Mid freq 1", "Mid freq 1", "Hz", Scale::Linear, 0, true, 250.0f, 500.0f,
+                    label (TextKey::Guide_Eq_LowGain_Hint) },
+                  { "Low-shelf Q", label (TextKey::Guide_Eq_LowQ), "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
+                    label (TextKey::Guide_Eq_LowQ_Hint) },
+                  { "Mid freq 1", label (TextKey::Guide_Eq_MidFreq1), "Hz", Scale::Linear, 0, true, 250.0f, 500.0f,
                     true, 400.0f,
-                    "Mud zone: 250-500 Hz, cut a few dB when the mix sounds boxy." },
-                  { "Mid gain 1", "Mid gain 1", "dB", Scale::Linear, 1, true, -4.0f, 4.0f, true, 0.0f,
-                    "Mid band gain: small cuts are safer; +/-2-4 dB typical." },
-                  { "Mid Q 1", "Mid Q 1", "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
-                    "Bandwidth: 0.7-1.4 broad; raise for a surgical narrow cut." },
-                  { "Mid freq 2", "Mid freq 2", "Hz", Scale::Linear, 0, true, 2000.0f, 5000.0f,
+                    label (TextKey::Guide_Eq_MidFreq1_Hint) },
+                  { "Mid gain 1", label (TextKey::Guide_Eq_MidGain1), "dB", Scale::Linear, 1, true, -4.0f, 4.0f, true, 0.0f,
+                    label (TextKey::Guide_Eq_MidGain1_Hint) },
+                  { "Mid Q 1", label (TextKey::Guide_Eq_MidQ1), "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
+                    label (TextKey::Guide_Eq_MidQ1_Hint) },
+                  { "Mid freq 2", label (TextKey::Guide_Eq_MidFreq2), "Hz", Scale::Linear, 0, true, 2000.0f, 5000.0f,
                     true, 3000.0f,
-                    "Presence zone: 2-5 kHz adds clarity to voice and guitar." },
-                  { "Mid gain 2", "Mid gain 2", "dB", Scale::Linear, 1, true, -4.0f, 4.0f, true, 0.0f,
-                    "Mid band gain: small cuts are safer; +/-2-4 dB typical." },
-                  { "Mid Q 2", "Mid Q 2", "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
-                    "Bandwidth: 0.7-1.4 broad; raise for a surgical narrow cut." },
-                  { "High-shelf freq", "High shelf freq", "Hz", Scale::Linear, 0, true, 2000.0f,
+                    label (TextKey::Guide_Eq_MidFreq2_Hint) },
+                  { "Mid gain 2", label (TextKey::Guide_Eq_MidGain2), "dB", Scale::Linear, 1, true, -4.0f, 4.0f, true, 0.0f,
+                    label (TextKey::Guide_Eq_MidGain2_Hint) },
+                  { "Mid Q 2", label (TextKey::Guide_Eq_MidQ2), "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
+                    label (TextKey::Guide_Eq_MidQ2_Hint) },
+                  { "High-shelf freq", label (TextKey::Guide_Eq_HighFreq), "Hz", Scale::Linear, 0, true, 2000.0f,
                     6000.0f, true, 4000.0f,
-                    "High shelf corner: 2-6 kHz adds air without harshness." },
-                  { "High-shelf gain", "High shelf gain", "dB", Scale::Linear, 1, true, -4.0f, 4.0f,
+                    label (TextKey::Guide_Eq_HighFreq_Hint) },
+                  { "High-shelf gain", label (TextKey::Guide_Eq_HighGain), "dB", Scale::Linear, 1, true, -4.0f, 4.0f,
                     true, 0.0f,
-                    "High shelf gain: +/-2-4 dB typical; lift 2-4 dB for presence/air." },
-                  { "High-shelf Q", "High shelf Q", "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
-                    "Shelf slope: 0.7-1.4 is broad and musical; higher = steeper." },
+                    label (TextKey::Guide_Eq_HighGain_Hint) },
+                  { "High-shelf Q", label (TextKey::Guide_Eq_HighQ), "", Scale::Linear, 2, true, 0.7f, 1.4f, true, 0.7f,
+                    label (TextKey::Guide_Eq_HighQ_Hint) },
               } },
             { "compressor",
               {
-                  { "threshold", "Threshold", "dB", Scale::GainToDb, 1, true, dbToGain (-24.0f),
+                  { "threshold", label (TextKey::Guide_Comp_Threshold), "dB", Scale::GainToDb, 1, true, dbToGain (-24.0f),
                     dbToGain (-12.0f), true, dbToGain (-18.0f),
-                    "Level where compression starts: -24 to -12 dB; -18 to -14 dB for vocals." },
-                  { "ratio", "Ratio", ":1", Scale::InverseRatio, 1, true, 0.25f, 0.5f, true, 0.5f,
-                    "Ratio: 2:1-4:1 for gentle control; above 6:1 starts to act like a limiter." },
-                  { "attack", "Attack", "ms", Scale::Linear, 1, true, 10.0f, 30.0f, true, 15.0f,
-                    "Attack: 10-30 ms lets transients through (vocals/guitar); slower = softer." },
-                  { "release", "Release", "ms", Scale::Linear, 1, true, 80.0f, 200.0f, true, 120.0f,
-                    "Release: 80-200 ms recovers between syllables without pumping." },
-                  { "output gain", "Output gain", "dB", Scale::Linear, 1, true, 0.0f, 3.0f, true, 0.0f,
-                    "Makeup gain: add back what threshold took; 0 to +3 dB typical." },
-                  { "input gain", "Sidechain gain", "dB", Scale::Linear, 1, true, -6.0f, 6.0f, true, 0.0f,
-                    "Sidechain input trim: leave at 0 dB unless the key signal is quiet." },
+                    label (TextKey::Guide_Comp_Threshold_Hint) },
+                  { "ratio", label (TextKey::Guide_Comp_Ratio), ":1", Scale::InverseRatio, 1, true, 0.25f, 0.5f, true, 0.5f,
+                    label (TextKey::Guide_Comp_Ratio_Hint) },
+                  { "attack", label (TextKey::Guide_Comp_Attack), "ms", Scale::Linear, 1, true, 10.0f, 30.0f, true, 15.0f,
+                    label (TextKey::Guide_Comp_Attack_Hint) },
+                  { "release", label (TextKey::Guide_Comp_Release), "ms", Scale::Linear, 1, true, 80.0f, 200.0f, true, 120.0f,
+                    label (TextKey::Guide_Comp_Release_Hint) },
+                  { "output gain", label (TextKey::Guide_Comp_OutputGain), "dB", Scale::Linear, 1, true, 0.0f, 3.0f, true, 0.0f,
+                    label (TextKey::Guide_Comp_OutputGain_Hint) },
+                  { "input gain", label (TextKey::Guide_Comp_InputGain), "dB", Scale::Linear, 1, true, -6.0f, 6.0f, true, 0.0f,
+                    label (TextKey::Guide_Comp_InputGain_Hint) },
               } },
             { "lowpass",
               {
-                  { "frequency", "Frequency", "Hz", Scale::Linear, 0, true, 2000.0f, 8000.0f, true, 4000.0f,
-                    "Tone control: 2-8 kHz darkens without muffling; 200-1000 Hz for sweeps." },
+                  { "frequency", label (TextKey::Guide_Lowpass_Frequency), "Hz", Scale::Linear, 0, true, 2000.0f, 8000.0f, true, 4000.0f,
+                    label (TextKey::Guide_Lowpass_Frequency_Hint) },
               } },
             { "pitchshift",
               {
-                  { "semitones up", "Semitones", "st", Scale::Linear, 1, true, -12.0f, 12.0f, true, 0.0f,
-                    "Pitch shift in semitones: 0 keeps the original pitch; +/-12 is one octave." },
+                  { "semitones up", label (TextKey::Guide_Pitch_Semitones), "st", Scale::Linear, 1, true, -12.0f, 12.0f, true, 0.0f,
+                    label (TextKey::Guide_Pitch_Semitones_Hint) },
               } },
         };
 
         return entries;
+    }
+
+    /** The whole catalogue in the CURRENT UI language (built once per language;
+        message thread only — never called from the audio callback). */
+    inline const std::vector<EffectGuidance>& catalogue()
+    {
+        static const std::vector<EffectGuidance> english = buildCatalogue (UiLanguage::En);
+        static const std::vector<EffectGuidance> russian = buildCatalogue (UiLanguage::Ru);
+        return currentLanguage() == UiLanguage::Ru ? russian : english;
     }
 
     /** The explicit entries for a built-in type (empty when the type is unknown). */

@@ -20,6 +20,7 @@
 #include <juce_core/juce_core.h>
 
 #include "studio/ConcertRecording.h"
+#include "ui/UiText.h"
 
 namespace rrs::rename
 {
@@ -45,7 +46,7 @@ namespace rrs::rename
 
         if (trimmed.isEmpty())
         {
-            result.error = "A role cannot be empty.";
+            result.error = tr (TextKey::Rename_RoleEmpty);
             return result;
         }
 
@@ -53,14 +54,14 @@ namespace rrs::rename
 
         if (role.isEmpty() || role == "unknown")
         {
-            result.error = "That role has no usable characters (a-z, 0-9).";
+            result.error = tr (TextKey::Rename_RoleUnusable);
             return result;
         }
 
         for (auto& other : otherRoles)
             if (other.equalsIgnoreCase (role))
             {
-                result.error = "Another input already uses \"" + role + "\".";
+                result.error = tr (TextKey::Rename_RoleDuplicate, { { "role", role } });
                 return result;
             }
 
@@ -101,13 +102,13 @@ namespace rrs::rename
         for (auto character : name)
             if (forbiddenTrackNameChars().containsChar (character))
             {
-                result.error = "A track name cannot contain \\ / : * ? \" < > |.";
+                result.error = tr (TextKey::Rename_TrackForbiddenChars);
                 return result;
             }
 
         if (name.isEmpty())
         {
-            result.error = "A track name cannot be empty.";
+            result.error = tr (TextKey::Rename_TrackEmpty);
             return result;
         }
 
@@ -117,7 +118,7 @@ namespace rrs::rename
         for (auto& other : otherNames)
             if (other.equalsIgnoreCase (name))
             {
-                result.error = "Another track already uses \"" + name + "\".";
+                result.error = tr (TextKey::Rename_TrackDuplicate, { { "name", name } });
                 return result;
             }
 
@@ -136,6 +137,6 @@ namespace rrs::rename
 
     inline juce::String roleLockedMessage()
     {
-        return "Role is fixed by the concert plan; change it in the record dialog.";
+        return tr (TextKey::Rename_RoleLocked);
     }
 }

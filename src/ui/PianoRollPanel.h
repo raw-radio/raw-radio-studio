@@ -21,6 +21,7 @@
 
 #include "studio/Session.h"
 #include "ui/BrandButton.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -103,7 +104,7 @@ namespace rrs
 
         juce::Label titleLabel;
         juce::Label hintLabel;
-        BrandButton closeButton { "Close" };
+        BrandButton closeButton { tr (TextKey::Common_Close) };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRollPanel)
     };

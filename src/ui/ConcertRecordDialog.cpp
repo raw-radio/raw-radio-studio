@@ -4,6 +4,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -25,7 +26,7 @@ namespace rrs
             addAndMakeVisible (inputLabel);
 
             enabledBox.setButtonText ({});
-            enabledBox.setTooltip ("Record this device input");
+            enabledBox.setTooltip (tr (TextKey::Concert_RecordThisInput));
             enabledBox.onClick = [this] { dialog.onRowEdited (index); };
             addAndMakeVisible (enabledBox);
 
@@ -34,9 +35,8 @@ namespace rrs
             roleEditor.onTextChange = [this] { dialog.onRowEdited (index); };
             addAndMakeVisible (roleEditor);
 
-            pairBox.setButtonText ("pair");
-            pairBox.setTooltip ("Edit and monitor this input together with the next one "
-                                "(stereo pair); the take stays two mono files");
+            pairBox.setButtonText (tr (TextKey::Concert_Pair));
+            pairBox.setTooltip (tr (TextKey::Concert_PairTip));
             pairBox.onClick = [this] { dialog.onRowPaired (index, pairBox.getToggleState()); };
             addAndMakeVisible (pairBox);
 
@@ -62,7 +62,7 @@ namespace rrs
                                      + ConcertSessionPlan::sanitizeRole (row.role) + ".wav",
                                  juce::dontSendNotification);
             else
-                preview.setText ("not recorded", juce::dontSendNotification);
+                preview.setText (tr (TextKey::Concert_NotRecorded), juce::dontSendNotification);
 
             preview.setColour (juce::Label::textColourId,
                                row.enabled ? brand::textSecondary : juce::Colour (0xff6b6b6b));
@@ -114,12 +114,13 @@ namespace rrs
     {
         setSize (720, 620);
 
-        title.setText ("Record a concert session", juce::dontSendNotification);
+        title.setText (tr (TextKey::Concert_DialogTitle), juce::dontSendNotification);
         title.setFont (brand::uiSemiBold (18.0f));
         title.setColour (juce::Label::textColourId, brand::textPrimary);
         addAndMakeVisible (title);
 
-        destinationLabel.setText ("Destination: " + parent.getFullPathName() + " / <session folder>",
+        destinationLabel.setText (tr (TextKey::Concert_Destination,
+                                      { { "path", parent.getFullPathName() } }),
                                   juce::dontSendNotification);
         destinationLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         destinationLabel.setFont (brand::monoRegular (12.0f));
@@ -137,7 +138,7 @@ namespace rrs
         addAndMakeVisible (concertEditor);
 
         slugEditor.setText (setup.slug);
-        slugEditor.setTextToShowWhenEmpty ("from the concert name", brand::textSecondary);
+        slugEditor.setTextToShowWhenEmpty (tr (TextKey::Concert_SlugHint), brand::textSecondary);
         slugEditor.onTextChange = [this] { refresh(); };
         addAndMakeVisible (slugEditor);
 
@@ -145,11 +146,11 @@ namespace rrs
                                     ? juce::String (juce::roundToInt (setup.durationMinutes))
                                     : juce::String());
         durationEditor.setInputRestrictions (5, "0123456789");
-        durationEditor.setTextToShowWhenEmpty ("no limit", brand::textSecondary);
+        durationEditor.setTextToShowWhenEmpty (tr (TextKey::Concert_DurationHint), brand::textSecondary);
         durationEditor.onTextChange = [this] { refresh(); };
         addAndMakeVisible (durationEditor);
 
-        presetBox.addItem ("Custom roles", 1);
+        presetBox.addItem (tr (TextKey::Concert_CustomRoles), 1);
 
         {
             int itemId = 2;
@@ -235,7 +236,7 @@ namespace rrs
                                       std::function<void (const ConcertRecordSetup&)> onAccept)
     {
         juce::DialogWindow::LaunchOptions options;
-        options.dialogTitle = "Record a concert session";
+        options.dialogTitle = tr (TextKey::Concert_DialogTitle);
         options.dialogBackgroundColour = brand::bgWindow;
         options.escapeKeyTriggersCloseButton = true;
         options.useNativeTitleBar = true;
@@ -328,7 +329,7 @@ namespace rrs
         for (int i = 0; i < result.fileNames.size(); ++i)
             lines.add ("  audiofiles/" + result.fileNames[i]);
 
-        preview.setText (lines.isEmpty() ? juce::String ("  (no channels selected)")
+        preview.setText (lines.isEmpty() ? tr (TextKey::Concert_NoChannelsSelected)
                                          : lines.joinIntoString ("\n"),
                          juce::dontSendNotification);
 
@@ -338,14 +339,14 @@ namespace rrs
             return juce::String (bytes / (1024.0 * 1024.0 * 1024.0), 1) + " GB";
         };
 
-        juce::String spaceText;
-        spaceText << "Free: " << toGb (space.freeBytes)
-                  << "   required: " << toGb (space.neededBytes)
-                  << " + " << toGb (space.reserveBytes) << " head-room";
+        auto spaceText = tr (TextKey::Concert_SpaceLine,
+                             { { "free", toGb (space.freeBytes) },
+                               { "needed", toGb (space.neededBytes) },
+                               { "reserve", toGb (space.reserveBytes) } });
 
         if (setup.durationMinutes > 0.0)
-            spaceText << "   (" << juce::String (juce::roundToInt (setup.durationMinutes))
-                      << " min limit)";
+            spaceText << tr (TextKey::Concert_MinLimitSuffix,
+                             { { "n", juce::String (juce::roundToInt (setup.durationMinutes)) } });
 
         spaceLabel.setText (spaceText, juce::dontSendNotification);
         spaceLabel.setColour (juce::Label::textColourId,

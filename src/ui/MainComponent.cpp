@@ -60,7 +60,33 @@ namespace rrs
         }
     }
 
+    namespace
+    {
+        /** P0.5: resolve `ui.language` before ANY UI member is constructed (the
+            delegating argument runs first). The OS locale is read only here and in
+            loadSettings(); library/tests keep the En default. */
+        LanguageSetting loadStartupLanguageSetting()
+        {
+            juce::PropertiesFile::Options options;
+            options.applicationName    = "raw-radio-studio";
+            options.filenameSuffix     = "settings";
+            options.folderName         = "raw-radio-studio";
+            options.osxLibrarySubFolder = "Application Support";
+
+            juce::PropertiesFile file (options);
+            const auto setting = parseLanguageSetting (file.getValue (languageSettingKey));
+            setCurrentLanguage (resolveLanguage (setting, juce::SystemStats::getUserLanguage()));
+            return setting;
+        }
+    }
+
     MainComponent::MainComponent()
+        : MainComponent (loadStartupLanguageSetting())
+    {
+    }
+
+    MainComponent::MainComponent (LanguageSetting startupLanguage)
+        : languageSetting (startupLanguage)
     {
         loadSettings();
 
@@ -96,14 +122,13 @@ namespace rrs
         recordHudLabel.setFont (brand::monoRegular (12.0f));
         recordHudLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         recordHudLabel.setJustificationType (juce::Justification::centredLeft);
-        recordHudLabel.setTooltip ("Live take: elapsed / channels / stream gaps / free disk "
-                                   "(estimated from the bytes written since the take started)");
+        recordHudLabel.setTooltip (tr (TextKey::Main_RecordHudTooltip));
         addAndMakeVisible (recordHudLabel);
 
         selectionLabel.setFont (brand::monoRegular (11.0f));
         selectionLabel.setColour (juce::Label::textColourId, brand::textTertiary);
         selectionLabel.setJustificationType (juce::Justification::centredLeft);
-        selectionLabel.setText ("No region selected", juce::dontSendNotification);
+        selectionLabel.setText (tr (TextKey::Main_NoRegionSelected), juce::dontSendNotification);
 
         addAndMakeVisible (titleLabel);
         addAndMakeVisible (meterPanel);
@@ -181,8 +206,8 @@ namespace rrs
         {
             selectTrack (trackIndex);
             pluginBrowser.setTargetTrack (trackIndex);
-            showStatus ("Created a new MIDI track \"" + session.getTrackName (trackIndex)
-                        + "\" for the instrument - your input track and its monitoring are untouched.");
+            showStatus (tr (TextKey::Main_CreatedMidiTrackStatus,
+                            { { "name", session.getTrackName (trackIndex) } }));
         };
         routingPanel.onClose = [this] { routingPanel.setVisible (false); };
 
@@ -381,12 +406,11 @@ namespace rrs
         addAndMakeVisible (midiInputLabel);
         addAndMakeVisible (midiInputBox);
 
-        midiInputLabel.setText ("MIDI in", juce::dontSendNotification);
+        midiInputLabel.setText (tr (TextKey::Main_MidiInLabel), juce::dontSendNotification);
         midiInputLabel.setFont (brand::uiRegular (12.0f));
         midiInputLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         midiInputLabel.setJustificationType (juce::Justification::centredRight);
-        midiInputBox.setTooltip ("MIDI input device routed to the armed MIDI track. "
-                                 "Arm a MIDI track, select a device and Record to capture notes.");
+        midiInputBox.setTooltip (tr (TextKey::Main_MidiInTooltip));
         midiInputBox.onChange = [this]
         {
             session.setSelectedMidiInput (midiInputBox.getText());
@@ -396,7 +420,7 @@ namespace rrs
         // Transport-left "Count-in" caption so the combo next to the Click
         // button is unambiguous (the owner found the bare combo unclear). The
         // label is themed like the other transport chrome.
-        countInLabel.setText ("Count-in", juce::dontSendNotification);
+        countInLabel.setText (tr (TextKey::Main_CountInLabel), juce::dontSendNotification);
         countInLabel.setFont (brand::uiRegular (12.0f));
         countInLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         countInLabel.setJustificationType (juce::Justification::centredRight);
@@ -416,124 +440,114 @@ namespace rrs
         // hover tooltip describing the action. 32x32 squares in the action row.
         newButton.setIconName ("file-plus");
         newButton.setIconOnly (true);
-        newButton.setTooltip ("New session");
+        newButton.setTooltip (tr (TextKey::Main_NewSessionTip));
         openButton.setIconName ("folder-open");
         openButton.setIconOnly (true);
-        openButton.setTooltip ("Open session");
+        openButton.setTooltip (tr (TextKey::Main_OpenSessionTip));
         // Epic 9: concert-master import (read-only). Kept as its own action so a
         // cm project is never confused with a `.tracktionedit` session.
         concertButton.setIconName ("waveform");
         concertButton.setIconOnly (true);
-        concertButton.setTooltip ("Concert session: open a concert-master project/recording read-only, "
-                                  "or record a new cm-compatible session (record.json + audiofiles/NN_role.wav)");
+        concertButton.setTooltip (tr (TextKey::Main_ConcertSessionTip));
         saveButton.setIconName ("floppy-disk");
         saveButton.setIconOnly (true);
-        saveButton.setTooltip ("Save session");
+        saveButton.setTooltip (tr (TextKey::Main_SaveSessionTip));
         saveAsButton.setIconName ("floppy-disk-back");
         saveAsButton.setIconOnly (true);
-        saveAsButton.setTooltip ("Save session as...");
+        saveAsButton.setTooltip (tr (TextKey::Main_SaveSessionAsTip));
         closeButton.setIconName ("x");
         closeButton.setIconOnly (true);
-        closeButton.setTooltip ("Close session");
+        closeButton.setTooltip (tr (TextKey::Main_CloseSessionTip));
         importButton.setIconName ("upload-simple");
         importButton.setIconOnly (true);
-        importButton.setTooltip ("Import an audio file as a backing track");
+        importButton.setTooltip (tr (TextKey::Main_ImportTip));
         // Export keeps its primary (accent) styling, now icon-only.
         exportButton.setIconName ("download-simple");
         exportButton.setIconOnly (true);
-        exportButton.setTooltip ("Export session to 24-bit WAV");
+        exportButton.setTooltip (tr (TextKey::Main_ExportTip));
 
         // FR-EXP-2: export just the selected region; Clear drops the selection.
         exportRegionButton.setIconName ("download-simple");
         exportRegionButton.setIconOnly (true);
-        exportRegionButton.setTooltip ("Export the selected region to 24-bit WAV "
-                                       "(Shift-drag on the ruler to select)");
+        exportRegionButton.setTooltip (tr (TextKey::Main_ExportRegionTip));
         clearRegionButton.setIconName ("x");
         clearRegionButton.setIconOnly (true);
-        clearRegionButton.setTooltip ("Clear the region selection");
+        clearRegionButton.setTooltip (tr (TextKey::Main_ClearRegionTip));
 
         // Epic 3: plugin browser, routing/cue mixes, stems export. Export stems is
         // the one action whose function is not obvious from an icon, so it keeps a
         // visible text label (owner could not find it as an icon-only button).
         pluginsButton.setIconName ("waveform");
         pluginsButton.setIconOnly (true);
-        pluginsButton.setTooltip ("Plugin browser (scan/insert VST3/LV2/AU; open editors)");
+        pluginsButton.setTooltip (tr (TextKey::Main_PluginsTip));
         routingButton.setIconName ("headphones");
         routingButton.setIconOnly (true);
-        routingButton.setTooltip ("Routing & software cue mixes (outputs, sends, submixes)");
+        routingButton.setTooltip (tr (TextKey::Main_RoutingTip));
         fxButton.setIconName ("arrows-horizontal");
         fxButton.setIconOnly (true);
-        fxButton.setTooltip ("Track FX: built-in effects, parameter guidance and hosted plugins "
-                             "(also the FX chip on each mixer strip)");
+        fxButton.setTooltip (tr (TextKey::Main_FxTip));
         // Epic 9 markup: the marker/region list. The ruler keeps seek/scrub and
         // Shift+drag selection; this is where markup is authored and edited.
         markupButton.setIconName ("bookmark-simple");
         markupButton.setIconOnly (true);
-        markupButton.setTooltip ("Markers & regions (markup)");
+        markupButton.setTooltip (tr (TextKey::Main_MarkupTip));
         stemsButton.setIconName ("download-simple");
-        stemsButton.setTooltip ("Export stems: one 24-bit WAV per track plus the master mix, "
-                                "written into a folder you choose");
+        stemsButton.setTooltip (tr (TextKey::Main_StemsTip));
 
         // Utility buttons are icon-only too (owner request): the action row no
         // longer overflows once Normalize / Add track / Remove track drop their
         // text, and the row matches the icon-only session buttons.
         normaliseButton.setIconName ("waveform");
         normaliseButton.setIconOnly (true);
-        normaliseButton.setTooltip ("Peak-normalise the most recent take to -1 dBFS");
+        normaliseButton.setTooltip (tr (TextKey::Main_NormaliseTip));
         addTrackButton.setIconName ("plus");
         addTrackButton.setIconOnly (true);
-        addTrackButton.setTooltip ("Add an input track (maps to the next free input)");
+        addTrackButton.setTooltip (tr (TextKey::Main_AddTrackTip));
         removeTrackButton.setIconName ("trash");
         removeTrackButton.setIconOnly (true);
-        removeTrackButton.setTooltip ("Remove track (deletes the whole track and all its "
-                                      "clips). Removes the selected track - click a lane header "
-                                      "to select one, even a track with no clips - or the last "
-                                      "track when none is selected. Use it to remove an imported "
-                                      "backing track. To delete only a clip, use Delete.");
+        removeTrackButton.setTooltip (tr (TextKey::Main_RemoveTrackTip));
 
         // Epic 5: add an instrument (MIDI) track and open the piano-roll editor.
         midiTrackButton.setIconName ("waveform");
         midiTrackButton.setIconOnly (true);
-        midiTrackButton.setTooltip ("Add a MIDI/instrument track (no audio input; hosts a "
-                                    "virtual instrument and records MIDI)");
+        midiTrackButton.setTooltip (tr (TextKey::Main_MidiTrackTip));
         pianoRollButton.setIconName ("metronome");
         pianoRollButton.setIconOnly (true);
-        pianoRollButton.setTooltip ("Piano roll: edit the MIDI notes of the selected clip");
+        pianoRollButton.setTooltip (tr (TextKey::Main_PianoRollTip));
 
         settingsButton.setIconName ("gear-six");
         settingsButton.setIconOnly (true);
-        settingsButton.setTooltip ("Settings");
+        settingsButton.setTooltip (tr (TextKey::Common_Settings));
         aboutButton.setIconName ("info");
         aboutButton.setIconOnly (true);
-        aboutButton.setTooltip ("About raw-radio-studio");
+        aboutButton.setTooltip (tr (TextKey::Main_AboutTitle));
 
         // Icon-only transport: square, each with a hover tooltip. Record is a
         // little larger to keep its emphasis; the rest are 36x36 (>= 32x32).
         armButton.setIconName ("record");
         armButton.setIconOnly (true, 36);
-        armButton.setTooltip ("Arm the track for recording");
+        armButton.setTooltip (tr (TextKey::Main_ArmTip));
         recordButton.setIconName ("record");
         recordButton.setIconOnly (true, 40);
-        recordButton.setTooltip ("Record / stop recording");
+        recordButton.setTooltip (tr (TextKey::Main_RecordTip));
         playButton.setIconName ("play");
         playButton.setIconOnly (true, 36);
-        playButton.setTooltip ("Play / pause");
+        playButton.setTooltip (tr (TextKey::Main_PlayTip));
         stopButton.setIconName ("stop");
         stopButton.setIconOnly (true, 36);
-        stopButton.setTooltip ("Stop (keeps the playhead where it stopped)");
+        stopButton.setTooltip (tr (TextKey::Main_StopTip));
         goToStartButton.setIconName ("skip-back");
         goToStartButton.setIconOnly (true, 36);
-        goToStartButton.setTooltip ("Go to start (return the playhead to 0)");
+        goToStartButton.setTooltip (tr (TextKey::Main_StartTip));
         monitorButton.setIconName ("headphones");
         monitorButton.setIconOnly (true, 36);
-        monitorButton.setTooltip ("Toggle input monitoring");
+        monitorButton.setTooltip (tr (TextKey::Main_MonitorTip));
 
         metronomeButton.setIconName ("metronome");
         metronomeButton.setIconOnly (true, 36);
-        metronomeButton.setTooltip ("Metronome click: on = click audible during play and record; off = click only during count-in");
-        countInBox.setTooltip ("Count-in before recording: click 1-2 beats or 1-2 bars before the take starts. "
-                               "Saved with the session; only affects recording, not plain playback.");
-        countInLabel.setTooltip ("Count-in before recording (see the combo)");
+        metronomeButton.setTooltip (tr (TextKey::Main_MetronomeTip));
+        countInBox.setTooltip (tr (TextKey::Main_CountInBoxTip));
+        countInLabel.setTooltip (tr (TextKey::Main_CountInLabelTip));
 
         // --- Epic 8 phase 1a: sidebar, lane scrollbar, lane-height preset --------
         // The device panel now lives inside the sidebar's «Device» section; the
@@ -560,7 +574,7 @@ namespace rrs
         // at the right edge of the edit row (not inside the sidebar).
         heightPresetButton.setIconName ("arrows-horizontal");
         heightPresetButton.setIconOnly (true, 32);
-        heightPresetButton.setTooltip ("Track height: compact 56 / normal 72 / large 96 px");
+        heightPresetButton.setTooltip (tr (TextKey::Main_HeightTip));
         heightPresetButton.onClick = [this] { showHeightPresetMenu(); };
         addAndMakeVisible (heightPresetButton);
 
@@ -568,7 +582,7 @@ namespace rrs
         // (same compact icon-dropdown pattern, owner R-B). Drawing only.
         waveformButton.setIconName ("waveform");
         waveformButton.setIconOnly (true, 32);
-        waveformButton.setTooltip ("Clip waveform view: amplitude scale (linear / dB) and peak normalisation");
+        waveformButton.setTooltip (tr (TextKey::Main_WaveformTip));
         waveformButton.onClick = [this] { showWaveformMenu(); };
         addAndMakeVisible (waveformButton);
 
@@ -586,11 +600,11 @@ namespace rrs
         // Shorter labels (the "Count-in: " prefix was redundant with the
         // tooltip and made the combo wider than the transport row could spare
         // at the minimum window size).
-        countInBox.addItem ("Off",     (int) te::Edit::CountIn::none + 1);
-        countInBox.addItem ("1 beat",  (int) te::Edit::CountIn::oneBeat + 1);
-        countInBox.addItem ("2 beats", (int) te::Edit::CountIn::twoBeat + 1);
-        countInBox.addItem ("1 bar",   (int) te::Edit::CountIn::oneBar + 1);
-        countInBox.addItem ("2 bars",  (int) te::Edit::CountIn::twoBar + 1);
+        countInBox.addItem (tr (TextKey::Main_CountInOff),     (int) te::Edit::CountIn::none + 1);
+        countInBox.addItem (tr (TextKey::Main_CountIn1Beat),  (int) te::Edit::CountIn::oneBeat + 1);
+        countInBox.addItem (tr (TextKey::Main_CountIn2Beats), (int) te::Edit::CountIn::twoBeat + 1);
+        countInBox.addItem (tr (TextKey::Main_CountIn1Bar),   (int) te::Edit::CountIn::oneBar + 1);
+        countInBox.addItem (tr (TextKey::Main_CountIn2Bars),  (int) te::Edit::CountIn::twoBar + 1);
 
         newButton.onClick       = [this] { newSession(); };
         openButton.onClick      = [this] { openSession(); };
@@ -609,12 +623,11 @@ namespace rrs
             if (session.normaliseLatestTake (-1.0f, &result))
             {
                 if (result.clamped)
-                    showStatus ("Normalised the latest take: gain clamped to "
-                                + juce::String (result.appliedGainDb, 1)
-                                + " dB, peak " + juce::String (result.achievedPeakDb, 1)
-                                + " dBFS (target -1 dBFS not reachable).");
+                    showStatus (tr (TextKey::Main_NormalisedClamped,
+                                    { { "gain", juce::String (result.appliedGainDb, 1) },
+                                      { "peak", juce::String (result.achievedPeakDb, 1) } }));
                 else
-                    showStatus ("Normalised the latest take to -1 dBFS.");
+                    showStatus (tr (TextKey::Main_NormalisedToMinus1));
             }
             else
             {
@@ -685,12 +698,14 @@ namespace rrs
                 const auto problem = session.getTrackInputProblem (index);
 
                 if (problem.isNotEmpty())
-                    showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
-                                    + "\" - " + problem, true);
+                    showStatus (tr (TextKey::Main_AddedTrackProblem,
+                                    { { "n", juce::String (index + 1) }, { "name", name },
+                                      { "problem", problem } }),
+                                true);
                 else
-                    showStatus ("Added TRK " + juce::String (index + 1) + " \"" + name
-                                + "\" (" + juce::String (session.getNumAudioTracks())
-                                + " tracks)");
+                    showStatus (tr (TextKey::Main_AddedTrackOk,
+                                    { { "n", juce::String (index + 1) }, { "name", name },
+                                      { "tracks", juce::String (session.getNumAudioTracks()) } }));
 
                 // OWNER: the new track must appear in the Inputs/Tracks panel at once.
                 // `addAudioTrack` now syncs the model (a re-pointed row alone would not
@@ -733,8 +748,8 @@ namespace rrs
             else
             {
                 selectTrack (index);
-                showStatus ("Added MIDI track: " + session.getTrackName (index)
-                            + " (open Plugins > Instrument to host a synth, then arm + record)");
+                showStatus (tr (TextKey::Main_AddedMidiTrack,
+                                { { "name", session.getTrackName (index) } }));
             }
 
             refreshMidiInputs();
@@ -844,11 +859,9 @@ namespace rrs
 
                 juce::AlertWindow::showOkCancelBox (
                     juce::MessageBoxIconType::WarningIcon,
-                    "Monitor into built-in speakers?",
-                    "Live inputs through the computer's built-in speakers can feed "
-                    "back (a howl/tone). Use headphones or an external interface.\n\n"
-                    "Continue anyway?",
-                    "Continue", "Cancel", nullptr,
+                    tr (TextKey::Main_SpeakersDialogTitle),
+                    tr (TextKey::Main_SpeakersDialogText),
+                    tr (TextKey::Main_Continue), tr (TextKey::Common_Cancel), nullptr,
                     juce::ModalCallbackFunction::create ([safeThis] (int result)
                     {
                         if (safeThis == nullptr)
@@ -879,17 +892,13 @@ namespace rrs
                 // Never a silent no-op: say why (playback-only session / no input).
                 showStatus (session.getLastError().isNotEmpty()
                                 ? session.getLastError()
-                                : juce::String ("Monitoring is unavailable: this session has no "
-                                                "live inputs (open a recording session with an "
-                                                "input device)."),
+                                : tr (TextKey::Main_MonitoringUnavailable),
                             true);
             }
 
             // SAFETY (P0): monitor ON + one device for in and out = feedback loop.
             if (session.isMonitoringEnabled() && session.isMonitorFeedbackRisk())
-                showStatus ("Monitoring ON: input and output are the SAME device - "
-                            "use HEADPHONES only, speakers will feed back.",
-                            true);
+                showStatus (tr (TextKey::Main_MonitoringSameDevice), true);
 
             // Single source of truth is the session, never the local toggle.
             refreshTransportUi();
@@ -914,10 +923,10 @@ namespace rrs
             // Immediate feedback so the control's effect is obvious even before
             // the next record pass: count-in is a *record* feature.
             if (mode == te::Edit::CountIn::none)
-                showStatus ("Count-in: off (recording starts immediately).");
+                showStatus (tr (TextKey::Main_CountInOffStatus));
             else
-                showStatus ("Count-in: " + juce::String (session.getCountInBeats())
-                            + " beat(s) before recording starts.");
+                showStatus (tr (TextKey::Main_CountInStatus,
+                                { { "n", juce::String (session.getCountInBeats()) } }));
 
             refreshTransportUi();
         };
@@ -944,9 +953,7 @@ namespace rrs
             // and no meter can move, so say it instead of leaving the user guessing.
             if (! session.isPlaying() && ! audio.hasActiveDevice())
             {
-                showStatus ("audio device is not running: open an input/output device in the "
-                            "Device panel. " + audio.getLastError(),
-                            true);
+                showStatus (tr (TextKey::Main_AudioNotRunning) + audio.getLastError(), true);
                 return;
             }
 
@@ -983,29 +990,28 @@ namespace rrs
         // (`paintButton` draws the glyph alone when `iconOnly` is set).
         undoButton.setIconName ("arrow-counter-clockwise");
         undoButton.setIconOnly (true);
-        undoButton.setTooltip ("Undo the last edit (Cmd/Ctrl+Z)");
+        undoButton.setTooltip (tr (TextKey::Main_UndoTip));
         redoButton.setIconName ("arrow-clockwise");
         redoButton.setIconOnly (true);
-        redoButton.setTooltip ("Redo the last undone edit (Cmd/Ctrl+Shift+Z)");
+        redoButton.setTooltip (tr (TextKey::Main_RedoTip));
         splitClipButton.setIconName ("scissors");
         splitClipButton.setIconOnly (true);
-        splitClipButton.setTooltip ("Split the selected clip at the playhead (S)");
+        splitClipButton.setTooltip (tr (TextKey::Main_SplitTip));
         deleteClipButton.setIconName ("trash");
         deleteClipButton.setIconOnly (true);
-        deleteClipButton.setTooltip ("Delete the selected clip only (Delete key). "
-                                     "To delete the whole track use the Remove track button.");
+        deleteClipButton.setTooltip (tr (TextKey::Main_DeleteClipTip));
         duplicateClipButton.setIconName ("copy");
         duplicateClipButton.setIconOnly (true);
-        duplicateClipButton.setTooltip ("Duplicate the selected clip (D)");
+        duplicateClipButton.setTooltip (tr (TextKey::Main_DuplicateTip));
         loopClipButton.setIconName ("repeat");
         loopClipButton.setIconOnly (true);
-        loopClipButton.setTooltip ("Loop the selected clip twice (L)");
+        loopClipButton.setTooltip (tr (TextKey::Main_LoopTip));
         crossfadeButton.setIconName ("arrows-left-right");
         crossfadeButton.setIconOnly (true);
-        crossfadeButton.setTooltip ("Crossfade the selected clip with the next one on its track (F)");
+        crossfadeButton.setTooltip (tr (TextKey::Main_CrossfadeTip));
         stretchClipButton.setIconName ("arrows-horizontal");
         stretchClipButton.setIconOnly (true);
-        stretchClipButton.setTooltip ("Time-stretch the selected clip to the region selection length");
+        stretchClipButton.setTooltip (tr (TextKey::Main_StretchTip));
 
         undoButton.onClick = [this] { undoEdit(); };
         redoButton.onClick = [this] { redoEdit(); };
@@ -1085,14 +1091,16 @@ namespace rrs
             const auto start = session.getSelectionStartSeconds();
             const auto end = session.getSelectionEndSeconds();
             selectionLabel.setColour (juce::Label::textColourId, brand::accent);
-            selectionLabel.setText ("Region  " + formatTime (start) + "  -  " + formatTime (end)
-                                        + "   (" + juce::String (end - start, 3) + " s)",
+            selectionLabel.setText (tr (TextKey::Main_RegionSelection,
+                                        { { "start", formatTime (start) },
+                                          { "end", formatTime (end) },
+                                          { "dur", juce::String (end - start, 3) } }),
                                     juce::dontSendNotification);
         }
         else
         {
             selectionLabel.setColour (juce::Label::textColourId, brand::textTertiary);
-            selectionLabel.setText ("No region selected   (Shift-drag the ruler to select)",
+            selectionLabel.setText (tr (TextKey::Main_NoRegionSelection),
                                     juce::dontSendNotification);
         }
 
@@ -1122,8 +1130,10 @@ namespace rrs
         concertButton.setEnabled (! busy);
         closeButton.setEnabled (hasEdit && ! busy);
 
-        recordButton.setButtonText (session.isRecording() ? "Stop rec" : "Record");
-        playButton.setButtonText (session.isPlaying() ? "Pause" : "Play");
+        recordButton.setButtonText (session.isRecording() ? tr (TextKey::Main_StopRecButton)
+                                                          : tr (TextKey::Main_BtnRecord));
+        playButton.setButtonText (session.isPlaying() ? tr (TextKey::Main_PauseButton)
+                                                      : tr (TextKey::Main_BtnPlay));
         playButton.setIconName (session.isPlaying() ? "pause" : "play");
         recordButton.setToggleState (session.isRecording(), juce::dontSendNotification);
         playButton.setToggleState (session.isPlaying(), juce::dontSendNotification);
@@ -1140,9 +1150,9 @@ namespace rrs
 
             monitorButton.setEnabled (hasEdit && ! busy && (! playbackOnly) && hasInputs);
             monitorButton.setTooltip (playbackOnly
-                                          ? "No live inputs in this session (playback only)"
-                                          : (hasInputs ? "Toggle input monitoring"
-                                                       : "No audio input device is open"));
+                                          ? tr (TextKey::Main_MonitorPlaybackOnly)
+                                          : (hasInputs ? tr (TextKey::Main_MonitorTip)
+                                                       : tr (TextKey::Main_NoAudioInputOpen)));
         }
 
         double position = 0.0;
@@ -1150,12 +1160,12 @@ namespace rrs
         if (auto* edit = session.getEdit())
             position = edit->getTransport().getPosition().inSeconds();
 
-        juce::String state = "Stopped";
+        juce::String state = tr (TextKey::Main_StateStopped);
 
         if (session.isRecording())
-            state = "Recording";
+            state = tr (TextKey::Main_StateRecording);
         else if (session.isPlaying())
-            state = "Playing";
+            state = tr (TextKey::Main_StatePlaying);
 
         transportLabel.setText (state + "   " + formatTime (position),
                                 juce::dontSendNotification);
@@ -1198,7 +1208,7 @@ namespace rrs
         }
 
         if (names.isEmpty())
-            midiInputBox.setText ("No MIDI inputs", juce::dontSendNotification);
+            midiInputBox.setText (tr (TextKey::Main_NoMidiInputs), juce::dontSendNotification);
         else if (selected.isNotEmpty() && names.contains (selected))
             midiInputBox.setText (selected, juce::dontSendNotification);
         else
@@ -1268,7 +1278,7 @@ namespace rrs
 
             if (midiTrack < 0)
             {
-                showStatus ("Add a MIDI track first, then host an instrument and record MIDI.", true);
+                showStatus (tr (TextKey::Main_AddMidiFirst), true);
                 return;
             }
 
@@ -1301,7 +1311,7 @@ namespace rrs
         markerListPanel.setVisible (false);
         pianoRoll.toFront (false);
         resized();
-        showStatus ("Piano roll open. Click to add notes; add a synth via Plugins > Instrument to hear them.");
+        showStatus (tr (TextKey::Main_PianoRollOpenStatus));
     }
 
     void MainComponent::showStatus (const juce::String& message, bool isError)
@@ -1406,11 +1416,10 @@ namespace rrs
             juce::MessageBoxOptions()
                 .withIconType (juce::MessageBoxIconType::WarningIcon)
                 .withTitle (title)
-                .withMessage ("This session has unsaved changes.\n\n"
-                              "Save them before continuing?")
-                .withButton ("Save")
-                .withButton ("Discard")
-                .withButton ("Cancel"),
+                .withMessage (tr (TextKey::Main_UnsavedText))
+                .withButton (tr (TextKey::Main_BtnSave))
+                .withButton (tr (TextKey::Main_Discard))
+                .withButton (tr (TextKey::Common_Cancel)),
             [safe, onProceed, onCancel] (int result)
             {
                 auto* self = safe.getComponent();
@@ -1462,7 +1471,7 @@ namespace rrs
         quitConfirmPending = true;
 
         confirmUnsavedChanges (
-            "Quit raw-radio-studio",
+            tr (TextKey::Main_QuitTitle),
             [this]
             {
                 quitConfirmPending = false;
@@ -1486,14 +1495,14 @@ namespace rrs
         if (anyExportBusy())
             return;
 
-        confirmUnsavedChanges ("New session", [this]
+        confirmUnsavedChanges (tr (TextKey::Main_NewSession), [this]
         {
             auto startDir = lastDirectories != nullptr
                                 ? lastDirectories->getDirectory (LastDirectoryStore::Kind::projects,
                                                                  paths::projectsDirectory())
                                 : paths::projectsDirectory();
 
-            auto chooser = std::make_shared<juce::FileChooser> ("New session", startDir, "*.tracktionedit");
+            auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_NewSession), startDir, "*.tracktionedit");
 
             chooser->launchAsync (juce::FileBrowserComponent::saveMode
                                       | juce::FileBrowserComponent::canSelectFiles
@@ -1525,14 +1534,14 @@ namespace rrs
         if (anyExportBusy())
             return;
 
-        confirmUnsavedChanges ("Open session", [this]
+        confirmUnsavedChanges (tr (TextKey::Main_OpenSession), [this]
         {
             auto startDir = lastDirectories != nullptr
                                 ? lastDirectories->getDirectory (LastDirectoryStore::Kind::projects,
                                                                  paths::projectsDirectory())
                                 : paths::projectsDirectory();
 
-            auto chooser = std::make_shared<juce::FileChooser> ("Open session", startDir, "*.tracktionedit");
+            auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_OpenSession), startDir, "*.tracktionedit");
 
             chooser->launchAsync (juce::FileBrowserComponent::openMode
                                       | juce::FileBrowserComponent::canSelectFiles,
@@ -1560,8 +1569,8 @@ namespace rrs
             return;
 
         juce::PopupMenu menu;
-        menu.addItem (1, "Open concert session...");
-        menu.addItem (2, "Record a concert session...");
+        menu.addItem (1, tr (TextKey::Main_OpenConcertMenuItem));
+        menu.addItem (2, tr (TextKey::Main_RecordConcertMenuItem));
 
         auto safeThis = juce::Component::SafePointer<MainComponent> (this);
 
@@ -1583,14 +1592,14 @@ namespace rrs
         if (anyExportBusy())
             return;
 
-        confirmUnsavedChanges ("Open concert session", [this]
+        confirmUnsavedChanges (tr (TextKey::Main_OpenConcertSession), [this]
         {
             auto startDir = lastDirectories != nullptr
                                 ? lastDirectories->getDirectory (LastDirectoryStore::Kind::concertSession,
                                                                  paths::projectsDirectory())
                                 : paths::projectsDirectory();
 
-            auto chooser = std::make_shared<juce::FileChooser> ("Open concert session", startDir);
+            auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_OpenConcertSession), startDir);
 
             chooser->launchAsync (juce::FileBrowserComponent::openMode
                                       | juce::FileBrowserComponent::canSelectDirectories,
@@ -1624,10 +1633,9 @@ namespace rrs
                                       onSessionOpened();
 
                                       const auto provenance = loaded.project->getProvenanceText();
-                                      const auto summary = juce::String ((int) loaded.project->getChannels().size())
-                                                               + " track(s), "
-                                                               + juce::String ((int) session.getMarkers().size())
-                                                               + " marker(s)/region(s).";
+                                      const auto summary = tr (TextKey::Main_ConcertSummary,
+                                                               { { "tracks", juce::String ((int) loaded.project->getChannels().size()) },
+                                                                 { "markers", juce::String ((int) session.getMarkers().size()) } });
 
                                       // A bare recording root has no cm project (the
                                       // studio writes its state next to the
@@ -1664,7 +1672,7 @@ namespace rrs
         if (anyExportBusy() || session.isRecording())
             return;
 
-        confirmUnsavedChanges ("Record concert session", [this]
+        confirmUnsavedChanges (tr (TextKey::Main_RecordConcertSession), [this]
         {
             auto startDir = lastDirectories != nullptr
                                 ? lastDirectories->getDirectory (LastDirectoryStore::Kind::concertSession,
@@ -1672,7 +1680,7 @@ namespace rrs
                                 : paths::projectsDirectory();
 
             auto chooser = std::make_shared<juce::FileChooser> (
-                "Destination folder for the concert session", startDir);
+                tr (TextKey::Main_DestinationFolder), startDir);
 
             chooser->launchAsync (juce::FileBrowserComponent::openMode
                                       | juce::FileBrowserComponent::canSelectDirectories,
@@ -1692,8 +1700,8 @@ namespace rrs
                                       // preflight); nothing is recorded until the
                                       // user confirms a valid setup.
                                       ConcertRecordSetup setup;
-                                      setup.concert = "Concert "
-                                                      + juce::Time::getCurrentTime().formatted ("%Y-%m-%d");
+                                      setup.concert = tr (TextKey::Main_ConcertNameDefault,
+                                                          { { "date", juce::Time::getCurrentTime().formatted ("%Y-%m-%d") } });
 
                                       const int deviceChannels = juce::jmax (1, audio.getNumActiveInputChannels());
                                       bool restored = false;
@@ -1763,7 +1771,7 @@ namespace rrs
                                               {
                                                   juce::AlertWindow::showMessageBoxAsync (
                                                       juce::MessageBoxIconType::WarningIcon,
-                                                      "Concert session",
+                                                      tr (TextKey::Main_ConcertSessionTitle),
                                                       session.getLastError());
                                                   return;
                                               }
@@ -1796,9 +1804,8 @@ namespace rrs
                                                           return;
                                                       }
 
-                                                      safe->showStatus ("The audio device did not settle; the take "
-                                                                        "has not started. "
-                                                                        + safe->session.getLastError(), true);
+                                                      safe->showStatus (tr (TextKey::Main_TakeNotStarted)
+                                                                            + safe->session.getLastError(), true);
                                                       return;
                                                   }
 
@@ -1809,9 +1816,8 @@ namespace rrs
                                                   }
 
                                                   safe->concertTakeStartedMs = juce::Time::currentTimeMillis();
-                                                  safe->showStatus ("Recording concert session: "
-                                                                    + juce::String (safe->session.getNumAudioTracks())
-                                                                    + " channels");
+                                                  safe->showStatus (tr (TextKey::Main_RecordingConcert,
+                                                                        { { "n", juce::String (safe->session.getNumAudioTracks()) } }));
                                                   safe->refreshTransportUi();
                                               };
 
@@ -1840,7 +1846,7 @@ namespace rrs
 
             self->session.close();
             self->sessionProvenanceTitle.clear();
-            self->titleLabel.setText ("raw-radio-studio   -   No session", juce::dontSendNotification);
+            self->titleLabel.setText (tr (TextKey::Main_TitleNoSession), juce::dontSendNotification);
 
             if (self->settings != nullptr)
             {
@@ -1872,11 +1878,12 @@ namespace rrs
             const auto closeReason = self->session.consumePendingSaveError();
 
             if (closeReason.isNotEmpty())
-                self->showStickyStatus ("Session closed, but " + closeReason);
+                self->showStickyStatus (tr (TextKey::Main_SessionClosedBut, { { "reason", closeReason } }));
             else if (self->session.getLastError().isNotEmpty())
-                self->showStickyStatus ("Session closed, but " + self->session.getLastError());
+                self->showStickyStatus (tr (TextKey::Main_SessionClosedBut,
+                                            { { "reason", self->session.getLastError() } }));
             else
-                self->showStatus ("Session closed.");
+                self->showStatus (tr (TextKey::Main_SessionClosed));
 
             self->lastShownWarningSeq = self->session.getNewestStudioWarningSeq();
 
@@ -1885,7 +1892,7 @@ namespace rrs
 
         // Same Save/Discard/Cancel guard as New/Open (Close used to be the only
         // path that prompted).
-        confirmUnsavedChanges ("Close session", performClose);
+        confirmUnsavedChanges (tr (TextKey::Main_CloseSessionTip), performClose);
     }
 
     void MainComponent::saveSession()
@@ -1895,7 +1902,7 @@ namespace rrs
             return;
 
         if (session.save())
-            showStatus ("Saved: " + session.getEditFile().getFullPathName());
+            showStatus (tr (TextKey::Main_Saved, { { "path", session.getEditFile().getFullPathName() } }));
         else
             showStatus (session.getLastError(), true);
     }
@@ -1916,7 +1923,7 @@ namespace rrs
         auto suggestedName = currentFile != juce::File() ? currentFile.getFileName()
                                                          : juce::String ("Untitled Session.tracktionedit");
 
-        auto chooser = std::make_shared<juce::FileChooser> ("Save session as",
+        auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_SaveAsTitle),
                                                             startDir.getChildFile (suggestedName),
                                                             "*.tracktionedit");
 
@@ -1939,7 +1946,7 @@ namespace rrs
                                   if (session.saveAs (file))
                                   {
                                       onSessionOpened();
-                                      showStatus ("Saved: " + file.getFullPathName());
+                                      showStatus (tr (TextKey::Main_Saved, { { "path", file.getFullPathName() } }));
                                   }
                                   else
                                   {
@@ -1955,7 +1962,7 @@ namespace rrs
 
         if (session.getEdit() == nullptr)
         {
-            showStatus ("Open a session before importing.", true);
+            showStatus (tr (TextKey::Main_OpenBeforeImport), true);
             return;
         }
 
@@ -1967,7 +1974,7 @@ namespace rrs
                             ? lastDirectories->getDirectory (LastDirectoryStore::Kind::importAudio, fallbackDir)
                             : fallbackDir;
 
-        auto chooser = std::make_shared<juce::FileChooser> ("Import audio file", startDir,
+        auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_ImportTitle), startDir,
                                                             AudioImport::fileWildcard);
 
         chooser->launchAsync (juce::FileBrowserComponent::openMode
@@ -1984,9 +1991,9 @@ namespace rrs
 
                                   if (session.importAudioFile (file))
                                   {
-                                      showStatus ("Imported: " + file.getFileName()
-                                                  + " (" + juce::String (session.getNumAudioTracks())
-                                                  + " track(s))");
+                                      showStatus (tr (TextKey::Main_Imported,
+                                                      { { "file", file.getFileName() },
+                                                        { "n", juce::String (session.getNumAudioTracks()) } }));
                                   }
                                   else
                                   {
@@ -2007,7 +2014,7 @@ namespace rrs
 
         if (session.getEdit() == nullptr)
         {
-            showStatus ("Open a session before exporting.", true);
+            showStatus (tr (TextKey::Main_OpenBeforeExport), true);
             return;
         }
 
@@ -2018,7 +2025,7 @@ namespace rrs
                                                              defaultDestination.getParentDirectory())
                             : defaultDestination.getParentDirectory();
 
-        auto chooser = std::make_shared<juce::FileChooser> ("Export WAV",
+        auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_ExportWavTitle),
                                                             startDir.getChildFile (defaultDestination.getFileName()),
                                                             "*.wav");
 
@@ -2038,7 +2045,7 @@ namespace rrs
                                   if (lastDirectories != nullptr)
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
-                                  beginWavExport (file, {}, "Exporting 24-bit WAV...");
+                                  beginWavExport (file, {}, tr (TextKey::Main_Exporting24Bit));
                               });
     }
 
@@ -2052,13 +2059,13 @@ namespace rrs
 
         if (session.getEdit() == nullptr)
         {
-            showStatus ("Open a session before exporting.", true);
+            showStatus (tr (TextKey::Main_OpenBeforeExport), true);
             return;
         }
 
         if (! session.hasSelection())
         {
-            showStatus ("Select a region first: Shift-drag on the timeline ruler.", true);
+            showStatus (tr (TextKey::Main_SelectRegionFirst), true);
             return;
         }
 
@@ -2069,7 +2076,7 @@ namespace rrs
 
         if (end <= start)
         {
-            showStatus ("The selected region is empty.", true);
+            showStatus (tr (TextKey::Main_SelectedRegionEmpty), true);
             return;
         }
 
@@ -2082,7 +2089,7 @@ namespace rrs
                                                              destination.getParentDirectory())
                             : destination.getParentDirectory();
 
-        auto chooser = std::make_shared<juce::FileChooser> ("Export region WAV",
+        auto chooser = std::make_shared<juce::FileChooser> (tr (TextKey::Main_ExportRegionWavTitle),
                                                             startDir.getChildFile (destination.getFileName()),
                                                             "*.wav");
 
@@ -2103,7 +2110,7 @@ namespace rrs
                                       lastDirectories->rememberFile (LastDirectoryStore::Kind::exportFile, file);
 
                                   beginWavExport (file, { start, end },
-                                                  "Exporting selected region (24-bit WAV)...");
+                                                  tr (TextKey::Main_ExportingSelectedRegion));
                               });
     }
 
@@ -2167,9 +2174,10 @@ namespace rrs
                 self->refreshTransportUi();
 
                 if (success)
-                    self->showStatus ("Exported 24-bit WAV: " + result.getFullPathName());
+                    self->showStatus (tr (TextKey::Main_ExportedWav,
+                                          { { "path", result.getFullPathName() } }));
                 else
-                    self->showStatus ("Export failed: " + error, true);
+                    self->showStatus (tr (TextKey::Main_ExportFailed, { { "error", error } }), true);
             },
             true, range, mastering);
     }
@@ -2231,7 +2239,7 @@ namespace rrs
             }
 
             juce::OwnedArray<juce::ToggleButton> toggles;
-            juce::TextButton addAll { "All" }, addNone { "None" };
+            juce::TextButton addAll { tr (TextKey::Common_All) }, addNone { tr (TextKey::Common_None) };
         };
     }
 
@@ -2241,7 +2249,7 @@ namespace rrs
         if (anyExportBusy() || session.getEdit() == nullptr)
         {
             if (session.getEdit() == nullptr)
-                showStatus ("Open a session before exporting.", true);
+                showStatus (tr (TextKey::Main_OpenBeforeExport), true);
 
             return;
         }
@@ -2251,21 +2259,23 @@ namespace rrs
         for (int i = 0; i < session.getNumAudioTracks(); ++i)
         {
             const auto name = session.getTrackName (i);
-            names.add (name.isNotEmpty() ? name : "Track " + juce::String (i + 1));
+            names.add (name.isNotEmpty() ? name
+                                          : tr (TextKey::Plugin_TrackFallback,
+                                                { { "n", juce::String (i + 1) } }));
         }
 
         if (names.isEmpty())
         {
-            showStatus ("There is nothing to export.", true);
+            showStatus (tr (TextKey::Main_ThereIsNothing), true);
             return;
         }
 
-        auto* window = new juce::AlertWindow ("Export selected tracks",
-                                             "Choose which tracks to export:",
+        auto* window = new juce::AlertWindow (tr (TextKey::Main_ExportSelectedTracksTitle),
+                                             tr (TextKey::Main_ExportSelectTracksPrompt),
                                              juce::MessageBoxIconType::NoIcon);
         window->addCustomComponent (new StemTrackSelector (names));
-        window->addButton ("Export", 1);
-        window->addButton ("Cancel", 0);
+        window->addButton (tr (TextKey::Main_ExportButton), 1);
+        window->addButton (tr (TextKey::Common_Cancel), 0);
 
         juce::Component::SafePointer<MainComponent> safeSelf (this);
 
@@ -2284,7 +2294,7 @@ namespace rrs
 
                 if (selected.empty())
                 {
-                    safeSelf->showStatus ("No tracks selected for export.", true);
+                    safeSelf->showStatus (tr (TextKey::Main_NoTracksSelected), true);
                     return;
                 }
 
@@ -2301,7 +2311,7 @@ namespace rrs
                             : defaultDir;
 
         auto chooser = std::make_shared<juce::FileChooser> (
-            "Export stems (choose a folder)",
+            tr (TextKey::Main_ExportStemsFolderTitle),
             startDir, juce::String());
 
         chooser->launchAsync (juce::FileBrowserComponent::openMode
@@ -2325,7 +2335,7 @@ namespace rrs
                                   stemsExportTransportState = session.captureTransportForOfflineRender();
 
                                   refreshTransportUi();
-                                  showStatus ("Exporting stems (per-track + master, 24-bit WAV)...");
+                                  showStatus (tr (TextKey::Main_ExportingStemsStatus));
 
                                   juce::Component::SafePointer<MainComponent> safe (this);
 
@@ -2358,21 +2368,23 @@ namespace rrs
                                           self->refreshTransportUi();
 
                                           if (success)
-                                              self->showStatus ("Exported " + juce::String (numFiles)
-                                                                + " stems to " + resultDirectory.getFullPathName());
+                                              self->showStatus (tr (TextKey::Main_ExportedStems,
+                                                                    { { "n", juce::String (numFiles) },
+                                                                      { "path", resultDirectory.getFullPathName() } }));
                                           else
-                                              self->showStatus ("Stems export failed: " + error, true);
+                                              self->showStatus (tr (TextKey::Main_StemsFailed,
+                                                                    { { "error", error } }), true);
                                       },
                                       /*includeMaster*/ true,
                                       selectedTracks);
 
                                   if (stemsHandle != nullptr)
                                   {
-                                      auto* progress = new juce::AlertWindow ("Exporting stems",
-                                                                             "Writing per-track stems...",
+                                      auto* progress = new juce::AlertWindow (tr (TextKey::Main_ExportingStemsTitle),
+                                                                             tr (TextKey::Marker_WritingStems),
                                                                              juce::MessageBoxIconType::NoIcon);
                                       progress->addCustomComponent (new juce::ProgressBar (stemsProgressValue));
-                                      progress->addButton ("Cancel", 0);
+                                      progress->addButton (tr (TextKey::Common_Cancel), 0);
 
                                       juce::Component::SafePointer<MainComponent> safeProgress (this);
                                       progress->enterModalState (true,
@@ -2419,47 +2431,88 @@ namespace rrs
     //==============================================================================
     void MainComponent::showAbout()
     {
-        juce::String message;
-        message << "raw-radio-studio " << RAW_RADIO_STUDIO_VERSION << "\n"
-                << "JUCE " << JUCE_MAJOR_VERSION << '.' << JUCE_MINOR_VERSION << '.' << JUCE_BUILDNUMBER
-                << ", Tracktion Engine " << RAW_RADIO_STUDIO_TRACKTION_VERSION << "\n\n"
-                << "A free, open-source (AGPLv3) tracking-first DAW.\n\n"
-                << "Combines Tracktion Engine (GPLv3-or-later) and JUCE (AGPLv3) under AGPLv3 "
-                << "via GPLv3 section 13. See the NOTICE and LICENSES/ files in the repository.\n\n"
-                << "Contributions use the Developer Certificate of Origin (DCO); no CLA.\n\n"
-                << "Projects are stored in:\n" << paths::projectsDirectory().getFullPathName();
+        const auto juceVersion = juce::String (JUCE_MAJOR_VERSION) + "."
+                                 + juce::String (JUCE_MINOR_VERSION) + "."
+                                 + juce::String (JUCE_BUILDNUMBER);
+        const auto message = tr (TextKey::Main_AboutText,
+                                 { { "version", juce::String (RAW_RADIO_STUDIO_VERSION) },
+                                   { "juce", juceVersion },
+                                   { "tracktion", juce::String (RAW_RADIO_STUDIO_TRACKTION_VERSION) },
+                                   { "projects", paths::projectsDirectory().getFullPathName() } });
 
         juce::NativeMessageBox::showAsync (juce::MessageBoxOptions()
                                                .withIconType (juce::MessageBoxIconType::InfoIcon)
-                                               .withTitle ("About raw-radio-studio")
+                                               .withTitle (tr (TextKey::Main_AboutTitle))
                                                .withMessage (message)
-                                               .withButton ("Close"),
+                                               .withButton (tr (TextKey::Common_Close)),
                                            nullptr);
     }
 
     void MainComponent::showSettings()
     {
-        juce::AlertWindow window ("Settings",
-                                  "Autosave interval in seconds (0 disables autosave):\n\n"
-                                  "Projects are stored in:\n"
-                                      + paths::projectsDirectory().getFullPathName(),
+        juce::AlertWindow window (tr (TextKey::Common_Settings),
+                                  tr (TextKey::Main_SettingsAutosaveText,
+                                      { { "path", paths::projectsDirectory().getFullPathName() } }),
                                   juce::MessageBoxIconType::NoIcon);
         window.addTextEditor ("autosave", juce::String (session.getAutosaveIntervalSeconds()));
-        window.addButton ("OK", 1);
-        window.addButton ("Cancel", 0);
+
+        // P0.5: Language selector — System (localised) / English / Русский. The
+        // choice is written to the app PropertiesFile only and takes effect after
+        // a restart (live retranslate is out of scope).
+        const juce::StringArray languageItems { tr (TextKey::Main_LanguageSystem),
+                                                tr (TextKey::Main_LanguageEnglish),
+                                                tr (TextKey::Main_LanguageRussian) };
+        window.addComboBox ("language", languageItems, tr (TextKey::Main_LanguageLabel));
+
+        if (auto* box = window.getComboBoxComponent ("language"))
+        {
+            const int current = languageSetting == LanguageSetting::En ? 1
+                              : (languageSetting == LanguageSetting::Ru ? 2 : 0);
+            box->setSelectedItemIndex (current, juce::dontSendNotification);
+        }
+
+        window.addButton (tr (TextKey::Common_Ok), 1);
+        window.addButton (tr (TextKey::Common_Cancel), 0);
 
         if (window.runModalLoop() == 1)
         {
             const auto seconds = juce::jmax (0, window.getTextEditorContents ("autosave").getIntValue());
             session.setAutosaveIntervalSeconds (seconds);
 
+            LanguageSetting selectedSetting = languageSetting;
+
+            if (auto* box = window.getComboBoxComponent ("language"))
+            {
+                switch (box->getSelectedItemIndex())
+                {
+                    case 1:  selectedSetting = LanguageSetting::En; break;
+                    case 2:  selectedSetting = LanguageSetting::Ru; break;
+                    default: selectedSetting = LanguageSetting::System; break;
+                }
+            }
+
+            const bool languageChanged = selectedSetting != languageSetting;
+            languageSetting = selectedSetting;
+
             if (settings != nullptr)
             {
                 settings->setValue ("autosaveSeconds", seconds);
+                settings->setValue (languageSettingKey, languageSettingToString (languageSetting));
                 settings->saveIfNeeded();
             }
 
-            showStatus ("Autosave interval: " + juce::String (seconds) + " s");
+            showStatus (tr (TextKey::Main_AutosaveIntervalStatus,
+                            { { "n", juce::String (seconds) } }));
+
+            if (languageChanged)
+                juce::NativeMessageBox::showAsync (
+                    juce::MessageBoxOptions()
+                        .withIconType (juce::MessageBoxIconType::InfoIcon)
+                        .withTitle (tr (TextKey::Main_LanguageLabel))
+                        .withMessage (tr (TextKey::Main_LanguageRestartPrompt))
+                        .withButton (tr (TextKey::Common_Ok)),
+                    nullptr);
+
             refreshTransportUi();
         }
     }
@@ -2474,6 +2527,14 @@ namespace rrs
         options.osxLibrarySubFolder = "Application Support";
 
         settings = std::make_unique<juce::PropertiesFile> (options);
+
+        // P0.5: `ui.language` (app file only) — explicit En/Ru wins, System reads
+        // the OS locale. Resolved before the UI is built (the delegating ctor
+        // already did this before member construction; re-reading here keeps
+        // loadSettings the single documented owner of the setting).
+        languageSetting = parseLanguageSetting (settings->getValue (languageSettingKey));
+        setCurrentLanguage (resolveLanguage (languageSetting, juce::SystemStats::getUserLanguage()));
+
         settingsStorage = std::make_unique<SettingsStorage> (*settings);
         lastDirectories = std::make_unique<LastDirectoryStore> (*settingsStorage);
 
@@ -2545,29 +2606,27 @@ namespace rrs
         // present. A leftover temp version can also survive a *clean* exit (it
         // is written by autosave and only consumed by the next save), so use
         // neutral wording in that case rather than accusing the app of crashing.
-        if (info.uncleanShutdown)
-            message << "The previous session did not close cleanly.\n\n";
-        else
-            message << "An unsaved version of the session was found.\n\n";
+        message << tr (info.uncleanShutdown ? TextKey::Recovery_UncleanClose
+                                            : TextKey::Recovery_UnsavedFound);
 
         if (info.hasTempEdit)
-            message << "- An autosaved version of the session is available.\n";
+            message << tr (TextKey::Recovery_AutosaveAvailable);
 
         if (! info.candidateRecordings.isEmpty())
-            message << "- " << info.candidateRecordings.size()
-                    << " recorded file(s) from the previous run are present.\n";
+            message << tr (TextKey::Recovery_Recordings,
+                           { { "n", juce::String (info.candidateRecordings.size()) } });
 
-        message << "\nRestore the session, or discard the recovered changes?";
+        message << tr (TextKey::RecoveryPrompt);
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
         juce::NativeMessageBox::showAsync (
             juce::MessageBoxOptions()
                 .withIconType (juce::MessageBoxIconType::WarningIcon)
-                .withTitle ("Session recovery")
+                .withTitle (tr (TextKey::Recovery_Title))
                 .withMessage (message)
-                .withButton ("Restore")
-                .withButton ("Discard"),
+                .withButton (tr (TextKey::Recovery_Restore))
+                .withButton (tr (TextKey::Main_Discard)),
             [safe, info, lastSession] (int result)
             {
                 auto* self = safe.getComponent();
@@ -2593,8 +2652,7 @@ namespace rrs
                     // could not be applied, say so (the last saved session is
                     // what was opened above).
                     if (restoreFailed)
-                        self->showStatus ("Could not restore the autosaved version; "
-                                          "opened the last saved session.", true);
+                        self->showStatus (tr (TextKey::Recovery_RestoreFailed), true);
 
                     const auto recovered = self->session.importOrphanedRecordings();
                     const auto report = self->session.getLastRecordingRecovery();
@@ -2604,10 +2662,12 @@ namespace rrs
                     // simply mean a crash before any audio reached disk).
                     if (report.imported > 0 || ! report.skippedFiles.isEmpty())
                     {
-                        juce::String recoveryMessage = "Recovery: " + report.summary() + ".";
+                        auto recoveryMessage = tr (TextKey::Recovery_Summary,
+                                                   { { "summary", report.summary() } });
 
                         if (! report.skippedFiles.isEmpty())
-                            recoveryMessage << " Skipped: " << report.skippedFiles.joinIntoString ("; ");
+                            recoveryMessage << tr (TextKey::Recovery_SkippedPrefix)
+                                            << report.skippedFiles.joinIntoString ("; ");
 
                         std::cout << "[recovery] " << recoveryMessage << std::endl;
                         self->showStatus (recoveryMessage, ! report.skippedFiles.isEmpty());
@@ -2692,9 +2752,10 @@ namespace rrs
         liveThumbnails.clear();
         preloadClipThumbnails();
 
-        titleLabel.setText ("raw-radio-studio   -   "
-                                + (sessionProvenanceTitle.isNotEmpty() ? sessionProvenanceTitle
-                                                                       : session.getSessionName()),
+        titleLabel.setText (tr (TextKey::Main_TitleWithName,
+                                { { "name", sessionProvenanceTitle.isNotEmpty()
+                                                    ? sessionProvenanceTitle
+                                                    : session.getSessionName() } }),
                             juce::dontSendNotification);
 
         if (settings != nullptr)
@@ -2732,15 +2793,18 @@ namespace rrs
             shownWarningSessionSerial = session.getSessionSerial();
 
             if (replacedSaveError.isNotEmpty())
-                showStickyStatus ("Session opened, but the previous one: " + replacedSaveError);
+                showStickyStatus (tr (TextKey::Main_SessionOpenedButPrevious,
+                                      { { "reason", replacedSaveError } }));
             else if (! resolution.missing.isEmpty())
-                showStatus (juce::String (resolution.missing.size())
-                                + " clip(s) have no audio file, e.g. " + resolution.missing[0],
+                showStatus (tr (TextKey::Main_ClipsMissingAudio,
+                                { { "n", juce::String (resolution.missing.size()) },
+                                  { "e", resolution.missing[0] } }),
                             true);
             else if (session.getLastError().isNotEmpty())
                 showStatus (session.getLastError(), true);
             else
-                showStatus ("Session: " + session.getEditFile().getFullPathName());
+                showStatus (tr (TextKey::Main_SessionOpened,
+                                { { "path", session.getEditFile().getFullPathName() } }));
         }
 
         // The Inputs/Tracks panel reads the NEW session's model: rebuild it on every
@@ -2853,9 +2917,9 @@ namespace rrs
             juce::NativeMessageBox::showAsync (
                 juce::MessageBoxOptions()
                     .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle ("Recording stopped: audio device lost")
+                    .withTitle (tr (TextKey::Main_RecordingLostTitle))
                     .withMessage (recordhud::deviceLostAlertText (state))
-                    .withButton ("OK"),
+                    .withButton (tr (TextKey::Common_Ok)),
                 nullptr);
         }
     }
@@ -2971,13 +3035,13 @@ namespace rrs
     void MainComponent::showHeightPresetMenu()
     {
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Track height");
-        menu.addItem (1, "Compact  -  56 px", true, trackHeightPreset == 0);
-        menu.addItem (2, "Normal  -  72 px", true, trackHeightPreset == 1);
-        menu.addItem (3, "Large  -  96 px", true, trackHeightPreset == 2);
+        menu.addSectionHeader (tr (TextKey::Main_TrackHeightHeader));
+        menu.addItem (1, tr (TextKey::Main_HeightCompact), true, trackHeightPreset == 0);
+        menu.addItem (2, tr (TextKey::Main_HeightNormal), true, trackHeightPreset == 1);
+        menu.addItem (3, tr (TextKey::Main_HeightLarge), true, trackHeightPreset == 2);
         menu.addSeparator();
-        menu.addSectionHeader ("Layout");
-        menu.addItem (4, "Show meter panel", true, showMeterPanel);
+        menu.addSectionHeader (tr (TextKey::Main_LayoutHeader));
+        menu.addItem (4, tr (TextKey::Main_ShowMeterPanel), true, showMeterPanel);
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
@@ -3012,11 +3076,11 @@ namespace rrs
     void MainComponent::showWaveformMenu()
     {
         juce::PopupMenu menu;
-        menu.addSectionHeader ("Clip waveform");
-        menu.addItem (1, "Scale: linear", true, waveformScale == clipwave::WaveformScale::linear);
-        menu.addItem (2, "Scale: dB (perceptual)", true, waveformScale == clipwave::WaveformScale::decibel);
+        menu.addSectionHeader (tr (TextKey::Main_WaveformHeader));
+        menu.addItem (1, tr (TextKey::Main_ScaleLinear), true, waveformScale == clipwave::WaveformScale::linear);
+        menu.addItem (2, tr (TextKey::Main_ScaleDb), true, waveformScale == clipwave::WaveformScale::decibel);
         menu.addSeparator();
-        menu.addItem (3, "Normalise peaks (view only)", true, waveformNormalise);
+        menu.addItem (3, tr (TextKey::Main_NormalisePeaks), true, waveformNormalise);
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
@@ -3065,25 +3129,28 @@ namespace rrs
 
         // Show the *effective* lane height (what the lanes actually get), not just
         // the preset - with the 56 px floor + scroll they can differ.
-        juce::String text;
-        text << "Lane height: " << laneHeight << " px\n"
-             << numTracks << (numTracks == 1 ? " track" : " tracks");
+        auto text = numTracks == 1
+                        ? tr (TextKey::Main_ChannelsSummaryOne,
+                              { { "h", juce::String (laneHeight) },
+                                { "n", juce::String (numTracks) } })
+                        : tr (TextKey::Main_ChannelsSummaryMany,
+                              { { "h", juce::String (laneHeight) },
+                                { "n", juce::String (numTracks) } });
 
         if (track_lane::needsScroll (trackLaneArea.getHeight(), numTracks, laneHeight))
-            text << " - scroll";
+            text << tr (TextKey::Main_ScrollSuffix);
 
         return text;
     }
 
     juce::String MainComponent::statusText() const
     {
-        juce::String text;
-        text << "Tracks: " << session.getNumAudioTracks()
-             << " - Active inputs: " << audio.getNumActiveInputChannels() << "\n"
-             << "Buffer " << audio.getCurrentBufferSize() << " - "
-             << juce::String ((int) audio.getCurrentSampleRate()) << " Hz\n"
-             << "Latency ~" << juce::String (audio.getEstimatedRoundTripLatencyMs(), 1) << " ms";
-        return text;
+        return tr (TextKey::Main_StatusText,
+                   { { "tracks", juce::String (session.getNumAudioTracks()) },
+                     { "inputs", juce::String (audio.getNumActiveInputChannels()) },
+                     { "buffer", juce::String (audio.getCurrentBufferSize()) },
+                     { "rate", juce::String ((int) audio.getCurrentSampleRate()) },
+                     { "lat", juce::String (audio.getEstimatedRoundTripLatencyMs(), 1) } });
     }
 
     void MainComponent::persistUiState()
@@ -3096,6 +3163,7 @@ namespace rrs
         settings->setValue ("ui.sidebarSections", sidebar::encodeSections (sidebarPanel.getSections()));
         settings->setValue ("ui.trackHeightPreset", trackHeightPreset);
         settings->setValue ("ui.mixerCollapsed", mixerPanel.isCollapsed());
+        settings->setValue (languageSettingKey, languageSettingToString (languageSetting));
         settings->setValue ("ui.waveformScale", clipwave::waveformScaleToString (waveformScale));
         settings->setValue ("ui.waveformNormalise",
                            clipwave::waveformNormaliseToString (waveformNormalise));
@@ -3334,7 +3402,7 @@ namespace rrs
                 {
                     g.setColour (brand::textSecondary);
                     g.setFont (brand::uiRegular (13.0f));
-                    g.drawText ("No session loaded", lanes, juce::Justification::centred);
+                    g.drawText (tr (TextKey::Main_NoSessionLoaded), lanes, juce::Justification::centred);
                 }
 
                 // Lane rects are kept up to date by rebuildTrackLaneRects() on
@@ -3546,7 +3614,7 @@ namespace rrs
                             {
                                 g.setColour (brand::textPrimary);
                                 g.setFont (brand::uiRegular (10.0f));
-                                g.drawText ((clip.isLooping ? juce::String ("[loop] ") : juce::String())
+                                g.drawText ((clip.isLooping ? tr (TextKey::Main_LoopPrefix) : juce::String())
                                                 + clip.name,
                                             r.reduced (6, 0), juce::Justification::centredLeft);
                             }
@@ -3610,7 +3678,8 @@ namespace rrs
                     // legible on top of the clip that now fills the lane. A faint
                     // backdrop keeps it readable over a bright clip.
                     {
-                        const auto nameText = track->getName() + (armed ? "   [ARMED]" : "");
+                        const auto nameText = track->getName()
+                              + (armed ? tr (TextKey::Main_ArmedSuffix) : juce::String());
                         g.setFont (brand::uiMedium (13.0f));
 
                         const auto nameWidth = juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(),
@@ -3641,7 +3710,7 @@ namespace rrs
             {
                 g.setColour (brand::textSecondary);
                 g.setFont (brand::uiRegular (13.0f));
-                g.drawText ("No session loaded", lanes, juce::Justification::centred);
+                g.drawText (tr (TextKey::Main_NoSessionLoaded), lanes, juce::Justification::centred);
             }
 
             // cm markers/regions: a translucent band for a region plus a full-height
@@ -4020,7 +4089,7 @@ namespace rrs
         if (! session.isRecording() && timelineView.followPlayhead)
         {
             timelineView.followPlayhead = false;
-            showStatus ("Timeline follow: OFF - press F to re-enable.");
+            showStatus (tr (TextKey::Main_TimelineFollowOffF));
         }
 
         // Persist ONCE per discrete action: this is the single place every manual view
@@ -4329,7 +4398,7 @@ namespace rrs
 
         if (numTracks <= 0)
         {
-            showStatus ("Add a track before editing FX.", true);
+            showStatus (tr (TextKey::Main_AddTrackBeforeFx), true);
             return;
         }
 
@@ -4572,7 +4641,7 @@ namespace rrs
         }
 
         if (changed)
-            showStatus ("Clip edited.");
+            showStatus (tr (TextKey::Main_ClipEdited));
         else if (mode != ClipDragMode::none && ! session.getLastError().isEmpty())
             showStatus (session.getLastError(), true);
 
@@ -4678,7 +4747,7 @@ namespace rrs
             // (legitimately) following the head.
             if (intent == timeline_view::WheelIntent::pan && wasFollowing
                 && ! session.isRecording())
-                showStatus ("Timeline follow: OFF (manual pan) - press F to re-enable.");
+                showStatus (tr (TextKey::Main_TimelineFollowOffPan));
 
             repaint();
             return;
@@ -4806,8 +4875,7 @@ namespace rrs
 
                 // Discoverability hint (owner: "how do I delete the backing
                 // track?"): name both delete paths while a clip is selected.
-                showStatus ("Clip selected. Drag to move/trim (hold Alt to disable snapping). "
-                            "Delete removes this clip; Remove track removes the whole track.");
+                showStatus (tr (TextKey::Main_ClipSelected));
 
                 const auto info = clipInfoFor (index, clipIndex);
                 const auto mouseSeconds = Timeline::timeForX (e.getPosition().x,
@@ -4860,8 +4928,8 @@ namespace rrs
 
                 if (liveRect.contains (e.getPosition()))
                 {
-                    showStatus (session.getTrackName (index)
-                                + " is recording - the take keeps running. Click the arm control to stop it.");
+                    showStatus (tr (TextKey::Main_TakeKeepsRunning,
+                                    { { "name", session.getTrackName (index) } }));
                     return;
                 }
             }
@@ -4870,15 +4938,16 @@ namespace rrs
             // only imported/backing tracks are playback-only.
             if (! inputTrackIndexCache.contains (index) && ! session.isMidiTrack (index))
             {
-                showStatus (session.getTrackName (index)
-                            + " selected (backing track, playback only). Remove track (trash) removes it.");
+                showStatus (tr (TextKey::Main_BackingTrackSelected,
+                                { { "name", session.getTrackName (index) } }));
                 return;
             }
 
             const auto nowArmed = ! session.isTrackArmed (index);
 
             if (session.setTrackArmed (index, nowArmed))
-                showStatus ((nowArmed ? "Armed: " : "Disarmed: ") + session.getTrackName (index));
+                showStatus (tr (nowArmed ? TextKey::Main_ArmedStatus : TextKey::Main_DisarmedStatus,
+                                { { "name", session.getTrackName (index) } }));
             else
                 showStatus (session.getLastError(), true);
 
@@ -5205,7 +5274,7 @@ namespace rrs
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
             repaint();
-            showStatus ("Timeline: fit whole session.");
+            showStatus (tr (TextKey::Main_TimelineFit));
             return true;
         }
         else if (code == 'Z')
@@ -5215,7 +5284,7 @@ namespace rrs
 
             if (! session.hasSelection())
             {
-                showStatus ("Zoom to selection: make a time selection first.", true);
+                showStatus (tr (TextKey::Main_ZoomSelectFirst), true);
                 return true;
             }
 
@@ -5226,7 +5295,7 @@ namespace rrs
             timelineViewInitialised = true;
             noteUserTimelineViewChange();
             repaint();
-            showStatus ("Timeline: zoomed to the selection.");
+            showStatus (tr (TextKey::Main_TimelineZoomed));
             return true;
         }
         else if (code == 'F')
@@ -5237,9 +5306,8 @@ namespace rrs
             timelineView.followPlayhead = ! timelineView.followPlayhead;
             persistTimelineView();
             repaint();
-            showStatus (timelineView.followPlayhead
-                            ? "Timeline follow: ON (playhead keeps the view moving)."
-                            : "Timeline follow: OFF (the view stays put).");
+            showStatus (timelineView.followPlayhead ? tr (TextKey::Main_TimelineFollowOn)
+                                                    : tr (TextKey::Main_TimelineFollowOff));
             return true;
         }
 
@@ -5390,20 +5458,22 @@ namespace rrs
 
         if (! juce::isPositiveAndBelow (index, session.getNumAudioTracks()))
         {
-            showStatus ("Point at a track lane, then press A to arm/disarm it.");
+            showStatus (tr (TextKey::Main_PointAtLaneArm));
             return;
         }
 
         if (! inputTrackIndexCache.contains (index) && ! session.isMidiTrack (index))
         {
-            showStatus (session.getTrackName (index) + " is a playback-only track (cannot be armed).");
+            showStatus (tr (TextKey::Main_PlaybackOnlyCannotArm,
+                            { { "name", session.getTrackName (index) } }));
             return;
         }
 
         const auto nowArmed = ! session.isTrackArmed (index);
 
         if (session.setTrackArmed (index, nowArmed))
-            showStatus ((nowArmed ? "Armed: " : "Disarmed: ") + session.getTrackName (index));
+            showStatus (tr (nowArmed ? TextKey::Main_ArmedStatus : TextKey::Main_DisarmedStatus,
+                            { { "name", session.getTrackName (index) } }));
         else
             showStatus (session.getLastError(), true);
 
@@ -5446,7 +5516,7 @@ namespace rrs
                     if (problem.isNotEmpty())
                         showStatus (problem, true);
                     else if (isInput && ! inputAssigned)
-                        showStatus ("No input assigned. Click the input chip to choose a channel.", true);
+                        showStatus (tr (TextKey::Main_NoInputAssignedStatus), true);
                     else
                         selectTrack (trackIndex);
 
@@ -5454,8 +5524,9 @@ namespace rrs
                 }
 
                 if (session.setTrackArmed (trackIndex, ! session.isTrackArmed (trackIndex)))
-                    showStatus ((session.isTrackArmed (trackIndex) ? "Armed: " : "Disarmed: ")
-                                    + session.getTrackName (trackIndex));
+                    showStatus (tr (session.isTrackArmed (trackIndex) ? TextKey::Main_ArmedStatus
+                                                                      : TextKey::Main_DisarmedStatus,
+                                    { { "name", session.getTrackName (trackIndex) } }));
                 else
                     showStatus (session.getLastError(), true);
 
@@ -5542,15 +5613,16 @@ namespace rrs
         const auto items = session.getInputChannelMenu (trackIndex);
 
         juce::PopupMenu menu;
-        menu.addSectionHeader ("IN for TRK " + juce::String (trackIndex + 1) + " \""
-                               + session.getTrackName (trackIndex) + "\"");
-        menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
+        menu.addSectionHeader (tr (TextKey::Mixer_InputMenuSection,
+                                   { { "n", juce::String (trackIndex + 1) },
+                                     { "name", session.getTrackName (trackIndex) } }));
+        menu.addSubMenu (tr (TextKey::InputMenu_Channel), rrs::input_menu::buildChannelMenu (
                                        items, mapping.firstChannel,
                                        mapping.layout != InputLayout::None,
                                        [this] (int index) { return session.getTrackName (index); }));
-        menu.addSubMenu ("Layout", rrs::input_menu::buildLayoutMenu (
+        menu.addSubMenu (tr (TextKey::InputMenu_Layout), rrs::input_menu::buildLayoutMenu (
                                       mapping.layout, layoutAvailabilityFor (session, trackIndex),
-                                      "taken by another track"));
+                                      tr (TextKey::InputMenu_TakenByAnother)));
 
         juce::Component::SafePointer<MainComponent> safe (this);
 
@@ -5570,8 +5642,8 @@ namespace rrs
         // RT-9: a track whose take is rolling must not be dropped mid-record.
         if (session.isTrackRecording (index))
         {
-            showStatus ("Cannot remove \"" + session.getTrackName (index)
-                            + "\" while it is recording. Stop the take first.",
+            showStatus (tr (TextKey::Main_CannotRemoveRecording,
+                            { { "name", session.getTrackName (index) } }),
                         true);
             return;
         }
@@ -5585,7 +5657,8 @@ namespace rrs
         }
 
         selectClip (-1, -1); // the removed track's selection is gone
-        showStatus ("Removed TRK " + juce::String (index + 1) + " \"" + name + "\"");
+        showStatus (tr (TextKey::Main_RemovedTrack,
+                        { { "n", juce::String (index + 1) }, { "name", name } }));
 
         // The model shrank with the engine track (Session reconciles it); the panel
         // rebuilds from that model, so a removed track cannot linger as a phantom row.
@@ -5617,12 +5690,12 @@ namespace rrs
             const bool recording = session.isTrackRecording (trackIndex);
             const bool canRemove = ! lastTrack && ! recording;
 
-            auto label = juce::String ("Remove track (Cmd/Ctrl+Delete)");
+            auto label = tr (TextKey::Main_RemoveTrackMenu);
 
             if (lastTrack)
-                label += "  - the last track cannot be removed";
+                label += tr (TextKey::Main_RemoveTrackLastSuffix);
             else if (recording)
-                label += "  - it is recording";
+                label += tr (TextKey::Main_RemoveTrackRecordingSuffix);
 
             menu.addItem (1, label, canRemove);
         }
@@ -5631,13 +5704,13 @@ namespace rrs
         if (isInput)
         {
             menu.addSeparator();
-            menu.addSubMenu ("Assign input", rrs::input_menu::buildChannelMenu (
+            menu.addSubMenu (tr (TextKey::Main_AssignInput), rrs::input_menu::buildChannelMenu (
                                                  items, mapping.firstChannel,
                                                  mapping.layout != InputLayout::None,
                                                  [this] (int index) { return session.getTrackName (index); }));
-            menu.addSubMenu ("Layout", rrs::input_menu::buildLayoutMenu (
+            menu.addSubMenu (tr (TextKey::InputMenu_Layout), rrs::input_menu::buildLayoutMenu (
                                            mapping.layout, layoutAvailabilityFor (session, trackIndex),
-                                           "taken by another track"));
+                                           tr (TextKey::InputMenu_TakenByAnother)));
         }
 
         juce::Component::SafePointer<MainComponent> safe (this);
@@ -5843,7 +5916,7 @@ namespace rrs
                 // Valid unassigned state: suggest assignment (not an error).
                 g.setColour (brand::textTertiary);
                 g.setFont (brand::uiMedium (9.0f));
-                g.drawText ("No input", r.input, juce::Justification::centred);
+                g.drawText (tr (TextKey::Mixer_NoInput), r.input, juce::Justification::centred);
             }
             else
             {
@@ -6114,11 +6187,12 @@ namespace rrs
         const auto playhead = session.getPositionSeconds();
 
         if (! session.splitClip (selectedTrackIndex, selectedClipIndex, playhead))
-            showStatus (session.getLastError().isNotEmpty() ? session.getLastError()
-                                                           : "Move the playhead inside the clip to split it.",
+            showStatus (session.getLastError().isNotEmpty()
+                            ? session.getLastError()
+                            : tr (TextKey::Main_MovePlayheadToSplit),
                         session.getLastError().isNotEmpty());
         else
-            showStatus ("Split clip at " + formatTime (playhead) + ".");
+            showStatus (tr (TextKey::Main_SplitClipAt, { { "time", formatTime (playhead) } }));
 
         selectClip (-1, -1);
         refreshTransportUi();
@@ -6146,7 +6220,7 @@ namespace rrs
             // clip delete. The user removes it explicitly when ready.
             selectedClipIndex = -1;
             selectedTrackIndex = track;
-            showStatus ("Deleted clip. Remove track (trash) removes the now-empty track.");
+            showStatus (tr (TextKey::Main_DeletedClip));
         }
         else
         {
@@ -6173,7 +6247,7 @@ namespace rrs
         if (newIndex >= 0)
         {
             selectClip (selectedTrackIndex, newIndex);
-            showStatus ("Duplicated clip.");
+            showStatus (tr (TextKey::Main_DuplicatedClip));
         }
         else
         {
@@ -6198,7 +6272,7 @@ namespace rrs
         const int loops = info.isLooping ? 0 : 2; // toggle between off and x2
 
         if (session.setClipLoop (selectedTrackIndex, selectedClipIndex, loops))
-            showStatus (loops > 1 ? "Looped clip x2." : "Looping disabled.");
+            showStatus (loops > 1 ? tr (TextKey::Main_LoopedClip) : tr (TextKey::Main_LoopDisabled));
         else
             showStatus (session.getLastError(), true);
 
@@ -6217,10 +6291,11 @@ namespace rrs
             return;
 
         if (session.crossfadeClipWithNext (selectedTrackIndex, selectedClipIndex, 0.05))
-            showStatus ("Crossfaded clip with the next clip (50 ms).");
+            showStatus (tr (TextKey::Main_CrossfadedClip));
         else
-            showStatus (session.getLastError().isNotEmpty() ? session.getLastError()
-                                                           : "No adjacent clip to crossfade with.",
+            showStatus (session.getLastError().isNotEmpty()
+                            ? session.getLastError()
+                            : tr (TextKey::Main_NoAdjacentClip),
                         true);
 
         refreshTransportUi();
@@ -6239,14 +6314,14 @@ namespace rrs
 
         if (! session.hasSelection())
         {
-            showStatus ("Select a region on the ruler first; the clip stretches to the region length.", true);
+            showStatus (tr (TextKey::Main_SelectRegionForStretch), true);
             return;
         }
 
         const auto target = session.getSelectionEndSeconds() - session.getSelectionStartSeconds();
 
         if (session.stretchClipToDuration (selectedTrackIndex, selectedClipIndex, target))
-            showStatus ("Time-stretched clip to " + juce::String (target, 3) + " s.");
+            showStatus (tr (TextKey::Main_TimeStretched, { { "s", juce::String (target, 3) } }));
         else
             showStatus (session.getLastError(), true);
 
@@ -6265,7 +6340,7 @@ namespace rrs
         if (! session.undo())
             return false;
 
-        showStatus ("Undo.");
+        showStatus (tr (TextKey::Main_UndoDone));
         selectClip (-1, -1);
         refreshTransportUi();
         return true;
@@ -6282,7 +6357,7 @@ namespace rrs
         if (! session.redo())
             return false;
 
-        showStatus ("Redo.");
+        showStatus (tr (TextKey::Main_RedoDone));
         selectClip (-1, -1);
         refreshTransportUi();
         return true;

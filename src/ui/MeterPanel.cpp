@@ -6,6 +6,7 @@
 #include "BrandFonts.h"
 #include "MeterBallistics.h"
 #include "MixerStripMeter.h"
+#include "ui/UiText.h"
 
 #include "studio/Session.h"
 
@@ -26,7 +27,7 @@ namespace rrs
 
     MeterPanel::MeterPanel (Session& s) : session (s)
     {
-        collapseButton.setTooltip ("Collapse / expand the meters");
+        collapseButton.setTooltip (tr (TextKey::Meter_CollapseTooltip));
         collapseButton.onClick = [this]
         {
             setCollapsed (! collapsed, /*notify=*/true);
@@ -200,8 +201,10 @@ namespace rrs
         {
             g.setColour (brand::textSecondary);
             g.setFont (brand::monoRegular (10.0f));
-            g.drawText (juce::String ("LIM ") + juce::String (session.getMonitorLimiterCeilingDb(), 1)
-                            + " dB  GR " + juce::String (limiterGrDb, 1),
+            g.drawText (tr (TextKey::CompactMeters_Limiter)
+                            + juce::String (session.getMonitorLimiterCeilingDb(), 1)
+                            + " dB" + tr (TextKey::CompactMeters_Gr)
+                            + juce::String (limiterGrDb, 1),
                         summaryRow, juce::Justification::centredLeft);
         }
     }

@@ -19,6 +19,8 @@
 #include <juce_core/juce_core.h>
 #include <juce_graphics/juce_graphics.h>
 
+#include "ui/UiText.h"
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -185,7 +187,7 @@ namespace rrs::fxwin
                      + formatClipTime (endSeconds);
 
         if (isMidi)
-            label << "  (MIDI - no plugins)";
+            label << tr (TextKey::Fx_MidiNoPlugins);
 
         return label;
     }
@@ -202,7 +204,7 @@ namespace rrs::fxwin
     inline juce::String externalBadge (const juce::String& format, bool missing)
     {
         if (missing)
-            return "Missing";
+            return tr (TextKey::Fx_BadgeMissing);
 
         const auto f = format.trim().toUpperCase();
 
@@ -257,7 +259,7 @@ namespace rrs::fxwin
             e.index = (int) entries.size();
             e.typeId = b.typeId;
             e.label = b.displayName.isNotEmpty() ? b.displayName : b.typeId;
-            e.badge = "Built-in";
+            e.badge = tr (TextKey::Fx_BadgeBuiltIn);
             entries.push_back (std::move (e));
         }
 
@@ -292,10 +294,10 @@ namespace rrs::fxwin
     inline juce::String sourceHint (Source source, int trackIndex)
     {
         if (source == Source::Clip)
-            return "Effects on this clip apply only while it plays (max 5 plugins).";
+            return tr (TextKey::Fx_SourceHintClip);
 
-        return "Effects on TRK " + juce::String (juce::jmax (0, trackIndex) + 1)
-               + " apply to the whole track.";
+        return tr (TextKey::Fx_SourceHintTrack,
+                   { { "n", juce::String (juce::jmax (0, trackIndex) + 1) } });
     }
 
     inline juce::String chainCaption (Source source, int count,
@@ -304,9 +306,10 @@ namespace rrs::fxwin
         const auto n = juce::jmax (0, count);
 
         if (source == Source::Clip)
-            return "Chain (" + juce::String (n) + "/" + juce::String (limit) + ")";
+            return tr (TextKey::Fx_ChainCaptionClip,
+                       { { "n", juce::String (n) }, { "limit", juce::String (limit) } });
 
-        return "Chain (" + juce::String (n) + ")";
+        return tr (TextKey::Fx_ChainCaptionTrack, { { "n", juce::String (n) } });
     }
 
     inline juce::String counterText (int count)
@@ -316,8 +319,9 @@ namespace rrs::fxwin
 
     inline juce::String counterTooltip (int count)
     {
-        return juce::String (juce::jmax (0, count)) + " of " + juce::String (clipPluginLimit)
-               + " plugin slots used (built-in + VST)";
+        return tr (TextKey::Fx_CounterTooltip,
+                   { { "n", juce::String (juce::jmax (0, count)) },
+                     { "limit", juce::String (clipPluginLimit) } });
     }
 
     inline bool isAtClipLimit (int engineCount, int limit = clipPluginLimit) noexcept
@@ -334,13 +338,13 @@ namespace rrs::fxwin
 
     inline juce::String emptyChainTitle (Source source)
     {
-        return source == Source::Clip ? "No effects on this clip."
-                                      : "No effects on this track.";
+        return source == Source::Clip ? tr (TextKey::Fx_EmptyChainTitleClip)
+                                      : tr (TextKey::Fx_EmptyChainTitleTrack);
     }
 
     inline juce::String emptyChainBody()
     {
-        return "Add a built-in effect or a plugin below.";
+        return tr (TextKey::Fx_EmptyChainBody);
     }
 
     //==============================================================================
@@ -439,14 +443,14 @@ namespace rrs::fxwin
     {
         switch (state)
         {
-            case PanelState::NoSession:        return "No open session.";
-            case PanelState::NoTrack:          return "No track selected.";
-            case PanelState::NoAudioClips:     return "This track has no audio clips.";
+            case PanelState::NoSession:        return tr (TextKey::Common_NoOpenSession);
+            case PanelState::NoTrack:          return tr (TextKey::Fx_PanelNoTrack);
+            case PanelState::NoAudioClips:     return tr (TextKey::Fx_PanelNoAudioClips);
             case PanelState::EmptyChain:       return emptyChainTitle (source);
-            case PanelState::SeparateWindow:   return "Editor is open in a separate window.";
-            case PanelState::NoInWindowEditor: return "No in-window editor";
-            case PanelState::EditorError:      return "Could not create the plugin editor.";
-            case PanelState::Missing:          return "Plugin not found.";
+            case PanelState::SeparateWindow:   return tr (TextKey::Fx_PanelSeparateWindow);
+            case PanelState::NoInWindowEditor: return tr (TextKey::Fx_NoInWindowEditorTitle);
+            case PanelState::EditorError:      return tr (TextKey::Fx_EditorErrorTitle);
+            case PanelState::Missing:          return tr (TextKey::Fx_MissingTitle);
             case PanelState::Builtin:
             case PanelState::EmbeddedEditor:
             default:                           return {};
@@ -458,16 +462,16 @@ namespace rrs::fxwin
         switch (state)
         {
             case PanelState::NoAudioClips:
-                return "Clip effects can only be added to an audio clip.";
+                return tr (TextKey::Fx_NoAudioClipsBody);
 
             case PanelState::EmptyChain:
                 return emptyChainBody();
 
             case PanelState::NoInWindowEditor:
-                return "This plugin does not provide an editor window. Use \"Open in window\" to try the plugin's own window.";
+                return tr (TextKey::Fx_NoInWindowEditorBody);
 
             case PanelState::Missing:
-                return "The plugin file is missing or failed to load. Its saved state stays in the project; remove it from the chain if you do not need it.";
+                return tr (TextKey::Fx_MissingBody);
 
             case PanelState::NoSession:
             case PanelState::NoTrack:
@@ -491,10 +495,10 @@ namespace rrs::fxwin
     inline juce::String footerText (PanelState state)
     {
         if (state == PanelState::Builtin)
-            return "Drag = one undo step. Double-click or Reset = default.";
+            return tr (TextKey::Fx_FooterBuiltin);
 
         if (state == PanelState::EmbeddedEditor || state == PanelState::SeparateWindow)
-            return "Native editor - changes are saved with the project and are not undoable.";
+            return tr (TextKey::Fx_FooterNativeEditor);
 
         return {};
     }
@@ -590,21 +594,21 @@ namespace rrs::fxwin
                                            bool resolvedClipIsAudio)
     {
         if (! hasSession)
-            return "No open session.";
+            return tr (TextKey::Common_NoOpenSession);
 
         if (! target.valid)
-            return "No plugin target.";
+            return tr (TextKey::Fx_PickerTargetNoTarget);
 
         if (target.trackIndex < 0 || target.trackIndex >= numTracks)
-            return "No such track.";
+            return tr (TextKey::Fx_PickerTargetNoTrack);
 
         if (target.source == Source::Clip)
         {
             if (target.clipId.isEmpty())
-                return "No audio clip selected.";
+                return tr (TextKey::Fx_PickerTargetNoClip);
 
             if (resolvedClipIndex < 0 || ! resolvedClipIsAudio)
-                return "The clip no longer exists.";
+                return tr (TextKey::Fx_PickerTargetClipGone);
         }
 
         return {};
@@ -615,9 +619,10 @@ namespace rrs::fxwin
                                      const juce::String& clipName)
     {
         if (source == Source::Clip)
-            return "Add plugin - Clip \"" + clipName + "\"";
+            return tr (TextKey::Fx_PickerTitleClip, { { "name", clipName } });
 
-        auto text = "Add plugin - TRK " + juce::String (juce::jmax (0, trackIndex) + 1);
+        auto text = tr (TextKey::Fx_PickerTitleTrack,
+                        { { "n", juce::String (juce::jmax (0, trackIndex) + 1) } });
 
         if (trackName.isNotEmpty())
             text << " " << trackName;
@@ -627,17 +632,18 @@ namespace rrs::fxwin
 
     inline juce::String pickerEmptyText()
     {
-        return "No known plugins yet. Press Scan to search for plugins.";
+        return tr (TextKey::Fx_PickerEmpty);
     }
 
     inline juce::String pickerHint()
     {
-        return "Effects only; inserted at the end of the chain.";
+        return tr (TextKey::Fx_PickerHint);
     }
 
     inline juce::String scanningText (int knownCount)
     {
-        return "Scanning... " + juce::String (juce::jmax (0, knownCount)) + " plugins known";
+        return tr (TextKey::Fx_ScanningText,
+                   { { "n", juce::String (juce::jmax (0, knownCount)) } });
     }
 
     inline juce::String pickerItemLabel (const juce::String& vendor, const juce::String& name,
@@ -764,44 +770,46 @@ namespace rrs::fxwin
     /** Card title when the embedded editor is larger than the FX viewport. */
     inline juce::String editorTooLargeTitle (int width, int height)
     {
-        return "Editor " + juce::String (juce::jmax (0, width)) + "x"
-               + juce::String (juce::jmax (0, height)) + " does not fit";
+        return tr (TextKey::Fx_EditorTooLargeTitle,
+                   { { "w", juce::String (juce::jmax (0, width)) },
+                     { "h", juce::String (juce::jmax (0, height)) } });
     }
 
     inline juce::String editorTooLargeBody()
     {
-        return "Enlarge the FX window or use Open in window.";
+        return tr (TextKey::Fx_EditorTooLargeBody);
     }
 
     //==============================================================================
     // Status / notice strings
     inline juce::String removedStatus (const juce::String& label, const juce::String& undoKey)
     {
-        return "Removed " + label + ". Undo: " + undoKey + ".";
+        return tr (TextKey::Fx_RemovedStatus,
+                   { { "label", label }, { "key", undoKey } });
     }
 
     inline juce::String addedStatus (const juce::String& label)
     {
-        return "Added " + label + ".";
+        return tr (TextKey::Fx_AddedStatus, { { "label", label } });
     }
 
     inline juce::String clipGoneNotice()
     {
-        return "Clip no longer exists (split, deleted or moved). Switched to Track.";
+        return tr (TextKey::Fx_ClipGoneNotice);
     }
 
     inline juce::String clipLimitNotice()
     {
-        return "Clip is at the plugin limit (5).";
+        return tr (TextKey::Fx_ClipLimitNotice);
     }
 
     inline juce::String clipLimitTooltip()
     {
-        return "Clip limit reached: 5 plugins (built-in + VST)";
+        return tr (TextKey::Fx_ClipLimitTooltip);
     }
 
     inline juce::String busyText()
     {
-        return "Offline render in progress - editing locked";
+        return tr (TextKey::Fx_BusyText);
     }
 } // namespace rrs::fxwin

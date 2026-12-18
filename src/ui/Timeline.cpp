@@ -6,6 +6,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "ui/UiText.h"
 
 #include <cmath>
 
@@ -14,9 +15,7 @@ namespace rrs
     Timeline::Timeline (Session& sessionRef)
         : session (sessionRef)
     {
-        setTooltip ("Click or drag to move the playhead. Shift-drag to select a "
-                    "region, then use Export region. Drag a marker flag to move it, "
-                    "a region edge to resize it or a region body to move it.");
+        setTooltip (tr (TextKey::Timeline_Tooltip));
         // Esc must reach the ruler while a marker drag is open (it cancels the
         // gesture); every key the ruler does not use still bubbles to the
         // arrangement, so Space/F/Home keep working while the ruler has focus.
@@ -379,7 +378,7 @@ namespace rrs
         {
             g.setColour (brand::textTertiary);
             g.setFont (brand::uiRegular (11.0f));
-            g.drawText ("Timeline", bounds.reduced (10, 0), juce::Justification::centredLeft);
+            g.drawText (tr (TextKey::Timeline_Title), bounds.reduced (10, 0), juce::Justification::centredLeft);
             return;
         }
 

@@ -18,6 +18,7 @@
 
 #include "studio/Session.h"
 #include "ui/BrandButton.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -60,21 +61,21 @@ namespace rrs
         juce::ComboBox outputBox;
 
         juce::ComboBox submixBox;
-        BrandButton addSubmixButton { "New bus" };
-        BrandButton assignSubmixButton { "Assign" };
-        BrandButton unassignSubmixButton { "Unassign" };
+        BrandButton addSubmixButton { tr (TextKey::Routing_NewBus) };
+        BrandButton assignSubmixButton { tr (TextKey::Routing_Assign) };
+        BrandButton unassignSubmixButton { tr (TextKey::Routing_Unassign) };
 
         juce::ComboBox cueBox;
-        BrandButton addCueButton { "Add cue", BrandButton::Style::Primary };
-        BrandButton removeCueButton { "Remove cue" };
+        BrandButton addCueButton { tr (TextKey::Routing_AddCue), BrandButton::Style::Primary };
+        BrandButton removeCueButton { tr (TextKey::Routing_RemoveCue) };
         juce::ComboBox cueOutputBox;
 
-        BrandButton sendToggle { "Send", BrandButton::Style::Chip };
+        BrandButton sendToggle { tr (TextKey::Routing_SendChip), BrandButton::Style::Chip };
         juce::Slider sendSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
         juce::Label sendLabel;
 
         juce::Label statusLabel;
-        BrandButton closeButton { "Close" };
+        BrandButton closeButton { tr (TextKey::Common_Close) };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RoutingPanel)
     };

@@ -68,6 +68,8 @@
 #include "studio/GainStageHints.h"
 #include "studio/RoutingModel.h"
 #include "ui/InputMenuModel.h"
+#include "ui/UiText.h"
+#include "ui/UiLanguage.h"
 
 #include <vector>
 #include <array>
@@ -10694,4 +10696,336 @@ TEST_CASE ("fx window: missing plugin releases the editor attempt; picker target
     const auto missingClipTarget = makePickerTarget (Source::Clip, 1, "", -1, "Vocal", "");
     CHECK_FALSE (missingClipTarget.valid);
     CHECK (pickerTargetError (missingClipTarget, true, 3, -1, false) == "No plugin target.");
+}
+
+//==============================================================================
+// P0.5 — EN/RU UI localization catalog + language setting.
+namespace
+{
+    struct ScopedUiLanguage
+    {
+        explicit ScopedUiLanguage (rrs::UiLanguage language)
+            : previous (rrs::currentLanguage())
+        {
+            rrs::setCurrentLanguage (language);
+        }
+
+        ~ScopedUiLanguage() { rrs::setCurrentLanguage (previous); }
+
+        rrs::UiLanguage previous;
+    };
+
+    bool containsCyrillic (const juce::String& text)
+    {
+        for (auto c : text)
+            if (c >= 0x0400 && c <= 0x04FF)
+                return true;
+
+        return false;
+    }
+
+    bool allowedEnChar (juce::juce_wchar c)
+    {
+        return (c >= 0x20 && c <= 0x7E) || c == '\n' || c == '\t' || c == '\r';
+    }
+
+    bool onlyAllowedRuChars (const juce::String& text)
+    {
+        for (auto c : text)
+            if (! ((c >= 0x20 && c <= 0x7E) || c == '\n' || c == '\t' || c == '\r'
+                   || (c >= 0x0400 && c <= 0x04FF)))
+                return false;
+
+        return true;
+    }
+
+    std::vector<juce::String> placeholderNames (const juce::String& text)
+    {
+        std::vector<juce::String> names;
+        const auto utf8 = text.toRawUTF8();
+        const auto length = (int) text.length();
+
+        for (int i = 0; i < length; ++i)
+        {
+            if (text[i] != '{')
+                continue;
+
+            const auto close = text.indexOfChar (i + 1, '}');
+
+            if (close <= i + 1)
+                continue;
+
+            const auto name = text.substring (i + 1, close);
+            bool valid = name.isNotEmpty();
+
+            for (auto c : name)
+                if (! juce::CharacterFunctions::isLetterOrDigit (c) && c != '_')
+                    valid = false;
+
+            if (valid)
+                names.push_back (name);
+
+            i = close;
+        }
+
+        juce::ignoreUnused (utf8);
+        std::sort (names.begin(), names.end());
+        return names;
+    }
+
+    int textWidth (const juce::Font& font, const juce::String& text)
+    {
+        return juce::GlyphArrangement::getStringWidthInt (font, text);
+    }
+}
+
+TEST_CASE ("ui text: every key has non-empty EN and RU and matching placeholders")
+{
+    using namespace rrs;
+
+    auto check = [] (TextKey key)
+    {
+        const auto en = uiText (key, UiLanguage::En);
+        const auto ru = uiText (key, UiLanguage::Ru);
+        INFO ("EN: " << en.toStdString() << " RU: " << ru.toStdString());
+        CHECK (en.isNotEmpty());
+        CHECK (ru.isNotEmpty());
+        CHECK (placeholderNames (en) == placeholderNames (ru));
+
+        for (auto c : en)
+        {
+            CHECK (allowedEnChar (c));
+            CHECK (c <= 0x7E);
+        }
+    };
+
+#define RRS_TEST_KEY(name) check (TextKey::name);
+    RRS_UI_TEXT_KEYS(RRS_TEST_KEY)
+#undef RRS_TEST_KEY
+}
+
+TEST_CASE ("ui language: settings parse leniently and system resolves from the locale tag")
+{
+    using namespace rrs;
+
+    CHECK (parseLanguageSetting ("") == LanguageSetting::System);
+    CHECK (parseLanguageSetting ("   ") == LanguageSetting::System);
+    CHECK (parseLanguageSetting ("system") == LanguageSetting::System);
+    CHECK (parseLanguageSetting ("SYSTEM") == LanguageSetting::System);
+    CHECK (parseLanguageSetting ("garbage") == LanguageSetting::System);
+    CHECK (parseLanguageSetting ("en") == LanguageSetting::En);
+    CHECK (parseLanguageSetting (" EN ") == LanguageSetting::En);
+    CHECK (parseLanguageSetting ("ru") == LanguageSetting::Ru);
+    CHECK (parseLanguageSetting (" Ru ") == LanguageSetting::Ru);
+
+    CHECK (languageSettingToString (LanguageSetting::System) == "system");
+    CHECK (languageSettingToString (LanguageSetting::En) == "en");
+    CHECK (languageSettingToString (LanguageSetting::Ru) == "ru");
+    CHECK (parseLanguageSetting (languageSettingToString (LanguageSetting::Ru))
+           == LanguageSetting::Ru);
+
+    CHECK (resolveLanguage (LanguageSetting::System, "ru") == UiLanguage::Ru);
+    CHECK (resolveLanguage (LanguageSetting::System, "ru-RU") == UiLanguage::Ru);
+    CHECK (resolveLanguage (LanguageSetting::System, "ru_RU") == UiLanguage::Ru);
+    CHECK (resolveLanguage (LanguageSetting::System, "RU-ru") == UiLanguage::Ru);
+    CHECK (resolveLanguage (LanguageSetting::System, "en") == UiLanguage::En);
+    CHECK (resolveLanguage (LanguageSetting::System, "en-US") == UiLanguage::En);
+    CHECK (resolveLanguage (LanguageSetting::System, "de-DE") == UiLanguage::En);
+    CHECK (resolveLanguage (LanguageSetting::System, "rus") == UiLanguage::En);
+    CHECK (resolveLanguage (LanguageSetting::System, "") == UiLanguage::En);
+
+    // Explicit choices win over the locale.
+    CHECK (resolveLanguage (LanguageSetting::En, "ru-RU") == UiLanguage::En);
+    CHECK (resolveLanguage (LanguageSetting::Ru, "en-US") == UiLanguage::Ru);
+}
+
+TEST_CASE ("ui text: current language defaults to English, switches and falls back to EN")
+{
+    using namespace rrs;
+
+    CHECK (currentLanguage() == UiLanguage::En);
+    CHECK (tr (TextKey::Fx_BadgeMissing) == "Missing");
+    CHECK (tr (TextKey::Common_Cancel) == "Cancel");
+
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        CHECK (currentLanguage() == UiLanguage::Ru);
+        CHECK (tr (TextKey::Fx_BadgeMissing) == uiText (TextKey::Fx_BadgeMissing, UiLanguage::Ru));
+        CHECK (containsCyrillic (tr (TextKey::Fx_BadgeMissing)));
+        CHECK (tr (TextKey::Fx_AddedStatus, { { "label", "Reverb" } })
+               == "Добавлено: Reverb.");
+    }
+
+    CHECK (currentLanguage() == UiLanguage::En);
+    CHECK (tr (TextKey::Fx_BadgeMissing) == "Missing");
+
+    // A locale that is neither ru nor a system choice falls back to English.
+    CHECK (resolveLanguage (parseLanguageSetting ("de-DE"), "de-DE") == UiLanguage::En);
+    CHECK (resolveLanguage (parseLanguageSetting ("bogus"), "ru-RU") == UiLanguage::Ru);
+}
+
+TEST_CASE ("ui text: RU strings stay within fixed-slot budgets")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    // Mirror BrandButton's shared spacing constants (the unit binary does not
+    // link the GUI module, so it cannot include BrandButton.h).
+    constexpr int buttonPadX = 12;
+    constexpr int buttonMaxWidth = 168;
+
+    // Chips (68 px slot) — Track/Clip in the FX title, built-in/missing badges.
+    const auto chipFont = brand::uiMedium (14.0f);
+    const auto fitsChip = [&] (TextKey key)
+    {
+        return textWidth (chipFont, tr (key)) + 2 * buttonPadX <= fxwin::titleChipWidth;
+    };
+    CHECK (fitsChip (TextKey::Common_Track));
+    CHECK (fitsChip (TextKey::Common_Clip));
+
+    const auto badgeFont = brand::uiMedium (10.0f);
+    const auto fitsBadge = [&] (TextKey key)
+    {
+        return textWidth (badgeFont, tr (key)) <= fxwin::titleChipWidth;
+    };
+    CHECK (fitsBadge (TextKey::Fx_BadgeBuiltIn));
+    CHECK (fitsBadge (TextKey::Fx_BadgeMissing));
+
+    // Buttons: preferred width (2*padX + text) never exceeds the 168 px cap.
+    const TextKey buttons[] = {
+        TextKey::Fx_AddBuiltinButton, TextKey::Fx_AddPluginButton,
+        TextKey::Common_OpenInWindow, TextKey::Fx_BringToFrontButton,
+        TextKey::Fx_EmbedButton, TextKey::Fx_RetryButton,
+        TextKey::Plugin_InsertBuiltinButton, TextKey::Plugin_SavePresetButton,
+        TextKey::Plugin_LoadPresetButton, TextKey::Routing_NewBus,
+        TextKey::Routing_Assign, TextKey::Routing_Unassign,
+        TextKey::Device_ApplyButton, TextKey::Device_RescanButton,
+        TextKey::Inputs_RemoveUnusedButton, TextKey::Concert_RecordButton,
+        TextKey::Main_BtnExportRegion, TextKey::Main_BtnClearRegion,
+        TextKey::Main_BtnSaveAs, TextKey::Main_BtnRemoveTrack,
+        TextKey::Main_BtnTrackHeight, TextKey::Main_BtnClipWaveform,
+        TextKey::Main_BtnExportStems, TextKey::Main_BtnAddTrack,
+        TextKey::Main_BtnMidiTrack, TextKey::Main_BtnPianoRoll,
+        TextKey::Common_Reset,
+    };
+    const auto buttonFont = brand::uiMedium (14.0f);
+
+    for (auto key : buttons)
+    {
+        INFO ("button key " << (int) key << " text " << tr (key));
+        CHECK (textWidth (buttonFont, tr (key)) + 2 * buttonPadX <= buttonMaxWidth);
+    }
+
+    // The FX action row gives some buttons explicit tighter widths.
+    CHECK (textWidth (buttonFont, tr (TextKey::Fx_AddBuiltinButton)) + 2 * buttonPadX <= 112);
+    CHECK (textWidth (buttonFont, tr (TextKey::Fx_AddPluginButton)) + 2 * buttonPadX <= 112);
+    CHECK (textWidth (buttonFont, tr (TextKey::Common_Close)) + 2 * buttonPadX <= 84);
+    CHECK (textWidth (buttonFont, tr (TextKey::Common_Remove)) + 2 * buttonPadX <= 92);
+    CHECK (textWidth (buttonFont, tr (TextKey::Common_OpenInWindow)) + 2 * buttonPadX <= 124);
+    CHECK (textWidth (buttonFont, tr (TextKey::Fx_EmbedButton)) + 2 * buttonPadX <= 92);
+    CHECK (textWidth (buttonFont, tr (TextKey::Fx_BringToFrontButton)) + 2 * buttonPadX <= 124);
+
+    // Status row is 22 px tall; the 12 px UI font fits with room to spare.
+    CHECK (brand::uiRegular (12.0f).getHeight() <= 22.0f);
+
+    // Guidance: labels fit the 150 px parameter label column and hints stay at
+    // most two lines in the panel's right column (360 px per line budget).
+    for (const auto& effect : fxguide::catalogue())
+        for (const auto& param : effect.parameters)
+        {
+            INFO ("guidance " << param.key.toStdString());
+            CHECK (textWidth (brand::uiRegular (12.0f), param.label) <= 150);
+            CHECK (textWidth (brand::uiRegular (12.0f), param.hint) <= 2 * 360);
+        }
+}
+
+TEST_CASE ("ui text: RU validation and notices are Cyrillic")
+{
+    using namespace rrs;
+
+    const TextKey keys[] = {
+        TextKey::Marker_EnterTime, TextKey::Marker_UseTimeFormat, TextKey::Marker_NotATime,
+        TextKey::Marker_MinSecBelow60, TextKey::Marker_SecBelow60, TextKey::Marker_NameRequired,
+        TextKey::Marker_NameTooLong, TextKey::Rename_RoleEmpty, TextKey::Rename_RoleUnusable,
+        TextKey::Rename_RoleDuplicate, TextKey::Rename_TrackForbiddenChars,
+        TextKey::Rename_TrackEmpty, TextKey::Rename_TrackDuplicate, TextKey::Rename_RoleLocked,
+        TextKey::RoutingList_NoInput, TextKey::RoutingList_DupeTake,
+        TextKey::Fx_RemovedStatus, TextKey::Fx_AddedStatus, TextKey::Fx_ClipGoneNotice,
+        TextKey::Fx_ClipLimitNotice, TextKey::Fx_MissingTitle, TextKey::Fx_EditorErrorTitle,
+        TextKey::Fx_NoInWindowEditorBody, TextKey::Marker_NoGroupKey,
+        TextKey::Inputs_NoUnused, TextKey::Inputs_NotOnDevice, TextKey::Inputs_RecAlreadyNone,
+        TextKey::Inputs_AddTrackFailed, TextKey::Inputs_RoleSetFailed,
+        TextKey::Main_SessionClosed, TextKey::Main_AddedTrackProblem,
+        TextKey::Main_NoInputAssignedStatus, TextKey::Main_CannotRemoveRecording,
+        TextKey::Recovery_RestoreFailed,
+    };
+
+    for (auto key : keys)
+    {
+        const auto text = uiText (key, UiLanguage::Ru);
+        INFO (text.toStdString());
+        CHECK (containsCyrillic (text));
+        CHECK (onlyAllowedRuChars (text));
+    }
+
+    // Every RU entry is ASCII + U+0400..U+04FF only (no typographic punctuation
+    // or emoji); this mirrors tools/check_ui_ascii.py's allowlist in the unit suite.
+    auto checkChars = [] (TextKey key)
+    {
+        const auto text = uiText (key, UiLanguage::Ru);
+        INFO (text.toStdString());
+        CHECK (onlyAllowedRuChars (text));
+    };
+
+#define RRS_TEST_RU_KEY(name) checkChars (TextKey::name);
+    RRS_UI_TEXT_KEYS(RRS_TEST_RU_KEY)
+#undef RRS_TEST_RU_KEY
+}
+
+TEST_CASE ("ui text: brand fonts have Cyrillic glyphs for RU keys")
+{
+    using namespace rrs;
+
+    std::set<juce::juce_wchar> cyrillic;
+    auto collect = [] (TextKey key, std::set<juce::juce_wchar>& into)
+    {
+        for (auto c : uiText (key, UiLanguage::Ru))
+            if (c >= 0x0400)
+                into.insert (c);
+    };
+
+#define RRS_TEST_GLYPH_KEY(name) collect (TextKey::name, cyrillic);
+    RRS_UI_TEXT_KEYS(RRS_TEST_GLYPH_KEY)
+#undef RRS_TEST_GLYPH_KEY
+
+    REQUIRE_FALSE (cyrillic.empty());
+
+    struct Face
+    {
+        brand::FontFamily family;
+        brand::FontWeight weight;
+    };
+    const Face faces[] = {
+        { brand::FontFamily::Inter, brand::FontWeight::Regular },
+        { brand::FontFamily::Inter, brand::FontWeight::Medium },
+        { brand::FontFamily::Inter, brand::FontWeight::SemiBold },
+        { brand::FontFamily::Inter, brand::FontWeight::Bold },
+        { brand::FontFamily::JetBrainsMono, brand::FontWeight::Regular },
+        { brand::FontFamily::JetBrainsMono, brand::FontWeight::Medium },
+    };
+
+    for (const auto& face : faces)
+    {
+        const auto typeface = brand::getTypeface (face.family, face.weight);
+        REQUIRE (typeface != nullptr);
+
+        for (auto c : cyrillic)
+            if (! typeface->getNominalGlyphForCodepoint (c).has_value())
+            {
+                INFO ("missing glyph U+" << juce::String::toHexString ((int) c).toStdString()
+                      << " in family " << (int) face.family << " weight " << (int) face.weight);
+                CHECK (false);
+            }
+    }
 }

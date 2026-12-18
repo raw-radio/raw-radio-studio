@@ -7,6 +7,7 @@
 #include "studio/BuiltinEffects.h"
 #include "ui/EffectGuidance.h"
 #include "ui/OverlayWindowGeometry.h"
+#include "ui/UiText.h"
 
 #include <algorithm>
 #include <cmath>
@@ -114,7 +115,8 @@ namespace rrs
             setTooltip (tip);
             slider.setTooltip (tip);
 
-            resetButton.setTooltip (tip + "\nReset to " + guidance.format (neutralRaw));
+            resetButton.setTooltip (tip + tr (TextKey::Fx_ResetToSuffix)
+                                        + guidance.format (neutralRaw));
             resetButton.setWantsKeyboardFocus (false);
             resetButton.onClick = [this]
             {
@@ -257,12 +259,13 @@ namespace rrs
                 tip << "\n" << guidance.hint;
 
             if (guidance.hasTypical)
-                tip << "\nTypical: " << fxguide::formatTypical (guidance);
+                tip << tr (TextKey::Fx_TypicalSuffix) << fxguide::formatTypical (guidance);
             else
-                tip << "\nTypical: full range";
+                tip << tr (TextKey::Fx_TypicalFullRange);
 
-            tip << "\nDefault: " << guidance.format (neutralRaw);
-            tip << "\nRange: " << fxguide::formatRange (guidance, info.minValue, info.maxValue);
+            tip << tr (TextKey::Fx_DefaultSuffix) << guidance.format (neutralRaw);
+            tip << tr (TextKey::Fx_RangeSuffix)
+                << fxguide::formatRange (guidance, info.minValue, info.maxValue);
             return tip;
         }
 
@@ -279,7 +282,7 @@ namespace rrs
         juce::Rectangle<int> barBounds;
 
         GuidanceSlider slider;
-        BrandButton resetButton { "Reset" };
+        BrandButton resetButton { tr (TextKey::Common_Reset) };
     };
 
     //==============================================================================
@@ -358,7 +361,7 @@ namespace rrs
             setVisible (false);
 
             search.setFont (brand::uiRegular (14.0f));
-            search.setTextToShowWhenEmpty ("Search plugins...", brand::textTertiary);
+            search.setTextToShowWhenEmpty (tr (TextKey::Fx_SearchPlugins), brand::textTertiary);
             search.setColour (juce::TextEditor::backgroundColourId, brand::bgTertiary);
             search.setColour (juce::TextEditor::outlineColourId, brand::border);
             search.setColour (juce::TextEditor::focusedOutlineColourId, brand::borderFocus);
@@ -373,9 +376,9 @@ namespace rrs
             knownList.setOutlineThickness (1);
             knownList.setColour (juce::ListBox::textColourId, brand::textPrimary);
 
-            scanButton.setTooltip ("Scan plugin folders for installed effects");
-            insertButton.setTooltip ("Insert the selected plugin at the end of the chain");
-            cancelButton.setTooltip ("Close the picker");
+            scanButton.setTooltip (tr (TextKey::Fx_ScanFoldersTip));
+            insertButton.setTooltip (tr (TextKey::Fx_InsertPluginTip));
+            cancelButton.setTooltip (tr (TextKey::Fx_PickerCancelTip));
             for (auto* b : { &scanButton, &insertButton, &cancelButton })
                 b->setWantsKeyboardFocus (false);
 
@@ -586,7 +589,7 @@ namespace rrs
             const bool hasSelection = juce::isPositiveAndBelow (knownList.getSelectedRow(), known.size());
             insertButton.setEnabled (hasSelection && ! scanning);
             scanButton.setEnabled (! scanning);
-            scanButton.setButtonText (scanning ? "Scanning..." : "Scan");
+            scanButton.setButtonText (scanning ? tr (TextKey::Fx_Scanning) : tr (TextKey::Common_Scan));
         }
 
         void startScan()
@@ -638,9 +641,9 @@ namespace rrs
 
         juce::TextEditor search;
         juce::ListBox knownList { "fx-picker-known", this };
-        BrandButton scanButton { "Scan", BrandButton::Style::Secondary };
-        BrandButton insertButton { "Insert", BrandButton::Style::Secondary };
-        BrandButton cancelButton { "Cancel", BrandButton::Style::Secondary };
+        BrandButton scanButton { tr (TextKey::Common_Scan), BrandButton::Style::Secondary };
+        BrandButton insertButton { tr (TextKey::Common_Insert), BrandButton::Style::Secondary };
+        BrandButton cancelButton { tr (TextKey::Common_Cancel), BrandButton::Style::Secondary };
 
         juce::Rectangle<int> cardBounds;
         juce::Rectangle<int> titleBounds;
@@ -968,7 +971,7 @@ namespace rrs
         if (session.getClipInfo (trackIndex, clipIndex, info) && info.name.isNotEmpty())
             return info.name;
 
-        return "Clip";
+        return tr (TextKey::Fx_ClipFallback);
     }
 
     fxwin::EditorKey FxPanel::selectedEditorKey() const
@@ -1137,7 +1140,7 @@ namespace rrs
         if (session.getEdit() == nullptr || trackIndex < 0
             || trackIndex >= session.getNumAudioTracks())
         {
-            clipBox.addClipItem ("No audio clips", false);
+            clipBox.addClipItem (tr (TextKey::Fx_NoAudioClipsCombo), false);
             clipBox.setSelectedId (1, juce::dontSendNotification);
             return;
         }
@@ -1153,7 +1156,7 @@ namespace rrs
 
         if (! haveAudioClips)
         {
-            clipBox.addClipItem ("No audio clips", false);
+            clipBox.addClipItem (tr (TextKey::Fx_NoAudioClipsCombo), false);
             clipBox.setSelectedId (1, juce::dontSendNotification);
             return;
         }
@@ -1168,7 +1171,8 @@ namespace rrs
             auto name = clipInfo.name;
 
             if (name.isEmpty())
-                name = "Clip " + juce::String (clipInfo.clipIndex + 1);
+                name = tr (TextKey::Fx_ClipFallbackName,
+                           { { "n", juce::String (clipInfo.clipIndex + 1) } });
 
             const auto label = fxwin::clipItemLabel (name, clipInfo.startSeconds,
                                                      clipInfo.endSeconds, ! audio);
@@ -1289,7 +1293,7 @@ namespace rrs
 
         if (parameters.empty())
         {
-            paramsHint.setText ("No adjustable parameters.", juce::dontSendNotification);
+            paramsHint.setText (tr (TextKey::Fx_NoAdjustableParameters), juce::dontSendNotification);
             paramsHint.setVisible (true);
             return;
         }
@@ -1662,28 +1666,28 @@ namespace rrs
         const bool atLimit = hasTrack && fxwin::sourceAtLimit (source, count);
 
         builtinBox.setTooltip (atLimit ? fxwin::clipLimitTooltip()
-                                       : "Built-in effect type to insert at the end of the chain");
+                                       : tr (TextKey::Fx_BuiltinBoxTip));
         addBuiltinButton.setTooltip (
             atLimit ? fxwin::clipLimitTooltip()
-                    : "Insert the selected built-in effect at the end of the chain (current source)");
+                    : tr (TextKey::Fx_AddBuiltinTip));
         addPluginButton.setTooltip (
             atLimit ? fxwin::clipLimitTooltip()
-                    : "Insert an external plugin at the end of the chain (current source)");
-        removeButton.setTooltip ("Remove the selected effect from the chain");
-        closeButton.setTooltip ("Close the FX window");
-        trackChip.setTooltip ("Edit effects on the whole track");
-        clipChip.setTooltip ("Edit effects on one audio clip (max 5 plugins)");
+                    : tr (TextKey::Fx_AddPluginTip));
+        removeButton.setTooltip (tr (TextKey::Fx_RemoveTip));
+        closeButton.setTooltip (tr (TextKey::Fx_CloseTip));
+        trackChip.setTooltip (tr (TextKey::Fx_TrackChipTip));
+        clipChip.setTooltip (tr (TextKey::Fx_ClipChipTip));
         openInWindowButton.setTooltip (selectedIsMissing()
-                                           ? "Plugin is missing; no editor to open."
-                                           : "Open the selected plugin's editor in a separate window");
+                                           ? tr (TextKey::Fx_OpenMissingTip)
+                                           : tr (TextKey::Fx_OpenWindowTip));
 
         if (source == fxwin::Source::Clip)
         {
             if (! haveAudioClips)
-                clipBox.setTooltip ("This track has no audio clips");
+                clipBox.setTooltip (tr (TextKey::Fx_NoClipsTip));
             else
                 clipBox.setTooltip (fxwin::counterTooltip (clipCount)
-                                    + ". Select the audio clip whose effects to edit.");
+                                    + tr (TextKey::Fx_SelectClipSuffix));
         }
         else
         {
@@ -1928,7 +1932,7 @@ namespace rrs
                 error = session.getLastError();
 
             if (error.isEmpty())
-                error = "Could not remove the selected effect.";
+                error = tr (TextKey::Fx_RemoveFailed);
 
             setStatus (error, true);
 
@@ -1973,7 +1977,7 @@ namespace rrs
 
         if (! opened)
         {
-            const juce::String message = "Could not open the plugin editor.";
+            const juce::String message = tr (TextKey::Fx_OpenEditorFailed);
             setStatus (message, true);
 
             if (onNotice != nullptr)
@@ -2006,7 +2010,7 @@ namespace rrs
 
         if (! raised)
         {
-            const juce::String message = "Could not bring the plugin editor to front.";
+            const juce::String message = tr (TextKey::Fx_BringToFrontFailed);
             setStatus (message, true);
 
             if (onNotice != nullptr)
@@ -2040,7 +2044,7 @@ namespace rrs
 
         if (! closed)
         {
-            const juce::String message = "Could not close the plugin editor window.";
+            const juce::String message = tr (TextKey::Fx_CloseEditorFailed);
             setStatus (message, true);
 
             if (onNotice != nullptr)
@@ -2062,7 +2066,7 @@ namespace rrs
         if (state == fxwin::PanelState::NoInWindowEditor
             || state == fxwin::PanelState::EditorError)
         {
-            const juce::String message = "Could not create the plugin editor.";
+            const juce::String message = tr (TextKey::Fx_EditorErrorTitle);
             setStatus (message, true);
 
             if (onNotice != nullptr)
@@ -2130,14 +2134,14 @@ namespace rrs
     juce::String FxPanel::insertPluginFromPicker (const juce::PluginDescription& description)
     {
         if (session.getEdit() == nullptr)
-            return "No open session.";
+            return tr (TextKey::Common_NoOpenSession);
 
         // Insert into the target captured when the picker opened; never into
         // whichever source/track happens to be selected when Insert is pressed.
         const auto target = pickerTarget;
 
         if (! target.valid)
-            return "No plugin target.";
+            return tr (TextKey::Fx_PickerTargetNoTarget);
 
         int resolvedClipIndex = -1;
         bool resolvedClipIsAudio = false;
@@ -2177,7 +2181,7 @@ namespace rrs
         if (! inserted)
         {
             if (error.isEmpty())
-                error = "Could not insert the plugin.";
+                error = tr (TextKey::Fx_InsertFailed);
 
             return error;
         }
@@ -2392,7 +2396,7 @@ namespace rrs
         {
             g.setColour (brand::textSecondary);
             g.setFont (brand::uiRegular (11.0f));
-            g.drawText ("Chain", chainCaptionBounds, juce::Justification::centredLeft, true);
+            g.drawText (tr (TextKey::Fx_Chain), chainCaptionBounds, juce::Justification::centredLeft, true);
         }
 
         // Clip counter chip (painted; only in Clip mode).

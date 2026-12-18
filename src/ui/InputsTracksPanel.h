@@ -28,6 +28,7 @@
 #include "studio/InputTrackLayout.h"
 #include "studio/InputTrackModel.h"
 #include "studio/RoutingModel.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -166,13 +167,13 @@ namespace rrs
         Session& session;
         juce::Label header;
         juce::Label inputsTitle, tracksTitle;
-        juce::TextButton addInputButton { "+ Input" };
-        juce::TextButton addTrackButton { "+ Track" };
-        juce::TextButton removeUnusedButton { "Remove unused" };
+        juce::TextButton addInputButton { tr (TextKey::Inputs_PlusInput) };
+        juce::TextButton addTrackButton { tr (TextKey::Inputs_PlusTrack) };
+        juce::TextButton removeUnusedButton { tr (TextKey::Inputs_RemoveUnusedButton) };
         juce::Label monitorLabel;
         juce::ComboBox monitorMode;
-        juce::ToggleButton monitorGate { "Gate" };
-        juce::TextButton rebuildButton { "Rebuild" };
+        juce::ToggleButton monitorGate { tr (TextKey::Inputs_GateToggle) };
+        juce::TextButton rebuildButton { tr (TextKey::Inputs_RebuildButton) };
         juce::Viewport inputsViewport, tracksViewport;
         juce::Component inputsContent, tracksContent;
         std::vector<std::unique_ptr<InputRow>> inputRows;

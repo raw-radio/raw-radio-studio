@@ -32,6 +32,7 @@
 #include "studio/Session.h"
 #include "ui/BrandButton.h"
 #include "ui/FxWindowModel.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -291,18 +292,18 @@ namespace rrs
         FxChainListBox chainList { "fx-chain", this };
         juce::ComboBox builtinBox;
         FxClipComboBox clipBox;
-        BrandButton trackChip { "Track", BrandButton::Style::Chip };
-        BrandButton clipChip { "Clip", BrandButton::Style::Chip };
+        BrandButton trackChip { tr (TextKey::Common_Track), BrandButton::Style::Chip };
+        BrandButton clipChip { tr (TextKey::Common_Clip), BrandButton::Style::Chip };
 
-        BrandButton addBuiltinButton { "Add built-in", BrandButton::Style::Primary };
-        BrandButton addPluginButton { "Add plugin...", BrandButton::Style::Secondary };
-        BrandButton removeButton { "Remove", BrandButton::Style::Secondary };
-        BrandButton closeButton { "Close", BrandButton::Style::Secondary };
+        BrandButton addBuiltinButton { tr (TextKey::Fx_AddBuiltinButton), BrandButton::Style::Primary };
+        BrandButton addPluginButton { tr (TextKey::Fx_AddPluginButton), BrandButton::Style::Secondary };
+        BrandButton removeButton { tr (TextKey::Common_Remove), BrandButton::Style::Secondary };
+        BrandButton closeButton { tr (TextKey::Common_Close), BrandButton::Style::Secondary };
 
-        BrandButton openInWindowButton { "Open in window", BrandButton::Style::Secondary };
-        BrandButton bringToFrontButton { "Bring to front", BrandButton::Style::Secondary };
-        BrandButton embedButton { "Embed", BrandButton::Style::Secondary };
-        BrandButton retryButton { "Retry", BrandButton::Style::Secondary };
+        BrandButton openInWindowButton { tr (TextKey::Common_OpenInWindow), BrandButton::Style::Secondary };
+        BrandButton bringToFrontButton { tr (TextKey::Fx_BringToFrontButton), BrandButton::Style::Secondary };
+        BrandButton embedButton { tr (TextKey::Fx_EmbedButton), BrandButton::Style::Secondary };
+        BrandButton retryButton { tr (TextKey::Fx_RetryButton), BrandButton::Style::Secondary };
 
         juce::Label statusLabel;
 

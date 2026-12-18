@@ -8,6 +8,7 @@
 #include "InputMenu.h"
 #include "MixerLayout.h"
 #include "MixerStripMeter.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -298,12 +299,11 @@ namespace rrs
         const int numTracks = session.getNumAudioTracks();
         const bool hasChannels = numTracks > 0;
 
-        juce::String title = "Mixer";
-
-        if (hasChannels)
-            title << " - " << numTracks << (numTracks == 1 ? " channel" : " channels");
-        else
-            title << " - no channels";
+        const auto title = hasChannels
+                               ? (numTracks == 1
+                                      ? tr (TextKey::Mixer_TitleOneChannel, { { "n", juce::String (numTracks) } })
+                                      : tr (TextKey::Mixer_TitleManyChannels, { { "n", juce::String (numTracks) } }))
+                               : tr (TextKey::Mixer_TitleNoChannels);
 
         auto titleArea = header.reduced (12, 0);
         auto toggleArea = titleArea.removeFromRight (18);
@@ -322,7 +322,7 @@ namespace rrs
         {
             g.setColour (brand::textTertiary);
             g.setFont (brand::uiRegular (12.0f));
-            g.drawText ("No tracks", full.reduced (12), juce::Justification::centred);
+            g.drawText (tr (TextKey::Mixer_NoTracks), full.reduced (12), juce::Justification::centred);
             return;
         }
 
@@ -352,7 +352,7 @@ namespace rrs
         // Name.
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiMedium (11.0f));
-        g.drawText (strip.isMaster ? "Master" : session.getTrackName (strip.trackIndex),
+        g.drawText (strip.isMaster ? tr (TextKey::Mixer_Master) : session.getTrackName (strip.trackIndex),
                     strip.name, juce::Justification::centred, true);
 
         // RT-4: unassigned / off-device input tracks are not armable; their chip
@@ -395,7 +395,7 @@ namespace rrs
                 // Unassigned (RT-4): a valid state, not a fake "1".
                 g.setColour (brand::textTertiary);
                 g.setFont (brand::uiMedium (9.0f));
-                g.drawText ("No input", i, juce::Justification::centred);
+                g.drawText (tr (TextKey::Mixer_NoInput), i, juce::Justification::centred);
             }
             else if (inputAvailable)
             {
@@ -617,7 +617,7 @@ namespace rrs
                     if (onStatus)
                         onStatus (problem.isNotEmpty()
                                       ? problem
-                                      : juce::String ("No input assigned. Click the input chip to choose a channel."),
+                                      : tr (TextKey::Mixer_NoInputAssigned),
                                   true);
 
                     return;
@@ -851,14 +851,16 @@ namespace rrs
         }
 
         juce::PopupMenu menu;
-        menu.addSectionHeader ("IN for TRK " + juce::String (trackIndex + 1) + " \""
-                               + session.getTrackName (trackIndex) + "\"");
-        menu.addSubMenu ("Channel", rrs::input_menu::buildChannelMenu (
+        menu.addSectionHeader (tr (TextKey::Mixer_InputMenuSection,
+                                   { { "n", juce::String (trackIndex + 1) },
+                                     { "name", session.getTrackName (trackIndex) } }));
+        menu.addSubMenu (tr (TextKey::InputMenu_Channel), rrs::input_menu::buildChannelMenu (
                                        items, mapping.firstChannel,
                                        mapping.layout != InputLayout::None,
                                        [this] (int index) { return session.getTrackName (index); }));
-        menu.addSubMenu ("Layout", rrs::input_menu::buildLayoutMenu (
-                                      mapping.layout, availability, "taken by another track"));
+        menu.addSubMenu (tr (TextKey::InputMenu_Layout), rrs::input_menu::buildLayoutMenu (
+                                      mapping.layout, availability,
+                                      tr (TextKey::InputMenu_TakenByAnother)));
 
         juce::Component::SafePointer<MixerPanel> safe (this);
 

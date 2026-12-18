@@ -12,6 +12,7 @@
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/OverlayWindowGeometry.h"
+#include "ui/UiText.h"
 
 #include "studio/MultitrackExport.h"
 #include "studio/RegionExport.h"
@@ -124,7 +125,7 @@ constexpr int sceneWidth = 46;
             timeLabel.setFont (brand::monoRegular (12.0f));
             timeLabel.setColour (juce::Label::textColourId, brand::textSecondary);
             timeLabel.setJustificationType (juce::Justification::centredLeft);
-            timeLabel.setTooltip ("Click to edit the time (MM:SS.mmm). Enter applies, Esc cancels.");
+            timeLabel.setTooltip (tr (TextKey::Marker_TimeTooltip));
             timeLabel.onClick = [this]
             {
                 grabKeyboardFocus();
@@ -137,9 +138,7 @@ constexpr int sceneWidth = 46;
             nameLabel.setFont (brand::uiRegular (12.0f));
             nameLabel.setColour (juce::Label::textColourId, brand::textPrimary);
             nameLabel.setJustificationType (juce::Justification::centredLeft);
-            nameLabel.setTooltip ("Click to rename (a new name is at most 64 characters; "
-                                  "an unchanged longer cm label is kept as-is). "
-                                  "Enter applies, Esc cancels.");
+            nameLabel.setTooltip (tr (TextKey::Marker_NameTooltip));
             nameLabel.onClick = [this]
             {
                 grabKeyboardFocus();
@@ -151,7 +150,7 @@ constexpr int sceneWidth = 46;
             lengthLabel.setFont (brand::monoRegular (11.0f));
             lengthLabel.setColour (juce::Label::textColourId, brand::textTertiary);
             lengthLabel.setJustificationType (juce::Justification::centredLeft);
-            lengthLabel.setTooltip ("Region length (a point marker has none)");
+            lengthLabel.setTooltip (tr (TextKey::Marker_LengthTooltip));
             lengthLabel.onClick = [this]
             {
                 grabKeyboardFocus();
@@ -160,7 +159,7 @@ constexpr int sceneWidth = 46;
             addAndMakeVisible (lengthLabel);
 
             deleteButton.setButtonText ("x");
-            deleteButton.setTooltip ("Delete this marker/region (one undo step)");
+            deleteButton.setTooltip (tr (TextKey::Marker_DeleteTooltip));
             deleteButton.setColour (juce::TextButton::textColourOffId, brand::textSecondary);
             deleteButton.onClick = [this] { panel.deleteRow (markerId); };
             addAndMakeVisible (deleteButton);
@@ -171,7 +170,7 @@ constexpr int sceneWidth = 46;
             exportButton.setIconName ("download-simple");
             exportButton.setIconSize (14);
             exportButton.setIconOnly (true, 22);
-            exportButton.setTooltip ("Export this region (mix / multitrack / stems)");
+            exportButton.setTooltip (tr (TextKey::Marker_ExportTooltip));
             exportButton.onClick = [this] { panel.showExportMenu (markerId, &exportButton); };
             exportButton.setVisible (false);
             addAndMakeVisible (exportButton);
@@ -219,9 +218,8 @@ constexpr int sceneWidth = 46;
             exportButton.setVisible (isRegion);
             exportButton.setEnabled (isRegion);
             exportButton.setTooltip (hasScene
-                                         ? "Export this region (mix / multitrack / stems; "
-                                           "mix and stems apply the scene)"
-                                         : "Export this region (mix / multitrack / stems)");
+                                         ? tr (TextKey::Marker_ExportWithSceneTooltip)
+                                         : tr (TextKey::Marker_ExportTooltip));
 
             setSelected (shouldBeSelected);
             resized();
@@ -292,7 +290,7 @@ constexpr int sceneWidth = 46;
                 g.fillRoundedRectangle (sceneBounds.toFloat(), 3.0f);
                 g.setColour (brand::accent);
                 g.setFont (brand::uiSemiBold (10.0f));
-                g.drawText ("scene", sceneBounds, juce::Justification::centred, false);
+                g.drawText (tr (TextKey::Marker_SceneBadge), sceneBounds, juce::Justification::centred, false);
             }
 
             g.setColour (brand::border.withAlpha (0.6f));
@@ -345,9 +343,7 @@ constexpr int sceneWidth = 46;
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         statusLabel.setJustificationType (juce::Justification::centredLeft);
 
-        scenesToggle.setTooltip ("Scenes follow regions: each region keeps its own mix; "
-                                 "switching regions applies its scene and edits auto-save "
-                                 "into it");
+        scenesToggle.setTooltip (tr (TextKey::Marker_SwitchScenesTooltip));
         scenesToggle.setColour (juce::ToggleButton::textColourId, brand::textSecondary);
         scenesToggle.setColour (juce::ToggleButton::tickColourId, brand::accent);
         scenesToggle.setColour (juce::ToggleButton::tickDisabledColourId, brand::border);
@@ -358,10 +354,9 @@ constexpr int sceneWidth = 46;
         };
         addAndMakeVisible (scenesToggle);
 
-        addMarkerButton.setTooltip ("Add a point marker at the playhead");
-        makeRegionButton.setTooltip ("Make a region from the current selection "
-                                     "(Shift-drag on the ruler to select)");
-        closeButton.setTooltip ("Close the markup panel");
+        addMarkerButton.setTooltip (tr (TextKey::Marker_AddMarkerTooltip));
+        makeRegionButton.setTooltip (tr (TextKey::Marker_MakeRegionTooltip));
+        closeButton.setTooltip (tr (TextKey::Marker_CloseTooltip));
 
         addMarkerButton.onClick = [this] { addMarkerAtPlayhead(); };
         makeRegionButton.onClick = [this] { addRegionFromSelection(); };
@@ -496,7 +491,7 @@ constexpr int sceneWidth = 46;
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
         const auto title = getLocalBounds().reduced (14).removeFromTop (30);
-        g.drawText ("Markers & regions", title, juce::Justification::centredLeft);
+        g.drawText (tr (TextKey::Marker_Title), title, juce::Justification::centredLeft);
 
         // Column captions, aligned with the row columns.
         auto header = headerRow.reduced (4, 0);
@@ -509,16 +504,15 @@ constexpr int sceneWidth = 46;
 
         g.setColour (brand::textSecondary);
         g.setFont (brand::uiSemiBold (11.0f));
-        g.drawText ("Time", timeArea, juce::Justification::centredLeft, false);
-        g.drawText ("Name", nameArea, juce::Justification::centredLeft, false);
-        g.drawText ("Length", lengthArea, juce::Justification::centredLeft, false);
+        g.drawText (tr (TextKey::Marker_ColTime), timeArea, juce::Justification::centredLeft, false);
+        g.drawText (tr (TextKey::Marker_ColName), nameArea, juce::Justification::centredLeft, false);
+        g.drawText (tr (TextKey::Marker_ColLength), lengthArea, juce::Justification::centredLeft, false);
 
         if (rows.empty())
         {
             g.setColour (brand::textTertiary);
             g.setFont (brand::uiRegular (12.0f));
-            g.drawFittedText ("No markers yet. \"Add marker\" places one at the playhead; "
-                              "\"Make region\" turns the current selection into a region.",
+            g.drawFittedText (tr (TextKey::Marker_EmptyList),
                               viewport.getBounds().reduced (6), juce::Justification::centredTop, 3);
         }
     }
@@ -909,13 +903,13 @@ constexpr int sceneWidth = 46;
         // running export owns the Edit and its plugins.
         if (canStartRender != nullptr && ! canStartRender())
         {
-            report ("Another export is running.", true);
+            report (tr (TextKey::Marker_AnotherExportRunning), true);
             return;
         }
 
         if (session.getEdit() == nullptr)
         {
-            report ("Open a session before exporting.", true);
+            report (tr (TextKey::Marker_OpenSessionBeforeExport), true);
             return;
         }
 
@@ -945,11 +939,11 @@ constexpr int sceneWidth = 46;
                 if (! warnings.isEmpty())
                     report (warnings[0], true);
                 else
-                    report ("This region is empty and cannot be exported.", true);
+                    report (tr (TextKey::Marker_RegionEmptyCannotExport), true);
             }
             else
             {
-                report ("Only a region can be exported (a point marker has no range).", true);
+                report (tr (TextKey::Marker_OnlyRegionExportable), true);
             }
 
             return;
@@ -961,8 +955,9 @@ constexpr int sceneWidth = 46;
                                                       outDir);
 
         setRenderBusy (true);
-        report ("Exporting region " + juce::String (index) + " (24-bit WAV): "
-                + plan.destination.getFileName());
+        report (tr (TextKey::Marker_ExportingRegion,
+                    { { "n", juce::String (index) },
+                      { "file", plan.destination.getFileName() } }));
 
         // Same mastering defaults as the main Export buttons (FR-MST-2) and the CLI.
         const auto outcome = rrs::regionexport::exportPlanned (session, { plan }, {}, -1,
@@ -977,8 +972,8 @@ constexpr int sceneWidth = 46;
         }
 
         if (! outcome.written.empty())
-            report ("Exported 24-bit WAV: "
-                    + outcome.written.front().plan.destination.getFullPathName());
+            report (tr (TextKey::Marker_ExportedWav,
+                        { { "path", outcome.written.front().plan.destination.getFullPathName() } }));
     }
 
     //==============================================================================
@@ -989,17 +984,17 @@ constexpr int sceneWidth = 46;
         const bool hasCopied = copiedSceneJson.isNotEmpty();
 
         juce::PopupMenu menu;
-        menu.addItem (1, "Export mix (24-bit WAV)");
-        menu.addItem (2, "Export multitrack...");
-        menu.addItem (3, "Export stems...");
+        menu.addItem (1, tr (TextKey::Marker_MenuExportMix));
+        menu.addItem (2, tr (TextKey::Marker_MenuExportMultitrack));
+        menu.addItem (3, tr (TextKey::Marker_MenuExportStems));
         menu.addSeparator();
-        menu.addItem (10, "Store current mix as scene");
-        menu.addItem (11, "Apply scene", hasScene);
-        menu.addItem (12, "Clear scene", hasScene);
+        menu.addItem (10, tr (TextKey::Marker_MenuStoreScene));
+        menu.addItem (11, tr (TextKey::Marker_MenuApplyScene), hasScene);
+        menu.addItem (12, tr (TextKey::Marker_MenuClearScene), hasScene);
         menu.addSeparator();
-        menu.addItem (13, "Copy scene", hasScene);
-        menu.addItem (14, "Paste scene here", hasCopied);
-        menu.addItem (15, "Paste scene to same group", hasCopied);
+        menu.addItem (13, tr (TextKey::Marker_MenuCopyScene), hasScene);
+        menu.addItem (14, tr (TextKey::Marker_MenuPasteHere), hasCopied);
+        menu.addItem (15, tr (TextKey::Marker_MenuPasteGroup), hasCopied);
 
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
@@ -1050,13 +1045,13 @@ constexpr int sceneWidth = 46;
 
         if (canStartRender != nullptr && ! canStartRender())
         {
-            report ("Another export is running.", true);
+            report (tr (TextKey::Marker_AnotherExportRunning), true);
             return false;
         }
 
         if (session.getEdit() == nullptr)
         {
-            report ("Open a session before exporting.", true);
+            report (tr (TextKey::Marker_OpenSessionBeforeExport), true);
             return false;
         }
 
@@ -1067,13 +1062,13 @@ constexpr int sceneWidth = 46;
     {
         if (renderingRegion || ! isEnabled())
         {
-            report ("A region render is in progress.", true);
+            report (tr (TextKey::Marker_RegionRenderInProgress), true);
             return false;
         }
 
         if (session.getEdit() == nullptr)
         {
-            report ("Open a session first.", true);
+            report (tr (TextKey::Marker_OpenSessionFirst), true);
             return false;
         }
 
@@ -1110,7 +1105,7 @@ constexpr int sceneWidth = 46;
 
         if (! session.captureMixStateAsRecipeJson (json, error, &warnings))
         {
-            report (error.isNotEmpty() ? error : juce::String ("Could not capture the mix."),
+            report (error.isNotEmpty() ? error : tr (TextKey::Marker_CaptureMixFailed),
                     true);
             return;
         }
@@ -1122,7 +1117,7 @@ constexpr int sceneWidth = 46;
         }
 
         rebuildRows();
-        juce::String message = "Stored mix scene on region \"" + markerLabel (markerId) + "\".";
+        juce::String message = tr (TextKey::Marker_SceneStored, { { "name", markerLabel (markerId) } });
 
         if (! warnings.isEmpty())
             message << " " << warnings.joinIntoString (" ");
@@ -1147,7 +1142,7 @@ constexpr int sceneWidth = 46;
         }
 
         rebuildRows();
-        report ("Applied mix scene to region \"" + markerLabel (markerId) + "\".");
+        report (tr (TextKey::Marker_SceneApplied, { { "name", markerLabel (markerId) } }));
 
         if (onSceneActionDone != nullptr)
             onSceneActionDone();
@@ -1167,7 +1162,7 @@ constexpr int sceneWidth = 46;
         }
 
         rebuildRows();
-        report ("Cleared mix scene on region \"" + markerLabel (markerId) + "\".");
+        report (tr (TextKey::Marker_SceneCleared, { { "name", markerLabel (markerId) } }));
 
         if (onSceneActionDone != nullptr)
             onSceneActionDone();
@@ -1182,14 +1177,14 @@ constexpr int sceneWidth = 46;
 
         if (json.isEmpty())
         {
-            report ("This region has no mix scene to copy.", true);
+            report (tr (TextKey::Marker_NoSceneToCopy), true);
             return;
         }
 
         copiedSceneJson = json;
         copiedSceneMarkerId = markerId;
         copiedSceneLabel = markerLabel (markerId);
-        report ("Copied mix scene from region \"" + copiedSceneLabel + "\".");
+        report (tr (TextKey::Marker_SceneCopied, { { "name", copiedSceneLabel } }));
     }
 
     void MarkerListPanel::pasteSceneToRegion (int markerId)
@@ -1199,7 +1194,7 @@ constexpr int sceneWidth = 46;
 
         if (copiedSceneJson.isEmpty())
         {
-            report ("Copy a region mix scene first.", true);
+            report (tr (TextKey::Marker_CopySceneFirst), true);
             return;
         }
 
@@ -1212,7 +1207,7 @@ constexpr int sceneWidth = 46;
         }
 
         rebuildRows();
-        report ("Pasted scene to region \"" + markerLabel (markerId) + "\".");
+        report (tr (TextKey::Marker_ScenePasted, { { "name", markerLabel (markerId) } }));
 
         if (onSceneActionDone != nullptr)
             onSceneActionDone();
@@ -1225,7 +1220,7 @@ constexpr int sceneWidth = 46;
 
         if (copiedSceneJson.isEmpty())
         {
-            report ("Copy a region mix scene first.", true);
+            report (tr (TextKey::Marker_CopySceneFirst), true);
             return;
         }
 
@@ -1233,7 +1228,7 @@ constexpr int sceneWidth = 46;
 
         if (groupKey.isEmpty())
         {
-            report ("This region has no group key (expected \"<group> - <name>\").", true);
+            report (tr (TextKey::Marker_NoGroupKey), true);
             return;
         }
 
@@ -1267,7 +1262,7 @@ constexpr int sceneWidth = 46;
             return;
         }
 
-        report ("Pasted scene to " + juce::String (pasted) + " regions");
+        report (tr (TextKey::Marker_PastedToRegions, { { "n", juce::String (pasted) } }));
     }
 
     void MarkerListPanel::exportMultitrackRegion (int markerId)
@@ -1280,19 +1275,19 @@ constexpr int sceneWidth = 46;
 
         if (! regionSpan (markerId, start, end))
         {
-            report ("This region is empty and cannot be exported.", true);
+            report (tr (TextKey::Marker_RegionEmptyCannotExport), true);
             return;
         }
 
         if (chooseDirectory == nullptr)
         {
-            report ("Choose a folder first (not available here).", true);
+            report (tr (TextKey::Marker_ChooseFolderFirst), true);
             return;
         }
 
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
-        chooseDirectory ("Export multitrack (choose a folder)",
+        chooseDirectory (tr (TextKey::Marker_ExportMultitrackFolder),
                          [safe, markerId] (const juce::File& directory)
                          {
                              if (safe != nullptr && directory != juce::File())
@@ -1310,19 +1305,19 @@ constexpr int sceneWidth = 46;
 
         if (! regionSpan (markerId, start, end))
         {
-            report ("This region is empty and cannot be exported.", true);
+            report (tr (TextKey::Marker_RegionEmptyCannotExport), true);
             return;
         }
 
         if (chooseDirectory == nullptr)
         {
-            report ("Choose a folder first (not available here).", true);
+            report (tr (TextKey::Marker_ChooseFolderFirst), true);
             return;
         }
 
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
-        chooseDirectory ("Export stems (choose a folder)",
+        chooseDirectory (tr (TextKey::Marker_ExportStemsFolder),
                          [safe, markerId] (const juce::File& directory)
                          {
                              if (safe != nullptr && directory != juce::File())
@@ -1358,14 +1353,14 @@ constexpr int sceneWidth = 46;
                 }
 
             const auto name = session.getTrackName (i);
-            names.add (juce::String (i + 1) + ". " + (name.isNotEmpty() ? name : juce::String ("Track")));
+            names.add (juce::String (i + 1) + ". " + (name.isNotEmpty() ? name : tr (TextKey::Common_Track)));
             initial.push_back (hasAudio);
             engineIndices.push_back (i);
         }
 
         if (names.isEmpty())
         {
-            report ("No audio tracks to export.", true);
+            report (tr (TextKey::Marker_NoAudioTracksToExport), true);
             return;
         }
 
@@ -1386,7 +1381,7 @@ constexpr int sceneWidth = 46;
 
             if (tracks.empty())
             {
-                safe->report ("No tracks selected.", true);
+                safe->report (tr (TextKey::Marker_NoTracksSelected), true);
                 return;
             }
 
@@ -1401,7 +1396,8 @@ constexpr int sceneWidth = 46;
 
         juce::DialogWindow::LaunchOptions options;
         options.content.setOwned (dialog.release());
-        options.dialogTitle = stems ? "Export stems" : "Export multitrack";
+        options.dialogTitle = stems ? tr (TextKey::Marker_DialogExportStems)
+                                    : tr (TextKey::Marker_DialogExportMultitrack);
         options.dialogBackgroundColour = brand::bgPanel;
         options.componentToCentreAround = this;
         options.useNativeTitleBar = true;
@@ -1420,7 +1416,8 @@ constexpr int sceneWidth = 46;
             return;
 
         setRenderBusy (true);
-        report ("Exporting multitrack (" + juce::String ((int) tracks.size()) + " tracks)...");
+        report (tr (TextKey::Marker_ExportingMultitrack,
+                    { { "n", juce::String ((int) tracks.size()) } }));
 
         const auto outcome = rrs::multitrack::exportRange (session, directory, start, end,
                                                            tracks);
@@ -1433,8 +1430,9 @@ constexpr int sceneWidth = 46;
             return;
         }
 
-        report ("Exported " + juce::String ((int) outcome.written.size()) + " track(s) to "
-                + directory.getFullPathName());
+        report (tr (TextKey::Marker_ExportedTracks,
+                    { { "n", juce::String ((int) outcome.written.size()) },
+                      { "path", directory.getFullPathName() } }));
     }
 
     void MarkerListPanel::runStems (int markerId, const juce::File& directory,
@@ -1448,7 +1446,8 @@ constexpr int sceneWidth = 46;
 
         setRenderBusy (true);
         stemsProgressValue = 0.0;
-        report ("Exporting stems (" + juce::String ((int) tracks.size()) + " tracks)...");
+        report (tr (TextKey::Marker_ExportingStems,
+                    { { "n", juce::String ((int) tracks.size()) } }));
 
         rrs::StemsExport::Range range;
         range.startSeconds = start;
@@ -1497,20 +1496,21 @@ constexpr int sceneWidth = 46;
                 if (! restored)
                     self->report (restoreError, true);
                 else if (ok)
-                    self->report ("Exported " + juce::String (files) + " stem(s) to "
-                                  + resultDirectory.getFullPathName());
+                    self->report (tr (TextKey::Marker_ExportedStems,
+                                      { { "n", juce::String (files) },
+                                        { "path", resultDirectory.getFullPathName() } }));
                 else
-                    self->report ("Stems export failed: " + error, true);
+                    self->report (tr (TextKey::Marker_StemsFailed, { { "error", error } }), true);
             },
             /*includeMaster*/ false, tracks, range);
 
         if (stemsHandle != nullptr)
         {
-            auto* progress = new juce::AlertWindow ("Exporting stems",
-                                                    "Writing per-track stems...",
+            auto* progress = new juce::AlertWindow (tr (TextKey::Marker_DialogExportStems),
+                                                    tr (TextKey::Marker_WritingStems),
                                                     juce::MessageBoxIconType::NoIcon);
             progress->addCustomComponent (new juce::ProgressBar (stemsProgressValue));
-            progress->addButton ("Cancel", 0);
+            progress->addButton (tr (TextKey::Common_Cancel), 0);
 
             juce::Component::SafePointer<MarkerListPanel> safeProgress (this);
             progress->enterModalState (true,
@@ -1664,7 +1664,7 @@ constexpr int sceneWidth = 46;
     {
         if (session.getEdit() == nullptr)
         {
-            report ("No open session.", true);
+            report (tr (TextKey::Common_NoOpenSession), true);
             return;
         }
 
@@ -1695,7 +1695,7 @@ constexpr int sceneWidth = 46;
     {
         if (session.getEdit() == nullptr)
         {
-            report ("No open session.", true);
+            report (tr (TextKey::Common_NoOpenSession), true);
             return;
         }
 

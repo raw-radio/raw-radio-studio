@@ -5,6 +5,7 @@
 #include "../studio/Session.h"
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -66,7 +67,7 @@ namespace rrs
 
         g.setColour (brand::textSecondary);
         g.setFont (brand::uiMedium (12.0f));
-        g.drawText ("Input", titleRow, juce::Justification::centredLeft);
+        g.drawText (tr (TextKey::InputMeter_Input), titleRow, juce::Justification::centredLeft);
 
         // A device with one input channel is mono: label it as such rather than
         // drawing a misleading stereo "L"/"R" pair. 0 (no device open) is also
@@ -75,7 +76,7 @@ namespace rrs
 
         if (channelCount <= 1)
         {
-            drawChannel (g, bounds, channels[0], "Mono", 40);
+            drawChannel (g, bounds, channels[0], tr (TextKey::InputMeter_Mono), 40);
             return;
         }
 

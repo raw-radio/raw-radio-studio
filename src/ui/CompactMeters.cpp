@@ -5,6 +5,7 @@
 #include "BrandColours.h"
 #include "BrandFonts.h"
 #include "MixerStripMeter.h"
+#include "ui/UiText.h"
 
 #include "studio/Session.h"
 
@@ -211,8 +212,9 @@ namespace rrs
 
         g.setColour (brand::textTertiary);
         g.setFont (brand::monoRegular (9.0f));
-        g.drawText (juce::String ("LIM ") + juce::String (session.getMonitorLimiterCeilingDb(), 1)
-                        + "  GR " + juce::String (grDb, 1),
+        g.drawText (tr (TextKey::CompactMeters_Limiter)
+                        + juce::String (session.getMonitorLimiterCeilingDb(), 1)
+                        + tr (TextKey::CompactMeters_Gr) + juce::String (grDb, 1),
                     inRow, juce::Justification::centredRight);
 
         // LUFS reserve (R6): the right area keeps its slot; nothing drawn yet.
@@ -223,7 +225,8 @@ namespace rrs
             auto row = bounds.removeFromTop (rowH);
             g.setColour (brand::textSecondary);
             g.setFont (brand::monoRegular (9.0f));
-            g.drawText (ch == 0 ? "OUT L" : "OUT R", row.removeFromLeft (labelW),
+            g.drawText (ch == 0 ? tr (TextKey::CompactMeters_OutL) : tr (TextKey::CompactMeters_OutR),
+                        row.removeFromLeft (labelW),
                         juce::Justification::centredLeft);
 
             auto barArea = row.removeFromLeft (juce::jmax (20, row.getWidth() - 96));

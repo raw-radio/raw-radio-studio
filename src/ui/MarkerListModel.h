@@ -23,6 +23,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "ui/UiText.h"
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -108,7 +110,7 @@ namespace rrs::markers
 
         if (trimmed.isEmpty())
         {
-            result.error = "Enter a time (MM:SS.mmm).";
+            result.error = tr (TextKey::Marker_EnterTime);
             return result;
         }
 
@@ -117,7 +119,7 @@ namespace rrs::markers
 
         if (parts.size() > 3)
         {
-            result.error = "Use MM:SS.mmm or HH:MM:SS.mmm.";
+            result.error = tr (TextKey::Marker_UseTimeFormat);
             return result;
         }
 
@@ -147,7 +149,7 @@ namespace rrs::markers
 
             if (! (isLast ? isDecimal (part) : isWhole (part)))
             {
-                result.error = "That is not a time.";
+                result.error = tr (TextKey::Marker_NotATime);
                 return result;
             }
 
@@ -155,13 +157,13 @@ namespace rrs::markers
 
             if (! isLast && value >= 60.0)
             {
-                result.error = "Minutes and seconds must be below 60.";
+                result.error = tr (TextKey::Marker_MinSecBelow60);
                 return result;
             }
 
             if (isLast && parts.size() > 1 && value >= 60.0)
             {
-                result.error = "The seconds field must be below 60.";
+                result.error = tr (TextKey::Marker_SecBelow60);
                 return result;
             }
 
@@ -204,7 +206,7 @@ namespace rrs::markers
 
         if (trimmed.isEmpty())
         {
-            result.error = "A marker needs a name.";
+            result.error = tr (TextKey::Marker_NameRequired);
             return result;
         }
 
@@ -220,7 +222,7 @@ namespace rrs::markers
 
         if (trimmed.length() > maxNameLength)
         {
-            result.error = "A name is limited to " + juce::String (maxNameLength) + " characters.";
+            result.error = tr (TextKey::Marker_NameTooLong, { { "n", juce::String (maxNameLength) } });
             return result;
         }
 

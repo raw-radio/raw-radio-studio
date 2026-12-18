@@ -6,6 +6,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -42,9 +43,9 @@ namespace rrs
             label->setJustificationType (juce::Justification::centredLeft);
         }
 
-        knownLabel.setText ("Available plugins", juce::dontSendNotification);
-        trackPluginLabel.setText ("Track plugin", juce::dontSendNotification);
-        presetsLabel.setText ("Presets", juce::dontSendNotification);
+        knownLabel.setText (tr (TextKey::Plugin_AvailablePlugins), juce::dontSendNotification);
+        trackPluginLabel.setText (tr (TextKey::Plugin_TrackPluginLabel), juce::dontSendNotification);
+        presetsLabel.setText (tr (TextKey::Plugin_PresetsLabel), juce::dontSendNotification);
 
         for (auto* label : { &presetSelectLabel, &presetNameLabel })
         {
@@ -53,23 +54,22 @@ namespace rrs
             label->setJustificationType (juce::Justification::centredLeft);
         }
 
-        presetSelectLabel.setText ("Preset", juce::dontSendNotification);
-        presetNameLabel.setText ("New", juce::dontSendNotification);
+        presetSelectLabel.setText (tr (TextKey::Plugin_PresetSelectLabel), juce::dontSendNotification);
+        presetNameLabel.setText (tr (TextKey::Plugin_NewPresetLabel), juce::dontSendNotification);
 
         // Discoverability (UX): the preset section is labelled and each row has a
         // tooltip, so Save/Load preset are not hidden controls.
-        presetsLabel.setTooltip ("Saved user presets for the selected track plugin");
-        presetSelectLabel.setTooltip ("Pick a saved preset, then press Load preset");
-        presetNameLabel.setTooltip ("Type a name for a new preset, then press Save preset");
+        presetsLabel.setTooltip (tr (TextKey::Plugin_SavedPresetsTip));
+        presetSelectLabel.setTooltip (tr (TextKey::Plugin_PickSavedPresetTip));
+        presetNameLabel.setTooltip (tr (TextKey::Plugin_TypePresetNameTip));
 
-        trackBox.setTooltip ("Track to insert the plugin onto");
-        kindBox.addItem ("Effects", 1);
-        kindBox.addItem ("Instruments", 2);
+        trackBox.setTooltip (tr (TextKey::Plugin_TrackBoxTip));
+        kindBox.addItem (tr (TextKey::Plugin_KindEffects), 1);
+        kindBox.addItem (tr (TextKey::Plugin_KindInstruments), 2);
         kindBox.setSelectedId (1, juce::dontSendNotification);
-        kindBox.setTooltip ("Effects: the track insert chain. Instruments: the MIDI track's "
-                            "instrument slot (synths/samplers).");
+        kindBox.setTooltip (tr (TextKey::Plugin_KindTip));
         kindBox.onChange = [this] { statusNotice.clear(); refreshKnownList(); updateStatus(); };
-        search.setTextToShowWhenEmpty ("Search plugins (name, maker, format)", brand::textTertiary);
+        search.setTextToShowWhenEmpty (tr (TextKey::Plugin_SearchHint), brand::textTertiary);
         search.setFont (brand::uiRegular (14.0f));
         search.onTextChange = [this] { refreshKnownList(); };
 
@@ -78,43 +78,43 @@ namespace rrs
         knownList.setColour (juce::ListBox::outlineColourId, brand::border);
         knownList.setOutlineThickness (1);
 
-        trackPluginBox.setTooltip ("Plugins already on the track");
+        trackPluginBox.setTooltip (tr (TextKey::Plugin_TrackPluginsTip));
 
         // FR-MIX-6: user presets for the selected plugin.
-        presetBox.setTooltip ("User presets for the selected plugin");
-        presetName.setTextToShowWhenEmpty ("Preset name", brand::textTertiary);
+        presetBox.setTooltip (tr (TextKey::Plugin_UserPresetsTip));
+        presetName.setTextToShowWhenEmpty (tr (TextKey::Plugin_PresetNameHint), brand::textTertiary);
         presetName.setFont (brand::uiRegular (14.0f));
-        presetName.setTooltip ("Name for a new user preset, then Save preset");
+        presetName.setTooltip (tr (TextKey::Plugin_PresetNameTip));
 
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         statusLabel.setJustificationType (juce::Justification::centredLeft);
 
-        builtinLabel.setText ("Built-in", juce::dontSendNotification);
+        builtinLabel.setText (tr (TextKey::Plugin_BuiltinLabel), juce::dontSendNotification);
         builtinLabel.setFont (brand::uiRegular (12.0f));
         builtinLabel.setColour (juce::Label::textColourId, brand::textSecondary);
-        builtinLabel.setTooltip ("The engine's own effects - no plugin binaries needed");
-        builtinBox.setTooltip ("Built-in effects (Tracktion): insert one on the track above");
+        builtinLabel.setTooltip (tr (TextKey::Plugin_BuiltinTip));
+        builtinBox.setTooltip (tr (TextKey::Plugin_BuiltinBoxTip));
 
         for (int i = 0; i < (int) rrs::builtin::effects().size(); ++i)
             builtinBox.addItem (rrs::builtin::effects()[(size_t) i].displayName, i + 1);
 
         builtinBox.setSelectedId (1, juce::dontSendNotification);
-        insertBuiltinButton.setTooltip ("Insert the selected built-in effect on the track");
+        insertBuiltinButton.setTooltip (tr (TextKey::Plugin_InsertBuiltinTip));
         insertBuiltinButton.onClick = [this] { insertSelectedBuiltin(); };
 
         addAndMakeVisible (builtinLabel);
         addAndMakeVisible (builtinBox);
         addAndMakeVisible (insertBuiltinButton);
 
-        scanButton.setTooltip ("Scan plugin folders (out of process)");
-        refreshButton.setTooltip ("Refresh the list from the known plugins");
-        insertButton.setTooltip ("Insert the selected plugin onto the track");
-        openButton.setTooltip ("Open the selected track plugin's editor");
-        removeButton.setTooltip ("Remove the selected track plugin");
-        savePresetButton.setTooltip ("Save the plugin's current state under the name on the left");
-        loadPresetButton.setTooltip ("Load the preset selected on the left into the plugin");
-        closeButton.setTooltip ("Close the plugin browser");
+        scanButton.setTooltip (tr (TextKey::Plugin_ScanTip));
+        refreshButton.setTooltip (tr (TextKey::Plugin_RefreshTip));
+        insertButton.setTooltip (tr (TextKey::Plugin_InsertTip));
+        openButton.setTooltip (tr (TextKey::Plugin_OpenTip));
+        removeButton.setTooltip (tr (TextKey::Plugin_RemoveTip));
+        savePresetButton.setTooltip (tr (TextKey::Plugin_SavePresetTip));
+        loadPresetButton.setTooltip (tr (TextKey::Plugin_LoadPresetTip));
+        closeButton.setTooltip (tr (TextKey::Plugin_CloseTip));
 
         // A manual track change becomes the remembered target too: otherwise a
         // later refresh whose selectedTrackProvider returns -1 would fall back to
@@ -200,7 +200,7 @@ namespace rrs
 
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
-        g.drawText ("Plugins", getLocalBounds().removeFromTop (34).reduced (14, 0),
+        g.drawText (tr (TextKey::Plugin_BrowserTitle), getLocalBounds().removeFromTop (34).reduced (14, 0),
                     juce::Justification::centredLeft);
     }
 
@@ -361,7 +361,7 @@ namespace rrs
             auto name = session.getTrackName (i);
 
             if (name.isEmpty())
-                name = "Track " + juce::String (i + 1);
+                name = tr (TextKey::Plugin_TrackFallback, { { "n", juce::String (i + 1) } });
 
             trackBox.addItem (name, i + 1);
         }
@@ -399,7 +399,8 @@ namespace rrs
         known = host.getKnownPlugins (search.getText(),
                                       instruments ? PluginHost::PluginFilter::instrumentsOnly
                                                   : PluginHost::PluginFilter::effectsOnly);
-        knownLabel.setText (instruments ? "Available instruments" : "Available effects",
+        knownLabel.setText (instruments ? tr (TextKey::Plugin_AvailableInstruments)
+                                        : tr (TextKey::Plugin_AvailableEffects),
                             juce::dontSendNotification);
         knownList.updateContent();
         knownList.deselectAllRows();
@@ -425,7 +426,7 @@ namespace rrs
                 label << "  (" << info.format << ")";
 
             if (info.missing)
-                label << "  - missing";
+                label << tr (TextKey::Plugin_MissingSuffix);
 
             trackPluginBox.addItem (label, i + 1);
         }
@@ -492,7 +493,7 @@ namespace rrs
 
         if (index < 0 || plugin < 0)
         {
-            statusLabel.setText ("Select a track plugin first.", juce::dontSendNotification);
+            statusLabel.setText (tr (TextKey::Plugin_SelectPluginFirst), juce::dontSendNotification);
             return;
         }
 
@@ -508,7 +509,7 @@ namespace rrs
                     break;
                 }
 
-            statusLabel.setText ("Saved preset: " + name, juce::dontSendNotification);
+            statusLabel.setText (tr (TextKey::Plugin_SavedPreset, { { "name", name } }), juce::dontSendNotification);
         }
         else
         {
@@ -526,12 +527,12 @@ namespace rrs
 
         if (index < 0 || plugin < 0 || name.isEmpty())
         {
-            statusLabel.setText ("Select a preset to load.", juce::dontSendNotification);
+            statusLabel.setText (tr (TextKey::Plugin_SelectPresetFirst), juce::dontSendNotification);
             return;
         }
 
         if (session.loadPluginPreset (index, plugin, name))
-            statusLabel.setText ("Loaded preset: " + name, juce::dontSendNotification);
+            statusLabel.setText (tr (TextKey::Plugin_LoadedPreset, { { "name", name } }), juce::dontSendNotification);
         else
             statusLabel.setText (session.getLastError(), juce::dontSendNotification);
 
@@ -558,17 +559,20 @@ namespace rrs
         if (scanning || host.isScanning())
         {
             const auto progress = host.getProgress();
-            text = "Scanning"
+            text = tr (TextKey::Plugin_Scanning)
                  + (progress >= 0.0f ? " (" + juce::String (juce::roundToInt (progress * 100.0f)) + "%)" : juce::String())
                  + (host.getCurrentPluginName().isNotEmpty() ? ": " + host.getCurrentPluginName() : juce::String());
         }
         else
         {
-            text = juce::String (host.getNumKnownPlugins()) + " plugin(s) known";
+            text = tr (TextKey::Plugin_KnownPlugins,
+                       { { "n", juce::String (host.getNumKnownPlugins()) } });
 
             if (index >= 0)
-                text << "   |   " << session.getTrackName (index) << ": "
-                     << session.getNumPlugins (index) << " inserted";
+                text << "   |   "
+                     << tr (TextKey::Plugin_InsertedCount,
+                            { { "track", session.getTrackName (index) },
+                              { "n", juce::String (session.getNumPlugins (index)) } });
         }
 
         statusLabel.setText (text, juce::dontSendNotification);
@@ -683,14 +687,14 @@ namespace rrs
 
         if (! juce::isPositiveAndBelow (row, (int) types.size()))
         {
-            setStatusNotice ("Select a built-in effect first");
+            setStatusNotice (tr (TextKey::Plugin_SelectBuiltinFirst));
             return;
         }
 
         // No silent exits: an insert without a target says WHY it did nothing.
         if (index < 0)
         {
-            setStatusNotice ("Select a track first");
+            setStatusNotice (tr (TextKey::Plugin_SelectTrackFirst));
             return;
         }
 
@@ -700,12 +704,13 @@ namespace rrs
         if (session.insertBuiltinPlugin (index, type.typeId, error))
         {
             refreshTrackPlugins();
-            setStatusNotice ("Inserted built-in: " + type.displayName
-                             + " -> " + session.getTrackName (index));
+            setStatusNotice (tr (TextKey::Plugin_InsertedBuiltin,
+                                 { { "name", type.displayName },
+                                   { "track", session.getTrackName (index) } }));
         }
         else
         {
-            setStatusNotice ("Built-in insert failed: " + error);
+            setStatusNotice (tr (TextKey::Plugin_BuiltinInsertFailed, { { "error", error } }));
         }
     }
 

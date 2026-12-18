@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "studio/ConcertRecordSetup.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -47,18 +48,18 @@ namespace rrs
         std::function<void (const ConcertRecordSetup&)> accepted;
 
         juce::Label title, destinationLabel;
-        juce::Label concertLabel { {}, "Concert name" };
-        juce::Label slugLabel { {}, "Session folder (a-z, 0-9, -)" };
-        juce::Label durationLabel { {}, "Duration limit, min (empty = no limit)" };
-        juce::Label presetLabel { {}, "Channel preset" };
-        juce::Label inputsLabel { {}, "Inputs to record" };
-        juce::Label previewTitle { {}, "Files" };
+        juce::Label concertLabel { {}, tr (TextKey::Concert_NameLabel) };
+        juce::Label slugLabel { {}, tr (TextKey::Concert_SlugLabel) };
+        juce::Label durationLabel { {}, tr (TextKey::Concert_DurationLabel) };
+        juce::Label presetLabel { {}, tr (TextKey::Concert_PresetLabel) };
+        juce::Label inputsLabel { {}, tr (TextKey::Concert_InputsLabel) };
+        juce::Label previewTitle { {}, tr (TextKey::Concert_FilesLabel) };
         juce::Label preview, spaceLabel, errorLabel;
 
         juce::TextEditor concertEditor, slugEditor, durationEditor, rolesHelp;
         juce::ComboBox presetBox;
-        juce::TextButton allButton { "All" }, noneButton { "None" }, invertButton { "Invert" };
-        juce::TextButton recordButton { "Record" }, cancelButton { "Cancel" };
+        juce::TextButton allButton { tr (TextKey::Concert_All) }, noneButton { tr (TextKey::Concert_None) }, invertButton { tr (TextKey::Concert_Invert) };
+        juce::TextButton recordButton { tr (TextKey::Concert_RecordButton) }, cancelButton { tr (TextKey::Common_Cancel) };
         juce::Viewport rowsViewport;
         juce::Component rowsContent;
         std::vector<std::unique_ptr<RoleRow>> rowComponents;

@@ -40,6 +40,7 @@
 #include "ui/BrandButton.h"
 #include "ui/MarkerListModel.h"
 #include "ui/TrackSelectDialog.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -214,12 +215,12 @@ namespace rrs
         int pendingSelectionIndex = -1;
 
         juce::Label statusLabel;
-        juce::ToggleButton scenesToggle { "Scenes follow regions" };
+        juce::ToggleButton scenesToggle { tr (TextKey::Marker_ScenesToggle) };
         bool showedSceneMode = false;
         int showedActiveRegion = 0;
-        BrandButton addMarkerButton { "Add marker", BrandButton::Style::Primary };
-        BrandButton makeRegionButton { "Make region" };
-        BrandButton closeButton { "Close" };
+        BrandButton addMarkerButton { tr (TextKey::Marker_AddMarkerButton), BrandButton::Style::Primary };
+        BrandButton makeRegionButton { tr (TextKey::Marker_MakeRegionButton) };
+        BrandButton closeButton { tr (TextKey::Common_Close) };
 
         juce::Viewport viewport;
         juce::Component content;
