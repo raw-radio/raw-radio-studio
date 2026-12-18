@@ -17,6 +17,7 @@
 #include "ui/BrandButton.h"
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -33,8 +34,8 @@ namespace rrs
                 addAndMakeVisible (toggle);
             }
 
-            allButton.setTooltip ("Select every track");
-            noneButton.setTooltip ("Select no track");
+            allButton.setTooltip (tr (TextKey::TrackSelect_SelectEvery));
+            noneButton.setTooltip (tr (TextKey::TrackSelect_SelectNone));
             allButton.onClick = [this] { setAll (true); };
             noneButton.onClick = [this] { setAll (false); };
             okButton.onClick = [this] { accept(); };
@@ -74,7 +75,7 @@ namespace rrs
             g.fillAll (rrs::brand::bgPanel);
             g.setColour (rrs::brand::textSecondary);
             g.setFont (rrs::brand::uiRegular (12.0f));
-            g.drawText ("Tracks to export", getLocalBounds().reduced (12, 8).removeFromTop (18),
+            g.drawText (tr (TextKey::TrackSelect_Title), getLocalBounds().reduced (12, 8).removeFromTop (18),
                         juce::Justification::centredLeft);
         }
 
@@ -117,10 +118,10 @@ namespace rrs
         }
 
         juce::OwnedArray<juce::ToggleButton> toggles;
-        BrandButton allButton { "All" };
-        BrandButton noneButton { "None" };
-        BrandButton okButton { "OK", BrandButton::Style::Primary };
-        BrandButton cancelButton { "Cancel" };
+        BrandButton allButton { tr (TextKey::Common_All) };
+        BrandButton noneButton { tr (TextKey::Common_None) };
+        BrandButton okButton { tr (TextKey::Common_Ok), BrandButton::Style::Primary };
+        BrandButton cancelButton { tr (TextKey::Common_Cancel) };
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackSelectDialog)
     };

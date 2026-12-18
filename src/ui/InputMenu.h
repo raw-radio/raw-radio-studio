@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "studio/InputGrouping.h"
+#include "ui/UiText.h"
 #include "ui/InputMenuModel.h"
 
 namespace rrs::input_menu
@@ -42,7 +43,8 @@ namespace rrs::input_menu
                                                              : juce::String();
             // Same identity form as the panel and the statuses: `IN 02` is the
             // PHYSICAL device channel, never a track ordinal.
-            auto label = "IN " + juce::String (item.channel + 1).paddedLeft ('0', 2);
+            const auto channelText = juce::String (item.channel + 1).paddedLeft ('0', 2);
+            auto label = "IN " + channelText;
             bool enabled = true;
 
             switch (item.availability)
@@ -52,11 +54,13 @@ namespace rrs::input_menu
 
                 case ChannelAvailability::Shared:
                     // RT-4: an identical span may be shared — selectable.
-                    label += "  - shared with \"" + ownerName + "\"";
+                    label = tr (TextKey::InputMenu_SharedWith,
+                                { { "ch", channelText }, { "name", ownerName } });
                     break;
 
                 case ChannelAvailability::Used:
-                    label += "  - used by \"" + ownerName + "\"";
+                    label = tr (TextKey::InputMenu_UsedBy,
+                                { { "ch", channelText }, { "name", ownerName } });
                     enabled = false;
                     break;
 
@@ -64,7 +68,8 @@ namespace rrs::input_menu
                     // RT-2b keeps an off-device channel selectable so it becomes a
                     // visible "invalid" state with a concrete reason — never
                     // disabled, only hinted.
-                    label += "  - needs more channels";
+                    label = tr (TextKey::InputMenu_NeedsMoreChannels,
+                                { { "ch", channelText } });
                     break;
             }
 
@@ -91,10 +96,10 @@ namespace rrs::input_menu
             menu.addItem (id, label, enabled, ticked);
         };
 
-        add (layoutAuto,   "Auto",          available.autoLayout, current == InputLayout::Auto);
-        add (layoutMono,   "Mono",          available.mono,       current == InputLayout::Mono);
-        add (layoutStereo, "Stereo",        available.stereo,     current == InputLayout::Stereo);
-        add (layoutMulti,  "Multi-channel", available.multi,      current == InputLayout::MultiChannel);
+        add (layoutAuto,   tr (TextKey::InputMenu_Auto),          available.autoLayout, current == InputLayout::Auto);
+        add (layoutMono,   tr (TextKey::InputMenu_Mono),          available.mono,       current == InputLayout::Mono);
+        add (layoutStereo, tr (TextKey::InputMenu_Stereo),        available.stereo,     current == InputLayout::Stereo);
+        add (layoutMulti,  tr (TextKey::InputMenu_MultiChannel),  available.multi,      current == InputLayout::MultiChannel);
 
         return menu;
     }

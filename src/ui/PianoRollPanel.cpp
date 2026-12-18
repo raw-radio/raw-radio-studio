@@ -4,6 +4,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/UiText.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,13 +27,12 @@ namespace rrs
         hintLabel.setFont (brand::monoRegular (11.0f));
         hintLabel.setColour (juce::Label::textColourId, brand::textTertiary);
         hintLabel.setJustificationType (juce::Justification::centredLeft);
-        hintLabel.setText ("Click: add  -  drag body: move  -  drag right edge: length  -  Delete: remove",
-                           juce::dontSendNotification);
+        hintLabel.setText (tr (TextKey::PianoRoll_Hint), juce::dontSendNotification);
         addAndMakeVisible (hintLabel);
 
         closeButton.setIconName ("x");
         closeButton.setIconOnly (true);
-        closeButton.setTooltip ("Close the piano roll");
+        closeButton.setTooltip (tr (TextKey::PianoRoll_CloseTooltip));
         closeButton.onClick = [this]
         {
             setVisible (false);
@@ -87,8 +87,10 @@ namespace rrs
             selectedNote = -1;
 
         const auto trackName = session.getTrackName (trackIndex);
-        titleLabel.setText ("Piano roll  -  " + trackName + "  /  "
-                                + (clipName.isNotEmpty() ? clipName : juce::String ("MIDI clip")),
+        titleLabel.setText (tr (TextKey::PianoRoll_Title,
+                                { { "track", trackName },
+                                  { "clip", clipName.isNotEmpty() ? clipName
+                                                                  : tr (TextKey::PianoRoll_MidiClip) } }),
                             juce::dontSendNotification);
 
         repaint();

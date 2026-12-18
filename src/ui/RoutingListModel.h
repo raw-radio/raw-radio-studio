@@ -16,6 +16,7 @@
 #include <juce_core/juce_core.h>
 
 #include "studio/InputTrackModel.h"
+#include "ui/UiText.h"
 #include "studio/RoutingModel.h"
 
 namespace rrs::routinglist
@@ -186,11 +187,11 @@ namespace rrs::routinglist
             const auto* input = model.findInput (hardwareInput);
 
             if (input == nullptr || ! input->enabled)
-                return "no input";
+                return tr (TextKey::RoutingList_NoInput);
         }
 
         if (model.isDuplicateArmedInput (hardwareInput))
-            return "dupe take";
+            return tr (TextKey::RoutingList_DupeTake);
 
         return {};
     }

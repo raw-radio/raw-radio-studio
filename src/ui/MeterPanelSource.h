@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "studio/InputMapping.h"
+#include "ui/UiText.h"
 
 namespace rrs::meterpanel
 {
@@ -53,9 +54,9 @@ namespace rrs::meterpanel
         return Source::input;
     }
 
-    inline const char* labelFor (Source source) noexcept
+    inline juce::String labelFor (Source source)
     {
-        return source == Source::master ? "MASTER" : "IN";
+        return source == Source::master ? tr (TextKey::Meter_LabelMaster) : juce::String ("IN");
     }
 
     /** 0-based device slots for a list of 1-based hardware inputs, dropping any
@@ -154,13 +155,14 @@ namespace rrs::meterpanel
     inline juce::String inputSourceCaption (const InputSourceInfo& info)
     {
         if (! info.available || info.firstChannel < 0)
-            return "IN -";
+            return juce::String ("IN -");
 
         const auto first = info.firstChannel + 1;
 
         if (info.barCount > 1)
-            return "IN " + juce::String (first) + "/" + juce::String (first + 1) + " stereo";
+            return tr (TextKey::Meter_CaptionStereo,
+                       { { "a", juce::String (first) }, { "b", juce::String (first + 1) } });
 
-        return "IN " + juce::String (first) + " mono";
+        return tr (TextKey::Meter_CaptionMono, { { "n", juce::String (first) } });
     }
 }

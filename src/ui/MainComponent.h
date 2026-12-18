@@ -23,6 +23,7 @@
 #include "studio/WavExport.h"
 
 #include "ui/StatusLinePolicy.h"
+#include "ui/UiText.h"
 #include "ui/BrandButton.h"
 #include "ui/ClipWaveform.h"
 #include "ui/DevicePanel.h"
@@ -175,6 +176,7 @@ namespace rrs
         void confirmUnsavedChanges (const juce::String& title, std::function<void()> onProceed,
                                     std::function<void()> onCancel = {});
 
+        explicit MainComponent (LanguageSetting startupLanguage);
         void loadSettings();
         void saveSettings();
 
@@ -350,8 +352,8 @@ namespace rrs
         /** Bottom-panel switch (studio): the Mixer by default, or the Inputs/Tracks
             panel (input roles, arm, meters, Remove). The choice is persisted; a
             concert session always shows Inputs. */
-        juce::TextButton mixerTabButton { "Mixer" };
-        juce::TextButton inputsTabButton { "Inputs" };
+        juce::TextButton mixerTabButton { tr (TextKey::Main_TabMixer) };
+        juce::TextButton inputsTabButton { tr (TextKey::Main_TabInputs) };
         bool bottomShowsInputs = false;
         void setBottomPanel (bool showInputs);
 
@@ -422,47 +424,55 @@ namespace rrs
         double concertLimitMinutes = 0.0;
         juce::int64 concertTakeStartedMs = 0;
 
-        BrandButton newButton { "New" }, openButton { "Open" };
-        BrandButton concertButton { "Concert" };
-        BrandButton closeButton { "Close" };
-        BrandButton saveButton { "Save" }, saveAsButton { "Save As" };
-        BrandButton importButton { "Import" };
-        BrandButton normaliseButton { "Normalize" };
-        BrandButton exportButton { "Export WAV", BrandButton::Style::Primary };
-        BrandButton exportRegionButton { "Export region" };
-        BrandButton clearRegionButton { "Clear region" };
-        BrandButton stemsButton { "Export stems" };
-        BrandButton pluginsButton { "Plugins" };
-        BrandButton routingButton { "Routing" };
+        BrandButton newButton { tr (TextKey::Main_BtnNew) },
+                    openButton { tr (TextKey::Main_BtnOpen) };
+        BrandButton concertButton { tr (TextKey::Main_BtnConcert) };
+        BrandButton closeButton { tr (TextKey::Common_Close) };
+        BrandButton saveButton { tr (TextKey::Main_BtnSave) },
+                    saveAsButton { tr (TextKey::Main_BtnSaveAs) };
+        BrandButton importButton { tr (TextKey::Main_BtnImport) };
+        BrandButton normaliseButton { tr (TextKey::Main_BtnNormalize) };
+        BrandButton exportButton { tr (TextKey::Main_BtnExportWav), BrandButton::Style::Primary };
+        BrandButton exportRegionButton { tr (TextKey::Main_BtnExportRegion) };
+        BrandButton clearRegionButton { tr (TextKey::Main_BtnClearRegion) };
+        BrandButton stemsButton { tr (TextKey::Main_BtnExportStems) };
+        BrandButton pluginsButton { tr (TextKey::Main_BtnPlugins) };
+        BrandButton routingButton { tr (TextKey::Main_BtnRouting) };
         BrandButton fxButton { "FX" };
-        BrandButton markupButton { "Markup" };
-        BrandButton addTrackButton { "Add track" }, removeTrackButton { "Remove track" };
-        BrandButton midiTrackButton { "MIDI track" };
-        BrandButton pianoRollButton { "Piano roll" };
-        BrandButton settingsButton { "Settings" }, aboutButton { "About" };
+        BrandButton markupButton { tr (TextKey::Main_BtnMarkup) };
+        BrandButton addTrackButton { tr (TextKey::Main_BtnAddTrack) },
+                    removeTrackButton { tr (TextKey::Main_BtnRemoveTrack) };
+        BrandButton midiTrackButton { tr (TextKey::Main_BtnMidiTrack) };
+        BrandButton pianoRollButton { tr (TextKey::Main_BtnPianoRoll) };
+        BrandButton settingsButton { tr (TextKey::Common_Settings) },
+                    aboutButton { tr (TextKey::Main_BtnAbout) };
 
         /** Epic 4 arrangement edit actions (second action row). */
-        BrandButton undoButton { "Undo" }, redoButton { "Redo" };
-        BrandButton splitClipButton { "Split" }, deleteClipButton { "Delete" };
-        BrandButton duplicateClipButton { "Duplicate" }, loopClipButton { "Loop" };
-        BrandButton crossfadeButton { "Crossfade" }, stretchClipButton { "Stretch" };
+        BrandButton undoButton { tr (TextKey::Main_BtnUndo) },
+                    redoButton { tr (TextKey::Main_BtnRedo) };
+        BrandButton splitClipButton { tr (TextKey::Main_BtnSplit) },
+                    deleteClipButton { tr (TextKey::Main_BtnDelete) };
+        BrandButton duplicateClipButton { tr (TextKey::Main_BtnDuplicate) },
+                    loopClipButton { tr (TextKey::Main_BtnLoop) };
+        BrandButton crossfadeButton { tr (TextKey::Main_BtnCrossfade) },
+                    stretchClipButton { tr (TextKey::Main_BtnStretch) };
 
         /** Epic 8 phase 1a (owner R-B): compact lane-height switcher at the right
             edge of the edit row — an icon-only button opening a 56/72/96 dropdown. */
-        BrandButton heightPresetButton { "Track height", BrandButton::Style::Secondary };
+        BrandButton heightPresetButton { tr (TextKey::Main_BtnTrackHeight), BrandButton::Style::Secondary };
 
         /** WV-2: the clip-waveform view switcher (amplitude scale + peak
             normalisation), an icon-only button next to the height switcher. View
             only — it never touches audio. Persisted as `ui.waveform*`. */
-        BrandButton waveformButton { "Clip waveform", BrandButton::Style::Secondary };
+        BrandButton waveformButton { tr (TextKey::Main_BtnClipWaveform), BrandButton::Style::Secondary };
 
-        BrandButton armButton { "Arm", BrandButton::Style::Chip };
-        BrandButton recordButton { "Record", BrandButton::Style::Record };
-        BrandButton playButton { "Play", BrandButton::Style::Transport };
-        BrandButton stopButton { "Stop", BrandButton::Style::Transport };
-        BrandButton goToStartButton { "Start", BrandButton::Style::Transport };
-        BrandButton monitorButton { "Monitor", BrandButton::Style::Chip };
-        BrandButton metronomeButton { "Click", BrandButton::Style::Chip };
+        BrandButton armButton { tr (TextKey::Inputs_ArmToggle), BrandButton::Style::Chip };
+        BrandButton recordButton { tr (TextKey::Main_BtnRecord), BrandButton::Style::Record };
+        BrandButton playButton { tr (TextKey::Main_BtnPlay), BrandButton::Style::Transport };
+        BrandButton stopButton { tr (TextKey::Main_BtnStop), BrandButton::Style::Transport };
+        BrandButton goToStartButton { tr (TextKey::Main_BtnStart), BrandButton::Style::Transport };
+        BrandButton monitorButton { tr (TextKey::Main_BtnMonitor), BrandButton::Style::Chip };
+        BrandButton metronomeButton { tr (TextKey::Main_BtnClick), BrandButton::Style::Chip };
         juce::Label countInLabel;
         juce::ComboBox countInBox;
 
@@ -489,6 +499,9 @@ namespace rrs
         std::vector<juce::Rectangle<int>> actionDividers;
 
         std::unique_ptr<juce::PropertiesFile> settings;
+        /** P0.5: `ui.language` app setting (System/En/Ru); applied at startup
+            before any UI member is constructed, written only to the app file. */
+        LanguageSetting languageSetting = LanguageSetting::System;
 
         /** Adapter exposing the app settings file to the last-directory store. */
         struct SettingsStorage final : LastDirectoryStore::Storage

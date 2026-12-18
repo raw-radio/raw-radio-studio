@@ -242,6 +242,8 @@ target_sources(raw_radio_studio PRIVATE
     src/ui/IconCache.cpp
     src/ui/SidebarPanel.cpp
     src/ui/CompactMeters.cpp
+    src/ui/UiText.cpp
+    src/ui/UiTranslationsRu.cpp
     src/ui/MainComponent.cpp)
 
 # macOS app icon: the raster `.icns` generated from assets/brand/app-icon.svg by
@@ -353,6 +355,8 @@ target_sources(raw_radio_studio_tests PRIVATE
     src/studio/WavRepair.cpp
     src/ui/BrandFonts.cpp
     src/ui/IconCache.cpp
+    src/ui/UiText.cpp
+    src/ui/UiTranslationsRu.cpp
     src/studio/StudioProject.cpp)
 
 target_include_directories(raw_radio_studio_tests PRIVATE
@@ -431,7 +435,9 @@ target_sources(raw_radio_studio_integration_tests PRIVATE
     src/ui/Timeline.cpp
     # The Markup panel is constructed by the P5 test (Delete is declined without
     # focus — a real component, not a pure helper).
-    src/ui/MarkerListPanel.cpp)
+    src/ui/MarkerListPanel.cpp
+    src/ui/UiText.cpp
+    src/ui/UiTranslationsRu.cpp)
 
 target_include_directories(raw_radio_studio_integration_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -563,7 +569,8 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
     add_test(NAME raw_radio_studio_ui_ascii
         COMMAND ${Python3_EXECUTABLE}
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ui_ascii.py"
-                "${CMAKE_CURRENT_SOURCE_DIR}/src")
+                "${CMAKE_CURRENT_SOURCE_DIR}/src"
+                --i18n)
 endif()
 
 # --- Epic 7 (NFR-P-5) sanitizer gate ----------------------------------------

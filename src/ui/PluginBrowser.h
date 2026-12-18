@@ -17,6 +17,7 @@
 #include "studio/PluginHost.h"
 #include "studio/Session.h"
 #include "ui/BrandButton.h"
+#include "ui/UiText.h"
 
 namespace rrs
 {
@@ -108,16 +109,16 @@ namespace rrs
         // mix recipe (`--apply-mix`), v1 has no parameter editor here.
         juce::Label builtinLabel;
         juce::ComboBox builtinBox;
-        BrandButton insertBuiltinButton { "Insert built-in" };
+        BrandButton insertBuiltinButton { tr (TextKey::Plugin_InsertBuiltinButton) };
 
-        BrandButton scanButton { "Scan", BrandButton::Style::Primary };
-        BrandButton refreshButton { "Refresh" };
-        BrandButton insertButton { "Insert" };
-        BrandButton openButton { "Open" };
-        BrandButton removeButton { "Remove" };
-        BrandButton savePresetButton { "Save preset" };
-        BrandButton loadPresetButton { "Load preset" };
-        BrandButton closeButton { "Close" };
+        BrandButton scanButton { tr (TextKey::Common_Scan), BrandButton::Style::Primary };
+        BrandButton refreshButton { tr (TextKey::Plugin_RefreshButton) };
+        BrandButton insertButton { tr (TextKey::Common_Insert) };
+        BrandButton openButton { tr (TextKey::Plugin_OpenButton) };
+        BrandButton removeButton { tr (TextKey::Common_Remove) };
+        BrandButton savePresetButton { tr (TextKey::Plugin_SavePresetButton) };
+        BrandButton loadPresetButton { tr (TextKey::Plugin_LoadPresetButton) };
+        BrandButton closeButton { tr (TextKey::Common_Close) };
 
         juce::Array<juce::PluginDescription> known;
         juce::String statusNotice;

@@ -11,6 +11,7 @@
 
 #include "RenameModel.h"
 #include "RoutingListModel.h"
+#include "ui/UiText.h"
 
 #include <algorithm>
 
@@ -111,8 +112,8 @@ namespace rrs
             number.setColour (juce::Label::textColourId, brand::textSecondary);
             addAndMakeVisible (number);
 
-            enabled.setButtonText ("On");
-            enabled.setTooltip ("Include this device input in the session (off = its tracks are disarmed)");
+            enabled.setButtonText (tr (TextKey::Inputs_OnToggle));
+            enabled.setTooltip (tr (TextKey::Inputs_EnabledTip));
             enabled.onClick = [this] { panel.onInputEnabled (hw, enabled.getToggleState()); };
             addAndMakeVisible (enabled);
 
@@ -121,8 +122,7 @@ namespace rrs
             // so the panel refuses the edit (and says so).
             roleLabel.setFont (brand::monoRegular (12.0f));
             roleLabel.setColour (juce::Label::textColourId, brand::textPrimary);
-            roleLabel.setTooltip ("Click to rename the role (a-z, 0-9, underscore). "
-                                  "Enter saves, Esc cancels.");
+            roleLabel.setTooltip (tr (TextKey::Inputs_RoleTip));
             roleLabel.onClick = [this] { beginRoleEdit(); };
             addAndMakeVisible (roleLabel);
 
@@ -130,7 +130,7 @@ namespace rrs
             { panel.commitInputRole (hw, text); };
             addChildComponent (roleEditor);
 
-            armed.setButtonText ("Arm");
+            armed.setButtonText (tr (TextKey::Inputs_ArmToggle));
             armed.onClick = [this] { panel.onInputArmed (hw, armed.getToggleState()); };
             addAndMakeVisible (armed);
 
@@ -139,7 +139,7 @@ namespace rrs
             trim.setSliderStyle (juce::Slider::LinearHorizontal);
             trim.setRange (-24.0, 6.0, 0.5);
             trim.setTextBoxStyle (juce::Slider::TextBoxRight, true, 52, 18);
-            trim.setTooltip ("Input trim (dB): applied BEFORE recording and monitoring");
+            trim.setTooltip (tr (TextKey::Inputs_TrimTip));
             trim.onValueChange = [this] { panel.onInputTrim (hw, (float) trim.getValue(),
                                                              ! trim.isMouseButtonDown()); };
             trim.onDragEnd = [this] { panel.onInputTrim (hw, (float) trim.getValue(), true); };
@@ -147,22 +147,19 @@ namespace rrs
 
             clip.setFont (brand::monoRegular (10.0f));
             clip.setColour (juce::Label::textColourId, juce::Colour (0xffe06c6c));
-            clip.setText ("CLIP", juce::dontSendNotification);
-            clip.setTooltip ("The trimmed input is hitting 0 dBFS: lower the trim");
+            clip.setText (tr (TextKey::Inputs_ClipText), juce::dontSendNotification);
+            clip.setTooltip (tr (TextKey::Inputs_ClipTip));
             clip.setVisible (false);
             addAndMakeVisible (clip);
 
             remove.setButtonText ("x");
-            remove.setTooltip ("Remove this input from the session list "
-                               "(its tracks become None)");
+            remove.setTooltip (tr (TextKey::Inputs_RemoveTip));
             remove.onClick = [this] { panel.onInputRemove (hw); };
             addAndMakeVisible (remove);
 
             // --- R4b / S1: the routing lists (FR-RTM-10) --------------------------
-            rec.setButtonText ("Rec");
-            rec.setTooltip ("Assigns the record channel of this input (IN -> REC, "
-                            "post-trim). Until REC feeds the take writer, recording "
-                            "follows the arm (IN -> track).");
+            rec.setButtonText (tr (TextKey::Inputs_RecToggle));
+            rec.setTooltip (tr (TextKey::Inputs_RecTip));
             rec.onClick = [this] { panel.onInputRec (hw, rec.getToggleState()); };
             addAndMakeVisible (rec);
 
@@ -173,13 +170,11 @@ namespace rrs
             hwLabel.setFont (brand::monoRegular (11.0f));
             hwLabel.setColour (juce::Label::textColourId, brand::textSecondary);
             hwLabel.setJustificationType (juce::Justification::centredLeft);
-            hwLabel.setTooltip ("Physical device input channel. The track that records "
-                                "it is chosen on the TRACK row.");
+            hwLabel.setTooltip (tr (TextKey::Inputs_HwTip));
             addAndMakeVisible (hwLabel);
 
-            mon.setButtonText ("Mon");
-            mon.setTooltip ("Put this input in the monitor bus (headphones). It does NOT "
-                            "turn monitoring on - the Monitor button does.");
+            mon.setButtonText (tr (TextKey::Inputs_MonToggle));
+            mon.setTooltip (tr (TextKey::Inputs_MonTip));
             mon.onClick = [this] { panel.onInputMon (hw, mon.getToggleState()); };
             addAndMakeVisible (mon);
 
@@ -188,7 +183,7 @@ namespace rrs
             // 64 px for "-60.0 dB" (8 glyphs + padding); the 8 px came off `-> Track`.
             monLevel.setTextBoxStyle (juce::Slider::TextBoxRight, true, 64, 16);
             monLevel.setTextValueSuffix (" dB");
-            monLevel.setTooltip ("Monitor level for this input (-60...+6 dB, 0.5 dB steps)");
+            monLevel.setTooltip (tr (TextKey::Inputs_MonLevelTip));
             monLevel.onValueChange = [this]
             {
                 // A drag edits the LIVE model only; the SESSION is written once, on
@@ -318,8 +313,9 @@ namespace rrs
             if (low && ! lowReported)
             {
                 lowReported = true;
-                panel.report ("Low IN " + juce::String (hw).paddedLeft ('0', 2)
-                                  + ": raise gain on the console.", false);
+                panel.report (tr (TextKey::Inputs_LowGainReport,
+                                  { { "n", juce::String (hw).paddedLeft ('0', 2) } }),
+                              false);
             }
             else if (! low)
             {
@@ -484,16 +480,14 @@ namespace rrs
             indexLabel.setColour (juce::Label::textColourId, brand::textSecondary);
             indexLabel.setJustificationType (juce::Justification::centredLeft);
             indexLabel.setText ("TRK " + juce::String (index), juce::dontSendNotification);
-            indexLabel.setTooltip ("Track number (the input row says IN NN for the "
-                                   "physical channel)");
+            indexLabel.setTooltip (tr (TextKey::Inputs_TrackNumberTip));
             addAndMakeVisible (indexLabel);
 
             // The track name renames inline (click it): Enter commits, Esc / focus loss
             // cancels. It only affects the label and FUTURE take names.
             nameLabel.setFont (brand::monoRegular (12.0f));
             nameLabel.setColour (juce::Label::textColourId, brand::textPrimary);
-            nameLabel.setTooltip ("Click to rename the track (future take names only; "
-                                  "recorded files keep theirs).");
+            nameLabel.setTooltip (tr (TextKey::Inputs_TrackNameTip));
             nameLabel.onClick = [this]
             {
                 if (nameEditor.isVisible())
@@ -508,14 +502,14 @@ namespace rrs
             { panel.commitTrackName (index, text); };
             addChildComponent (nameEditor);
 
-            input.setTooltip ("Physical input this track records from (IN NN)");
+            input.setTooltip (tr (TextKey::Inputs_InputTip));
             input.onChange = [this] { panel.onTrackInput (index, input.getSelectedId() - 1); };
             addAndMakeVisible (input);
 
             volume.setSliderStyle (juce::Slider::LinearHorizontal);
             volume.setRange (-60.0, 12.0, 0.1);
             volume.setTextBoxStyle (juce::Slider::TextBoxRight, true, 44, 18);
-            volume.setTooltip ("Track volume (dB)");
+            volume.setTooltip (tr (TextKey::Inputs_VolumeTip));
             volume.onValueChange = [this]
             {
                 panel.onTrackVolume (index, (float) volume.getValue());
@@ -531,7 +525,7 @@ namespace rrs
             pan.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             pan.setRange (-1.0, 1.0, 0.01);
             pan.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-            pan.setTooltip ("Pan");
+            pan.setTooltip (tr (TextKey::Inputs_PanTip));
             pan.onValueChange = [this]
             {
                 panel.onTrackPan (index, (float) pan.getValue());
@@ -542,21 +536,20 @@ namespace rrs
             pan.onDragEnd = [this] { panel.onTrackModelEditEnd(); };
             addAndMakeVisible (pan);
 
-            armed.setButtonText ("Arm");
+            armed.setButtonText (tr (TextKey::Inputs_ArmToggle));
             armed.onClick = [this] { panel.onTrackArmed (index, armed.getToggleState()); };
             addAndMakeVisible (armed);
 
             dupe.setFont (brand::monoRegular (10.0f));
             dupe.setColour (juce::Label::textColourId, juce::Colour (0xffd1a24a));
-            dupe.setTooltip ("Another armed track records the same input (an independent "
-                             "duplicate take; each track gets its own file)");
+            dupe.setTooltip (tr (TextKey::Inputs_DupeTip));
             dupe.setVisible (false);
             addAndMakeVisible (dupe);
 
             // R2b-2: the owner's "second take of the same input" flow, right on the
             // track row (arm stays off on the new track).
-            newFromInput.setButtonText ("New");
-            newFromInput.setTooltip ("New track from this input (inserted after this track)");
+            newFromInput.setButtonText (tr (TextKey::Inputs_NewButton));
+            newFromInput.setTooltip (tr (TextKey::Inputs_NewTip));
             newFromInput.onClick = [this] { panel.onNewTrackFromInput (index); };
             addAndMakeVisible (newFromInput);
 
@@ -564,17 +557,17 @@ namespace rrs
             makeup.setSliderStyle (juce::Slider::LinearHorizontal);
             makeup.setRange (-12.0, 24.0, 0.5);
             makeup.setTextBoxStyle (juce::Slider::TextBoxRight, true, 46, 16);
-            makeup.setTooltip ("Post-FX makeup (before the fader; it renders)");
+            makeup.setTooltip (tr (TextKey::Inputs_MakeupTip));
             makeup.onValueChange = [this] { panel.onTrackMakeup (index, (float) makeup.getValue()); };
             addAndMakeVisible (makeup);
 
             gains.setFont (brand::monoRegular (9.0f));
             gains.setColour (juce::Label::textColourId, brand::textSecondary);
-            gains.setTooltip ("pre-FX / post-FX / post-fader (peak dBFS)");
+            gains.setTooltip (tr (TextKey::Inputs_GainsTip));
             addAndMakeVisible (gains);
 
             applySuggest.setVisible (false);
-            applySuggest.setTooltip ("Apply the suggested makeup");
+            applySuggest.setTooltip (tr (TextKey::Inputs_ApplySuggestTip));
             applySuggest.onClick = [this]
             {
                 if (lastSuggest > 0.0f)
@@ -597,7 +590,8 @@ namespace rrs
                 indexLabel.setText ("TRK " + juce::String (index), juce::dontSendNotification);
 
             currentName = track.name.isNotEmpty() ? track.name
-                                                  : juce::String ("Track ") + juce::String (track.index);
+                                                  : tr (TextKey::Plugin_TrackFallback,
+                                                        { { "n", juce::String (track.index) } });
 
             if (! nameEditor.isVisible())
             {
@@ -627,7 +621,7 @@ namespace rrs
 
                 for (auto hardwareInput : selectable)
                     input.addItem (hardwareInput == 0
-                                       ? juce::String ("None")
+                                       ? tr (TextKey::Common_None)
                                        : InputsTracksPanel::inputChoiceLabel (model, hardwareInput,
                                                                               false),
                                    hardwareInput + 1);
@@ -643,10 +637,10 @@ namespace rrs
 
             armed.setToggleState (track.armed, juce::dontSendNotification);
 
-            juce::String takesTip ("Takes: ");
+            juce::String takesTip (tr (TextKey::Inputs_TakesPrefix));
 
             if (track.takes.empty())
-                takesTip << "none yet";
+                takesTip << tr (TextKey::Inputs_TakesNone);
             else
             {
                 takesTip << (int) track.takes.size() << " (";
@@ -661,7 +655,8 @@ namespace rrs
             newFromInput.setEnabled (track.inputHardware > 0);
 
             const bool isDupe = track.armed && model.isDuplicateArmedInput (track.inputHardware);
-            dupe.setText (isDupe ? "dupe" : juce::String(), juce::dontSendNotification);
+            dupe.setText (isDupe ? tr (TextKey::Inputs_DupeBadge) : juce::String(),
+                          juce::dontSendNotification);
             dupe.setVisible (isDupe);
             armedState = track.armed;
 
@@ -686,9 +681,10 @@ namespace rrs
                 return ok ? juce::String (db, 1) : juce::String ("--");
             };
 
-            gains.setText ("P " + fmt (gs.preFxAvailable, gs.preFxPeakDb)
-                               + "  FX " + fmt (gs.postFxAvailable, gs.postFxPeakDb)
-                               + "  F " + fmt (gs.postFaderAvailable, gs.postFaderPeakDb),
+            gains.setText (tr (TextKey::Inputs_GainsFormat,
+                               { { "p", fmt (gs.preFxAvailable, gs.preFxPeakDb) },
+                                 { "fx", fmt (gs.postFxAvailable, gs.postFxPeakDb) },
+                                 { "f", fmt (gs.postFaderAvailable, gs.postFaderPeakDb) } }),
                            juce::dontSendNotification);
 
             const bool loss = gs.preFxAvailable && gs.postFxAvailable
@@ -700,7 +696,8 @@ namespace rrs
 
                 if (lastSuggest > 0.0f)
                 {
-                    applySuggest.setButtonText ("Apply +" + juce::String (lastSuggest, 1));
+                    applySuggest.setButtonText (tr (TextKey::Inputs_ApplySuggestButton,
+                                                    { { "v", juce::String (lastSuggest, 1) } }));
                     applySuggest.setVisible (true);
                 }
                 else
@@ -777,7 +774,7 @@ namespace rrs
         juce::Label dupe;
         juce::Slider makeup;
         juce::Label gains;
-        juce::TextButton applySuggest { "Apply" };
+        juce::TextButton applySuggest { tr (TextKey::Device_ApplyButton) };
         rrs::gainstage::SustainedCondition lossTimer { rrs::gainstage::lossWindowMs };
         float lastSuggest = 0.0f;
         bool armedState = false;
@@ -801,21 +798,20 @@ namespace rrs
             addAndMakeVisible (*title);
         }
 
-        inputsTitle.setText ("Inputs (what we record)", juce::dontSendNotification);
-        tracksTitle.setText ("Tracks (where we record)", juce::dontSendNotification);
+        inputsTitle.setText (tr (TextKey::Inputs_TitleInputs), juce::dontSendNotification);
+        tracksTitle.setText (tr (TextKey::Inputs_TitleTracks), juce::dontSendNotification);
 
         // The add buttons live at the END of each list (the owner could not find
         // them in the header), as a normal row of the list.
-        addInputButton.setTooltip ("Enable a device input in this session (pick the channel)");
+        addInputButton.setTooltip (tr (TextKey::Inputs_AddInputTip));
         addInputButton.onClick = [this] { showAddInputMenu(); };
         inputsContent.addAndMakeVisible (addInputButton);
 
-        addTrackButton.setTooltip ("Create a track for a picked device input");
+        addTrackButton.setTooltip (tr (TextKey::Inputs_AddTrackTip));
         addTrackButton.onClick = [this] { showAddTrackMenu(); };
         tracksContent.addAndMakeVisible (addTrackButton);
 
-        removeUnusedButton.setTooltip ("Remove every input that is not bound to a track "
-                                       "and not armed (leftovers from experiments)");
+        removeUnusedButton.setTooltip (tr (TextKey::Inputs_RemoveUnusedTip));
         removeUnusedButton.onClick = [this] { onRemoveUnusedInputs(); };
         addAndMakeVisible (removeUnusedButton);
 
@@ -831,43 +827,40 @@ namespace rrs
         // the studio's soft monitor) and the owner's monitor gate.
         monitorLabel.setFont (brand::monoRegular (11.0f));
         monitorLabel.setColour (juce::Label::textColourId, brand::textSecondary);
-        monitorLabel.setText ("Monitor", juce::dontSendNotification);
+        monitorLabel.setText (tr (TextKey::Inputs_MonitorLabel), juce::dontSendNotification);
         addAndMakeVisible (monitorLabel);
 
-        monitorMode.addItem ("Console", 1);
-        monitorMode.addItem ("Studio", 2);
-        monitorMode.setTooltip ("Console: heard through the desk only. Studio: the "
-                                "studio's soft monitor is on.");
+        monitorMode.addItem (tr (TextKey::Inputs_Console), 1);
+        monitorMode.addItem (tr (TextKey::Inputs_Studio), 2);
+        monitorMode.setTooltip (tr (TextKey::Inputs_MonitorModeTip));
         monitorMode.onChange = [this] { onMonitorModeChanged (monitorMode.getSelectedId()); };
         addAndMakeVisible (monitorMode);
 
-        monitorGate.setTooltip ("While a take rolls, keep the armed inputs out of the "
-                                "studio monitor (no double monitoring)");
+        monitorGate.setTooltip (tr (TextKey::Inputs_GateTip));
         monitorGate.onClick = [this] { onMonitorGateChanged (monitorGate.getToggleState()); };
         addAndMakeVisible (monitorGate);
 
         // R3-6: recover a concert project from record.json + audiofiles (the
         // deleted-channel incident). Confirmation + automatic backup.
-        rebuildButton.setTooltip ("Rebuild the concert project from record.json and "
-                                  "audiofiles (backs the session up first)");
+        rebuildButton.setTooltip (tr (TextKey::Inputs_RebuildTip));
         rebuildButton.onClick = [this]
         {
             juce::Component::SafePointer<InputsTracksPanel> safeThis (this);
             juce::AlertWindow::showOkCancelBox (
                 juce::MessageBoxIconType::WarningIcon,
-                "Rebuild project from record.json",
-                "This rebuilds tracks and clips from record.json + audiofiles. "
-                "The current session is backed up next to the edit first.\n\nContinue?",
-                "Rebuild", "Cancel", nullptr,
+                tr (TextKey::Inputs_RebuildDialogTitle),
+                tr (TextKey::Inputs_RebuildDialogText),
+                tr (TextKey::Inputs_RebuildDialogButton), tr (TextKey::Common_Cancel), nullptr,
                 juce::ModalCallbackFunction::create ([safeThis] (int result)
                 {
                     if (safeThis == nullptr || result != 1)
                         return;
 
                     if (safeThis->session.rebuildFromRecordingJson())
-                        safeThis->report ("Project rebuilt from record.json.", false);
+                        safeThis->report (tr (TextKey::Inputs_Rebuilt), false);
                     else
-                        safeThis->report ("Rebuild failed: " + safeThis->session.getLastError(), true);
+                        safeThis->report (tr (TextKey::Inputs_RebuildFailed,
+                                              { { "error", safeThis->session.getLastError() } }), true);
 
                     safeThis->refreshStructure();
                 }));
@@ -929,14 +922,15 @@ namespace rrs
         model.setInputEnabled (hardwareInput, shouldEnable);
         applyModel (model);
 
-        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                    + (shouldEnable ? " enabled." : " disabled."),
+        report (tr (shouldEnable ? TextKey::Inputs_EnabledStatus : TextKey::Inputs_DisabledStatus,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                 false);
 
         if (! shouldEnable && disarmed > 0)
-            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " disabled: " + juce::String (disarmed)
-                        + " track(s) were disarmed.", false);
+            report (tr (TextKey::Inputs_DisabledDisarmed,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                          { "count", juce::String (disarmed) } }),
+                    false);
     }
 
     bool InputsTracksPanel::isInputRoleEditable() const
@@ -981,8 +975,8 @@ namespace rrs
 
         if (! model.setInputRole (hardwareInput, checked.value))
         {
-            report ("The role of IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " could not be set.", true);
+            report (tr (TextKey::Inputs_RoleSetFailed,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), true);
             refreshStructure();
             return;
         }
@@ -991,10 +985,10 @@ namespace rrs
         // stored value); future `audiofiles/NN_<role>.wav` names follow it.
         applyModel (model);
 
-        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + " role: "
-                    + checked.value
-                    + (checked.sanitised ? " (normalised to a-z, 0-9, underscore)."
-                                         : juce::String (".")),
+        report (tr (TextKey::Inputs_RoleSet,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                      { "role", checked.value } })
+                    + (checked.sanitised ? tr (TextKey::Inputs_RoleNormalised) : juce::String (".")),
                 false);
     }
 
@@ -1021,7 +1015,8 @@ namespace rrs
         {
             report (session.getLastError().isNotEmpty()
                         ? session.getLastError()
-                        : "The name of TRK " + juce::String (trackIndex) + " could not be set.",
+                        : tr (TextKey::Inputs_TrackNameFailed,
+                              { { "n", juce::String (trackIndex) } }),
                     true);
             refreshStructure();     // put the old label back
             return;
@@ -1030,10 +1025,10 @@ namespace rrs
         // D7: ONE honest message. Mid-take the name is STORED and the engine label follows
         // after the pass; the panel no longer prints "renamed" next to the generic
         // "cannot change inputs/arm while a take is recording" notice.
-        report ("TRK " + juce::String (trackIndex) + " name: " + checked.value
-                    + (session.isRecording()
-                           ? " (saved; applies after the take stops)."
-                           : " (future takes only; recorded files keep their names)."),
+        report (tr (TextKey::Inputs_TrackNameSet,
+                    { { "n", juce::String (trackIndex) }, { "name", checked.value } })
+                    + (session.isRecording() ? tr (TextKey::Inputs_TrackNameSavedSuffix)
+                                             : tr (TextKey::Inputs_TrackNameFutureSuffix)),
                 false);
 
         refreshStructure();
@@ -1047,10 +1042,9 @@ namespace rrs
             juce::Component::SafePointer<InputsTracksPanel> safeThis (this);
             juce::AlertWindow::showOkCancelBox (
                 juce::MessageBoxIconType::WarningIcon,
-                "Input trim above 0 dB",
-                "Boosting the input also raises the monitor level and can feed back "
-                "acoustically. Use HEADPHONES, never speakers.\n\nContinue?",
-                "Boost", "Cancel", nullptr,
+                tr (TextKey::Inputs_TrimDialogTitle),
+                tr (TextKey::Inputs_TrimDialogText),
+                tr (TextKey::Inputs_TrimDialogButton), tr (TextKey::Common_Cancel), nullptr,
                 juce::ModalCallbackFunction::create ([safeThis, hardwareInput, db] (int result)
                 {
                     if (safeThis == nullptr)
@@ -1067,12 +1061,13 @@ namespace rrs
 
         if (! session.setInputTrimDb (hardwareInput, db, false, persist))
         {
-            report ("Could not set the input trim.", true);
+            report (tr (TextKey::Inputs_TrimSetFailed), true);
             return;
         }
 
-        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                    + " trim " + juce::String (db, 1) + " dB (recorded and monitored).",
+        report (tr (TextKey::Inputs_TrimSet,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                      { "db", juce::String (db, 1) } }),
                 false);
     }
 
@@ -1092,21 +1087,21 @@ namespace rrs
     void InputsTracksPanel::onInputRec (int hardwareInput, bool shouldRecord)
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
-        const auto label = "IN " + juce::String (hardwareInput).paddedLeft ('0', 2);
         const auto before = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
 
         // m3: never announce an action that did not happen. A stale toggle (the cell is
         // already in the requested state) says so and writes nothing at all.
         if (! shouldRecord && ! before.assigned)
         {
-            report (label + " already has no record channel.", false);
+            report (tr (TextKey::Inputs_RecAlreadyNone, { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), false);
             return;
         }
 
         if (shouldRecord && before.assigned)
         {
-            report (label + " already holds record channel "
-                        + juce::String (before.recordChannel) + ".",
+            report (tr (TextKey::Inputs_RecAlreadyHolds,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                          { "ch", juce::String (before.recordChannel) } }),
                     false);
             return;
         }
@@ -1121,29 +1116,28 @@ namespace rrs
         // switches it back on instead of re-adding it as a duplicate).
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report (label + (shouldRecord ? " cannot take a record channel: "
-                                          : " cannot clear its record channel: ")
-                        + session.getLastError(),
+            report (tr (shouldRecord ? TextKey::Inputs_RecCannotTake : TextKey::Inputs_RecCannotClear,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) }, { "error", session.getLastError() } }),
                     true);
             return;
         }
 
         if (! shouldRecord)
         {
-            report (label + " no longer holds a record channel.", false);
+            report (tr (TextKey::Inputs_RecNoLonger, { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), false);
             return;
         }
 
         const auto state = routinglist::recordStateFor (session.getRoutingModel(), hardwareInput);
-        report (label + " assigns record channel " + juce::String (state.recordChannel)
-                    + " (recording still follows the arm).",
+        report (tr (TextKey::Inputs_RecAssigns,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) },
+                      { "ch", juce::String (state.recordChannel) } }),
                 false);
     }
 
     void InputsTracksPanel::onInputMon (int hardwareInput, bool shouldMonitor)
     {
         const routing::Source source { routing::SourceKind::Input, hardwareInput };
-        const auto label = "IN " + juce::String (hardwareInput).paddedLeft ('0', 2);
 
         const auto* existing = session.getRoutingModel().findSend (routing::Receiver::MON,
                                                                   source);
@@ -1153,8 +1147,8 @@ namespace rrs
         // "left the monitor bus" when it was never in it.
         if (shouldMonitor == monitors)
         {
-            report (label + (shouldMonitor ? " is already in the monitor bus."
-                                           : " is not in the monitor bus."),
+            report (tr (shouldMonitor ? TextKey::Inputs_MonAlready : TextKey::Inputs_MonNotIn,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                     false);
             return;
         }
@@ -1164,16 +1158,16 @@ namespace rrs
 
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report (label + ": the monitor bus cannot be changed: " + session.getLastError(),
+            report (tr (TextKey::Inputs_MonCannotChange,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) }, { "error", session.getLastError() } }),
                     true);
             return;
         }
 
         // Deliberate (FR-RTM-13): a MON cell NEVER turns monitoring on. Only the
         // Monitor button does, so the message says where the sound comes from.
-        report (shouldMonitor
-                    ? label + " is in the monitor bus. Monitoring itself stays the Monitor button."
-                    : label + " left the monitor bus.",
+        report (tr (shouldMonitor ? TextKey::Inputs_MonIn : TextKey::Inputs_MonLeft,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                 false);
     }
 
@@ -1187,7 +1181,8 @@ namespace rrs
         // A refusal during a drag must not spam the status line; on the final action it
         // is a real error (the row disables the slider when there is no MON cell).
         if (persist)
-            report ("Monitor level not applied: " + session.getLastError(), true);
+            report (tr (TextKey::Inputs_MonLevelNotApplied,
+                        { { "error", session.getLastError() } }), true);
     }
 
     void InputsTracksPanel::onInputMonitorDragEnd (int hardwareInput, float db)
@@ -1201,12 +1196,14 @@ namespace rrs
     {
         if (! session.removeInput (hardwareInput))
         {
-            report ("Could not remove IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + ".", true);
+            report (tr (TextKey::Inputs_RemoveFailed,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), true);
             return;
         }
 
         refreshStructure();
-        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + " removed (its tracks are now None).",
+        report (tr (TextKey::Inputs_Removed,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                 false);
     }
 
@@ -1216,12 +1213,12 @@ namespace rrs
 
         if (removed <= 0)
         {
-            report ("No unused inputs to remove.", false);
+            report (tr (TextKey::Inputs_NoUnused), false);
             return;
         }
 
         refreshStructure();
-        report (juce::String (removed) + " unused input(s) removed.", false);
+        report (tr (TextKey::Inputs_UnusedRemoved, { { "n", juce::String (removed) } }), false);
     }
 
     void InputsTracksPanel::onTrackInput (int trackIndex, int hardwareInput)
@@ -1235,8 +1232,8 @@ namespace rrs
         // the track (otherwise `setTrackInput` refuses a missing/disabled row).
         if (hardwareInput > 0 && model.ensureInputEnabled (hardwareInput) == nullptr)
         {
-            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " is not on this device.",
+            report (tr (TextKey::Inputs_NotOnDevice,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                     true);
             return;
         }
@@ -1307,7 +1304,7 @@ namespace rrs
 
         if (shouldArm && ! model.setTrackArmed (trackIndex, true))
         {
-            report ("A track can only be armed when it points at an enabled input.", true);
+            report (tr (TextKey::Inputs_ArmNeedsInput), true);
             refreshStructure();
             return;
         }
@@ -1326,8 +1323,7 @@ namespace rrs
             return;
 
         if (shouldArm && model.isDuplicateArmedInput (hardwareInput))
-            report ("TRK " + juce::String (trackIndex)
-                        + " records the same input as another armed track (duplicate take).",
+            report (tr (TextKey::Inputs_DupeTake, { { "n", juce::String (trackIndex) } }),
                     false);
     }
 
@@ -1337,7 +1333,7 @@ namespace rrs
 
         if (binding == nullptr || binding->inputHardware <= 0)
         {
-            report ("This track has no input to copy.", true);
+            report (tr (TextKey::Inputs_NoInputToCopy), true);
             return;
         }
 
@@ -1349,15 +1345,15 @@ namespace rrs
         if (created < 0)
         {
             report (session.getLastError().isNotEmpty() ? session.getLastError()
-                                                        : juce::String ("Could not add the track."),
+                                                        : tr (TextKey::Inputs_AddTrackFailed),
                     true);
             return;
         }
 
         refreshStructure();
-        report ("TRK " + juce::String (created) + " created from IN "
-                    + juce::String (hardwareInput).paddedLeft ('0', 2)
-                    + " (arm is off).",
+        report (tr (TextKey::Inputs_TrackCreatedFrom,
+                    { { "created", juce::String (created) },
+                      { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                 false);
     }
 
@@ -1367,12 +1363,10 @@ namespace rrs
                                                   : Session::MonitoringMode::console);
 
         if (modeIndex == 2 && session.isMonitorFeedbackRisk())
-            report ("Monitoring ON: input and output are the SAME device - use "
-                    "HEADPHONES only, speakers will feed back.",
-                    true);
+            report (tr (TextKey::Inputs_MonitoringFeedback), true);
         else
-            report (modeIndex == 2 ? "Monitoring: studio soft monitor (use headphones)."
-                                   : "Monitoring: desk only (studio output silent).",
+            report (modeIndex == 2 ? tr (TextKey::Inputs_MonitoringStudio)
+                                   : tr (TextKey::Inputs_MonitoringDesk),
                     false);
 
         refreshStructure();
@@ -1381,8 +1375,7 @@ namespace rrs
     void InputsTracksPanel::onMonitorGateChanged (bool shouldEnable)
     {
         session.setMonitorGateEnabled (shouldEnable);
-        report (shouldEnable ? "Monitor gate on: armed inputs are kept out of the studio monitor."
-                             : "Monitor gate off: the studio keeps monitoring during a take.",
+        report (shouldEnable ? tr (TextKey::Inputs_GateOn) : tr (TextKey::Inputs_GateOff),
                 false);
     }
 
@@ -1448,17 +1441,17 @@ namespace rrs
                 text << "  " << source->role;
 
             if (! source->enabled)
-                text << " (off)";
+                text << tr (TextKey::Inputs_OffSuffix);
         }
         else
         {
-            text << "  (new)";
+            text << tr (TextKey::Inputs_NewSuffix);
         }
 
         const auto usedBy = model.tracksUsingInputLabel (hardwareInput);
 
         if (usedBy.isNotEmpty())
-            text << (forMenu ? "  - used by " : "  - ") << usedBy;
+            text << (forMenu ? tr (TextKey::Inputs_UsedBySeparator) : juce::String ("  - ")) << usedBy;
 
         return text;
     }
@@ -1471,7 +1464,7 @@ namespace rrs
         juce::PopupMenu menu;
         // A playback/dead track is still a valid state (the pre-picker "+" created one
         // when nothing was enabled) — keep it reachable without a device.
-        menu.addItem (1, "None (no input)");
+        menu.addItem (1, tr (TextKey::Inputs_NoInputMenu));
 
         if (! choices.empty())
             menu.addSeparator();
@@ -1507,7 +1500,7 @@ namespace rrs
 
         if (choices.empty())
         {
-            report ("No device inputs: connect the interface first.", true);
+            report (tr (TextKey::Inputs_NoDeviceInputs), true);
             return;
         }
 
@@ -1546,8 +1539,8 @@ namespace rrs
         if (const auto* existing = model.findInput (hardwareInput);
             existing != nullptr && existing->enabled)
         {
-            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " is already enabled.",
+            report (tr (TextKey::Inputs_AlreadyEnabled,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                     false);
             return true;
         }
@@ -1556,7 +1549,8 @@ namespace rrs
             return false;
 
         applyModel (model);
-        report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2) + " enabled.", false);
+        report (tr (TextKey::Inputs_EnabledStatus,
+                    { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), false);
         return true;
     }
 
@@ -1571,8 +1565,8 @@ namespace rrs
         // tracks excepted: 0 needs no input row).
         if (hardwareInput > 0 && model.ensureInputEnabled (hardwareInput) == nullptr)
         {
-            report ("IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                        + " is not on this device.",
+            report (tr (TextKey::Inputs_NotOnDevice,
+                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
                     true);
             return -1;
         }
@@ -1581,15 +1575,16 @@ namespace rrs
 
         if (index <= 0)
         {
-            report ("That input does not exist.", true);
+            report (tr (TextKey::Inputs_ThatInputMissing), true);
             return -1;
         }
 
         applyModel (model);
-        report ("TRK " + juce::String (index) + " created"
+        report (tr (TextKey::Inputs_TrackCreated, { { "n", juce::String (index) } })
                     + (hardwareInput > 0
-                           ? " from IN " + juce::String (hardwareInput).paddedLeft ('0', 2)
-                           : " (no input)"),
+                           ? tr (TextKey::Inputs_TrackCreatedFromInput,
+                                 { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } })
+                           : tr (TextKey::Inputs_TrackCreatedNoInput)),
                 false);
 
         return index;
@@ -1646,7 +1641,7 @@ namespace rrs
         juce::String text ("IN / TRK");
 
         if (session.isConcertRecordingSession())
-            text << "  |  concert";
+            text << tr (TextKey::Inputs_ConcertSuffix);
 
         // Explicit identity: `IN` counts the physical device channels, `TRK` the model
         // tracks (the old "inputs/tracks" wording read like two kinds of the same list).
