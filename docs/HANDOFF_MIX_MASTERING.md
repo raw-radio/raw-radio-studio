@@ -2,13 +2,14 @@
 
 > Снимок на **2026-12-18** (после C1+C2+C3 «внешние плагины как встроенные», **финального общего
 > релиза `concert-2026-12-12` — 30 песен**: Doob round10 + новые группы ВОЛЕРУМ 09–18 и BLOOD
-> DEALERS 19–30), ветка **`main`** (код-HEAD `160867c`; docs-HEAD `bd4aed9`).
+> DEALERS 19–30, и **P0** — fit-or-hide FX-редактора, окна FX/Markup, persist сцен), ветка
+> **`main`** (код-HEAD `c877ab9` — merge P0; docs-HEAD `7a2c799`).
 > Источник истины по **требованиям** —
 > [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.9), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > по **процессу** — [`DEVELOPMENT.md`](DEVELOPMENT.md) §1. Этот файл — оперативный снимок «где мы
 > сейчас»; он устаревает быстрее обоих и не пересказывает спеку.
 > **План следующей стадии** (GUI-инструменты, R6, агент) — [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md);
-> **план студийного уровня** (баги/новые требования, P0–P4) — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
+> **план студийного уровня** (P0–P4 + P0.5 i18n) — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
 >
 > **Пометки источника у чисел:** `[файл]` — прочитано в репозитории/на диске, `[git]` — `git log`/
 > `git show`, `[прогон]` — отчёт агента о прогоне гейтов (здесь не перепроверялся), `[отчёт]` —
@@ -18,20 +19,21 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main`** / код-HEAD **`160867c`** — `merge: unified FX window (Track/Clip, embedded plugin editor, built-in picker)` (C3 пакета (a)); docs-HEAD **`bd4aed9`** (`PLAN_STUDIO_LEVEL.md`, `MIXING_GUIDE.md`; + этот docs-коммит); под кодом `60bf875`, `0917fb7`; в `main` также `e848167` (UX-спека C3), `ee70b30`/`e724792` (docs C2), `b6ed2b8` (C2), `4a82e98` (C1), `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
+| Ветка / HEAD кода | **`main`** / код-HEAD **`c877ab9`** — `merge: P0 — FX editor fit-or-hide, draggable overlay windows, persisted region scenes`; под ним `ce31589` (feat), `2827807` (ревью-фиксы); docs-HEAD **`7a2c799`** (+ этот docs-коммит); ранее `160867c` (C3), `e848167` (UX-спека C3), `ee70b30`/`e724792` (docs C2), `b6ed2b8` (C2), `4a82e98` (C1), `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
 | Пакеты 2026-12-15 | R6-рендер: `adb74ea`, `8ea9a25`; экспорт: `b06c660`, `f3ea9fb`; сцены: `be29fa0`, `b22a2af`; FX-панель: `dca0e55`, `3fd93f3` — §6.6, `EPIC9_GAPS.md` §5.4k. **Позже в тот же день:** live-сцены `58f0a49`, `ea6a72a` (merge `e354ccc`); fader trim `e368593`, `bec17cf` (merge `5ef016a`) — `EPIC9_GAPS.md` §5.4l [git] |
 | Пакет 2026-12-16 | **C1 пакета (a) «Внешние плагины как встроенные», часть 1/3** — `403a195` (feat), `a0f95d0`, `2ad48e3` (ревью-фиксы), merge `4a82e98`: MixRecipe v2 (`ordinal`/`state`), capture warnings, Session API external state трека/шин/мастера, `MixRecipeApply` фазы 1/2, pre-scan в CLI — §6.6, `EPIC9_GAPS.md` §5.4m [git] |
 | C2 пакета (a) (2026-12-16) | **C2 «Внешние плагины как встроенные», часть 2/3 — клип-плагины** — `4cad291` (feat), `189fded`, `5f0e029` (ревью-фиксы), `a70936e` (GCC-фикс тестового helper), `f413652` (UAF-фикс теста), merge `b6ed2b8`: Session API клип-плагинов (`AudioClipBase::pluginList`, лимит 5, адресация `clipId`), `clipPlugins[]` в MixRecipe v2, capture с `optional: true` и warnings, `MixRecipeApply` фазы 1/2 (точная симуляция capacity, `capacitySkip`), сцены/рендеры и pre-scan `main.cpp` — §6.6, `EPIC9_GAPS.md` §5.4n [git] |
 | C3 пакета (a) (2026-12-16) | **C3 «Внешние плагины как встроенные», часть 3/3 — объединённое окно FX** — `60bf875` (feat), `0917fb7` (ревью-фиксы), merge `160867c`: `FxWindowModel.h`, `FxPanel` Track/Clip + встроенный редактор VST + встроенный модальный пикер + лимит 5 + busy-lock + persist размера, слот редактора в `Session` (`acquire/release` track/clip, `show*` освобождает embedded, `removeCueMix`/удаления освобождают), `HeadlessPluginWindow` для тестов; `UX_FX_WINDOW.md`, §6.6, `EPIC9_GAPS.md` §5.4o [git] |
+| P0 (2026-12-18) | **P0 `PLAN_STUDIO_LEVEL.md` §1** — `ce31589` (feat), `2827807` (ревью-фиксы), merge `c877ab9`: P0-1 fit-or-hide (`fxwin::EditorHostLayout.fit`/`presentEditorHost`, карточка `Editor WxH does not fit`, `editorBoundsFitViewport`), P0-2 `OverlayWindowGeometry.h` — drag/resize FX+Markup, persist `ui.fxWindowX/Y/Width/Height` + `ui.markupWindowX/Y/Width/Height`, `Esc`-отмена; P0-3 persist `ui.scenesFollowRegions` + restore-применение сцены с `persist=false`, busy-дефер, sync preference; ручной чек-лист — [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md), `EPIC9_GAPS.md` §5.4q [git] |
 | Стадия разметки + драг | `7d2bf2a` … `a1e4077` (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`, `a90782e`, `a1e4077`; `approve` на `7d2bf2a`, драг — `approve` на `a1e4077`) [git] |
 | Пакет инструментов C8–C12 | `0f59bf9` (экспорт регионов), `0663c9a` (рецепт микса), `d42eeee` (автоскан), `eadf6fb` (сериализация экспортов, `--list-plugins`), `bd8bb3b`/`bfb5648` (локи рендера), `d79427d`/`a982e20` (встроенные эффекты), `75c4bae` (автоматизация громкости) — §6.1 [git] |
 | Стадия R3/R4/R4b (история) | `d91b3b2`, `0a3d9ee`, `0142bac` (R3/R4b), `5a5a04c`/`52dc88a`/`97ecc83`/`d46fa2c`/`cb97db9`/`8ed2175` (S1/P0 Inputs), `7691d63`/`660b3fa`/`915bb86`/`94d5906`/`3c2e925` (R4b) [git] |
-| Дерево / пуш | рабочее дерево было чисто на `bd4aed9`; этот docs-коммит (финальный релиз/новые группы) — локальный в `main`, **не запушен** (push не делался) [git] |
-| Ревью (гейт 3) | последний **записанный** вердикт — **`approve with comments` на `0917fb7`** (C3 пакета (a), `EPIC9_GAPS.md` §5.4o; `changes requested` на `60bf875` — блокеры: title-row overlap в `FxPanel`, `removeCueMix` без release редактора — закрыты в `0917fb7`); ранее `approve` на `f413652` (C2, §5.4n), `approve with comments` на `2ad48e3` (C1, §5.4m), `approve` на `a1e4077` (§5.4h) и `approve with comments` на `46f2549` (`EPIC8_GAPS.md` фаза 1a). **Вердикты по пакетам C8–C12 и 2026-12-15 (R6-рендер, экспорт, сцены, FX-панель) в доках не записаны — уточнить у владельца/ревьюера** [файл] |
-| Гейт 2 (Linux-бокс) | последний записанный — **Release 12/12 (307.90 s) и ASan 12/12 (347.06 s) на 105** для C3 (маркеры sha256 сверены; headless-интеграция без X прошла); ранее **12/12** для C2 (`306.0 s`/`346.1 s`), C1 (`4a82e98`), `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
-| CI (необязателен, **рекомендуем**) | политика — local-first (`DEVELOPMENT.md` §1, 2026-12-15): CI **не гейт** мержа/приёмки, но **рекомендуется** один `gh workflow run ci.yml --ref main` (`workflow_dispatch`) на кандидата (~6 мин warm, бесплатно, self-hosted 105 box + Mac; даёт Linux + macOS + упаковку + ASan на чистых окружениях); триггеры только dispatch/`v*`; вопросы CI закрыты — не переоткрывать. **Для C3:** run **`49848620280`** — **completed / success** (джобы: `build + package (ubuntu-24.04)` — **completed/success**, `build + package (macos-latest)` — **completed/success**, `asan (linux)` — **completed/success**; `publish GitHub Release` — skipped) [gh]. Для C2 run `49796371892` — статус в доках не записан |
-| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — C3 новых не добавлял [файл] |
-| Кейсы | последний замер — C3 (2026-12-16): unit **193 passed / 27 641 assertions**, fast-set 3/3, integration `fx editor slot*`/`fx window*` **6/6 / 162 assertions**, регресс `inserted hosted plugin*`/`plugin presets*`/`mix recipe*`/`clip plugins*` **23/23 (1295)**, `ui_ascii` OK [прогон] (полный integration после C3 не перемерялся — требует прогона). Ранее C2: unit 186 / 27 431, `clip plugins*` 7/7 / 575; C1: unit 184 / 27 297; (macOS Release, `a1e4077`-эпоха): unit 167 / 26 462, integration 215 / 4 410. **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
+| Дерево / пуш | рабочее дерево было чисто на `c877ab9`; этот docs-коммит (P0 + P0.5 план) — локальный в `main`, **не запушен** (push не делался) [git] |
+| Ревью (гейт 3) | последний **записанный** вердикт — **`approve with comments` на `2827807`** (P0, `EPIC9_GAPS.md` §5.4q; `changes requested` → фикс `2827807`); ранее `approve with comments` на `0917fb7` (C3, §5.4o; `changes requested` на `60bf875`), `approve` на `f413652` (C2, §5.4n), `approve with comments` на `2ad48e3` (C1, §5.4m), `approve` на `a1e4077` (§5.4h) и `approve with comments` на `46f2549` (`EPIC8_GAPS.md` фаза 1a). **Вердикты по пакетам C8–C12 и 2026-12-15 (R6-рендер, экспорт, сцены, FX-панель) в доках не записаны — уточнить у владельца/ревьюера** [файл] |
+| Гейт 2 (Linux-бокс) | последний записанный — **Release 12/12 и ASan 12/12 на 105** для **P0**; ранее **12/12** для C3 (`307.90 s`/`347.06 s`), C2 (`306.0 s`/`346.1 s`), C1 (`4a82e98`), `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
+| CI (необязателен, **рекомендуем**) | политика — local-first (`DEVELOPMENT.md` §1, 2026-12-15): CI **не гейт** мержа/приёмки, но **рекомендуется** один `gh workflow run ci.yml --ref main` (`workflow_dispatch`) на кандидата (~6 мин warm, бесплатно, self-hosted 105 box + Mac; даёт Linux + macOS + упаковку + ASan на чистых окружениях); триггеры только dispatch/`v*`; вопросы CI закрыты — не переоткрывать. **Для P0:** run **`50287023067`** — на момент записи `status: queued`, `conclusion` пуст; джобы: `build + package (ubuntu-24.04)` — `completed/success`, `build + package (macos-latest)` — `queued`, `asan (linux)` — `in_progress` (**не завершён/не зелёный**, проверить позже) [gh]. **Для C3:** run **`49848620280`** — **completed / success** (ubuntu/macOS/asan success, publish skipped) [gh]. Для C2 run `49796371892` — статус в доках не записан |
+| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — C3/P0 новых не добавляли [файл] |
+| Кейсы | последний замер — **P0** (2026-12-18): fast-set 3/3, unit **198**, `ui_ascii` OK [прогон]; ранее C3: unit **193 passed / 27 641 assertions**, integration `fx editor slot*`/`fx window*` **6/6 / 162 assertions**, регресс `inserted hosted plugin*`/`plugin presets*`/`mix recipe*`/`clip plugins*` **23/23 (1295)** [прогон]. Ранее C2: unit 186 / 27 431, `clip plugins*` 7/7 / 575; C1: unit 184 / 27 297; (macOS Release, `a1e4077`-эпоха): unit 167 / 26 462, integration 215 / 4 410. **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
 | Версия | **0.1.3** (`CMakeLists.txt:23`), имя артефакта `raw-radio-studio-0.1.3-macos` [файл] |
 | Спека | `STUDIO_SPEC.md` **1.14.9** (delivery note 2026-12-16: C3 — unified FX window Track/Clip, embedded editor, built-in picker; ранее 1.14.8 — C2 clip plugin instances / `clipPlugins[]`; 1.14.7 — C1 external plugin state; 1.14.6 — live-сцены, fader trim, релиз-рендер; ID не добавлялись) [файл] |
 | Сведение концерта | `~/concerts/concert-2026-12-12` — 11 каналов 48k/24, 3:30:49; **30 регионов** в 4 группах: NIDAVELLIR 01–03, Aftershock 04–08 (ранее «Группа 1/Aftershock»; Doob-микс = **round10**, принят владельцем), **ВОЛЕРУМ 09–18**, **BLOOD DEALERS 19–30**; метки регионов `121226 Doob <Band> - <Title>`; **38 маркеров** = 30 регионов + 8 точек (solo×3, cut start/end); **live studio:** `studio/session.tracktionedit` == `new-bands/session.final.tracktionedit` (sha256 `39cf0408…`; 11 AUDIOCLIP, 38 MARKERCLIP, base новых групп с external AUHipass/AUNBandEQ/AUPeakLimiter + **22 сцены** markerIds 15–26,27–38), `studio/notes.json` == `notes.final.json` (sha `f428ef51…`), `mix/regions/` = 22 audit JSON; старый live Edit с Doob-сценами — `new-bands/live-backup/` (10/10 OK), старые Doob audit `1..8.json` — `new-bands/legacy-doob-audit-regions/`; шаблоны `templates/session-clean.tracktionedit` + `notes-clean.json` = 38 маркеров (SHA256SUMS 4/4 OK), старые 14-маркерные — `*-doob14.*`; raw 14/14 OK; `studio.bak-20261214/15/17` не тронуты [файл] |
@@ -865,18 +867,28 @@ layout/changed-param маркеры (state-chunk — да); клип-плаги�
 - **`WavExport` дописывает RIFF в непустой WAV:** повторный рендер в существующий файл дописывает
   второй RIFF-заголовок; в релизе не рендерить в непустую папку/файл (бэкап + чистая папка), фикс —
   P1 (временный `.part` + атомарная замена).
-- **`Scenes follow regions` не persist:** рантайм-флаг теряется после рестарта; P0-3.
+- **`Scenes follow regions` не persist:** был рантайм-флаг (терялся после рестарта); **исправлено в P0-3** (`EPIC9_GAPS.md` §5.4q: `ui.scenesFollowRegions`, restore применяет сцену активного региона с `persist=false`).
 - **Структурные плагины/шины — глобальные, сцены не откатывают структуру:** структурная вставка
   сцены сохраняет проект даже при `persist=false` и не откатывается снимком; P1 (MixRecipe v3
   `pluginsExact`, точные сцены, `persist=false` без записи).
 - **macOS-редактор VST3/AU рисуется за границами Viewport:** нативные `NSView` не клипуются
-  программным `Viewport` (баг клиппинга FX-окна); P0-1.
-- **Впереди (P0–P4):** draggable/resizable окна и persist позиции/размера (P0-2), пер-сценовые
-  плагины/структурные сцены, копирование настроек, bypass per-plugin/track/global, автоматизация,
-  шины/мастер/`mix.json`, R6/A-B/живые метры, VST-набор — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)
-  и `PLAN_MIX_GUI_AGENT.md` §5b. C1/C2/C3-миноры остаются; brickwall-лимитер / −13.5 LUFS как
-  отдельный пакет — цель −13.5 для этого концерта достигнута связкой `AUPeakLimiter` Pre-Gain +
-  master-компрессор (`EPIC9_GAPS.md` §5.4p).
+  программным `Viewport`; **исправлено в P0-1** (fit-or-hide: редактор скрыт карточкой `Editor WxH
+  does not fit`, `Open in window`; `EPIC9_GAPS.md` §5.4q).
+- **Впереди (P0.5/P1–P4):** P0-2 (окна FX/Markup) и P0-3 (persist сцен) доставлены; осталось —
+  P0.5 i18n EN/RU (`PLAN_STUDIO_LEVEL.md` §1.5), P1 (данные микса v3, структурные сцены,
+  bypass, копирование настроек, multi-clip/remap, `WavExport` append, headless reopen external
+  missing, `--verify` return-трек), P2–P4 (автоматизация, шины/мастер/`mix.json`, R6/A-B/метры,
+  VST-набор); `PluginBrowser`/`Routing` drag/resize — P3. C1/C2/C3-миноры остаются;
+  brickwall-лимитер / −13.5 LUFS как отдельный пакет — цель −13.5 для этого концерта достигнута
+  связкой `AUPeakLimiter` Pre-Gain + master-компрессор (`EPIC9_GAPS.md` §5.4p).
+
+### 7.8 P0 — остаточные миноры ревью (2026-12-18, не fixed; follow-up)
+
+- безусловный hide/show редактора при self-resize (перепроверка `editorBoundsFitViewport` есть;
+  возможен лишний кадр скрытия/показа);
+- клик по ребру окна без реального drag;
+- `switchToRegion`-ретрай.
+  (`PluginBrowser`/`Routing` drag/resize — P3; i18n EN/RU — P0.5; P1 — `PLAN_STUDIO_LEVEL.md`.)
 
 ## 8. Сборка, гейты, установка
 
@@ -1037,13 +1049,11 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
 
 ```text
-Repo: raw-radio-studio, branch main, code HEAD 160867c (C3 of package (a): unified FX window —
-FxPanel Track/Clip, embedded native plugin editor, embedded modal plugin picker, Open in window /
-Embed, clip 5-plugin limit, busy lock, persisted window size, Session editor slot, HeadlessPluginWindow
-for tests, UX_FX_WINDOW.md; plus C1/C2 external plugin state and clip plugin instances, fader trim,
-live region scenes, R6 mastering render + report, region/range stems & multitrack export, FX panel
-with guidance, markup/ruler drag); docs-HEAD bd4aed9 (PLAN_STUDIO_LEVEL.md, MIXING_GUIDE.md); tree
-clean.
+Repo: raw-radio-studio, branch main, code HEAD c877ab9 (P0 — FX editor fit-or-hide, draggable/
+resizable FX+Markup overlay windows, persisted "Scenes follow regions"; plus C1/C2/C3 unified FX
+window, external plugin state, clip plugin instances, fader trim, live region scenes, R6 mastering
+render + report, region/range stems & multitrack export, FX panel with guidance, markup/ruler drag);
+docs-HEAD 7a2c799 (PLAN_STUDIO_LEVEL.md, MIXING_GUIDE.md); tree clean.
 Where things are: ~/concerts/concert-2026-12-12 — 11 channels, 3:30:49; final 30-song release in
 studio/Renders/release/ (30 WAV 24/48 stereo + 30 .report.json + mp3/ 30x MP3 320 CBR 48k stereo
 ID3v2.3 + checksums.txt 60 lines, verify 60/60 OK): NIDAVELLIR 01-03, Aftershock 04-08 (Doob mix =
@@ -1067,22 +1077,25 @@ new-bands/{ANALYSIS.md,DECISIONS.md,recipes,measurements,logs,au-states,tools,li
 backups $TMPDIR/release-before-*; old studio.bak-20261214/15/17 untouched; raw 14/14 sha OK.
 Session state: studio/session.tracktionedit. Owner accepted the sound and asked for publication —
 release is ready to publish.
-Read first: docs/HANDOFF_MIX_MASTERING.md §1, §6.1-6.2, §6.6, §7.7, §11; docs/PLAN_STUDIO_LEVEL.md
-(P0-P4); docs/PLAN_MIX_GUI_AGENT.md §5a/§5b (the queue a-h); docs/MIXING_GUIDE.md §11.1;
-docs/EPIC9_GAPS.md §5.4j-5.4p, §5.5-5.7; docs/STUDIO_SPEC.md (1.14.9), §3.9-3.13, §12 (D26-D33);
-docs/DEVELOPMENT.md §1.
+Read first: docs/HANDOFF_MIX_MASTERING.md §1, §6.1-6.2, §6.6, §7.7, §7.8, §11; docs/PLAN_STUDIO_LEVEL.md
+(P0 done; next §1.5 P0.5 i18n EN/RU, then P1-P4); docs/PLAN_MIX_GUI_AGENT.md §5a/§5b (the queue
+a-h); docs/MIXING_GUIDE.md §11.1; docs/EPIC9_GAPS.md §5.4j-5.4q, §5.5-5.7; docs/STUDIO_SPEC.md
+(1.14.9), §3.9-3.13, §12 (D26-D33); docs/DEVELOPMENT.md §1; docs/MANUAL_TEST_FX_WINDOWS.md.
 Queue: (1) PUBLISH the accepted release (30 WAV + 30 report + 30 MP3 + checksums 60/60; owner asked
-for publication) — do not rebuild/changes without owner; keep backups; (2) P0 in PLAN_STUDIO_LEVEL.md
-— FX native-editor clipping on macOS (NSView outside Viewport, P0-1), draggable/resizable windows +
-persisted position/size (P0-2), persist "Scenes follow regions" (P0-3); (3) P1 — multi-clip/remap
-collapse + --verify return-track + WavExport append (write temp + atomic replace) + headless reopen
-external plugin missing/bypass, MixRecipe v3 (clipEdits/enabled/pluginsExact), structural scenes with
-persist=false and rollback, bypass per-plugin and monitoring bypass, plugin settings/chain copy;
-(4) P2-P4 — automation, buses/master/mix.json UI, R6/A-B/live meters, VST set; (5) owner acceptance
-of C1-C3 per MANUAL_TEST_C1_C2.md / MANUAL_TEST_C3.md (C3 installed: dmg 14 514 040 B, sha256
-a8588d7a..., binary 81ac5706..., code 160867c); (6) queue (b)-(h) in PLAN_MIX_GUI_AGENT.md (GUI
-automation, sends/Reverb UI, trackpad scroll axis lock, R6 follow-ups, recorder prealloc-tail,
-agent); C1-C3 minors remain (EPIC9_GAPS.md §5.4m-§5.4o).
+for publication) — do not rebuild/changes without owner; keep backups; (2) P0 is delivered
+(EPIC9_GAPS.md §5.4q) — owner acceptance per MANUAL_TEST_FX_WINDOWS.md, residual minors in
+HANDOFF §7.8; (3) NEXT P0.5 — UI localization EN/RU (PLAN_STUDIO_LEVEL.md §1.5: UiLanguage.h,
+UiText.{h,cpp}, UiTranslationsRu.cpp allowlist, TextKey/RRS_UI_TEXT_KEYS catalogue, ui.language
+system|en|ru, settings selector + restart prompt, migrate panel strings, tests, MANUAL_TEST_I18N.md)
+— immediately after P0, before P1/P3; (4) P1 — multi-clip/remap collapse + --verify return-track +
+WavExport append (write temp + atomic replace) + headless reopen external plugin missing/bypass,
+MixRecipe v3 (clipEdits/enabled/pluginsExact), structural scenes with persist=false and rollback,
+bypass per-plugin and monitoring bypass, plugin settings/chain copy; (5) P2-P4 — automation,
+buses/master/mix.json UI, R6/A-B/live meters, VST set; PluginBrowser/Routing drag/resize — P3;
+(6) owner acceptance of C1-C3 per MANUAL_TEST_C1_C2.md / MANUAL_TEST_C3.md (C3 installed: dmg
+14 514 040 B, sha256 a8588d7a..., binary 81ac5706..., code 160867c); (7) queue (b)-(h) in
+PLAN_MIX_GUI_AGENT.md (GUI automation, sends/Reverb UI, trackpad scroll axis lock, R6 follow-ups,
+recorder prealloc-tail, agent); C1-C3 minors remain (EPIC9_GAPS.md §5.4m-§5.4o).
 Note: the -13.5 LUFS / TP -1.0 target was reached for this concert with external AUPeakLimiter
 Pre-Gain in scenes + master compressor (engine true-peak hold-back alone was not enough). A
 standalone brickwall limiter remains a separate package/decision; -13.5 is no longer unreachable

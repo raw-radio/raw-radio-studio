@@ -521,8 +521,7 @@ scenes keep working and are **not rewritten automatically** — a scene becomes 
 - **Limitations:** a structural scene insert (a new plugin) still saves the project even on the
   transient path and is not rolled back by the snapshot restore; some VSTs return non-stable state
   bytes; a scene grows by the base64 state (up to 2 MiB per plugin); there is no GUI for the
-  external master chain; a unified FX window (C3) is not implemented yet (clip plugins are C2, see
-  below).
+  external master chain; the unified FX window (C3, §15) and clip plugins (C2, below) are delivered.
 
 ### Clip plugins (C2 delivered 2026-12-16)
 
@@ -630,6 +629,13 @@ owns focus and a row is selected), and a click on a row moves the playhead there
 undo step**. State lives in the Edit (`.tracktionedit`); `studio/notes.json` is the audit copy (`markers` from the
 Edit, `importMarkers` the import snapshot) and `record.json`/`audiofiles/` are never touched.
 
+**The `Markup` panel window is draggable and resizable (P0-2):** drag its empty title band / column
+caption row (3 px threshold) or an edge (6 px) / corner (12 px); minimum **420×280**, default
+**560×420**; the window always stays inside the main window's area (`reduced(20)`), and `Esc` during
+a drag/resize cancels the gesture. Position and size are remembered between launches in the app
+settings (`ui.markupWindowX` / `ui.markupWindowY` / `ui.markupWindowWidth` / `ui.markupWindowHeight`);
+old files without X/Y are centred. `PluginBrowser`/`Routing` are not draggable yet (P3).
+
 **Dragging on the ruler** (the second authoring path; it works in a concert session too).
 
 - **What drags:** a point marker's **flag** moves it; a region's **edges** resize it (the opposite edge
@@ -654,12 +660,14 @@ during the take **suppresses the auto-follow until the take stops**.
 ## 15. FX window (C3): Track/Clip, embedded editor and picker
 
 The **FX** window opens from the **FX** toolbar button (icon `arrows-horizontal`; acts on the selected
-track) or from the **FX chip** on a mixer strip. It is an overlay centred in the main window: default
-**1000×640**, minimum **840×560**, resizable by an edge (6 px) / corner (12 px) and always clamped to
-the main window's area (`reduced(20)`). **Only the size** is remembered between launches
-(`ui.fxWindowWidth` / `ui.fxWindowHeight` in the app settings
-`<app data>/raw-radio-studio/raw-radio-studio.settings`); the position is never stored — the window
-is always centred. Every fresh open starts on the **Track** source (never remembered).
+track) or from the **FX chip** on a mixer strip. It is an overlay: default **1000×640**, minimum
+**840×560**, **dragged by the empty title strip** and **resized** by an edge (6 px) / corner (12 px),
+always clamped to the main window's area (`reduced(20)`). **Position and size are remembered between
+launches** (`ui.fxWindowX` / `ui.fxWindowY` / `ui.fxWindowWidth` / `ui.fxWindowHeight` in the app
+settings `<app data>/raw-radio-studio/raw-radio-studio.settings`); old files without X/Y are centred;
+`Esc` during a drag/resize cancels the gesture and restores the previous geometry; a temporarily
+smaller main window does not compress the saved size. Every fresh open starts on the **Track**
+source (never remembered).
 
 - **Title:** `FX - TRK n <track name>`; on the right the **`Track` | `Clip`** chips. In Clip mode a
   **`clipBox`** appears (audio clips of the track only: `name  M:SS.s-M:SS.s`; MIDI clips are shown
@@ -673,14 +681,17 @@ is always centred. Every fresh open starts on the **Track** source (never rememb
   (equal value = no-op). At the bottom: built-in type combo (`builtinBox`) + **`Add built-in`** —
   inserts into the current source (Track or Clip) at the end of the chain.
 - **Hosted plugin (VST/AU/LV2):** the right zone shows the **embedded native editor** of the plugin
-  (1 px frame, 8 px inset). A fixed-size editor is shown at its native size, **centred horizontally
-  at the top**, and scrolls on both axes if larger than the viewport; a resizable editor fills the
-  viewport within its constrainer. The right-zone header has **`Open in window`** (open the plugin's
-  separate window); while the separate window is open a card shows **`Editor is open in a separate
-  window.`** with **`Bring to front`** and **`Embed`** (return the editor into the FX window). One
-  editor per instance: `Open in window` releases the embedded editor first, `Embed` closes the
-  separate window and creates the embedded editor again; `Open` from the **Plugins** panel behaves
-  the same way.
+  (1 px frame, 8 px inset). The editor is **fit-or-hide**: it is visible only when it fits wholly
+  inside the area (fixed — shown at its native size, **centred horizontally at the top**; resizable
+  — fills the area within its constrainer); there is no native editor scrolling. When it does not
+  fit, the editor is hidden and a card shows **`Editor WxH does not fit`** /
+  `Enlarge the FX window or use Open in window.`; enlarging the FX window brings the editor back
+  without recreating it.
+  The right-zone header has **`Open in window`** (open the plugin's separate window); while the
+  separate window is open a card shows **`Editor is open in a separate window.`** with **`Bring to
+  front`** and **`Embed`** (return the editor into the FX window). One editor per instance:
+  `Open in window` releases the embedded editor first, `Embed` closes the separate window and
+  creates the embedded editor again; `Open` from the **Plugins** panel behaves the same way.
 - **Embedded picker `Add plugin...`:** a modal card over the FX window titled `Add plugin - TRK n
   <name>` / `Add plugin - Clip "<name>"`, with search (`Search plugins...`), a **`Scan`** button
   (scan plugin folders), the known effects list from `PluginHost` (effects only; format in
@@ -717,8 +728,15 @@ is always centred. Every fresh open starts on the **Track** source (never rememb
   region scene still stores `clipPlugins[]` (v2), `Store current mix as scene` / `Apply scene` /
   `Scenes follow regions` work as in §13, and `--apply-mix` / `--export-regions` /
   `--export-stems --region` apply and roll them back in the CLI.
-- **Acceptance checklists:** C1+C2 — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md); C3 — new
-  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md) (manual FX-window check against `UX_FX_WINDOW.md` §5).
+- **`Scenes follow regions` is persisted (P0-3):** the toggle state is stored in the app settings
+  (`ui.scenesFollowRegions`, default off; never in the project/recipe/scene). Opening a session
+  with the setting ON applies the active region's scene (or Base when it has none / the playhead is
+  in a gap) through `persist=false`; a manual toggle keeps the old behaviour (captures Base and
+  changes nothing in the current mix); a restore during a render is deferred to a safe tick; a
+  failed restore shows one notice and turns the setting off (checkbox and file stay in sync).
+- **Acceptance checklists:** C1+C2 — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md); C3 —
+  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md); P0 (fit-or-hide, windows, persisted scenes) —
+  [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md).
 
 ---
 
@@ -735,7 +753,7 @@ is always centred. Every fresh open starts on the **Track** source (never rememb
 | concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
 | Studio renders (planned) | `<cm-project>/studio/Renders/` |
-| App settings (including the FX window size `ui.fxWindowWidth` / `ui.fxWindowHeight`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
+| App settings (including window geometry `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight` and `ui.scenesFollowRegions`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.
 `<cm-project>` is a `concert-master` project, by default `~/concerts/projects/<slug>/`.

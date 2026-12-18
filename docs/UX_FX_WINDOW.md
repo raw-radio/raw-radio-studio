@@ -1,9 +1,12 @@
 # C3 — объединённое окно FX (внешние VST + встроенные эффекты), UX-спека
 
 > **Статус:** **реализовано (C3, merge `160867c`)** — UX-спека была входом для `cpp-audio-dev`;
-> статус доставки, ограничения и follow-ups — `EPIC9_GAPS.md` §5.4o, ручной чек-лист —
-> `MANUAL_TEST_C3.md`. Текст ниже — проектный макет (кодовая поправка одна: §1.4.1 —
-> fixed-size редактор центрируется по горизонтали сверху, как в §5 и в коде).
+> **P0 (`c877ab9`) обновил спеку:** fit-or-hide редактора (§0/§1.4.1), окно FX перетаскивается
+> за заголовок и ресайзится с persist позиции/размера (§1.1). Статус доставки, ограничения и
+> follow-ups — `EPIC9_GAPS.md` §5.4o/§5.4q, `PLAN_STUDIO_LEVEL.md` §1; ручные чек-листы —
+> `MANUAL_TEST_C3.md`, `MANUAL_TEST_FX_WINDOWS.md`. Текст ниже — проектный макет (поправки:
+> §1.4.1 — fixed-size редактор центрируется по горизонтали сверху, fit-or-hide без скролла
+> нативного редактора; §1.1 — позиция+размер хранятся).
 > Документ — вход для C3 пакета (a) §5b (`PLAN_MIX_GUI_AGENT.md`), после C1/C2
 > (Session API для внешних VST и встроенных на треке и на клипе уже есть).
 > **Скоуп:** `raw-radio-studio` (десктоп, JUCE 9.0.3 + Tracktion 3.5.0, C++20), окно `FxPanel`.
@@ -26,8 +29,10 @@ C3 делает одно окно **«внешний плагин — как в�
    сохраняется). Заголовок + переключатель источника **Track / Clip**.
 2. Слева — цепь выбранного источника; справа — «сцена» выбранного элемента:
    - built-in → слайдеры + guidance (как сейчас);
-   - external → **встроенный нативный `AudioProcessorEditor`** (child в рамке, с прокруткой и
-     resizable по constrainer редактора);
+   - external → **встроенный нативный `AudioProcessorEditor`** (child в рамке; **fit-or-hide**:
+     редактор целиком вписывается в viewport — или скрывается и показывается карточка
+     `Editor WxH does not fit` / `Enlarge the FX window or use Open in window.`; прокрутки
+     нативного редактора нет — его `NSView`/XEmbed/HWND не клипуется `Viewport`);
    - отдельное окно остаётся **опцией** (`Open in window`, fallback и для плагинов без editor'а).
 3. Для клипа — вставка **и built-in, и внешнего VST** в цепь клипа, лимит **5** плагинов суммарно
    (`getClipPluginListSize`), только `AudioClipBase`.
@@ -75,31 +80,35 @@ C3 делает одно окно **«внешний плагин — как в�
 | Рамка редактора | — | 1 px `brand::border`, inset 8 px от viewport | визуально отделяет чужой UI от бренда |
 | Resize-зона окна | — | 6 px по краям + угол 12×12 | оверлей, не `DocumentWindow` |
 
-Окно **не перемещается** (центрируется в главном, как сейчас); пользователь меняет только размер,
-тяня за край/угол (позиция не хранится — она всегда вычисляется как центр области оверлея).
+Окно **перемещается за пустую часть заголовка** (порог 3 px; чипы/`clipBox`/счётчик/кнопки — не
+ручки) и **ресайзится** за край (6 px) / угол (12 px); при ресайзе левого/верхнего ребра
+противоположное ребро закреплено. Окно всегда остаётся целиком внутри области оверлея главного
+окна (`bounds.reduced(20)`). `Esc` во время drag/resize отменяет жест и возвращает полную
+предыдущую геометрию (позицию и размер). Временно уменьшенное главное окно не сжимает
+сохранённый предпочтительный размер — оно лишь clamp'ит показанные bounds.
 
-**Персистентность размера между запусками (решение владельца):**
-- хранятся только **ширина и высота** (не позиция, не источник, не выбор трека/плагина) — в
-  существующем файле настроек приложения `juce::PropertiesFile`
-  (`<app data>/raw-radio-studio/raw-radio-studio.settings`, тот же, что у `loadSettings()` /
-  `persistUiState()` в `MainComponent`; `AppPaths.h` прямо указывает, что app settings живут
-  там). Ключи — `ui.fxWindowWidth`, `ui.fxWindowHeight` (`int`, px), в одном ряду с
-  `ui.sidebarWidth`, `ui.mixerCollapsed`, `ui.timelineView`. Настройки — **приложения**, а не
-  проекта: в `.tracktionedit` и в `PropertiesFile` Tracktion размер окна FX **не** пишется.
-- **Запись**: в `MainComponent::persistUiState()` (или сразу по окончании resize-жеста —
-  mouseUp/финал перетаскивания края, с `saveIfNeeded()`, чтобы не писать на каждый пиксель
-  drag). Пишется итоговый размер окна после clamp (не «сырой» из-под мыши).
-- **Чтение**: в `applyLoadedUiState()` (`loadSettings()` уже вызывается в конструкторе
-  `MainComponent`). Отсутствие ключей или мусор (0/отрицательные/огромные значения) →
-  предпочтительный размер **1000×640**; затем clamp в `[840×560 … область оверлея]`.
-  Значение **всегда** clamp'ится при каждом открытии/ресайзе главного окна — сохранённый
-  размер не может вывести окно за пределы `getLocalBounds().reduced(20)`.
-- Если главное окно меньше минимального — окно занимает доступную область (min побеждает, но
-  не выходит за родителя); сохранённое значение при этом не перезаписывается, пока пользователь
-  сам не потянет за угол.
+**Персистентность позиции и размера между запусками (P0-2):**
+- хранятся **x, y, ширина, высота** в существующем файле настроек приложения
+  `juce::PropertiesFile` (`<app data>/raw-radio-studio/raw-radio-studio.settings`, тот же, что у
+  `loadSettings()` / `persistUiState()` в `MainComponent`). Ключи — **`ui.fxWindowX`,
+  `ui.fxWindowY`, `ui.fxWindowWidth`, `ui.fxWindowHeight`**; для окна `Markup` —
+  **`ui.markupWindowX`, `ui.markupWindowY`, `ui.markupWindowWidth`, `ui.markupWindowHeight`**
+  (`OverlayWindowGeometry.h`, `fxwin::windowXKey`/`windowYKey`/`windowWidthKey`/`windowHeightKey`).
+  Настройки — **приложения**, а не проекта: в `.tracktionedit` и в `PropertiesFile` Tracktion
+  геометрия окон **не** пишется.
+- **Запись**: по завершении жеста (mouseUp / конец resize) — `persistFxWindowGeometry()` /
+  `persistMarkupWindowGeometry()` с `saveIfNeeded()`, не на каждый пиксель drag. Пишется итоговая
+  геометрия после clamp.
+- **Чтение**: в `applyLoadedUiState()` (`loadSettings()` в конструкторе `MainComponent`).
+  Отсутствие/мусор размеров → дефолтный размер (**1000×640** для FX, **560×420** для Markup);
+  старые файлы без `X`/`Y` (только размер) → окно **центрируется**; правдоподобная сохранённая
+  позиция clamp'ится в область оверлея при каждом открытии/ресайзе главного окна.
+- Если главное окно меньше минимального — окно занимает доступную область (min уступает
+  родителю), сохранённое значение при этом не перезаписывается, пока пользователь сам не потянет
+  за угол.
 - Новых файлов настроек/стора/дизайн-систем не вводится; тестовый/headless-путь не затрагивается
-  (GUI-компоненты в тест-бинари не входят; при желании чистая функция clamp размера выносится
-  в маленький header-only хелпер и покрывается юнитом).
+  (чистая геометрия вынесена в `OverlayWindowGeometry.h` и покрыта юнитом). `PluginBrowser` и
+  `RoutingPanel` в P0 не трогались (их draggable/resizable/persist — P3).
 
 Аннотированная схема (общие полосы):
 
@@ -182,6 +191,7 @@ Header 32 px (painted кроме кнопки): слева — имя выбра
 |---|---|---|
 | **built-in** | `paramViewport` со слайдерами `ParamRow` + guidance (как сейчас; `No adjustable parameters.` если пусто) | `Drag = one undo step. Double-click or Reset = default.` |
 | **external, embedded editor** | editor host: рамка + нативный редактор (см. §1.4.1) | `Native editor · changes are saved with the project and are not undoable.` |
+| **external, редактор не влезает** (P0-1, `!fit`) | редактор скрыт (`setVisible(false)`, слот сохраняет владение); карточка **`Editor WxH does not fit`** + `Enlarge the FX window or use Open in window.`; `Open in window` остаётся активной в шапке | — |
 | **external, отдельное окно** | state-карточка: `Editor is open in a separate window.` + `[Bring to front]` + `[Embed]` | то же |
 | **external, нет редактора** (`nullptr`/`createEditor` не дал) | state-карточка: title `No in-window editor`, body `This plugin does not provide an editor window. Use "Open in window" to try the plugin's own window.` | — |
 | **external, ошибка создания** | state-карточка: `Could not create the plugin editor.` + `[Retry]` | — |
@@ -193,21 +203,31 @@ Header 32 px (painted кроме кнопки): слева — имя выбра
 
 #### 1.4.1 Editor host (встроенный нативный редактор)
 
-- Структура: `editorViewport` (`juce::Viewport`, `setScrollBarsShown(true, true)` по необходимости) →
-  `editorContainer` (viewed component) → сам `AudioProcessorEditor` (child, НЕ owned контейнером;
-  владение — у слота редактора, владелец живёт на message thread).
+- Структура: `editorViewport` (рамка-хост; **нативный редактор не скроллится** — его
+  `NSView`/XEmbed/HWND не клипуется программным `Viewport`, P0-1) → `editorContainer` → сам
+  `AudioProcessorEditor` (child, НЕ owned контейнером; владение — у слота редактора, владелец живёт
+  на message thread). Контейнер никогда не превышает viewport.
 - **Рамка**: вокруг границ редактора — 1 px `brand::border` + inset 8 px от края viewport; фон
   контейнера/пустого места — `brand::bgWindow`; вокруг редактора никаких брендовых оверлеев и
   перекраски — это чужой UI, его не трогаем.
-- **Ресайз редактора:**
-  - если `editor.isResizable() && editor.getConstrainer() != nullptr` — редактор подгоняется под
-    доступную область viewport через его constrainer (min/max редактора уважаются; скролл не
-    нужен; при изменении размера окна FX редактор меняет размер в пределах constrainer);
-  - если редактор фиксированного размера (не resizable) — показывается **в своём нативном
-    размере**, **центрируется по горизонтали сверху** (с inset 8), **скролл по обеим осям**,
-    если он больше viewport; если меньше — свободное место `bgWindow`;
-  - контейнер слушает `ComponentListener::componentMovedOrResized` редактора и пересчитывает свой
-    размер (редактор сам себя ресайзит своей ручкой — контейнер/скролл догоняют).
+- **Fit-or-hide (P0-1):**
+  - `fxwin::layoutEditorHost()` возвращает `fit`: fixed-редактор влезает, только если
+    `w + 2*inset <= viewportWidth` и `h + 2*inset <= viewportHeight`; resizable укладывается в
+    `[min..max]` своего constrainer внутри viewport (иначе `fit=false`).
+  - `fxwin::presentEditorHost()`: `editorVisible = hasEditor && fit`, `showFitCard = hasEditor &&
+    !fit`. При `fit` fixed-редактор показывается в своём размере, **центрируется по горизонтали
+    сверху** (inset 8); resizable заполняет viewport в пределах constrainer. Вокруг редактора —
+    свободное место `bgWindow`.
+  - При `!fit` встроенный редактор **немедленно скрывается** (`setVisible(false)`, не
+    уничтожается; слот сохраняет владение и `EditorKey`), показывается карточка `Editor WxH does
+    not fit` / `Enlarge the FX window or use Open in window.`; кнопка `Open in window` остаётся
+    доступной в шапке правой зоны. После увеличения окна FX редактор возвращается **без
+    пересоздания** (тот же `EditorKey`).
+  - При self-resize resizable-редактора (своей ручкой внутри constrainer) контейнер слушает
+    `ComponentListener::componentMovedOrResized` и перепроверяет
+    `fxwin::editorBoundsFitViewport()` — редактор, выросший за viewport, скрывается карточкой;
+    при возврате в границы — снова виден. Любой ресайз окна FX/главного окна сначала скрывает
+    редактор, затем пересчитывает fit.
 - **Blocker-слой** поверх области редактора (Transparent-`Component` над viewport) нужен только
   в двух случаях: (а) busy-lock (§3e) — перехватывает все мыши/клавиши к редактору; (б) если
   поверх редактора рисуется сценарий «редактор неактивен» (не используется в C3 вне busy).
@@ -932,12 +952,13 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
 
 ## 5. Приёмочные UX-критерии (чек-лист)
 
-1. Окно FX открывается по FX-чипу/кнопке тулбара, центрируется в главном окне, предпочтительный
-   размер **1000×640**, минимум **840×560**, ресайзится краем/углом, при ресайзе главного окна
-   clamp'ится в `reduced(20)`; размер окна **сохраняется между запусками** в
-   `juce::PropertiesFile` настроек приложения (`ui.fxWindowWidth`/`ui.fxWindowHeight`), позиция не
-   хранится (всегда центр оверлея); битые/отсутствующие ключи → 1000×640; при старте и ресайзе
-   главного окна значение clamp'ится.
+1. Окно FX открывается по FX-чипу/кнопке тулбара, перетаскивается за пустую часть заголовка,
+   ресайзится краем/углом (6/12 px), предпочтительный размер **1000×640**, минимум **840×560**,
+   при ресайзе главного окна clamp'ится в `reduced(20)`; **позиция и размер сохраняются между
+   запусками** в `juce::PropertiesFile` настроек приложения (`ui.fxWindowX`/`ui.fxWindowY`/
+   `ui.fxWindowWidth`/`ui.fxWindowHeight`); старые файлы без X/Y — центрируются; битые/
+   отсутствующие ключи → 1000×640; `Esc` отменяет drag/resize и возвращает полную геометрию;
+   временно уменьшенное главное окно не сжимает сохранённый preferred-размер (P0-2).
 2. В заголовке — `FX - TRK <n> <name>`, переключатель `Track | Clip` (активный виден
    акцентом), в Clip-режиме — `clipBox` (имя + время) и счётчик `N/5`.
 3. Левая колонка `260 px`: цепь в порядке движка (built-ins, затем external), строки 24 px с
@@ -949,10 +970,13 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
    `beginClipBuiltinPluginParameterGesture`/`setClipBuiltinPluginParameter(joinGesture=true)`/
    `endClipBuiltinPluginParameterGesture`.
 5. Выбран external с редактором → справа — нативный `AudioProcessorEditor` в рамке 1 px/inset 8,
-   как child viewport'а; fixed-size редактор центрируется по горизонтали сверху и скроллится
-   осями, если больше viewport; resizable-редактор заполняет viewport в пределах своего
-   constrainer; чужой UI не перекрашивается. Footer про «сохраняется с проектом, не откатывается
-   undo».
+   как child viewport'а; **fit-or-hide (P0-1):** редактор виден, только если целиком вписывается
+   в viewport (fixed — центрируется по горизонтали сверху; resizable — в пределах constrainer);
+   при `!fit` редактор скрыт (не уничтожен) и показана карточка `Editor WxH does not fit` /
+   `Enlarge the FX window or use Open in window.`, `Open in window` активна; увеличение окна
+   возвращает редактор без пересоздания; self-resize resizable-редактора перепроверяется
+   `editorBoundsFitViewport`; чужой UI не перекрашивается и не прокручивается Viewport'ом. Footer
+   про «сохраняется с проектом, не откатывается undo».
 6. `Open in window` (заголовок правой зоны, только external) освобождает встроенный редактор
    через слот и открывает отдельное окно (`showPluginEditor` / `showClipPluginEditor`,
    `PluginEditorWindow` из `PluginWindowState`); состояние «отдельное окно» с `Bring to front` и
@@ -1009,15 +1033,21 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
 20. `USAGE_RU.md`/`USAGE.md` описывают `Add plugin…`, Clip-источник, лимит 5, `Open in window`,
     `Embed`, подпись про «не undo» и missing; `EPIC9_GAPS.md` §5.4o (delivery note) добавлен
     docs-writer'ом.
-21. Повторное открытие окна FX после перезапуска приложения использует сохранённый размер
-    `ui.fxWindowWidth`/`ui.fxWindowHeight` (в пределах min/max и области оверлея); настройки —
-    приложения, `.tracktionedit`/проект не меняются.
+21. Повторное открытие окна FX после перезапуска приложения использует сохранённую геометрию
+    `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight` (в пределах min/max и
+    области оверлея; `Esc`-отмена не сохраняет отменённый жест); настройки — приложения,
+    `.tracktionedit`/проект не меняются.
 22. Известные плагины для пикера берутся из `PluginHost::getKnownPlugins` (эффекты); скан из
     пикера не ломает состояние `PluginBrowser`; `PluginBrowser` не изменён (0 правок в файле).
 
 ---
 
 ## 6. Изменения по файлам (для `cpp-audio-dev`, без реализации)
+
+> **Выполнено (C3 `160867c`; P0 `c877ab9`);** актуальные изменения P0 — в §1.1 (позиция+размер,
+> drag/resize, `Esc`), §1.4.1 (fit-or-hide, без скролла нативного редактора), §5 (обновлённые
+> критерии 1/5/21); таблица ниже — исходный план C3, часть «позиция не хранится» перекрыта
+> P0-2.
 
 | Файл | Что меняется |
 |---|---|

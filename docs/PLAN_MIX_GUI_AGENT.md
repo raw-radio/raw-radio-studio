@@ -365,8 +365,12 @@ C1–C3 пакета (a) доставлены в `main` (ядро пакета (
 релиз `concert-2026-12-12` — 30 песен** (Doob round10: NIDAVELLIR 01–03, Aftershock 04–08;
 новые группы ВОЛЕРУМ 09–18, BLOOD DEALERS 19–30); **цель −13.5 LUFS / TP −1.0 достигнута**
 (all 30: −13.50 LUFS, TP ≤ −1.0; `EPIC9_GAPS.md` §5.4p, `HANDOFF_MIX_MASTERING.md` §6.6); новые
-группы сведены и приняты владельцем; релиз готов к публикации. Открытые P0–P4 (баги оболочки,
-данные микса v3, автоматизация, UI, R6/A-B) — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
+группы сведены и приняты владельцем; релиз готов к публикации. **На 2026-12-18 P0 доставлен**
+(`ce31589` → `2827807`, merge `c877ab9`): P0-1 fit-or-hide FX-редактора, P0-2 drag/resize FX+Markup
+с persist геометрии, P0-3 persist `Scenes follow regions` + restore сцены; `EPIC9_GAPS.md` §5.4q,
+`MANUAL_TEST_FX_WINDOWS.md`. **Впереди: P0.5 — локализация UI EN/RU** (`PLAN_STUDIO_LEVEL.md` §1.5,
+сразу после P0, до P1/P3), затем P1–P4 (данные микса v3, автоматизация, UI-долги, R6/A-B) —
+[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
   закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
@@ -385,13 +389,16 @@ C1–C3 пакета (a) доставлены в `main` (ядро пакета (
   EQ-срезы, комп 2:1), round2 aux −1.5 дБ + `AUNBandEQ` −1.5 дБ @2.5 кГц, Pre-Gain +6/+7/+8.
   **Открыто:** brickwall-лимитер как отдельный пакет/решение (цель −13.5 для концерта достигнута);
   миноры и follow-ups C1–C3 (см. §5a и `EPIC9_GAPS.md` §5.4m–§5.4p); приёмка владельцем C1–C3
-  (ручные чек-листы `MANUAL_TEST_C1_C2.md`, `MANUAL_TEST_C3.md`); **P0–P4** —
-  [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md): P0-1 баг клиппинга FX-редактора (NSView),
-  P0-2 draggable/resizable окна + persist позиции/размера, P0-3 persist `Scenes follow regions`,
-  P1 — MixRecipe v3 (`clipEdits`/`enabled`/`pluginsExact`), структурные сцены с `persist=false` и
-  откатом, bypass per-plugin/track/global, копирование настроек, multi-clip/remap, `WavExport`
-  append, headless reopen external missing, `--verify` return-трек; P2–P4 — автоматизация,
-  шины/мастер/`mix.json` UI, R6/A-B/живые метры, VST-набор.
+  (ручные чек-листы `MANUAL_TEST_C1_C2.md`, `MANUAL_TEST_C3.md`); **P0 доставлен** (P0-1 fit-or-hide,
+  P0-2 окна FX/Markup, P0-3 persist сцен — `EPIC9_GAPS.md` §5.4q, `MANUAL_TEST_FX_WINDOWS.md`,
+  остаточные миноры §7.8 HANDOFF); **впереди P0.5** — i18n EN/RU (`PLAN_STUDIO_LEVEL.md` §1.5:
+  `UiLanguage.h`/`UiText.{h,cpp}`/`UiTranslationsRu.cpp`, `ui.language`, селектор в настройках,
+  миграция строк панелей, тесты, `MANUAL_TEST_I18N.md`), сразу после P0 и до P1/P3; **P1–P4** —
+  [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md): P1 — MixRecipe v3 (`clipEdits`/`enabled`/
+  `pluginsExact`), структурные сцены с `persist=false` и откатом, bypass per-plugin/track/global,
+  копирование настроек, multi-clip/remap, `WavExport` append, headless reopen external missing,
+  `--verify` return-трек; P2–P4 — автоматизация, шины/мастер/`mix.json` UI, R6/A-B/живые метры,
+  VST-набор.
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
   видимость кривых (сейчас — API/рецепт + trim фейдером).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
@@ -412,7 +419,8 @@ C1–C3 пакета (a) доставлены в `main` (ядро пакета (
   §6.6).
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
-уровня (P0–P4, новые требования владельца, 2026-12-18).
+уровня (P0 доставлен; P0.5 i18n EN/RU — следующий шаг; P1–P4, новые требования владельца,
+2026-12-18).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

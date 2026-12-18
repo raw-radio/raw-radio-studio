@@ -1640,6 +1640,69 @@ duplicated logic in `planPlugin`; all documented here.
   (native NSView; P0-1); draggable/resizable windows, per-scene plugins, settings copy and bypass
   per-plugin/track/global are specced in `PLAN_STUDIO_LEVEL.md` (P0–P2). C1/C2 minors remain.
 
+### 5.4q P0 package — FX editor fit-or-hide, draggable/resizable overlay windows, persisted «Scenes follow regions» — delivered (2026-12-18)
+
+> **Commits** `ce31589` (feat), `2827807` (review fixes), merge `c877ab9` in `main`. **Review:**
+> `changes requested` → `approve with comments` on `2827807`. **Gate 2:** Release **12/12** and
+> ASan **12/12** on the 105 box. **Local:** fast-set 3/3, unit **198**, `grep -c add_test
+> CMakeLists.txt` = 12, `ui_ascii` OK [прогон]. **CI:** run `50287023067` — at check time
+> `status: queued`, conclusion empty; jobs: `build + package (ubuntu-24.04)` completed/success,
+> `build + package (macos-latest)` queued, `asan (linux)` in_progress — **not finished yet**;
+> verify later [gh]. No new spec requirement IDs (P0 plan — `PLAN_STUDIO_LEVEL.md` §1; spec stays
+> 1.14.9). Manual checklist — [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md); next stage —
+> P0.5 i18n EN/RU (`PLAN_STUDIO_LEVEL.md` §1.5), then P1.
+
+- **P0-1 — FX editor fit-or-hide:** `fxwin::layoutEditorHost` returns `fit` (fixed editor fits
+  only when `w + 2*inset <= viewportWidth` and `h + 2*inset <= viewportHeight`; resizable fits when
+  its constrainer minimum fits inside the viewport), `fxwin::presentEditorHost` decides
+  `editorVisible` / `showFitCard`; the editor container never exceeds the viewport (no native editor
+  scroll — VST3/AU `NSView` is not clipped by a JUCE `Viewport`). When `!fit` the embedded editor is
+  hidden (`setVisible(false)`, slot keeps ownership) and the card shows **`Editor WxH does not fit`**
+  / **`Enlarge the FX window or use Open in window.`**; `Open in window` stays available; enlarging
+  the FX window returns the same editor without recreating it. A self-resizing resizable editor is
+  rechecked with `fxwin::editorBoundsFitViewport` (grows too large → hidden/card; returns →
+  visible); resizing the FX/main window hides the foreign view immediately before the fit
+  recompute.
+- **P0-2 — draggable/resizable FX and Markup windows:** new pure `src/ui/OverlayWindowGeometry.h`
+  (geometry `{x,y,w,h}`, overlay clamp to `bounds.reduced(20)`, hit-test edges 6 px / corner 12 px,
+  header drag with 3 px threshold, `resizeBy` with the opposite edge anchored for left/top resize,
+  app-settings keys `ui.fxWindowX` / `ui.fxWindowY` / `ui.fxWindowWidth` / `ui.fxWindowHeight` and
+  `ui.markupWindowX` / `ui.markupWindowY` / `ui.markupWindowWidth` / `ui.markupWindowHeight`);
+  old files without `X`/`Y` centre on load; a temporarily smaller main window clamps the displayed
+  bounds without compressing the saved preferred size; `Esc` during drag/resize cancels the gesture
+  and restores the full previous geometry (position + size). Markup default 560×420, min 420×280;
+  FX default 1000×640, min 840×560. Geometry is written to the app `PropertiesFile` on gesture end
+  (`persistFxWindowGeometry` / `persistMarkupWindowGeometry`), never into `.tracktionedit`.
+  `PluginBrowser`/`RoutingPanel` are **not** touched (P3).
+- **P0-3 — persisted «Scenes follow regions»:** app setting `ui.scenesFollowRegions` (default off;
+  `1`/`true` case-insensitive = ON, anything else = OFF), never in the project. Restore ON
+  (`setSceneModeEnabled(true, error, /*applyActiveRegionScene*/ true)`) captures BASE and applies
+  the active region's scene (or leaves BASE when the region has no scene; in a gap
+  `activeRegionId == 0` and the next `tick()` switches when entering a region) with
+  **`persist = false`**; a manual toggle keeps the old behaviour (captures BASE, changes nothing in
+  the current mix); a restore while a render owns the Edit is deferred to the first safe `tick()`;
+  a new Edit while enabled follows the same rule in `syncSession()`. A failed capture/apply returns
+  false, leaves the mode OFF, synchronises the stored preference with the actual mode (checkbox and
+  file agree) and reports **one** notice (no per-tick retry spam).
+- **Tests:** unit (new) —
+  `fx window: editor host reports fit and hides a too-large editor`,
+  `overlay geometry: clamp keeps a window inside a shrinking area`,
+  `overlay geometry: header drag moves and edge resize respects the minimum size`,
+  `overlay geometry: missing or garbage keys fall back to the default centre`,
+  `region scenes: the follow-regions setting defaults off and tolerates garbage` (unit total 198);
+  integration (new) —
+  `region scenes: enabling keeps the mix, restoring applies the active region scene`,
+  `region scenes: restore in a gap keeps the base and switches when entering a region`,
+  `region scenes: a new edit while enabled restores the active scene and defers while busy`,
+  `region scenes: an invalid scene fails once and leaves the mode off on restore`
+  [файл: `grep TEST_CASE tests/test_studio.cpp tests/test_integration.cpp`].
+- **State of `~/concerts/concert-2026-12-12`:** untouched by P0 — only app settings/strings changed;
+  scenes, recipes, renders and `raw/` are not modified (restore applies scenes with `persist=false`).
+- **Residual review minors (follow-up, not fixed):** unconditional hide/show on self-resize (a
+  redundant hide/show frame is possible), edge click without a real drag, `switchToRegion` retry.
+  PluginBrowser/Routing drag/resize — P3; i18n EN/RU — P0.5; data v3/structural scenes — P1
+  (`PLAN_STUDIO_LEVEL.md`).
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)

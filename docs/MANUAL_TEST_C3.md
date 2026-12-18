@@ -280,15 +280,21 @@ cp -Rc ~/concerts/concert-2026-12-12 "$WORK/concert-2026-12-12"   # clonefile, �
 
 ## 11. Persist размера окна между запусками
 
+> **P0-2 (`c877ab9`) изменил поведение:** окно FX теперь **перетаскивается** за заголовок и
+> **ресайзится**, сохраняются **позиция и размер** (`ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/
+> `ui.fxWindowHeight`); старые настройки без X/Y центрируются; `Esc` отменяет drag/resize. На
+> сборке C3 без P0 окно по-прежнему центрируется. Полный чек-лист P0 — `MANUAL_TEST_FX_WINDOWS.md`;
+> здесь — базовый C3-сценарий.
+
 - [ ] Открыть FX; изменить размер окна за край/угол (например, 1100×700; в пределах
       `[840×560 … overlay]`). Закрыть окно FX.
 - [ ] Полностью закрыть приложение (**Cmd+Q** / Quit) и запустить снова; открыть ту же копию
-      сессии, открыть FX. Ожидается: окно снова того же размера (не 1000×640), по-прежнему
-      **по центру** главного окна (позиция не хранится).
+      сессии, открыть FX. Ожидается: окно снова того же размера (не 1000×640); на сборке с P0
+      сохраняются и позиция, и размер; на C3-сборке без P0 — по центру.
 - [ ] Проверить настройки приложения (не проекта):
       `~/Library/Application Support/raw-radio-studio/raw-radio-studio.settings` содержит
-      `ui.fxWindowWidth` и `ui.fxWindowHeight` (например `grep -n 'fxWindow' ...`); в
-      `studio/session.tracktionedit` этих ключей нет (размер — настройки приложения).
+      `ui.fxWindowWidth` и `ui.fxWindowHeight` (с P0 также `ui.fxWindowX`/`ui.fxWindowY`); в
+      `studio/session.tracktionedit` этих ключей нет (геометрия — настройки приложения).
 - [ ] Уменьшить окно до минимума/раздуть и перезапустить: clamp к `840×560` / области оверлея;
       битое/отсутствующее значение (если очистить ключи в settings) → **1000×640**.
 
@@ -403,7 +409,8 @@ scripts/local-macos-build.sh --test --jobs 4     # fast-set: unit + helpers + ui
   после split/delete (`Clip no longer exists... Switched to Track`).
 - Built-in: `Add built-in`, слайдеры+guidance, drag = 1 undo/save, `Reset`, `Remove` + undo.
 - Внешний VST: пикер (поиск/`Scan`/`Insert`/`Cancel`/двойной клик/`Esc`/scrim), встроенный
-  редактор (рамка/центрирование/скролл/constrainer), `Open in window` / `Bring to front` /
+  редактор (рамка/центрирование/constrainer; с P0-1 — fit-or-hide, без скролла; см.
+  `MANUAL_TEST_FX_WINDOWS.md`), `Open in window` / `Bring to front` /
   `Embed`, закрытие отдельного окна, один редактор на инстанс, подпись про «не undo».
 - Busy-lock при экспорте (scrim/blocker/снятие), фокус/`Space`/`Esc`/`Cmd+Z` в редакторе и вне.
 - Сцены: `Store current mix as scene` → v2 c `clipPlugins`; `Apply scene`; `Scenes follow regions`;

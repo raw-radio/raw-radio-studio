@@ -1,4 +1,4 @@
-# План: расширение студии до студийного уровня (P0–P4, включая новые требования владельца)
+# План: расширение студии до студийного уровня (P0, P0.5, P1–P4, включая новые требования владельца)
 
 > **Статус:** план; **кода/тестов/коммитов нет** — этот документ только фиксирует пакеты, порядок,
 > API, тесты и критерии приёмки. Требования с новыми ID в `STUDIO_SPEC.md` **не присвоены**
@@ -18,7 +18,8 @@
 **Цель:** довести студию до рабочего студийного инструмента: (а) починить и довести оболочку окон/FX
 до рабочего состояния, (б) сделать микс-данные и сцены полноценными (клипы, плагины на сцену, bypass,
 перенос настроек), (в) закрыть GUI-долги (шины/посылы/мастер/`mix.json`, автоматизация), (г) закрыть
-R6/A-B/живые метры и путь к −13.5 LUFS.
+R6/A-B/живые метры и путь к −13.5 LUFS. Отдельным шагом после P0 — локализация интерфейса EN/RU
+(пакет P0.5).
 
 **Инварианты (не переоткрывать):**
 - **Один слой мутаций:** GUI, CLI (`--apply-mix`, `--render`, экспорт) и будущий агент меняют сессию
@@ -41,10 +42,19 @@ R6/A-B/живые метры и путь к −13.5 LUFS.
   кандидате → приёмка владельцем + запись sha256 dmg.
 - **UI-принадлежность:** UX/виджеты/подсказки — `designer`; `USAGE*`, `EPIC9_GAPS.md`, `UX_FX_WINDOW.md`,
   delivery notes в `STUDIO_SPEC.md` — `docs-writer`; код — `cpp-audio-dev`; ревью — `code-reviewer`.
+- **i18n (P0.5):** все user-facing GUI-строки — через каталог (`TextKey`/`tr`; EN дословно = текущие,
+  дефолт и тесты — EN); кириллица только в `src/ui/UiTranslationsRu.cpp` (узкий allowlist
+  `tools/check_ui_ascii.py`); `ui.language` — только в app `PropertiesFile`; новые панели P1–P4
+  сразу через каталог.
 
 ---
 
 ## 1. Пакет P0 — оболочка и bugfix (высокий приоритет, отдельный малый релиз)
+
+> **Статус (2026-12-18): P0 доставлен** — `ce31589` → `2827807`, merge `c877ab9`; ревью `changes
+> requested` → `approve with comments` на `2827807`; гейт 2 Release+ASan 12/12 на 105; локально
+> fast 3/3, unit 198, `add_test` = 12, `ui_ascii` OK. Детали — `EPIC9_GAPS.md` §5.4q, `HANDOFF_MIX_MASTERING.md`
+> §1/§7.8; ручной чек-лист — `MANUAL_TEST_FX_WINDOWS.md`. Остаточные миноры ревью — follow-up.
 
 ### P0-1. Баг: нативный `AudioProcessorEditor` рисуется за пределами рамки/окна (FX-clip)
 
@@ -183,6 +193,106 @@ scene`, `region scenes: restore in a gap keeps the base and switches when enteri
 сцену (или BASE), без записи проекта в рендер-окне; OFF — ровно старое поведение; 8 существующих сцен
 v1 работают как раньше. **Оценка:** S. **Зависимости:** нет. **8 сцены/релиз:** существующие v1-сцены
 читаются без изменений; при restore применяется их сцена (в т.ч. v1), файлы не переписываются.
+
+---
+
+## 1.5. Пакет P0.5 — локализация UI (EN/RU)
+
+> **Статус:** план; кода/тестов/коммитов нет (на 2026-12-18). Идёт **сразу после P0 и до P1/P3**;
+> на этом этапе только EN/RU. Новые FR-ID не присваиваются без отдельного пакета спеки; при
+> реализации — delivery note в `STUDIO_SPEC.md`.
+
+**Цель.** Сделать все user-facing строки GUI переводимыми и добавить русскую локаль (EN/RU) без
+изменения поведения и существующих EN-строк: EN дословно равен текущим строкам (старые тесты и
+скриншоты не ломаются), RU — полный перевод строк `src/ui/**` и чистых моделей; выбор языка — в
+настройках приложения. Ошибки движка (`src/studio`) остаются EN до **P0.5b** (после P1-2).
+
+**Инварианты (не переоткрывать):**
+- **Все user-facing GUI-строки — через каталог** (`TextKey`/`tr`/`uiText`); пользовательских
+  строковых литералов в `src/ui/**` не остаётся. EN-таблица — ASCII и **дословно текущие строки**;
+  дефолт и тесты — **EN**.
+- **Язык — только настройка приложения:** `ui.language` (`system|en|ru`, default `system`) живёт в
+  `PropertiesFile` приложения (`<app data>/raw-radio-studio/raw-radio-studio.settings`); в
+  `.tracktionedit`, сцены, рецепты и `raw/` **не пишется**. `system` + локаль ОС `ru*` → RU, иначе
+  EN; мусор/отсутствие → `system`. Локаль ОС читает **только** `MainComponent::loadSettings()`.
+- **Кириллица — только в `src/ui/UiTranslationsRu.cpp`:** узкий allowlist в
+  `tools/check_ui_ascii.py` — ровно этот файл (ASCII + кириллица U+0400–U+04FF, без типографской
+  пунктуации/эмодзи); `--i18n`-скан без нового `add_test`.
+- **Новые панели P1–P4** сразу пишутся через каталог; строки/ошибки `src/studio` — EN до **P0.5b**
+  (после P1-2).
+- **EN дословно = текущие строки:** старые тесты (`ui_ascii`, fx window, guidance, marker list,
+  mix recipe и т. п.) остаются зелёными без переписывания ожиданий.
+- **Тесты — только в двух существующих бинарях** (`tests/test_studio.cpp`, `tests/test_integration.cpp`);
+  `grep -c add_test CMakeLists.txt` = 12 не растёт.
+
+**Состав (файлы и API):**
+- `src/ui/UiLanguage.h` — `enum class UiLanguage { En, Ru }`, `enum class LanguageSetting { System, En, Ru }`;
+  `parseLanguageSetting` (lenient: `system`/`en`/`ru`, мусор → `system`), `resolveLanguage(setting, localeTag)`
+  (`system` + `ru*` → `Ru`, иначе `En`; явные `en`/`ru` — как задано), `currentLanguage()` /
+  `setCurrentLanguage` (atomic, default `En`; локаль ОС читается только в
+  `MainComponent::loadSettings()`).
+- `src/ui/UiText.{h,cpp}` — `enum class TextKey` + макрос-список `RRS_UI_TEXT_KEYS` (один источник
+  ключей для EN/RU таблиц и проверок), `tr(TextKey)` / `uiText(TextKey)`; EN-таблица — ASCII,
+  дословно текущие строки. `src/ui/UiTranslationsRu.cpp` — RU-таблица UTF-8 (кириллица), единственный
+  allowlist; `applyPlaceholders` с совпадением имён плейсхолдеров (`{n}`, `{name}`, …).
+- Свой компилируемый каталог `TextKey` + макрос-список ключей **вместо** `juce::LocalisedStrings`
+  (нет рантайм-парсинга/файлов локализации, пропущенный ключ — ошибка компиляции, плейсхолдеры
+  проверяются тестом).
+- Настройки: селектор языка (`System`/`EN`/`RU`) в `showSettings`; запись `ui.language`; при смене —
+  prompt «изменение применится после перезапуска приложения» (живой переключатель без рестарта —
+  вне scope); чтение в `MainComponent::loadSettings()` → `setCurrentLanguage`.
+- Миграция строк: `FxWindowModel` (включая `fxwin::editorTooLargeTitle/Body`, status/notice),
+  `EffectGuidance.h`, `FxPanel`, `MarkerList*`, `MainComponent`, `InputsTracksPanel`,
+  `PluginBrowser`, `RoutingPanel`, `MixerPanel`, `DevicePanel`, `PianoRoll`, `Timeline`, `Meter`,
+  `Sidebar`, `CompactMeters`, `ConcertRecordDialog` и чистые модели — в каталог.
+- `tools/check_ui_ascii.py`: allowlist ровно `src/ui/UiTranslationsRu.cpp` (ASCII + кириллица
+  U+0400–U+04FF, без типографской пунктуации/эмодзи), `--i18n`-скан (все ключи имеют EN и RU,
+  плейсхолдеры совпадают, дубли/пустые строки запрещены).
+
+**Границы v1 (EN/RU):**
+- строки `src/ui/**` (~700–850 строк) и чистые модели (`FxWindowModel`, `EffectGuidance`,
+  `MarkerListModel`, `ConcertRecordDialog` и т. д.);
+- **не переводятся:** CLI-флаги/логи, имена плагинов, технические токены `VST`/`AU`/`LV2`/`TRK`/
+  `IN`/`FX`, счётчик `N/5`, пути, формат времени `M:SS.s-M:SS.s`; сообщения `src/studio` (ошибки
+  движка/валидация рецепта) — EN до P0.5b;
+- плюрализация — только шаблонами вида `"X: {n}"` (без one/few/many);
+- RU-вёрстка: бюджеты длин — чипы **68 px**, бейджи, кнопки **168 px**, статус **22 px**; проверка
+  реальным шрифтом в unit (`brand::uiRegular`/`uiSemiBold`), ручной чек-лист `MANUAL_TEST_I18N.md`.
+
+**Подпакеты и порядок:**
+- **P0.5-1 — каркас:** `UiLanguage.h`, `UiText.{h,cpp}`, EN-каталог, макрос `RRS_UI_TEXT_KEYS`,
+  `tr`/`uiText`; unit-тесты каталога/языка/плейсхолдеров; `tools/check_ui_ascii.py` allowlist/`--i18n`.
+- **P0.5-2 — настройка/селектор/prompt:** `ui.language` в `MainComponent::loadSettings()`/
+  `persistUiState()`, селектор в `showSettings`, prompt «после перезапуска», resolve `system`+`ru*`,
+  тест round-trip `PropertiesFile` (не трогает Edit/рецепт).
+- **P0.5-3 — ядро UI (FX/Markup/Main):** `FxWindowModel`, `EffectGuidance`, `FxPanel`,
+  `MarkerList*`, `MainComponent`; RU-таблица для этих строк; бюджеты длин.
+- **P0.5-4 — остальные панели:** `InputsTracksPanel`, `PluginBrowser`, `RoutingPanel`,
+  `MixerPanel`, `DevicePanel`, `PianoRoll`, `Timeline`, `Meter`, `Sidebar`, `CompactMeters`,
+  `ConcertRecordDialog`, чистые модели; RU-таблица; `ui_ascii` проходит.
+- **P0.5-5 — UX/доки/приёмка:** `MANUAL_TEST_I18N.md` (EN/RU/System, рестарт, плейсхолдеры,
+  длинные строки, бюджеты, отсутствие кириллицы вне allowlist), обновление `USAGE_RU.md`/
+  `USAGE.md`/`STUDIO_SPEC` (delivery note), SHA256SUMS/финалы, приёмка владельцем.
+
+**Тесты (unit/integration, существующие бинари; имена из плана):**
+- unit: `ui text: every key has non-empty EN and RU and matching placeholders`,
+  `ui language: settings parse leniently and system resolves from the locale tag`,
+  `ui text: current language defaults to English, switches and falls back to EN`,
+  `ui text: RU strings stay within fixed-slot budgets`,
+  `ui text: RU validation and notices are Cyrillic`,
+  `ui text: brand fonts have Cyrillic glyphs for RU keys`;
+- integration: `ui language: the setting round-trips through a PropertiesFile and never touches the
+  edit or recipe`;
+- существующие тесты строк/UI остаются зелёными (EN дословно = текущие);
+- `ui_ascii`: allowlist ровно `src/ui/UiTranslationsRu.cpp`; `--i18n`-скан без нового `add_test`.
+
+**Приёмка:** выбор `system`/`en`/`ru` сохраняется между запусками; `system`+`ru*` → RU, иначе EN;
+EN дословно = текущий UI; RU-строки укладываются в бюджеты (чипы/бейджи/кнопки/статус); кириллица
+только в `UiTranslationsRu.cpp`; `ui.language` не попадает в `.tracktionedit`/сцену/рецепт;
+`ui_ascii` и `--i18n` зелёные; `MANUAL_TEST_I18N.md` подписан владельцем.
+**Оценка:** L/XL (резать на P0.5-1/2/3/4/5). **Зависимости:** P0 (окна/строки FX/Markup
+стабилизированы); новые строки P1–P4 — сразу через каталог. **8 сцен/релиз:** только строки UI и
+app setting `ui.language`; сцены, рецепты, рендеры и `raw/` не затрагиваются.
 
 ---
 
@@ -428,6 +538,8 @@ v1 работают как раньше. **Оценка:** S. **Зависимо
 | FX: нативный редактор рисуется за рамкой/окном (clip bug) | **P0-1** |
 | Окна приложения: перетаскивание за заголовок, ресайз, persist позиции (FX, Markup, опц. PluginBrowser/Routing) | **P0-2** |
 | Persist «Scenes follow regions» + восстановление (применить сцену активного региона) | **P0-3** |
+| Локализация UI EN/RU (каталог `TextKey`/`tr`, RU-таблица, `ui.language`, allowlist `check_ui_ascii`) | **P0.5** |
+| Ошибки/сообщения движка `src/studio` (EN до P0.5b) | **P0.5b** (после P1-2) |
 | `remapConcertClipsToCanonical` сохраняет split/duplicate/offset/clipId/клип-плагины/pan; `--verify` multi-clip+return | P1-1 |
 | WavExport append-баг (RIFF дописывается в непустой WAV) | P1-1 |
 | Клип-эдиты (gain/pan/offset/pitch) API + `clipEdits[]` v3 | P1-1, P1-2 |
@@ -454,6 +566,7 @@ v1 работают как раньше. **Оценка:** S. **Зависимо
 | 0 | P0-1 FX-clip bugfix | **P0** | — | M | можно релизом-заплаткой сразу; разблокирует UX редакторов |
 | 1 | P0-2 окна (FX+Markup) | P0 | P0-1 | L | раздвинуть окно → увидеть плагин целиком (P0-1 `fit`) |
 | 1 | P0-3 persist scenes toggle | P0 | — | S | независимо, можно параллельно |
+| 1.5 | P0.5 локализация UI (EN/RU) | P0/P1 | P0 | L/XL | сразу после P0, до P1/P3; EN дословно = текущие строки; P0.5-1…5 |
 | 2 | P1-1 multi-clip/verify/WavExport/clip API | P1 | — | L | фундамент данных; независим от окон |
 | 3 | P1-2 MixRecipe v3 | P1 | P1-1 (clip API) | M | контракт для P1-3…P1-5, P2 |
 | 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | ядро «плагины посценно»; резать на a/b |
@@ -464,8 +577,9 @@ v1 работают как раньше. **Оценка:** S. **Зависимо
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | designer + docs-writer |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
 
-**Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); 0.1.5 — P1-1/P1-2; 0.2.0 — P1-3…
-P1-5 (появление v3); далее P2/P3/P4 по шагам. Каждый пакет — отдельный коммит(ы) с обязательным
+**Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый
+релиз сразу после P0, до P1/P3; 0.1.5 — P1-1/P1-2; 0.2.0 — P1-3…P1-5 (появление v3); далее
+P2/P3/P4 по шагам. Каждый пакет — отдельный коммит(ы) с обязательным
 ревью `approve`, гейт 2 12/12 (Release+ASan на Linux-боксе), локальный смоук, optional CI,
 dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.txt` = 12 на каждом шаге.
 
@@ -491,6 +605,9 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
   (v1-сцены читаются как раньше); `--verify` остаётся read-only и совместимым со старыми проектами
   (multi-clip проверки — аддитивные поля/чекбоксы). WavExport-фикс (temp+replace) меняет только
   поведение при существующем dest-файле — новые рендеры в чистую папку байтово те же по формату.
+- **P0.5 (локализация EN/RU):** меняет только строки UI (`EN` дословно = текущие, RU-таблица в
+  `src/ui/UiTranslationsRu.cpp`) и app setting `ui.language`; сцены, рецепты, рендеры, `raw/` и
+  существующие EN-тесты не затрагиваются; `--apply-mix`/рендер/сцены не меняются.
 - **Что не делать в рамках плана:** не открывать/не запускать ничего на `concert-2026-12-12`, не
   переписывать `mix/regions/*.json`, `session.tracktionedit`, `raw/`.
 
@@ -517,6 +634,18 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
 8. **Миноры/флейки:** существующие известные ограничения C1–C3 (не через undo правки в нативном
    редакторе; layout/changed-param маркеры state; GUI-визуал не в автотестах) остаются; тесты GUI —
    только ручные чек-листы.
+9. **i18n-каталог (P0.5):** свой **компилируемый** каталог `TextKey` + макрос-список
+   `RRS_UI_TEXT_KEYS` вместо `juce::LocalisedStrings` (без рантайм-файлов локализации; пропущенный
+   ключ — ошибка компиляции; плейсхолдеры проверяются тестом). Подтвердить.
+10. **Переключение языка:** `ui.language` применяется **после перезапуска** с prompt в настройках
+    (живой переключатель без рестарта — вне scope). Подтвердить.
+11. **`ui.language`:** значения `system|en|ru`, default `system`; `system` + локаль ОС `ru*` → RU,
+    иначе EN; мусор → `system`; тесты всегда EN; только app `PropertiesFile` (не проект/рецепт).
+12. **Граница v1 (EN/RU):** строки `src/ui/**` (~700–850) + чистые модели; ошибки `src/studio` —
+    EN до P0.5b; CLI/логи/имена плагинов/токены `VST`/`AU`/`LV2`/`TRK`/`IN`/`FX`, `N/5` не
+    переводятся; плюрализация — шаблонами `«X: {n}»`; RU-вёрстка: бюджеты длин — чипы 68 px,
+    бейджи, кнопки 168 px, статус 22 px, измерение реальным шрифтом в unit; ручной чек-лист
+    `MANUAL_TEST_I18N.md`.
 
 ## 10. Вне scope
 
@@ -526,20 +655,28 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
   плагинов drag-and-drop (reorder) и undo-группировка структурных сцен в одну транзакцию (можно
   follow-up), структурное создание/удаление шин в точном режиме (остаётся разреженным), MIDI-клип
   плагины, автоматизация параметров плагинов в первом проходе P2 (фаза 2 — отдельно).
+- **P0.5:** языки кроме EN/RU, перевод логов/CLI, живой переключатель языка без рестарта,
+  плюрализация `one`/`few`/`many`, формат чисел/дат (в рамках P0.5 — только EN/RU и шаблоны `X: {n}`).
 - Изменения боевого концерта `concert-2026-12-12` и его рендеров.
 
 ## 11. Ссылки
 
 - [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) §5a/§5b — очередь и долги C1–C3/A1–A8/R6.
-- [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4k–§5.4o — статус доставленного и follow-up'ы;
+- [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4k–§5.4q — статус доставленного и follow-up'ы;
   §4.2 п. 20 — рекордер prealloc-tail (вне плана).
-- [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.6/§7/§11 — состояние концерта и долги;
-  [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) — спека FX-окна (обновить под P0-1/P0-2/P3-2…4);
-  [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §8–§9 — мастер/лимитер/сцены;
+- [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §1/§6.6/§7/§11 — состояние концерта,
+  P0 и долги; [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) — спека FX-окна (fit-or-hide, drag/resize/P0-1/P0-2,
+  P3-2…4); [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §8–§9 — мастер/лимитер/сцены;
   [`STUDIO_SPEC.md`](STUDIO_SPEC.md) — NG9, FR-AUT/FR-MM/FR-AB/FR-LIM/FR-MST/MixRecipe;
   [`DEVELOPMENT.md`](DEVELOPMENT.md) — гейты и ревью; [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md),
-  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md) — ручные чек-листы (новые — `MANUAL_TEST_FX_WINDOWS.md`,
-  `MANUAL_TEST_C4.md`).
+  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md), [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md) —
+  ручные чек-листы (новые — `MANUAL_TEST_I18N.md`, `MANUAL_TEST_C4.md`).
+- P0.5 (i18n): `src/ui/UiLanguage.h`, `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`,
+  `src/ui/EffectGuidance.h`, `src/ui/FxWindowModel.h`, панели `src/ui/` (`FxPanel`, `MarkerList*`,
+  `MainComponent`, `InputsTracksPanel`, `PluginBrowser`, `RoutingPanel`, `MixerPanel`,
+  `DevicePanel`, `PianoRoll`, `Timeline`, `Meter`, `Sidebar`, `CompactMeters`,
+  `ConcertRecordDialog`), `tools/check_ui_ascii.py`, `MANUAL_TEST_I18N.md` (план);
+  ошибки `src/studio` — P0.5b после P1-2.
 - Код: `src/ui/FxPanel.{h,cpp}`, `src/ui/FxWindowModel.h`, `src/ui/MainComponent.{h,cpp}`,
   `src/ui/MarkerListPanel.{h,cpp}`, `src/studio/RegionSceneController.{h,cpp}`,
   `src/studio/RegionExport.{h,cpp}`, `src/studio/Session.{h,cpp}`, `src/studio/MixRecipe.h`,
