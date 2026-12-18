@@ -1889,6 +1889,58 @@ duplicated logic in `planPlugin`; all documented here.
   live studio scenes/Edit are to be updated by the owner (next operational step: merge Doob +
   new-bands scenes in the live studio).
 
+### 5.4t FX parameter display fix — built-in sliders show live values on open and refresh (0d6f930, merge 833cf2f) — delivered (2026-12-18)
+
+> **Commits** `0d6f930` (fix), merge `833cf2f` in `main`. **Review:** `approve with comments`
+> (follow-ups — `HANDOFF_MIX_MASTERING.md` §7.11). **Gate 2:** Release **12/12** (`326.87 s`) and
+> ASan **12/12** (`371.54 s`) on the 105 box. **Local:** fast-set 3/3, integration `fx panel*`
+> **1/1 (62 assertions)** + регресс **28/28**, `grep -c add_test CMakeLists.txt` = **12**,
+> `python3 tools/check_ui_ascii.py src --i18n` OK [прогон]. **CI:** run `50373614280` — at check
+> time `status: queued`, conclusion empty; jobs: `build + package (ubuntu-24.04)` in_progress,
+> `build + package (macos-latest)` queued, `asan (linux)` queued — **not finished yet**; verify
+> later [gh]. Spec unchanged (1.16.0; bug fix, no requirement change). Manual checklist —
+> `MANUAL_TEST_C3.md` / `MANUAL_TEST_P1.md`.
+>
+> **Состояние концерта/релиза (обновлено после P1, 2026-12-18):** live `studio/` — объединённый
+> Edit (base union **34 плагина** + **30 сцен v3 exact**: Doob 1–8 с новыми правками владельца
+> 4–8 + ВОЛЕРУМ/BLOOD 9–30; new-bands сцены с `sends enabled:false` на Reverb T2/T3/T4/T6/T7;
+> `--verify ok`, **38 маркеров**); `studio/session.tracktionedit` sha256 `6a024dc9…`,
+> `studio/notes.json` `0e11f6a1…`, `mix-work/recipes/final.json` = `final-merged.json` sha256
+> `1a583d36…`; бэкапы `p1-owner-aftershock-backup/`, `p1-dynamics-backup/`,
+> `mix-work/recipes/pre-dynamics-merged.json`. **Aftershock 04–08 пересобраны ради динамики**
+> (round dynamics: ослаблены трековые компрессоры и мастер-компрессор, output gains —
+> git/bass к 0 (R5 −2), mic T6 поднят (R4 +6, R5/R6/R8 +8, R7 +2.5), `AUPeakLimiter` pre-gain
+> сохранён; R1–R3 и NB 9–30 не тронуты). Итог релиза 04–08: LRA **5.4 / 5.8 / 5.7 / 7.2 / 5.4**,
+> LUFS **−13.5** (07 −13.499999, 08 −13.49924), TP **−3.10 / −3.53 / −2.60 / −1.54 / −2.08**
+> (MP3 TP −3.1/−3.6/−2.6/−1.4/−2.1), flat 0; остальные 25 WAV/report/MP3 байт-в-байт не
+> тронуты; `checksums.txt` 60/60 OK sha256 `32d5e545…`; бэкап релиза
+> `$TMPDIR/release-before-aftershock-dynamics-backup/`; measurements обновлены 04–08. Подробности —
+> `HANDOFF_MIX_MASTERING.md` §1/§6.6, `MIXING_GUIDE.md` §11.1 [файл + отчёт].
+
+- **Причина:** `ParamRow` не инициализировал слайдер из `currentValue` (стартовое значение
+  `Slider` — дефолт/ноль до первого drag); `rebuildParameters` не вызывал
+  `updateParameterValues`; обновление матчило только `paramID` (у плагинов с пустым `paramID`
+  строки не находились); `pollNeedsRefresh` не видел transient scene apply (`persist=false` без
+  change-message) — слайдеры показывали устаревшие/дефолтные значения, а undo выглядел как откат
+  к чужому значению.
+- **Фикс (`src/ui/FxPanel.{h,cpp}`):** старт строки с `currentValue` через `setRawValue`
+  (`dontSendNotification` + guard `updating`); ключ строки — `paramID`, при пустом — `name`
+  (`paramKey`/`getParamKey`/`matchesKey`); `updateParameterValues` матчит по ключу; `pollNeedsRefresh`
+  для выбранного built-in сверяет `getBuiltinPluginParameters` (или
+  `getClipBuiltinPluginParameters`) с отображаемыми значениями (5 Гц, только видимый FX и только
+  built-in, строки в активном drag пропускаются; несовпадение размера/ключа/значения → refresh).
+  Тестовый хук `FxPanel::getDisplayedParametersForTest()` под `RRS_STUDIO_TEST_HOOKS`;
+  `src/ui/FxPanel.cpp` добавлен в integration-цель (`CMakeLists.txt`).
+- **Тест (новый, integration):** `fx panel: built-in sliders show the live parameter values on
+  open, refresh, scene switch and undo` — при открытии слайдеры сразу показывают реальные значения
+  из Session; refresh после правки; без ложных save/undo/change; drag = один undo; undo/redo одним
+  шагом; reopen; scene switch авто-обновляет значения.
+- **Известные follow-up (ревью, не fixed):** `InverseRatio` ratio < 0.05 clamp-loop;
+  size-mismatch refresh; мёртвый `currentValue`; bypass poll; `valueFromText` double-convert;
+  слайдерный тест/poll-бюджет (`HANDOFF_MIX_MASTERING.md` §7.11).
+- **Следующий шаг:** приёмка владельцем (C3/P1 чек-листы, проверка параметров при открытии);
+  затем P2/P3/P4 и P0.5b (перевод ошибок `src/studio`).
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)

@@ -822,6 +822,15 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
 
 ### 3.8 Слайдеры built-in: drag / reset / guidance — как сейчас
 
+- **Живые значения (FX-фикс `0d6f930`/merge `833cf2f`):** `ParamRow` стартует с `currentValue`
+  (`setRawValue`, `dontSendNotification` + guard) — при открытии окна видны применённые значения,
+  а не дефолт до первого drag; обновление после правки/сцены/undo идёт по ключу `paramID` или
+  `name` (`matchesKey`), `rebuildParameters` вызывает `updateParameterValues`, а `pollNeedsRefresh`
+  для видимого built-in FX сверяет `getBuiltinPluginParameters`/`getClipBuiltinPluginParameters` с
+  отображаемыми раз в ~200 мс (5 Гц; drag-строки и не-built-in пропускаются) — transient scene
+  apply (`persist=false` без change-message) тоже доходит до слайдеров. Ложных save/undo/change
+  нет; drag = один undo, undo/redo — один шаг (`EPIC9_GAPS.md` §5.4t, тест `fx panel: built-in
+  sliders show the live parameter values on open, refresh, scene switch and undo`).
 - Поведение `ParamRow` не меняется: guidance-bar (зелёная typical-зона, красная вне, белый тик
   neutral/default), двойной клик = default, `Reset` = default, tooltip label + hint + typical +
   default + range.

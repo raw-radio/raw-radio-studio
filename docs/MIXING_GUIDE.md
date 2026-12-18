@@ -574,16 +574,33 @@ BLOOD DEALERS 19–30 — см. §11.1.
 
 ### 11.1 Финальный общий релиз 30 песен (2026-12-18): NIDAVELLIR, Aftershock, ВОЛЕРУМ, BLOOD DEALERS
 
+- **Обновление (2026-12-18, после P1 + round dynamics):** live `studio/` — **объединённый Edit**
+  (base union 34 плагина + **30 сцен v3 exact**: Doob 1–8 с новыми правками владельца 4–8 +
+  ВОЛЕРУМ/BLOOD 9–30; new-bands сцены с `sends enabled:false` на Reverb T2/T3/T4/T6/T7;
+  `--verify ok`, 38 маркеров; `session` sha `6a024dc9…`, `notes` `0e11f6a1…`, `recipes/final.json`
+  = `final-merged.json` sha `1a583d36…`; бэкапы `p1-owner-aftershock-backup/`,
+  `p1-dynamics-backup/`, `pre-dynamics-merged.json`). **Aftershock 04–08 пересобраны ради
+  динамики:** ослаблены трековые компрессоры (mic thr 0.22→0.32 ratio 0.33→0.45 attack 15→25;
+  git thr 0.30→0.36 ratio 0.60→0.68 attack 20→30; bass thr→0.36 ratio→0.60 attack 10→25),
+  мастер-компрессор (thr 0.30→0.38 ratio 0.50→0.60 output 2→0), output gains: git/bass к 0
+  (R5 −2), mic T6 подняты (R4 +6, R5/R6/R8 +8, R7 +2.5), `AUPeakLimiter` pre-gain сохранён;
+  R1–R3 и NB 9–30 не тронуты. **Итог 04–08:** LRA **5.4 / 5.8 / 5.7 / 7.2 / 5.4** (было
+  2.4–6.4), LUFS **−13.5** (07 −13.499999, 08 −13.49924), TP **−3.10 / −3.53 / −2.60 / −1.54 /
+  −2.08** (MP3 TP −3.1/−3.6/−2.6/−1.4/−2.1), flat 0; **остальные 25 WAV/report/MP3 байт-в-байт
+  не тронуты**; `checksums.txt` 60/60 OK sha `32d5e545…`; бэкап
+  `$TMPDIR/release-before-aftershock-dynamics-backup/`; measurements обновлены 04–08.
 - **Состав релиза** `~/concerts/concert-2026-12-12/studio/Renders/release/`: **30 WAV 24 бит /
   48 кГц stereo + 30 `.report.json` + `mp3/` (30×MP3 320 kbps CBR 48 кГц stereo, ID3v2.3) +
   `checksums.txt` (60 строк, verify 60/60 OK)**. Группы: **NIDAVELLIR 01–03**, **Aftershock
-  04–08** (Doob-часть = round10, WAV/report с round10 не менялись), **ВОЛЕРУМ 09–18** (10 песен),
+  04–08** (Doob-часть = round10; **04–08 пересобраны ради динамики** — см. выше, 01–03 не
+  трогались), **ВОЛЕРУМ 09–18** (10 песен),
   **BLOOD DEALERS 19–30** (12 песен). Файлы `NN_121226_Doob_<Band>_-_<Title>.wav`; метки регионов
   `121226 Doob <Band> - <Title>` — **30 регионов + 8 точек = 38 маркеров** в notes/session и
   шаблонах [факт: диск].
-- **Результат:** все 30 — **−13.50 LUFS** (report −13.503…−13.496, ffmpeg ±0.01), WAV **TP ≤ −1.0**
-  (report −1.03…−3.78), MP3 TP −1.0…−3.6 (песни 20/22/24 ровно −1.0), `flat = 0`; LRA Doob
-  2.4–6.4 LU, ВОЛЕРУМ 2.3–7.9, BLOOD 3.3–7.0; баланс L/R ±0.7 дБ (новые −0.21…+0.56). Master
+- **Результат:** все 30 — **−13.50 LUFS** (report −13.502…−13.496, ffmpeg ±0.01), WAV **TP ≤ −1.0**
+  (report −1.03…−3.61), MP3 TP −1.0…−3.6 (песни 20/22/24 ровно −1.0), `flat = 0`; LRA Doob
+  01–03 **2.5–5.8**, Aftershock 04–08 **5.4–7.2**, ВОЛЕРУМ 2.3–7.9, BLOOD 3.3–7.0; баланс L/R
+  ±0.7 дБ (новые −0.21…+0.56). Master
   chain всех 30 — `Compressor` + `AUPeakLimiter` (Apple). **Цель −13.5 / TP −1 достигнута впервые**
   — за счёт external `AUPeakLimiter` Pre-Gain в сценах + мастер-компрессор (одного hold-back
   движка не хватало).
@@ -606,14 +623,16 @@ BLOOD DEALERS 19–30 — см. §11.1.
 - **Теги и публикация:** ID3 всех 30 переписаны tag-only в **ID3v2.3**: `title` = название песни
   (Doob — часть после `" - "`; новые — `песня N`), `artist` = NIDAVELLIR / Aftershock / ВОЛЕРУМ /
   BLOOD DEALERS, `album` = `121226 Doob`, `genre` = `Rock`, `date` = `2026-12-12`, `track` =
-  1..30; аудио-поток не менялся (PCM/packet md5 до/после равны). Doob WAV/report байт-в-байт с
-  round10 (MP3 Doob перетегированы, sha изменились), checksums 60/60 OK. **Владелец принял звук;
+  1..30; аудио-поток не менялся (PCM/packet md5 до/после равны). Doob 01–03 WAV/report
+  байт-в-байт с round10 (MP3 Doob перетегированы, sha изменились); 04–08 WAV/report/MP3
+  пересобраны в round dynamics; checksums 60/60 OK. **Владелец принял звук;
   релиз готов к публикации.**
 - **Артефакты и шаблоны:** `studio/mix-work/new-bands/{ANALYSIS.md,DECISIONS.md,recipes,measurements,logs,au-states,tools,live-backup}`;
   `new-bands/recipes/final.json` = `round2.json`
   (sha256 `9e8ce9a3…`, 22 сцены; round1 `f891626f…`); Doob `mix-work/recipes/final.json` =
-  `round10.json` (sha `6e16e418…`). Live studio == `new-bands/session.final.tracktionedit`
+  `round10.json` (sha `6e16e418…`). Ранее (до P1) live studio == `new-bands/session.final.tracktionedit`
   (`39cf0408…`; base новых групп + 22 сцены, 38 MARKERCLIP) и `notes.final.json` (`f428ef51…`);
+  **актуальное состояние — объединённый Edit и 30 сцен v3, см. «Обновление» выше**;
   старый Doob Edit — `new-bands/live-backup/`, старые Doob audit `1..8.json` —
   `new-bands/legacy-doob-audit-regions/`. Чистые шаблоны 38 маркеров:
   `templates/session-clean.tracktionedit` (`b3ab12e1…`) + `notes-clean.json` (`bd5b87e3…`),

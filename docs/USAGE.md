@@ -747,9 +747,12 @@ source (never remembered).
   hosted plugins; each row has an ordinal, name, badge **`Built-in`**, **`VST`** / **`AU`** /
   **`LV2`** or **`Missing`**; selection uses the accent. For a clip the caption is `Chain (N/5)`.
 - **Built-in:** on the right — parameter sliders + the **guidance** bar (typical zone, default tick,
-  tooltip, `Reset`, double-click = default). **A drag is one undo step** and one save on release
-  (equal value = no-op). At the bottom: built-in type combo (`builtinBox`) + **`Add built-in`** —
-  inserts into the current source (Track or Clip) at the end of the chain.
+  tooltip, `Reset`, double-click = default). **Sliders show the applied values immediately on open**
+  (`currentValue` from the Session, not the default until the first drag) and update automatically
+  on a scene/region switch and on undo/redo; a row being dragged is skipped by the background poll.
+  **A drag is one undo step** and one save on release (equal value = no-op), undo/redo is one step.
+  At the bottom: built-in type combo (`builtinBox`) + **`Add built-in`** — inserts into the current
+  source (Track or Clip) at the end of the chain.
 - **Hosted plugin (VST/AU/LV2):** the right zone shows the **embedded native editor** of the plugin
   (1 px frame, 8 px inset). The editor is **fit-or-hide**: it is visible only when it fits wholly
   inside the area (fixed — shown at its native size, **centred horizontally at the top**; resizable
