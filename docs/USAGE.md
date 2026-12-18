@@ -740,6 +740,37 @@ source (never remembered).
 
 ---
 
+## 16. Interface language (EN/RU, P0.5)
+
+The studio UI supports **English** and **Russian**. Choose the language in **Settings → Язык**
+(the `Язык` selector: **`Системный` / `English` / `Русский`**; in the English UI — `Language`:
+`System` / `English` / `Russian`). The choice is applied **after restarting the application** —
+changing it shows the prompt "The interface language will change after restarting the
+application."; there is no live switch without restart.
+
+- **Where it lives:** `ui.language` (`system` / `en` / `ru`, default `system`) — only in the app
+  settings (`<app data>/raw-radio-studio/raw-radio-studio.settings`); never written into
+  `.tracktionedit`, scenes, recipes or `raw/`. Old settings without the key = `system`; garbage =
+  `system`.
+- **`System` (`system`):** if the OS language starts with `ru` (`ru`, `ru-RU`, `ru_RU`) — **RU**,
+  otherwise **EN**. An explicit `English`/`Русский` choice wins over the OS locale (e.g. `English`
+  on a Russian system gives EN, `Русский` on an English system gives RU).
+- **What is translated:** every user-facing GUI string — panels (`Console`, `Player`, `Playlists`,
+  `Schedule`, `Premieres`, `Shows`, `History`, `Inputs`/`Tracks`, `Plugins`, `Routing`/`Outputs`,
+  `Device`, `Piano roll`, `Timeline`, `Meters`, `Sidebar`, `Compact meters`, `Concert record`,
+  `Settings`, `About`), the **FX** window (Track/Clip, picker, editor cards, guidance), **Markup**,
+  popups, tooltips, statuses, dialogs and UI-level validation messages. Shared tokens
+  (`VST`/`AU`/`LV2`/`TRK`/`IN`/`FX`/`M`/`S`/`N`/`A`/`L`/`R`/`P`/`F`), the `N/5` counter, units,
+  formats, paths, plugin names, JSON/settings keys, logs and CLI are not translated.
+- **Engine errors** (`Session::getLastError()` etc. from `src/studio`) remain **English** in v1
+  (P0.5b — after P1-2); they show as-is in the Russian UI.
+- **Pluralisation** uses templates such as «Клипов: {n}» (no `one/few/many` forms).
+- **Checks:** RU strings must fit the layout budgets (chips 68 px, badges, buttons 168 px, status
+  22 px); `python3 tools/check_ui_ascii.py src --i18n` (Cyrillic only in
+  `src/ui/UiTranslationsRu.cpp`); manual checklist — [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md).
+
+---
+
 ## Where things live
 
 | Thing | Location |
@@ -753,7 +784,7 @@ source (never remembered).
 | concert-master mix project (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Per-region notes, takes, input model (R1/R2b) | `<cm-project|session>/studio/notes.json` |
 | Studio renders (planned) | `<cm-project>/studio/Renders/` |
-| App settings (including window geometry `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight` and `ui.scenesFollowRegions`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
+| App settings (including window geometry `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight`, `ui.scenesFollowRegions` and `ui.language`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
 
 `<app data>` is macOS `~/Library/Application Support`, Linux `~/.config`.
 `<cm-project>` is a `concert-master` project, by default `~/concerts/projects/<slug>/`.

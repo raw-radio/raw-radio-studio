@@ -1703,6 +1703,87 @@ duplicated logic in `planPlugin`; all documented here.
   PluginBrowser/Routing drag/resize — P3; i18n EN/RU — P0.5; data v3/structural scenes — P1
   (`PLAN_STUDIO_LEVEL.md`).
 
+### 5.4r P0.5 package — UI localization EN/RU (catalogue `TextKey`, `ui.language`, full UI migration) — delivered (2026-12-18)
+
+> **Commits** `9a3dea4` (feat), `5716431` (tests), merge `c8c35b7` in `main`. **Review:**
+> `approve with comments` on `5716431`. **Gate 2:** Release **12/12** and ASan **12/12** on the 105
+> box. **Local:** fast-set 3/3, unit **204 / 77 026 assertions**, integration
+> `ui language: the setting round-trips through a PropertiesFile and never touches the edit or
+> recipe` + **33/33** targeted, `grep -c add_test CMakeLists.txt` = **12** (no new CTest),
+> `python3 tools/check_ui_ascii.py src --i18n` → `ui-ascii: OK (src)` / `ui-i18n: OK (src)`
+> [прогон]. **CI:** run `50312197689` — at check time `status: queued`, conclusion empty; jobs:
+> `build + package (macos-latest)` queued, `build + package (ubuntu-24.04)` queued, `asan (linux)`
+> in_progress — **not finished yet**; verify later [gh]. No new spec requirement IDs; spec bumped
+> **1.15.0** (delivery note + i18n rule). Manual checklist —
+> [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md). **Status:** installed into
+> `/Applications/raw-radio-studio.app` (2026-12-18 17:11; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`
+> **14 562 061 B**, sha256 `0ce79e078da9cda7f852958270565ed7376ad6b7a02a2ebdfa393e63538862ee`,
+> binary sha256 `2db27b2808bf48403ec33d67e0c1592e372b3a6557b080454d27dae1f5246c00`; rollback before
+> install — `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261218T141128Z/`,
+> binary `c19bf2d5…` = P0 build) — **installed, awaiting owner acceptance** (app not run after
+> install) [файл].
+
+- **Language model (`src/ui/UiLanguage.h`, pure header):** `UiLanguage { En, Ru }`,
+  `LanguageSetting { System, En, Ru }`; app setting key `ui.language` (`system|en|ru`, default
+  `system`), `parseLanguageSetting` is lenient (empty/garbage → `System`);
+  `resolveLanguage(setting, systemTag)` — explicit choice wins; `System` + `ru*` (`ru`, `ru-RU`,
+  `ru_RU`, case-insensitive) → `Ru`, anything else → `En`; process-wide atomic
+  `currentLanguage()`/`setCurrentLanguage()` default **En** (library/tests stay English unless the
+  GUI startup resolves the setting). OS locale is read only on GUI start
+  (`MainComponent::loadStartupLanguageSetting()`); pre-resolve happens in the delegating
+  constructor before any UI member is constructed; `loadSettings()` re-reads the key and applies
+  it. Everything lives in the **app** `PropertiesFile` — `ui.language` never goes into
+  `.tracktionedit`, scenes or recipes.
+- **Catalogue (`src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`):** compile-time
+  `enum class TextKey` + macro `RRS_UI_TEXT_KEYS` = **713 keys** (counted from `UiText.h` [файл]);
+  `uiText(key, language)`, `tr(key)`, `tr(key, placeholders)`, `applyPlaceholders`; EN table is
+  ASCII and equals the previous UI strings verbatim; RU table is UTF-8 in
+  `src/ui/UiTranslationsRu.cpp` (ASCII + Cyrillic U+0400–U+04FF) — **the only allowlist** of
+  `tools/check_ui_ascii.py`. Pluralisation is template-based («Клипов: {n}»). Tokens
+  (`VST`/`AU`/`LV2`/`TRK`/`IN`/`FX`/`M`/`S`/`N`/`A`/`L`/`R`/`P`/`F`, `N/5`), units, formats,
+  paths, plugin names, JSON/settings keys, logs and CLI are **not** translated. New `.cpp` is
+  compiled into all three binaries (`CMakeLists.txt`: app, tests, headless helpers).
+- **Settings UI (`MainComponent`):** Settings → **Язык** (`Language` in EN) ComboBox
+  **`Системный` / `English` / `Русский`** (`Main_LanguageSystem`/`Main_LanguageEnglish`/
+  `Main_LanguageRussian`, label `Main_LanguageLabel`); change writes only the app
+  `PropertiesFile`, `persistUiState()` writes the key, and a prompt
+  `Main_LanguageRestartPrompt` says the language changes after restart (no live switch).
+- **Migration:** all user-facing GUI strings go through `tr()` — models/catalogues (`FxWindowModel`,
+  `EffectGuidance` labels/hints, `MarkerListModel`, `RecordHudModel`, `RenameModel`,
+  `RoutingListModel`, `InputMenu`, `MeterPanelSource`, `TrackSelectDialog`) and panels (`FxPanel`,
+  `MarkerListPanel`, `MainComponent`, `InputsTracksPanel`, `PluginBrowser`, `RoutingPanel`,
+  `MixerPanel`, `DevicePanel`, `PianoRollPanel`, `Timeline`, `MeterPanel`, `SidebarPanel`,
+  `CompactMeters`, `InputMeter`, `ConcertRecordDialog`). **Engine errors (`src/studio`,
+  `Session::getLastError()` etc.) remain EN in v1 — P0.5b (after P1-2)**; CLI/logs stay EN.
+- **Tooling (`tools/check_ui_ascii.py`):** allowlist is exactly `ui/UiTranslationsRu.cpp`; new
+  `--i18n` scan (same CTest, no new `add_test`) checks catalogue completeness, placeholder parity,
+  duplicate keys and hard-coded literals.
+- **Tests (new):** unit —
+  `ui text: every key has non-empty EN and RU and matching placeholders`,
+  `ui language: settings parse leniently and system resolves from the locale tag`,
+  `ui text: current language defaults to English, switches and falls back to EN`,
+  `ui text: RU strings stay within fixed-slot budgets` (chips 68 px, badges, buttons 168 px,
+  status 22 px — measured with the brand font),
+  `ui text: RU validation and notices are Cyrillic`,
+  `ui text: brand fonts have Cyrillic glyphs for RU keys` (unit total **204 / 77 026 assertions**);
+  integration —
+  `ui language: the setting round-trips through a PropertiesFile and never touches the edit or
+  recipe` (+ 33/33 targeted) [файл: `tests/test_studio.cpp`, `tests/test_integration.cpp`].
+- **Known boundaries:** engine/validation messages from `src/studio` stay EN (P0.5b, after P1-2);
+  live language switch without restart is not implemented (restart prompt);
+  `PluginBrowser`/`Routing` drag/resize remains P3; no requirement IDs were added (spec 1.15.0
+  delivery note).
+- **Residual review minors (follow-up, not fixed — moved to HANDOFF §7.9):** EN string
+  `Exporting stems` in `MarkerListPanel` became `Export stems` (needs a separate key
+  `Marker_ExportingStemsTitle`); RU terminology of `Guide_Reverb_Mode`/hint (Freeze);
+  `Inputs_GainsFormat` left EN; weak settings integration test (separate `PropertiesFile`, not the
+  `MainComponent` path; extract a helper); duplicate `PropertiesFile`/constructor
+  `LanguageSetting`; `applyPlaceholders` does sequential replacement (possible re-substitution);
+  `check_ui_ascii` nits (`raw == ""` dead check, single-word allowlist, brace-init not caught,
+  path allowlist by suffix).
+- **State of `~/concerts/concert-2026-12-12`:** untouched by P0.5 — only UI strings and the app
+  setting `ui.language` changed; old settings without the key behave as `system`.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)

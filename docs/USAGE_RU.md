@@ -737,6 +737,36 @@ applies after the take stops»). **Маршрутизация канала пр�
 
 ---
 
+## 16. Язык интерфейса (EN/RU, P0.5)
+
+Интерфейс студии поддерживает **English** и **Русский**. Язык выбирается в **Settings → Язык**
+(селектор `Язык`: **`Системный` / `English` / `Русский`**; в английском UI — `Language`: `System` /
+`English` / `Russian`). Выбор применяется **после перезапуска приложения** — при смене показывается
+prompt «Язык интерфейса изменится после перезапуска приложения.»; живой переключатель без
+рестарта не предусмотрен.
+
+- **Где хранится:** `ui.language` (`system` / `en` / `ru`, default `system`) — только в настройках
+  приложения (`<app data>/raw-radio-studio/raw-radio-studio.settings`); в `.tracktionedit`, сцены,
+  рецепты и `raw/` **не пишется**. Старые настройки без ключа = `system`; мусор = `system`.
+- **`Системный` (`system`):** если язык ОС начинается с `ru` (`ru`, `ru-RU`, `ru_RU`) — **RU**,
+  иначе — **EN**. Явный выбор `English`/`Русский` важнее локали ОС (например, `English` на
+  русской системе даст EN, а `Русский` на английской — RU).
+- **Что переводится:** все user-facing строки GUI — панели (`Пульт`, `Плеер`, `Плейлисты`,
+  `Сетка`, `Премьеры`, `Шоу`, `История`, `Inputs`/`Tracks`, `Plugins`, `Routing`/`Outputs`,
+  `Device`, `Piano roll`, `Timeline`, `Meters`, `Sidebar`, `Compact meters`, `Concert record`,
+  `Settings`, `About`), окно **FX** (Track/Clip, пикер, редактор/карточки, guidance), **Markup**,
+  попапы, тултипы, статусы, диалоги и сообщения валидации UI-уровня. Общие токены
+  (`VST`/`AU`/`LV2`/`TRK`/`IN`/`FX`/`M`/`S`/`N`/`A`/`L`/`R`/`P`/`F`), счётчик `N/5`, единицы,
+  форматы, пути, имена плагинов, JSON/settings-ключи, логи и CLI не переводятся.
+- **Ошибки движка** (`Session::getLastError()` и др. из `src/studio`) в v1 остаются **на
+  английском** (P0.5b — после P1-2); в RU-интерфейсе они видны как есть.
+- **Плюрализация** — шаблонами вида «Клипов: {n}» (без сложных форм `one/few/many`).
+- **Проверка:** RU-строки обязаны укладываться в бюджеты вёрстки (чипы 68 px, бейджи, кнопки
+  168 px, статус 22 px); `python3 tools/check_ui_ascii.py src --i18n` (кириллица только в
+  `src/ui/UiTranslationsRu.cpp`); ручной чек-лист — [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md).
+
+---
+
 ## Где что лежит
 
 | Что | Расположение |
@@ -749,7 +779,7 @@ applies after the take stops»). **Маршрутизация канала пр�
 | Проект сведения concert-master (R1) | `<cm-project>/studio/session.tracktionedit` |
 | Заметки/статусы регионов, тейки, модель входов (R1/R2b) | `<cm-project|сессия>/studio/notes.json` |
 | Рендеры студии (planned) | `<cm-project>/studio/Renders/` |
-| Настройки приложения (включая геометрию окон `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight` и `ui.scenesFollowRegions`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
+| Настройки приложения (включая геометрию окон `ui.fxWindowX`/`ui.fxWindowY`/`ui.fxWindowWidth`/`ui.fxWindowHeight`, `ui.markupWindowX`/`ui.markupWindowY`/`ui.markupWindowWidth`/`ui.markupWindowHeight`, `ui.scenesFollowRegions` и `ui.language`) | `<app data>/raw-radio-studio/raw-radio-studio.settings` |
 
 `<app data>` — это macOS `~/Library/Application Support`, Linux `~/.config`.
 `<cm-project>` — проект `concert-master`, по умолчанию `~/concerts/projects/<slug>/`.

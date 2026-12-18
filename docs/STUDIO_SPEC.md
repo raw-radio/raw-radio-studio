@@ -5,8 +5,20 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.14.9
-> **Last updated:** 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C3 of package
+> **Document version:** 1.15.0
+> **Last updated:** 2026-12-18 (Epic 9 — **delivery note, no requirement change**: **P0 and P0.5**
+> — **P0** (`ce31589`→`2827807`, merge `c877ab9`): FX editor fit-or-hide (`Editor WxH does not fit`,
+> `Enlarge the FX window or use Open in window.`), draggable/resizable FX and Markup windows with
+> persisted geometry (`ui.fxWindowX/Y/Width/Height`, `ui.markupWindowX/Y/Width/Height`, `Esc`
+> cancels), persisted `ui.scenesFollowRegions` whose restore applies the active region's scene with
+> `persist=false`; **P0.5** (`9a3dea4`, `5716431`, merge `c8c35b7`) — **UI localization EN/RU**:
+> compile-time `TextKey` catalogue (`RRS_UI_TEXT_KEYS`, **713 keys**; EN table ASCII = previous
+> strings, RU UTF-8 table in `src/ui/UiTranslationsRu.cpp` — the only Cyrillic allowlist),
+> `UiLanguage.h`, `UiText.{h,cpp}`, app setting `ui.language` (`system|en|ru`, default `system`,
+> applied after restart), `check_ui_ascii.py --i18n`; engine messages (`src/studio`) remain EN
+> (P0.5b). **i18n rule:** UI source strings stay ASCII **except** the single allowlisted
+> `src/ui/UiTranslationsRu.cpp`. changelog 1.15.0.) Previously,
+> 2026-12-16 (Epic 9 — **delivery note, no requirement change**: **C3 of package
 > (a) — unified FX window (Track/Clip, embedded plugin editor, built-in picker)** — the per-track
 > `FxPanel` becomes one Track/Clip FX window (source always `Track` on open): built-in sliders +
 > guidance and the external plugin chain, a `Clip` source for an audio clip's own plugin list
@@ -955,12 +967,12 @@ be assigned to two tracks (duplicate take), which the rules above do not touch.
 | FR-RTM-7 | **Tap points: `post-trim`, `pre-fader`, `post-fader`; `pre-FX`/`post-FX` only with input FX.** `post-trim` — after the trim, before any fader/pan/mute (the `REC` tap). `pre-fader` — immediately before the source path's fader; `post-fader` — immediately after it (for an input that fader *is* the monitor send level). **While the input path has no FX chain, `pre-fader` is the same point as `post-trim`, so the UI offers a single item `post-trim`** — never two identical choices; `pre-fader` appears as its own item only when an input FX stage exists (then it means post-FX / pre-fader). `pre-FX` / `post-FX` are **not offered in v1** — there is no input FX stage; they appear with it, and then as **real** taps, never as placeholders. | [hard] | planned (R4b) |
 | FR-RTM-8 | **Level semantics (frozen).** `trim` = **digital record gain** — it changes the recorded file and the (post-trim) input meter (FR-CAP-25). `input fader` = the **Monitor** send level on that input — it never changes the file. `track fader/pan` = the track's contribution to **MAIN**. `master fader` = the overall studio output. One control name never means two things on two paths, and no routing cell silently re-scales a path that already has a fader. | [hard] | planned (R4b) |
 | FR-RTM-9 | **Recording is pre-fader and monitor-independent — verifiable.** With `IN → REC` at `post-trim`, **mute/solo, the track faders/pan and the monitor level never change a recorded sample**: a take recorded with monitoring off, the track muted and the monitor at −∞ is **byte-identical** to one recorded with monitoring on and the fader at unity from the same input. This is an acceptance test (sha256 of the WAV or a bit-compare of decoded samples), not an aspiration; the UI states that a recording cannot be «ridden» with a fader — level is set by trim. | [hard] | planned (R4b) |
-| FR-RTM-10 | **Lists are the primary UI.** In the **Inputs** row: a **read-only `IN NN`** (the physical device channel this row *is* — it chooses nothing), the role, `Rec` (checkbox), `Mon` (toggle + level), plus `Arm`, trim, meter and `CLIP`. In the **track row**: `TRK N` + the editable name and the **single `Input ▾`** (any enabled input, `None` to unbind; **the same input on two tracks is allowed** — duplicate take), plus `New track from this input`, the track fader/pan and `Arm`. *(The arrows and `▾` are documentation shorthand for placement and drop-downs; actual labels stay ASCII — `Rec`, `Mon`; the input drop-down renders the current input as `IN NN <role>` / `None`; `tools/check_ui_ascii.py`.)* **Duplicate selector removed (owner decision 2026-12-11):** the Inputs row used to carry its own `→ Track ▾`, which duplicated `Input ▾` and let one relation be edited from two sides; it is gone — the IN→TRK relation is edited in **one place**. Every routing action of v1 is reachable from a list control; no action requires the matrix tab. | [hard] | planned (R4b) |
+| FR-RTM-10 | **Lists are the primary UI.** In the **Inputs** row: a **read-only `IN NN`** (the physical device channel this row *is* — it chooses nothing), the role, `Rec` (checkbox), `Mon` (toggle + level), plus `Arm`, trim, meter and `CLIP`. In the **track row**: `TRK N` + the editable name and the **single `Input ▾`** (any enabled input, `None` to unbind; **the same input on two tracks is allowed** — duplicate take), plus `New track from this input`, the track fader/pan and `Arm`. *(The arrows and `▾` are documentation shorthand for placement and drop-downs; UI strings go through the EN/RU catalogue — EN labels are ASCII `Rec`/`Mon`, RU translations live in `src/ui/UiTranslationsRu.cpp`; the input drop-down renders the current input as `IN NN <role>` / `None`; `tools/check_ui_ascii.py --i18n`.)* **Duplicate selector removed (owner decision 2026-12-11):** the Inputs row used to carry its own `→ Track ▾`, which duplicated `Input ▾` and let one relation be edited from two sides; it is gone — the IN→TRK relation is edited in **one place**. Every routing action of v1 is reachable from a list control; no action requires the matrix tab. | [hard] | planned (R4b) |
 | FR-RTM-11 | **A compact «Monitor» panel (Audacity-like).** A list of everything in the headphones — monitored **inputs and tracks** — with **level and a separate mute per source** plus one **overall level**, so the cue mix is built without leaving the working view. Ranges are fixed: per-source level and the overall level are **−60 … +6 dB, step 0.5** (the bottom is a mute detent; the per-source **mute** is a separate control, not the level detent). The panel is a view of the `MON` sends, not a third state: values edited here and in the lists/matrix are the same values. | [hard] | planned (R4b) |
 | FR-RTM-12 | **The «Routing» tab is the matrix — for overview and bulk edits.** Three tables — **`Record` / `Monitor` / `Master`** (the human labels of `REC` / `MON` / `MAIN`) — with rows = sources, **coloured tap dots** (`post-trim` **green**, `pre-fader` **yellow**, `post-fader` **blue** — the XR18 colour language) **+ a legend at the bottom of the panel**, a **default tap** field, and **presets** (`Concert 18ch`, `Overdub 1 mic`, `Board L/R`) that can be saved and loaded (FR-RTM-14). The tab is for seeing the whole map at once, switching presets and making bulk changes; it never replaces the lists (FR-RTM-10) and draws nothing on the timeline. | [hard] | planned (R4b) |
 | FR-RTM-13 | **Monitor is never automatic; speaker output is confirmed; a take is never interrupted.** Enabling a `MON` cell or raising its level configures the graph but does **not** turn monitoring on: the monitor path stays off until the engineer turns it on explicitly, and on open no persisted state re-enables it (FR-CAP-19/26). Routing `MON` to the built-in speakers requires the explicit confirmation with the acoustic-loop warning (the existing in = out guard); Monitor stays **headphones-only** by default. Applying a routing change never restarts the transport, stops a take or truncates a file (FR-CAP-24) — during a pass the intent is queued and applied after it. | [hard] | planned (R4b) |
 | FR-RTM-14 | **State, persistence, presets — the Edit is the source of truth.** The sends are **`routing.sends[]`** — a list of `{receiver, source, tap, levelDb, enabled}` — persisted **as an Edit-state custom ValueTree property** inside `session.tracktionedit` (FR-CM-4); `<cm-project>/studio/notes.json` holds a human-readable **audit copy** (sends, preset used, timestamp) and is **never** the source of truth — if the two disagree, the Edit wins and the audit copy is rewritten (no sidecar-driven state, D33). A missing audit copy never blocks opening. A **preset** is a named set of sends only — `Concert 18ch`, `Overdub 1 mic`, `Board L/R` built in (user presets stored with the studio state), applied as data, one undoable action. `Board L/R` is **two mono tracks plus a link pair** (`board_l`/`board_r`), **not** a stereo track: the cm contract is one file per channel and a preset never re-shapes tracks — **pairs are a separate entity** the preset does not create. Nothing is written into `record.json`, `audiofiles/`, the journal or the cm project (FR-CM-3). | [hard] | planned (R4b) |
-| FR-RTM-15 | **The studio never writes to the console.** The routing layer has **no** OSC/MIDI/network output: it never changes XR18 In/Out, never sets Ultranet / Aux Out / Main Out sends, never touches remote gain or phantom power and never rewrites the console's scene. The console's **USB Sends tap** decides *what reaches the Mac*; the studio decides only *what it does with what arrived*. This is stated in the UI (one ASCII line, e.g. "Console sends set what reaches the Mac; this panel sets what the studio does with it" — UI strings stay ASCII, `tools/check_ui_ascii.py`). | [hard] | planned (R4b) |
+| FR-RTM-15 | **The studio never writes to the console.** The routing layer has **no** OSC/MIDI/network output: it never changes XR18 In/Out, never sets Ultranet / Aux Out / Main Out sends, never touches remote gain or phantom power and never rewrites the console's scene. The console's **USB Sends tap** decides *what reaches the Mac*; the studio decides only *what it does with what arrived*. This is stated in the UI (one line through the EN/RU catalogue, e.g. "Console sends set what reaches the Mac; this panel sets what the studio does with it"; UI source stays ASCII except `src/ui/UiTranslationsRu.cpp`, `tools/check_ui_ascii.py --i18n`). | [hard] | planned (R4b) |
 | FR-RTM-16 | **Defaults, validation, cost.** Fresh session: `IN → REC` — every enabled input on its own record channel, `post-trim`; `MON` — all cells off / −∞; `MAIN` — all tracks, `post-fader`. A receiver with no sources is **legal** (silence) and never an error; `REC` on a track-only session is empty rather than invalid. Routing edits and preset applications run on the message thread with **no allocation, lock or I/O on the audio callback** (NFR-P-5), and the routing layer introduces **no per-track routing to arbitrary XR18 output pairs** (§3.10.7, `later`). | [hard] | planned (R4b) |
 | FR-RTM-17 | **One application of gain (invariant, tested).** The path from source to `MON` applies **exactly one** level: with tap `post-trim` the signal is the trimmed input and the input fader is **not** applied; with tap `post-fader` the input fader **is** applied; in both cases the cell's `MON` level is applied **once** on top — never twice, never zero times. The same rule holds for a track source: `post-fader` uses the track fader once, and the cell level is the monitor send on top. A headless test measures the `MON` output at unity and at −6 dB for each tap and asserts the expected gain (no double gain, no silent bypass); the `REC` path is unaffected (FR-RTM-9). | [hard] | planned (R4b) |
 
@@ -977,7 +989,8 @@ existing Epic 3 overlay — `src/ui/RoutingPanel.{h,cpp}`, heading «Routing & C
 button `Routing` — is renamed **`Outputs`** (heading **«Outputs, Submixes & Cues»**), a change that
 ships with the **R4b UI package**; until it lands, every build still shows `Routing`. It keeps its
 content (per-track hardware output, submix folders, cue mixes) and only the visible label changes;
-**files and classes are not renamed**. UI strings stay ASCII (`tools/check_ui_ascii.py`).
+**files and classes are not renamed**. UI strings live in the EN/RU catalogue (`TextKey`/`tr`); UI
+source stays ASCII except the single allowlisted `src/ui/UiTranslationsRu.cpp` (`tools/check_ui_ascii.py --i18n`).
 
 A cell in the matrix carries the enable toggle, the tap selector (where more than one tap is
 offered) and the level (`MON` only). Illegal cells are **absent** (an input never appears under
@@ -2343,6 +2356,35 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 
 - (nothing yet)
 
+### [1.15.0] — 2026-12-18 — Epic 9: P0 FX fit-or-hide / overlay windows / persisted scenes; P0.5 UI localization EN/RU (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **P0** (`ce31589`→`2827807`, merge
+  `c877ab9`): FX editor fit-or-hide (`fxwin::EditorHostLayout.fit`/`presentEditorHost`, card
+  `Editor WxH does not fit` / `Enlarge the FX window or use Open in window.`, hidden when `!fit`,
+  returned on enlarge without recreate, self-resize rechecked with `editorBoundsFitViewport`);
+  draggable/resizable FX and Markup windows (`OverlayWindowGeometry.h`: header drag 3 px, edge/corner
+  6/12 px, anchored opposite edge, overlay clamp, `Esc` cancels; persisted `ui.fxWindowX/Y/Width/Height`
+  and `ui.markupWindowX/Y/Width/Height` in the app `PropertiesFile`, old files without X/Y centred);
+  persisted `ui.scenesFollowRegions` (restore applies the active region's scene with `persist=false`,
+  manual toggle keeps old behaviour, busy defer, failure turns the setting off). **P0.5**
+  (`9a3dea4`, `5716431`, merge `c8c35b7`): UI localization **EN/RU** — compile-time `TextKey`
+  catalogue (`RRS_UI_TEXT_KEYS`, **713 keys**; EN table ASCII = previous strings; RU UTF-8 table in
+  `src/ui/UiTranslationsRu.cpp`, the only Cyrillic allowlist; `UiLanguage.h`, `UiText.{h,cpp}`);
+  `ui.language` app setting (`system|en|ru`, default `system`, explicit wins, `system`+`ru*`→RU
+  else EN, applied after restart with prompt); all user-facing UI/model strings migrated through
+  `tr()`, tokens (`VST`/`AU`/`LV2`/`TRK`/`IN`/`FX`/`M`/`S`/`N`/`A`/`L`/`R`/`P`/`F`), formats, paths
+  and CLI/logs are not translated; engine errors (`src/studio`) remain EN until P0.5b;
+  `tools/check_ui_ascii.py` allowlists exactly `src/ui/UiTranslationsRu.cpp` (ASCII + U+0400–U+04FF)
+  and adds `--i18n` scan. **i18n rule:** UI source strings stay ASCII except
+  `src/ui/UiTranslationsRu.cpp`. Review: P0 `changes requested` → `approve with comments` on
+  `2827807`; P0.5 `approve with comments` on `5716431`; gate 2 Release/ASan 12/12 on the 105 box;
+  local fast 3/3, unit 204 / 77 026 assertions, integration `ui language` + 33/33 targeted,
+  `check_ui_ascii.py src --i18n` OK. Statuses and requirement wording are unchanged; details —
+  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4q/§5.4r, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)
+  §6.6/§7, manual checklists — [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md),
+  [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md).
+- Bumped document version to **1.15.0**.
+
 ### [1.14.9] — 2026-12-16 — Epic 9: unified FX window (Track/Clip, embedded plugin editor, built-in picker) — C3 of package (a) (delivery note; no requirement change)
 
 - **Delivery note (no requirement amended, no ID added).** **C3 «внешние плагины как встроенные»,
@@ -2527,8 +2569,7 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   **track row** (`TRK N` + name) keeps the **single `Input ▾`** — the only editor of the `IN → TRK`
   relation; one input on two tracks stays legal (duplicate take). **Duplicate selector removed
   (owner decision 2026-12-11): the IN→TRK relation is edited in one place** — the removed input-row
-  `→ Track ▾` duplicated `Input ▾` and let the same link be changed from two sides. ASCII labels stay
-  `Rec`/`Mon`; the input drop-down renders the current input as `IN NN <role>` / `None`.
+  `→ Track ▾` duplicated `Input ▾` and let the same link be changed from two sides. Labels `Rec`/`Mon` stay the same in EN (RU via the EN/RU catalogue); the input drop-down renders the current input as `IN NN <role>` / `None`.
 - **§3.15.4 (surface table) and §6.2 (`Routing — lists` inventory row)** describe the same surface:
   read-only `IN NN` + `Rec`/`Mon` in the input row, one `Input ▾` in the track row.
 - **Delivery note (S1 + P0 package).** The lists landed in `5a5a04c`/`52dc88a`; the duplicate selector

@@ -77,9 +77,9 @@ licensing/corresponding-source section).
   delivery) and an in-app assistant agent with an external OpenAI-compatible LLM — packages,
   dependencies, acceptance criteria. **No requirement IDs yet** (a separate spec package).
 - [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного уровня
-  (P0, P0.5, P1–P4, 2026-12-18): **P0 доставлен** (fit-or-hide FX, окна FX/Markup, persist сцен); **P0.5
-  i18n EN/RU — план** (сразу после P0); P1–P4 — данные микса v3, bypass, автоматизация, UI/R6;
-  новые требования владельца; новых FR-ID пока нет.
+  (P0, P0.5, P1–P4, 2026-12-18): **P0 доставлен** (fit-or-hide FX, окна FX/Markup, persist сцен);
+  **P0.5 i18n EN/RU доставлен** (`c8c35b7`); следующий — P1; P1–P4 — данные микса v3, bypass,
+  автоматизация, UI/R6; новые требования владельца; новых FR-ID пока нет.
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
@@ -94,7 +94,9 @@ licensing/corresponding-source section).
   example, sources and the "verify on our hardware" list.
 - [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md) — manual acceptance checklist for C3 (FX window Track/Clip,
   embedded editor, picker, limit 5, busy lock, size persistence, scenes/CLI); [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md) —
-  P0 manual checklist (fit-or-hide, draggable/resizable FX+Markup, persisted scenes); C1/C2 checklist —
+  P0 manual checklist (fit-or-hide, draggable/resizable FX+Markup, persisted scenes);
+  [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md) — P0.5 manual checklist (EN/RU UI, `ui.language`,
+  System/English/Russian, restart prompt, locale resolution, old settings); C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 - [`adr/`](adr/README.md) — Architecture Decision Records. **0001** mixing &
   mastering in the studio (no own DSP, best-effort mix reproducibility, `cm`

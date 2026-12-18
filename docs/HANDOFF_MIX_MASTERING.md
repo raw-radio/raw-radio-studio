@@ -2,14 +2,15 @@
 
 > Снимок на **2026-12-18** (после C1+C2+C3 «внешние плагины как встроенные», **финального общего
 > релиза `concert-2026-12-12` — 30 песен**: Doob round10 + новые группы ВОЛЕРУМ 09–18 и BLOOD
-> DEALERS 19–30, и **P0** — fit-or-hide FX-редактора, окна FX/Markup, persist сцен), ветка
-> **`main`** (код-HEAD `c877ab9` — merge P0; docs-HEAD `7a2c799`).
+> DEALERS 19–30, **P0** — fit-or-hide FX-редактора, окна FX/Markup, persist сцен, и **P0.5** —
+> локализация UI EN/RU), ветка **`main`** (код-HEAD `c8c35b7` — merge P0.5; docs-HEAD `a90f875`
+> + этот docs-коммит).
 > Источник истины по **требованиям** —
-> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.14.9), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.15.0), по **статусам** — [`EPIC9_GAPS.md`](EPIC9_GAPS.md),
 > по **процессу** — [`DEVELOPMENT.md`](DEVELOPMENT.md) §1. Этот файл — оперативный снимок «где мы
 > сейчас»; он устаревает быстрее обоих и не пересказывает спеку.
 > **План следующей стадии** (GUI-инструменты, R6, агент) — [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md);
-> **план студийного уровня** (P0–P4 + P0.5 i18n) — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
+> **план студийного уровня** (P0, P0.5, P1–P4) — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
 >
 > **Пометки источника у чисел:** `[файл]` — прочитано в репозитории/на диске, `[git]` — `git log`/
 > `git show`, `[прогон]` — отчёт агента о прогоне гейтов (здесь не перепроверялся), `[отчёт]` —
@@ -19,27 +20,28 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main`** / код-HEAD **`c877ab9`** — `merge: P0 — FX editor fit-or-hide, draggable overlay windows, persisted region scenes`; под ним `ce31589` (feat), `2827807` (ревью-фиксы); docs-HEAD **`7a2c799`** (+ этот docs-коммит); ранее `160867c` (C3), `e848167` (UX-спека C3), `ee70b30`/`e724792` (docs C2), `b6ed2b8` (C2), `4a82e98` (C1), `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
+| Ветка / HEAD кода | **`main`** / код-HEAD **`c8c35b7`** — `merge: P0.5 — UI localization EN/RU (catalog, ui.language, full UI string migration)`; под ним `9a3dea4` (feat), `5716431` (тесты), `a90f875` (docs P0/P0.5-план); ранее `c877ab9` (merge P0: `ce31589`, `2827807`), docs-HEAD `7a2c799`, `160867c` (C3), `e848167` (UX-спека C3), `ee70b30`/`e724792` (docs C2), `b6ed2b8` (C2), `4a82e98` (C1), `5ef016a` (fader trim), `e354ccc` (live region scenes), `4969faf` (R6-рендер), `029abc6` (мультитрек/стемы), `db666a2` (сцены регионов), `fd6ae9b` (FX-панель) [git] |
 | Пакеты 2026-12-15 | R6-рендер: `adb74ea`, `8ea9a25`; экспорт: `b06c660`, `f3ea9fb`; сцены: `be29fa0`, `b22a2af`; FX-панель: `dca0e55`, `3fd93f3` — §6.6, `EPIC9_GAPS.md` §5.4k. **Позже в тот же день:** live-сцены `58f0a49`, `ea6a72a` (merge `e354ccc`); fader trim `e368593`, `bec17cf` (merge `5ef016a`) — `EPIC9_GAPS.md` §5.4l [git] |
 | Пакет 2026-12-16 | **C1 пакета (a) «Внешние плагины как встроенные», часть 1/3** — `403a195` (feat), `a0f95d0`, `2ad48e3` (ревью-фиксы), merge `4a82e98`: MixRecipe v2 (`ordinal`/`state`), capture warnings, Session API external state трека/шин/мастера, `MixRecipeApply` фазы 1/2, pre-scan в CLI — §6.6, `EPIC9_GAPS.md` §5.4m [git] |
 | C2 пакета (a) (2026-12-16) | **C2 «Внешние плагины как встроенные», часть 2/3 — клип-плагины** — `4cad291` (feat), `189fded`, `5f0e029` (ревью-фиксы), `a70936e` (GCC-фикс тестового helper), `f413652` (UAF-фикс теста), merge `b6ed2b8`: Session API клип-плагинов (`AudioClipBase::pluginList`, лимит 5, адресация `clipId`), `clipPlugins[]` в MixRecipe v2, capture с `optional: true` и warnings, `MixRecipeApply` фазы 1/2 (точная симуляция capacity, `capacitySkip`), сцены/рендеры и pre-scan `main.cpp` — §6.6, `EPIC9_GAPS.md` §5.4n [git] |
 | C3 пакета (a) (2026-12-16) | **C3 «Внешние плагины как встроенные», часть 3/3 — объединённое окно FX** — `60bf875` (feat), `0917fb7` (ревью-фиксы), merge `160867c`: `FxWindowModel.h`, `FxPanel` Track/Clip + встроенный редактор VST + встроенный модальный пикер + лимит 5 + busy-lock + persist размера, слот редактора в `Session` (`acquire/release` track/clip, `show*` освобождает embedded, `removeCueMix`/удаления освобождают), `HeadlessPluginWindow` для тестов; `UX_FX_WINDOW.md`, §6.6, `EPIC9_GAPS.md` §5.4o [git] |
 | P0 (2026-12-18) | **P0 `PLAN_STUDIO_LEVEL.md` §1** — `ce31589` (feat), `2827807` (ревью-фиксы), merge `c877ab9`: P0-1 fit-or-hide (`fxwin::EditorHostLayout.fit`/`presentEditorHost`, карточка `Editor WxH does not fit`, `editorBoundsFitViewport`), P0-2 `OverlayWindowGeometry.h` — drag/resize FX+Markup, persist `ui.fxWindowX/Y/Width/Height` + `ui.markupWindowX/Y/Width/Height`, `Esc`-отмена; P0-3 persist `ui.scenesFollowRegions` + restore-применение сцены с `persist=false`, busy-дефер, sync preference; ручной чек-лист — [`MANUAL_TEST_FX_WINDOWS.md`](MANUAL_TEST_FX_WINDOWS.md), `EPIC9_GAPS.md` §5.4q [git] |
+| P0.5 (2026-12-18) | **P0.5 `PLAN_STUDIO_LEVEL.md` §1.5 — локализация UI EN/RU** — `9a3dea4` (feat), `5716431` (тесты), merge `c8c35b7`: `src/ui/UiLanguage.h` (`UiLanguage En/Ru`, `LanguageSetting System/En/Ru`, `ui.language`, lenient parse→System, resolve, atomic `currentLanguage` default En), `src/ui/UiText.{h,cpp}` (`TextKey`, `RRS_UI_TEXT_KEYS` — **713 ключей**, `uiText`/`tr`/`tr(key, placeholders)`/`applyPlaceholders`, EN ASCII = прежние строки), `src/ui/UiTranslationsRu.cpp` (RU UTF-8, единственный allowlist `check_ui_ascii`), миграция всех user-facing строк моделей и панелей; Settings → Язык (`Системный`/`English`/`Русский`) + prompt о перезапуске; `tools/check_ui_ascii.py --i18n`; ошибки `src/studio` остаются EN (P0.5b — после P1-2); ручной чек-лист — [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md), `EPIC9_GAPS.md` §5.4r [git] |
 | Стадия разметки + драг | `7d2bf2a` … `a1e4077` (`9a11826`, `43af003`, `03fb4dd`, `b4fd30a`, `c255fa5`, `7d2bf2a`, `a90782e`, `a1e4077`; `approve` на `7d2bf2a`, драг — `approve` на `a1e4077`) [git] |
 | Пакет инструментов C8–C12 | `0f59bf9` (экспорт регионов), `0663c9a` (рецепт микса), `d42eeee` (автоскан), `eadf6fb` (сериализация экспортов, `--list-plugins`), `bd8bb3b`/`bfb5648` (локи рендера), `d79427d`/`a982e20` (встроенные эффекты), `75c4bae` (автоматизация громкости) — §6.1 [git] |
 | Стадия R3/R4/R4b (история) | `d91b3b2`, `0a3d9ee`, `0142bac` (R3/R4b), `5a5a04c`/`52dc88a`/`97ecc83`/`d46fa2c`/`cb97db9`/`8ed2175` (S1/P0 Inputs), `7691d63`/`660b3fa`/`915bb86`/`94d5906`/`3c2e925` (R4b) [git] |
-| Дерево / пуш | рабочее дерево было чисто на `c877ab9`; этот docs-коммит (P0 + P0.5 план) — локальный в `main`, **не запушен** (push не делался) [git] |
-| Ревью (гейт 3) | последний **записанный** вердикт — **`approve with comments` на `2827807`** (P0, `EPIC9_GAPS.md` §5.4q; `changes requested` → фикс `2827807`); ранее `approve with comments` на `0917fb7` (C3, §5.4o; `changes requested` на `60bf875`), `approve` на `f413652` (C2, §5.4n), `approve with comments` на `2ad48e3` (C1, §5.4m), `approve` на `a1e4077` (§5.4h) и `approve with comments` на `46f2549` (`EPIC8_GAPS.md` фаза 1a). **Вердикты по пакетам C8–C12 и 2026-12-15 (R6-рендер, экспорт, сцены, FX-панель) в доках не записаны — уточнить у владельца/ревьюера** [файл] |
-| Гейт 2 (Linux-бокс) | последний записанный — **Release 12/12 и ASan 12/12 на 105** для **P0**; ранее **12/12** для C3 (`307.90 s`/`347.06 s`), C2 (`306.0 s`/`346.1 s`), C1 (`4a82e98`), `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
-| CI (необязателен, **рекомендуем**) | политика — local-first (`DEVELOPMENT.md` §1, 2026-12-15): CI **не гейт** мержа/приёмки, но **рекомендуется** один `gh workflow run ci.yml --ref main` (`workflow_dispatch`) на кандидата (~6 мин warm, бесплатно, self-hosted 105 box + Mac; даёт Linux + macOS + упаковку + ASan на чистых окружениях); триггеры только dispatch/`v*`; вопросы CI закрыты — не переоткрывать. **Для P0:** run **`50287023067`** — на момент записи `status: queued`, `conclusion` пуст; джобы: `build + package (ubuntu-24.04)` — `completed/success`, `build + package (macos-latest)` — `queued`, `asan (linux)` — `in_progress` (**не завершён/не зелёный**, проверить позже) [gh]. **Для C3:** run **`49848620280`** — **completed / success** (ubuntu/macOS/asan success, publish skipped) [gh]. Для C2 run `49796371892` — статус в доках не записан |
-| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — C3/P0 новых не добавляли [файл] |
-| Кейсы | последний замер — **P0** (2026-12-18): fast-set 3/3, unit **198**, `ui_ascii` OK [прогон]; ранее C3: unit **193 passed / 27 641 assertions**, integration `fx editor slot*`/`fx window*` **6/6 / 162 assertions**, регресс `inserted hosted plugin*`/`plugin presets*`/`mix recipe*`/`clip plugins*` **23/23 (1295)** [прогон]. Ранее C2: unit 186 / 27 431, `clip plugins*` 7/7 / 575; C1: unit 184 / 27 297; (macOS Release, `a1e4077`-эпоха): unit 167 / 26 462, integration 215 / 4 410. **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
+| Дерево / пуш | рабочее дерево было чисто на `c8c35b7`; этот docs-коммит (P0.5) — локальный в `main`, **не запушен** (push не делался) [git] |
+| Ревью (гейт 3) | последний **записанный** вердикт — **`approve with comments` на `5716431`** (P0.5, `EPIC9_GAPS.md` §5.4r); ранее `approve with comments` на `2827807` (P0, §5.4q; `changes requested` → фикс `2827807`), `approve with comments` на `0917fb7` (C3, §5.4o; `changes requested` на `60bf875`), `approve` на `f413652` (C2, §5.4n), `approve with comments` на `2ad48e3` (C1, §5.4m), `approve` на `a1e4077` (§5.4h) и `approve with comments` на `46f2549` (`EPIC8_GAPS.md` фаза 1a). **Вердикты по пакетам C8–C12 и 2026-12-15 (R6-рендер, экспорт, сцены, FX-панель) в доках не записаны — уточнить у владельца/ревьюера** [файл] |
+| Гейт 2 (Linux-бокс) | последний записанный — **Release 12/12 и ASan 12/12 на 105** для **P0.5**; ранее **12/12** для P0, C3 (`307.90 s`/`347.06 s`), C2 (`306.0 s`/`346.1 s`), C1 (`4a82e98`), `a1e4077` и `46f2549`; для пакетов C8–C12 и 2026-12-15 прогон **не записан** — перед приёмкой прогнать [отчёт] |
+| CI (необязателен, **рекомендуем**) | политика — local-first (`DEVELOPMENT.md` §1, 2026-12-15): CI **не гейт** мержа/приёмки, но **рекомендуется** один `gh workflow run ci.yml --ref main` (`workflow_dispatch`) на кандидата (~6 мин warm, бесплатно, self-hosted 105 box + Mac; даёт Linux + macOS + упаковку + ASan на чистых окружениях); триггеры только dispatch/`v*`; вопросы CI закрыты — не переоткрывать. **Для P0.5:** run **`50312197689`** — на момент записи `status: queued`, `conclusion` пуст; джобы: `build + package (macos-latest)` — `queued`, `build + package (ubuntu-24.04)` — `queued`, `asan (linux)` — `in_progress` (**не завершён/не зелёный**, проверить позже) [gh]. **Для P0:** run **`50287023067`** — на момент записи `status: queued`, `conclusion` пуст; джобы: `build + package (ubuntu-24.04)` — `completed/success`, `build + package (macos-latest)` — `queued`, `asan (linux)` — `in_progress` (**не завершён/не зелёный**, проверить позже) [gh]. **Для C3:** run **`49848620280`** — **completed / success** (ubuntu/macOS/asan success, publish skipped) [gh]. Для C2 run `49796371892` — статус в доках не записан |
+| CTest | **12** тестов (`grep -c add_test CMakeLists.txt` = 12: 2 бинаря + 10 headless-хелперов) — C3/P0/P0.5 новых не добавляли [файл] |
+| Кейсы | последний замер — **P0.5** (2026-12-18): fast-set 3/3, unit **204 / 77 026 assertions**, integration `ui language: the setting round-trips through a PropertiesFile and never touches the edit or recipe` + **33/33** targeted, `check_ui_ascii.py src --i18n` OK [прогон]; ранее P0: fast-set 3/3, unit **198**, `ui_ascii` OK [прогон]; C3: unit **193 passed / 27 641 assertions**, integration `fx editor slot*`/`fx window*` **6/6 / 162 assertions**, регресс `inserted hosted plugin*`/`plugin presets*`/`mix recipe*`/`clip plugins*` **23/23 (1295)** [прогон]. Ранее C2: unit 186 / 27 431, `clip plugins*` 7/7 / 575; C1: unit 184 / 27 297; (macOS Release, `a1e4077`-эпоха): unit 167 / 26 462, integration 215 / 4 410. **Канонические числа — гейт 2 (Linux, `ctest` 12/12)** |
 | Версия | **0.1.3** (`CMakeLists.txt:23`), имя артефакта `raw-radio-studio-0.1.3-macos` [файл] |
-| Спека | `STUDIO_SPEC.md` **1.14.9** (delivery note 2026-12-16: C3 — unified FX window Track/Clip, embedded editor, built-in picker; ранее 1.14.8 — C2 clip plugin instances / `clipPlugins[]`; 1.14.7 — C1 external plugin state; 1.14.6 — live-сцены, fader trim, релиз-рендер; ID не добавлялись) [файл] |
+| Спека | `STUDIO_SPEC.md` **1.15.0** (delivery note 2026-12-18: P0 + P0.5 UI localization EN/RU — `TextKey`/713 ключей, `ui.language`, i18n-правило ASCII кроме `UiTranslationsRu.cpp`; ранее 1.14.9 — C3 unified FX window, 1.14.8 — C2, 1.14.7 — C1, 1.14.6 — live-сцены/fader trim/релиз-рендер; ID не добавлялись) [файл] |
 | Сведение концерта | `~/concerts/concert-2026-12-12` — 11 каналов 48k/24, 3:30:49; **30 регионов** в 4 группах: NIDAVELLIR 01–03, Aftershock 04–08 (ранее «Группа 1/Aftershock»; Doob-микс = **round10**, принят владельцем), **ВОЛЕРУМ 09–18**, **BLOOD DEALERS 19–30**; метки регионов `121226 Doob <Band> - <Title>`; **38 маркеров** = 30 регионов + 8 точек (solo×3, cut start/end); **live studio:** `studio/session.tracktionedit` == `new-bands/session.final.tracktionedit` (sha256 `39cf0408…`; 11 AUDIOCLIP, 38 MARKERCLIP, base новых групп с external AUHipass/AUNBandEQ/AUPeakLimiter + **22 сцены** markerIds 15–26,27–38), `studio/notes.json` == `notes.final.json` (sha `f428ef51…`), `mix/regions/` = 22 audit JSON; старый live Edit с Doob-сценами — `new-bands/live-backup/` (10/10 OK), старые Doob audit `1..8.json` — `new-bands/legacy-doob-audit-regions/`; шаблоны `templates/session-clean.tracktionedit` + `notes-clean.json` = 38 маркеров (SHA256SUMS 4/4 OK), старые 14-маркерные — `*-doob14.*`; raw 14/14 OK; `studio.bak-20261214/15/17` не тронуты [файл] |
 | Финальный релиз (2026-12-18) | `studio/Renders/release/`: **30 WAV 24/48 stereo + 30 `.report.json` + `mp3/` (30×MP3 320 CBR 48k stereo ID3v2.3) + `checksums.txt` (60 строк, verify 60/60 OK)**; LUFS **−13.50** ±0.01 у всех, WAV TP ≤ −1.0 (report −1.03…−3.78), MP3 TP −1.0…−3.6 (песни 20/22/24 ровно −1.0), flat 0, LRA Doob 2.4–6.4 / ВОЛЕРУМ 2.3–7.9 / BLOOD 3.3–7.0, баланс L/R ±0.7; master chain `Compressor + AUPeakLimiter(Apple)`; песня 17 (`ВОЛЕРУМ - песня 9`) обрезана 446792..902093 кадров (10 мс equal-power) 364.61 → **355.124 s**, report `edits`/duration/measured; ID3-теги всех 30: title/artist/album=`121226 Doob`, genre=`Rock`, date=`2026-12-12`, track 1..30; Doob WAV/report с round10 не менялись, MP3 Doob перетегированы tag-only; **владелец принял звук, релиз готов к публикации** — подробности §6.6, `EPIC9_GAPS.md` §5.4p [файл] |
-| Артефакт установки | **C3 (2026-12-16):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 514 040 B**, mtime **2026-12-16 19:44:41**, sha256 `a8588d7a6fd9555c2e0f0b29be0e54eb73ae3a3c2a474648c1800bdd65dd9a16`; установлен в `/Applications/raw-radio-studio.app` (версия **0.1.3**, бинарь sha256 `81ac57060004ef7807b12f097920ae6c34ae71b2c11bc0c3a105a2bf613732e1`, сборка из кода `160867c`) — **установлено, ожидает приёмки владельцем** (приложение после установки не запускалось) [файл + отчёт]; ручные чек-листы — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md), [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md). Ранее **C2 (2026-12-16):** 14 477 612 B, mtime 2026-12-16 15:28:53, sha256 `fc63626262dd17d8598d0c0dadd30b81e7a033f25cace8bf26a8c5f327d571ca`, бинарь `9a42d7eaae4ca13788eb3f0331f0ebb442fb1c7737fcb4272a648e79a95fd2e6`. Ранее **C1 (2026-12-16):** 14 617 567 B, mtime 2026-12-16 11:03:03, sha256 `d5313263cd0fe1dd7a1111ffae4c51373ea500bbb93b591d3143cf88bc8025cc`, бинарь `e58b700fd7825c3e10ad894cf9189a4cd1dfa1cf264a51d7e809e9d99be588f0`. Ранее: артефакт 2026-12-13 — 14 365 622 B, mtime 2026-12-13 12:58, sha256 `f377f72a32cb986c68b061e7c5a72ca7e6b852d3c85635abf34abb5cca774aea` (dmg драга из `a1e4077` не пересобирался — устарел) [файл] |
-| Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `Applications-raw-radio-studio.app.20261216T164449Z/` — старая установленная сборка перед постановкой C3 (2026-12-16); ранее `Applications-raw-radio-studio.app.20261216T122905Z/` — перед постановкой C2 (2026-12-16); ранее `Applications-raw-radio-studio.app.20261216T080322Z/` и `app-installed-bd916697/` — перед постановкой C1 (2026-12-16); ранее `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — сборка `0142bac`, 13.6M [файл] |
+| Артефакт установки | **P0.5 (2026-12-18):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 562 061 B**, mtime **2026-12-18 17:11:14**, sha256 `0ce79e078da9cda7f852958270565ed7376ad6b7a02a2ebdfa393e63538862ee`; установлен в `/Applications/raw-radio-studio.app` (версия **0.1.3**, бинарь sha256 `2db27b2808bf48403ec33d67e0c1592e372b3a6557b080454d27dae1f5246c00`, сборка из кода `c8c35b7` — символы `rrs::uiText`/`LanguageSetting` и RU-строки в бинаре присутствуют) — **installed, awaiting owner acceptance** (приложение после установки не запускалось) [файл]; ручной чек-лист — [`MANUAL_TEST_I18N.md`](MANUAL_TEST_I18N.md). Ранее **P0 (2026-12-18):** dmg 14 525 428 B, mtime 2026-12-18 14:37:02, sha256 `8b839d8e6047a7aadea9b8d4260bccdf827d9b351c8c2009fcb2b9f69442753c`, бинарь `c19bf2d5f1c468e34bfd246afb4e7283683a5591683af6ec4f26173fb5d3415b` (код `c877ab9`; снят с установки в 17:11, в rollback) [файл]. Ранее **C3 (2026-12-16):** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 514 040 B**, mtime **2026-12-16 19:44:41**, sha256 `a8588d7a6fd9555c2e0f0b29be0e54eb73ae3a3c2a474648c1800bdd65dd9a16`; установлен в `/Applications/raw-radio-studio.app` (версия **0.1.3**, бинарь sha256 `81ac57060004ef7807b12f097920ae6c34ae71b2c11bc0c3a105a2bf613732e1`, сборка из кода `160867c`) — **установлено, ожидает приёмки владельцем** (приложение после установки не запускалось) [файл + отчёт]; ручные чек-листы — [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md), [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md). Ранее **C2 (2026-12-16):** 14 477 612 B, mtime 2026-12-16 15:28:53, sha256 `fc63626262dd17d8598d0c0dadd30b81e7a033f25cace8bf26a8c5f327d571ca`, бинарь `9a42d7eaae4ca13788eb3f0331f0ebb442fb1c7737fcb4272a648e79a95fd2e6`. Ранее **C1 (2026-12-16):** 14 617 567 B, mtime 2026-12-16 11:03:03, sha256 `d5313263cd0fe1dd7a1111ffae4c51373ea500bbb93b591d3143cf88bc8025cc`, бинарь `e58b700fd7825c3e10ad894cf9189a4cd1dfa1cf264a51d7e809e9d99be588f0`. Ранее: артефакт 2026-12-13 — 14 365 622 B, mtime 2026-12-13 12:58, sha256 `f377f72a32cb986c68b061e7c5a72ca7e6b852d3c85635abf34abb5cca774aea` (dmg драга из `a1e4077` не пересобирался — устарел) [файл] |
+| Откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `Applications-raw-radio-studio.app.20261218T141128Z/` — сборка P0 перед постановкой P0.5 (2026-12-18, бинарь `c19bf2d5…`); ранее `Applications-raw-radio-studio.app.20261218T113710Z/` — сборка C3 (`81ac5706…`) перед постановкой P0 (2026-12-18); ранее `Applications-raw-radio-studio.app.20261216T164449Z/` — перед постановкой C3 (2026-12-16); ранее `Applications-raw-radio-studio.app.20261216T122905Z/` — перед постановкой C2 (2026-12-16); ранее `Applications-raw-radio-studio.app.20261216T080322Z/` и `app-installed-bd916697/` — перед постановкой C1 (2026-12-16); ранее `0aea96b8…` (13.7M) и `bd25b2405a7e344f15b729b304fab963be3682e922625ba95a64a5d1f95e540e` — сборка `0142bac`, 13.6M [файл] |
 | Данные пользователя | `~/Library/raw-radio-studio`, `~/concerts` установкой не тронуты [отчёт] |
 
 Чего **нет** в дереве (на 2026-12-16): `MonitorPanel`, `RoutingTab` (UI-часть R4b), region-as-scope
@@ -890,6 +892,23 @@ layout/changed-param маркеры (state-chunk — да); клип-плаги�
 - `switchToRegion`-ретрай.
   (`PluginBrowser`/`Routing` drag/resize — P3; i18n EN/RU — P0.5; P1 — `PLAN_STUDIO_LEVEL.md`.)
 
+### 7.9 P0.5 i18n — остаточные миноры ревью (2026-12-18, не fixed; follow-up)
+
+- EN-строка `Exporting stems` в `MarkerListPanel` стала `Export stems` (нужен отдельный ключ
+  `Marker_ExportingStemsTitle`);
+- RU-терминология `Guide_Reverb_Mode`/hint (Freeze);
+- `Inputs_GainsFormat` оставлен EN;
+- слабый integration-тест настроек (отдельный `PropertiesFile`, не `MainComponent`-путь; вынести
+  хелпер);
+- дубль `PropertiesFile`/конструктора `LanguageSetting`;
+- `applyPlaceholders` — последовательная замена (потенциальная повторная подстановка);
+- `check_ui_ascii` мелочи: `raw == ""` мёртвая проверка, allowlist одиночных слов, brace-init не
+  ловятся, allowlist пути — по суффиксу.
+
+Ошибки движка `src/studio` остаются EN до **P0.5b** (после P1-2); живой переключатель языка без
+рестарта не сделан (prompt о перезапуске); `PluginBrowser`/`Routing` drag/resize — P3;
+P1 — `PLAN_STUDIO_LEVEL.md`.
+
 ## 8. Сборка, гейты, установка
 
 ```bash
@@ -1077,25 +1096,26 @@ new-bands/{ANALYSIS.md,DECISIONS.md,recipes,measurements,logs,au-states,tools,li
 backups $TMPDIR/release-before-*; old studio.bak-20261214/15/17 untouched; raw 14/14 sha OK.
 Session state: studio/session.tracktionedit. Owner accepted the sound and asked for publication —
 release is ready to publish.
-Read first: docs/HANDOFF_MIX_MASTERING.md §1, §6.1-6.2, §6.6, §7.7, §7.8, §11; docs/PLAN_STUDIO_LEVEL.md
-(P0 done; next §1.5 P0.5 i18n EN/RU, then P1-P4); docs/PLAN_MIX_GUI_AGENT.md §5a/§5b (the queue
-a-h); docs/MIXING_GUIDE.md §11.1; docs/EPIC9_GAPS.md §5.4j-5.4q, §5.5-5.7; docs/STUDIO_SPEC.md
-(1.14.9), §3.9-3.13, §12 (D26-D33); docs/DEVELOPMENT.md §1; docs/MANUAL_TEST_FX_WINDOWS.md.
+Read first: docs/HANDOFF_MIX_MASTERING.md §1, §6.1-6.2, §6.6, §7.7, §7.8, §7.9, §11;
+docs/PLAN_STUDIO_LEVEL.md (P0 and P0.5 done; next P1-P4, P0.5b engine strings after P1-2);
+docs/PLAN_MIX_GUI_AGENT.md §5a/§5b (the queue a-h); docs/MIXING_GUIDE.md §11.1;
+docs/EPIC9_GAPS.md §5.4j-5.4r, §5.5-5.7; docs/STUDIO_SPEC.md (1.15.0), §3.9-3.13, §12 (D26-D33);
+docs/DEVELOPMENT.md §1; docs/MANUAL_TEST_FX_WINDOWS.md; docs/MANUAL_TEST_I18N.md.
 Queue: (1) PUBLISH the accepted release (30 WAV + 30 report + 30 MP3 + checksums 60/60; owner asked
-for publication) — do not rebuild/changes without owner; keep backups; (2) P0 is delivered
-(EPIC9_GAPS.md §5.4q) — owner acceptance per MANUAL_TEST_FX_WINDOWS.md, residual minors in
-HANDOFF §7.8; (3) NEXT P0.5 — UI localization EN/RU (PLAN_STUDIO_LEVEL.md §1.5: UiLanguage.h,
-UiText.{h,cpp}, UiTranslationsRu.cpp allowlist, TextKey/RRS_UI_TEXT_KEYS catalogue, ui.language
-system|en|ru, settings selector + restart prompt, migrate panel strings, tests, MANUAL_TEST_I18N.md)
-— immediately after P0, before P1/P3; (4) P1 — multi-clip/remap collapse + --verify return-track +
+for publication) — do not rebuild/changes without owner; keep backups; (2) P0 and P0.5 are delivered
+(EPIC9_GAPS.md §5.4q/§5.4r) — owner acceptance per MANUAL_TEST_FX_WINDOWS.md and MANUAL_TEST_I18N.md
+(P0.5 installed: dmg 14 562 061 B, sha256 0ce79e07..., binary 2db27b28..., code c8c35b7), residual
+minors in HANDOFF §7.8/§7.9; (3) NEXT P1 — multi-clip/remap collapse + --verify return-track +
 WavExport append (write temp + atomic replace) + headless reopen external plugin missing/bypass,
 MixRecipe v3 (clipEdits/enabled/pluginsExact), structural scenes with persist=false and rollback,
-bypass per-plugin and monitoring bypass, plugin settings/chain copy; (5) P2-P4 — automation,
-buses/master/mix.json UI, R6/A-B/live meters, VST set; PluginBrowser/Routing drag/resize — P3;
-(6) owner acceptance of C1-C3 per MANUAL_TEST_C1_C2.md / MANUAL_TEST_C3.md (C3 installed: dmg
-14 514 040 B, sha256 a8588d7a..., binary 81ac5706..., code 160867c); (7) queue (b)-(h) in
-PLAN_MIX_GUI_AGENT.md (GUI automation, sends/Reverb UI, trackpad scroll axis lock, R6 follow-ups,
-recorder prealloc-tail, agent); C1-C3 minors remain (EPIC9_GAPS.md §5.4m-§5.4o).
+bypass per-plugin and monitoring bypass, plugin settings/chain copy; P0.5b — translate engine
+messages from src/studio after P1-2 (Session::getLastError() etc. stay EN in v1); (4) P2-P4 —
+automation, buses/master/mix.json UI, R6/A-B/live meters, VST set; PluginBrowser/Routing
+drag/resize — P3; (5) owner acceptance of C1-C3 per MANUAL_TEST_C1_C2.md / MANUAL_TEST_C3.md
+(C3 installed historically: dmg 14 514 040 B, sha256 a8588d7a..., binary 81ac5706..., code 160867c);
+(6) queue (b)-(h) in PLAN_MIX_GUI_AGENT.md (GUI automation, sends/Reverb UI, trackpad scroll axis
+lock, R6 follow-ups, recorder prealloc-tail, agent); C1-C3 minors remain (EPIC9_GAPS.md
+§5.4m-§5.4o), P0/P0.5 minors in HANDOFF §7.8/§7.9.
 Note: the -13.5 LUFS / TP -1.0 target was reached for this concert with external AUPeakLimiter
 Pre-Gain in scenes + master compressor (engine true-peak hold-back alone was not enough). A
 standalone brickwall limiter remains a separate package/decision; -13.5 is no longer unreachable
