@@ -394,6 +394,9 @@ C1–C3 пакета (a) доставлены в `main` (ядро пакета (
   Сейчас релиз-рендер с мастер-компрессором 2:1 даёт −18.4…−20.8 LUFS при TP −1.0 dBTP
   (`HANDOFF_MIX_MASTERING.md` §6.6).
 
+**См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
+уровня (P0–P4, новые требования владельца, 2026-12-18).
+
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно
 (~6 мин warm: macOS 1m47s, ubuntu 5m17s, asan 5m36s; fast test set на macOS) и даёт Linux + macOS +

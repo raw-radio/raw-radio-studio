@@ -1,0 +1,554 @@
+# План: расширение студии до студийного уровня (P0–P4, включая новые требования владельца)
+
+> **Статус:** план; **кода/тестов/коммитов нет** — этот документ только фиксирует пакеты, порядок,
+> API, тесты и критерии приёмки. Требования с новыми ID в `STUDIO_SPEC.md` **не присвоены**
+> (присваиваются отдельным пакетом вместе с текстом спеки — как было с FR-CM-8).
+> **Дата:** 2026-12-18, ветка `main` @ `eba9972`, версия 0.1.3.
+> **Не трогать:** боевой концерт `~/concerts/concert-2026-12-12` (в т.ч. идущий отдельный рендер новых
+> групп) и 8 существующих сцен `studio/mix/regions/1..8.json` — все изменения плана **ленивые**:
+> существующие файлы не переписываются, парсер читает v1/v2/v3, writer пишет минимальную версию.
+> **Опора:** [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) §5a/§5b, [`EPIC9_GAPS.md`](EPIC9_GAPS.md)
+> §5.4k–§5.4o, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.6/§7/§11,
+> [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md), [`MIXING_GUIDE.md`](MIXING_GUIDE.md),
+> [`STUDIO_SPEC.md`](STUDIO_SPEC.md) (NG9, FR-AUT/FR-MM/FR-AB/FR-LIM/FR-MST, MixRecipe),
+> [`DEVELOPMENT.md`](DEVELOPMENT.md) (гейты).
+
+## 0. Цель, инварианты, общие критерии
+
+**Цель:** довести студию до рабочего студийного инструмента: (а) починить и довести оболочку окон/FX
+до рабочего состояния, (б) сделать микс-данные и сцены полноценными (клипы, плагины на сцену, bypass,
+перенос настроек), (в) закрыть GUI-долги (шины/посылы/мастер/`mix.json`, автоматизация), (г) закрыть
+R6/A-B/живые метры и путь к −13.5 LUFS.
+
+**Инварианты (не переоткрывать):**
+- **Один слой мутаций:** GUI, CLI (`--apply-mix`, `--render`, экспорт) и будущий агент меняют сессию
+  только через `Session` + `MixRecipe`/`MixRecipeApply`; второго микшера нет.
+- **`raw/` read-only**; правки только в `studio/` и `.tracktionedit`. `scenes` в `--apply-mix` базу не
+  меняют; рендер-сцены идут через `RegionSceneGuard`/`persist=false`.
+- **NG9 — без своего DSP:** EQ/комп/лимитер/реверб — встроенные эффекты Tracktion или внешние
+  VST3/LV2/AU (лимитер — библиотечный/движковый, не свой алгоритм).
+- **`persist=false` = ни одной записи:** никакой `save()`, ни структурный шаг, ни `setMixScene`.
+- **Undo:** одно пользовательское действие = одна `UndoManager`-транзакция (где возможно; для
+  структурных сцен — см. P1-3, задокументированная политика).
+- **Идемпотентность:** повтор рецепта/сцены сходится (не плодит плагины/шины/шаги).
+- **Ленивая совместимость:** v1/v2 документы парсятся и применяются как раньше; writer пишет v3 только
+  при наличии v3-данных; существующие сцены/рендеры не переписываются.
+- **Тесты — только в двух существующих бинарях** (`tests/test_studio.cpp` unit,
+  `tests/test_integration.cpp` integration); `grep -c add_test CMakeLists.txt` = **12** не растёт.
+  GUI-визуал автотестами не покрывается — ручные чек-листы (designer/docs-writer).
+- **Гейты:** локальный смоук (`scripts/local-macos-build.sh --test`) → Release+ASan `ctest` 12/12 на
+  Linux-боксе (гейт 2) → обязательное ревью `approve` (code-reviewer, не автор) → optional CI на
+  кандидате → приёмка владельцем + запись sha256 dmg.
+- **UI-принадлежность:** UX/виджеты/подсказки — `designer`; `USAGE*`, `EPIC9_GAPS.md`, `UX_FX_WINDOW.md`,
+  delivery notes в `STUDIO_SPEC.md` — `docs-writer`; код — `cpp-audio-dev`; ревью — `code-reviewer`.
+
+---
+
+## 1. Пакет P0 — оболочка и bugfix (высокий приоритет, отдельный малый релиз)
+
+### P0-1. Баг: нативный `AudioProcessorEditor` рисуется за пределами рамки/окна (FX-clip)
+
+**Симптом владельца:** в окне FX встроенный редактор внешнего плагина при скролле/нехватке места
+рисуется вне своей рамки и окна; скрытая часть остаётся видимой; скролл лишь двигает UI туда-сюда,
+не обрезая.
+
+**Причина (проверено в коде/пинах):**
+- `FxPanel` (`src/ui/FxPanel.cpp`) держит редактор в `editorViewport` (`juce::Viewport`) →
+  `editorContainer` (`FxEditorHostComponent`) → `embeddedEditor` (`Session::acquire*PluginEditor` →
+  `ExternalPlugin::createEditor()` → `AudioProcessorEditorContentComp` → `juce::AudioProcessorEditor`).
+- На macOS редакторы VST3/AU — **нативные `NSView`** (`NSViewComponentWithParent` в
+  `juce_VST3PluginFormat.cpp:563`, `NSViewComponent` в JUCE AU; `juce_gui_extra/native/juce_NSViewComponent_mac.mm:91`
+  — `[peerView addSubview: view]`, т.е. view добавляется к **peer-виду топового окна**, а не к
+  JUCE-контейнеру FX-панели). Клиппинг `Viewport`/`Component::paintComponentAndChildren`
+  (`g.reduceClipRegion`) — только программный; нативную view он не ограничивает. `InnerNSView` из
+  `NSViewComponentWithParent.h` клипует лишь собственных детей к **границам редактора**, но не к
+  viewport/окну. Итог: при скролле/нехватке места нативная view остаётся видимой поверх панели/окна
+  (обрезается только край главного окна). На Linux (XEmbed) и Windows (child HWND) — тот же класс:
+  нативное окно клипуется peer-окном, а не `Viewport`.
+- Усугубляет `fxwin::layoutEditorHost`: для fixed-редактора, не влезающего в viewport, либо для
+  resizable с `min > available` контейнер становится больше viewport (`containerWidth/Height =
+  max(vw, w+2*inset)`) → включается скролл, который для нативного редактора не клипует.
+
+**Фикс (рекомендуемый, без правки пинов и без своего DSP):** никогда не «скроллить» нативный
+редактор внутри программного `Viewport`; редактор либо **виден целиком**, либо **не встроен**:
+1. `fxwin::layoutEditorHost` возвращает `fit` (bool): fixed-редактор влезает в `viewport - 2*inset`;
+   resizable укладывается в `[min..max]` constrainer внутри `viewport`. Контейнер редактора не
+   превышает viewport (скролла редактора нет; `Viewport` остаётся только как рамка-хост).
+2. Если `!fit`: встроенный редактор **скрывается** (`setVisible(false)`; не уничтожается, слот
+   Session сохраняет владение) и показывается карточка состояния: «Editor N×M does not fit — enlarge
+   the FX window or Open in window» (ASCII-строки в `FxWindowModel.h`, бейдж/подсказка).
+   `Open in window` доступна всегда. После увеличения окна FX (P0-2) редактор снова
+   `setVisible(true)` без пересоздания (тот же `EditorKey`).
+3. Защита на переходе: при любом ресайзе окна/главного окна/смене ключа — немедленная скрытие, если
+   `!fit` (не оставлять частично видимую нативную view). `releaseEditorNow`/release-пути слота не
+   меняются.
+4. Отвергнутые альтернативы (задокументировать в delivery note): child-`ComponentPeer`-окно вокруг
+   редактора (z-order/фокус/флаги, сложно); правка pinned JUCE/Tracktion (запрещено, пины).
+5. UX-сказка для «не влез» + подсказка про ресайз/`Open in window` — designer; строки — ASCII
+   (`tools/check_ui_ascii.py`).
+
+**Тесты:** unit — `fx window: editor host reports fit and hides a too-large editor` (расширение
+`fxwin::layoutEditorHost` + state-machine; `tests/test_studio.cpp`); существующие
+`fx window: editor host layout (fixed vs resizable)`, `fx editor slot:*` остаются зелёными.
+Manual-чек-лист (новый `docs/MANUAL_TEST_FX_WINDOWS.md`): 3 реальных плагина (VST3 fixed большой, AU
+большой, resizable) на macOS (+ Linux/XEmbed при наличии UI-плагина): ресайз окна FX/главного окна,
+скролл отсутствует/скрытый редактор не светится за рамкой; `Open in window`/`Embed` работают.
+
+**Приёмка:** ни одного пикселя редактора вне правой зоны при любых размерах/положении окна FX;
+увеличение окна возвращает встроенный редактор; отсутствие регресса `fx editor slot` тестов;
+`add_test` = 12; ручной чек-лист подписан владельцем. **Оценка:** M. **Зависимости:** нет (P0-2
+желательно следом для «раздвинуть окно»). **8 сцен/релиз:** не затрагиваются (только `FxPanel`/
+`FxWindowModel`, настройки приложения).
+
+### P0-2. Внутренние окна приложения: перетаскивание за заголовок, ресайз, persist позиции/размера
+
+**Сейчас (проверено):**
+- `FxPanel`: ресайз краем/углом (`edgesAt`/resize gesture), размер сохраняется в `PropertiesFile`
+  приложения (`MainComponent::persistUiState`/`applyLoadedUiState`, ключи `ui.fxWindowWidth/Height`
+  из `FxWindowModel.h`), **позиция не хранится** — всегда центрируется (`MainComponent::layoutFxPanel`,
+  `fxPanelResizeRequested`, clamp к `getLocalBounds().reduced(20)`), перетаскивания нет.
+- `MarkerListPanel` (Markup): фиксированные `preferredWidth=560/preferredHeight=420`, центрируется,
+  ни переноса, ни ресайза.
+- `PluginBrowser`/`RoutingPanel`: фиксированные 780×520 (clamp), центрируются, не двигаются/не
+  ресайзятся. `pianoRoll` — почти весь экран (не плавающее окно, оставить так).
+- `FxPluginPicker` — модальный оверлей-ребёнок `FxPanel` (на весь bounds окна FX) → при движении
+  окна FX следует автоматически; менять не нужно.
+
+**Состав:**
+1. Чистый header `src/ui/OverlayWindowGeometry.h` (unit-тестируемый, без GUI): состояние
+   `{x,y,w,h}`, `defaultCentred(area, preferred)`, `clampToOverlay(area.reduced(20))`,
+   `hitTitle`, `hitEdges` (константы 6/12 px как в `FxWindowModel.h`), `moveBy`, `resizeBy(edges)`
+   с min-размерами; имена ключей `<prefix>.x/y/width/height`.
+2. **FX-окно (P0-2a):** drag за пустую часть заголовка (`titleBounds` без чипов/`clipBox`/счётчика,
+   порог 3 px, курсор drag/hand; Esc — отмена жеста); резкайз как сейчас; персист **x,y,w,h**
+   (`ui.fxWindowX`, `ui.fxWindowY` + существующие W/H) в `onGeometryChanged(rect, isFinal)` на
+   конец жеста; при главном `resized()` — clamp в область оверлея (окно остаётся видимым целиком);
+   старые настройки без x/y → по-прежнему центр (обратная совместимость), битые значения → центр/
+   default size (`readSavedWindowSize`-семантика). Сохранить существующий тест `fx window: size
+   persists in a PropertiesFile and clamps on load`.
+3. **Markup-окно (P0-2b):** drag за `headerRow`/заголовок (строки/кнопки списка не задеты),
+   ресайз краем/углом (min ~420×280; default 560×420), персист `ui.markupWindowX/Y/Width/Height`;
+   `MarkerListPanel::preferredWidth/Height` остаются дефолтами/clamp.
+4. **Опционально (P0-2c, можно в P3):** та же оболочка для `PluginBrowser`/`RoutingPanel`
+   (`ui.pluginBrowserWindow*`, `ui.routingWindow*`); `pianoRoll` — не трогать.
+5. Настройки — **только приложения** (`PropertiesFile`), `.tracktionedit` не трогается. Запись —
+   атомарно на конец жеста (`saveIfNeeded`), не на каждый пиксель.
+6. Designer: аффорданс перетаскивания (курсор, подсветка заголовка/хвата, визуальные ручки ресайза
+   без новых токенов), обновление `UX_FX_WINDOW.md` (§1.1: позиция теперь хранится, окно
+   перетаскиваемое).
+
+**Тесты (unit, `tests/test_studio.cpp`):** `overlay geometry: clamp keeps a window inside a shrinking
+area`, `overlay geometry: header drag moves and edge resize respects the minimum size`,
+`overlay geometry: missing or garbage keys fall back to the default centre`; интеграционные GUI-тесты
+не нужны (хедлесс их не инстанцирует). Manual-чек-лист — `MANUAL_TEST_FX_WINDOWS.md`.
+
+**Приёмка:** FX и Markup двигаются за заголовок и ресайзятся краем/углом в пределах главного окна;
+позиция+размер переживают рестарт; старый файл настроек (только размер) центрируется; пикер/контент
+внутри FX следуют за окном; хоткеи и клики по контролам заголовка не сломаны; `add_test` = 12.
+**Оценка:** L. **Зависимости:** P0-1 (общая геометрия редактора/«влезает»); P0-3 независимо.
+**8 сцен/релиз:** только настройки приложения, концерт не тронут.
+
+### P0-3. Persist переключателя «Scenes follow regions» + корректное восстановление
+
+**Сейчас:** `RegionSceneController::sceneMode` — рантайм-флаг (после рестарта OFF); сцены хранятся в
+Edit (`rrsMixScenes`) + аудит-файлы, не теряются. Включение (`setSceneModeEnabled(true)`) снимает
+текущий микс в **BASE** и НЕ применяет сцену активного региона (`activeRegionId =
+getPlayheadRegionId()`, состояние сессии не меняется; `tick()` переключит только при входе в другой
+регион).
+
+**Состав:**
+1. Ключ настроек приложения `ui.scenesFollowRegions` (bool, default false): запись в
+   `MainComponent::onSceneModeToggled` (+ `persistUiState`), чтение — при открытии сессии
+   (после появления `session.getEdit()`, не в `loadSettings` до сессии).
+2. `RegionSceneController`: новый вход восстановления/включения с опцией
+   `applyActiveRegionScene` (например, `restoreSceneMode(error)` или перегрузка
+   `setSceneModeEnabled(enable, error, bool applyActiveRegionScene = false)`):
+   - старое поведение UI-тоггла (`false`) сохраняет существующие тесты «включение ничего не меняет»;
+   - restore (`true`): снять BASE, затем применить сцену региона под плейхедом (или BASE, если сцены
+     нет) через существующий путь `switchToRegion`/`applyRecipe` с `persist=false`; плейхед в
+     разрыве → `activeRegionId=0`, BASE, переключение на следующем `tick()`;
+   - при `isBusy` (рендер владеет Edit) — отложить до безопасной точки; ошибка захвата → notice,
+     настройка не переключается молча; `syncSession` при новом открытом Edit с включённым режимом
+     сохраняет режим и следует тому же правилу восстановления (зафиксировать в комментариях/тесте).
+3. Документировать поведение в `RegionSceneController.h` и `USAGE_RU.md`/`USAGE.md` (docs-writer).
+4. Состояние не пишется в проект; `.tracktionedit`, сцены и `raw/` не затрагиваются при
+   restore-применении (кроме явных правок пользователя после).
+
+**Тесты:** integration — `region scenes: enabling keeps the mix, restoring applies the active region
+scene`, `region scenes: restore in a gap keeps the base and switches when entering a region`; unit —
+`region scenes: the follow-regions setting defaults off and tolerates garbage` (чистый парсер/константа
+ключа); существующие live-scene тесты зелёные. Manual: тоггл и позиция/применение после рестарта.
+
+**Приёмка:** галочка переживает рестарт; после открытия концерта с ON активный регион получает свою
+сцену (или BASE), без записи проекта в рендер-окне; OFF — ровно старое поведение; 8 существующих сцен
+v1 работают как раньше. **Оценка:** S. **Зависимости:** нет. **8 сцены/релиз:** существующие v1-сцены
+читаются без изменений; при restore применяется их сцена (в т.ч. v1), файлы не переписываются.
+
+---
+
+## 2. Пакет P1 — данные микса v3: клипы, сцены как полный снимок, bypass, перенос настроек
+
+Базовый план P1 (multi-clip/double-track/clipEdits + долги) объединён с новыми требованиями 4–6;
+общий фундамент — **MixRecipe v3** (P1-2).
+
+### P1-1. Multi-clip / double-track / clipEdits-фундамент и долги (базовый план)
+
+- **`Session::remapConcertClipsToCanonical`** (`Session.cpp:14258`): сейчас при `clipsOnTrack.size() != 1`
+  удаляет все клипы и вставляет один клип с нуля (теряются split/duplicate/offset/fades/pan/clip
+  plugins/clipId). Фикс: обрабатывать **каждый** клип на треке: если источник клипа принадлежит
+  каналу (совпадение исходного файла/имени) — `SourceFileReference::setToFile(canonical,
+  alwaysAbsolute)` **in place**, позиции/длина/`offset`/fades/loop/gain/pan/pitch/plugins сохраняются;
+  `clipId` не меняется (клип не пересоздаётся). Несколько клипов одного канала (split/duplicate)
+  остаются как есть; если клип ссылается на несуществующий/удалённый сегмент — warning и
+  `inspectConcertClips` его покажет. Обновить `--verify` (`runOpenConcertProject`): проверка
+  `everyTrackHasOneClip` → multi-clip-aware (каждый канал покрыт ≥1 клипом, все источники резолвятся,
+  нет relative sources, return-треки не считаются каналами; поля отчёта — аддитивно, старые ключи не
+  ломать или документировать). Тесты: `concert remap: split/duplicate/offset/clipId/clip plugins
+  survive reopen and verify`, `verify: multi-clip session with return track is accepted; missing
+  channel still fails`.
+- **WavExport append-баг:** `juce::FileOutputStream::openHandle` (`juce_SharedCode_posix.h:487`)
+  открывает существующий файл `O_RDWR` с позицией в EOF (`O_TRUNC` нет), поэтому повторный рендер в
+  существующий WAV **дописывает второй RIFF**. Фикс: рендер в временный файл-сосед
+  (`<dest>.part-<uuid>`) и атомарная замена (удаление/переименование), при ошибке/отмене временный
+  файл удаляется, старый dest не портится. Тесты: `mastering render: rendering over an existing WAV
+  replaces it with a single valid RIFF`, `render failure keeps the previous destination file`.
+- **Клип-эдиты (API):** `AudioClipBase` уже имеет `setGainDB/getGainDB`, `setPan/getPan`,
+  `setOffset(TimeDuration)`, `setPitchChange/getPitchChange/ getPitchRatio` (проверено в пинах).
+  Добавить `Session`: `get/setClipGainDb`, `get/setClipPan`, `get/setClipOffsetSeconds`,
+  `get/setClipPitchSemitones` (диапазоны как в схеме v3, одна undo-транзакция, `persist=false`
+  уважается, равное значение — no-op). `ClipInfo` расширить полями (аддитивно). Тесты unit/integration
+  на round-trip/undo/reopen.
+- **Прочие долги базового P1:** warnings `MixRecipeApply`/capture доходят до live-scene UI
+  (`RegionSceneController`, `RegionSceneExport`, `--export-regions`); сироты сцен при удалении
+  региона (`syncMixSceneAuditFiles` + прунинг карты в `removeMarker`, id не наследуются);
+  `clipId` при split/duplicate (зафиксировать: `insertClipCopy` переносит список клип-плагинов;
+  оригинал сохраняет `clipId`, копия — новый; сцена по старому `clipId` адресует оригинал; тест +
+  документация); `--apply-mix`/сцена с внешним плагином в новом процессе — скан до открытия Edit
+  или переинициализация после скана (убрать ложное «missing»). **Оценка:** L.
+
+### P1-2. MixRecipe v3 (схема + строгий парсер + writer)
+
+`schemaVersion = 3`, `min=1`; `parse`/`parseScene` принимают 1..3; v1/v2 остаются строгими (новые
+поля/типы в них запрещены). Writer: минимальная версия — как сейчас 1/2, **3 только при v3-данных**;
+захват без v3-данных остаётся байт-в-байт прежним (v1/v2).
+
+| Новое поле v3 | Где | Семантика |
+|---|---|---|
+| `clipEdits[]` | top-level | `{ trackIndex (1-based), clipId, gainDb? [-60..+12], pan? [-1..+1], offsetSeconds? [≥0, finite], pitchSemitones? [-24..+24], optional? (default false) }`; адресация как `clipPlugins`; неизвестный ключ — ошибка; отсутствующий клип: required → ошибка до мутаций, optional → warning+skip (захват пишет `optional:true`, как `clipPlugins`). |
+| `enabled` | в каждом `PluginRef` (`plugins[]`, `buses[].plugins[]`, `masterPlugins[]`, `clipPlugins[]`), builtin и external | bool, default `true`; `false` = плагин выключен (bypass, `te::Plugin::setEnabled(false)`). В **точном** режиме (`pluginsExact`) отсутствие = `true` (полный снимок); в разреженном режиме отсутствие = «не трогать» (v1/v2 и обычные рецепты). При записи `enabled` пишется только `false` (разреженно), если не точный снимок. |
+| `pluginsExact` | top-level | bool, default `false`, только v3. `true` = рецепт является **полным снимком цепей плагинов**: все аудио-треки, return-треки шин, мастер и все клипы; лишние плагины в этих scope удаляются, недостающие вставляются, состояние/параметры/`enabled` применяются (см. P1-3). Создание/удаление шин (`buses[]`) остаётся разреженным (вне точного scope). |
+
+- `params` — по-прежнему только built-in; `state` — только external; взаимные исключения/дубли/ordinal
+  правила v2 не меняются; v3-проверки: `clipEdits`/`enabled`/`pluginsExact` в `version<3` → ошибка.
+- Захват: новый режим `captureMixStateAsRecipeJson(..., CaptureOptions{fullChains})` — для **сцен**
+  (`Store current mix as scene`, `RegionSceneController`, `RegionSceneGuard`-снимок) пишет v3:
+  `pluginsExact:true`, полные цепи builtin+external (с `state`, `ordinal`, `optional:true`) +
+  `clipPlugins[]` + `clipEdits[]` (где отличаются от дефолта) + `enabled:false` где выключено +
+  `masterPlugins[]`. Обычный захват/CLI-рецепты по умолчанию — прежний разреженный v1/v2 (старые
+  тесты и побайтовый round-trip сохраняются).
+- Тесты unit (`tests/test_studio.cpp`): `mix recipe v3: clipEdits and plugin enabled parse strictly
+  and stay v3`, `mix recipe v3: pluginsExact is refused in v1/v2 and round-trips`,
+  `mix recipe v3: writer stays v1/v2 unless v3 data exists`. **Оценка:** M.
+
+### P1-3. Структурные сцены: точная сверка цепей + `persist=false` без записи + откат
+
+**API/движок:**
+- `Session`: подавление записи (RAII-скоуп, message thread): пока активно — `save()`/автосейв
+  структурных операций (`insertPluginInternal`, `insertBuiltinPlugin`, `removeBuiltinPlugin`,
+  `removePlugin`, `insertMaster*`, `removeMaster*`, `insertClip*`, `removeClip*`, `createCueMix`)
+  не пишет проект и не эмитит лишние change-сообщения; явный `save()` после скоупа — единственная
+  запись (только если `persist=true`). Добавить недостающие `removeMasterPlugin` /
+  `removeMasterBuiltinPlugin` (проверить наличие; если есть — переиспользовать).
+- `MixRecipeApply` при `pluginsExact:true`:
+  - **Фаза 1 (read-only):** по каждому scope (каждый аудио-трек 1..N, каждый return-трек
+    перечисленных шин, мастер, каждый клип по `(trackIndex, clipId)`) сравнить желаемую цепь
+    (builtin по типу, external по `(ordinal, vendor, name)` с identity-fallback) с текущей; посчитать
+    вставки/удаления/обновления (`params`/`state`/`enabled`), ёмкость клипа (5) **после** удалений,
+    missing required → ошибка до мутаций, optional → warning. `Outcome` дополнить счётчиками
+    (например, `pluginsRemoved`) аддитивно.
+  - **Фаза 2:** удалить лишние (сначала освободить embedded-редактор через существующие
+    release-пути `releaseEmbeddedEditorIfOwnedBy*`), применить state/params/`enabled` (`persist=false`),
+    вставить недостающие позиционно (ordinal/порядок; порядок сохранённых плагинов не
+    переупорядочивается — reorder вне этого пакета), всё под подавлением записи; при `persist=false`
+    проект не пишется; при `persist=true` — одна финальная запись. Плагины, совпавшие по identity,
+    не пересоздаются (только state/params/enabled) — минимум структурных операций и задержек.
+  - Монитор-лимитер (`rrsMonitorLimiter`) и `LevelMeterPlugin` мастер-цепи **никогда** не удаляются
+    и не пересоздаются (защита выхода, FR-LIM-5).
+  - `pluginsExact:false` (v1/v2/обычные рецепты) — прежнее разреженное поведение без удалений.
+- **`RegionSceneGuard`/`RegionSceneController`:** снимок базы захватывается в режиме `fullChains`
+  (v3, `pluginsExact:true`), откат = точное применение снимка → плагины, добавленные сценой,
+  удаляются, удалённые — возвращаются; `persist=false` гарантирует, что `.tracktionedit` не
+  перезаписан (тест: sha/mtime до/после `--export-regions` со структурной сценой). Live-создание
+  сцены (`Store current mix as scene`) пишет v3-снимок; старые v1/v2-сцены применяются разреженно
+  (ленивая миграция: перезапись только явным `Store`).
+- **Политика undo:** структурные шаги остаются undo-able (каждый — своя транзакция, как сейчас);
+  переключение сцены = серия шагов (документировано в `RegionSceneController.h`); опционально —
+  единая транзакция для явного «Apply scene»/`paste-to-group` (batch `setMixScenes`, P1-5).
+  Сироты сцен и `removeMarker` — из P1-1.
+- **Риски:** удаление/пересоздание внешнего VST при переключении региона во время воспроизведения
+  (задержка message thread, ре-инициализация плагина, возможная потеря состояния при нестабильном
+  state — уже известное ограничение); клипы с `clipId` после split (missing warning); рост сцен
+  (base64 state на полную цепь). Митигация: сверка identity → только state/params, без пересоздания;
+  не переключать/не мутировать при `isBusy`; тесты на повтор идемпотентности и отсутствие записи.
+- **Тесты:** integration — `mix scenes v3: a full-chain scene inserts missing and removes extra
+  plugins`, `mix scenes v3: switching between scenes restores chains and persists=false writes no
+  project`, `mix scenes v3: rollback removes scene-added plugins (guard restore)`, `mix recipe v3:
+  exact clip chains enforce the 5-plugin cap after removals`, `mix scenes v1/v2 stay sparse (no
+  removals)`; unit — планнер/сверка с identity/ordinal/дублями built-in (новая чистая функция в
+  `MixRecipe.h`/`MixRecipeApply`). **Оценка:** XL (можно резать P1-3a движок/сверка, P1-3b
+  guard/controller/UI warnings). **Зависимости:** P1-2.
+
+### P1-4. Bypass плагинов: персистентный per-plugin и временный per-track/глобальный
+
+**(a) Per-plugin (в данных микса):**
+- `te::Plugin::setEnabled(bool)`/`isEnabled()` — `enabled` как `CachedValue` в состоянии плагина
+  (undo-able, переживает reopen). Добавить `enabled` в `PluginIdentity`/`BuiltinPluginInfo`/клип- и
+  мастер-инфо (аддитивно, default true).
+- `Session` API (message thread, одна undo-транзакция, `persist=false` уважается, равное значение —
+  no-op): `setPluginEnabled(track, pluginIndex, bool, error, persist)` (external трека),
+  `setBuiltinPluginEnabled(track, builtinIndex, ...)`, `setMasterPluginEnabled`/`setMasterBuiltinPluginEnabled`,
+  `setClipPluginEnabled`/`setClipBuiltinPluginEnabled`. Если `canBeDisabled()==false` — понятная
+  ошибка/no-op.
+- Захват (сцены, P1-2) пишет `enabled:false`; фактическое применение (`MixRecipeApply`) —
+  фаза 2 с `persist=false`, точный режим ставит `enabled` и для `true` (снимает старый bypass).
+  v1/v2 сцены поле не трогают.
+
+**(b) Временный мониторинговый bypass (A/B «что изменилось», НЕ микшер-данные):**
+- `Session` transient API: `setMonitoringBypass(scope)` / `clearMonitoringBypass()` /
+  `isMonitoringBypassActive()`. Scope: `trackFx(track)` (цепь трека + плагины его аудиоклипов),
+  `trackInstrument(track)` (инструмент MIDI-трека), `masterFx` (мастер-цепь), `allFx` (все треки +
+  инструменты + клипы + мастер). **Никогда** не выключает `rrsMonitorLimiter`/`LevelMeterPlugin`
+  (защита выхода, FR-LIM-5).
+- Реализация: запоминает прежние `enabled` и вызывает `setEnabled(false)` (с подавлением
+  undo/записи); `clear` восстанавливает; `Session::save()` **сначала снимает** monitoring-bypass
+  (чтобы состояние не утекло в проект при случайном сохранении); рендер/экспорт
+  (`MainComponent` перед любым экспортом, `main.cpp` перед рендером) и закрытие сессии вызывают
+  `clearMonitoringBypass()`; офлайн-рендер всегда идёт по состоянию микса (`enabled` из Edit), а не
+  по мониторинговому режиму.
+- Тесты integration: `bypass: per-plugin enabled round-trips through scene, undo and reopen`,
+  `bypass: exact scene re-enables a disabled plugin; sparse scenes leave it`, `bypass: monitoring
+  bypass restores enabled state, writes nothing and is lifted by save/render`, `bypass: monitoring
+  bypass never disables the monitor limiter`. Unit: валидация `enabled` в v3/планнере.
+  **Оценка:** L. **Зависимости:** P1-2, P1-3. **UI** — P3-2.
+
+### P1-5. Копирование/применение настроек плагинов и цепей между сценами/регионами (API)
+
+- Чистый `src/studio/PluginSettingsTransfer.h` (+ unit): извлечение «настроек плагина» (builtin id +
+  params; external vendor/name + state + enabled; `optional` не переносится) и «цепи» (builtin+
+  external записи scope); перенос в целевой recipe:
+  - single plugin: совпадение по типу (builtin id) / identity `(vendor,name)` (external); в целевом
+    scope — замена params/state/enabled у соответствующей записи; нет совпадения/несовместимость →
+    `skipped`/`incompatible` в отчёте (никогда молча);
+  - chain: замена цепей выбранного scope в целевом recipe (для сцен — с `pluginsExact:true`,
+    полная цепь); валидация результата строгим парсером до записи; пустой/битый результат → ошибка.
+- `Session`: batch `setMixScenes(map<int,String>, error)` — одна undo-транзакция + аудит-файлы
+  (закрывает долг «paste-to-group = N транзакций»); `applyPluginSettingsToScenes(sourceMarkerId,
+  targets, selector, ...)` / `applyChainToScenes(...)`: читает исходную сцену/текущий микс, применяет
+  чистый перенос к JSON целевых сцен, пишет batch-ом; целевые регионы без сцены → `skipped` с
+  warning (не создаём неявно); живой сессии — при активном `sceneMode` вызывается
+  `noteExternalStateChange()`; применение к живому треку (кросс-трек) — через существующие
+  `Session::set*`/`MixRecipeApply` с `persist=false` + одна запись.
+- Тесты unit: `plugin transfer: built-in params and external state copy by identity; mismatches are
+  reported`, `plugin transfer: chain copy rewrites scene JSON and keeps v3 exact flag`; integration:
+  `plugin transfer: apply settings to same-group scenes is one undo and survives switch`,
+  `plugin transfer: missing/incompatible plugin warns without mutating`, `mix scenes: batch store
+  is one undo transaction`. **Оценка:** M/L. **Зависимости:** P1-2, P1-3. **UI** — P3-3.
+
+---
+
+## 3. Пакет P2 — автоматизация (базовый план)
+
+- **P2-1 (FR-AUT-1/3/4/5/6/7):** pan-кривая треков, volume/pan мастер-а, linked-pair одна кривая;
+  режимы `read/touch/latch/write` (`AutomationMode` движка); write-on-move через
+  `AutomationRecordManager`; GUI-лейн под треком (добавить/сдвинуть/удалить точку, Bézier, zoom/snap
+  из R3, не ломает вертикальный скролл/высоту лейнов); рецепт: новые поля v3 (например,
+  `panAutomation[]`, `masterAutomation[]`) — точная схема согласуется при реализации, v1/v2 не
+  ломаются; undo — одна транзакция на пасс/точку; persistence — только в Edit (FR-AUT-7).
+- **P2-2 (фаза 2, FR-AUT-8/R5):** автоматизация параметров плагинов (после P1: плагины/сцены/bypass
+  стабильны; только движковые `AutomatableParameter`/`AutomationCurve`, без своего DSP).
+- Тесты в существующих бинарях (unit: конвертер pan, round-trip; integration: «рендер с
+  автоматизацией отличается ≥1 дБ RMS», undo-пасс, reopen); designer — лейн/режимы; docs-writer —
+  `USAGE*`, спека. **Оценка:** XL (резать на подпакеты). **Зависимости:** P1-2 (v3 поля), P3-1 (не
+  обязательно для P2-1).
+
+## 4. Пакет P3 — UI/UX: шины/мастер/`mix.json` + UI новых требований
+
+- **P3-1 (базовый):** A3/(c) посылы/шины/return в микшере (send UI, «слушать шину», `returnGainDb`/
+  плагины шины); A4/FR-MM-8/9 мастер-секция: GUI мастер-цепи (builtin+external, вставка/удаление/
+  открытие, перед монитор-лимитером), живой LUFS-I/short-term/LRA/TP метр (`te::LoudnessMeter` из
+  P4) на мастер-стрипе; A5 Export/Import `mix.json` в GUI (writer/reader + `MixRecipeApply`, ошибки
+  парсера как в CLI, без мутаций); долги C1–C3 UI (`missing→available` polling, `removeCueMix`
+  release, undo/redo редактора, мелочи FX-панели); designer + docs-writer.
+- **P3-2 (req 6 UI):** тумблер bypass на каждый плагин (в списке цепи FX-окна: трек/clip, шины,
+  мастер), кнопка bypass трека на стрипе, глобальный тумблер «Bypass FX (monitor)» в тулбаре с явной
+  индикацией (баннер/бейдж «MONITOR BYPASS — не в рендере»); пер-инструментальный bypass; состояние
+  `enabled:false` визуально (приглушённая строка/иконка), undo для персистентного тумблера;
+  мониторинговый bypass снимается перед экспортом (сообщение); `UX_FX_WINDOW.md` §расширить
+  (designer). Зависит от P1-4.
+- **P3-3 (req 5 UI):** действия в FX-окне `Copy settings` / `Paste settings` / `Copy chain` /
+  `Paste chain`; в меню региона: `Apply plugin settings to same group…`, `Apply chain to selected
+  regions…` (диалог с чекбоксами регионов, предпросмотр/отчёт skipped/incompatible, одна
+  undo-транзакция); кросс-трек вставка через пикер трека; отчёт об ошибках; designer + docs-writer.
+  Зависит от P1-5.
+- **P3-4 (req 4 UI):** индикация «плагины посценно»: в цепи FX-окна бейдж/иконка «added by this
+  scene / will be removed on switch», «only in another scene», «missing in scene», предупреждения
+  `MixRecipeApply` (capacity skip, missing clip/plugin) доходят до статуса; активная сцена/база в
+  Markup (уже есть бейдж) + индикатор восстановленного режима. Зависит от P1-3; designer.
+- Тесты: GUI-визуал — manual (`MANUAL_TEST_C4.md`/`MANUAL_TEST_FX_WINDOWS.md`), чистая логика
+  (badges, enablement, transfer reports, bulk selection) — unit в существующих бинарях; `ui_ascii`.
+  **Оценка:** XL (резать P3-1a/b, P3-2, P3-3, P3-4). **Зависимости:** P1-2…P1-5, P0-1/P0-2.
+
+## 5. Пакет P4 — R6/A-B/живые метры + VST-набор (базовый план)
+
+- **P4-1 Живые метры мастера (FR-MST-1/FR-MM-9):** `te::LoudnessMeter` на мастер-стрипе
+  (integrated/short-term/momentary/LRA/TP, message-thread polling `getReadings()`/`requestReset()`),
+  без своего анализатора.
+- **P4-2 R6 follow-ups:** `version` в `masterChain` отчёта (из `PluginIdentity`/плагина);
+  замер отчёта — в фоновом потоке (cancel/прогресс); ошибка замера → явная запись/ошибка вместо
+  молчаливого пропуска; `--normalise-lufs`/`--true-peak` без рендер-флага → ошибка (не игнор);
+  прогресс/Cancel одиночного session-рендера (FR-MST-4); ±1 мс/NFC приёмка (FR-MST-3);
+  подтверждение dither-дефолта (FR-MST-5); строка A/B в отчёте (FR-AB-3).
+- **P4-3 A/B (FR-AB-1…5):** загрузка эталона `cm`/любого WAV read-only; синхронное воспроизведение
+  и переключение без клика; loudness matching (ΔLUFS/ΔTP на регионе); эталон **никогда** не попадает
+  в рендер/стемы/экспорт (исключён из `tracksToDo`/графа рендера); состояние A/B не персистится как
+  микс-данные; без авто-подгонки микса под эталон (FR-AB-5).
+- **P4-4 Путь к −13.5 LUFS и VST-набор:** решение/реализация brickwall-лимитера (внешний VST/AU в
+  мастер-цепи через P3-1 либо `ffmpeg` на этапе доставки вне студии; NG9 — своего алгоритма нет);
+  FR-MM-15 курируемый бесплатный набор (доки, установка, скан; бинарники не бандлятся);
+  FR-MM-10 перенастройки из UI. Тесты: unit (формат/сверка), integration (эталон не в рендере,
+  meter readings, отчёт с `version`, фон замер). **Оценка:** XL. **Зависимости:** P3-1 (GUI мастера),
+  P1 (стабильные сцены). **UI** — designer/docs-writer.
+
+---
+
+## 6. Карта «долг/требование → пакет»
+
+| Требование / долг | Пакет |
+|---|---|
+| FX: нативный редактор рисуется за рамкой/окном (clip bug) | **P0-1** |
+| Окна приложения: перетаскивание за заголовок, ресайз, persist позиции (FX, Markup, опц. PluginBrowser/Routing) | **P0-2** |
+| Persist «Scenes follow regions» + восстановление (применить сцену активного региона) | **P0-3** |
+| `remapConcertClipsToCanonical` сохраняет split/duplicate/offset/clipId/клип-плагины/pan; `--verify` multi-clip+return | P1-1 |
+| WavExport append-баг (RIFF дописывается в непустой WAV) | P1-1 |
+| Клип-эдиты (gain/pan/offset/pitch) API + `clipEdits[]` v3 | P1-1, P1-2 |
+| `clipId` при split/duplicate; `clipPlugins`/`clipEdits` round-trip | P1-1 |
+| `--apply-mix`/сцены в новом процессе: скан до open/переинициализация (ложный missing) | P1-1 |
+| Сироты сцен при удалении региона; `removeMarker` prune | P1-1 |
+| `MixRecipe` v3: `clipEdits`, `enabled`, `pluginsExact`; writer минимальной версии; ленивая миграция | **P1-2** |
+| Полные цепи сцен (builtin+external+clipPlugins): вставка недостающих, удаление лишних, `state`/params | **P1-3** |
+| `persist=false` не пишет проект (структурные сцены/guard-откат/рендер) | **P1-3** |
+| Warnings apply/capture → live-scene UI/отчёт | P1-3 (API) + P3-4 (UI) |
+| Bypass per-plugin (builtin/external/clip/master) в сценах/рецепте/undo/reopen | **P1-2, P1-4** |
+| Bypass временный per-track/инструмент/глобальный («что изменилось»), рендер без bypass | **P1-4** |
+| Копирование/применение настроек плагина/цепи между сценами/регионами/треками (API + batch) | **P1-5** |
+| UI bypass (тумблеры/banner), UI copy/paste/apply-to-regions, UI индикация сцен | **P3-2, P3-3, P3-4** |
+| A3/(c) шины/посылы; A4/FR-MM-8/9 мастер-цепь+метр; A5 `mix.json` GUI; C1–C3 UI-долги | P3-1 |
+| Автоматизация pan/master + режимы + лейн; фаза 2 параметры плагинов | P2-1, P2-2 |
+| R6 follow-ups (`version`, фоновый замер, ошибки, прогресс/Cancel, ±1 мс/NFC, dither); живые метры | P4-1, P4-2 |
+| A/B эталона (FR-AB-1…5); путь −13.5 LUFS; FR-MM-15 VST-набор; FR-MM-10 UI | P4-3, P4-4 |
+
+## 7. Дорожная карта, зависимости, приоритеты
+
+| Шаг | Пакет | Приоритет | Зависит от | Оценка | Комментарий |
+|---|---|---|---|---|---|
+| 0 | P0-1 FX-clip bugfix | **P0** | — | M | можно релизом-заплаткой сразу; разблокирует UX редакторов |
+| 1 | P0-2 окна (FX+Markup) | P0 | P0-1 | L | раздвинуть окно → увидеть плагин целиком (P0-1 `fit`) |
+| 1 | P0-3 persist scenes toggle | P0 | — | S | независимо, можно параллельно |
+| 2 | P1-1 multi-clip/verify/WavExport/clip API | P1 | — | L | фундамент данных; независим от окон |
+| 3 | P1-2 MixRecipe v3 | P1 | P1-1 (clip API) | M | контракт для P1-3…P1-5, P2 |
+| 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | ядро «плагины посценно»; резать на a/b |
+| 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | API + тесты; UI — P3-2 |
+| 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | UI — P3-3 |
+| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | можно параллельно P3 |
+| 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | часть A3/A5 можно раньше, после P1-2 |
+| 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | designer + docs-writer |
+| 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
+
+**Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); 0.1.5 — P1-1/P1-2; 0.2.0 — P1-3…
+P1-5 (появление v3); далее P2/P3/P4 по шагам. Каждый пакет — отдельный коммит(ы) с обязательным
+ревью `approve`, гейт 2 12/12 (Release+ASan на Linux-боксе), локальный смоук, optional CI,
+dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.txt` = 12 на каждом шаге.
+
+## 8. Влияние на 8 сцен `concert-2026-12-12`, новые сцены и релизы
+
+- **Существующие 8 сцен** (`~/concerts/concert-2026-12-12/studio/mix/regions/1..8.json` и свойство
+  `rrsMixScenes` в Edit) — **v1** (`"version": 1`), остаются нетронутыми: P0 меняет только настройки
+  приложения (`ui.fxWindow*`, `ui.scenesFollowRegions`), P1-1/P1-2/P1-4/P1-5 не переписывают сцены при
+  открытии/рендере/чтении. Применение v1-сцены = прежнее разреженное поведение (без удаления
+  плагинов, `enabled` не трогается). `RegionSceneGuard`-снимок нового образца (v3 `pluginsExact`)
+  используется только для отката транзитного рендера (в памяти, не персистится) — файлы сцен не
+  меняются; `--export-regions` с v1-сценой даёт тот же результат, что до изменений (тест-регресс).
+- **Новые сцены** (`Store current mix as scene`, live-сцена при первом capture, copy/paste-сцены)
+  получают **v3** (`pluginsExact:true`, полные цепи, `enabled:false` где выключено, `clipEdits`):
+  переключение становится точным (лишние плагины удаляются). Старые сборки (0.1.3) **не смогут
+  прочитать v3-сцену** (строгий парсер отвергнет `version: 3`) — поэтому миграция только явная:
+  перезаписать сцену = нажать `Store current mix as scene`; делать это на боевом концерте — только
+  осознанно, с бэкапом, и **не во время идущего рендера новых групп** (его не трогать).
+- **Смешанный набор** v1/v3 сцен в одном концерте допустим: старые остаются разреженными, новые —
+  точными; рекомендация после стабилизации P1-3 — пересохранить все 8 сцен по одной с проверкой
+  рендера/репорта, но это отдельное действие владельца, не автоматика.
+- **Релиз-рендер:** изменения схемы не требуют перерендера существующих `studio/Renders/release/`
+  (v1-сцены читаются как раньше); `--verify` остаётся read-only и совместимым со старыми проектами
+  (multi-clip проверки — аддитивные поля/чекбоксы). WavExport-фикс (temp+replace) меняет только
+  поведение при существующем dest-файле — новые рендеры в чистую папку байтово те же по формату.
+- **Что не делать в рамках плана:** не открывать/не запускать ничего на `concert-2026-12-12`, не
+  переписывать `mix/regions/*.json`, `session.tracktionedit`, `raw/`.
+
+## 9. Риски и открытые решения (подтвердить владельцу)
+
+1. **Точные сцены: удалять лишние vs disable.** План: удалять лишние плагины и вставлять недостающие
+   (плюс `enabled:false` для выключенных) — честная цепь; минус: ре-инициализация VST при переключении
+   и потеря состояния при нестабильном state (известное ограничение). Альтернатива (оставить и
+   disable) дешевле, но оставляет «мёртвые» плагины в цепи. **Подтвердить:** удалять.
+2. **Имя v3-флага** `pluginsExact` и семантика «отсутствие `enabled` в точной сцене = true» (иначе
+   нельзя включить выключенный плагином сценой). Подтвердить при присвоении требований в спеке.
+3. **P0-3 restore-поведение:** при включённом из настроек режиме следует ли применять сцену активного
+   региона сразу (план: да, при restore; при ручном включении тумблера — старое поведение «ничего не
+   меняет»). Подтвердить.
+4. **Окна:** хранить позицию для FX и Markup (и опционально PluginBrowser/Routing); при смене
+   размера главного окна — clamp (не пропорциональный ресайз). Подтвердить.
+5. **Bypass-семантика:** `setEnabled(false)` движка (не внутренний bypass плагина); monitor-bypass
+   никогда не трогает `rrsMonitorLimiter`/метр; снимается при `save()`/рендере/закрытии. Подтвердить.
+6. **Совместимость вниз:** v3-сцены не читаются сборкой 0.1.3; ленивая миграция — только явная.
+   Подтвердить отсутствие автоматической перезаписи старых сцен.
+7. **Производительность сцен:** рост JSON на base64 state полной цепи (до 2 MiB/плагин/сцена);
+   `RegionSceneController` не должен снимать полный снимок чаще, чем сейчас (debounce/`dirty`);
+   при переключении структурных сцен возможны задержки message thread.
+8. **Миноры/флейки:** существующие известные ограничения C1–C3 (не через undo правки в нативном
+   редакторе; layout/changed-param маркеры state; GUI-визуал не в автотестах) остаются; тесты GUI —
+   только ручные чек-листы.
+
+## 10. Вне scope
+
+- Свой DSP (NG9), свой MP3/ID3/дистрибуция (NG11), встроенный LLM/агент (NG12 — отдельный план
+  `PLAN_MIX_GUI_AGENT.md` §4), бандлинг плагинов (NFR-L-5).
+- Рекордер prealloc-tail (пакет R, `EPIC9_GAPS.md` §4.2 п. 20), CI-переоткрытие, перестановка
+  плагинов drag-and-drop (reorder) и undo-группировка структурных сцен в одну транзакцию (можно
+  follow-up), структурное создание/удаление шин в точном режиме (остаётся разреженным), MIDI-клип
+  плагины, автоматизация параметров плагинов в первом проходе P2 (фаза 2 — отдельно).
+- Изменения боевого концерта `concert-2026-12-12` и его рендеров.
+
+## 11. Ссылки
+
+- [`PLAN_MIX_GUI_AGENT.md`](PLAN_MIX_GUI_AGENT.md) §5a/§5b — очередь и долги C1–C3/A1–A8/R6.
+- [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4k–§5.4o — статус доставленного и follow-up'ы;
+  §4.2 п. 20 — рекордер prealloc-tail (вне плана).
+- [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §6.6/§7/§11 — состояние концерта и долги;
+  [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) — спека FX-окна (обновить под P0-1/P0-2/P3-2…4);
+  [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §8–§9 — мастер/лимитер/сцены;
+  [`STUDIO_SPEC.md`](STUDIO_SPEC.md) — NG9, FR-AUT/FR-MM/FR-AB/FR-LIM/FR-MST/MixRecipe;
+  [`DEVELOPMENT.md`](DEVELOPMENT.md) — гейты и ревью; [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md),
+  [`MANUAL_TEST_C3.md`](MANUAL_TEST_C3.md) — ручные чек-листы (новые — `MANUAL_TEST_FX_WINDOWS.md`,
+  `MANUAL_TEST_C4.md`).
+- Код: `src/ui/FxPanel.{h,cpp}`, `src/ui/FxWindowModel.h`, `src/ui/MainComponent.{h,cpp}`,
+  `src/ui/MarkerListPanel.{h,cpp}`, `src/studio/RegionSceneController.{h,cpp}`,
+  `src/studio/RegionExport.{h,cpp}`, `src/studio/Session.{h,cpp}`, `src/studio/MixRecipe.h`,
+  `src/studio/MixRecipeApply.{h,cpp}`, `src/studio/WavExport.cpp`, `src/main.cpp`,
+  `src/studio/AudioEngine.cpp`; пины: `third_party/JUCE/modules/juce_gui_extra/native/juce_NSViewComponent_mac.mm`
+  (`[peerView addSubview:]`), `juce_audio_processors/utilities/juce_NSViewComponentWithParent.h`,
+  `juce_audio_processors/format_types/juce_VST3PluginFormat.cpp` (mac `NSViewComponentWithParent`),
+  `juce_core/native/juce_SharedCode_posix.h` (`FileOutputStream::openHandle` — O_RDWR без O_TRUNC),
+  `third_party/tracktion_engine/.../tracktion_Plugin.{h,cpp}` (`setEnabled`/`isEnabled`),
+  `tracktion_AudioClipBase.h` (`setGainDB`/`setPan`/`setOffset`/`setPitchChange`).
+- Тесты: `tests/test_studio.cpp` (unit), `tests/test_integration.cpp` (integration);
+  `grep -c add_test CMakeLists.txt` = 12.

@@ -76,6 +76,10 @@ licensing/corresponding-source section).
   GUI, automation editing), R6 (LUFS/TP meter, render normalisation, limiter in the offline render,
   delivery) and an in-app assistant agent with an external OpenAI-compatible LLM — packages,
   dependencies, acceptance criteria. **No requirement IDs yet** (a separate spec package).
+- [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного уровня
+  (P0–P4, 2026-12-18): баг клиппинга FX-редактора, draggable/resizable окна, persist «Scenes follow
+  regions», пер-сценовые плагины/структурные сцены, копирование настроек, bypass per-plugin/track/
+  global, новые требования владельца; кода/ID пока нет.
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
