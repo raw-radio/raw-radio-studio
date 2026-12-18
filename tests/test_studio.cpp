@@ -2689,7 +2689,7 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects ("{ ", "must be a JSON object");
     rejects ("[]", "must be a JSON object");
     rejects (R"({ "masterGainDb": 0.0 })", "version");
-    rejects (R"({ "version": 3 })", "unsupported");
+    rejects (R"({ "version": 4 })", "unsupported");
     rejects (R"({ "version": "1" })", "not an integer");
     rejects (R"({ "version": 1.5 })", "not an integer");
 
@@ -3013,7 +3013,7 @@ TEST_CASE ("mix recipe: v2 parses external state and refuses it in v1")
     rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
                                               "params": { "x": 1 } } ] })",
              "only a built-in");
-    rejects (R"({ "version": 3 })", "unsupported");
+    rejects (R"({ "version": 4 })", "unsupported");
 
     // --- v1 keeps the old sequential semantics: two DIFFERENT external plugins in
     // one scope are allowed even though neither names an ordinal; identical
@@ -10041,6 +10041,306 @@ TEST_CASE ("mix recipe v2: clipPlugins writer normalises implicit ordinals and s
         REQUIRE (reparsed.masterPlugins.size() == 1);
         CHECK (reparsed.masterPlugins[0].builtin == "compressor");
         CHECK (reparsed.masterPlugins[0].optional);
+    }
+}
+
+// P1-2: MixRecipe v3 — clipEdits[] (per-clip gain/pan/offset/pitch), per-plugin
+// `enabled` (default true in an exact snapshot; absent = untouched in sparse) and
+// `pluginsExact` (complete chain snapshot). All three refused in v1/v2.
+TEST_CASE ("mix recipe v3: clipEdits and plugin enabled parse strictly and stay v3")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    // --- a valid v3 document: every new field ----------------------------------
+    {
+        const auto json = R"({
+            "version": 3,
+            "clipEdits": [
+                { "trackIndex": 2, "clipId": " clip-A ", "gainDb": -6.5,
+                  "pan": 0.25, "offsetSeconds": 1.5, "pitchSemitones": -12.0,
+                  "optional": true },
+                { "trackIndex": 2, "clipId": "clip-B" }
+            ],
+            "plugins": [
+                { "trackIndex": 1, "builtin": "eq", "enabled": false },
+                { "trackIndex": 1, "vendor": "V", "name": "N", "enabled": true,
+                  "ordinal": 0 }
+            ],
+            "buses": [
+                { "name": "Reverb", "plugins": [
+                    { "builtin": "reverb", "enabled": false } ] }
+            ],
+            "masterPlugins": [
+                { "builtin": "compressor", "enabled": false },
+                { "vendor": "MV", "name": "MN", "ordinal": 0, "enabled": true }
+            ],
+            "clipPlugins": [
+                { "trackIndex": 2, "clipId": "clip-A", "builtin": "lowpass",
+                  "enabled": false, "optional": true }
+            ]
+        })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        INFO (error.toStdString());
+        CHECK (recipe.version == 3);
+        REQUIRE (recipe.clipEdits.size() == 2);
+        const auto& edit = recipe.clipEdits[0];
+        CHECK (edit.trackIndex == 2);
+        CHECK (edit.clipId == "clip-A");
+        REQUIRE (edit.gainDb.has_value());
+        CHECK (*edit.gainDb == doctest::Approx (-6.5));
+        REQUIRE (edit.pan.has_value());
+        CHECK (*edit.pan == doctest::Approx (0.25));
+        REQUIRE (edit.offsetSeconds.has_value());
+        CHECK (*edit.offsetSeconds == doctest::Approx (1.5));
+        REQUIRE (edit.pitchSemitones.has_value());
+        CHECK (*edit.pitchSemitones == doctest::Approx (-12.0));
+        CHECK (edit.optional);
+        const auto& bare = recipe.clipEdits[1];
+        CHECK (bare.trackIndex == 2);
+        CHECK (bare.clipId == "clip-B");
+        CHECK_FALSE (bare.gainDb.has_value());
+        CHECK_FALSE (bare.optional);
+
+        REQUIRE (recipe.plugins.size() == 2);
+        REQUIRE (recipe.plugins[0].plugin.enabled.has_value());
+        CHECK_FALSE (*recipe.plugins[0].plugin.enabled);
+        REQUIRE (recipe.plugins[1].plugin.enabled.has_value());
+        CHECK (*recipe.plugins[1].plugin.enabled);
+
+        REQUIRE (recipe.buses.size() == 1);
+        REQUIRE (recipe.buses[0].plugins.size() == 1);
+        REQUIRE (recipe.buses[0].plugins[0].enabled.has_value());
+        CHECK_FALSE (*recipe.buses[0].plugins[0].enabled);
+
+        REQUIRE (recipe.masterPlugins.size() == 2);
+        REQUIRE (recipe.masterPlugins[0].enabled.has_value());
+        CHECK_FALSE (*recipe.masterPlugins[0].enabled);
+        REQUIRE (recipe.masterPlugins[1].enabled.has_value());
+        CHECK (*recipe.masterPlugins[1].enabled);
+
+        REQUIRE (recipe.clipPlugins.size() == 1);
+        REQUIRE (recipe.clipPlugins[0].plugin.enabled.has_value());
+        CHECK_FALSE (*recipe.clipPlugins[0].plugin.enabled);
+
+        // Writer keeps v3 and round-trips both new pieces of data.
+        const auto written = toJson (recipe);
+        CHECK (written.contains ("\"version\": 3"));
+        CHECK (written.contains ("\"clipEdits\""));
+        CHECK (written.contains ("\"enabled\": false"));
+        CHECK (written.contains ("\"pitchSemitones\""));
+
+        Recipe reparsed;
+        REQUIRE (parseScene (written, numTracks, reparsed, error));
+        INFO (error.toStdString());
+        CHECK (reparsed.version == 3);
+        REQUIRE (reparsed.clipEdits.size() == 2);
+        CHECK (reparsed.clipEdits[0].clipId == "clip-A");
+        REQUIRE (reparsed.clipEdits[0].pitchSemitones.has_value());
+        CHECK (*reparsed.clipEdits[0].pitchSemitones == doctest::Approx (-12.0));
+        REQUIRE (reparsed.plugins.size() == 2);
+        CHECK (reparsed.plugins[0].plugin.enabled.has_value());
+        CHECK_FALSE (*reparsed.plugins[0].plugin.enabled);
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+        const auto accepted = parse (json, numTracks, ignored, message);
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // v1/v2 refuse the v3 fields outright.
+    rejects (R"({ "version": 2, "clipEdits": [] })", "version 3");
+    rejects (R"({ "version": 1, "clipEdits": [] })", "version 3");
+    rejects (R"({ "version": 2, "plugins": [ { "trackIndex": 1, "builtin": "eq", "enabled": false } ] })",
+             "version 3");
+    rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N", "enabled": false } ] })",
+             "version 3");
+    rejects (R"({ "version": 2, "masterPlugins": [ { "builtin": "eq", "enabled": false } ] })",
+             "version 3");
+    rejects (R"({ "version": 2, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass", "enabled": false } ] })", "version 3");
+
+    // clipEdits strictness: addressing, duplicates, ranges, unknown keys, types.
+    rejects (R"({ "version": 3, "clipEdits": {} })", "must be an array");
+    rejects (R"({ "version": 3, "clipEdits": [ 5 ] })", "must be an object");
+    rejects (R"({ "version": 3, "clipEdits": [ { "clipId": "c" } ] })", "trackIndex");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 0, "clipId": "c" } ] })", "1-based");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 4, "clipId": "c" } ] })", "outside 1 .. 3");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1 } ] })", "clipId");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": 7 } ] })", "string");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "  " } ] })", "empty");
+    rejects (R"({ "version": 3, "clipEdits": [
+                 { "trackIndex": 1, "clipId": "c" }, { "trackIndex": 1, "clipId": "c" } ] })",
+             "duplicate");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "gainDb": -61 } ] })", "gainDb");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "gainDb": 13 } ] })", "gainDb");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "pan": 1.5 } ] })", "pan");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "offsetSeconds": -0.1 } ] })", "offsetSeconds");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "offsetSeconds": "0" } ] })", "offsetSeconds");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "pitchSemitones": 25 } ] })", "pitchSemitones");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "pitchSemitones": -25 } ] })", "pitchSemitones");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "optional": 1 } ] })", "optional");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "gain": 1 } ] })", "unknown key");
+    rejects (R"({ "version": 3, "clipEdits": [ { "trackIndex": 1, "clipId": "c",
+                 "gainDb": true } ] })", "not a number");
+
+    // enabled must be a bool; unknown keys still refused.
+    rejects (R"({ "version": 3, "plugins": [ { "trackIndex": 1, "builtin": "eq", "enabled": 0 } ] })",
+             "enabled");
+    rejects (R"({ "version": 3, "plugins": [ { "trackIndex": 1, "builtin": "eq", "enabled": "false" } ] })",
+             "enabled");
+    rejects (R"({ "version": 3, "masterPlugins": [ { "builtin": "eq", "enabled": 1 } ] })",
+             "enabled");
+    rejects (R"({ "version": 3, "clipPlugins": [ { "trackIndex": 1, "clipId": "c",
+                 "builtin": "lowpass", "enabled": 1 } ] })", "enabled");
+    rejects (R"({ "version": 3, "bogus": true })", "unknown key");
+}
+
+TEST_CASE ("mix recipe v3: pluginsExact is refused in v1/v2 and round-trips")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 2;
+    Recipe recipe;
+    juce::String error;
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+        const auto accepted = parse (json, numTracks, ignored, message);
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    rejects (R"({ "version": 1, "pluginsExact": true })", "version 3");
+    rejects (R"({ "version": 2, "pluginsExact": true })", "version 3");
+    rejects (R"({ "version": 2, "pluginsExact": false })", "version 3");
+    rejects (R"({ "version": 3, "pluginsExact": 1 })", "true or false");
+    rejects (R"({ "version": 3, "pluginsExact": "true" })", "true or false");
+
+    REQUIRE (parse (R"({ "version": 3, "pluginsExact": true })", numTracks, recipe, error));
+    INFO (error.toStdString());
+    CHECK (recipe.version == 3);
+    CHECK (recipe.pluginsExact);
+
+    const auto json = toJson (recipe);
+    CHECK (json.contains ("\"version\": 3"));
+    CHECK (json.contains ("\"pluginsExact\": true"));
+
+    Recipe reparsed;
+    REQUIRE (parseScene (json, numTracks, reparsed, error));
+    INFO (error.toStdString());
+    CHECK (reparsed.version == 3);
+    CHECK (reparsed.pluginsExact);
+
+    // A scene body may be exact too; nested scenes stay refused.
+    {
+        Recipe body;
+        REQUIRE (parseScene (R"({ "version": 3, "pluginsExact": true,
+                    "plugins": [ { "trackIndex": 1, "builtin": "eq" } ] })",
+                             numTracks, body, error));
+        CHECK (body.pluginsExact);
+        CHECK_FALSE (parseScene (R"({ "version": 3, "scenes": [] })", numTracks, body, error));
+    }
+}
+
+TEST_CASE ("mix recipe v3: writer stays v1/v2 unless v3 data exists")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 2;
+    juce::String error;
+
+    // No v3 data: stays v1 (byte-identical shape to before).
+    {
+        Recipe recipe;
+        recipe.version = 3;
+        PluginRef reverb;
+        reverb.builtin = "reverb";
+        recipe.plugins.push_back ({ 1, reverb });
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 1"));
+        CHECK_FALSE (json.contains ("enabled"));
+        CHECK_FALSE (json.contains ("pluginsExact"));
+        CHECK_FALSE (json.contains ("clipEdits"));
+    }
+
+    // v2 data only (external state) still writes version 2, not 3.
+    {
+        Recipe recipe;
+        recipe.version = 3;
+        PluginRef external;
+        external.vendor = "V";
+        external.name = "N";
+        external.state = "AQIDBA==";
+        recipe.plugins.push_back ({ 1, external });
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 2"));
+        CHECK_FALSE (json.contains ("\"version\": 3"));
+        CHECK_FALSE (json.contains ("enabled"));
+    }
+
+    // enabled:false forces version 3 and is written (only explicit values).
+    {
+        Recipe recipe;
+        recipe.version = 2;
+        PluginRef eq;
+        eq.builtin = "eq";
+        eq.enabled = false;
+        recipe.plugins.push_back ({ 1, eq });
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 3"));
+        CHECK (json.contains ("\"enabled\": false"));
+
+        Recipe reparsed;
+        REQUIRE (parseScene (json, numTracks, reparsed, error));
+        CHECK (reparsed.version == 3);
+        REQUIRE (reparsed.plugins.size() == 1);
+        REQUIRE (reparsed.plugins[0].plugin.enabled.has_value());
+        CHECK_FALSE (*reparsed.plugins[0].plugin.enabled);
+    }
+
+    // clipEdits alone force version 3.
+    {
+        Recipe recipe;
+        ClipEditEntry edit;
+        edit.trackIndex = 1;
+        edit.clipId = "clip-1";
+        edit.gainDb = -3.0;
+        recipe.clipEdits.push_back (edit);
+        const auto json = toJson (recipe);
+        CHECK (json.contains ("\"version\": 3"));
+        CHECK (json.contains ("\"clipEdits\""));
+        CHECK (json.contains ("\"clipId\": \"clip-1\""));
+    }
+
+    // pluginsExact alone forces version 3.
+    {
+        Recipe recipe;
+        recipe.pluginsExact = true;
+        CHECK (toJson (recipe).contains ("\"version\": 3"));
     }
 }
 
