@@ -99,7 +99,11 @@ namespace rrs
             could not wait for. `timeoutMs <= 0` reports `timedOut` WITHOUT starting a
             scan: a budget that cannot cover the wait must not leave a probe thread
             behind (and keeps the timeout path deterministic in tests). Never fails the
-            run by itself — a miss is the caller's `optional`/required decision. */
+            run by itself — a miss is the caller's `optional`/required decision.
+
+            P1-5/CLI guard: when the known-plugin list is ALREADY populated (e.g. the
+            headless-reopen pre-scan), no second scan is started; returns
+            `completed` with the current count immediately. */
         ScanOutcome ensurePluginsScanned (PluginHost& host, bool needed,
                                           int timeoutMs = 30000);
 

@@ -448,6 +448,28 @@ namespace rrs
                                  juce::String& error,
                                  juce::StringArray* warnings = nullptr);
 
+        /** P1-5: applies extracted plugin settings to a LIVE target track (cross-track
+            copy): matching builtin type / external vendor+name on `targetTrackIndex`,
+            params/state/`enabled` via the existing Session setters with `persist=false`
+            and ONE write at the end when `persist` is true. Missing/incompatible target
+            plugin is a warning + no mutation. `sourceMarkerId <= 0` reads the current
+            mix. */
+        bool applyPluginSettingsToTrack (int sourceMarkerId,
+                                         const plugintransfer::PluginSelector& selector,
+                                         int targetTrackIndex, juce::String& error,
+                                         juce::StringArray* warnings = nullptr,
+                                         bool persist = true);
+
+        /** P1-5: replaces the live target track's whole chain with the source scope's
+            chain (source must be a complete exact snapshot: `pluginsExact == true`).
+            All mutations run under one write-suppression scope (`persist=false`) and
+            the caller's one `save()` happens at the end when `persist` is true. */
+        bool applyChainToTrack (int sourceMarkerId,
+                                const plugintransfer::ScopeAddress& sourceScope,
+                                int targetTrackIndex, juce::String& error,
+                                juce::StringArray* warnings = nullptr,
+                                bool persist = true);
+
         /** Removes the region's scene (one undo transaction) and deletes its audit
             file. Clearing a region that has no scene succeeds as a no-op. */
         bool clearMixScene (int markerId, juce::String& error);
@@ -1060,12 +1082,16 @@ namespace rrs
         bool trimClipEnd (int trackIndex, int clipIndex, double newEndSeconds);
 
         /** Splits the clip at `timeSeconds` (strictly inside the clip) into two
-            adjacent clips that reference the same source content. Returns false
-            when the split point is not inside the clip. */
+            adjacent clips that reference the same source content. The clip's own
+            plugin list is copied to the new clip (`ClipCopy`/ValueTree copy with
+            remapped EditItemIDs): the original keeps its `clipId`, the copy gets a
+            new one. Returns false when the split point is not inside the clip. */
         bool splitClip (int trackIndex, int clipIndex, double timeSeconds);
 
         /** Duplicates the clip, placing the copy immediately after the original.
-            Returns the new clip's index in `track->getClips()`, or -1 on failure. */
+            The clip's own plugin list is copied; the original keeps its `clipId`, the
+            copy gets a new one. Returns the new clip's index in `track->getClips()`,
+            or -1 on failure. */
         int duplicateClip (int trackIndex, int clipIndex);
 
         bool deleteClip (int trackIndex, int clipIndex);
@@ -2509,6 +2535,33 @@ namespace rrs
         MonitoringBypassScope monitoringBypassScope = MonitoringBypassScope::none;
         int monitoringBypassTrackIndex = -1;
         std::vector<tracktion::EditItemID> monitoringBypassIds;
+
+        void clearMonitoringBypassInternal (bool notify);
+        void restoreMonitoringBypassState (const std::vector<tracktion::EditItemID>& ids,
+                                           MonitoringBypassScope scope, int trackIndex);
+
+        /** Runs a project/temp write with any transient monitoring bypass lifted, then
+            reinstates the bypass (the same pattern as `withRecordPassMutesLifted`):
+            the recovered `.tmp_` Edit must never contain bypass-disabled plugins. */
+        template <typename WriteFn>
+        void withMonitoringBypassLifted (WriteFn&& write)
+        {
+            const bool wasActive = monitoringBypassActive;
+            const auto savedIds = monitoringBypassIds;
+            const auto savedScope = monitoringBypassScope;
+            const int savedTrack = monitoringBypassTrackIndex;
+
+            if (wasActive)
+                clearMonitoringBypassInternal (/*notify*/ false);
+
+            write();
+
+            if (wasActive)
+            {
+                restoreMonitoringBypassState (savedIds, savedScope, savedTrack);
+                notifyChanged();
+            }
+        }
 
         /** Commits a structural change: restart playback + save + change message when
             writes are not suppressed; under `ScopedWriteSuppression` it only records

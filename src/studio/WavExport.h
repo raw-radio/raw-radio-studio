@@ -132,6 +132,11 @@ namespace rrs
             {
                 cancel();
 
+                // Join the render thread FIRST (dropping the renderer handle) so the
+                // renderer can never still be writing/closing the temp file when it is
+                // deleted below (POSIX unlink race / Windows delete of an open file).
+                renderer.reset();
+
                 // An aborted/cancelled render must not leave its `.part-<uuid>` sibling
                 // behind; a successful render already renamed it away (so it no longer
                 // exists and this is a no-op).

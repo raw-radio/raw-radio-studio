@@ -61,6 +61,16 @@ namespace rrs::mixrecipe
             return outcome;
         }
 
+        // Guard against a repeated scan in one process (e.g. the CLI headless-reopen
+        // pre-scan already populated the list, then `--apply-mix` asks for a scan
+        // again): a non-empty known list means a scan already ran / plugins are known.
+        if (host.getNumKnownPlugins() > 0)
+        {
+            outcome.found = host.getNumKnownPlugins();
+            outcome.result = ScanResult::completed;
+            return outcome;
+        }
+
         if (timeoutMs <= 0)
         {
             // A budget that cannot cover the wait: report the miss instead of leaving a
@@ -1056,6 +1066,37 @@ namespace rrs::mixrecipe
                            session.getClipPlugins (clipKey.first, clipIndex),
                            session.getClipPluginListSize (clipKey.first, clipIndex));
             }
+
+            // P1-3/4: exact snapshot covers EVERY audio clip: a clip the scene does
+            // not name (no `clipPlugins[]` entry) has an EMPTY chain and its plugins
+            // are removed. Without this a clip whose plugins were cleared would stay
+            // sticky forever (it disappears from `clipPlugins[]` when empty).
+            for (int t = 0; t < numTracks; ++t)
+            {
+                for (auto& clipInfo : session.getClips (t))
+                {
+                    if (! clipInfo.isWave)
+                        continue;
+
+                    const auto clipId = session.getClipId (t, clipInfo.clipIndex);
+
+                    if (clipId.isEmpty())
+                        continue;
+
+                    if (clipPlans.count ({ t, clipId }) > 0)
+                        continue;
+
+                    ExactScope scope;
+                    scope.kind = ExactScope::Kind::clip;
+                    scope.trackIndex = t;
+                    scope.clipId = clipId;
+                    scope.clipIndex = clipInfo.clipIndex;
+                    planScope (std::move (scope), {},
+                               session.getClipBuiltinPlugins (t, clipInfo.clipIndex),
+                               session.getClipPlugins (t, clipInfo.clipIndex),
+                               session.getClipPluginListSize (t, clipInfo.clipIndex));
+                }
+            }
         }
 
         // --- clipEdits (v3): validate every target BEFORE any mutation --------------
@@ -1556,6 +1597,30 @@ namespace rrs::mixrecipe
 
                     for (auto& [paramId, value] : desired.plan->params)
                     {
+                        if (scope.kind == ExactScope::Kind::clip)
+                        {
+                            // Equal value is a no-op: do not mark clipBuiltinChanged
+                            // (and do not enter a transaction) unless it really differs.
+                            const auto catalogue = session.getClipBuiltinPluginParameters (
+                                trackIndex, clipIndex, actualIndex);
+                            bool equal = false;
+                            bool known = false;
+
+                            for (auto& info : catalogue)
+                                if (info.paramID.equalsIgnoreCase (paramId)
+                                    || info.name.equalsIgnoreCase (paramId))
+                                {
+                                    known = true;
+                                    const auto clamped = juce::jlimit (
+                                        info.minValue, info.maxValue, (float) value);
+                                    equal = info.currentValue == clamped;
+                                    break;
+                                }
+
+                            if (known && equal)
+                                continue;
+                        }
+
                         juce::String error;
                         bool ok = false;
 
@@ -2328,10 +2393,31 @@ namespace rrs::mixrecipe
                 if (! plan.reference.enabled.has_value())
                     continue;
 
+                // A plan skipped by clip capacity / a missing optional plugin is NOT
+                // in the chain: never toggle enabled on some other instance.
+                if (plan.capacitySkip || plan.skipState)
+                    continue;
+
                 const bool targetEnabled = *plan.reference.enabled;
 
                 if (plan.reference.isBuiltin())
                 {
+                    int occurrence = 0;
+
+                    for (auto& other : pluginPlans)
+                    {
+                        if (&other == &plan)
+                            break;
+
+                        if (other.target == plan.target
+                            && other.trackIndex == plan.trackIndex
+                            && other.busIndex == plan.busIndex
+                            && other.clipId == plan.clipId
+                            && other.reference.isBuiltin()
+                            && other.reference.builtin == plan.reference.builtin)
+                            ++occurrence;
+                    }
+
                     std::vector<Session::BuiltinPluginInfo> current;
                     int trackIndex = plan.trackIndex;
                     int clipIndex = -1;
@@ -2359,12 +2445,17 @@ namespace rrs::mixrecipe
                         current = session.getTrackBuiltinPlugins (trackIndex);
 
                     const Session::BuiltinPluginInfo* match = nullptr;
+                    int seenOfType = 0;
 
                     for (auto& info : current)
                         if (info.typeId == plan.reference.builtin)
                         {
-                            match = &info;
-                            break;
+                            if (seenOfType == occurrence)
+                            {
+                                match = &info;
+                                break;
+                            }
+                            ++seenOfType;
                         }
 
                     if (match == nullptr || match->enabled == targetEnabled)
@@ -2459,6 +2550,37 @@ namespace rrs::mixrecipe
         }
 
         // --- clipEdits (v3): gain / pan / source offset / pitch -------------------
+        // P1-3/4 exact snapshot: clip edits are a COMPLETE snapshot too. Absence of a
+        // field/clip means "default", so reset every audio clip to the defaults before
+        // applying the explicit clipEdits[] (otherwise a scene/base without a clip
+        // edit would leave the previous scene's gain/pan/offset/pitch sticky). Sparse
+        // (non-exact) recipes keep touching only the entries they list.
+        if (recipe.pluginsExact)
+        {
+            for (int t = 0; t < numTracks; ++t)
+            {
+                for (auto& clipInfo : session.getClips (t))
+                {
+                    if (! clipInfo.isWave)
+                        continue;
+
+                    const int clipIndex = clipInfo.clipIndex;
+
+                    if (std::abs (session.getClipGainDb (t, clipIndex)) > 1.0e-5f)
+                        session.setClipGainDb (t, clipIndex, 0.0f, false);
+
+                    if (std::abs (session.getClipPan (t, clipIndex)) > 1.0e-5f)
+                        session.setClipPan (t, clipIndex, 0.0f, false);
+
+                    if (std::abs (session.getClipOffsetSeconds (t, clipIndex)) > 1.0e-9)
+                        session.setClipOffsetSeconds (t, clipIndex, 0.0, false);
+
+                    if (std::abs (session.getClipPitchSemitones (t, clipIndex)) > 1.0e-5f)
+                        session.setClipPitchSemitones (t, clipIndex, 0.0f, false);
+                }
+            }
+        }
+
         for (auto& plan : clipEditPlans)
         {
             const auto clipIndex = session.findClipIndexById (plan.trackIndex, plan.clipId);

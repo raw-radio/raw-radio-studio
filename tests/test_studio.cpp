@@ -10511,6 +10511,69 @@ TEST_CASE ("plugin transfer: built-in params and external state copy by identity
     CHECK_FALSE (extMismatch.changed);
     CHECK (extMismatch.warnings.joinIntoString (" ").containsIgnoreCase ("incompatible"));
     CHECK (toJson (target) == beforeJson);
+
+    // MINOR 5: a sparse source without params/state does not wipe the target data;
+    // nothing is transferred and the skip is reported.
+    {
+        Recipe sparseSource;
+        REQUIRE (parseScene (R"({ "version": 3, "plugins": [
+            { "trackIndex": 1, "builtin": "eq" },
+            { "trackIndex": 1, "vendor": "V", "name": "N" } ] })",
+                             2, sparseSource, error));
+        Recipe sparseTarget;
+        REQUIRE (parseScene (R"({ "version": 3, "pluginsExact": true, "plugins": [
+            { "trackIndex": 1, "builtin": "eq", "params": { "frequency": 900.0 } },
+            { "trackIndex": 1, "vendor": "V", "name": "N",
+              "state": "BAUGBw==" } ] })",
+                             2, sparseTarget, error));
+        const auto sparseBefore = toJson (sparseTarget);
+
+        const auto noParamSettings = pt::extractPluginSettings (sparseSource,
+                                                                builtinSelector, &error);
+        REQUIRE (noParamSettings.has_value());
+        CHECK_FALSE (noParamSettings->sourceExact);
+        const auto noParamReport = pt::applyPluginSettings (sparseTarget, *noParamSettings,
+                                                            builtinSelector.scope);
+        CHECK_FALSE (noParamReport.changed);
+        CHECK (noParamReport.skipped == 1);
+        CHECK (noParamReport.warnings.joinIntoString (" ").containsIgnoreCase ("no transferable"));
+        CHECK (toJson (sparseTarget) == sparseBefore);
+
+        const auto noStateSettings = pt::extractPluginSettings (sparseSource,
+                                                                externalSelector, &error);
+        REQUIRE (noStateSettings.has_value());
+        CHECK (noStateSettings->state.isEmpty());
+        const auto noStateReport = pt::applyPluginSettings (sparseTarget, *noStateSettings,
+                                                            externalSelector.scope);
+        CHECK_FALSE (noStateReport.changed);
+        CHECK (noStateReport.skipped == 1);
+        CHECK (toJson (sparseTarget) == sparseBefore);
+    }
+
+    // MINOR 6: an EXACT source with absent enabled (= true) copied into a SPARSE target
+    // whose enabled is absent must become an explicit true (absence in sparse means
+    // "do not touch", so the plugin would otherwise stay bypassed).
+    {
+        Recipe sparseTarget;
+        REQUIRE (parseScene (R"({ "version": 3, "plugins": [
+            { "trackIndex": 1, "builtin": "eq", "params": { "frequency": 50.0 } },
+            { "trackIndex": 1, "vendor": "V", "name": "N" } ] })",
+                             2, sparseTarget, error));
+        const auto sourceExactSettings = pt::extractPluginSettings (source,
+                                                                    builtinSelector, &error);
+        REQUIRE (sourceExactSettings.has_value());
+        CHECK (sourceExactSettings->sourceExact);
+        CHECK_FALSE (sourceExactSettings->enabled.has_value());
+        const auto exactReport = pt::applyPluginSettings (sparseTarget,
+                                                          *sourceExactSettings,
+                                                          builtinSelector.scope);
+        CHECK (exactReport.changed);
+        CHECK (exactReport.applied == 1);
+        REQUIRE (sparseTarget.plugins.size() == 2);
+        REQUIRE (sparseTarget.plugins[0].plugin.enabled.has_value());
+        CHECK (*sparseTarget.plugins[0].plugin.enabled);
+        CHECK (sparseTarget.plugins[0].plugin.params[0].second == doctest::Approx (120.0));
+    }
 }
 
 TEST_CASE ("plugin transfer: chain copy rewrites scene JSON and keeps v3 exact flag")
@@ -10527,7 +10590,7 @@ TEST_CASE ("plugin transfer: chain copy rewrites scene JSON and keeps v3 exact f
                          2, source, error));
 
     Recipe target;
-    REQUIRE (parseScene (R"({ "version": 2, "plugins": [
+    REQUIRE (parseScene (R"({ "version": 3, "pluginsExact": true, "plugins": [
         { "trackIndex": 1, "builtin": "reverb" },
         { "trackIndex": 2, "builtin": "delay" } ] })",
                          2, target, error));
@@ -10539,7 +10602,8 @@ TEST_CASE ("plugin transfer: chain copy rewrites scene JSON and keeps v3 exact f
     CHECK (chain->at (1).vendor == "V");
 
     const auto report = pt::applyChain (target, pt::ScopeAddress::forTrack (1), *chain,
-                                        /*exactChains*/ true, 2, &error);
+                                        /*sourceExact*/ true, /*exactChains*/ true, 2,
+                                        &error);
     INFO (error.toStdString());
     CHECK (report.changed);
     CHECK (report.applied == 1);
@@ -10580,11 +10644,50 @@ TEST_CASE ("plugin transfer: chain copy rewrites scene JSON and keeps v3 exact f
 
     const auto before = toJson (target);
     const auto busReport = pt::applyChain (target, pt::ScopeAddress::forBus ("Nope"),
-                                           *chain, true, 2, &error);
+                                           *chain, true, true, 2, &error);
     CHECK_FALSE (busReport.changed);
     CHECK (busReport.incompatible == 1);
     CHECK (busReport.warnings.joinIntoString (" ").containsIgnoreCase ("incompatible"));
     CHECK (toJson (target) == before);
+
+    // BLOCKER 1: an exact chain transfer into a SPARSE target is refused and never
+    // flips the target's exact flag (or mutates its chain).
+    {
+        Recipe sparseTarget;
+        REQUIRE (parseScene (R"({ "version": 2, "plugins": [
+            { "trackIndex": 1, "builtin": "reverb" } ] })",
+                             2, sparseTarget, error));
+        const auto sparseBefore = toJson (sparseTarget);
+        const auto refused = pt::applyChain (sparseTarget, pt::ScopeAddress::forTrack (1),
+                                             *chain, true, true, 2, &error);
+        CHECK_FALSE (refused.changed);
+        CHECK (refused.skipped == 1);
+        CHECK (refused.incompatible == 1);
+        CHECK (refused.warnings.joinIntoString (" ").containsIgnoreCase ("sparse"));
+        CHECK_FALSE (sparseTarget.pluginsExact);
+        CHECK (toJson (sparseTarget) == sparseBefore);
+    }
+
+    // ...and a SPARSE source is refused even when the target is exact.
+    {
+        Recipe sparseSource;
+        REQUIRE (parseScene (R"({ "version": 2, "plugins": [
+            { "trackIndex": 1, "builtin": "delay" } ] })",
+                             2, sparseSource, error));
+        const auto sparseChain = pt::extractChain (sparseSource,
+                                                   pt::ScopeAddress::forTrack (1), &error);
+        REQUIRE (sparseChain.has_value());
+        const auto exactBefore = toJson (target);
+        const auto refused = pt::applyChain (target, pt::ScopeAddress::forTrack (1),
+                                             *sparseChain, /*sourceExact*/ false,
+                                             /*exactChains*/ true, 2, &error);
+        CHECK_FALSE (refused.changed);
+        CHECK (refused.skipped == 1);
+        CHECK (refused.incompatible == 1);
+        CHECK (refused.warnings.joinIntoString (" ").containsIgnoreCase ("sparse"));
+        CHECK (target.pluginsExact);
+        CHECK (toJson (target) == exactBefore);
+    }
 }
 
 //==============================================================================

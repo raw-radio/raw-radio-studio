@@ -20,6 +20,7 @@
 namespace rrs
 {
     class MixerPanel final : public juce::Component,
+                             public juce::TooltipClient,
                              private juce::ChangeListener,
                              private juce::Timer
     {
@@ -42,6 +43,9 @@ namespace rrs
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
+
+        /** Tooltip for the global monitoring FX-bypass chip in the header. */
+        juce::String getTooltip() override;
 
         /** True while the mixer is manually collapsed to its header strip. */
         bool isCollapsed() const noexcept { return collapsed; }

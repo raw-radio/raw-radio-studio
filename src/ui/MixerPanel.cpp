@@ -142,13 +142,15 @@ namespace rrs
                     c.trim = trimRow.reduced (1, 1);
 
                 // FX chip row: reserved on every track strip so the faders stay
-                // aligned; FX opens the per-track FX panel, BYP is the transient
-                // monitor bypass of every effect on the track.
+                // aligned; FX opens the per-track FX panel, the compact B chip is
+                // the transient monitor bypass of every effect on the track.
                 auto fxRow = inner.removeFromTop (14);
-                c.fx = fxRow.removeFromLeft (juce::jmax (18, fxRow.getWidth() * 56 / 100))
-                           .reduced (1, 1);
-                fxRow.removeFromLeft (2);
-                c.bypass = fxRow.reduced (1, 1);
+                const int bypassWidth = juce::jlimit (12, 18, fxRow.getWidth() / 3);
+                c.bypass = fxRow.removeFromRight (juce::jmin (bypassWidth,
+                                                              juce::jmax (0, fxRow.getWidth() - 14)))
+                               .reduced (1, 1);
+                fxRow.removeFromRight (2);
+                c.fx = fxRow.reduced (1, 1);
             }
 
             c.meter = inner.removeFromRight (12);
@@ -299,6 +301,20 @@ namespace rrs
             .reduced (1, 3);
     }
 
+    juce::String MixerPanel::getTooltip()
+    {
+        if (session.getNumAudioTracks() > 0
+            && headerBypassBounds().contains (getMouseXYRelative()))
+            return tr (TextKey::Mixer_MonitorBypassTip);
+
+        for (auto& strip : strips)
+            if (! strip.bypass.isEmpty()
+                && strip.bypass.contains (getMouseXYRelative()))
+                return tr (TextKey::Mixer_MonitorBypassTip);
+
+        return {};
+    }
+
     void MixerPanel::paint (juce::Graphics& g)
     {
         auto full = getLocalBounds();
@@ -326,24 +342,39 @@ namespace rrs
         auto titleArea = header.reduced (12, 0);
         auto toggleArea = titleArea.removeFromRight (18);
 
-        g.setColour (hasChannels ? brand::textSecondary : brand::textDisabled);
-        g.setFont (brand::uiMedium (12.0f));
-        g.drawText (title, titleArea, juce::Justification::centredLeft);
+        const auto bypassChipBounds = headerBypassBounds();
+
+        if (hasChannels && ! bypassChipBounds.isEmpty())
+            titleArea.removeFromRight (juce::jmin (
+                titleArea.getWidth(),
+                juce::jmax (0, titleArea.getRight() - (bypassChipBounds.getX() - 6))));
+
+        juce::Rectangle<int> bypassBannerBounds;
 
         if (hasChannels && session.isMonitoringBypassActive())
         {
             const auto banner = tr (TextKey::Mixer_MonitorBypassBanner);
             const auto bannerWidth = juce::GlyphArrangement::getStringWidthInt (
                                          brand::uiSemiBold (10.0f), banner)
-                                     + 4;
-            const auto badge = juce::Rectangle<int> (
-                juce::jmax (titleArea.getX(), headerBypassBounds().getX() - 8 - bannerWidth),
-                headerBypassBounds().getY(), bannerWidth, headerBypassBounds().getHeight());
+                                     + 8;
+            const auto width = juce::jmin (bannerWidth, titleArea.getWidth());
+
+            if (width >= 28)
+                bypassBannerBounds = titleArea.removeFromRight (width).reduced (1, 3);
+        }
+
+        g.setColour (hasChannels ? brand::textSecondary : brand::textDisabled);
+        g.setFont (brand::uiMedium (12.0f));
+        g.drawText (title, titleArea, juce::Justification::centredLeft);
+
+        if (! bypassBannerBounds.isEmpty())
+        {
             g.setColour (brand::warning.withAlpha (0.18f));
-            g.fillRoundedRectangle (badge.toFloat(), 4.0f);
+            g.fillRoundedRectangle (bypassBannerBounds.toFloat(), 4.0f);
             g.setColour (brand::warning);
             g.setFont (brand::uiSemiBold (10.0f));
-            g.drawText (banner, badge, juce::Justification::centred, true);
+            g.drawText (tr (TextKey::Mixer_MonitorBypassBanner), bypassBannerBounds,
+                        juce::Justification::centred, true);
         }
 
         drawHeaderChevron (g, toggleArea, collapsed,
@@ -576,8 +607,7 @@ namespace rrs
                                              == Session::MonitoringBypassScope::trackFx
                                       && session.getMonitoringBypassTrackIndex()
                                              == strip.trackIndex;
-                drawChip (strip.bypass, tr (TextKey::Fx_BypassedBadge), bypassed,
-                          brand::warning);
+                drawChip (strip.bypass, "B", bypassed, brand::warning);
             }
         }
         else

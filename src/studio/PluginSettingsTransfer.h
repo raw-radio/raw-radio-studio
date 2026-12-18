@@ -206,26 +206,41 @@ namespace rrs::plugintransfer
             return {};
         }
 
-        inline void replaceEnabled (mixrecipe::PluginRef& target,
+        /** Replaces the target plugin's bypass flag from the settings.
+            Sparse source + absent `enabled` = not specified (leave the target alone).
+            Exact source + absent `enabled` = enabled (true), so a sparse target that
+            left the flag absent MUST get an explicit `true` to re-enable the plugin
+            (its absence means "do not touch"). Returns true when the target changed. */
+        inline bool replaceEnabled (mixrecipe::PluginRef& target,
                                     const PluginSettings& settings, bool targetExact)
         {
-            const bool sourceEnabled = settings.enabled.value_or (true);
+            if (! settings.enabled.has_value() && ! settings.sourceExact)
+                return false;
 
-            if (! sourceEnabled)
-            {
-                target.enabled = false;
-                return;
-            }
+            const bool sourceEnabled = settings.enabled.value_or (true);
+            std::optional<bool> desired;
 
             if (targetExact)
             {
-                // In an exact snapshot absence means enabled: keep it minimal.
-                target.enabled.reset();
-                return;
+                // Exact snapshot: absence means enabled -> keep it minimal.
+                if (! sourceEnabled)
+                    desired = false;
+            }
+            else
+            {
+                // Sparse target: explicit true/false is required to apply/re-enable.
+                desired = sourceEnabled;
             }
 
-            if (settings.enabled.has_value() || target.enabled.has_value())
-                target.enabled = true;
+            const bool same = target.enabled.has_value() == desired.has_value()
+                              && (! desired.has_value()
+                                  || *target.enabled == *desired);
+
+            if (same)
+                return false;
+
+            target.enabled = desired;
+            return true;
         }
     }
 
@@ -348,19 +363,48 @@ namespace rrs::plugintransfer
             }
         }
 
+        bool changed = false;
+
         if (settings.builtin)
         {
-            match->params = settings.params;
+            // Sparse source without params carries no parameter data: do not wipe
+            // the target's parameters with an empty list.
+            if (! settings.params.empty() && match->params != settings.params)
+            {
+                match->params = settings.params;
+                changed = true;
+            }
+
             // `optional` is never transferred: keep the target's own flag.
         }
         else
         {
-            match->state = settings.state;
+            // Same rule for external state: empty state in a sparse source is
+            // "not carried", not "clear the plugin state".
+            if (settings.state.isNotEmpty() && match->state != settings.state)
+            {
+                match->state = settings.state;
+                changed = true;
+            }
         }
 
-        detail::replaceEnabled (*match, settings, target.pluginsExact);
-        report.applied = 1;
-        report.changed = true;
+        if (detail::replaceEnabled (*match, settings, target.pluginsExact))
+            changed = true;
+
+        const bool hasTransferableData =
+            (settings.builtin ? ! settings.params.empty() : settings.state.isNotEmpty())
+            || settings.enabled.has_value() || settings.sourceExact;
+
+        if (! hasTransferableData)
+        {
+            ++report.skipped;
+            report.warnings.add ("skipped: no transferable settings for "
+                                 + detail::scopeLabel (targetScope));
+            return report;
+        }
+
+        report.changed = changed;
+        report.applied = changed ? 1 : 0;
         return report;
     }
 
@@ -408,17 +452,31 @@ namespace rrs::plugintransfer
 
     /** Replaces the target scope's chain with `chain`. For a target bus that the
         recipe does not name, the transfer is reported skipped/incompatible (the bus
-        list stays sparse; never created silently). `exactChains` sets
-        `pluginsExact: true` (v3 exact scene). */
+        list stays sparse; never created silently). `exactChains` is allowed ONLY
+        when BOTH the source and the target are complete exact snapshots
+        (`pluginsExact == true`); otherwise the transfer is skipped/incompatible with
+        a warning and the target (including its exact flag) is NOT mutated. */
     inline TransferReport applyChain (mixrecipe::Recipe& target, const ScopeAddress& targetScope,
                                       const std::vector<mixrecipe::PluginRef>& chain,
-                                      bool exactChains, int numAudioTracks,
+                                      bool sourceExact, bool exactChains, int numAudioTracks,
                                       juce::String* error = nullptr)
     {
         TransferReport report;
 
         if (error != nullptr)
             error->clear();
+
+        if (exactChains && (! sourceExact || ! target.pluginsExact))
+        {
+            ++report.skipped;
+            ++report.incompatible;
+            report.warnings.add (
+                juce::String ("skipped: incompatible exact chain transfer - ")
+                + (! sourceExact ? "the source chain is a sparse snapshot"
+                                 : "the target scene is sparse")
+                + " (exact chains require pluginsExact in both source and target)");
+            return report;
+        }
 
         if (chain.empty())
         {
@@ -526,9 +584,8 @@ namespace rrs::plugintransfer
             }
         }
 
-        if (exactChains)
-            target.pluginsExact = true;
-
+        // The target already is an exact snapshot (checked above); never flip a
+        // sparse target to exact implicitly.
         report.applied = 1;
         report.changed = true;
         return report;
