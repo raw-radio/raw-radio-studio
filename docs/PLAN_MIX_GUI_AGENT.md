@@ -361,21 +361,37 @@ merge `4969faf`): `WavExport::Mastering` → `Renderer::Parameters`, `.report.js
 Состояние на 2026-12-15: сцены 8 регионов выставлены владельцем в GUI (live scenes), релиз-рендер
 сделан (`~/concerts/concert-2026-12-12/studio/Renders/release/`, `HANDOFF_MIX_MASTERING.md` §6.6);
 fader trims track volume automation доставлен (`5ef016a`, `EPIC9_GAPS.md` §5.4l). На 2026-12-16
-C1–C3 пакета (a) доставлены в `main` (ядро пакета (a) закрыто).
+C1–C3 пакета (a) доставлены в `main` (ядро пакета (a) закрыто). **На 2026-12-18: финальный общий
+релиз `concert-2026-12-12` — 30 песен** (Doob round10: NIDAVELLIR 01–03, Aftershock 04–08;
+новые группы ВОЛЕРУМ 09–18, BLOOD DEALERS 19–30); **цель −13.5 LUFS / TP −1.0 достигнута**
+(all 30: −13.50 LUFS, TP ≤ −1.0; `EPIC9_GAPS.md` §5.4p, `HANDOFF_MIX_MASTERING.md` §6.6); новые
+группы сведены и приняты владельцем; релиз готов к публикации. Открытые P0–P4 (баги оболочки,
+данные микса v3, автоматизация, UI, R6/A-B) — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
-  закрыто**: C1 (`4a82e98`) — ядро external state (MixRecipe v2, `ordinal`/`state`, capture с
-  warnings, Session API get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2, сцены/рендеры,
-  скан в CLI; `EPIC9_GAPS.md` §5.4m, спека 1.14.7); **C2 (`b6ed2b8`) — клип-плагины** (hosted VST +
-  встроенные на `AudioClipBase::pluginList`, лимит 5, адресация `(trackIndex, clipId)`, Session API,
-  `clipPlugins[]` в MixRecipe v2, capture/apply с optional-политикой и capacity-skip, сцены и
-  pre-scan; `EPIC9_GAPS.md` §5.4n, спека 1.14.8); **C3 (`160867c`) — объединённое окно FX**
+  закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
+  TP −1.0 достигнута** (external `AUPeakLimiter` Pre-Gain в сценах + master-компрессор;
+  `EPIC9_GAPS.md` §5.4p): C1 (`4a82e98`) — ядро external state (MixRecipe v2, `ordinal`/`state`,
+  capture с warnings, Session API get/set state трека/шин/мастера, `MixRecipeApply` фазы 1/2,
+  сцены/рендеры, скан в CLI; `EPIC9_GAPS.md` §5.4m, спека 1.14.7); **C2 (`b6ed2b8`) — клип-плагины**
+  (hosted VST + встроенные на `AudioClipBase::pluginList`, лимит 5, адресация `(trackIndex, clipId)`,
+  Session API, `clipPlugins[]` в MixRecipe v2, capture/apply с optional-политикой и capacity-skip,
+  сцены и pre-scan; `EPIC9_GAPS.md` §5.4n, спека 1.14.8); **C3 (`160867c`) — объединённое окно FX**
   (`FxPanel`: Track/Clip, встроенный нативный редактор, встроенный пикер, `Open in window`/
   `Embed`, лимит 5, busy-lock, persist размера; `FxWindowModel.h`, слот редактора в `Session`,
-  `UX_FX_WINDOW.md`, `EPIC9_GAPS.md` §5.4o, спека 1.14.9). **Открыто:** brickwall-лимитер / −13.5
-  LUFS — отдельный пакет/решение; миноры и follow-ups C1–C3 (см. §5a и `EPIC9_GAPS.md`
-  §5.4m–§5.4o); приёмка владельцем C1–C3 (ручные чек-листы `MANUAL_TEST_C1_C2.md`,
-  `MANUAL_TEST_C3.md`).
+  `UX_FX_WINDOW.md`, `EPIC9_GAPS.md` §5.4o, спека 1.14.9). **Новые группы:** ВОЛЕРУМ — стереопара
+  aux, per-song баланс-коррекция, `AUNBandEQ` presence (+2.5 дБ @2.5 кГц, −1.5 дБ @350 Гц),
+  Pre-Gain +12/+13, cut песни 9; BLOOD DEALERS — aux без close-барабанов + drums 1–5 (AUHipass,
+  EQ-срезы, комп 2:1), round2 aux −1.5 дБ + `AUNBandEQ` −1.5 дБ @2.5 кГц, Pre-Gain +6/+7/+8.
+  **Открыто:** brickwall-лимитер как отдельный пакет/решение (цель −13.5 для концерта достигнута);
+  миноры и follow-ups C1–C3 (см. §5a и `EPIC9_GAPS.md` §5.4m–§5.4p); приёмка владельцем C1–C3
+  (ручные чек-листы `MANUAL_TEST_C1_C2.md`, `MANUAL_TEST_C3.md`); **P0–P4** —
+  [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md): P0-1 баг клиппинга FX-редактора (NSView),
+  P0-2 draggable/resizable окна + persist позиции/размера, P0-3 persist `Scenes follow regions`,
+  P1 — MixRecipe v3 (`clipEdits`/`enabled`/`pluginsExact`), структурные сцены с `persist=false` и
+  откатом, bypass per-plugin/track/global, копирование настроек, multi-clip/remap, `WavExport`
+  append, headless reopen external missing, `--verify` return-трек; P2–P4 — автоматизация,
+  шины/мастер/`mix.json` UI, R6/A-B/живые метры, VST-набор.
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
   видимость кривых (сейчас — API/рецепт + trim фейдером).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
@@ -387,12 +403,13 @@ C1–C3 пакета (a) доставлены в `main` (ядро пакета (
 - **(g) Агент** — Ollama/105, tool-calling модель, `MIXING_GUIDE.md` (`§4`).
 - **(h) Известные follow-up'ы** — сцены: сироты, структурные сцены не откатываются, paste-to-group
   = N транзакций; автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back
-  усиления, а не лимитер, поэтому при пиках у потолка цель −13.5 LUFS без лимитера не дожать
-  (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** brickwall-лимитер — внешний VST в сцене/треке
-  (C1–C3 доставлены) или `ffmpeg` на этапе доставки; решение по лимитеру — открытый следующий шаг
-  после закрытия ядра (a).
-  Сейчас релиз-рендер с мастер-компрессором 2:1 даёт −18.4…−20.8 LUFS при TP −1.0 dBTP
-  (`HANDOFF_MIX_MASTERING.md` §6.6).
+  усиления, а не лимитер (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
+  `concert-2026-12-12` цель −13.5 LUFS / TP −1.0 **достигнута** (2026-12-18, все 30 песен:
+  −13.50 LUFS, TP ≤ −1.0) через external `AUPeakLimiter` Pre-Gain в сценах + master-компрессор
+  (`EPIC9_GAPS.md` §5.4p); отдельный brickwall-лимитер остаётся пакетом/решением в P4
+  (`PLAN_STUDIO_LEVEL.md`). Финальный релиз: 30 WAV+report+MP3+checksums 60/60, Doob round10
+  принят, ВОЛЕРУМ 09–18 и BLOOD DEALERS 19–30 приняты владельцем (`HANDOFF_MIX_MASTERING.md`
+  §6.6).
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
 уровня (P0–P4, новые требования владельца, 2026-12-18).

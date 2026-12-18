@@ -533,8 +533,10 @@ LUFS/TP/LRA, прослушивание на телефоне/в моно.
 Числа ниже — выжимка из них `[ФАКТ]`.
 
 **Что записано:** 11 моно-каналов 48 кГц/24 бит (XR18, tap `PreEQ`): `1 bd · 2 dro · 3 tom1 ·
-4 tom2 · 5 hat · 6 mic · 7 git · 8 bass · 9 aux_l · 10 aux_r · 11 efir_mic`; **8 регионов** («Группа 1
-— песня 1…3» = R1–R3, «Aftershock — песня 2…6» = R4–R8), длительность 3:30:49.
+4 tom2 · 5 hat · 6 mic · 7 git · 8 bass · 9 aux_l · 10 aux_r · 11 efir_mic`; длительность 3:30:49.
+Изначально (2026-12-15) было **8 регионов Doob** («Группа 1 — песня 1…3» = R1–R3 → позже
+NIDAVELLIR 01–03; «Aftershock — песня 2…6» = R4–R8 → Aftershock 04–08; Doob-микс = **round10**);
+позднее концерт расширен до **30 песен** — ВОЛЕРУМ 09–18 и BLOOD DEALERS 19–30 — см. §11.1.
 
 **Клиппинг уже в сырье** (`clipping.md`; порог TP > −0.1 / SP > −0.1):
 `tom1` — все 8 регионов (TP +0.5…+0.8, flat 12.5); `tom2` — все 8 (max TP +0.2, flat 25.3);
@@ -565,7 +567,61 @@ output +3 дБ); рейд вокала только в песне 7 (8 точе�
 true-peak движка — hold-back, а brickwall-лимитера в мастер-цепи нет. **Следующий шаг по звуку** в
 этой сессии — `AUPeakLimiter` на мастере с `Pre-Gain` (v2-сцена: `masterPlugins[]` с `state` из
 `au-states/AUPeakLimiter.json`), затем повторный mastering-рендер и замер по §10 шаги 10–11. Сцены
-1..8 остаются v1 до явного `Store current mix as scene` (миграция ленивая).
+1..8 остаются v1 до явного `Store current mix as scene` (миграция ленивая). **Этот шаг выполнен в
+Doob round10:** `AUPeakLimiter` Pre-Gain в сценах + мастер-компрессор вывели все Doob-песни на
+−13.50 LUFS / TP ≤ −1.0; round10 принят владельцем, а 2026-12-18 добавлены ВОЛЕРУМ 09–18 и
+BLOOD DEALERS 19–30 — см. §11.1.
+
+### 11.1 Финальный общий релиз 30 песен (2026-12-18): NIDAVELLIR, Aftershock, ВОЛЕРУМ, BLOOD DEALERS
+
+- **Состав релиза** `~/concerts/concert-2026-12-12/studio/Renders/release/`: **30 WAV 24 бит /
+  48 кГц stereo + 30 `.report.json` + `mp3/` (30×MP3 320 kbps CBR 48 кГц stereo, ID3v2.3) +
+  `checksums.txt` (60 строк, verify 60/60 OK)**. Группы: **NIDAVELLIR 01–03**, **Aftershock
+  04–08** (Doob-часть = round10, WAV/report с round10 не менялись), **ВОЛЕРУМ 09–18** (10 песен),
+  **BLOOD DEALERS 19–30** (12 песен). Файлы `NN_121226_Doob_<Band>_-_<Title>.wav`; метки регионов
+  `121226 Doob <Band> - <Title>` — **30 регионов + 8 точек = 38 маркеров** в notes/session и
+  шаблонах [факт: диск].
+- **Результат:** все 30 — **−13.50 LUFS** (report −13.503…−13.496, ffmpeg ±0.01), WAV **TP ≤ −1.0**
+  (report −1.03…−3.78), MP3 TP −1.0…−3.6 (песни 20/22/24 ровно −1.0), `flat = 0`; LRA Doob
+  2.4–6.4 LU, ВОЛЕРУМ 2.3–7.9, BLOOD 3.3–7.0; баланс L/R ±0.7 дБ (новые −0.21…+0.56). Master
+  chain всех 30 — `Compressor` + `AUPeakLimiter` (Apple). **Цель −13.5 / TP −1 достигнута впервые**
+  — за счёт external `AUPeakLimiter` Pre-Gain в сценах + мастер-компрессор (одного hold-back
+  движка не хватало).
+- **ВОЛЕРУМ (09–18):** активна только стереопара `aux_l/aux_r` (1–8/11 — шум/тишина); R громче L
+  на 3–5 дБ → **per-song баланс-коррекция** `aux_r`; pan −1/+1, gain −6.0206 дБ. Round 2:
+  external `AUNBandEQ` на aux-треках 9/10 (в базе neutral, state в каждой сцене) —
+  **+2.5 дБ @2.5 кГц** (BW 1.0, presence) и **−1.5 дБ @350 Гц** (BW 0.9); limiter Pre-Gain **+12**
+  (marker 17 / `песня 3` — **+13**). **Cut песни 9** (global 17): удалён интервал кадров
+  446792..902093 от начала региона (9.308–18.794 с), 10 мс equal-power (480 кадров): 364.61 →
+  **355.124270833 с**; в отчёте обновлены `durationSeconds`, `measured`
+  (`−13.501133 / TP −1.636884 / SP −3.466105`) и `edits`; границы региона сохранены.
+- **BLOOD DEALERS (19–30):** `aux_l/aux_r` — стереомикс **без пригодных close-барабанов** (см.
+  `new-bands/ANALYSIS.md`: корреляция/R²/когерентность), поэтому добавлены записанные **drums
+  1–5**: `AUHipass` 35/100/70/400 Гц, builtin EQ-срезы, компрессор 2:1 (hat без компрессора),
+  pan `tom1` −0.3 / `tom2` +0.3 / `hat` +0.2; round2: **aux −1.5 дБ** относительно барабанов
+  (`aux_l −7.5206`, `aux_r` = round1 −1.5) + external **`AUNBandEQ` −1.5 дБ @2.5 кГц** (BW 1.0);
+  Pre-Gain: markers 27/28/30/32 **+7**, marker 31 **+8**, остальные **+6**; per-song
+  баланс-коррекция aux. Сырой хард-клип (aux_r, dro/tom1/tom2, hat) необратим — только срезы и
+  ослабления, без бустов.
+- **Теги и публикация:** ID3 всех 30 переписаны tag-only в **ID3v2.3**: `title` = название песни
+  (Doob — часть после `" - "`; новые — `песня N`), `artist` = NIDAVELLIR / Aftershock / ВОЛЕРУМ /
+  BLOOD DEALERS, `album` = `121226 Doob`, `genre` = `Rock`, `date` = `2026-12-12`, `track` =
+  1..30; аудио-поток не менялся (PCM/packet md5 до/после равны). Doob WAV/report байт-в-байт с
+  round10 (MP3 Doob перетегированы, sha изменились), checksums 60/60 OK. **Владелец принял звук;
+  релиз готов к публикации.**
+- **Артефакты и шаблоны:** `studio/mix-work/new-bands/{ANALYSIS.md,DECISIONS.md,recipes,measurements,logs,au-states,tools,live-backup}`;
+  `new-bands/recipes/final.json` = `round2.json`
+  (sha256 `9e8ce9a3…`, 22 сцены; round1 `f891626f…`); Doob `mix-work/recipes/final.json` =
+  `round10.json` (sha `6e16e418…`). Live studio == `new-bands/session.final.tracktionedit`
+  (`39cf0408…`; base новых групп + 22 сцены, 38 MARKERCLIP) и `notes.final.json` (`f428ef51…`);
+  старый Doob Edit — `new-bands/live-backup/`, старые Doob audit `1..8.json` —
+  `new-bands/legacy-doob-audit-regions/`. Чистые шаблоны 38 маркеров:
+  `templates/session-clean.tracktionedit` (`b3ab12e1…`) + `notes-clean.json` (`bd5b87e3…`),
+  `SHA256SUMS.txt` 4/4 OK; старые 14-маркерные — `*-doob14.*`. Raw 14/14 OK; старые
+  `studio.bak-*` не тронуты. Новые баги/находки (headless reopen external missing, `--verify`
+  return-трек, `remapConcertClipsToCanonical` multi-clip, clip-plugin `AUHipass` +6 дБ, `WavExport`
+  append, `Scenes follow regions` persist, структурные сцены, macOS NSView клиппинг) — §7.7
+  `HANDOFF_MIX_MASTERING.md` и `PLAN_STUDIO_LEVEL.md` (P0–P4).
 
 ---
 

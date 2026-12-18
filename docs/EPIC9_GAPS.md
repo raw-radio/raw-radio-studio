@@ -1559,6 +1559,87 @@ duplicated logic in `planPlugin`; all documented here.
 - title tiny-row (narrow window) truncates the title to zero width;
 - C1/C2 review minors remain; the brickwall limiter / −13.5 LUFS is a separate package/decision.
 
+### 5.4p Final release of `concert-2026-12-12` — 30 songs, new bands (ВОЛЕРУМ, BLOOD DEALERS), rounds and tool findings **delivered** (2026-12-18)
+
+> **Status:** mix/release delivery, **no requirement IDs added** (`STUDIO_SPEC.md` remains 1.14.9;
+> new FR IDs would need a separate spec package). Owner accepted the sound and asked for
+> publication; **release is ready to publish**. Details on disk:
+> `~/concerts/concert-2026-12-12/studio/mix-work/DECISIONS.md`,
+> `studio/mix-work/new-bands/{DECISIONS.md,ANALYSIS.md,measurements/,recipes/,logs/}`
+> [файл]. Next stage / bugs: [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); practical guide:
+> [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §11.1; operator snapshot: `HANDOFF_MIX_MASTERING.md` §6.6/§7.
+
+- **Final common release** `~/concerts/concert-2026-12-12/studio/Renders/release/` — four groups:
+  **NIDAVELLIR 01–03**, **Aftershock 04–08** (formerly «Группа 1 / Aftershock»; Doob mix = round10,
+  accepted), **ВОЛЕРУМ 09–18**, **BLOOD DEALERS 19–30**: **30 WAV 24-bit/48 kHz stereo** + **30
+  `.report.json`** + **`mp3/` (30 × MP3 320 kbps CBR 48 kHz stereo, ID3v2.3)** + **`checksums.txt`**
+  (**60 lines, `shasum -a 256 -c` → 60/60 OK**). Files `NN_121226_Doob_<Band>_-_<Title>.wav`
+  (Doob titles: `Morning`, `Stardust and Nothing More`, …, `Army of Darkness`; new groups `песня
+  1..N`); 30 regions in live notes/session/templates, **38 markers total = 30 regions + 8 points**
+  (solo×3, cut start/end) [файл].
+- **Measured result (first time the −13.5 LUFS / TP −1.0 target is reached):** all 30 reports
+  **integrated LUFS −13.50** (report −13.503…−13.496; ffmpeg ±0.01), WAV TP **≤ −1.0 dBTP** (report
+  range −1.03…−3.78), MP3 TP **−1.0…−3.6 dBTP** (songs 20/22/24 exactly −1.0); `flat = 0`; LRA —
+  Doob 2.4–6.4 LU, ВОЛЕРУМ 2.3–7.9, BLOOD DEALERS 3.3–7.0; L/R balance within ±0.7 dB (new groups
+  −0.21…+0.56). Master chain in all 30 reports: **`Compressor` (builtin) + `AUPeakLimiter`
+  (Apple)** [файл: release reports + measurements]. This was reached with external
+  `AUPeakLimiter` **Pre-Gain** in the scenes plus the master compressor (the engine true-peak
+  hold-back alone was not enough).
+- **ВОЛЕРУМ (09–18, 10 songs):** only the stereo pair `aux_l/aux_r` is used (channels 1–8/11 are
+  noise/silence); R is louder than L by 3–5 dB → **per-song balance correction**; `aux_l` pan −1 /
+  `aux_r` pan +1, gain −6.0206 dB (linear pan law unity). Round 2: external **`AUNBandEQ`** on the
+  aux tracks (base neutral, state per scene) — **+2.5 dB @ 2.5 kHz** (BW 1.0) and **−1.5 dB @ 350 Hz**
+  (BW 0.9) presence; limiter Pre-Gain **+12 dB** (marker 17 = global 17 / `песня 3` **+13 dB**).
+  **Song 9 cut:** removed interval **446792..902093 frames** from region start (9.308–18.794 s,
+  10 ms equal-power crossfade, 480 frames): 364.6097 → **355.124270833 s**; report `durationSeconds`,
+  `measured` (`−13.501133 / TP −1.636884 / SP −3.466105`) and `edits` updated; region bounds
+  preserved [файл: `studio/mix/regions/23.json`, report 17].
+- **BLOOD DEALERS (19–30, 12 songs):** `aux_l/aux_r` are a stereo mix **without coherent close-mic
+  drums** (measured in `ANALYSIS.md`: correlation/R²/coherence) → added recorded **drums 1–5**:
+  `AUHipass` 35/100/70/400 Hz, builtin EQ cuts, compressor 2:1 (hat without compressor), pan
+  `tom1` −0.3 / `tom2` +0.3 / `hat` +0.2; round 2: **aux −1.5 dB** relative to drums
+  (`aux_l −7.5206`, `aux_r` = round1 per-song −1.5) + external **`AUNBandEQ` −1.5 dB @ 2.5 kHz**
+  (BW 1.0); limiter Pre-Gain per scene: markers 27/28/30/32 **+7**, marker 31 **+8**, others **+6**;
+  per-song aux balance correction. Raw hard clipping (aux_r, dro/tom1/tom2, hat) is irreversible —
+  only cuts/attenuation, no boosts (see `ANALYSIS.md`).
+- **Rounds and artifacts:** Doob rounds 1–10 in `studio/mix-work/{recipes,measurements,logs,DECISIONS.md}`
+  (reverb/vocal/guitar/pan/timbre; scouting notes → `docs/MIXING_GUIDE.md`); new groups work in
+  `studio/mix-work/new-bands/{ANALYSIS.md,DECISIONS.md,recipes,measurements,logs,au-states,tools,live-backup}`:
+  new-bands `recipes/final.json` = `round2.json` (sha256 `9e8ce9a3…`, 22 scenes, generator
+  `gen_new_bands_r2.py` sha `5093dc09…`; round1 `f891626f…`), Doob `mix-work/recipes/final.json` =
+  `round10.json` (sha256 `6e16e418…`), `mix-work/session.final.tracktionedit` = old Doob Edit
+  (round10) kept. Backups before releases: `$TMPDIR/release-before-*` (round10, new-bands, r2,
+  publish-meta).
+- **Templates / live state / invariants:** `templates/session-clean.tracktionedit` +
+  `notes-clean.json` = **38 markers** with new labels/bounds (sha256 `b3ab12e1…` / `bd5b87e3…`;
+  `templates/SHA256SUMS.txt` 4/4 OK); old 14-marker templates kept as `*-doob14.*` (hashes
+  `440572f8…` / `aded6fc7…`). Live `studio/session.tracktionedit` ==
+  `new-bands/session.final.tracktionedit` (sha256 `39cf0408…`; 11 AUDIOCLIP, 38 MARKERCLIP, base +
+  22 scenes markerIds 15–26,27–38, only external AUHipass/AUNBandEQ/AUPeakLimiter), `studio/notes.json`
+  == `notes.final.json` (sha256 `f428ef51…`), `mix/regions/` = 22 audit JSONs; old Doob scenes Edit —
+  in `new-bands/live-backup/` (10/10 OK) and old Doob audit `1..8.json` — in
+  `new-bands/legacy-doob-audit-regions/`. Raw 14/14 sha OK; old `studio.bak-20261214/15/17`
+  untouched; Doob WAV/report (16 files) byte-identical since round10; Doob MP3 retagged only
+  (tags changed → sha changed), audio stream unchanged (decoded PCM / packet md5 equal) [файл +
+  `new-bands/logs/`].
+- **Labels, files, ID3 (publish metadata):** region labels `121226 Doob <Band> - <Title>`
+  everywhere (live notes/session, clean templates, finals; Doob 1–8 bounds/labels unchanged);
+  files `NN_121226_Doob_<Band>_-_<Title>`; all 30 MP3 retagged tag-only to **ID3v2.3**:
+  `title` = song title (Doob part after `" - "` / new `песня N`), `artist` = NIDAVELLIR /
+  Aftershock / ВОЛЕРУМ / BLOOD DEALERS, `album` = `121226 Doob`, `genre` = `Rock`, `date` =
+  `2026-12-12`, `track` = 1..30; all 30 ffprobe OK (48 kHz / 2 ch / 320 kbps) [файл:
+  `logs/106-all30-mp3-tags-verify.log`]. Checksums 60/60 OK after retag.
+- **New findings / tool bugs (recorded, not fixed here; P0/P1 in [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)):**
+  headless reopen keeps external plugins as **missing/bypass** (workaround: fresh template
+  `--apply-mix + --export` in one process, or scan; P1); `--verify` fails on a bus return track
+  (`oneClipPerTrack`/tracks 12; P1); `remapConcertClipsToCanonical` collapses multi-clip (P1);
+  clip-plugin `AUHipass` gave **+6 dB** (compensation workaround; not used in the final);
+  `WavExport` appends a RIFF chunk to a non-empty WAV (do not render into a non-empty folder; P1);
+  `Scenes follow regions` toggle is not persisted (P0-3); structural plugins/buses are global and
+  scenes do not roll back structure (P1); the macOS VST3/AU editor draws outside the Viewport
+  (native NSView; P0-1); draggable/resizable windows, per-scene plugins, settings copy and bypass
+  per-plugin/track/global are specced in `PLAN_STUDIO_LEVEL.md` (P0–P2). C1/C2 minors remain.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
