@@ -142,9 +142,13 @@ namespace rrs
                     c.trim = trimRow.reduced (1, 1);
 
                 // FX chip row: reserved on every track strip so the faders stay
-                // aligned; opens the per-track FX panel.
+                // aligned; FX opens the per-track FX panel, BYP is the transient
+                // monitor bypass of every effect on the track.
                 auto fxRow = inner.removeFromTop (14);
-                c.fx = fxRow.reduced (1, 1);
+                c.fx = fxRow.removeFromLeft (juce::jmax (18, fxRow.getWidth() * 56 / 100))
+                           .reduced (1, 1);
+                fxRow.removeFromLeft (2);
+                c.bypass = fxRow.reduced (1, 1);
             }
 
             c.meter = inner.removeFromRight (12);
@@ -281,6 +285,20 @@ namespace rrs
     }
 
     //==============================================================================
+    juce::Rectangle<int> MixerPanel::headerBypassBounds() const
+    {
+        auto area = headerBounds().reduced (12, 0);
+        area.removeFromRight (18);   // collapse chevron
+        area.removeFromRight (6);
+        const auto label = tr (TextKey::Mixer_FxBypassChip);
+        const auto width = juce::jmax (56,
+                                       juce::GlyphArrangement::getStringWidthInt (
+                                           brand::uiSemiBold (10.0f), label)
+                                           + 14);
+        return area.removeFromRight (juce::jmin (width, juce::jmax (0, area.getWidth() - 12)))
+            .reduced (1, 3);
+    }
+
     void MixerPanel::paint (juce::Graphics& g)
     {
         auto full = getLocalBounds();
@@ -312,8 +330,41 @@ namespace rrs
         g.setFont (brand::uiMedium (12.0f));
         g.drawText (title, titleArea, juce::Justification::centredLeft);
 
+        if (hasChannels && session.isMonitoringBypassActive())
+        {
+            const auto banner = tr (TextKey::Mixer_MonitorBypassBanner);
+            const auto bannerWidth = juce::GlyphArrangement::getStringWidthInt (
+                                         brand::uiSemiBold (10.0f), banner)
+                                     + 4;
+            const auto badge = juce::Rectangle<int> (
+                juce::jmax (titleArea.getX(), headerBypassBounds().getX() - 8 - bannerWidth),
+                headerBypassBounds().getY(), bannerWidth, headerBypassBounds().getHeight());
+            g.setColour (brand::warning.withAlpha (0.18f));
+            g.fillRoundedRectangle (badge.toFloat(), 4.0f);
+            g.setColour (brand::warning);
+            g.setFont (brand::uiSemiBold (10.0f));
+            g.drawText (banner, badge, juce::Justification::centred, true);
+        }
+
         drawHeaderChevron (g, toggleArea, collapsed,
                            hasChannels ? brand::textSecondary : brand::textDisabled);
+
+        // Global monitoring A/B chip (never part of a render).
+        if (hasChannels && ! headerBypassBounds().isEmpty())
+        {
+            const auto chip = headerBypassBounds();
+            const bool active = session.isMonitoringBypassActive()
+                                && session.getMonitoringBypassScope()
+                                       == Session::MonitoringBypassScope::allFx;
+            g.setColour (active ? brand::warning.withAlpha (0.22f) : brand::bgPanel);
+            g.fillRoundedRectangle (chip.toFloat(), 4.0f);
+            g.setColour (active ? brand::warning : brand::border);
+            g.drawRoundedRectangle (chip.toFloat().reduced (0.5f), 4.0f, 1.0f);
+            g.setColour (active ? brand::warning : brand::textSecondary);
+            g.setFont (brand::uiSemiBold (10.0f));
+            g.drawText (tr (TextKey::Mixer_FxBypassChip), chip,
+                        juce::Justification::centred, true);
+        }
 
         if (collapsed)
             return;
@@ -517,6 +568,17 @@ namespace rrs
         {
             drawChip (strip.solo, "S", soloed, brand::warning);
             drawChip (strip.fx, "FX", false, brand::accent);
+
+            if (! strip.bypass.isEmpty())
+            {
+                const bool bypassed = session.isMonitoringBypassActive()
+                                      && session.getMonitoringBypassScope()
+                                             == Session::MonitoringBypassScope::trackFx
+                                      && session.getMonitoringBypassTrackIndex()
+                                             == strip.trackIndex;
+                drawChip (strip.bypass, tr (TextKey::Fx_BypassedBadge), bypassed,
+                          brand::warning);
+            }
         }
         else
         {
@@ -580,8 +642,24 @@ namespace rrs
         dragTarget = DragTarget::None;
         dragIndex = -1;
 
-        // Header strip: the whole strip toggles the manual collapse. Disabled when
-        // there are no channels to show (spec: "Mixer · no channels").
+        // Header strip: the FX BYP chip toggles the global monitoring bypass; the
+        // rest of the strip toggles the manual collapse. Disabled when there are no
+        // channels to show (spec: "Mixer · no channels").
+        if (session.getNumAudioTracks() > 0 && headerBypassBounds().contains (e.getPosition()))
+        {
+            const bool activeAll = session.isMonitoringBypassActive()
+                                   && session.getMonitoringBypassScope()
+                                          == Session::MonitoringBypassScope::allFx;
+
+            if (activeAll)
+                session.clearMonitoringBypass();
+            else
+                session.setMonitoringBypass (Session::MonitoringBypassScope::allFx);
+
+            repaint();
+            return;
+        }
+
         if (headerBounds().contains (e.getPosition()))
         {
             if (session.getNumAudioTracks() > 0)
@@ -638,6 +716,25 @@ namespace rrs
                 dragTarget = DragTarget::Trim;
                 dragIndex = (int) i;
                 mouseDrag (e);
+                return;
+            }
+
+            if (! strip.isMaster && ! strip.bypass.isEmpty()
+                && strip.bypass.contains (e.getPosition()))
+            {
+                const bool activeTrack = session.isMonitoringBypassActive()
+                                         && session.getMonitoringBypassScope()
+                                                == Session::MonitoringBypassScope::trackFx
+                                         && session.getMonitoringBypassTrackIndex()
+                                                == strip.trackIndex;
+
+                if (activeTrack)
+                    session.clearMonitoringBypass();
+                else
+                    session.setMonitoringBypass (Session::MonitoringBypassScope::trackFx,
+                                                 strip.trackIndex);
+
+                repaint();
                 return;
             }
 

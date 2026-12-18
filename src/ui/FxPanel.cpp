@@ -681,13 +681,14 @@ namespace rrs
         trackChip.onClick = [this] { switchSource (fxwin::Source::Track); };
         clipChip.onClick = [this] { switchSource (fxwin::Source::Clip); };
 
-        for (auto* b : { &trackChip, &clipChip, &addBuiltinButton, &addPluginButton, &removeButton,
-                         &closeButton, &openInWindowButton, &bringToFrontButton, &embedButton,
-                         &retryButton })
+        for (auto* b : { &trackChip, &clipChip, &addBuiltinButton, &addPluginButton, &bypassButton,
+                         &removeButton, &closeButton, &openInWindowButton, &bringToFrontButton,
+                         &embedButton, &retryButton })
             b->setWantsKeyboardFocus (false);
 
         addBuiltinButton.onClick = [this] { addBuiltin(); };
         addPluginButton.onClick = [this] { openPicker(); };
+        bypassButton.onClick = [this] { toggleSelectedBypass(); };
         removeButton.onClick = [this] { removeSelected(); };
         closeButton.onClick = [this] { if (onClose != nullptr) onClose(); };
         openInWindowButton.onClick = [this] { openInWindowSelected(); };
@@ -722,6 +723,7 @@ namespace rrs
         addChildComponent (clipBox);
         addAndMakeVisible (addBuiltinButton);
         addAndMakeVisible (addPluginButton);
+        addAndMakeVisible (bypassButton);
         addAndMakeVisible (removeButton);
         addAndMakeVisible (closeButton);
         addAndMakeVisible (statusLabel);
@@ -1014,18 +1016,42 @@ namespace rrs
                                                      (height - badgeHeight) / 2, badgeWidth,
                                                      badgeHeight);
 
+        // P1-4: a bypassed plugin is dimmed and carries a small "BYP" chip.
+        const auto bypassLabel = tr (TextKey::Fx_BypassedBadge);
+        const auto bypassWidth = juce::GlyphArrangement::getStringWidthInt (badgeFont,
+                                                                            bypassLabel)
+                                 + 12;
+        const auto bypassRect = entry.enabled
+                                    ? juce::Rectangle<int>()
+                                    : juce::Rectangle<int> (
+                                          juce::jmax (0, badgeRect.getX() - 6 - bypassWidth),
+                                          (height - 14) / 2, bypassWidth, 14);
+
         g.setFont (brand::uiMedium (10.0f));
         g.setColour (entry.missing ? brand::warning : brand::textTertiary);
         g.drawText (juce::String (row + 1), 8, 0, 16, height, juce::Justification::centredLeft,
                     false);
 
         const auto labelX = 26;
-        const auto labelWidth = juce::jmax (0, badgeRect.getX() - 6 - labelX);
+        const auto rightEdge = entry.enabled ? badgeRect.getX() : bypassRect.getX();
+        const auto labelWidth = juce::jmax (0, rightEdge - 6 - labelX);
         g.setColour (entry.missing ? brand::warning
-                                   : (rowIsSelected ? brand::textPrimary : brand::textSecondary));
+                                   : (! entry.enabled
+                                          ? brand::textTertiary
+                                          : (rowIsSelected ? brand::textPrimary
+                                                           : brand::textSecondary)));
         g.setFont (brand::uiRegular (12.0f));
         g.drawText (entry.label, labelX, 0, labelWidth, height,
                     juce::Justification::centredLeft, true);
+
+        if (! entry.enabled)
+        {
+            g.setColour (brand::warning.withAlpha (0.20f));
+            g.fillRoundedRectangle (bypassRect.toFloat(), 3.0f);
+            g.setColour (brand::warning);
+            g.setFont (badgeFont);
+            g.drawText (bypassLabel, bypassRect, juce::Justification::centred, true);
+        }
 
         g.setColour (entry.missing ? brand::warning.withAlpha (0.22f) : brand::bgElevated);
         g.fillRoundedRectangle (badgeRect.toFloat(), 3.0f);
@@ -1062,11 +1088,13 @@ namespace rrs
             {
                 const auto* type = rrs::builtin::find (info.typeId);
                 builtins.push_back ({ info.typeId,
-                                      type != nullptr ? type->displayName : info.typeId });
+                                      type != nullptr ? type->displayName : info.typeId,
+                                      info.enabled });
             }
 
             for (auto& id : session.getTrackPlugins (trackIndex))
-                externals.push_back ({ id.vendor, id.name, id.format, id.missing });
+                externals.push_back ({ id.vendor, id.name, id.format, id.missing,
+                                       id.enabled });
 
             entries = fxwin::buildChain (builtins, externals);
             chainCount = (int) entries.size();
@@ -1080,11 +1108,12 @@ namespace rrs
         {
             const auto* type = rrs::builtin::find (info.typeId);
             builtins.push_back ({ info.typeId,
-                                  type != nullptr ? type->displayName : info.typeId });
+                                  type != nullptr ? type->displayName : info.typeId,
+                                  info.enabled });
         }
 
         for (auto& id : session.getClipPlugins (trackIndex, clipIndex))
-            externals.push_back ({ id.vendor, id.name, id.format, id.missing });
+            externals.push_back ({ id.vendor, id.name, id.format, id.missing, id.enabled });
 
         entries = fxwin::buildChain (builtins, externals);
         chainCount = session.getClipPluginListSize (trackIndex, clipIndex);
@@ -1674,6 +1703,7 @@ namespace rrs
             atLimit ? fxwin::clipLimitTooltip()
                     : tr (TextKey::Fx_AddPluginTip));
         removeButton.setTooltip (tr (TextKey::Fx_RemoveTip));
+        bypassButton.setTooltip (tr (TextKey::Fx_BypassTip));
         closeButton.setTooltip (tr (TextKey::Fx_CloseTip));
         trackChip.setTooltip (tr (TextKey::Fx_TrackChipTip));
         clipChip.setTooltip (tr (TextKey::Fx_ClipChipTip));
@@ -1715,6 +1745,11 @@ namespace rrs
         builtinBox.setEnabled (enable.builtinBox);
         addBuiltinButton.setEnabled (enable.addBuiltin);
         addPluginButton.setEnabled (enable.addPlugin);
+        const auto* selected = selectedEntry();
+        bypassButton.setEnabled (selected != nullptr && hasSource && ! locked);
+        bypassButton.setButtonText (selected != nullptr && ! selected->enabled
+                                        ? tr (TextKey::Fx_EnableButton)
+                                        : tr (TextKey::Fx_BypassButton));
         removeButton.setEnabled (enable.remove);
         closeButton.setEnabled (enable.close);
 
@@ -1946,6 +1981,65 @@ namespace rrs
         forcedSelectionRow = oldRow;
         refresh();
         setStatus (fxwin::removedStatus (entry.label, undoShortcutKey()), false);
+    }
+
+    void FxPanel::toggleSelectedBypass()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return;
+
+        auto* selected = selectedEntry();
+
+        if (selected == nullptr)
+            return;
+
+        const auto entry = *selected;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        const bool targetEnabled = ! entry.enabled;
+        juce::String error;
+        bool changed = false;
+
+        if (source == fxwin::Source::Track)
+        {
+            changed = entry.builtin
+                          ? session.setBuiltinPluginEnabled (trackIndex, entry.index,
+                                                             targetEnabled, error)
+                          : session.setPluginEnabled (trackIndex, entry.index,
+                                                      targetEnabled, error);
+        }
+        else
+        {
+            changed = entry.builtin
+                          ? session.setClipBuiltinPluginEnabled (trackIndex, clipIndex,
+                                                                 entry.index, targetEnabled,
+                                                                 error)
+                          : session.setClipPluginEnabled (trackIndex, clipIndex,
+                                                          entry.index, targetEnabled,
+                                                          error);
+        }
+
+        if (! changed)
+        {
+            if (error.isEmpty())
+                error = session.getLastError();
+
+            if (error.isEmpty())
+                error = tr (TextKey::Fx_BypassTip);
+
+            setStatus (error, true);
+
+            if (onNotice != nullptr)
+                onNotice (error, true);
+
+            refresh();
+            return;
+        }
+
+        refresh();
+        setStatus (tr (TextKey::Fx_BypassStatus, { { "name", entry.label } }), false);
     }
 
     void FxPanel::openInWindowSelected()
@@ -2610,6 +2704,8 @@ namespace rrs
             addBuiltinButton.setBounds (row.removeFromLeft (112).withSizeKeepingCentre (112, 28));
             row.removeFromLeft (8);
             addPluginButton.setBounds (row.removeFromLeft (112).withSizeKeepingCentre (112, 28));
+            row.removeFromLeft (8);
+            bypassButton.setBounds (row.removeFromLeft (92).withSizeKeepingCentre (92, 28));
 
             closeButton.setBounds (row.removeFromRight (84).withSizeKeepingCentre (84, 28));
             row.removeFromRight (8);

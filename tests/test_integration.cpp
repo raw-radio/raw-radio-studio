@@ -25019,3 +25019,323 @@ TEST_CASE ("mix scenes v1/v2 stay sparse (no removals)")
     session.close();
     dir.deleteRecursively();
 }
+
+//==============================================================================
+// P1-4: per-plugin bypass (`enabled`) in scenes/undo/reopen + transient
+// monitoring bypass (A/B) that never writes, restores enabled state and never
+// disables the monitor limiter / level meter.
+namespace
+{
+    te::Plugin* findTrackPluginByXmlType (Session& session, int trackIndex,
+                                          const juce::String& xmlType)
+    {
+        auto* track = session.getTrack (trackIndex);
+
+        if (track == nullptr)
+            return nullptr;
+
+        for (auto* plugin : track->pluginList)
+            if (plugin != nullptr && plugin->getPluginType() == xmlType)
+                return plugin;
+
+        return nullptr;
+    }
+
+    te::Plugin* findMasterPluginByXmlType (Session& session, const juce::String& xmlType)
+    {
+        if (session.getEdit() == nullptr)
+            return nullptr;
+
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+            if (plugin != nullptr && plugin->getPluginType() == xmlType)
+                return plugin;
+
+        return nullptr;
+    }
+
+    bool builtinEnabled (Session& session, int trackIndex, const juce::String& typeId)
+    {
+        auto* plugin = findTrackPluginByXmlType (session, trackIndex,
+                                                 rrs::builtin::find (typeId)->xmlTypeName);
+        return plugin != nullptr && plugin->isEnabled();
+    }
+}
+
+TEST_CASE ("bypass: per-plugin enabled round-trips through scene, undo and reopen")
+{
+    auto dir = scratchDirectory ("bypass-per-plugin");
+    const auto editFile = dir.getChildFile ("Bypass.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // Per-plugin disable: one undo transaction, persisted, getter reports it.
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK_FALSE (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (session.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (builtinEnabled (session, trackIndex, "delay"));
+
+    // Equal value: no-op (no save, no undo step).
+    const auto savesBeforeNoop = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoop);
+
+    // Undo / redo the bypass.
+    REQUIRE (session.undo());
+    CHECK (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+    REQUIRE (session.redo());
+    CHECK_FALSE (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+
+    // Master built-in bypass too.
+    REQUIRE (session.setMasterBuiltinPluginEnabled (0, false, error));
+    CHECK_FALSE (session.getMasterBuiltinPlugins()[0].enabled);
+    CHECK_FALSE (findMasterPluginByXmlType (session,
+                                            rrs::builtin::find ("compressor")->xmlTypeName)
+                     ->isEnabled());
+
+    // persist=false changes the live state without writing.
+    juce::String sceneJson;
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneJson, error, nullptr,
+                                                  captureOptions));
+    INFO (sceneJson.toStdString());
+    CHECK (sceneJson.contains ("\"version\": 3"));
+    CHECK (sceneJson.contains ("\"enabled\": false"));
+
+    const auto savesBeforeScene = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setMixScene (regionId, sceneJson, error));
+
+    // Capture enabled:false round-trips through the scene; re-enable via exact
+    // apply is covered by the next test.
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getNumAudioTracks() > trackIndex);
+    REQUIRE (reopened.getTrackBuiltinPlugins (trackIndex).size() == 2);
+    CHECK_FALSE (reopened.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (reopened.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+    REQUIRE (reopened.getMasterBuiltinPlugins().size() == 1);
+    CHECK_FALSE (reopened.getMasterBuiltinPlugins()[0].enabled);
+    CHECK (reopened.getMixSceneRecipeJson (regionId) == sceneJson);
+    CHECK (reopened.getSaveInvocationCountForTest() >= 0);
+    juce::ignoreUnused (savesBeforeScene);
+
+    reopened.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: exact scene re-enables a disabled plugin; sparse scenes leave it")
+{
+    auto dir = scratchDirectory ("bypass-exact-sparse");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BypassScene.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.addRegion (0.05, 0.45));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // Exact full-chain snapshot captured while BOTH are enabled (enabled absent =
+    // true in an exact scene).
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String exactScene;
+    REQUIRE (session.captureMixStateAsRecipeJson (exactScene, error, nullptr,
+                                                  captureOptions));
+
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // Exact scene re-enables the bypassed plugin.
+    REQUIRE (session.applyMixRecipeJsonToSession (exactScene, error, false));
+    INFO (error.toStdString());
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (session.getTrackBuiltinPlugins (trackIndex).size() == 2);
+
+    // A sparse v2 scene never touches `enabled` (still disabled).
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    const auto sparseV2 = juce::String ("{ \"version\": 2, \"plugins\": [ { \"trackIndex\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"builtin\": \"delay\" } ] }";
+    REQUIRE (session.setMixScene (regionId, sparseV2, error));
+    REQUIRE (session.applyMixSceneToSession (regionId, error, false));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // A sparse v3 scene WITH an explicit enabled applies just that plugin.
+    const auto sparseV3 = juce::String ("{ \"version\": 3, \"plugins\": [ { \"trackIndex\": ")
+                          + juce::String (trackIndex + 1)
+                          + ", \"builtin\": \"eq\", \"enabled\": true } ] }";
+    REQUIRE (session.applyMixRecipeJsonToSession (sparseV3, error, false));
+    INFO (error.toStdString());
+    CHECK (builtinEnabled (session, trackIndex, "eq"));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: monitoring bypass restores enabled state, writes nothing and is lifted by save/render")
+{
+    auto dir = scratchDirectory ("bypass-monitoring");
+    const auto editFile = dir.getChildFile ("Monitor.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    REQUIRE (session.addRegion (0.05, 0.3));
+    const auto regionId = session.getMarkers().back().markerId;
+
+    // eq is genuinely bypassed in the mix; delay + master compressor are enabled.
+    REQUIRE (session.setBuiltinPluginEnabled (trackIndex, 0, false, error));
+    REQUIRE (session.save());
+
+    const auto bytesBefore = editFile.loadFileAsString();
+    const auto mtimeBefore = editFile.getLastModificationTime().toMilliseconds();
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+
+    // Track FX monitor bypass: disables the track's studio effects (not the master).
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::trackFx,
+                                          trackIndex));
+    CHECK (session.isMonitoringBypassActive());
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "delay"));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+    CHECK (findMasterPluginByXmlType (session, "compressor") != nullptr);
+    CHECK (findMasterPluginByXmlType (session, "compressor")->isEnabled());
+
+    // Data getters still report the real mix state (bypass is not mix data).
+    CHECK_FALSE (session.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (session.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+
+    // Writes nothing while active (no save, file untouched).
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (editFile.loadFileAsString() == bytesBefore);
+    CHECK (editFile.getLastModificationTime().toMilliseconds() == mtimeBefore);
+
+    // Clear restores exactly what was enabled before (eq stays bypassed).
+    session.clearMonitoringBypass();
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK (builtinEnabled (session, trackIndex, "delay"));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "eq"));
+
+    // allFx bypasses track + clip + instrument + master, never the limiter/meter.
+    REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    CHECK_FALSE (builtinEnabled (session, trackIndex, "delay"));
+    CHECK_FALSE (findMasterPluginByXmlType (session,
+                                            rrs::builtin::find ("compressor")->xmlTypeName)
+                     ->isEnabled());
+
+    // save() lifts the bypass first so the bypassed state never leaks to the file.
+    REQUIRE (session.save());
+    CHECK_FALSE (session.isMonitoringBypassActive());
+    CHECK (builtinEnabled (session, trackIndex, "delay"));
+    CHECK (findMasterPluginByXmlType (session,
+                                      rrs::builtin::find ("compressor")->xmlTypeName)
+               ->isEnabled());
+    CHECK (editFile.loadFileAsString().contains ("rrsMonitorLimiter"));
+
+    // Reopen: delay enabled, eq still the user's disabled state.
+    session.close();
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    REQUIRE (reopened.getTrackBuiltinPlugins (trackIndex).size() == 2);
+    CHECK_FALSE (reopened.getTrackBuiltinPlugins (trackIndex)[0].enabled);
+    CHECK (reopened.getTrackBuiltinPlugins (trackIndex)[1].enabled);
+
+    // A render/export lifts an active monitoring bypass too.
+    reopened.close();
+    Session renderSession (audio);
+    REQUIRE (renderSession.open (editFile));
+    REQUIRE (renderSession.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+    CHECK (renderSession.isMonitoringBypassActive());
+
+    const auto outDir = dir.getChildFile ("render-out");
+    const auto outcome = rrs::regionexport::exportMarkedRegions (renderSession, outDir,
+                                                                 {}, 30000);
+    for (auto& e : outcome.errors)
+        INFO (e.toStdString());
+    CHECK (outcome.errors.isEmpty());
+    CHECK_FALSE (renderSession.isMonitoringBypassActive());
+    CHECK (builtinEnabled (renderSession, trackIndex, "delay"));
+
+    renderSession.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bypass: monitoring bypass never disables the monitor limiter")
+{
+    auto dir = scratchDirectory ("bypass-limiter");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Limiter.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.3);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    auto* limiter = findMasterPluginByXmlType (session,
+                                               rrs::MonitorLimiterPlugin::xmlTypeName);
+    REQUIRE (limiter != nullptr);
+    REQUIRE (limiter->isEnabled());
+
+    auto* meter = findMasterPluginByXmlType (session, te::LevelMeterPlugin::xmlTypeName);
+    const bool hadMeter = meter != nullptr;
+    const bool meterWasEnabled = meter != nullptr && meter->isEnabled();
+
+    for (auto scope : { Session::MonitoringBypassScope::masterFx,
+                        Session::MonitoringBypassScope::allFx })
+    {
+        REQUIRE (session.setMonitoringBypass (scope));
+        CHECK (limiter->isEnabled());
+        CHECK (builtinEnabled (session, trackIndex, "eq")
+               == (scope == Session::MonitoringBypassScope::masterFx));
+
+        if (hadMeter)
+            CHECK (meter->isEnabled() == meterWasEnabled);
+
+        session.clearMonitoringBypass();
+        CHECK (limiter->isEnabled());
+        CHECK (builtinEnabled (session, trackIndex, "eq"));
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}

@@ -224,6 +224,7 @@ namespace rrs::fxwin
     {
         juce::String typeId;
         juce::String displayName;
+        bool enabled = true;   ///< P1-4: false = bypassed (`Plugin::isEnabled()`)
     };
 
     struct ExternalRef
@@ -232,6 +233,7 @@ namespace rrs::fxwin
         juce::String name;
         juce::String format;
         bool missing = false;
+        bool enabled = true;   ///< P1-4: false = bypassed
     };
 
     struct ChainEntry
@@ -243,6 +245,7 @@ namespace rrs::fxwin
         juce::String label;
         juce::String badge;
         juce::String format;    ///< hosted plugin format (empty for built-in)
+        bool enabled = true;    ///< P1-4: false = bypassed (dimmed row)
     };
 
     /** Engine order: all built-ins first, then hosted plugins. */
@@ -260,6 +263,7 @@ namespace rrs::fxwin
             e.typeId = b.typeId;
             e.label = b.displayName.isNotEmpty() ? b.displayName : b.typeId;
             e.badge = tr (TextKey::Fx_BadgeBuiltIn);
+            e.enabled = b.enabled;
             entries.push_back (std::move (e));
         }
 
@@ -272,6 +276,7 @@ namespace rrs::fxwin
             e.format = x.format;
             e.label = externalLabel (x.vendor, x.name);
             e.badge = externalBadge (x.format, x.missing);
+            e.enabled = x.enabled;
             entries.push_back (std::move (e));
         }
 

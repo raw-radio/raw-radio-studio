@@ -1615,6 +1615,54 @@ namespace rrs
                                             juce::String& error, bool joinGesture = false,
                                             bool persist = true);
 
+        //==============================================================================
+        // P1-4: per-plugin bypass (`enabled`) + transient monitoring bypass (A/B).
+        //
+        // Per-plugin: `te::Plugin::setEnabled` (engine flag, undo-able, persisted in
+        // the Edit + captured as `enabled` in v3 scenes/recipes). Equal value is a
+        // no-op; `persist = false` skips save + change message; a plugin that cannot
+        // be disabled (`canBeDisabled() == false`) is refused with `error`.
+        bool setPluginEnabled (int trackIndex, int pluginIndex, bool shouldBeEnabled,
+                               juce::String& error, bool persist = true);
+        bool setBuiltinPluginEnabled (int trackIndex, int builtinIndex, bool shouldBeEnabled,
+                                      juce::String& error, bool persist = true);
+        bool setMasterPluginEnabled (int pluginIndex, bool shouldBeEnabled,
+                                     juce::String& error, bool persist = true);
+        bool setMasterBuiltinPluginEnabled (int builtinIndex, bool shouldBeEnabled,
+                                            juce::String& error, bool persist = true);
+        bool setClipPluginEnabled (int trackIndex, int clipIndex, int pluginIndex,
+                                   bool shouldBeEnabled, juce::String& error,
+                                   bool persist = true);
+        bool setClipBuiltinPluginEnabled (int trackIndex, int clipIndex, int builtinIndex,
+                                          bool shouldBeEnabled, juce::String& error,
+                                          bool persist = true);
+
+        enum class MonitoringBypassScope
+        {
+            none,
+            trackFx,          ///< the track's effect chain + its audio clips' plugins
+            trackInstrument,  ///< the MIDI track's instrument
+            masterFx,         ///< the master chain (never the monitor limiter or meter)
+            allFx             ///< every track's FX/instrument/clips + master FX
+        };
+
+        /** Transient A/B bypass: disables the plugins in `scope` WITHOUT undo, save,
+            project/scene data or touching `rrsMonitorLimiter` / `LevelMeterPlugin`.
+            Calling it again replaces the previous bypass; `clearMonitoringBypass()`
+            restores every plugin it disabled. Never written to the Edit: `save()`,
+            render/export and `close()` lift the bypass first. */
+        bool setMonitoringBypass (MonitoringBypassScope scope, int trackIndex = -1);
+        void clearMonitoringBypass();
+        bool isMonitoringBypassActive() const noexcept { return monitoringBypassActive; }
+        MonitoringBypassScope getMonitoringBypassScope() const noexcept
+        {
+            return monitoringBypassScope;
+        }
+        int getMonitoringBypassTrackIndex() const noexcept
+        {
+            return monitoringBypassTrackIndex;
+        }
+
         /** Opens one undo transaction for a slider drag on a clip built-in: subsequent
             `setClipBuiltinPluginParameter(..., joinGesture = true)` calls record into it
             without saving, and `endClipBuiltinPluginParameterGesture()` writes once. */
@@ -2369,6 +2417,22 @@ namespace rrs
 
         /** Sticky reason of a deferred save that failed while a session was replaced. */
         juce::String pendingSaveError;
+
+        /** Shared per-plugin enabled setter (undo transaction name, no-op equal,
+            persist flag, `canBeDisabled()` refusal). */
+        bool setPluginEnabledInternal (tracktion::Plugin* plugin, bool shouldBeEnabled,
+                                       const juce::String& transactionName, bool persist,
+                                       juce::String& error);
+
+        /** The plugin's DATA enabled state: while a transient monitoring bypass holds
+            the plugin disabled its original enabled (true) is reported, so captures/
+            scenes/UI never see the temporary bypass as real mix data. */
+        bool isPluginEnabledForData (const tracktion::Plugin& plugin) const;
+
+        bool monitoringBypassActive = false;
+        MonitoringBypassScope monitoringBypassScope = MonitoringBypassScope::none;
+        int monitoringBypassTrackIndex = -1;
+        std::vector<tracktion::EditItemID> monitoringBypassIds;
 
         /** Commits a structural change: restart playback + save + change message when
             writes are not suppressed; under `ScopedWriteSuppression` it only records

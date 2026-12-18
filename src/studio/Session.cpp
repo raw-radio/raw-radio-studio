@@ -441,6 +441,9 @@ namespace rrs
     {
         stopTimer();
 
+        if (edit != nullptr && monitoringBypassActive)
+            clearMonitoringBypass();
+
         audio.deviceManager().deviceManager.removeChangeListener (this);
 
         if (inputTap != nullptr)
@@ -7509,7 +7512,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName, external->isEnabled() });
+                                     external->desc.pluginFormatName, isPluginEnabledForData (*external) });
 
         return plugins;
     }
@@ -7535,7 +7538,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName, external->isEnabled() });
+                                     external->desc.pluginFormatName, isPluginEnabledForData (*external) });
         }
 
         return plugins;
@@ -7957,7 +7960,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size(), plugin->isEnabled() });
+                                      (int) builtins.size(), isPluginEnabledForData (*plugin) });
         }
 
         return builtins;
@@ -8254,7 +8257,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size(), plugin->isEnabled() });
+                                      (int) builtins.size(), isPluginEnabledForData (*plugin) });
         }
 
         return builtins;
@@ -8504,7 +8507,7 @@ namespace rrs
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
                 plugins.push_back ({ external->desc.manufacturerName, external->desc.name,
                                      (int) plugins.size(), externalMissing (*external),
-                                     external->desc.pluginFormatName, external->isEnabled() });
+                                     external->desc.pluginFormatName, isPluginEnabledForData (*external) });
 
         return plugins;
     }
@@ -9048,7 +9051,7 @@ namespace rrs
 
             if (const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType()))
                 builtins.push_back ({ type->typeId, plugin->getPluginType(),
-                                      (int) builtins.size(), plugin->isEnabled() });
+                                      (int) builtins.size(), isPluginEnabledForData (*plugin) });
         }
 
         return builtins;
@@ -9226,6 +9229,345 @@ namespace rrs
         clipBuiltinGestureDirty = false;
         save();
         notifyChanged();
+    }
+
+    bool Session::isPluginEnabledForData (const tracktion::Plugin& plugin) const
+    {
+        for (auto& id : monitoringBypassIds)
+            if (id == plugin.itemID)
+                return true;
+
+        return plugin.isEnabled();
+    }
+
+    bool Session::setPluginEnabledInternal (tracktion::Plugin* plugin, bool shouldBeEnabled,
+                                            const juce::String& transactionName, bool persist,
+                                            juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr || plugin == nullptr)
+        {
+            error = lastError = "No such plugin.";
+            return false;
+        }
+
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
+        if (plugin->isEnabled() == shouldBeEnabled)
+        {
+            clearLastError();
+            return true;   // equal value: no undo step, no save, no change
+        }
+
+        if (! shouldBeEnabled && ! plugin->canBeDisabled())
+        {
+            error = lastError = "This plugin cannot be disabled.";
+            return false;
+        }
+
+        edit->getUndoManager().beginNewTransaction (transactionName);
+        plugin->setEnabled (shouldBeEnabled);
+
+        if (plugin->isEnabled() != shouldBeEnabled)
+        {
+            error = lastError = "The plugin refused the bypass change.";
+            return false;
+        }
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::setPluginEnabled (int trackIndex, int pluginIndex, bool shouldBeEnabled,
+                                    juce::String& error, bool persist)
+    {
+        auto* track = getTrack (trackIndex);
+        auto* external = track != nullptr ? externalPluginAt (*track, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = lastError = "No such plugin.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (external, shouldBeEnabled, "Bypass plugin", persist,
+                                         error);
+    }
+
+    bool Session::setBuiltinPluginEnabled (int trackIndex, int builtinIndex,
+                                           bool shouldBeEnabled, juce::String& error,
+                                           bool persist)
+    {
+        auto* track = getTrack (trackIndex);
+        auto* plugin = track != nullptr ? builtinEffectAt (*track, builtinIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such built-in effect.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled, "Bypass built-in effect",
+                                         persist, error);
+    }
+
+    bool Session::setMasterPluginEnabled (int pluginIndex, bool shouldBeEnabled,
+                                          juce::String& error, bool persist)
+    {
+        auto* plugin = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled, "Bypass master plugin",
+                                         persist, error);
+    }
+
+    bool Session::setMasterBuiltinPluginEnabled (int builtinIndex, bool shouldBeEnabled,
+                                                 juce::String& error, bool persist)
+    {
+        auto* plugin = edit != nullptr
+                           ? builtinEffectInList (edit->getMasterPluginList(), builtinIndex)
+                           : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled,
+                                         "Bypass master built-in effect", persist, error);
+    }
+
+    bool Session::setClipPluginEnabled (int trackIndex, int clipIndex, int pluginIndex,
+                                        bool shouldBeEnabled, juce::String& error,
+                                        bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* external = clip != nullptr ? clipExternalPluginAt (*clip, pluginIndex) : nullptr;
+
+        if (external == nullptr)
+        {
+            error = lastError = "No such clip plugin.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (external, shouldBeEnabled, "Bypass clip plugin",
+                                         persist, error);
+    }
+
+    bool Session::setClipBuiltinPluginEnabled (int trackIndex, int clipIndex,
+                                               int builtinIndex, bool shouldBeEnabled,
+                                               juce::String& error, bool persist)
+    {
+        auto* clip = audioClipAt (trackIndex, clipIndex);
+        auto* list = clip != nullptr ? clip->getPluginList() : nullptr;
+        auto* plugin = list != nullptr ? builtinEffectInList (*list, builtinIndex) : nullptr;
+
+        if (plugin == nullptr)
+        {
+            error = lastError = "No such clip built-in effect.";
+            return false;
+        }
+
+        return setPluginEnabledInternal (plugin, shouldBeEnabled,
+                                         "Bypass clip built-in effect", persist, error);
+    }
+
+    bool Session::setMonitoringBypass (MonitoringBypassScope scope, int trackIndex)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "No open session.";
+            return false;
+        }
+
+        clearMonitoringBypass();
+
+        if (scope == MonitoringBypassScope::none)
+            return true;
+
+        monitoringBypassTrackIndex = trackIndex;
+
+        if ((scope == MonitoringBypassScope::trackFx
+             || scope == MonitoringBypassScope::trackInstrument)
+            && (trackIndex < 0 || trackIndex >= getNumAudioTracks()))
+        {
+            lastError = "No such track.";
+            return false;
+        }
+
+        std::vector<te::Plugin*> targets;
+
+        auto addPlugin = [&] (te::Plugin* plugin)
+        {
+            if (plugin == nullptr || targets.end() != std::find (targets.begin(), targets.end(), plugin))
+                return;
+
+            const auto type = plugin->getPluginType();
+
+            if (type == MonitorLimiterPlugin::xmlTypeName
+                || type == te::LevelMeterPlugin::xmlTypeName)
+                return;
+
+            if (! plugin->canBeDisabled() || ! plugin->isEnabled())
+                return;
+
+            targets.push_back (plugin);
+        };
+
+        auto addClipFx = [&] (int track, te::AudioClipBase& clip)
+        {
+            juce::ignoreUnused (track);
+            auto* list = clip.getPluginList();
+
+            if (list == nullptr)
+                return;
+
+            for (auto* plugin : *list)
+                if (plugin != nullptr
+                    && (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
+                        || rrs::builtin::findByXmlTypeName (plugin->getPluginType()) != nullptr))
+                    addPlugin (plugin);
+        };
+
+        auto addTrackFx = [&] (int trackIndexToScan)
+        {
+            auto* track = getTrack (trackIndexToScan);
+
+            if (track == nullptr)
+                return;
+
+            for (auto* plugin : track->pluginList)
+                if (plugin != nullptr
+                    && (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
+                        || rrs::builtin::findByXmlTypeName (plugin->getPluginType()) != nullptr))
+                    addPlugin (plugin);
+
+            for (auto& clipInfo : getClips (trackIndexToScan))
+                if (auto* audioClip = audioClipAt (trackIndexToScan, clipInfo.clipIndex))
+                    addClipFx (trackIndexToScan, *audioClip);
+        };
+
+        auto addInstrument = [&] (int trackIndexToScan)
+        {
+            auto* track = getTrack (trackIndexToScan);
+
+            if (track == nullptr)
+                return;
+
+            for (auto* plugin : track->pluginList)
+                if (plugin != nullptr && plugin->isSynth())
+                    addPlugin (plugin);
+        };
+
+        auto addMasterFx = [&] ()
+        {
+            for (auto* plugin : edit->getMasterPluginList())
+            {
+                if (plugin == nullptr)
+                    continue;
+
+                const auto type = plugin->getPluginType();
+
+                if (type == MonitorLimiterPlugin::xmlTypeName
+                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    continue;
+
+                if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
+                    || rrs::builtin::findByXmlTypeName (type) != nullptr)
+                    addPlugin (plugin);
+            }
+        };
+
+        switch (scope)
+        {
+            case MonitoringBypassScope::none:
+                break;
+            case MonitoringBypassScope::trackFx:
+                addTrackFx (trackIndex);
+                break;
+            case MonitoringBypassScope::trackInstrument:
+                addInstrument (trackIndex);
+                break;
+            case MonitoringBypassScope::masterFx:
+                addMasterFx();
+                break;
+            case MonitoringBypassScope::allFx:
+                for (int t = 0; t < getNumAudioTracks(); ++t)
+                {
+                    addTrackFx (t);
+                    addInstrument (t);
+                }
+
+                addMasterFx();
+                break;
+        }
+
+        // Disable WITHOUT undo/save: a direct ValueTree property write (nullptr
+        // UndoManager) so a monitoring A/B never becomes a mix edit.
+        monitoringBypassScope = scope;
+        monitoringBypassTrackIndex = (scope == MonitoringBypassScope::trackFx
+                                      || scope == MonitoringBypassScope::trackInstrument)
+                                         ? trackIndex
+                                         : -1;
+
+        for (auto* plugin : targets)
+        {
+            monitoringBypassIds.push_back (plugin->itemID);
+            plugin->state.setProperty (te::IDs::enabled, false, nullptr);
+        }
+
+        monitoringBypassActive = true;
+
+        if (! targets.empty() && edit != nullptr)
+            edit->restartPlayback();
+
+        notifyChanged();
+        return true;
+    }
+
+    void Session::clearMonitoringBypass()
+    {
+        const bool wasActive = monitoringBypassActive;
+        monitoringBypassActive = false;
+        monitoringBypassScope = MonitoringBypassScope::none;
+        monitoringBypassTrackIndex = -1;
+
+        if (edit != nullptr && ! monitoringBypassIds.empty())
+        {
+            for (auto* plugin : te::getAllPlugins (*edit, true))
+            {
+                if (plugin == nullptr)
+                    continue;
+
+                for (auto& id : monitoringBypassIds)
+                    if (plugin->itemID == id)
+                    {
+                        plugin->state.setProperty (te::IDs::enabled, true, nullptr);
+                        break;
+                    }
+            }
+
+            edit->restartPlayback();
+        }
+
+        monitoringBypassIds.clear();
+
+        if (wasActive)
+            notifyChanged();
     }
 
     bool Session::setClipBuiltinPluginParameter (int trackIndex, int clipIndex,
@@ -11043,6 +11385,11 @@ namespace rrs
 
     bool Session::save()
     {
+        // A transient monitoring bypass must never leak into the project: lift it
+        // (restoring the real `enabled` values) before the Edit is serialised.
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
         return saveInternal (/*warnOfFailure*/ true);
     }
 
@@ -11085,6 +11432,9 @@ namespace rrs
     {
         if (edit == nullptr)
             return false;
+
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
 
         if (! file.getParentDirectory().createDirectory())
         {
@@ -11136,6 +11486,11 @@ namespace rrs
     //==============================================================================
     void Session::close()
     {
+        if (monitoringBypassActive)
+            clearMonitoringBypass();
+
+        monitoringBypassIds.clear();
+
         // Hardware monitoring is a *device-level* setting (WaveInputDevice), not
         // part of the Edit, so it would survive the teardown below and leave the
         // microphone live-monitored in the "No session" state (feedback risk).

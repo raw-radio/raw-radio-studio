@@ -818,6 +818,8 @@ namespace
             return 1;
         }
 
+        session.clearMonitoringBypass();
+
         struct State
         {
             std::atomic<bool> finished { false };
@@ -1280,6 +1282,9 @@ namespace
             // something went wrong.
             // Full-session render first, then the marked regions (both may be asked
             // for in one run; the session export runs with the same mastering options).
+            // A transient monitoring bypass is listening-only: never in a render.
+            session.clearMonitoringBypass();
+
             if (request.exportSessionFile != juce::File())
             {
                 const auto sessionResult = renderSessionHeadless (session, request.exportSessionFile,

@@ -733,6 +733,14 @@ namespace rrs::detail
             case TextKey::Main_ScaleLinear: return "Шкала: линейная";
             case TextKey::Main_ScaleDb: return "Шкала: dB (восприятие)";
             case TextKey::Main_NormalisePeaks: return "Нормализовать пики (только вид)";
+            case TextKey::Fx_BypassButton: return "Обход";
+            case TextKey::Fx_EnableButton: return "Включить";
+            case TextKey::Fx_BypassedBadge: return "ОБХ";
+            case TextKey::Fx_BypassTip: return "Переключить обход выбранного плагина (с отменой)";
+            case TextKey::Fx_BypassStatus: return "Обход переключен: {name}";
+            case TextKey::Mixer_FxBypassChip: return "ОБХОД FX";
+            case TextKey::Mixer_MonitorBypassTip: return "Отключить все эффекты для прослушивания (не в рендере)";
+            case TextKey::Mixer_MonitorBypassBanner: return "ОБХОД МОНИТОРИНГА - не в рендере";
         }
 
         return "";

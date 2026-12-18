@@ -284,6 +284,9 @@ namespace rrs::regionexport
         if (plans.empty())
             return outcome;
 
+        // A transient monitoring bypass (A/B) is never part of a render.
+        session.clearMonitoringBypass();
+
         // The offline renderer frees the live playback context (and with it input
         // monitoring) and never rebuilds it; capture once for the whole batch and
         // restore it at the end. Solo is a LISTENING aid, so it is bypassed for the

@@ -135,6 +135,11 @@ namespace rrs::mixrecipe
             return outcome;
         }
 
+        // A transient monitoring bypass is not mix data: lift it before resolving or
+        // applying a recipe/scene so the edit's real enabled state is what is compared.
+        if (session.isMonitoringBypassActive())
+            session.clearMonitoringBypass();
+
         // Normalise implicit (unspecified) ordinals sequentially per scope; a copy
         // keeps the caller's const recipe untouched and `specified` stays false.
         Recipe recipe = recipeIn;
@@ -182,6 +187,7 @@ namespace rrs::mixrecipe
         std::vector<PluginPlan> pluginPlans;
         std::set<juce::String> seenExternalSlots;
         bool clipBuiltinChanged = false;
+        bool enabledChanged = false;
 
         // P1-3 exact chain reconciliation (read-only phase-1 plan + phase-2 apply).
         struct ExactDesired
@@ -1492,6 +1498,44 @@ namespace rrs::mixrecipe
                             outcome.errors.add ("error: " + desired.plan->where
                                                 + ".params: " + error);
                     }
+
+                    // P1-4: exact snapshots treat an absent `enabled` as enabled, so a
+                    // scene re-enables a plugin an earlier scene bypassed.
+                    const auto targetEnabled = desired.plan->reference.enabled.value_or (true);
+                    bool currentEnabled = true;
+
+                    for (auto& info : currentBuiltins)
+                        if (info.pluginIndex == actualIndex)
+                        {
+                            currentEnabled = info.enabled;
+                            break;
+                        }
+
+                    if (currentEnabled != targetEnabled)
+                    {
+                        juce::String error;
+                        bool ok = false;
+
+                        if (scope.kind == ExactScope::Kind::master)
+                            ok = session.setMasterBuiltinPluginEnabled (actualIndex,
+                                                                        targetEnabled,
+                                                                        error, false);
+                        else if (scope.kind == ExactScope::Kind::clip)
+                            ok = session.setClipBuiltinPluginEnabled (trackIndex, clipIndex,
+                                                                      actualIndex,
+                                                                      targetEnabled, error,
+                                                                      false);
+                        else
+                            ok = session.setBuiltinPluginEnabled (trackIndex, actualIndex,
+                                                                  targetEnabled, error,
+                                                                  false);
+
+                        if (! ok)
+                            outcome.warnings.add ("warning: " + desired.plan->where
+                                                  + ": could not set enabled: " + error);
+                        else
+                            enabledChanged = true;
+                    }
                 }
 
                 // Externals: consume the current list in recipe order (prefer exact
@@ -1522,56 +1566,90 @@ namespace rrs::mixrecipe
                     externalUsed[(size_t) found] = true;
                     const auto actualIndex = currentExternals[(size_t) found].index;
 
-                    if (! desired.plan->hasState || desired.plan->skipState)
-                        continue;
+                    if (desired.plan->hasState && ! desired.plan->skipState)
+                    {
+                        juce::MemoryBlock currentState;
+                        bool haveCurrent = false;
+                        juce::String readError;
 
-                    juce::MemoryBlock currentState;
-                    bool haveCurrent = false;
-                    juce::String readError;
-
-                    if (scope.kind == ExactScope::Kind::master)
-                        haveCurrent = session.getMasterPluginState (actualIndex,
-                                                                     currentState,
-                                                                     readError);
-                    else if (scope.kind == ExactScope::Kind::clip)
-                        haveCurrent = session.getClipPluginState (trackIndex, clipIndex,
-                                                                   actualIndex,
-                                                                   currentState,
-                                                                   readError);
-                    else
-                        haveCurrent = session.getExternalPluginState (trackIndex,
+                        if (scope.kind == ExactScope::Kind::master)
+                            haveCurrent = session.getMasterPluginState (actualIndex,
+                                                                         currentState,
+                                                                         readError);
+                        else if (scope.kind == ExactScope::Kind::clip)
+                            haveCurrent = session.getClipPluginState (trackIndex,
+                                                                       clipIndex,
                                                                        actualIndex,
                                                                        currentState,
                                                                        readError);
+                        else
+                            haveCurrent = session.getExternalPluginState (trackIndex,
+                                                                           actualIndex,
+                                                                           currentState,
+                                                                           readError);
 
-                    if (haveCurrent && sameBlock (currentState,
-                                                  desired.plan->stateBytes))
-                        continue;
+                        if (! haveCurrent
+                            || ! sameBlock (currentState, desired.plan->stateBytes))
+                        {
+                            juce::String error;
+                            bool stateApplied = false;
 
-                    juce::String error;
-                    bool stateApplied = false;
+                            if (scope.kind == ExactScope::Kind::master)
+                                stateApplied = session.setMasterPluginState (
+                                    actualIndex, desired.plan->stateBytes, error, false);
+                            else if (scope.kind == ExactScope::Kind::clip)
+                                stateApplied = session.setClipPluginState (
+                                    trackIndex, clipIndex, actualIndex,
+                                    desired.plan->stateBytes, error, false);
+                            else
+                                stateApplied = session.setExternalPluginState (
+                                    trackIndex, actualIndex, desired.plan->stateBytes,
+                                    error, false);
 
-                    if (scope.kind == ExactScope::Kind::master)
-                        stateApplied = session.setMasterPluginState (
-                            actualIndex, desired.plan->stateBytes, error, false);
-                    else if (scope.kind == ExactScope::Kind::clip)
-                        stateApplied = session.setClipPluginState (
-                            trackIndex, clipIndex, actualIndex, desired.plan->stateBytes,
-                            error, false);
-                    else
-                        stateApplied = session.setExternalPluginState (
-                            trackIndex, actualIndex, desired.plan->stateBytes, error,
-                            false);
-
-                    if (! stateApplied)
-                    {
-                        (ref.optional ? outcome.warnings : outcome.errors)
-                            .add ((ref.optional ? "warning: " : "error: ")
-                                  + desired.plan->where + ".state: " + error);
-                        continue;
+                            if (! stateApplied)
+                            {
+                                (ref.optional ? outcome.warnings : outcome.errors)
+                                    .add ((ref.optional ? "warning: " : "error: ")
+                                          + desired.plan->where + ".state: " + error);
+                            }
+                            else
+                            {
+                                ++outcome.externalStates;
+                            }
+                        }
                     }
 
-                    ++outcome.externalStates;
+                    // P1-4 enabled (exact: absent = true; re-enables a bypassed plugin).
+                    {
+                        const auto targetEnabled = ref.enabled.value_or (true);
+                        const bool currentEnabled = currentExternals[(size_t) found].enabled;
+
+                        if (currentEnabled != targetEnabled)
+                        {
+                            juce::String error;
+                            bool ok = false;
+
+                            if (scope.kind == ExactScope::Kind::master)
+                                ok = session.setMasterPluginEnabled (actualIndex,
+                                                                     targetEnabled, error,
+                                                                     false);
+                            else if (scope.kind == ExactScope::Kind::clip)
+                                ok = session.setClipPluginEnabled (trackIndex, clipIndex,
+                                                                   actualIndex,
+                                                                   targetEnabled, error,
+                                                                   false);
+                            else
+                                ok = session.setPluginEnabled (trackIndex, actualIndex,
+                                                               targetEnabled, error, false);
+
+                            if (! ok)
+                                outcome.warnings.add ("warning: " + desired.plan->where
+                                                      + ": could not set enabled: "
+                                                      + error);
+                            else
+                                enabledChanged = true;
+                        }
+                    }
                 }
             }
         }
@@ -2158,6 +2236,146 @@ namespace rrs::mixrecipe
             ++outcome.externalStates;
         }
 
+        // --- sparse per-plugin `enabled` (v3 recipes without pluginsExact) ----------
+        // Absent `enabled` = "do not touch" in a sparse recipe (v1/v2 never carry it);
+        // an explicit true/false is applied to the matching existing/inserted plugin.
+        if (! recipe.pluginsExact)
+        {
+            for (auto& plan : pluginPlans)
+            {
+                if (! plan.reference.enabled.has_value())
+                    continue;
+
+                const bool targetEnabled = *plan.reference.enabled;
+
+                if (plan.reference.isBuiltin())
+                {
+                    std::vector<Session::BuiltinPluginInfo> current;
+                    int trackIndex = plan.trackIndex;
+                    int clipIndex = -1;
+
+                    if (plan.target == PluginPlan::Target::master)
+                        current = session.getMasterBuiltinPlugins();
+                    else if (plan.target == PluginPlan::Target::clip)
+                    {
+                        clipIndex = session.findClipIndexById (plan.trackIndex,
+                                                               plan.clipId);
+                        if (clipIndex >= 0)
+                            current = session.getClipBuiltinPlugins (plan.trackIndex,
+                                                                     clipIndex);
+                    }
+                    else if (plan.target == PluginPlan::Target::busReturn)
+                    {
+                        const auto& bus = recipe.buses[(size_t) plan.busIndex];
+                        const auto cue = findBus (session, bus.name);
+                        trackIndex = cue >= 0 ? session.getCueMix (cue).returnTrackIndex
+                                              : -1;
+                        if (trackIndex >= 0)
+                            current = session.getTrackBuiltinPlugins (trackIndex);
+                    }
+                    else
+                        current = session.getTrackBuiltinPlugins (trackIndex);
+
+                    const Session::BuiltinPluginInfo* match = nullptr;
+
+                    for (auto& info : current)
+                        if (info.typeId == plan.reference.builtin)
+                        {
+                            match = &info;
+                            break;
+                        }
+
+                    if (match == nullptr || match->enabled == targetEnabled)
+                        continue;
+
+                    juce::String error;
+                    bool ok = false;
+
+                    if (plan.target == PluginPlan::Target::master)
+                        ok = session.setMasterBuiltinPluginEnabled (
+                            match->pluginIndex, targetEnabled, error, false);
+                    else if (plan.target == PluginPlan::Target::clip)
+                        ok = session.setClipBuiltinPluginEnabled (
+                            plan.trackIndex, clipIndex, match->pluginIndex, targetEnabled,
+                            error, false);
+                    else if (trackIndex >= 0)
+                        ok = session.setBuiltinPluginEnabled (
+                            trackIndex, match->pluginIndex, targetEnabled, error, false);
+
+                    if (! ok)
+                        (plan.reference.optional ? outcome.warnings : outcome.errors)
+                            .add ((plan.reference.optional ? "warning: " : "error: ")
+                                  + plan.where + ".enabled: " + error);
+                    else
+                        enabledChanged = true;
+
+                    continue;
+                }
+
+                const auto identities = scopeIdentities (plan);
+                int match = findExternalExact (identities, plan.reference);
+
+                if (match < 0)
+                    match = findExternalIdentity (identities, plan.reference);
+
+                if (match < 0)
+                    continue;
+
+                bool currentEnabled = true;
+
+                for (auto& identity : identities)
+                    if (identity.index == match)
+                    {
+                        currentEnabled = identity.enabled;
+                        break;
+                    }
+
+                if (currentEnabled == targetEnabled)
+                    continue;
+
+                juce::String error;
+                bool ok = false;
+
+                if (plan.target == PluginPlan::Target::master)
+                    ok = session.setMasterPluginEnabled (match, targetEnabled, error,
+                                                         false);
+                else if (plan.target == PluginPlan::Target::clip)
+                {
+                    const auto clipIndex = session.findClipIndexById (plan.trackIndex,
+                                                                      plan.clipId);
+
+                    if (clipIndex >= 0)
+                        ok = session.setClipPluginEnabled (plan.trackIndex, clipIndex,
+                                                           match, targetEnabled, error,
+                                                           false);
+                }
+                else if (plan.target == PluginPlan::Target::busReturn)
+                {
+                    const auto& bus = recipe.buses[(size_t) plan.busIndex];
+                    const auto cue = findBus (session, bus.name);
+                    const auto trackIndex = cue >= 0
+                                                ? session.getCueMix (cue).returnTrackIndex
+                                                : -1;
+
+                    if (trackIndex >= 0)
+                        ok = session.setPluginEnabled (trackIndex, match, targetEnabled,
+                                                       error, false);
+                }
+                else
+                {
+                    ok = session.setPluginEnabled (plan.trackIndex, match, targetEnabled,
+                                                   error, false);
+                }
+
+                if (! ok)
+                    (plan.reference.optional ? outcome.warnings : outcome.errors)
+                        .add ((plan.reference.optional ? "warning: " : "error: ")
+                              + plan.where + ".enabled: " + error);
+                else
+                    enabledChanged = true;
+            }
+        }
+
         // --- volume automation (last: a curve rides on the track's volume plugin) ---
         for (int i = 0; i < (int) recipe.automation.size(); ++i)
         {
@@ -2244,7 +2462,8 @@ namespace rrs::mixrecipe
                 const bool convergedExternalOnly = onlyExternalRecipe
                                                    && ! structuralWrite
                                                    && outcome.externalStates == 0
-                                                   && ! clipBuiltinChanged;
+                                                   && ! clipBuiltinChanged
+                                                   && ! enabledChanged;
 
                 if (! convergedExternalOnly)
                 {

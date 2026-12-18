@@ -73,6 +73,7 @@ namespace rrs
             juce::Rectangle<int> input; ///< Track: input-mapping chip (FR-REC-3). Unused on master.
             juce::Rectangle<int> trim;  ///< Track: record trim (FR-REC-4). Input tracks only.
             juce::Rectangle<int> fx;    ///< Track: FX panel chip. Unused on master.
+            juce::Rectangle<int> bypass; ///< Track: transient monitor bypass of all track FX.
             juce::Rectangle<int> meter;
             juce::Rectangle<int> level; ///< Dedicated gain readout row ABOVE the fader (BUG A).
             juce::Rectangle<int> fader;
@@ -103,6 +104,9 @@ namespace rrs
         /** The full-width header strip at the top of the panel (always the same
             rectangle whether collapsed or expanded; clicking it toggles). */
         juce::Rectangle<int> headerBounds() const;
+
+        /** Global "FX BYP" monitoring A/B chip in the mixer header. */
+        juce::Rectangle<int> headerBypassBounds() const;
 
         /** Opens the per-track input-assignment popup (channel + layout, FR-REC-3). */
         void showInputMenu (int trackIndex);

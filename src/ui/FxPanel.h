@@ -213,6 +213,7 @@ namespace rrs
 
         void addBuiltin();
         void removeSelected();
+        void toggleSelectedBypass();
         void openInWindowSelected();
         void bringToFrontSelected();
         void embedSelected();
@@ -297,6 +298,7 @@ namespace rrs
 
         BrandButton addBuiltinButton { tr (TextKey::Fx_AddBuiltinButton), BrandButton::Style::Primary };
         BrandButton addPluginButton { tr (TextKey::Fx_AddPluginButton), BrandButton::Style::Secondary };
+        BrandButton bypassButton { tr (TextKey::Fx_BypassButton), BrandButton::Style::Secondary };
         BrandButton removeButton { tr (TextKey::Common_Remove), BrandButton::Style::Secondary };
         BrandButton closeButton { tr (TextKey::Common_Close), BrandButton::Style::Secondary };
 

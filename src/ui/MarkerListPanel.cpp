@@ -1427,6 +1427,7 @@ constexpr int sceneWidth = 46;
         report (tr (TextKey::Marker_ExportingMultitrack,
                     { { "n", juce::String ((int) tracks.size()) } }));
 
+        session.clearMonitoringBypass();
         const auto outcome = rrs::multitrack::exportRange (session, directory, start, end,
                                                            tracks);
 
@@ -1475,6 +1476,7 @@ constexpr int sceneWidth = 46;
 
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
+        session.clearMonitoringBypass();
         stemsHandle = rrs::StemsExport::start (
             *session.getEdit(), directory,
             [safe, sceneGuard] (bool ok, juce::File resultDirectory, int files,
