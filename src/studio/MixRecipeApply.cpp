@@ -62,9 +62,10 @@ namespace rrs::mixrecipe
         }
 
         // Guard against a repeated scan in one process (e.g. the CLI headless-reopen
-        // pre-scan already populated the list, then `--apply-mix` asks for a scan
-        // again): a non-empty known list means a scan already ran / plugins are known.
-        if (host.getNumKnownPlugins() > 0)
+        // pre-scan already completed, then `--apply-mix` asks for a scan again). Only a
+        // scan that ran to its natural end counts: a non-empty list after a PARTIAL
+        // (timed-out/cancelled) scan must not be mistaken for a completed one.
+        if (host.hasCompletedScan() && host.getNumKnownPlugins() > 0)
         {
             outcome.found = host.getNumKnownPlugins();
             outcome.result = ScanResult::completed;
@@ -198,6 +199,7 @@ namespace rrs::mixrecipe
         std::set<juce::String> seenExternalSlots;
         bool clipBuiltinChanged = false;
         bool enabledChanged = false;
+        bool clipEditsChanged = false;
 
         // P1-3 exact chain reconciliation (read-only phase-1 plan + phase-2 apply).
         struct ExactDesired
@@ -2555,6 +2557,17 @@ namespace rrs::mixrecipe
         // applying the explicit clipEdits[] (otherwise a scene/base without a clip
         // edit would leave the previous scene's gain/pan/offset/pitch sticky). Sparse
         // (non-exact) recipes keep touching only the entries they list.
+        //
+        // Sparse persists=true otherwise runs each clip setter with persist=false and
+        // without a suppression scope: each one would restart playback + emit a change
+        // message (up to 4 per clip) before the final save. A local suppression scope
+        // coalesces them into ONE restart/change at the end of the clip-edit block.
+        std::unique_ptr<Session::ScopedWriteSuppression> clipEditSuppression;
+
+        if (writeSuppression == nullptr
+            && (recipe.pluginsExact || ! clipEditPlans.empty()))
+            clipEditSuppression = std::make_unique<Session::ScopedWriteSuppression> (session);
+
         if (recipe.pluginsExact)
         {
             for (int t = 0; t < numTracks; ++t)
@@ -2565,18 +2578,30 @@ namespace rrs::mixrecipe
                         continue;
 
                     const int clipIndex = clipInfo.clipIndex;
+                    bool clipReset = false;
 
                     if (std::abs (session.getClipGainDb (t, clipIndex)) > 1.0e-5f)
-                        session.setClipGainDb (t, clipIndex, 0.0f, false);
+                        clipReset = session.setClipGainDb (t, clipIndex, 0.0f, false)
+                                    || clipReset;
 
                     if (std::abs (session.getClipPan (t, clipIndex)) > 1.0e-5f)
-                        session.setClipPan (t, clipIndex, 0.0f, false);
+                        clipReset = session.setClipPan (t, clipIndex, 0.0f, false)
+                                    || clipReset;
 
                     if (std::abs (session.getClipOffsetSeconds (t, clipIndex)) > 1.0e-9)
-                        session.setClipOffsetSeconds (t, clipIndex, 0.0, false);
+                        clipReset = session.setClipOffsetSeconds (t, clipIndex, 0.0, false)
+                                    || clipReset;
 
                     if (std::abs (session.getClipPitchSemitones (t, clipIndex)) > 1.0e-5f)
-                        session.setClipPitchSemitones (t, clipIndex, 0.0f, false);
+                        clipReset = session.setClipPitchSemitones (t, clipIndex, 0.0f,
+                                                                   false)
+                                    || clipReset;
+
+                    if (clipReset)
+                    {
+                        ++outcome.clipEdits;
+                        clipEditsChanged = true;
+                    }
                 }
             }
         }
@@ -2630,8 +2655,15 @@ namespace rrs::mixrecipe
                           || changed;
 
             if (changed)
+            {
                 ++outcome.clipEdits;
+                clipEditsChanged = true;
+            }
         }
+
+        // End the local coalescing scope (one change/restart for the whole clip-edit
+        // block) before the single final save below.
+        clipEditSuppression.reset();
 
         // --- volume automation (last: a curve rides on the track's volume plugin) ---
         for (int i = 0; i < (int) recipe.automation.size(); ++i)
@@ -2721,7 +2753,8 @@ namespace rrs::mixrecipe
                                                    && ! structuralWrite
                                                    && outcome.externalStates == 0
                                                    && ! clipBuiltinChanged
-                                                   && ! enabledChanged;
+                                                   && ! enabledChanged
+                                                   && ! clipEditsChanged;
 
                 if (! convergedExternalOnly)
                 {

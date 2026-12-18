@@ -101,9 +101,10 @@ namespace rrs
             behind (and keeps the timeout path deterministic in tests). Never fails the
             run by itself — a miss is the caller's `optional`/required decision.
 
-            P1-5/CLI guard: when the known-plugin list is ALREADY populated (e.g. the
-            headless-reopen pre-scan), no second scan is started; returns
-            `completed` with the current count immediately. */
+            P1-5/CLI guard: when a scan ALREADY completed in this process (e.g. the
+            headless-reopen pre-scan), no second scan is started; returns `completed`
+            with the current count immediately. A merely non-empty list after a
+            partial/timed-out scan does not count. */
         ScanOutcome ensurePluginsScanned (PluginHost& host, bool needed,
                                           int timeoutMs = 30000);
 

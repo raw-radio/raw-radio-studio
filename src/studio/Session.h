@@ -2536,9 +2536,15 @@ namespace rrs
         int monitoringBypassTrackIndex = -1;
         std::vector<tracktion::EditItemID> monitoringBypassIds;
 
-        void clearMonitoringBypassInternal (bool notify);
+        void clearMonitoringBypassInternal (bool notify, bool restartPlayback = true);
         void restoreMonitoringBypassState (const std::vector<tracktion::EditItemID>& ids,
-                                           MonitoringBypassScope scope, int trackIndex);
+                                           MonitoringBypassScope scope, int trackIndex,
+                                           bool restartPlayback = true);
+
+        /** Starts ONE UndoManager transaction unless a composite Session operation
+            (e.g. `applyChainToTrack`) already opened an overriding transaction. */
+        void beginUndoTransaction (const juce::String& transactionName);
+        int undoTransactionOverrideDepth = 0;
 
         /** Runs a project/temp write with any transient monitoring bypass lifted, then
             reinstates the bypass (the same pattern as `withRecordPassMutesLifted`):
@@ -2551,14 +2557,19 @@ namespace rrs
             const auto savedScope = monitoringBypassScope;
             const int savedTrack = monitoringBypassTrackIndex;
 
+            // Do NOT restart the playback graph (twice) and do not let the brief
+            // enabled=true state rebuild the live graph: only the Edit state tree is
+            // serialised lifted, the audio graph stays on the bypassed variant.
             if (wasActive)
-                clearMonitoringBypassInternal (/*notify*/ false);
+                clearMonitoringBypassInternal (/*notify*/ false,
+                                               /*restartPlayback*/ false);
 
             write();
 
             if (wasActive)
             {
-                restoreMonitoringBypassState (savedIds, savedScope, savedTrack);
+                restoreMonitoringBypassState (savedIds, savedScope, savedTrack,
+                                              /*restartPlayback*/ false);
                 notifyChanged();
             }
         }

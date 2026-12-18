@@ -52,6 +52,7 @@ namespace rrs
             return;
 
         scanInvocationCount.fetch_add (1);
+        scanCompleted.store (false, std::memory_order_relaxed);
 
         rescan = rescanExisting;
         completion = std::move (callback);
@@ -112,6 +113,9 @@ namespace rrs
         }
 
         const int found = pm.knownPluginList.getNumTypes() - before;
+
+        if (! threadShouldExit())
+            scanCompleted.store (true, std::memory_order_release);
 
         progress.store (-1.0f);
 

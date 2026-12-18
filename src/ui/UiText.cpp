@@ -740,6 +740,7 @@ namespace rrs::detail
             case TextKey::Mixer_FxBypassChip: return "FX BYP";
             case TextKey::Mixer_MonitorBypassTip: return "Bypass all effects for monitoring (not in render)";
             case TextKey::Mixer_MonitorBypassBanner: return "MONITOR BYPASS - not in render";
+            case TextKey::Mixer_TrackBypassTip: return "Bypass all effects on this track for monitoring (not in render)";
         }
 
         return "";

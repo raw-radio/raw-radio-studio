@@ -310,7 +310,7 @@ namespace rrs
         for (auto& strip : strips)
             if (! strip.bypass.isEmpty()
                 && strip.bypass.contains (getMouseXYRelative()))
-                return tr (TextKey::Mixer_MonitorBypassTip);
+                return tr (TextKey::Mixer_TrackBypassTip);
 
         return {};
     }

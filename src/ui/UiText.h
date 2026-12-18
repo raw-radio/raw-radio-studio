@@ -736,7 +736,8 @@
     X(Fx_BypassStatus) \
     X(Mixer_FxBypassChip) \
     X(Mixer_MonitorBypassTip) \
-    X(Mixer_MonitorBypassBanner)
+    X(Mixer_MonitorBypassBanner) \
+    X(Mixer_TrackBypassTip)
 
 namespace rrs
 {

@@ -398,7 +398,8 @@ namespace rrs::plugintransfer
         if (! hasTransferableData)
         {
             ++report.skipped;
-            report.warnings.add ("skipped: no transferable settings for "
+            ++report.incompatible;
+            report.warnings.add ("skipped: incompatible - no transferable settings for "
                                  + detail::scopeLabel (targetScope));
             return report;
         }

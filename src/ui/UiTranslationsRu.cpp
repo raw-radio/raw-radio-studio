@@ -741,6 +741,7 @@ namespace rrs::detail
             case TextKey::Mixer_FxBypassChip: return "ОБХОД FX";
             case TextKey::Mixer_MonitorBypassTip: return "Отключить все эффекты для прослушивания (не в рендере)";
             case TextKey::Mixer_MonitorBypassBanner: return "ОБХОД МОНИТОРИНГА - не в рендере";
+            case TextKey::Mixer_TrackBypassTip: return "Отключить все эффекты дорожки для прослушивания (не в рендере)";
         }
 
         return "";

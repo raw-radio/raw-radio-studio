@@ -3361,7 +3361,7 @@ namespace rrs
         const auto text = juce::JSON::toString (juce::var (array), false);
 
         if (beginTransaction)
-            edit->getUndoManager().beginNewTransaction (transactionName);
+            beginUndoTransaction (transactionName);
 
         edit->state.setProperty (idMixScenes, text, &edit->getUndoManager());
     }
@@ -4084,20 +4084,26 @@ namespace rrs
 
         if (settings->builtin)
         {
-            const Session::BuiltinPluginInfo* match = nullptr;
+            // Copy the vector: a pointer into the temporary `getTrackBuiltinPlugins()`
+            // result would dangle immediately (UAF).
+            const auto builtins = getTrackBuiltinPlugins (targetTrackIndex);
+            int builtinIndex = -1;
+            bool wasEnabled = true;
 
-            for (auto& info : getTrackBuiltinPlugins (targetTrackIndex))
+            for (auto& info : builtins)
                 if (info.typeId == settings->typeId)
                 {
-                    match = &info;
+                    builtinIndex = info.pluginIndex;
+                    wasEnabled = info.enabled;
                     break;
                 }
 
-            if (match == nullptr)
+            if (builtinIndex < 0)
             {
                 addWarning ("skipped: incompatible plugin - no built-in \""
                             + settings->typeId + "\" in target track "
                             + juce::String (targetTrackIndex + 1));
+                clearLastError();
                 return true;
             }
 
@@ -4107,30 +4113,75 @@ namespace rrs
 
             if (! hasTransferable)
             {
-                addWarning ("skipped: no transferable settings for built-in \""
+                addWarning ("skipped: incompatible - no transferable settings for built-in \""
                             + settings->typeId + "\"");
+                clearLastError();
                 return true;
             }
 
-            const int builtinIndex = match->pluginIndex;
-            const bool wasEnabled = match->enabled;
+            struct AppliedParam
+            {
+                juce::String paramId;
+                float oldValue = 0.0f;
+            };
+            std::vector<AppliedParam> appliedParams;
+            juce::String failure;
 
             for (auto& [paramId, value] : settings->params)
             {
+                const auto catalogue = getBuiltinPluginParameters (targetTrackIndex,
+                                                                  builtinIndex);
+                const Session::BuiltinParameterInfo* info = nullptr;
+
+                for (auto& candidate : catalogue)
+                    if (candidate.paramID.equalsIgnoreCase (paramId)
+                        || candidate.name.equalsIgnoreCase (paramId))
+                    {
+                        info = &candidate;
+                        break;
+                    }
+
+                if (info == nullptr)
+                {
+                    // Let the Session setter produce the standard "Unknown parameter"
+                    // error without mutating anything.
+                    juce::String paramError;
+
+                    if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex, paramId,
+                                                     (float) value, paramError,
+                                                     /*joinGesture*/ false,
+                                                     /*persist*/ false))
+                    {
+                        failure = paramError;
+                        break;
+                    }
+
+                    continue;
+                }
+
+                const float clamped = juce::jlimit (info->minValue, info->maxValue,
+                                                    (float) value);
+
+                if (info->currentValue == clamped)
+                    continue;   // equal value: no transaction, no change
+
+                const auto oldValue = info->currentValue;
+                const auto canonicalId = info->paramID;
                 juce::String paramError;
 
                 if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex, paramId,
                                                  (float) value, paramError,
                                                  /*joinGesture*/ false, /*persist*/ false))
                 {
-                    error = lastError = paramError;
-                    return false;
+                    failure = paramError;
+                    break;
                 }
 
-                changed = true;
+                appliedParams.push_back ({ canonicalId, oldValue });
             }
 
-            if (settings->enabled.has_value() || settings->sourceExact)
+            if (failure.isEmpty() && (settings->enabled.has_value()
+                                      || settings->sourceExact))
             {
                 const bool targetEnabled = settings->enabled.value_or (true);
 
@@ -4141,7 +4192,7 @@ namespace rrs
                     if (! setBuiltinPluginEnabled (targetTrackIndex, builtinIndex,
                                                    targetEnabled, enabledError, false))
                     {
-                        addWarning ("warning: could not set enabled: " + enabledError);
+                        failure = enabledError;
                     }
                     else
                     {
@@ -4149,35 +4200,66 @@ namespace rrs
                     }
                 }
             }
+
+            if (failure.isNotEmpty())
+            {
+                // Roll back any parameters applied before the failure (one-shot
+                // notification so the UI reflects the restored values).
+                for (auto it = appliedParams.rbegin(); it != appliedParams.rend(); ++it)
+                {
+                    juce::String ignored;
+                    setBuiltinPluginParameter (targetTrackIndex, builtinIndex, it->paramId,
+                                               it->oldValue, ignored, /*joinGesture*/ false,
+                                               /*persist*/ false);
+                }
+
+                if (changed || ! appliedParams.empty())
+                {
+                    if (edit != nullptr)
+                        edit->restartPlayback();
+
+                    notifyChanged();
+                }
+
+                error = lastError = failure;
+                return false;
+            }
+
+            if (! appliedParams.empty())
+                changed = true;
         }
         else
         {
             const auto identities = getTrackPlugins (targetTrackIndex);
-            const Session::PluginIdentity* match = nullptr;
+            int externalIndex = -1;
+            bool wasEnabled = true;
 
             for (auto& identity : identities)
                 if (identity.vendor.trim() == settings->vendor.trim()
                     && identity.name.trim() == settings->name.trim()
                     && (selector.ordinal < 0 || identity.index == selector.ordinal))
                 {
-                    match = &identity;
+                    externalIndex = identity.index;
+                    wasEnabled = identity.enabled;
                     break;
                 }
 
-            if (match == nullptr)
+            if (externalIndex < 0)
                 for (auto& identity : identities)
                     if (identity.vendor.trim() == settings->vendor.trim()
                         && identity.name.trim() == settings->name.trim())
                     {
-                        match = &identity;
+                        externalIndex = identity.index;
+                        wasEnabled = identity.enabled;
                         break;
                     }
 
-            if (match == nullptr)
+            if (externalIndex < 0)
             {
                 addWarning ("skipped: incompatible plugin - no external \""
                             + settings->vendor + " / " + settings->name
                             + "\" in target track " + juce::String (targetTrackIndex + 1));
+                clearLastError();
                 return true;
             }
 
@@ -4187,13 +4269,18 @@ namespace rrs
 
             if (! hasTransferable)
             {
-                addWarning ("skipped: no transferable settings for external \""
+                addWarning ("skipped: incompatible - no transferable settings for external \""
                             + settings->vendor + " / " + settings->name + "\"");
+                clearLastError();
                 return true;
             }
 
-            const int externalIndex = match->index;
-            const bool wasEnabled = match->enabled;
+            auto blocksEqual = [] (const juce::MemoryBlock& a, const juce::MemoryBlock& b)
+            {
+                return a.getSize() == b.getSize()
+                       && (a.getSize() == 0
+                           || std::memcmp (a.getData(), b.getData(), a.getSize()) == 0);
+            };
 
             if (settings->state.isNotEmpty())
             {
@@ -4207,16 +4294,33 @@ namespace rrs
                     return false;
                 }
 
-                juce::String stateApplyError;
+                juce::MemoryBlock oldState;
+                juce::String readError;
+                const bool haveOldState = getExternalPluginState (targetTrackIndex,
+                                                                   externalIndex, oldState,
+                                                                   readError);
 
-                if (! setExternalPluginState (targetTrackIndex, externalIndex, stateBytes,
-                                              stateApplyError, /*persist*/ false))
+                if (! haveOldState || ! blocksEqual (oldState, stateBytes))
                 {
-                    error = lastError = stateApplyError;
-                    return false;
-                }
+                    juce::String stateApplyError;
 
-                changed = true;
+                    if (! setExternalPluginState (targetTrackIndex, externalIndex,
+                                                  stateBytes, stateApplyError,
+                                                  /*persist*/ false))
+                    {
+                        if (haveOldState)
+                        {
+                            juce::String ignored;
+                            setExternalPluginState (targetTrackIndex, externalIndex,
+                                                    oldState, ignored, false);
+                        }
+
+                        error = lastError = stateApplyError;
+                        return false;
+                    }
+
+                    changed = true;
+                }
             }
 
             if (settings->enabled.has_value() || settings->sourceExact)
@@ -4364,20 +4468,49 @@ namespace rrs
             return std::nullopt;
         };
 
-        // Validate every external entry BEFORE mutating the target track.
-        std::vector<mixrecipe::PluginRef> resolvedChain;
-
-        for (auto ref : *chain)
+        // Build the desired chains, validating every external plugin BEFORE any
+        // mutation (a required missing plugin fails with nothing changed).
+        struct DesiredBuiltin
         {
+            int refIndex = -1;
+            mixrecipe::PluginRef ref;
+            bool matched = false;
+            bool insert = false;
+        };
+        struct DesiredExternal
+        {
+            int refIndex = -1;
+            mixrecipe::PluginRef ref;
+            juce::PluginDescription description;
+            bool matched = false;
+            bool insert = false;
+        };
+
+        std::vector<DesiredBuiltin> desiredBuiltins;
+        std::vector<DesiredExternal> desiredExternals;
+
+        for (int i = 0; i < (int) chain->size(); ++i)
+        {
+            auto ref = chain->at ((size_t) i);
+
             if (ref.isBuiltin())
             {
-                resolvedChain.push_back (ref);
+                desiredBuiltins.push_back ({ i, ref, false, false });
                 continue;
             }
 
-            if (findKnownDescription (ref.vendor, ref.name).has_value())
+            const auto description = findKnownDescription (ref.vendor, ref.name);
+
+            if (description.has_value() && description->isInstrument)
             {
-                resolvedChain.push_back (ref);
+                addWarning ("skipped: instrument \"" + ref.vendor + " / " + ref.name
+                            + "\" is not transferred (the target instrument is preserved)");
+                continue;
+            }
+
+            if (description.has_value())
+            {
+                desiredExternals.push_back ({ i, ref, *description, false, false });
                 continue;
             }
 
@@ -4393,79 +4526,276 @@ namespace rrs
             return false;
         }
 
-        if (resolvedChain.empty())
+        std::stable_sort (desiredExternals.begin(), desiredExternals.end(),
+                          [] (const DesiredExternal& a, const DesiredExternal& b)
+                          {
+                              return a.ref.ordinal.value < b.ref.ordinal.value;
+                          });
+
+        if (desiredBuiltins.empty() && desiredExternals.empty())
         {
             addWarning ("skipped: no copyable plugins in the source chain");
+            clearLastError();
             return true;
         }
 
+        // Snapshot the target's EFFECT chain (never its instrument / synth plugins).
+        auto* targetTrack = getTrack (targetTrackIndex);
+        std::vector<int> synthExternalIndices;
+        int externalCounter = 0;
+
+        if (targetTrack != nullptr)
+        {
+            for (auto* plugin : targetTrack->pluginList)
+            {
+                auto* external = dynamic_cast<te::ExternalPlugin*> (plugin);
+
+                if (external == nullptr)
+                    continue;
+
+                if (plugin->isSynth() || external->desc.isInstrument)
+                    synthExternalIndices.push_back (externalCounter);
+
+                ++externalCounter;
+            }
+        }
+
+        auto isSynthExternalIndex = [&synthExternalIndices] (int index)
+        {
+            return std::find (synthExternalIndices.begin(), synthExternalIndices.end(),
+                              index)
+                   != synthExternalIndices.end();
+        };
+
+        const auto allCurrentExternal = getTrackPlugins (targetTrackIndex);
+        std::vector<Session::PluginIdentity> currentExternals;
+
+        for (auto& identity : allCurrentExternal)
+            if (! isSynthExternalIndex (identity.index))
+                currentExternals.push_back (identity);
+
+        const auto currentBuiltins = getTrackBuiltinPlugins (targetTrackIndex);
+
+        // Exact matching (same rules as MixRecipeApply's exact chain planner).
+        std::vector<bool> builtinUsed (currentBuiltins.size(), false);
+
+        for (auto& desired : desiredBuiltins)
+        {
+            int found = -1;
+
+            for (int k = 0; k < (int) currentBuiltins.size(); ++k)
+                if (! builtinUsed[(size_t) k]
+                    && currentBuiltins[(size_t) k].typeId == desired.ref.builtin)
+                {
+                    found = k;
+                    break;
+                }
+
+            if (found >= 0)
+            {
+                builtinUsed[(size_t) found] = true;
+                desired.matched = true;
+            }
+            else
+            {
+                desired.insert = true;
+            }
+        }
+
+        std::vector<int> removeBuiltinIndices;
+
+        for (int k = 0; k < (int) currentBuiltins.size(); ++k)
+            if (! builtinUsed[(size_t) k])
+                removeBuiltinIndices.push_back (currentBuiltins[(size_t) k].pluginIndex);
+
+        std::sort (removeBuiltinIndices.rbegin(), removeBuiltinIndices.rend());
+
+        std::vector<bool> externalUsed (currentExternals.size(), false);
+
+        for (auto& desired : desiredExternals)
+        {
+            const int found = mixrecipe::selectExactExternalIndex (currentExternals,
+                                                                   externalUsed,
+                                                                   desired.ref);
+
+            if (found >= 0)
+            {
+                externalUsed[(size_t) found] = true;
+                desired.matched = true;
+            }
+            else
+            {
+                desired.insert = true;
+            }
+        }
+
+        std::vector<int> removeExternalIndices;
+
+        for (int k = 0; k < (int) currentExternals.size(); ++k)
+            if (! externalUsed[(size_t) k])
+                removeExternalIndices.push_back (currentExternals[(size_t) k].index);
+
+        std::sort (removeExternalIndices.rbegin(), removeExternalIndices.rend());
+
         bool changed = false;
+        bool mutated = false;
         juce::String failure;
+
+        edit->getUndoManager().beginNewTransaction ("Apply plugin chain");
+        const juce::ScopedValueSetter<int> undoGuard (undoTransactionOverrideDepth,
+                                                      undoTransactionOverrideDepth + 1);
 
         {
             ScopedWriteSuppression suppression (*this);
 
-            while (failure.isEmpty() && ! getTrackPlugins (targetTrackIndex).empty())
+            // 1) Remove only the extra EFFECT plugins (the instrument is preserved).
+            for (int index : removeExternalIndices)
             {
-                if (! removePlugin (targetTrackIndex, 0))
+                if (! removePlugin (targetTrackIndex, index))
                 {
                     failure = lastError.isNotEmpty() ? lastError
                                                      : juce::String ("Could not remove plugin.");
                     break;
                 }
 
+                mutated = true;
                 changed = true;
             }
 
-            while (failure.isEmpty() && ! getTrackBuiltinPlugins (targetTrackIndex).empty())
+            for (int index : removeBuiltinIndices)
             {
+                if (failure.isNotEmpty())
+                    break;
+
                 juce::String removeError;
 
-                if (! removeBuiltinPlugin (targetTrackIndex, 0, removeError))
+                if (! removeBuiltinPlugin (targetTrackIndex, index, removeError))
                 {
                     failure = removeError;
                     break;
                 }
 
+                mutated = true;
                 changed = true;
             }
 
-            for (auto& ref : resolvedChain)
+            // 2) Insert missing built-ins.
+            for (auto& desired : desiredBuiltins)
             {
                 if (failure.isNotEmpty())
                     break;
 
-                if (ref.isBuiltin())
-                {
-                    juce::String insertError;
+                if (! desired.insert)
+                    continue;
 
-                    if (! insertBuiltinPlugin (targetTrackIndex, ref.builtin, insertError))
+                juce::String insertError;
+
+                if (! insertBuiltinPlugin (targetTrackIndex, desired.ref.builtin,
+                                           insertError))
+                {
+                    failure = insertError;
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            // 3) Insert missing externals (positional; ordinal adjusted past the
+            //    preserved instrument external plugins).
+            const int synthCount = (int) synthExternalIndices.size();
+
+            for (auto& desired : desiredExternals)
+            {
+                if (failure.isNotEmpty())
+                    break;
+
+                if (! desired.insert)
+                    continue;
+
+                const int ordinal = juce::jmax (0, desired.ref.ordinal.value + synthCount);
+
+                if (! insertPluginAtExternalOrdinal (targetTrackIndex,
+                                                     desired.description, ordinal))
+                {
+                    failure = lastError.isNotEmpty()
+                                  ? lastError
+                                  : juce::String ("Could not insert external plugin.");
+                    break;
+                }
+
+                mutated = true;
+                changed = true;
+            }
+
+            if (failure.isNotEmpty())
+            {
+                // Roll back the whole partial apply (one undo transaction) and do
+                // NOT save anything on failure.
+                if (mutated)
+                {
+                    edit->getUndoManager().undo();
+                    edit->restartPlayback();
+                }
+
+                changed = false;
+            }
+            else
+            {
+                // 4) Params / state / enabled on the final chains (matched instances
+                //    are reused in place — no re-creation, state preserved).
+                const auto finalBuiltins = getTrackBuiltinPlugins (targetTrackIndex);
+                std::map<juce::String, std::vector<int>> builtinQueue;
+
+                for (auto& info : finalBuiltins)
+                    builtinQueue[info.typeId].push_back (info.pluginIndex);
+
+                for (auto& desired : desiredBuiltins)
+                {
+                    auto& queue = builtinQueue[desired.ref.builtin];
+
+                    if (queue.empty())
                     {
-                        failure = insertError;
+                        failure = "The built-in \"" + desired.ref.builtin
+                                  + "\" disappeared from the target track.";
                         break;
                     }
 
-                    changed = true;
-                    const auto builtins = getTrackBuiltinPlugins (targetTrackIndex);
-                    int builtinIndex = -1;
+                    const int builtinIndex = queue.front();
+                    queue.erase (queue.begin());
                     bool currentEnabled = true;
 
-                    for (int i = (int) builtins.size() - 1; i >= 0; --i)
-                        if (builtins[(size_t) i].typeId == ref.builtin)
+                    for (auto& info : finalBuiltins)
+                        if (info.pluginIndex == builtinIndex)
                         {
-                            builtinIndex = builtins[(size_t) i].pluginIndex;
-                            currentEnabled = builtins[(size_t) i].enabled;
+                            currentEnabled = info.enabled;
                             break;
                         }
 
-                    if (builtinIndex < 0)
+                    for (auto& [paramId, value] : desired.ref.params)
                     {
-                        failure = "The inserted built-in disappeared.";
-                        break;
-                    }
+                        const auto catalogue = getBuiltinPluginParameters (
+                            targetTrackIndex, builtinIndex);
+                        const Session::BuiltinParameterInfo* info = nullptr;
 
-                    for (auto& [paramId, value] : ref.params)
-                    {
+                        for (auto& candidate : catalogue)
+                            if (candidate.paramID.equalsIgnoreCase (paramId)
+                                || candidate.name.equalsIgnoreCase (paramId))
+                            {
+                                info = &candidate;
+                                break;
+                            }
+
+                        if (info != nullptr)
+                        {
+                            const auto clamped = juce::jlimit (info->minValue,
+                                                               info->maxValue,
+                                                               (float) value);
+
+                            if (info->currentValue == clamped)
+                                continue;
+                        }
+
                         juce::String paramError;
 
                         if (! setBuiltinPluginParameter (targetTrackIndex, builtinIndex,
@@ -4475,98 +4805,98 @@ namespace rrs
                             failure = paramError;
                             break;
                         }
+
+                        mutated = true;
+                        changed = true;
                     }
 
                     if (failure.isNotEmpty())
                         break;
 
-                    if (ref.enabled.has_value() || sourceRecipe.pluginsExact)
+                    const bool targetEnabled = desired.ref.enabled.value_or (true);
+
+                    if (currentEnabled != targetEnabled)
                     {
-                        const bool targetEnabled = ref.enabled.value_or (true);
+                        juce::String enabledError;
 
-                        if (currentEnabled != targetEnabled)
+                        if (! setBuiltinPluginEnabled (targetTrackIndex, builtinIndex,
+                                                       targetEnabled, enabledError,
+                                                       false))
+                            addWarning ("warning: could not set enabled: " + enabledError);
+                        else
                         {
-                            juce::String enabledError;
-
-                            if (! setBuiltinPluginEnabled (targetTrackIndex, builtinIndex,
-                                                           targetEnabled, enabledError,
-                                                           false))
-                                addWarning ("warning: could not set enabled: "
-                                            + enabledError);
+                            mutated = true;
+                            changed = true;
                         }
                     }
                 }
-                else
+
+                if (failure.isEmpty())
                 {
-                    const auto description = findKnownDescription (ref.vendor, ref.name);
+                    const auto allFinalExternal = getTrackPlugins (targetTrackIndex);
+                    std::vector<Session::PluginIdentity> finalExternals;
 
-                    if (! description.has_value())
+                    for (auto& identity : allFinalExternal)
+                        if (! isSynthExternalIndex (identity.index))
+                            finalExternals.push_back (identity);
+
+                    std::vector<bool> finalUsed (finalExternals.size(), false);
+
+                    for (auto& desired : desiredExternals)
                     {
-                        addWarning ("skipped: external plugin \"" + ref.vendor + " / "
-                                    + ref.name + "\" disappeared");
-                        continue;
-                    }
+                        const int found = mixrecipe::selectExactExternalIndex (
+                            finalExternals, finalUsed, desired.ref);
 
-                    if (! insertPluginAtExternalOrdinal (targetTrackIndex, *description,
-                                                         ref.ordinal.value))
-                    {
-                        failure = lastError.isNotEmpty()
-                                      ? lastError
-                                      : juce::String ("Could not insert external plugin.");
-                        break;
-                    }
-
-                    changed = true;
-                    const auto identities = getTrackPlugins (targetTrackIndex);
-                    int actualIndex = -1;
-                    bool currentEnabled = true;
-
-                    for (auto& identity : identities)
-                        if (identity.vendor.trim() == ref.vendor.trim()
-                            && identity.name.trim() == ref.name.trim()
-                            && (actualIndex < 0
-                                || identity.index == ref.ordinal.value))
+                        if (found < 0)
                         {
-                            actualIndex = identity.index;
-                            currentEnabled = identity.enabled;
+                            failure = "The external plugin \"" + desired.ref.vendor
+                                      + " / " + desired.ref.name
+                                      + "\" disappeared from the target track.";
+                            break;
+                        }
 
-                            if (identity.index == ref.ordinal.value)
+                        finalUsed[(size_t) found] = true;
+                        const auto& identity = finalExternals[(size_t) found];
+                        const int actualIndex = identity.index;
+
+                        if (desired.ref.state.isNotEmpty())
+                        {
+                            juce::MemoryBlock stateBytes;
+                            juce::String stateError;
+
+                            if (! mixrecipe::decodePluginStateBase64 (desired.ref.state,
+                                                                      stateBytes,
+                                                                      stateError))
+                            {
+                                failure = stateError;
                                 break;
+                            }
+
+                            juce::MemoryBlock currentState;
+                            juce::String readError;
+                            const bool haveCurrent = getExternalPluginState (
+                                targetTrackIndex, actualIndex, currentState, readError);
+
+                            if (! haveCurrent || currentState != stateBytes)
+                            {
+                                juce::String stateApplyError;
+
+                                if (! setExternalPluginState (targetTrackIndex, actualIndex,
+                                                              stateBytes, stateApplyError,
+                                                              false))
+                                {
+                                    failure = stateApplyError;
+                                    break;
+                                }
+
+                                mutated = true;
+                                changed = true;
+                            }
                         }
 
-                    if (actualIndex < 0)
-                    {
-                        failure = "The inserted external plugin disappeared.";
-                        break;
-                    }
+                        const bool targetEnabled = desired.ref.enabled.value_or (true);
 
-                    if (ref.state.isNotEmpty())
-                    {
-                        juce::MemoryBlock stateBytes;
-                        juce::String stateError;
-
-                        if (! mixrecipe::decodePluginStateBase64 (ref.state, stateBytes,
-                                                                  stateError))
-                        {
-                            failure = stateError;
-                            break;
-                        }
-
-                        juce::String stateApplyError;
-
-                        if (! setExternalPluginState (targetTrackIndex, actualIndex,
-                                                      stateBytes, stateApplyError, false))
-                        {
-                            failure = stateApplyError;
-                            break;
-                        }
-                    }
-
-                    if (ref.enabled.has_value() || sourceRecipe.pluginsExact)
-                    {
-                        const bool targetEnabled = ref.enabled.value_or (true);
-
-                        if (currentEnabled != targetEnabled)
+                        if (identity.enabled != targetEnabled)
                         {
                             juce::String enabledError;
 
@@ -4574,28 +4904,43 @@ namespace rrs
                                                     targetEnabled, enabledError, false))
                                 addWarning ("warning: could not set enabled: "
                                             + enabledError);
+                            else
+                            {
+                                mutated = true;
+                                changed = true;
+                            }
                         }
                     }
+                }
+
+                if (failure.isNotEmpty() && mutated)
+                {
+                    edit->getUndoManager().undo();
+                    edit->restartPlayback();
+                    changed = false;
                 }
             }
         }
 
         if (failure.isNotEmpty())
         {
-            if (persist && changed)
-                save();
-
+            // NEVER save a failed/partial chain transfer.
             error = lastError = failure;
             return false;
         }
 
-        if (changed && persist)
+        if (changed)
         {
-            if (! save())
+            if (persist)
             {
-                error = lastError;
-                return false;
+                if (! save())
+                {
+                    error = lastError;
+                    return false;
+                }
             }
+
+            notifyChanged();
         }
 
         clearLastError();
@@ -8812,7 +9157,7 @@ namespace rrs
             return true;   // equal bytes: no undo step, no save, no change message
         }
 
-        edit->getUndoManager().beginNewTransaction ("Set external plugin state");
+        beginUndoTransaction ("Set external plugin state");
         edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
             *this, false, trackIndex, track->itemID, external->itemID, current, state));
 
@@ -8881,7 +9226,7 @@ namespace rrs
             return true;
         }
 
-        edit->getUndoManager().beginNewTransaction ("Set master plugin state");
+        beginUndoTransaction ("Set master plugin state");
         edit->getUndoManager().perform (new ExternalPluginStateUndoAction (
             *this, true, -1, te::EditItemID(), external->itemID, current, state));
 
@@ -8992,7 +9337,7 @@ namespace rrs
             }
         }
 
-        edit->getUndoManager().beginNewTransaction ("Insert master plugin");
+        beginUndoTransaction ("Insert master plugin");
         list.insertPlugin (plugin, insertIndex, nullptr);
 
         bool present = false;
@@ -9160,7 +9505,7 @@ namespace rrs
         }
 
         // Exactly ONE undo step for the insert (the plugin's state joins the track's).
-        edit->getUndoManager().beginNewTransaction ("Insert built-in effect");
+        beginUndoTransaction ("Insert built-in effect");
         track->pluginList.insertPlugin (plugin, pluginIndex, nullptr);
 
         commitStructural();
@@ -9198,7 +9543,7 @@ namespace rrs
         }
 
         // ONE undo step: the plugin's state leaves the track's ValueTree.
-        edit->getUndoManager().beginNewTransaction ("Remove built-in effect");
+        beginUndoTransaction ("Remove built-in effect");
         plugin->deleteFromParent();
 
         commitStructural();
@@ -9290,7 +9635,7 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        edit->getUndoManager().beginNewTransaction (transactionName);
+        beginUndoTransaction (transactionName);
         builtinGestureActive = true;
     }
 
@@ -9353,7 +9698,7 @@ namespace rrs
             const bool inGesture = joinGesture && builtinGestureActive;
 
             if (! inGesture)
-                edit->getUndoManager().beginNewTransaction ("Set built-in effect parameter");
+                beginUndoTransaction ("Set built-in effect parameter");
 
             edit->getUndoManager().perform (new BuiltinParameterUndoAction (
                 *this, false, trackIndex, pluginIndex, parameter->paramID, oldValue, clamped));
@@ -9454,7 +9799,7 @@ namespace rrs
             ++insertIndex;
         }
 
-        edit->getUndoManager().beginNewTransaction ("Insert master built-in effect");
+        beginUndoTransaction ("Insert master built-in effect");
         list.insertPlugin (plugin, insertIndex, nullptr);
 
         commitStructural();
@@ -9496,7 +9841,7 @@ namespace rrs
         }
 
         releaseEmbeddedEditorIfOwnedBy (*external);
-        edit->getUndoManager().beginNewTransaction ("Remove master plugin");
+        beginUndoTransaction ("Remove master plugin");
         external->deleteFromParent();
 
         commitStructural();
@@ -9524,7 +9869,7 @@ namespace rrs
             return false;
         }
 
-        edit->getUndoManager().beginNewTransaction ("Remove master built-in effect");
+        beginUndoTransaction ("Remove master built-in effect");
         plugin->deleteFromParent();
 
         commitStructural();
@@ -10384,7 +10729,7 @@ namespace rrs
         if (edit == nullptr)
             return;
 
-        edit->getUndoManager().beginNewTransaction (transactionName);
+        beginUndoTransaction (transactionName);
         clipBuiltinGestureActive = true;
     }
 
@@ -10442,7 +10787,7 @@ namespace rrs
             return false;
         }
 
-        edit->getUndoManager().beginNewTransaction (transactionName);
+        beginUndoTransaction (transactionName);
         plugin->setEnabled (shouldBeEnabled);
 
         if (plugin->isEnabled() != shouldBeEnabled)
@@ -10719,7 +11064,7 @@ namespace rrs
         clearMonitoringBypassInternal (/*notify*/ true);
     }
 
-    void Session::clearMonitoringBypassInternal (bool notify)
+    void Session::clearMonitoringBypassInternal (bool notify, bool restartPlayback)
     {
         const bool wasActive = monitoringBypassActive;
         monitoringBypassActive = false;
@@ -10741,7 +11086,8 @@ namespace rrs
                     }
             }
 
-            edit->restartPlayback();
+            if (restartPlayback)
+                edit->restartPlayback();
         }
 
         monitoringBypassIds.clear();
@@ -10751,7 +11097,8 @@ namespace rrs
     }
 
     void Session::restoreMonitoringBypassState (const std::vector<te::EditItemID>& ids,
-                                                MonitoringBypassScope scope, int trackIndex)
+                                                MonitoringBypassScope scope, int trackIndex,
+                                                bool restartPlayback)
     {
         monitoringBypassActive = true;
         monitoringBypassScope = scope;
@@ -10774,7 +11121,8 @@ namespace rrs
                 }
         }
 
-        edit->restartPlayback();
+        if (restartPlayback)
+            edit->restartPlayback();
     }
 
     bool Session::setClipBuiltinPluginParameter (int trackIndex, int clipIndex,
@@ -10906,7 +11254,7 @@ namespace rrs
         // ONE undo step: lazy gain-stage taps created below and the insert itself
         // both belong to this transaction (the taps count as part of the insert,
         // never as a stray untracked edit).
-        edit->getUndoManager().beginNewTransaction ("Insert plugin");
+        beginUndoTransaction ("Insert plugin");
 
         // R4: user FX must live in the FX zone — after the pre-FX tap and BEFORE
         // the post-FX makeup/fader, otherwise the FX/F meters lie and the FX would
@@ -11014,7 +11362,7 @@ namespace rrs
         // in-window editor of this plugin first too.
         const bool removedInstrument = external->isSynth();
         releaseEmbeddedEditorIfOwnedBy (*external);
-        edit->getUndoManager().beginNewTransaction ("Remove plugin");
+        beginUndoTransaction ("Remove plugin");
         external->deleteFromParent();
 
         // Removing the last instrument from a track that was converted from an
@@ -12535,6 +12883,14 @@ namespace rrs
     float Session::getMetronomeVolume() const
     {
         return edit != nullptr ? edit->getClickTrackVolume() : 0.5f;
+    }
+
+    void Session::beginUndoTransaction (const juce::String& transactionName)
+    {
+        if (edit == nullptr || undoTransactionOverrideDepth > 0)
+            return;
+
+        edit->getUndoManager().beginNewTransaction (transactionName);
     }
 
     //==============================================================================
