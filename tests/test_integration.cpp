@@ -55,6 +55,7 @@ int main (int argc, char** argv)
 #include "studio/InputRouting.h"
 #include "studio/PluginHost.h"
 #include "studio/MixRecipeApply.h"
+#include "studio/PluginSettingsTransfer.h"
 #include "studio/MultitrackExport.h"
 #include "studio/RegionSceneController.h"
 #include "studio/RegionExport.h"
@@ -25881,6 +25882,209 @@ TEST_CASE ("mix scenes: removing a region prunes its scene and audit file (undo 
     REQUIRE (session.undo());
     CHECK (session.getMixSceneRecipeJson (regionId) == scene);
     CHECK (auditFile.existsAsFile());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P1-5: batch scene store (one undo) + plugin settings / chain transfer.
+TEST_CASE ("mix scenes: batch store is one undo transaction")
+{
+    auto dir = scratchDirectory ("mix-scenes-batch-store");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Batch.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto r1 = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.3, 0.5));
+    const auto r2 = session.getMarkers().back().markerId;
+    juce::String error;
+
+    const auto s1 = juce::String ("{ \"version\": 1, \"masterGainDb\": -1.0 }");
+    const auto s2 = juce::String ("{ \"version\": 1, \"masterGainDb\": -2.0 }");
+    const auto auditDir = dir.getChildFile ("studio").getChildFile ("mix")
+                              .getChildFile ("regions");
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setMixScenes ({ { r1, s1 }, { r2, s2 } }, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+    CHECK (session.getMixSceneRecipeJson (r2) == s2);
+    CHECK (auditDir.getChildFile (juce::String (r1) + ".json").existsAsFile());
+    CHECK (auditDir.getChildFile (juce::String (r2) + ".json").existsAsFile());
+
+    // ONE undo step removes BOTH scenes and their audit copies; redo restores them.
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (r1).isEmpty());
+    CHECK (session.getMixSceneRecipeJson (r2).isEmpty());
+    CHECK_FALSE (auditDir.getChildFile (juce::String (r1) + ".json").existsAsFile());
+    CHECK_FALSE (auditDir.getChildFile (juce::String (r2) + ".json").existsAsFile());
+
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+    CHECK (session.getMixSceneRecipeJson (r2) == s2);
+    CHECK (auditDir.getChildFile (juce::String (r1) + ".json").existsAsFile());
+
+    // A bad entry refuses the WHOLE batch before touching anything.
+    const auto savesBeforeBad = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (session.setMixScenes ({ { r1, "{ \"version\": 1, \"masterGainDb\": -3.0 }" },
+                                         { r2, "{ nope" } },
+                                       error));
+    CHECK (error.isNotEmpty());
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+    CHECK (session.getMixSceneRecipeJson (r2) == s2);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeBad);
+
+    // An empty string clears one scene in the batch.
+    REQUIRE (session.setMixScenes ({ { r2, juce::String() } }, error));
+    CHECK (session.getMixSceneRecipeJson (r2).isEmpty());
+    CHECK (session.getMixSceneRecipeJson (r1) == s1);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: apply settings to same-group scenes is one undo and survives switch")
+{
+    auto dir = scratchDirectory ("plugin-transfer-scenes");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Transfer.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.setMarkerName (regionA, "Song A - Intro"));
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+    REQUIRE (session.setMarkerName (regionB, "Song A - Verse"));
+
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    juce::String paramId;
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            paramId = info.paramID;
+            paramMin = info.minValue;
+            paramMax = info.maxValue;
+            break;
+        }
+
+    REQUIRE (paramId.isNotEmpty());
+    const float sourceValue = paramMin + 0.35f * (paramMax - paramMin);
+    const float targetValue = paramMin + 0.75f * (paramMax - paramMin);
+
+    REQUIRE (session.setBuiltinPluginParameter (trackIndex, 0, paramId, sourceValue, error));
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneAJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneAJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneAJson, error));
+
+    REQUIRE (session.setBuiltinPluginParameter (trackIndex, 0, paramId, targetValue, error));
+    juce::String sceneBJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneBJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneBJson, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (trackIndex + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    juce::StringArray warnings;
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToScenes (regionA, { regionB }, selector, error,
+                                                  &warnings));
+    INFO (error.toStdString());
+    CHECK (warnings.isEmpty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getMixSceneRecipeJson (regionA) == sceneAJson);
+    CHECK (session.getMixSceneRecipeJson (regionB) != sceneBJson);
+
+    // Undo/redo of the batch transfer is ONE transaction.
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    REQUIRE (session.redo());
+    CHECK (session.getMixSceneRecipeJson (regionB) != sceneBJson);
+
+    // Switching to the target scene applies the copied parameter value.
+    REQUIRE (session.applyMixSceneToSession (regionB, error, /*persist*/ false));
+    float liveValue = -9999.0f;
+    for (auto& info : session.getBuiltinPluginParameters (trackIndex, 0))
+        if (info.paramID == paramId)
+            liveValue = info.currentValue;
+
+    CHECK (liveValue == doctest::Approx (sourceValue).epsilon (0.001));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer: missing/incompatible plugin warns without mutating")
+{
+    auto dir = scratchDirectory ("plugin-transfer-missing");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TransferMiss.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackIndex = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (trackIndex, "eq", error));
+    REQUIRE (session.addRegion (0.0, 0.2));
+    const auto regionA = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.25, 0.45));
+    const auto regionB = session.getMarkers().back().markerId;
+    REQUIRE (session.addRegion (0.5, 0.7));
+    const auto regionWithoutScene = session.getMarkers().back().markerId;
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneAJson;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneAJson, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneAJson, error));
+
+    // Target scene has no built-in eq at all (hand-built exact scene).
+    const auto sceneBJson = juce::String ("{ \"version\": 3, \"pluginsExact\": true }");
+    REQUIRE (session.setMixScene (regionB, sceneBJson, error));
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (trackIndex + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    juce::StringArray warnings;
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.applyPluginSettingsToScenes (
+        regionA, { regionB, regionWithoutScene }, selector, error, &warnings));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    CHECK (session.getMixSceneRecipeJson (regionWithoutScene).isEmpty());
+
+    const auto joined = warnings.joinIntoString (" ");
+    CHECK (joined.containsIgnoreCase ("incompatible"));
+    CHECK (joined.containsIgnoreCase ("no scene"));
+
+    // Source selector missing in the source scene: an error, nothing changed.
+    selector.typeId = "reverb";
+    juce::String missingError;
+    CHECK_FALSE (session.applyPluginSettingsToScenes (regionA, { regionB }, selector,
+                                                      missingError));
+    CHECK (missingError.contains ("not found"));
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBJson);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
 
     session.close();
     dir.deleteRecursively();

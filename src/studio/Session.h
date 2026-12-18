@@ -47,6 +47,12 @@ namespace rrs
         bool fullChains = false;
     };
 
+    namespace plugintransfer
+    {
+        struct PluginSelector;
+        struct ScopeAddress;
+    }
+
     /** The application session: one `Edit` with 1..N audio tracks. */
     class Session final : public juce::ChangeBroadcaster,
                           private juce::Timer,
@@ -414,6 +420,33 @@ namespace rrs
             file write). A point marker / unknown marker is refused. Re-storing the
             exact same JSON is a no-op that still refreshes the audit copy. */
         bool setMixScene (int markerId, const juce::String& recipeJson, juce::String& error);
+
+        /** P1-5: batch scene storage — validates EVERY marker + scene body first
+            (nothing written on a bad entry), then writes all scenes in ONE undo
+            transaction + one save and syncs the audit copies. An empty recipe string
+            clears that marker's scene. */
+        bool setMixScenes (const std::map<int, juce::String>& scenes, juce::String& error);
+
+        /** P1-5: copies one plugin's settings (builtin params / external state +
+            enabled) from `sourceMarkerId`'s scene (or the CURRENT mix when
+            `sourceMarkerId < 0`) into every target region's scene. Targets without a
+            scene are skipped with a warning (never created implicitly); a missing/
+            incompatible plugin warns without mutating. All changed scenes are written
+            in ONE batch/undo transaction. */
+        bool applyPluginSettingsToScenes (int sourceMarkerId,
+                                          const std::vector<int>& targetMarkerIds,
+                                          const plugintransfer::PluginSelector& selector,
+                                          juce::String& error,
+                                          juce::StringArray* warnings = nullptr);
+
+        /** P1-5: copies the selected scope's whole chain (builtin + external) from
+            `sourceMarkerId`'s scene (or the CURRENT mix when < 0) into the target
+            regions' scenes as an exact v3 chain (`pluginsExact: true`), batch/undo. */
+        bool applyChainToScenes (int sourceMarkerId,
+                                 const std::vector<int>& targetMarkerIds,
+                                 const plugintransfer::ScopeAddress& scope,
+                                 juce::String& error,
+                                 juce::StringArray* warnings = nullptr);
 
         /** Removes the region's scene (one undo transaction) and deletes its audit
             file. Clearing a region that has no scene succeeds as a no-op. */

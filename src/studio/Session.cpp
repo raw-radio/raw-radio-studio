@@ -1,5 +1,7 @@
 // raw-radio-studio - session model (Epic 1 walking skeleton + Epic 2 multitrack).
 
+#include "MonitorLimiterPlugin.h"
+#include "PluginSettingsTransfer.h"
 #include "Session.h"
 
 #include "BuiltinEffects.h"
@@ -3632,6 +3634,367 @@ namespace rrs
             error = lastError = auditError;
             return false;
         }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::setMixScenes (const std::map<int, juce::String>& scenes, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        // Validate EVERY entry BEFORE mutating anything.
+        for (auto& [markerId, recipeJson] : scenes)
+        {
+            if (! isRegionMarker (markerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            if (recipeJson.isNotEmpty())
+            {
+                mixrecipe::Recipe parsed;
+                juce::String parseError;
+
+                if (! mixrecipe::parseScene (recipeJson, getNumAudioTracks(), parsed,
+                                             parseError))
+                {
+                    error = lastError = parseError;
+                    return false;
+                }
+            }
+        }
+
+        auto all = readMixScenesMap();
+        bool changed = false;
+
+        for (auto& [markerId, recipeJson] : scenes)
+        {
+            if (recipeJson.isEmpty())
+            {
+                if (all.erase (markerId) > 0)
+                    changed = true;
+                continue;
+            }
+
+            const auto existing = all.find (markerId);
+
+            if (existing == all.end() || existing->second != recipeJson)
+            {
+                all[markerId] = recipeJson;
+                changed = true;
+            }
+        }
+
+        if (! changed)
+        {
+            syncMixSceneAuditFiles();
+            clearLastError();
+            return true;
+        }
+
+        storeMixScenesMap (all, "Set region mix scenes");
+        ++markerRevision;
+        const bool saved = save();
+        syncMixSceneAuditFiles();
+        notifyChanged();
+
+        if (! saved)
+        {
+            error = lastError;
+            return false;
+        }
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyPluginSettingsToScenes (int sourceMarkerId,
+                                               const std::vector<int>& targetMarkerIds,
+                                               const plugintransfer::PluginSelector& selector,
+                                               juce::String& error,
+                                               juce::StringArray* warnings)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        juce::String extractError;
+        const auto settings = plugintransfer::extractPluginSettings (sourceRecipe, selector,
+                                                                     &extractError);
+
+        if (! settings.has_value())
+        {
+            error = lastError = extractError.isNotEmpty()
+                                    ? extractError
+                                    : juce::String ("The selected plugin is not in the source scene.");
+            return false;
+        }
+
+        std::map<int, juce::String> changedScenes;
+
+        for (int targetId : targetMarkerIds)
+        {
+            if (! isRegionMarker (targetId))
+            {
+                addWarning ("skipped: unknown region " + juce::String (targetId));
+                continue;
+            }
+
+            const auto targetJson = getMixSceneRecipeJson (targetId);
+
+            if (targetJson.isEmpty())
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has no scene");
+                continue;
+            }
+
+            mixrecipe::Recipe targetRecipe;
+
+            if (! mixrecipe::parseScene (targetJson, getNumAudioTracks(), targetRecipe,
+                                         parseError))
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has an invalid scene: " + parseError);
+                continue;
+            }
+
+            const auto report = plugintransfer::applyPluginSettings (targetRecipe, *settings,
+                                                                     selector.scope);
+
+            for (auto& warning : report.warnings)
+                addWarning (warning);
+
+            if (! report.changed)
+                continue;
+
+            if (! plugintransfer::validateRecipe (targetRecipe, getNumAudioTracks(),
+                                                  parseError))
+            {
+                error = lastError = "region " + juce::String (targetId) + ": "
+                                    + parseError;
+                return false;
+            }
+
+            changedScenes[targetId] = mixrecipe::toJson (targetRecipe);
+        }
+
+        if (changedScenes.empty())
+        {
+            clearLastError();
+            return true;
+        }
+
+        if (! setMixScenes (changedScenes, error))
+            return false;
+
+        clearLastError();
+        return true;
+    }
+
+    bool Session::applyChainToScenes (int sourceMarkerId,
+                                      const std::vector<int>& targetMarkerIds,
+                                      const plugintransfer::ScopeAddress& scope,
+                                      juce::String& error, juce::StringArray* warnings)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        juce::String chainError;
+        const auto chain = plugintransfer::extractChain (sourceRecipe, scope, &chainError);
+
+        if (! chain.has_value())
+        {
+            error = lastError = chainError.isNotEmpty()
+                                    ? chainError
+                                    : juce::String ("Could not extract the source chain.");
+            return false;
+        }
+
+        std::map<int, juce::String> changedScenes;
+
+        for (int targetId : targetMarkerIds)
+        {
+            if (! isRegionMarker (targetId))
+            {
+                addWarning ("skipped: unknown region " + juce::String (targetId));
+                continue;
+            }
+
+            const auto targetJson = getMixSceneRecipeJson (targetId);
+
+            if (targetJson.isEmpty())
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has no scene");
+                continue;
+            }
+
+            mixrecipe::Recipe targetRecipe;
+
+            if (! mixrecipe::parseScene (targetJson, getNumAudioTracks(), targetRecipe,
+                                         parseError))
+            {
+                addWarning ("skipped: region " + juce::String (targetId)
+                            + " has an invalid scene: " + parseError);
+                continue;
+            }
+
+            juce::String applyError;
+            const auto report = plugintransfer::applyChain (targetRecipe, scope, *chain,
+                                                            /*exactChains*/ true,
+                                                            getNumAudioTracks(),
+                                                            &applyError);
+
+            for (auto& warning : report.warnings)
+                addWarning (warning);
+
+            if (applyError.isNotEmpty())
+            {
+                error = lastError = "region " + juce::String (targetId) + ": "
+                                    + applyError;
+                return false;
+            }
+
+            if (! report.changed)
+                continue;
+
+            if (! plugintransfer::validateRecipe (targetRecipe, getNumAudioTracks(),
+                                                  parseError))
+            {
+                error = lastError = "region " + juce::String (targetId) + ": "
+                                    + parseError;
+                return false;
+            }
+
+            changedScenes[targetId] = mixrecipe::toJson (targetRecipe);
+        }
+
+        if (changedScenes.empty())
+        {
+            clearLastError();
+            return true;
+        }
+
+        if (! setMixScenes (changedScenes, error))
+            return false;
 
         clearLastError();
         return true;

@@ -44,6 +44,7 @@
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
+#include "studio/PluginSettingsTransfer.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
 #include "studio/TimeStretch.h"
@@ -10404,6 +10405,186 @@ TEST_CASE ("mix recipe v3: exact chain matching prefers exact identity and consu
     CHECK (selectExactBuiltinIndex (types, builtinUsed, "eq") == -1);
     CHECK (selectExactBuiltinIndex (types, builtinUsed, "reverb") == 1);
     CHECK (selectExactBuiltinIndex (types, builtinUsed, "bogus") == -1);
+}
+
+TEST_CASE ("plugin transfer: built-in params and external state copy by identity; mismatches are reported")
+{
+    using namespace rrs::mixrecipe;
+    namespace pt = rrs::plugintransfer;
+
+    Recipe source;
+    juce::String error;
+    REQUIRE (parseScene (R"({ "version": 3, "pluginsExact": true, "plugins": [
+        { "trackIndex": 1, "builtin": "eq", "params": { "frequency": 120.0 },
+          "optional": true },
+        { "trackIndex": 1, "vendor": "V", "name": "N", "ordinal": 0,
+          "state": "AQIDBA==", "enabled": false, "optional": true } ] })",
+                         2, source, error));
+
+    Recipe target;
+    REQUIRE (parseScene (R"({ "version": 3, "pluginsExact": true, "plugins": [
+        { "trackIndex": 1, "builtin": "eq", "params": { "frequency": 900.0 } },
+        { "trackIndex": 1, "vendor": "V", "name": "N", "ordinal": 1,
+          "state": "BAUGBw==", "enabled": true } ] })",
+                         2, target, error));
+
+    // --- builtin settings: params copied, target optional untouched ------------
+    pt::PluginSelector builtinSelector;
+    builtinSelector.scope = pt::ScopeAddress::forTrack (1);
+    builtinSelector.builtin = true;
+    builtinSelector.typeId = "eq";
+
+    const auto builtinSettings = pt::extractPluginSettings (source, builtinSelector, &error);
+    REQUIRE (builtinSettings.has_value());
+    INFO (error.toStdString());
+    CHECK (builtinSettings->typeId == "eq");
+    REQUIRE (builtinSettings->params.size() == 1);
+    CHECK (builtinSettings->params[0].first == "frequency");
+    CHECK (builtinSettings->params[0].second == doctest::Approx (120.0));
+
+    const auto builtinReport = pt::applyPluginSettings (target, *builtinSettings,
+                                                       builtinSelector.scope);
+    CHECK (builtinReport.changed);
+    CHECK (builtinReport.applied == 1);
+    CHECK (builtinReport.warnings.isEmpty());
+    REQUIRE (target.plugins.size() == 2);
+    CHECK (target.plugins[0].plugin.isBuiltin());
+    CHECK (target.plugins[0].plugin.builtin == "eq");
+    REQUIRE (target.plugins[0].plugin.params.size() == 1);
+    CHECK (target.plugins[0].plugin.params[0].second == doctest::Approx (120.0));
+    CHECK_FALSE (target.plugins[0].plugin.optional);   // source optional:true not copied
+    // the external entry was not touched by the builtin transfer
+    CHECK (target.plugins[1].plugin.state == "BAUGBw==");
+
+    // --- external settings: state + enabled copied by vendor/name --------------
+    pt::PluginSelector externalSelector;
+    externalSelector.scope = pt::ScopeAddress::forTrack (1);
+    externalSelector.builtin = false;
+    externalSelector.vendor = "V";
+    externalSelector.name = "N";
+    externalSelector.ordinal = 0;
+
+    const auto externalSettings = pt::extractPluginSettings (source, externalSelector,
+                                                            &error);
+    REQUIRE (externalSettings.has_value());
+    CHECK_FALSE (externalSettings->builtin);
+    CHECK (externalSettings->state == "AQIDBA==");
+    REQUIRE (externalSettings->enabled.has_value());
+    CHECK_FALSE (*externalSettings->enabled);
+
+    const auto externalReport = pt::applyPluginSettings (target, *externalSettings,
+                                                        externalSelector.scope);
+    CHECK (externalReport.changed);
+    CHECK (externalReport.applied == 1);
+    REQUIRE (target.plugins.size() == 2);
+    auto& targetExternal = target.plugins[1].plugin;
+    CHECK_FALSE (targetExternal.isBuiltin());
+    CHECK (targetExternal.state == "AQIDBA==");
+    REQUIRE (targetExternal.enabled.has_value());
+    CHECK_FALSE (*targetExternal.enabled);
+    CHECK_FALSE (targetExternal.optional);
+
+    // --- mismatches: never silent, never mutate --------------------------------
+    pt::PluginSelector missingBuiltin = builtinSelector;
+    missingBuiltin.typeId = "reverb";
+    juce::String missingError;
+    CHECK_FALSE (pt::extractPluginSettings (source, missingBuiltin, &missingError)
+                     .has_value());
+    CHECK (missingError.contains ("not found"));
+
+    pt::PluginSettings missingSettings = *builtinSettings;
+    missingSettings.typeId = "delay";
+    const auto beforeJson = toJson (target);
+    const auto mismatch = pt::applyPluginSettings (target, missingSettings,
+                                                   builtinSelector.scope);
+    CHECK_FALSE (mismatch.changed);
+    CHECK (mismatch.skipped == 1);
+    CHECK (mismatch.incompatible == 1);
+    CHECK (mismatch.warnings.joinIntoString (" ").containsIgnoreCase ("skipped"));
+    CHECK (mismatch.warnings.joinIntoString (" ").containsIgnoreCase ("incompatible"));
+    CHECK (toJson (target) == beforeJson);
+
+    pt::PluginSettings missingExternal = *externalSettings;
+    missingExternal.name = "Other";
+    const auto extMismatch = pt::applyPluginSettings (target, missingExternal,
+                                                      externalSelector.scope);
+    CHECK_FALSE (extMismatch.changed);
+    CHECK (extMismatch.warnings.joinIntoString (" ").containsIgnoreCase ("incompatible"));
+    CHECK (toJson (target) == beforeJson);
+}
+
+TEST_CASE ("plugin transfer: chain copy rewrites scene JSON and keeps v3 exact flag")
+{
+    using namespace rrs::mixrecipe;
+    namespace pt = rrs::plugintransfer;
+
+    Recipe source;
+    juce::String error;
+    REQUIRE (parseScene (R"({ "version": 3, "pluginsExact": true, "plugins": [
+        { "trackIndex": 1, "builtin": "eq", "params": { "frequency": 250.0 } },
+        { "trackIndex": 1, "vendor": "V", "name": "N", "ordinal": 0,
+          "state": "AQIDBA==", "optional": true } ] })",
+                         2, source, error));
+
+    Recipe target;
+    REQUIRE (parseScene (R"({ "version": 2, "plugins": [
+        { "trackIndex": 1, "builtin": "reverb" },
+        { "trackIndex": 2, "builtin": "delay" } ] })",
+                         2, target, error));
+
+    const auto chain = pt::extractChain (source, pt::ScopeAddress::forTrack (1), &error);
+    REQUIRE (chain.has_value());
+    CHECK (chain->size() == 2);
+    CHECK (chain->at (0).builtin == "eq");
+    CHECK (chain->at (1).vendor == "V");
+
+    const auto report = pt::applyChain (target, pt::ScopeAddress::forTrack (1), *chain,
+                                        /*exactChains*/ true, 2, &error);
+    INFO (error.toStdString());
+    CHECK (report.changed);
+    CHECK (report.applied == 1);
+    CHECK (target.pluginsExact);
+    CHECK (target.version >= 0);
+
+    // Track 1's old reverb chain was replaced; track 2's entry is untouched.
+    int track1 = 0;
+    int track2 = 0;
+
+    for (auto& entry : target.plugins)
+        (entry.trackIndex == 1 ? track1 : track2)++;
+
+    CHECK (track1 == 2);
+    CHECK (track2 == 1);
+    CHECK (target.plugins[0].plugin.builtin == "eq");
+    CHECK (target.plugins[1].plugin.vendor == "V");
+
+    const auto json = toJson (target);
+    CHECK (json.contains ("\"version\": 3"));
+    CHECK (json.contains ("\"pluginsExact\": true"));
+    CHECK_FALSE (json.contains ("reverb"));
+
+    Recipe reparsed;
+    REQUIRE (parseScene (json, 2, reparsed, error));
+    INFO (error.toStdString());
+    CHECK (reparsed.pluginsExact);
+    CHECK (reparsed.version == 3);
+
+    // Empty chain and unknown bus are reported, never silent.
+    Recipe emptySource;
+    REQUIRE (parseScene (R"({ "version": 1 })", 2, emptySource, error));
+    juce::String emptyError;
+    CHECK_FALSE (pt::extractChain (emptySource, pt::ScopeAddress::forTrack (1),
+                                   &emptyError)
+                     .has_value());
+    CHECK (emptyError.contains ("no plugins"));
+
+    const auto before = toJson (target);
+    const auto busReport = pt::applyChain (target, pt::ScopeAddress::forBus ("Nope"),
+                                           *chain, true, 2, &error);
+    CHECK_FALSE (busReport.changed);
+    CHECK (busReport.incompatible == 1);
+    CHECK (busReport.warnings.joinIntoString (" ").containsIgnoreCase ("incompatible"));
+    CHECK (toJson (target) == before);
 }
 
 //==============================================================================
