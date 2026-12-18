@@ -17,9 +17,27 @@
 //     snapshots the whole mix at the frame rate.
 //
 // The mode is OFF by default (the panel's toggle turns it on): with it off the
-// session behaves exactly as before. Turning it on captures the current mix as the
-// in-memory BASE (never written to the Edit) and changes nothing in the session.
+// session behaves exactly as before. The panel's toggle is persisted as the app
+// setting `ui.scenesFollowRegions` (default false) — never in the project.
+//   * A MANUAL toggle ON (`setSceneModeEnabled(true, error)` / the third argument
+//     left false) captures the current mix as the in-memory BASE (never written to
+//     the Edit) and changes nothing in the session.
+//   * A RESTORE ON (`setSceneModeEnabled(true, error, /*applyActiveRegionScene*/ true)`,
+//     used after opening a session when the setting is ON) captures the current
+//     mix as BASE and APPLIES the active region's scene under the playhead (or
+//     leaves BASE when that region has no scene; a playhead in a gap keeps
+//     `activeRegionId == 0`/BASE and the next `tick()` switches when it enters a
+//     region). The apply goes through `MixRecipeApply` with `persist = false`.
+//     A new Edit while the mode is ON follows the same restore rule in
+//     `syncSession()`; while a render owns the Edit (`isBusy`) the restore apply
+//     is deferred to the first safe `tick()`.
+//     A failed capture/apply reports an error and does not silently enable the
+//     mode (the caller keeps the setting off / shows the notice).
 // Turning it off flushes the active region first and leaves the session state alone.
+//
+// Scene state survives a new Edit while the mode is ON: `syncSession()` resets
+// the cached active region/base and re-captures BASE from the new Edit, then
+// applies the active region's scene (same restore rule).
 //
 // While a render owns the Edit (`isBusy` = `MainComponent::anyExportBusy`) the
 // controller DOES NOTHING: no switching, no auto-save, no writes. The owner flushes
@@ -56,6 +74,27 @@ namespace rrs
 {
     class Session;
 
+    /** App-settings persistence for the "Scenes follow regions" toggle (pure;
+        the key lives in the application `PropertiesFile`, never in the project). */
+    namespace regionscenes
+    {
+        inline constexpr const char* followRegionsSettingKey = "ui.scenesFollowRegions";
+        inline constexpr bool defaultFollowRegionsEnabled = false;
+
+        /** Tolerates missing/garbage values: anything except `1`/`true`
+            (case-insensitive, trimmed) is OFF. */
+        inline bool parseFollowRegionsSetting (const juce::String& value) noexcept
+        {
+            const auto normalized = value.trim().toLowerCase();
+            return normalized == "1" || normalized == "true";
+        }
+
+        inline juce::String serializeFollowRegionsSetting (bool enabled)
+        {
+            return enabled ? "1" : "0";
+        }
+    }
+
     class RegionSceneController
     {
     public:
@@ -78,8 +117,14 @@ namespace rrs
 
         /** Turns "Scenes follow regions" on/off. ON: captures the current mix as the
             in-memory BASE, adopts the region under the playhead, changes nothing in the
-            session. OFF: flushes the active region, leaves the state as it is. */
-        bool setSceneModeEnabled (bool shouldEnable, juce::String& error);
+            session. ON with `applyActiveRegionScene` (RESTORE): additionally applies
+            the active region's scene (or leaves BASE when it has none; in a gap the
+            next `tick()` switches when entering a region) with `persist = false`; if
+            a render owns the Edit the apply is deferred. A failed capture/apply
+            returns false and leaves the mode OFF. OFF: flushes the active region,
+            leaves the state as it is. */
+        bool setSceneModeEnabled (bool shouldEnable, juce::String& error,
+                                  bool applyActiveRegionScene = false);
 
         /** The region covering the playhead, or 0 when it is in a gap / outside. */
         int getPlayheadRegionId() const;
@@ -127,6 +172,14 @@ namespace rrs
         /** Applies `recipeJson` with `persist = false` and sets `lastCapturedJson`. */
         bool applyRecipe (const juce::String& recipeJson, juce::String& error);
 
+        /** Applies the active region's scene (or leaves BASE; gap -> active 0) after
+            a restore / a new Edit. Never writes the Edit (`persist = false`). While
+            `isBusy` sets `pendingRestoreApply` and returns true (deferred to `tick`). */
+        bool applyRestoredActiveRegion (juce::String& error);
+        /** Retries a deferred restore once the render is done (captures BASE first
+            when the new-Edit sync was deferred too). */
+        bool performPendingRestore (juce::String& error);
+
         /** The active region's pending edits -> its scene (no debounce, no busy check
             beyond the caller's). */
         bool storeActiveRegionNow (juce::String& error);
@@ -144,6 +197,9 @@ namespace rrs
         int activeRegionId = 0;
         juce::String baseJson;
         juce::String lastCapturedJson;
+        /** A restore/apply was deferred because a render owned the Edit (or a new
+            Edit arrived during one); `tick()` retries it once `isBusy` clears. */
+        bool pendingRestoreApply = false;
 
         /** Re-entrancy guard: changes we cause ourselves must not schedule a save. */
         bool applying = false;

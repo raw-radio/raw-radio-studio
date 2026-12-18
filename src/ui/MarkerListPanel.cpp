@@ -11,6 +11,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/OverlayWindowGeometry.h"
 
 #include "studio/MultitrackExport.h"
 #include "studio/RegionExport.h"
@@ -401,6 +402,7 @@ constexpr int sceneWidth = 46;
         }
         else
         {
+            cancelWindowGesture();
             stopTimer();
         }
     }
@@ -525,7 +527,7 @@ constexpr int sceneWidth = 46;
     {
         auto bounds = getLocalBounds().reduced (14);
 
-        bounds.removeFromTop (30); // title (painted)
+        titleBounds = bounds.removeFromTop (30); // title (painted)
 
         auto actionRow = bounds.removeFromTop (30);
         addMarkerButton.setBounds (actionRow.removeFromLeft (120));
@@ -550,6 +552,13 @@ constexpr int sceneWidth = 46;
 
     bool MarkerListPanel::keyPressed (const juce::KeyPress& key)
     {
+        if (key.getKeyCode() == juce::KeyPress::escapeKey
+            && (titleDragActive || titleDragPending || resizing))
+        {
+            cancelWindowGesture();
+            return true;
+        }
+
         // P5: the decision is the pure `markers::shouldTakeDelete` (unit-tested): a
         // modified Delete (Cmd/Ctrl+Delete = remove track) is never taken, and with no
         // focus here or no selected row the key must reach the clip shortcuts unchanged.
@@ -562,6 +571,191 @@ constexpr int sceneWidth = 46;
 
         removeMarkerById (selectedId);
         return true;
+    }
+
+    bool MarkerListPanel::isTitleDragPoint (juce::Point<int> position) const noexcept
+    {
+        // Empty title band and the column caption row: rows/buttons are children and
+        // keep their own clicks.
+        return overlaywin::hitTitle (titleBounds, position)
+               || overlaywin::hitTitle (headerRow, position);
+    }
+
+    int MarkerListPanel::edgesAt (juce::Point<int> position) const noexcept
+    {
+        return overlaywin::hitEdges (getLocalBounds(), position);
+    }
+
+    juce::MouseCursor MarkerListPanel::cursorForEdges (int edges) noexcept
+    {
+        const bool left = (edges & overlaywin::edgeLeft) != 0;
+        const bool right = (edges & overlaywin::edgeRight) != 0;
+        const bool top = (edges & overlaywin::edgeTop) != 0;
+        const bool bottom = (edges & overlaywin::edgeBottom) != 0;
+
+        if ((left && top) || (right && bottom))
+            return juce::MouseCursor::TopLeftCornerResizeCursor;
+
+        if ((right && top) || (left && bottom))
+            return juce::MouseCursor::TopRightCornerResizeCursor;
+
+        if (left || right)
+            return juce::MouseCursor::LeftRightResizeCursor;
+
+        if (top || bottom)
+            return juce::MouseCursor::UpDownResizeCursor;
+
+        return juce::MouseCursor::NormalCursor;
+    }
+
+    void MarkerListPanel::cancelWindowGesture()
+    {
+        if (resizing)
+        {
+            resizing = false;
+
+            if (onResizeRequest != nullptr)
+                onResizeRequest (resizeStartWidth, resizeStartHeight, false);
+        }
+
+        titleDragPending = false;
+
+        if (titleDragActive)
+        {
+            titleDragActive = false;
+
+            if (onMoveEnd != nullptr)
+                onMoveEnd (true);
+        }
+    }
+
+    void MarkerListPanel::mouseMove (const juce::MouseEvent& e)
+    {
+        if (! isEnabled())
+        {
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            return;
+        }
+
+        if (titleDragActive)
+        {
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            return;
+        }
+
+        const int edges = edgesAt (e.getPosition());
+
+        if (edges != 0)
+            setMouseCursor (cursorForEdges (edges));
+        else if (isTitleDragPoint (e.getPosition()))
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        else
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+
+    void MarkerListPanel::mouseExit (const juce::MouseEvent&)
+    {
+        if (! resizing && ! titleDragActive)
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+    }
+
+    void MarkerListPanel::mouseDown (const juce::MouseEvent& e)
+    {
+        if (! isEnabled() || resizing || titleDragActive)
+            return;
+
+        const int edges = edgesAt (e.getPosition());
+
+        if (edges != 0)
+        {
+            resizing = true;
+            resizeEdges = edges;
+            resizeStartWidth = getWidth();
+            resizeStartHeight = getHeight();
+            resizeStartScreenPos = e.getScreenPosition();
+            setMouseCursor (cursorForEdges (resizeEdges));
+            grabKeyboardFocus();
+            return;
+        }
+
+        if (isTitleDragPoint (e.getPosition()))
+        {
+            titleDragPending = true;
+            titleDragActive = false;
+            titleDragStartScreenPos = e.getScreenPosition();
+            grabKeyboardFocus();
+        }
+    }
+
+    void MarkerListPanel::mouseDrag (const juce::MouseEvent& e)
+    {
+        if (resizing)
+        {
+            const auto screen = e.getScreenPosition();
+            const int dx = screen.x - resizeStartScreenPos.x;
+            const int dy = screen.y - resizeStartScreenPos.y;
+
+            const auto resized = overlaywin::resizeBy (
+                { 0, 0, resizeStartWidth, resizeStartHeight }, resizeEdges, dx, dy,
+                minWidth, minHeight);
+
+            if (onResizeRequest != nullptr)
+                onResizeRequest (resized.width, resized.height, false);
+
+            return;
+        }
+
+        if (! titleDragPending && ! titleDragActive)
+            return;
+
+        const auto screen = e.getScreenPosition();
+
+        if (! titleDragActive)
+        {
+            if (std::abs (screen.x - titleDragStartScreenPos.x) < overlaywin::dragThreshold
+                && std::abs (screen.y - titleDragStartScreenPos.y) < overlaywin::dragThreshold)
+                return;
+
+            titleDragActive = true;
+            titleDragPending = false;
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+
+            if (onMoveBegin != nullptr)
+                onMoveBegin();
+        }
+
+        if (onMoveDrag != nullptr)
+            onMoveDrag (screen.x - titleDragStartScreenPos.x,
+                        screen.y - titleDragStartScreenPos.y);
+    }
+
+    void MarkerListPanel::mouseUp (const juce::MouseEvent& e)
+    {
+        if (resizing)
+        {
+            resizing = false;
+
+            if (onResizeRequest != nullptr)
+                onResizeRequest (getWidth(), getHeight(), true);
+
+            setMouseCursor (edgesAt (e.getPosition()) != 0
+                                ? cursorForEdges (edgesAt (e.getPosition()))
+                                : juce::MouseCursor::NormalCursor);
+            return;
+        }
+
+        if (titleDragActive)
+        {
+            titleDragActive = false;
+            titleDragPending = false;
+
+            if (onMoveEnd != nullptr)
+                onMoveEnd (false);
+        }
+        else
+        {
+            titleDragPending = false;
+        }
     }
 
     //==============================================================================

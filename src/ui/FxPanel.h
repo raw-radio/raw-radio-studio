@@ -106,9 +106,16 @@ namespace rrs
         std::function<void (const juce::String& message, bool isError)> onNotice;
 
         /** Called when the user resizes the window by an edge/corner: the host
-            clamps to the overlay area and re-centres; `isFinal` (mouse-up) is the
-            moment the host writes the size to the app settings. */
+            clamps to the overlay area (preserving the window position);
+            `isFinal` (mouse-up) is the moment the host writes the geometry to the
+            app settings. */
         std::function<void (int width, int height, bool isFinal)> onResizeRequest;
+
+        /** Header drag (empty title area): the host moves the window from its
+            gesture-start geometry and persists on `onMoveEnd`. */
+        std::function<void()> onMoveBegin;
+        std::function<void (int deltaX, int deltaY)> onMoveDrag;
+        std::function<void (bool cancelled)> onMoveEnd;
 
         /** Supplies the arrangement's selected audio clip id (or empty). Used when
             entering Clip mode / following a track change so the arrangement
@@ -219,6 +226,8 @@ namespace rrs
 
         int edgesAt (juce::Point<int> position) const noexcept;
         static juce::MouseCursor cursorForEdges (int edges) noexcept;
+        bool isTitleDragPoint (juce::Point<int> position) const noexcept;
+        void cancelWindowGesture();
 
         //==============================================================================
         Session& session;
@@ -257,15 +266,21 @@ namespace rrs
         bool editorFailed = false;
         bool editorHadComponent = false;
         juce::String editorErrorText;
+        bool editorHostFits = true;
+        int editorNativeWidth = 0;
+        int editorNativeHeight = 0;
         bool windowOpenLast = false;
         bool layingOutEditor = false;
 
-        // Window resize gesture (edge/corner).
+        // Window resize gesture (edge/corner) and header move gesture (P0-2).
         bool resizing = false;
         int resizeEdges = 0;   ///< bit 0 left, 1 right, 2 top, 3 bottom
         int resizeStartWidth = 0;
         int resizeStartHeight = 0;
         juce::Point<int> resizeStartScreenPos;
+        bool titleDragPending = false;
+        bool titleDragActive = false;
+        juce::Point<int> titleDragStartScreenPos;
 
         //==============================================================================
         FxChainListBox chainList { "fx-chain", this };

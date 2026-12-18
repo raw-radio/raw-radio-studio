@@ -17275,6 +17275,136 @@ TEST_CASE ("live region scenes: a removed active region does not stall the contr
     session.close();
 }
 
+// P0-3: the persisted "Scenes follow regions" toggle has two distinct enable paths.
+// A manual toggle keeps the existing behaviour (captures BASE, changes nothing);
+// a restore (app start/open with the setting ON) captures BASE and applies the
+// active region's scene under the playhead with persist=false. While a render owns
+// the Edit the restore is deferred to a safe tick. A failed capture leaves the mode
+// off and reports.
+TEST_CASE ("region scenes: enabling keeps the mix, restoring applies the active region scene")
+{
+    auto dir = scratchDirectory ("region-scenes-restore");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Restore.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));   // A
+    REQUIRE (session.addRegion (1.0, 2.0));   // B
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+
+    juce::String error;
+    REQUIRE (session.setMixScene (regionA,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": -6.0 } ] })",
+                                  error));
+
+    session.setPositionSeconds (0.5);         // inside A
+    REQUIRE (session.setTrackGainDb (0, 0.0f));
+
+    // --- manual toggle ON: active region adopted, session mix NOT touched ---------
+    {
+        rrs::RegionSceneController manual (session);
+        REQUIRE (manual.setSceneModeEnabled (true, error));
+        CHECK (manual.isSceneModeEnabled());
+        CHECK (manual.getActiveRegionId() == regionA);
+        CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+        CHECK (manual.getBaseRecipeJson().isNotEmpty());
+        REQUIRE (manual.setSceneModeEnabled (false, error));
+        CHECK_FALSE (manual.isSceneModeEnabled());
+    }
+
+    // --- restore ON: BASE captured, A's scene applied; balanced by a busy render ---
+    rrs::RegionSceneController controller (session);
+    bool busy = false;
+    controller.isBusy = [&busy] { return busy; };
+
+    busy = true;
+    REQUIRE (controller.setSceneModeEnabled (true, error, /*applyActiveRegionScene*/ true));
+    CHECK (controller.isSceneModeEnabled());
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f)); // deferred
+    controller.tick();
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f)); // still busy
+
+    busy = false;
+    controller.tick();
+    INFO (error.toStdString());
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+
+    // Leaving A for B (no scene) restores the captured BASE mix (0 dB).
+    REQUIRE (controller.switchToRegion (regionB, error));
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+
+    // Coming back to A re-applies its scene.
+    REQUIRE (controller.switchToRegion (regionA, error));
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+
+    // The stored scene JSON was never rewritten by the restore/switch (persist=false).
+    CHECK (session.getMixSceneRecipeJson (regionA).contains ("-6.0"));
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    CHECK_FALSE (controller.isSceneModeEnabled());
+    session.close();
+}
+
+// P0-3: restore with the playhead in a gap keeps BASE and activeRegionId 0; the
+// next tick switches when the playhead enters a region (its scene applies, or BASE
+// for a region without a scene).
+TEST_CASE ("region scenes: restore in a gap keeps the base and switches when entering a region")
+{
+    auto dir = scratchDirectory ("region-scenes-restore-gap");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RestoreGap.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));   // A (no scene)
+    REQUIRE (session.addRegion (3.0, 4.0));   // B (stored scene +4 dB)
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+
+    juce::String error;
+    REQUIRE (session.setMixScene (regionB,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": 4.0 } ] })",
+                                  error));
+
+    REQUIRE (session.setTrackGainDb (0, -1.0f));
+    session.setPositionSeconds (2.0);         // gap between A and B
+
+    rrs::RegionSceneController controller (session);
+    REQUIRE (controller.setSceneModeEnabled (true, error, /*applyActiveRegionScene*/ true));
+    CHECK (controller.isSceneModeEnabled());
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f)); // BASE kept
+
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f));
+
+    // Entering B applies its scene on the next tick.
+    session.setPositionSeconds (3.5);
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (4.0f).epsilon (0.01));
+
+    // Entering A (no scene) restores BASE.
+    session.setPositionSeconds (0.5);
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f).epsilon (0.01));
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    CHECK_FALSE (controller.isSceneModeEnabled());
+    session.close();
+}
+
 // Owner request 2026-12-15: hand the musicians their song as RAW material — a bit-exact
 // slice of every selected track's source clips over a range, one 24-bit WAV per track
 // (`MultitrackExport`). No render, no processing: the samples must equal the source.

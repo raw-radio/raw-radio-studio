@@ -21,6 +21,7 @@
 #include "ui/EditActionLock.h"
 #include "ui/EffectGuidance.h"
 #include "ui/FxWindowModel.h"
+#include "ui/OverlayWindowGeometry.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListModel.h"
 #include "ui/TimelineMapping.h"
@@ -40,6 +41,7 @@
 #include "studio/PluginSelection.h"
 #include "studio/RegionExportNaming.h"
 #include "studio/RegionMixScene.h"
+#include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
 #include "studio/BuiltinEffects.h"
@@ -10293,12 +10295,17 @@ TEST_CASE ("fx window: editor host layout (fixed vs resizable)")
     CHECK (fixed.editorY == 8);
     CHECK (fixed.editorWidth == 300);
     CHECK (fixed.editorHeight == 200);
+    CHECK (fixed.fit);
 
+    // A fixed editor larger than the viewport: the container still equals the
+    // viewport (no editor scroll — the native view cannot be clipped by a Viewport)
+    // and the layout reports `fit == false`.
     const auto fixedBig = layoutEditorHost (300, 200, 500, 400, false, 0, 0, 0, 0);
     CHECK (fixedBig.editorX == 8);
     CHECK (fixedBig.editorY == 8);
-    CHECK (fixedBig.containerWidth == 516);
-    CHECK (fixedBig.containerHeight == 416);
+    CHECK (fixedBig.containerWidth == 300);
+    CHECK (fixedBig.containerHeight == 200);
+    CHECK_FALSE (fixedBig.fit);
 
     const auto resized = layoutEditorHost (600, 400, 300, 200, true, 180, 120, 900, 700);
     CHECK (resized.editorX == 8);
@@ -10307,18 +10314,248 @@ TEST_CASE ("fx window: editor host layout (fixed vs resizable)")
     CHECK (resized.editorHeight == 384);
     CHECK (resized.containerWidth == 600);
     CHECK (resized.containerHeight == 400);
+    CHECK (resized.fit);
 
     const auto maxed = layoutEditorHost (1000, 500, 0, 0, true, 200, 100, 640, 320);
     CHECK (maxed.editorWidth == 640);
     CHECK (maxed.editorHeight == 320);
     CHECK (maxed.containerWidth == 1000);
     CHECK (maxed.containerHeight == 500);
+    CHECK (maxed.fit);
 
+    // Resizable whose minimum does not fit: the container is the viewport, not the
+    // oversized minimum; the editor must be hidden.
     const auto minned = layoutEditorHost (300, 200, 0, 0, true, 400, 250, 900, 700);
     CHECK (minned.editorWidth == 400);
     CHECK (minned.editorHeight == 250);
-    CHECK (minned.containerWidth == 416);
-    CHECK (minned.containerHeight == 266);
+    CHECK (minned.containerWidth == 300);
+    CHECK (minned.containerHeight == 200);
+    CHECK_FALSE (minned.fit);
+
+    // Exact boundary: inset on both sides fits; one pixel more does not.
+    const auto exact = layoutEditorHost (316, 216, 300, 200, false, 0, 0, 0, 0);
+    CHECK (exact.fit);
+    const auto oneOver = layoutEditorHost (315, 216, 300, 200, false, 0, 0, 0, 0);
+    CHECK_FALSE (oneOver.fit);
+
+    // Degenerate viewport: cannot fit anything.
+    CHECK_FALSE (layoutEditorHost (0, 0, 300, 200, false, 0, 0, 0, 0).fit);
+}
+
+TEST_CASE ("fx window: editor host reports fit and hides a too-large editor")
+{
+    using namespace rrs::fxwin;
+
+    const auto fixedBig = layoutEditorHost (300, 200, 500, 400, false, 0, 0, 0, 0);
+    CHECK_FALSE (fixedBig.fit);
+    CHECK (fixedBig.containerWidth <= 300);
+    CHECK (fixedBig.containerHeight <= 200);
+
+    // Too large: the editor is hidden (the slot keeps ownership) and the card is shown.
+    const auto hidden = presentEditorHost (true, fixedBig);
+    CHECK_FALSE (hidden.editorVisible);
+    CHECK (hidden.showFitCard);
+
+    // Enlarging the window with the SAME editor/key shows it again without recreating.
+    const auto enlarged = layoutEditorHost (700, 600, 500, 400, false, 0, 0, 0, 0);
+    CHECK (enlarged.fit);
+    const auto shown = presentEditorHost (true, enlarged);
+    CHECK (shown.editorVisible);
+    CHECK_FALSE (shown.showFitCard);
+
+    // No editor at all: no card, nothing visible.
+    const auto noEditor = presentEditorHost (false, fixedBig);
+    CHECK_FALSE (noEditor.editorVisible);
+    CHECK_FALSE (noEditor.showFitCard);
+
+    // Resizable minimum larger than the viewport is hidden the same way.
+    const auto minned = layoutEditorHost (300, 200, 0, 0, true, 400, 250, 900, 700);
+    CHECK_FALSE (minned.fit);
+    const auto hiddenResizable = presentEditorHost (true, minned);
+    CHECK_FALSE (hiddenResizable.editorVisible);
+    CHECK (hiddenResizable.showFitCard);
+
+    // ASCII card strings name the editor size and point to Open in window.
+    CHECK (editorTooLargeTitle (500, 400) == "Editor 500x400 does not fit");
+    CHECK (editorTooLargeBody() == "Enlarge the FX window or use Open in window.");
+}
+
+TEST_CASE ("overlay geometry: clamp keeps a window inside a shrinking area")
+{
+    using namespace rrs::overlaywin;
+
+    const juce::Rectangle<int> overlay (20, 20, 1400, 860); // 1440x900 main reduced(20)
+    Geometry g { 200, 150, 1000, 640 };
+
+    auto clamped = clampToOverlay (g, overlay, 840, 560);
+    CHECK (clamped.x == 200);
+    CHECK (clamped.y == 150);
+    CHECK (clamped.width == 1000);
+    CHECK (clamped.height == 640);
+    CHECK (overlay.contains (boundsOf (clamped)));
+
+    // Shrink the main window: the window stays wholly inside and keeps the min size
+    // when possible.
+    const juce::Rectangle<int> small (20, 20, 600, 400);
+    clamped = clampToOverlay (g, small, 840, 560);
+    CHECK (clamped.width == 600);
+    CHECK (clamped.height == 400);
+    CHECK (clamped.x == 20);
+    CHECK (clamped.y == 20);
+    CHECK (small.contains (boundsOf (clamped)));
+
+    // A moved window right/bottom is clamped back so no edge hangs outside.
+    clamped = clampToOverlay ({ 1380, 840, 300, 200 }, overlay, 120, 80);
+    CHECK (clamped.x == overlay.getRight() - 300);
+    CHECK (clamped.y == overlay.getBottom() - 200);
+    CHECK (overlay.contains (boundsOf (clamped)));
+
+    // The minimum yields to the area when the area is smaller.
+    const auto tiny = clampToOverlay ({ 0, 0, 1000, 640 }, { 0, 0, 200, 100 }, 840, 560);
+    CHECK (tiny.width == 200);
+    CHECK (tiny.height == 100);
+
+    // Centred default inside the overlay.
+    const auto centred = defaultCentred (overlay, 560, 420);
+    CHECK (centred.width == 560);
+    CHECK (centred.height == 420);
+    CHECK (centred.x == overlay.getX() + (overlay.getWidth() - 560) / 2);
+    CHECK (centred.y == overlay.getY() + (overlay.getHeight() - 420) / 2);
+}
+
+TEST_CASE ("overlay geometry: header drag moves and edge resize respects the minimum size")
+{
+    using namespace rrs::overlaywin;
+
+    const Geometry start { 100, 80, 600, 420 };
+    const juce::Rectangle<int> overlay (20, 20, 1060, 760);
+
+    // Header drag: a >3 px move translates the window (the test checks the pure
+    // translation; the gesture threshold is 3 px in the panels).
+    CHECK (dragThreshold == 3);
+    const auto moved = clampToOverlay (moveBy (start, 40, -25), overlay, 420, 280);
+    CHECK (moved.x == 140);
+    CHECK (moved.y == 55);
+    CHECK (moved.width == 600);
+    CHECK (moved.height == 420);
+
+    // Right/bottom resize grows/shrinks the size.
+    const auto rightGrow = resizeBy (start, edgeRight, 50, 0, 420, 280);
+    CHECK (rightGrow.width == 650);
+    CHECK (rightGrow.x == 100);
+    const auto bottomShrink = resizeBy (start, edgeBottom, 0, -100, 420, 280);
+    CHECK (bottomShrink.height == 320);
+    CHECK (bottomShrink.y == 80);
+
+    // Left/top edges keep the opposite edge anchored.
+    const auto leftGrow = resizeBy (start, edgeLeft, -40, 0, 420, 280);
+    CHECK (leftGrow.width == 640);
+    CHECK (leftGrow.x == 60);
+    const auto topShrink = resizeBy (start, edgeTop, 0, 30, 420, 280);
+    CHECK (topShrink.height == 390);
+    CHECK (topShrink.y == 110);
+
+    // Minimum sizes are respected for every edge (no inversion/negative size).
+    const auto minRight = resizeBy (start, edgeRight, -2000, 0, 420, 280);
+    CHECK (minRight.width == 420);
+    const auto minLeft = resizeBy (start, edgeLeft, 2000, 0, 420, 280);
+    CHECK (minLeft.width == 420);
+    CHECK (minLeft.x == 100 + 600 - 420);
+    const auto minBottom = resizeBy (start, edgeBottom, 0, -2000, 420, 280);
+    CHECK (minBottom.height == 280);
+    const auto minTop = resizeBy (start, edgeTop, 0, 2000, 420, 280);
+    CHECK (minTop.height == 280);
+    CHECK (minTop.y == 80 + 420 - 280);
+
+    // Header drag hit test only hits the exposed title rectangle.
+    const juce::Rectangle<int> title (14, 14, 400, 36);
+    CHECK (hitTitle (title, { 20, 20 }));
+    CHECK_FALSE (hitTitle (title, { 500, 20 }));
+    CHECK_FALSE (hitTitle (title, { 20, 100 }));
+
+    // Edge hit zones: 6 px border, 12 px corner (matches FxWindowModel).
+    CHECK (resizeBorder == 6);
+    CHECK (resizeCorner == 12);
+    const juce::Rectangle<int> panel (0, 0, 600, 420);
+    CHECK (hitEdges (panel, { 3, 200 }) == edgeLeft);
+    CHECK (hitEdges (panel, { 596, 200 }) == edgeRight);
+    CHECK (hitEdges (panel, { 300, 2 }) == edgeTop);
+    CHECK (hitEdges (panel, { 300, 418 }) == edgeBottom);
+    CHECK (hitEdges (panel, { 2, 2 }) == (edgeLeft | edgeTop));
+    CHECK (hitEdges (panel, { 598, 418 }) == (edgeRight | edgeBottom));
+    CHECK (hitEdges (panel, { 300, 200 }) == 0);
+
+    // Key naming matches the persisted keys (FX keeps its existing Width/Height).
+    CHECK (settingKey (fxWindowKeyPrefix, Field::x) == "ui.fxWindowX");
+    CHECK (settingKey (fxWindowKeyPrefix, Field::y) == "ui.fxWindowY");
+    CHECK (settingKey (fxWindowKeyPrefix, Field::width) == "ui.fxWindowWidth");
+    CHECK (settingKey (fxWindowKeyPrefix, Field::height) == "ui.fxWindowHeight");
+    CHECK (settingKey (markupWindowKeyPrefix, Field::x) == "ui.markupWindowX");
+    CHECK (settingKey (markupWindowKeyPrefix, Field::y) == "ui.markupWindowY");
+    CHECK (settingKey (markupWindowKeyPrefix, Field::width) == "ui.markupWindowWidth");
+    CHECK (settingKey (markupWindowKeyPrefix, Field::height) == "ui.markupWindowHeight");
+}
+
+TEST_CASE ("overlay geometry: missing or garbage keys fall back to the default centre")
+{
+    using namespace rrs::overlaywin;
+
+    const juce::Rectangle<int> overlay (20, 20, 1400, 860);
+
+    // Old settings (only the size keys): x/y missing (-1) -> centred.
+    const auto centred = readSavedGeometry (-1, -1, 1180, 720, overlay, 560, 420, 420, 280);
+    CHECK (centred.width == 1180);
+    CHECK (centred.height == 720);
+    CHECK (centred.x == overlay.getX() + (overlay.getWidth() - 1180) / 2);
+    CHECK (centred.y == overlay.getY() + (overlay.getHeight() - 720) / 2);
+
+    // Missing size keys -> default size, centred.
+    const auto defaults = readSavedGeometry (-1, -1, 0, 0, overlay, 560, 420, 420, 280);
+    CHECK (defaults.width == 560);
+    CHECK (defaults.height == 420);
+    CHECK (defaults.x == overlay.getX() + (overlay.getWidth() - 560) / 2);
+
+    // Garbage size (negative / absurd) -> default size; valid position kept & clamped.
+    const auto garbageSize = readSavedGeometry (30, 40, -10, 999999, overlay, 560, 420, 420, 280);
+    CHECK (garbageSize.width == 560);
+    CHECK (garbageSize.height == 420);
+    CHECK (garbageSize.x == 30);
+    CHECK (garbageSize.y == 40);
+
+    // Garbage position -> centred.
+    const auto garbagePos = readSavedGeometry (999999, -50, 600, 400, overlay, 560, 420, 420, 280);
+    CHECK (garbagePos.width == 600);
+    CHECK (garbagePos.height == 400);
+    CHECK (garbagePos.x == overlay.getX() + (overlay.getWidth() - 600) / 2);
+
+    // Valid saved geometry is clamped to the overlay (never hangs outside).
+    const auto saved = readSavedGeometry (1390, 850, 600, 400, overlay, 560, 420, 420, 280);
+    CHECK (saved.x == overlay.getRight() - 600);
+    CHECK (saved.y == overlay.getBottom() - 400);
+    CHECK (overlay.contains (boundsOf (saved)));
+}
+
+TEST_CASE ("region scenes: the follow-regions setting defaults off and tolerates garbage")
+{
+    using namespace rrs::regionscenes;
+
+    CHECK (juce::String (followRegionsSettingKey) == "ui.scenesFollowRegions");
+    CHECK_FALSE (defaultFollowRegionsEnabled);
+    CHECK_FALSE (parseFollowRegionsSetting (""));
+    CHECK_FALSE (parseFollowRegionsSetting ("0"));
+    CHECK_FALSE (parseFollowRegionsSetting ("false"));
+    CHECK_FALSE (parseFollowRegionsSetting ("maybe"));
+    CHECK_FALSE (parseFollowRegionsSetting ("2"));
+    CHECK_FALSE (parseFollowRegionsSetting ("truee"));
+    CHECK_FALSE (parseFollowRegionsSetting ("yes"));
+    CHECK (parseFollowRegionsSetting ("1"));
+    CHECK (parseFollowRegionsSetting ("true"));
+    CHECK (parseFollowRegionsSetting (" TRUE "));
+    CHECK (parseFollowRegionsSetting ("True"));
+    CHECK (serializeFollowRegionsSetting (true) == "1");
+    CHECK (serializeFollowRegionsSetting (false) == "0");
+    CHECK (parseFollowRegionsSetting (serializeFollowRegionsSetting (true)));
+    CHECK_FALSE (parseFollowRegionsSetting (serializeFollowRegionsSetting (false)));
 }
 
 TEST_CASE ("fx window: title row reserves the control strip on the right (no overlap)")

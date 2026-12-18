@@ -76,6 +76,105 @@ namespace rrs
         return mixscene::regionAt (regions(), session.getPositionSeconds());
     }
 
+    bool RegionSceneController::applyRestoredActiveRegion (juce::String& error)
+    {
+        error.clear();
+
+        if (! sceneMode || session.getEdit() == nullptr)
+            return true;
+
+        if (isBusy != nullptr && isBusy())
+        {
+            // A render owns the Edit: applying a scene is a series of Session edits, so
+            // defer it to the first safe tick (the mode/base stay captured).
+            pendingRestoreApply = true;
+            return true;
+        }
+
+        pendingRestoreApply = false;
+
+        const int playheadRegion = getPlayheadRegionId();
+
+        if (playheadRegion == 0)
+        {
+            // Playhead in a gap: keep BASE, no region active; `tick()` switches when
+            // the playhead enters a region.
+            activeRegionId = 0;
+            dirty = false;
+            lastChangeMs = 0.0;
+            lastStoreFailed = false;
+            return true;
+        }
+
+        const auto sceneJson = session.getMixSceneRecipeJson (playheadRegion);
+
+        if (sceneJson.isEmpty())
+        {
+            // No scene yet: the region lives on BASE (the captured current mix).
+            activeRegionId = playheadRegion;
+            juce::String appliedCapture;
+            juce::String captureError;
+            lastCapturedJson = captureMixState (appliedCapture, captureError) ? appliedCapture
+                                                                              : baseJson;
+            dirty = false;
+            lastChangeMs = 0.0;
+            lastStoreFailed = false;
+            return true;
+        }
+
+        if (! applyRecipe (sceneJson, error))
+        {
+            activeRegionId = 0;
+            return false;
+        }
+
+        activeRegionId = playheadRegion;
+
+        juce::String appliedCapture;
+        juce::String captureError;
+        lastCapturedJson = captureMixState (appliedCapture, captureError) ? appliedCapture
+                                                                          : sceneJson;
+        dirty = false;
+        lastChangeMs = 0.0;
+        lastStoreFailed = false;
+        return true;
+    }
+
+    bool RegionSceneController::performPendingRestore (juce::String& error)
+    {
+        error.clear();
+
+        if (! sceneMode || session.getEdit() == nullptr)
+        {
+            pendingRestoreApply = false;
+            return true;
+        }
+
+        if (isBusy != nullptr && isBusy())
+            return true;
+
+        pendingRestoreApply = false;
+
+        if (baseJson.isEmpty())
+        {
+            // The new-Edit sync was deferred while a render owned the Edit.
+            juce::String captureError;
+            juce::String json;
+
+            if (! captureMixState (json, captureError))
+            {
+                error = "Could not capture the current mix: " + captureError;
+                return false;
+            }
+
+            baseJson = json;
+            lastCapturedJson = json;
+            activeRegionId = 0;
+        }
+
+        return applyRestoredActiveRegion (error);
+    }
+
     void RegionSceneController::syncSession()
     {
         const auto serial = session.getSessionSerial();
@@ -91,27 +190,44 @@ namespace rrs
         dirty = false;
         applying = false;
         lastChangeMs = 0.0;
+        lastStoreFailed = false;
+        pendingRestoreApply = false;
 
         if (! sceneMode || session.getEdit() == nullptr)
             return;
 
-        // A new session while the mode is ON: capture ITS mix as the new base (the
-        // "enable again captures the base" rule).
+        if (isBusy != nullptr && isBusy())
+        {
+            // A render owns the Edit: defer the whole restore (capture + apply) to a
+            // safe tick.
+            pendingRestoreApply = true;
+            return;
+        }
+
+        // A new Edit while the mode is ON follows the restore rule: capture ITS mix
+        // as the new BASE, then apply the active region's scene under the playhead
+        // (or keep BASE when it has none / the playhead is in a gap).
         juce::String captureError;
         juce::String json;
 
-        if (captureMixState (json, captureError))
+        if (! captureMixState (json, captureError))
         {
-            baseJson = json;
-            lastCapturedJson = json;
-            // NOT the playhead's region: nothing was applied yet, and highlighting a
-            // region whose scene is not the live mix would be a lie. `tick()` switches
-            // (and applies) on its next pass.
-            activeRegionId = 0;
+            notice ("Could not capture the current mix: " + captureError, true);
+            return;
         }
+
+        baseJson = json;
+        lastCapturedJson = json;
+        activeRegionId = 0;
+
+        juce::String restoreError;
+
+        if (! applyRestoredActiveRegion (restoreError))
+            notice ("Region scene restore failed: " + restoreError, true);
     }
 
-    bool RegionSceneController::setSceneModeEnabled (bool shouldEnable, juce::String& error)
+    bool RegionSceneController::setSceneModeEnabled (bool shouldEnable, juce::String& error,
+                                                     bool applyActiveRegionScene)
     {
         error.clear();
         syncSession();
@@ -130,6 +246,7 @@ namespace rrs
 
             sceneMode = false;
             dirty = false;
+            pendingRestoreApply = false;
             return true;
         }
 
@@ -148,7 +265,9 @@ namespace rrs
             return false;
         }
 
-        // ON: the current mix becomes the in-memory BASE; the session is NOT touched.
+        // ON: the current mix becomes the in-memory BASE; for a manual toggle the
+        // session is NOT touched. A restore additionally applies the active region's
+        // scene (or leaves BASE when it has none).
         sceneMode = true;
         baseJson = json;
         lastCapturedJson = json;
@@ -156,6 +275,26 @@ namespace rrs
         dirty = false;
         lastChangeMs = 0.0;
         lastStoreFailed = false;
+        pendingRestoreApply = false;
+
+        if (! applyActiveRegionScene)
+            return true;
+
+        juce::String restoreError;
+
+        if (! applyRestoredActiveRegion (restoreError))
+        {
+            // Never silently keep the mode ON when the restore failed.
+            sceneMode = false;
+            activeRegionId = 0;
+            baseJson.clear();
+            lastCapturedJson.clear();
+            pendingRestoreApply = false;
+            dirty = false;
+            error = "Could not apply the active region's scene: " + restoreError;
+            return false;
+        }
+
         return true;
     }
 
@@ -263,6 +402,7 @@ namespace rrs
 
         activeRegionId = markerId;
         dirty = false;
+        pendingRestoreApply = false;
         lastChangeMs = 0.0;
         lastStoreFailed = false;
 
@@ -342,6 +482,18 @@ namespace rrs
 
         if (isBusy != nullptr && isBusy())
             return;
+
+        // 0) A restore was deferred while a render owned the Edit (or a new Edit
+        //    arrived during one): apply it now, at this safe point.
+        if (pendingRestoreApply)
+        {
+            juce::String restoreError;
+
+            if (! performPendingRestore (restoreError) && restoreError.isNotEmpty())
+                notice ("Region scene restore failed: " + restoreError, true);
+
+            return;
+        }
 
         // 1) Follow the playhead into another region (only when it is INSIDE one; a
         //    playhead in a gap leaves the current state alone).

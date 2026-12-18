@@ -35,10 +35,13 @@ namespace rrs::fxwin
     /** Saved sizes above this are treated as garbage (not a real window). */
     constexpr int maxPlausibleSavedDimension = 100000;
 
-    /** App-settings keys (`juce::PropertiesFile` of MainComponent). Size only:
-        the window is always centred in the overlay, so position is never saved. */
+    /** App-settings keys (`juce::PropertiesFile` of MainComponent). Size and
+        position are persisted (`ui.fxWindowX` / `ui.fxWindowY` added in P0-2;
+        old files without them fall back to a centred window). */
     inline constexpr const char* windowWidthKey = "ui.fxWindowWidth";
     inline constexpr const char* windowHeightKey = "ui.fxWindowHeight";
+    inline constexpr const char* windowXKey = "ui.fxWindowX";
+    inline constexpr const char* windowYKey = "ui.fxWindowY";
 
     /** The theme's layout constants used by FxPanel/MainComponent. */
     constexpr int titleHeight = 36;
@@ -650,6 +653,15 @@ namespace rrs::fxwin
 
     //==============================================================================
     // Editor host layout (fixed native size vs. resizable within its constrainer)
+    //
+    // P0-1 (fit-or-hide): the native editor view (VST3/AU NSView, XEmbed, HWND) is
+    // drawn by the OS above the JUCE component tree, so a Viewport can NOT clip it.
+    // The editor is therefore either shown WHOLLY inside the viewport or hidden:
+    //   * the editor container never exceeds the viewport (no editor scroll),
+    //   * `fit` is true only when the fixed editor (or the resizable minimum) fits
+    //     inside `viewport - 2 * inset`,
+    //   * when `! fit` the panel hides the embedded editor (`setVisible(false)`,
+    //     the slot keeps ownership) and shows the "does not fit" card instead.
     struct EditorHostLayout
     {
         int containerWidth = 0;
@@ -658,6 +670,7 @@ namespace rrs::fxwin
         int editorY = 0;
         int editorWidth = 0;
         int editorHeight = 0;
+        bool fit = false;
     };
 
     inline EditorHostLayout layoutEditorHost (int viewportWidth, int viewportHeight,
@@ -671,6 +684,8 @@ namespace rrs::fxwin
         const int safeInset = std::max (0, inset);
 
         EditorHostLayout layout;
+        layout.containerWidth = vw;
+        layout.containerHeight = vh;
 
         if (resizable)
         {
@@ -691,8 +706,7 @@ namespace rrs::fxwin
             layout.editorHeight = h;
             layout.editorX = safeInset;
             layout.editorY = safeInset;
-            layout.containerWidth = std::max (vw, w + 2 * safeInset);
-            layout.containerHeight = std::max (vh, h + 2 * safeInset);
+            layout.fit = (w + 2 * safeInset <= vw) && (h + 2 * safeInset <= vh);
         }
         else
         {
@@ -701,15 +715,46 @@ namespace rrs::fxwin
 
             layout.editorWidth = w;
             layout.editorHeight = h;
-            layout.containerWidth = std::max (vw, w + 2 * safeInset);
-            layout.containerHeight = std::max (vh, h + 2 * safeInset);
 
             const bool fitsWidth = w + 2 * safeInset <= vw;
+            const bool fitsHeight = h + 2 * safeInset <= vh;
             layout.editorX = fitsWidth ? (vw - w) / 2 : safeInset;
             layout.editorY = safeInset;
+            layout.fit = fitsWidth && fitsHeight;
         }
 
         return layout;
+    }
+
+    /** What the FX panel does with the editor host on this layout: the editor is
+        visible only when it fits wholly in the viewport; otherwise it is hidden
+        (never destroyed) and the "does not fit" card (with Open in window) is
+        shown instead. */
+    struct EditorHostPresentation
+    {
+        bool editorVisible = false;
+        bool showFitCard = false;
+    };
+
+    inline EditorHostPresentation presentEditorHost (bool hasEditor,
+                                                     const EditorHostLayout& layout) noexcept
+    {
+        EditorHostPresentation presentation;
+        presentation.editorVisible = hasEditor && layout.fit;
+        presentation.showFitCard = hasEditor && ! layout.fit;
+        return presentation;
+    }
+
+    /** Card title when the embedded editor is larger than the FX viewport. */
+    inline juce::String editorTooLargeTitle (int width, int height)
+    {
+        return "Editor " + juce::String (juce::jmax (0, width)) + "x"
+               + juce::String (juce::jmax (0, height)) + " does not fit";
+    }
+
+    inline juce::String editorTooLargeBody()
+    {
+        return "Enlarge the FX window or use Open in window.";
     }
 
     //==============================================================================
