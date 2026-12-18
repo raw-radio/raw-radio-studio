@@ -69,6 +69,11 @@ namespace rrs
         void resized() override;
         void visibilityChanged() override;
         bool keyPressed (const juce::KeyPress&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+        void mouseDrag (const juce::MouseEvent&) override;
+        void mouseUp (const juce::MouseEvent&) override;
 
         // Row callbacks (the nested row class is a member of this class).
         /** P6: select the row and move the playhead to its start. */
@@ -132,11 +137,22 @@ namespace rrs
         /** A manual scene action changed the mix: the controller adopts the state. */
         std::function<void()> onSceneActionDone;
 
+        /** Header drag / edge resize / geometry persistence (P0-2b): the host
+            owns the overlay geometry and the app settings. */
+        std::function<void()> onMoveBegin;
+        std::function<void (int deltaX, int deltaY)> onMoveDrag;
+        std::function<void (bool cancelled)> onMoveEnd;
+        std::function<void (int x, int y, int width, int height, bool isFinal,
+                            bool cancelled)>
+            onResizeRequest;
+
         /** Overlay size requested by the panel; `MainComponent::resized()` reads these
             (narrower/shorter than the plugin/routing overlays, so less of the
             arrangement is covered). */
         static constexpr int preferredWidth = 560;
         static constexpr int preferredHeight = 420;
+        static constexpr int minWidth = 420;
+        static constexpr int minHeight = 280;
     private:
         class Row;
 
@@ -182,6 +198,10 @@ namespace rrs
         void ensureRowVisible (int rowIndex);
         /** The marker ID the last authoring action added (0 when none is new). */
         int newestMarkerSince (const std::vector<int>& before) const;
+        bool isTitleDragPoint (juce::Point<int> position) const noexcept;
+        int edgesAt (juce::Point<int> position) const noexcept;
+        static juce::MouseCursor cursorForEdges (int edges) noexcept;
+        void cancelWindowGesture();
 
         Session& session;
 
@@ -205,6 +225,20 @@ namespace rrs
         juce::Component content;
         /** Column captions area (set in `resized`, painted in `paint`). */
         juce::Rectangle<int> headerRow;
+        /** Painted title band (drag handle, together with `headerRow`). */
+        juce::Rectangle<int> titleBounds;
+
+        // Window gestures (P0-2b): header drag + edge/corner resize.
+        bool titleDragPending = false;
+        bool titleDragActive = false;
+        juce::Point<int> titleDragStartScreenPos;
+        bool resizing = false;
+        int resizeEdges = 0;
+        int resizeStartX = 0;
+        int resizeStartY = 0;
+        int resizeStartWidth = 0;
+        int resizeStartHeight = 0;
+        juce::Point<int> resizeStartScreenPos;
 
         /** Session state the rows were last built from (see `refreshMarkerCache`
             in MainComponent): the identity plus the marker revision. */

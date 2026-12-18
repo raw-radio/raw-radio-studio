@@ -192,9 +192,37 @@ namespace rrs
         {
             showStatus (message, isError);
         };
-        fxPanel.onResizeRequest = [this] (int width, int height, bool isFinal)
+        fxPanel.onResizeRequest = [this] (int x, int y, int width, int height, bool isFinal,
+                                          bool cancelled)
         {
-            fxPanelResizeRequested (width, height, isFinal);
+            fxPanelResizeRequested (x, y, width, height, isFinal, cancelled);
+        };
+        fxPanel.onMoveBegin = [this] { fxWindowDragStartGeometry = fxWindowGeometry; };
+        fxPanel.onMoveDrag = [this] (int deltaX, int deltaY)
+        {
+            const auto overlay = getLocalBounds().reduced (20);
+            auto moved = overlaywin::moveBy (fxWindowDragStartGeometry, deltaX, deltaY);
+            const auto clamped = overlaywin::clampToOverlay (moved, overlay,
+                                                             fxwin::minWidth, fxwin::minHeight);
+            // Keep the user's preferred size; only the origin is clamped by the move.
+            moved.x = clamped.x;
+            moved.y = clamped.y;
+            fxWindowGeometry = moved;
+            fxPanel.setBounds (overlaywin::boundsOf (
+                overlaywin::clampToOverlay (fxWindowGeometry, overlay, fxwin::minWidth,
+                                            fxwin::minHeight)));
+        };
+        fxPanel.onMoveEnd = [this] (bool cancelled)
+        {
+            if (cancelled)
+            {
+                fxWindowGeometry = fxWindowDragStartGeometry;
+                layoutFxPanel();
+                return;
+            }
+
+            fxWindowPreferredSize = { fxWindowGeometry.width, fxWindowGeometry.height };
+            persistFxWindowGeometry();
         };
         fxPanel.selectedClipIdProvider = [this]() -> juce::String
         {
@@ -210,6 +238,40 @@ namespace rrs
         markerListPanel.onClose = [this] { markerListPanel.setVisible (false); };
         markerListPanel.setNoticeCallback ([this] (const juce::String& message, bool isError)
                                           { showStatus (message, isError); });
+        markerListPanel.onMoveBegin = [this]
+        {
+            markupWindowDragStartGeometry = markupWindowGeometry;
+        };
+        markerListPanel.onMoveDrag = [this] (int deltaX, int deltaY)
+        {
+            const auto overlay = getLocalBounds().reduced (20);
+            auto moved = overlaywin::moveBy (markupWindowDragStartGeometry, deltaX, deltaY);
+            const auto clamped = overlaywin::clampToOverlay (
+                moved, overlay, MarkerListPanel::minWidth, MarkerListPanel::minHeight);
+            moved.x = clamped.x;
+            moved.y = clamped.y;
+            markupWindowGeometry = moved;
+            markerListPanel.setBounds (overlaywin::boundsOf (
+                overlaywin::clampToOverlay (markupWindowGeometry, overlay,
+                                            MarkerListPanel::minWidth,
+                                            MarkerListPanel::minHeight)));
+        };
+        markerListPanel.onMoveEnd = [this] (bool cancelled)
+        {
+            if (cancelled)
+            {
+                markupWindowGeometry = markupWindowDragStartGeometry;
+                layoutMarkupPanel();
+                return;
+            }
+
+            persistMarkupWindowGeometry();
+        };
+        markerListPanel.onResizeRequest = [this] (int x, int y, int width, int height,
+                                                  bool isFinal, bool cancelled)
+        {
+            markupWindowResizeRequested (x, y, width, height, isFinal, cancelled);
+        };
 
         // Owner request 2026-12-14: the Markup row can render its region. Two
         // `EditRenderer`s on one Edit share the in-process plugins, so every render is
@@ -276,9 +338,26 @@ namespace rrs
         markerListPanel.onSceneModeToggled = [this] (bool shouldEnable)
         {
             juce::String error;
+            const bool ok = sceneController.setSceneModeEnabled (shouldEnable, error);
 
-            if (! sceneController.setSceneModeEnabled (shouldEnable, error) && error.isNotEmpty())
+            if (! ok && error.isNotEmpty())
                 showStatus (error, true);
+
+            // P0-3: persist only an actually applied toggle; a failed capture keeps the
+            // previous preference/checkbox state and surfaces the notice.
+            if (ok)
+            {
+                scenesFollowRegionsPreference = sceneController.isSceneModeEnabled();
+
+                if (settings != nullptr)
+                {
+                    settings->setValue (
+                        regionscenes::followRegionsSettingKey,
+                        regionscenes::serializeFollowRegionsSetting (
+                            scenesFollowRegionsPreference));
+                    settings->saveIfNeeded();
+                }
+            }
 
             refreshTransportUi();
             repaint();
@@ -2560,6 +2639,43 @@ namespace rrs
         // C3: the FX window describes the previous session's tracks/plugins.
         fxPanel.setVisible (false);
 
+        // P0-3: restore the persisted "Scenes follow regions" preference now that the
+        // new Edit exists (never before a session). With the mode ON the restore
+        // applies the active region's scene (or BASE) through the controller with
+        // persist=false; a playhead in a gap keeps BASE and switches on the next tick.
+        {
+            juce::String sceneModeError;
+
+            if (scenesFollowRegionsPreference)
+            {
+                if (sceneController.isSceneModeEnabled())
+                    sceneController.tick(); // syncSession applies the new Edit's active scene
+                else if (! sceneController.setSceneModeEnabled (true, sceneModeError,
+                                                                /*applyActiveRegionScene*/ true)
+                         && sceneModeError.isNotEmpty())
+                    showStatus (sceneModeError, true);
+            }
+            else if (sceneController.isSceneModeEnabled())
+            {
+                sceneController.setSceneModeEnabled (false, sceneModeError);
+            }
+
+            // P0-3: the stored preference follows the ACTUAL controller mode after the
+            // restore attempt — a failed restore turns it OFF instead of leaving the
+            // checkbox OFF while the file still says ON (and silently retrying later).
+            const bool storedBefore = scenesFollowRegionsPreference;
+            scenesFollowRegionsPreference = regionscenes::syncFollowRegionsPreference (
+                scenesFollowRegionsPreference, sceneController.isSceneModeEnabled());
+
+            if (scenesFollowRegionsPreference != storedBefore && settings != nullptr)
+            {
+                settings->setValue (
+                    regionscenes::followRegionsSettingKey,
+                    regionscenes::serializeFollowRegionsSetting (scenesFollowRegionsPreference));
+                settings->saveIfNeeded();
+            }
+        }
+
         // Concert provenance belongs to the concert-master import only. Set it on
         // every open (startup restore and the ordinary Open chooser take this
         // path too), never only in the "Open concert session" handler.
@@ -2983,8 +3099,42 @@ namespace rrs
         settings->setValue ("ui.waveformScale", clipwave::waveformScaleToString (waveformScale));
         settings->setValue ("ui.waveformNormalise",
                            clipwave::waveformNormaliseToString (waveformNormalise));
-        settings->setValue (fxwin::windowWidthKey, fxWindowPreferredSize.width);
-        settings->setValue (fxwin::windowHeightKey, fxWindowPreferredSize.height);
+        settings->setValue (regionscenes::followRegionsSettingKey,
+                            regionscenes::serializeFollowRegionsSetting (
+                                scenesFollowRegionsPreference));
+
+        // P0-2: geometry is written on the end of a drag/resize gesture (never per
+        // pixel). Before the window was laid out for the first time only the old
+        // size keys are written, preserving the old on-disk shape.
+        if (fxWindowGeometryInitialised)
+        {
+            settings->setValue (fxwin::windowXKey, fxWindowGeometry.x);
+            settings->setValue (fxwin::windowYKey, fxWindowGeometry.y);
+            settings->setValue (fxwin::windowWidthKey, fxWindowGeometry.width);
+            settings->setValue (fxwin::windowHeightKey, fxWindowGeometry.height);
+        }
+        else
+        {
+            settings->setValue (fxwin::windowWidthKey, fxWindowPreferredSize.width);
+            settings->setValue (fxwin::windowHeightKey, fxWindowPreferredSize.height);
+        }
+
+        if (markupWindowGeometryInitialised)
+        {
+            settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                        overlaywin::Field::x),
+                                markupWindowGeometry.x);
+            settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                        overlaywin::Field::y),
+                                markupWindowGeometry.y);
+            settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                        overlaywin::Field::width),
+                                markupWindowGeometry.width);
+            settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                        overlaywin::Field::height),
+                                markupWindowGeometry.height);
+        }
+
         settings->saveIfNeeded();
     }
 
@@ -3010,11 +3160,34 @@ namespace rrs
         waveformNormalise = clipwave::waveformNormaliseFromString (
             settings->getValue ("ui.waveformNormalise"));
 
-        // C3: the FX window remembers its SIZE only (position is always centred);
-        // missing/garbage values fall back to 1000x640 and are clamped on layout.
+        // C3/P0-2: the FX window remembers its geometry (ui.fxWindowX/Y/Width/Height);
+        // old files without x/y centre the saved size; garbage falls back to
+        // defaults and is clamped on layout.
+        savedFxWindowX = settings->getIntValue (fxwin::windowXKey, -1);
+        savedFxWindowY = settings->getIntValue (fxwin::windowYKey, -1);
         fxWindowPreferredSize = fxwin::readSavedWindowSize (
             settings->getIntValue (fxwin::windowWidthKey, 0),
             settings->getIntValue (fxwin::windowHeightKey, 0));
+        fxWindowGeometry = { 0, 0, fxWindowPreferredSize.width, fxWindowPreferredSize.height };
+        fxWindowGeometryInitialised = false;
+
+        // P0-2b: the Markup window geometry (missing/garbage keys -> centred default).
+        savedMarkupWindowX = settings->getIntValue (
+            overlaywin::settingKey (overlaywin::markupWindowKeyPrefix, overlaywin::Field::x), -1);
+        savedMarkupWindowY = settings->getIntValue (
+            overlaywin::settingKey (overlaywin::markupWindowKeyPrefix, overlaywin::Field::y), -1);
+        savedMarkupWindowWidth = settings->getIntValue (
+            overlaywin::settingKey (overlaywin::markupWindowKeyPrefix, overlaywin::Field::width), 0);
+        savedMarkupWindowHeight = settings->getIntValue (
+            overlaywin::settingKey (overlaywin::markupWindowKeyPrefix, overlaywin::Field::height), 0);
+        markupWindowGeometry = { 0, 0, MarkerListPanel::preferredWidth,
+                                 MarkerListPanel::preferredHeight };
+        markupWindowGeometryInitialised = false;
+
+        // P0-3: "Scenes follow regions" preference (default off). The controller is
+        // restored only after a session/Edit exists (see `onSessionOpened`).
+        scenesFollowRegionsPreference = regionscenes::parseFollowRegionsSetting (
+            settings->getValue (regionscenes::followRegionsSettingKey));
 
         // R2-A3: the meter panel's collapse is a USER choice (the width never
         // follows the transport, so the layout must not jump).
@@ -3734,7 +3907,7 @@ namespace rrs
         }
 
         // Epic 3 overlays: centred panels over the arrangement.
-        if (pluginBrowser.isVisible() || routingPanel.isVisible() || markerListPanel.isVisible())
+        if (pluginBrowser.isVisible() || routingPanel.isVisible())
         {
             auto overlay = getLocalBounds().reduced (20);
             const auto w = juce::jmin (780, overlay.getWidth());
@@ -3742,18 +3915,15 @@ namespace rrs
             auto r = juce::Rectangle<int> (w, h).withCentre (overlay.getCentre());
             pluginBrowser.setBounds (r);
             routingPanel.setBounds (r);
-
-            // F3 (review C2): the Markup list has its own PREFERRED size (narrower and
-            // shorter than the browser/routing panels — it covers less of the
-            // arrangement). The constants are read HERE, not left as documentation.
-            markerListPanel.setBounds (juce::Rectangle<int> (
-                juce::jmin (MarkerListPanel::preferredWidth, overlay.getWidth()),
-                juce::jmin (MarkerListPanel::preferredHeight, overlay.getHeight()))
-                                           .withCentre (overlay.getCentre()));
         }
 
-        // C3: the unified FX window keeps its user-chosen (persisted) size,
-        // clamped to the overlay area and always centred in the main window.
+        // P0-2b: the Markup window keeps its own persisted/moved geometry, clamped
+        // to the overlay area of the main window.
+        if (markerListPanel.isVisible())
+            layoutMarkupPanel();
+
+        // C3/P0-2: the unified FX window keeps its user-chosen (persisted) geometry,
+        // clamped to the overlay area of the main window.
         if (fxPanel.isVisible())
             layoutFxPanel();
 
@@ -4192,28 +4362,154 @@ namespace rrs
 
     void MainComponent::layoutFxPanel()
     {
-        auto overlay = getLocalBounds().reduced (20);
-        const auto size = fxwin::clampWindowSize (fxWindowPreferredSize, overlay.getWidth(),
-                                                  overlay.getHeight());
-        fxPanel.setBounds (juce::Rectangle<int> (size.width, size.height)
-                               .withCentre (overlay.getCentre()));
+        const auto overlay = getLocalBounds().reduced (20);
+
+        if (! fxWindowGeometryInitialised)
+        {
+            fxWindowGeometry = overlaywin::readSavedGeometry (
+                savedFxWindowX, savedFxWindowY, fxWindowPreferredSize.width,
+                fxWindowPreferredSize.height, overlay, fxwin::preferredWidth,
+                fxwin::preferredHeight, fxwin::minWidth, fxwin::minHeight);
+            fxWindowGeometryInitialised = true;
+        }
+
+        // Clamp ONLY the displayed bounds: a temporarily shrunken main window must
+        // not permanently eat the user's saved overlay size/position.
+        const auto shown = overlaywin::clampToOverlay (fxWindowGeometry, overlay,
+                                                       fxwin::minWidth, fxwin::minHeight);
+        fxPanel.setBounds (overlaywin::boundsOf (shown));
     }
 
-    void MainComponent::fxPanelResizeRequested (int width, int height, bool isFinal)
+    void MainComponent::fxPanelResizeRequested (int x, int y, int width, int height,
+                                                bool isFinal, bool cancelled)
     {
-        auto overlay = getLocalBounds().reduced (20);
-        const auto clamped = fxwin::clampWindowSize ({ width, height }, overlay.getWidth(),
-                                                      overlay.getHeight());
-        fxWindowPreferredSize = clamped;
-        fxPanel.setBounds (juce::Rectangle<int> (clamped.width, clamped.height)
-                               .withCentre (overlay.getCentre()));
+        if (! fxWindowGeometryInitialised)
+            layoutFxPanel();
 
-        if (isFinal && settings != nullptr)
+        if (cancelled)
         {
-            settings->setValue (fxwin::windowWidthKey, clamped.width);
-            settings->setValue (fxwin::windowHeightKey, clamped.height);
-            settings->saveIfNeeded();
+            if (fxWindowResizeActive)
+            {
+                fxWindowGeometry = fxWindowResizeStartGeometry;
+                fxWindowResizeActive = false;
+                layoutFxPanel();
+            }
+
+            return;
         }
+
+        if (! fxWindowResizeActive)
+        {
+            fxWindowResizeStartGeometry = fxWindowGeometry;
+            fxWindowResizeActive = true;
+        }
+
+        const auto overlay = getLocalBounds().reduced (20);
+        fxWindowGeometry = overlaywin::clampToOverlay ({ x, y, width, height }, overlay,
+                                                       fxwin::minWidth, fxwin::minHeight);
+        fxWindowPreferredSize = { fxWindowGeometry.width, fxWindowGeometry.height };
+        fxPanel.setBounds (overlaywin::boundsOf (fxWindowGeometry));
+
+        if (isFinal)
+        {
+            fxWindowResizeActive = false;
+
+            if (settings != nullptr)
+                persistFxWindowGeometry();
+        }
+    }
+
+    void MainComponent::persistFxWindowGeometry()
+    {
+        if (settings == nullptr)
+            return;
+
+        settings->setValue (fxwin::windowXKey, fxWindowGeometry.x);
+        settings->setValue (fxwin::windowYKey, fxWindowGeometry.y);
+        settings->setValue (fxwin::windowWidthKey, fxWindowGeometry.width);
+        settings->setValue (fxwin::windowHeightKey, fxWindowGeometry.height);
+        settings->saveIfNeeded();
+    }
+
+    void MainComponent::layoutMarkupPanel()
+    {
+        const auto overlay = getLocalBounds().reduced (20);
+
+        if (! markupWindowGeometryInitialised)
+        {
+            markupWindowGeometry = overlaywin::readSavedGeometry (
+                savedMarkupWindowX, savedMarkupWindowY, savedMarkupWindowWidth,
+                savedMarkupWindowHeight, overlay, MarkerListPanel::preferredWidth,
+                MarkerListPanel::preferredHeight, MarkerListPanel::minWidth,
+                MarkerListPanel::minHeight);
+            markupWindowGeometryInitialised = true;
+        }
+
+        // Clamp only the displayed bounds (the saved geometry is not shrunk by a
+        // temporarily small main window).
+        const auto shown = overlaywin::clampToOverlay (
+            markupWindowGeometry, overlay, MarkerListPanel::minWidth,
+            MarkerListPanel::minHeight);
+        markerListPanel.setBounds (overlaywin::boundsOf (shown));
+    }
+
+    void MainComponent::markupWindowResizeRequested (int x, int y, int width, int height,
+                                                     bool isFinal, bool cancelled)
+    {
+        if (! markupWindowGeometryInitialised)
+            layoutMarkupPanel();
+
+        if (cancelled)
+        {
+            if (markupWindowResizeActive)
+            {
+                markupWindowGeometry = markupWindowResizeStartGeometry;
+                markupWindowResizeActive = false;
+                layoutMarkupPanel();
+            }
+
+            return;
+        }
+
+        if (! markupWindowResizeActive)
+        {
+            markupWindowResizeStartGeometry = markupWindowGeometry;
+            markupWindowResizeActive = true;
+        }
+
+        const auto overlay = getLocalBounds().reduced (20);
+        markupWindowGeometry = overlaywin::clampToOverlay (
+            { x, y, width, height }, overlay, MarkerListPanel::minWidth,
+            MarkerListPanel::minHeight);
+        markerListPanel.setBounds (overlaywin::boundsOf (markupWindowGeometry));
+
+        if (isFinal)
+        {
+            markupWindowResizeActive = false;
+
+            if (settings != nullptr)
+                persistMarkupWindowGeometry();
+        }
+    }
+
+    void MainComponent::persistMarkupWindowGeometry()
+    {
+        if (settings == nullptr)
+            return;
+
+        settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                   overlaywin::Field::x),
+                            markupWindowGeometry.x);
+        settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                   overlaywin::Field::y),
+                            markupWindowGeometry.y);
+        settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                   overlaywin::Field::width),
+                            markupWindowGeometry.width);
+        settings->setValue (overlaywin::settingKey (overlaywin::markupWindowKeyPrefix,
+                                                   overlaywin::Field::height),
+                            markupWindowGeometry.height);
+        settings->saveIfNeeded();
     }
 
     void MainComponent::commitClipDrag()

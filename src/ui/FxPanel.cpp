@@ -6,6 +6,7 @@
 #include "BrandFonts.h"
 #include "studio/BuiltinEffects.h"
 #include "ui/EffectGuidance.h"
+#include "ui/OverlayWindowGeometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -657,6 +658,7 @@ namespace rrs
         chainList.setColour (juce::ListBox::outlineColourId, brand::border);
         chainList.setOutlineThickness (1);
         chainList.setColour (juce::ListBox::textColourId, brand::textPrimary);
+        setWantsKeyboardFocus (true);
 
         for (int i = 0; i < (int) rrs::builtin::effects().size(); ++i)
             builtinBox.addItem (rrs::builtin::effects()[(size_t) i].displayName, i + 1);
@@ -800,8 +802,8 @@ namespace rrs
             if (picker != nullptr && picker->isVisible())
                 closePicker();
 
+            cancelWindowGesture();
             releaseEditorNow();
-            resizing = false;
         }
     }
 
@@ -865,9 +867,33 @@ namespace rrs
 
         if (ec != nullptr && ec->isEditorResizable() && ec->getBoundsConstrainer() != nullptr)
         {
-            // The editor resized itself inside its constrainer: follow the frame,
-            // never fight it by re-forcing a size (would loop with the plugin).
-            editorContainer.setEditorFrame (component.getBounds());
+            // The editor resized itself inside its constrainer: NEVER fight it by
+            // re-forcing a size, but re-check that the new bounds still fit the
+            // viewport (fit-or-hide): a resizable plugin that grew too large must
+            // not draw its native view outside the FX right zone.
+            const int viewportWidth = juce::jmax (0, editorViewport.getMaximumVisibleWidth());
+            const int viewportHeight = juce::jmax (0, editorViewport.getMaximumVisibleHeight());
+            const auto bounds = component.getBounds();
+            const bool fits = fxwin::editorBoundsFitViewport (bounds, viewportWidth,
+                                                              viewportHeight,
+                                                              fxwin::editorInset);
+
+            const juce::ScopedValueSetter<bool> guard (layingOutEditor, true);
+            component.setVisible (false);
+            editorViewport.setVisible (false);
+
+            editorNativeWidth = bounds.getWidth();
+            editorNativeHeight = bounds.getHeight();
+            editorHostFits = fits;
+            editorContainer.setEditorFrame (fits ? bounds : juce::Rectangle<int>());
+
+            if (fits)
+            {
+                component.setVisible (true);
+                editorViewport.setVisible (true);
+            }
+
+            editorContainer.repaint();
             repaint();
             return;
         }
@@ -1454,6 +1480,9 @@ namespace rrs
         editorFailed = false;
         editorHadComponent = false;
         editorErrorText.clear();
+        editorHostFits = true;
+        editorNativeWidth = 0;
+        editorNativeHeight = 0;
         windowOpenLast = false;
         editorContainer.setEditorFrame ({});
         editorViewport.setVisible (false);
@@ -1474,6 +1503,7 @@ namespace rrs
                 editorFailed = false;
                 editorHadComponent = false;
                 editorErrorText.clear();
+                editorHostFits = true;
                 windowOpenLast = false;
                 editorViewport.setVisible (false);
             }
@@ -1497,6 +1527,7 @@ namespace rrs
             editorFailed = false;
             editorErrorText.clear();
             editorHadComponent = false;
+            editorHostFits = true;
             windowOpenLast = false;
             editorViewport.setVisible (false);
             return;
@@ -1529,6 +1560,7 @@ namespace rrs
             editorAttempted = false;
             editorFailed = false;
             editorErrorText.clear();
+            editorHostFits = true;
             windowOpenLast = true;
             editorViewport.setVisible (false);
             return;
@@ -1567,8 +1599,13 @@ namespace rrs
                 editorErrorText.clear();
                 embeddedEditor = created;
                 editorHadComponent = true;
-                editorContainer.addAndMakeVisible (created);
+                // P0-1: attach HIDDEN — the native view must never appear before
+                // layoutEditorHost has checked that it fits the viewport.
+                editorHostFits = false;
+                editorContainer.addChildComponent (created);
+                created->setVisible (false);
                 created->addComponentListener (this);
+                editorViewport.setVisible (false);
                 editorContainer.repaint();
             }
             else if (error.isNotEmpty())
@@ -1605,7 +1642,8 @@ namespace rrs
         clipBox.setVisible (source == fxwin::Source::Clip && hasTrack);
 
         paramViewport.setVisible (state == fxwin::PanelState::Builtin);
-        editorViewport.setVisible (state == fxwin::PanelState::EmbeddedEditor);
+        editorViewport.setVisible (state == fxwin::PanelState::EmbeddedEditor
+                                   && editorHostFits);
 
         openInWindowButton.setVisible (external && ! windowOpen);
         bringToFrontButton.setVisible (state == fxwin::PanelState::SeparateWindow);
@@ -2419,6 +2457,34 @@ namespace rrs
             g.drawText (footer, rightFooterBounds, juce::Justification::centredLeft, true);
         }
 
+        // P0-1: the embedded editor does not fit the viewport — it is hidden and
+        // this card explains why (Open in window stays available in the header).
+        if (state == fxwin::PanelState::EmbeddedEditor && ! editorHostFits)
+        {
+            const auto card = cardBounds;
+
+            if (! card.isEmpty())
+            {
+                g.setColour (brand::bgTertiary);
+                g.fillRoundedRectangle (card.toFloat(), 6.0f);
+                g.setColour (brand::border);
+                g.drawRoundedRectangle (card.toFloat().reduced (0.5f), 6.0f, 1.0f);
+
+                auto inner = card.reduced (16, 14);
+                g.setColour (brand::textPrimary);
+                g.setFont (brand::uiMedium (12.0f));
+                g.drawText (fxwin::editorTooLargeTitle (editorNativeWidth, editorNativeHeight),
+                            inner.removeFromTop (22), juce::Justification::centredLeft, true);
+                inner.removeFromTop (6);
+                g.setColour (brand::textSecondary);
+                g.setFont (brand::uiRegular (12.0f));
+                g.drawFittedText (fxwin::editorTooLargeBody(), inner,
+                                  juce::Justification::topLeft, 3);
+            }
+
+            return;
+        }
+
         if (state == fxwin::PanelState::Builtin || state == fxwin::PanelState::EmbeddedEditor)
             return;
 
@@ -2629,11 +2695,24 @@ namespace rrs
         auto* editor = embeddedEditor.getComponent();
 
         if (editor == nullptr)
+        {
+            editorHostFits = true;
+            editorNativeWidth = 0;
+            editorNativeHeight = 0;
             return;
+        }
 
         const juce::ScopedValueSetter<bool> guard (layingOutEditor, true);
 
+        // P0-1: hide the foreign (possibly native) view IMMEDIATELY, before the fit
+        // check. A native VST3/AU view is not clipped by our Viewport, so a partially
+        // visible editor must never survive a resize / key change.
+        editor->setVisible (false);
+        editorViewport.setVisible (false);
+
         auto* editorComponent = dynamic_cast<te::Plugin::EditorComponent*> (editor);
+
+        fxwin::EditorHostLayout layout;
 
         for (int pass = 0; pass < 2; ++pass)
         {
@@ -2657,7 +2736,7 @@ namespace rrs
                 maxH = constrainer->getMaximumHeight();
             }
 
-            const auto layout = fxwin::layoutEditorHost (
+            layout = fxwin::layoutEditorHost (
                 viewportWidth, viewportHeight, editor->getWidth(), editor->getHeight(),
                 resizable, minW, minH, maxW, maxH, fxwin::editorInset);
 
@@ -2666,62 +2745,70 @@ namespace rrs
             const juce::Rectangle<int> editorBounds (layout.editorX, layout.editorY,
                                                      layout.editorWidth, layout.editorHeight);
             editor->setBounds (editorBounds);
-            editorContainer.setEditorFrame (editorBounds);
+            editorContainer.setEditorFrame (layout.fit ? editorBounds
+                                                       : juce::Rectangle<int>());
         }
+
+        editorNativeWidth = layout.editorWidth;
+        editorNativeHeight = layout.editorHeight;
+        editorHostFits = layout.fit;
+
+        const auto presentation = fxwin::presentEditorHost (true, layout);
+        editor->setVisible (presentation.editorVisible);
+        editorViewport.setVisible (presentation.editorVisible);
+        editorContainer.repaint();
+        repaint();
     }
 
     //==============================================================================
     // Window resize (edge/corner) and keyboard
-    namespace
-    {
-        enum ResizeEdges
-        {
-            edgeLeft = 1,
-            edgeRight = 2,
-            edgeTop = 4,
-            edgeBottom = 8
-        };
-    }
-
     int FxPanel::edgesAt (juce::Point<int> position) const noexcept
     {
-        const int w = getWidth();
-        const int h = getHeight();
-        const int b = fxwin::resizeBorder;
-        const int c = fxwin::resizeCorner;
+        return overlaywin::hitEdges (getLocalBounds(), position);
+    }
 
-        int edges = 0;
-        const bool nearLeft = position.x <= b;
-        const bool nearRight = position.x >= w - b;
-        const bool nearTop = position.y <= b;
-        const bool nearBottom = position.y >= h - b;
+    bool FxPanel::isTitleDragPoint (juce::Point<int> position) const noexcept
+    {
+        // The title text area is the exposed (empty) part of the title row: the
+        // right-hand control strip (chips / clip combo / counter) is excluded.
+        return overlaywin::hitTitle (titleTextBounds, position);
+    }
 
-        const bool cornerTL = position.x <= c && position.y <= c;
-        const bool cornerTR = position.x >= w - c && position.y <= c;
-        const bool cornerBL = position.x <= c && position.y >= h - c;
-        const bool cornerBR = position.x >= w - c && position.y >= h - c;
+    void FxPanel::cancelWindowGesture()
+    {
+        bool cancelledSomething = false;
 
-        if (nearLeft || cornerTL || cornerBL)
-            edges |= edgeLeft;
+        if (resizing)
+        {
+            resizing = false;
+            cancelledSomething = true;
 
-        if (nearRight || cornerTR || cornerBR)
-            edges |= edgeRight;
+            if (onResizeRequest != nullptr)
+                onResizeRequest (resizeStartX, resizeStartY, resizeStartWidth,
+                                 resizeStartHeight, false, true);
+        }
 
-        if (nearTop || cornerTL || cornerTR)
-            edges |= edgeTop;
+        titleDragPending = false;
 
-        if (nearBottom || cornerBL || cornerBR)
-            edges |= edgeBottom;
+        if (titleDragActive)
+        {
+            titleDragActive = false;
+            cancelledSomething = true;
 
-        return edges;
+            if (onMoveEnd != nullptr)
+                onMoveEnd (true);
+        }
+
+        if (cancelledSomething)
+            setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
     juce::MouseCursor FxPanel::cursorForEdges (int edges) noexcept
     {
-        const bool left = (edges & edgeLeft) != 0;
-        const bool right = (edges & edgeRight) != 0;
-        const bool top = (edges & edgeTop) != 0;
-        const bool bottom = (edges & edgeBottom) != 0;
+        const bool left = (edges & overlaywin::edgeLeft) != 0;
+        const bool right = (edges & overlaywin::edgeRight) != 0;
+        const bool top = (edges & overlaywin::edgeTop) != 0;
+        const bool bottom = (edges & overlaywin::edgeBottom) != 0;
 
         if ((left && top) || (right && bottom))
             return juce::MouseCursor::TopLeftCornerResizeCursor;
@@ -2746,65 +2833,128 @@ namespace rrs
             return;
         }
 
-        setMouseCursor (cursorForEdges (edgesAt (e.getPosition())));
+        if (titleDragActive)
+        {
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            return;
+        }
+
+        const int edges = edgesAt (e.getPosition());
+
+        if (edges != 0)
+            setMouseCursor (cursorForEdges (edges));
+        else if (isTitleDragPoint (e.getPosition()))
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+        else
+            setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
     void FxPanel::mouseExit (const juce::MouseEvent&)
     {
-        if (! resizing)
+        if (! resizing && ! titleDragActive)
             setMouseCursor (juce::MouseCursor::NormalCursor);
     }
 
     void FxPanel::mouseDown (const juce::MouseEvent& e)
     {
-        if (locked)
+        if (locked || resizing || titleDragActive)
             return;
 
         const int edges = edgesAt (e.getPosition());
 
-        if (edges == 0)
+        if (edges != 0)
+        {
+            resizing = true;
+            resizeEdges = edges;
+            resizeStartX = getX();
+            resizeStartY = getY();
+            resizeStartWidth = getWidth();
+            resizeStartHeight = getHeight();
+            resizeStartScreenPos = e.getScreenPosition();
+            setMouseCursor (cursorForEdges (resizeEdges));
+            grabKeyboardFocus();
             return;
+        }
 
-        resizing = true;
-        resizeEdges = edges;
-        resizeStartWidth = getWidth();
-        resizeStartHeight = getHeight();
-        resizeStartScreenPos = e.getScreenPosition();
-        setMouseCursor (cursorForEdges (resizeEdges));
+        if (isTitleDragPoint (e.getPosition()))
+        {
+            titleDragPending = true;
+            titleDragActive = false;
+            titleDragStartScreenPos = e.getScreenPosition();
+            grabKeyboardFocus();
+        }
     }
 
     void FxPanel::mouseDrag (const juce::MouseEvent& e)
     {
-        if (! resizing)
+        if (resizing)
+        {
+            const auto screen = e.getScreenPosition();
+            const int dx = screen.x - resizeStartScreenPos.x;
+            const int dy = screen.y - resizeStartScreenPos.y;
+
+            const auto resized = overlaywin::resizeBy (
+                { resizeStartX, resizeStartY, resizeStartWidth, resizeStartHeight },
+                resizeEdges, dx, dy, fxwin::minWidth, fxwin::minHeight);
+
+            if (onResizeRequest != nullptr)
+                onResizeRequest (resized.x, resized.y, resized.width, resized.height, false,
+                                 false);
+
+            return;
+        }
+
+        if (! titleDragPending && ! titleDragActive)
             return;
 
         const auto screen = e.getScreenPosition();
-        const int dx = screen.x - resizeStartScreenPos.x;
-        const int dy = screen.y - resizeStartScreenPos.y;
 
-        int newWidth = resizeStartWidth + ((resizeEdges & edgeRight) != 0 ? dx : 0)
-                       + ((resizeEdges & edgeLeft) != 0 ? -dx : 0);
-        int newHeight = resizeStartHeight + ((resizeEdges & edgeBottom) != 0 ? dy : 0)
-                        + ((resizeEdges & edgeTop) != 0 ? -dy : 0);
+        if (! titleDragActive)
+        {
+            if (std::abs (screen.x - titleDragStartScreenPos.x) < overlaywin::dragThreshold
+                && std::abs (screen.y - titleDragStartScreenPos.y) < overlaywin::dragThreshold)
+                return;
 
-        newWidth = juce::jmax (fxwin::minWidth, newWidth);
-        newHeight = juce::jmax (fxwin::minHeight, newHeight);
+            titleDragActive = true;
+            titleDragPending = false;
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
 
-        if (onResizeRequest != nullptr)
-            onResizeRequest (newWidth, newHeight, false);
+            if (onMoveBegin != nullptr)
+                onMoveBegin();
+        }
+
+        if (onMoveDrag != nullptr)
+            onMoveDrag (screen.x - titleDragStartScreenPos.x,
+                        screen.y - titleDragStartScreenPos.y);
     }
 
     void FxPanel::mouseUp (const juce::MouseEvent& e)
     {
-        if (! resizing)
+        if (resizing)
+        {
+            resizing = false;
+
+            if (onResizeRequest != nullptr)
+                onResizeRequest (getX(), getY(), getWidth(), getHeight(), true, false);
+
+            setMouseCursor (edgesAt (e.getPosition()) != 0
+                                ? cursorForEdges (edgesAt (e.getPosition()))
+                                : juce::MouseCursor::NormalCursor);
             return;
+        }
 
-        resizing = false;
+        if (titleDragActive)
+        {
+            titleDragActive = false;
+            titleDragPending = false;
 
-        if (onResizeRequest != nullptr)
-            onResizeRequest (getWidth(), getHeight(), true);
-
-        setMouseCursor (cursorForEdges (edgesAt (e.getPosition())));
+            if (onMoveEnd != nullptr)
+                onMoveEnd (false);
+        }
+        else
+        {
+            titleDragPending = false;
+        }
     }
 
     bool FxPanel::keyPressed (const juce::KeyPress& key)
@@ -2814,6 +2964,13 @@ namespace rrs
 
         if (ownsEmbeddedEditorFocus())
             return false;
+
+        if (key.getKeyCode() == juce::KeyPress::escapeKey
+            && (titleDragActive || titleDragPending || resizing))
+        {
+            cancelWindowGesture();
+            return true;
+        }
 
         if (key.getKeyCode() == juce::KeyPress::escapeKey && ! locked)
         {

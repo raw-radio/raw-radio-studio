@@ -38,6 +38,7 @@
 #include "ui/FxWindowModel.h"
 #include "ui/MarkerLayout.h"
 #include "ui/MarkerListPanel.h"
+#include "ui/OverlayWindowGeometry.h"
 #include "ui/MeterPanel.h"
 #include "ui/CompactMeters.h"
 #include "ui/PluginBrowser.h"
@@ -367,15 +368,42 @@ namespace rrs
         /** Per-track/clip FX overlay (unified FX window). */
         FxPanel fxPanel { session, pluginHost };
 
-        /** C3: the user-chosen FX window size (persisted as ui.fxWindowWidth /
-            ui.fxWindowHeight; position is never stored — always centred). */
+        /** C3/P0-2: the FX window geometry (size + position, persisted as
+            ui.fxWindowX/Y/Width/Height; old files without x/y centre on load). */
         fxwin::WindowSize fxWindowPreferredSize = fxwin::defaultWindowSize();
+        overlaywin::Geometry fxWindowGeometry { 0, 0, fxwin::preferredWidth,
+                                                 fxwin::preferredHeight };
+        overlaywin::Geometry fxWindowDragStartGeometry;
+        overlaywin::Geometry fxWindowResizeStartGeometry;
+        bool fxWindowResizeActive = false;
+        int savedFxWindowX = -1;
+        int savedFxWindowY = -1;
+        bool fxWindowGeometryInitialised = false;
         void layoutFxPanel();
-        void fxPanelResizeRequested (int width, int height, bool isFinal);
+        void fxPanelResizeRequested (int x, int y, int width, int height, bool isFinal,
+                                     bool cancelled);
+        void persistFxWindowGeometry();
 
         /** Epic 9 markup: the marker/region list. It AUTHORS through the Session;
             the ruler only keeps drawing them (gestures unchanged). */
         MarkerListPanel markerListPanel { session };
+
+        /** P0-2b: the Markup window geometry (persisted as
+            ui.markupWindowX/Y/Width/Height; old files without keys centre). */
+        overlaywin::Geometry markupWindowGeometry { 0, 0, MarkerListPanel::preferredWidth,
+                                                     MarkerListPanel::preferredHeight };
+        overlaywin::Geometry markupWindowDragStartGeometry;
+        overlaywin::Geometry markupWindowResizeStartGeometry;
+        bool markupWindowResizeActive = false;
+        int savedMarkupWindowX = -1;
+        int savedMarkupWindowY = -1;
+        int savedMarkupWindowWidth = 0;
+        int savedMarkupWindowHeight = 0;
+        bool markupWindowGeometryInitialised = false;
+        void layoutMarkupPanel();
+        void markupWindowResizeRequested (int x, int y, int width, int height, bool isFinal,
+                                          bool cancelled);
+        void persistMarkupWindowGeometry();
 
         /** Epic 5: piano-roll MIDI editor overlay. */
         PianoRollPanel pianoRoll { session };
@@ -643,6 +671,10 @@ namespace rrs
         /** Live region scenes: owns the "Scenes follow regions" mode, the active
             region and the auto-save (no GUI code in the controller). */
         rrs::RegionSceneController sceneController { session };
+        /** P0-3: the persisted app preference `ui.scenesFollowRegions` (default
+            off). Restored into the controller when a session opens (after the Edit
+            exists), never before a session. */
+        bool scenesFollowRegionsPreference = false;
         int markerCacheSerial = -1;
         int markerCacheRevision = -1;
         void refreshMarkerCache();

@@ -17275,6 +17275,242 @@ TEST_CASE ("live region scenes: a removed active region does not stall the contr
     session.close();
 }
 
+// P0-3: the persisted "Scenes follow regions" toggle has two distinct enable paths.
+// A manual toggle keeps the existing behaviour (captures BASE, changes nothing);
+// a restore (app start/open with the setting ON) captures BASE and applies the
+// active region's scene under the playhead with persist=false. While a render owns
+// the Edit the restore is deferred to a safe tick. A failed capture leaves the mode
+// off and reports.
+TEST_CASE ("region scenes: enabling keeps the mix, restoring applies the active region scene")
+{
+    auto dir = scratchDirectory ("region-scenes-restore");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Restore.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));   // A
+    REQUIRE (session.addRegion (1.0, 2.0));   // B
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+
+    juce::String error;
+    REQUIRE (session.setMixScene (regionA,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": -6.0 } ] })",
+                                  error));
+
+    session.setPositionSeconds (0.5);         // inside A
+    REQUIRE (session.setTrackGainDb (0, 0.0f));
+
+    // --- manual toggle ON: active region adopted, session mix NOT touched ---------
+    {
+        rrs::RegionSceneController manual (session);
+        REQUIRE (manual.setSceneModeEnabled (true, error));
+        CHECK (manual.isSceneModeEnabled());
+        CHECK (manual.getActiveRegionId() == regionA);
+        CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+        CHECK (manual.getBaseRecipeJson().isNotEmpty());
+        REQUIRE (manual.setSceneModeEnabled (false, error));
+        CHECK_FALSE (manual.isSceneModeEnabled());
+    }
+
+    // --- restore ON: BASE captured, A's scene applied; balanced by a busy render ---
+    rrs::RegionSceneController controller (session);
+    bool busy = false;
+    controller.isBusy = [&busy] { return busy; };
+
+    busy = true;
+    REQUIRE (controller.setSceneModeEnabled (true, error, /*applyActiveRegionScene*/ true));
+    CHECK (controller.isSceneModeEnabled());
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f)); // deferred
+    controller.tick();
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f)); // still busy
+
+    busy = false;
+    controller.tick();
+    INFO (error.toStdString());
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+
+    // Leaving A for B (no scene) restores the captured BASE mix (0 dB).
+    REQUIRE (controller.switchToRegion (regionB, error));
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+
+    // Coming back to A re-applies its scene.
+    REQUIRE (controller.switchToRegion (regionA, error));
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-6.0f).epsilon (0.01));
+
+    // The stored scene JSON was never rewritten by the restore/switch (persist=false).
+    CHECK (session.getMixSceneRecipeJson (regionA).contains ("-6.0"));
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    CHECK_FALSE (controller.isSceneModeEnabled());
+    session.close();
+}
+
+// P0-3: restore with the playhead in a gap keeps BASE and activeRegionId 0; the
+// next tick switches when the playhead enters a region (its scene applies, or BASE
+// for a region without a scene).
+TEST_CASE ("region scenes: restore in a gap keeps the base and switches when entering a region")
+{
+    auto dir = scratchDirectory ("region-scenes-restore-gap");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("RestoreGap.tracktionedit")));
+
+    REQUIRE (session.addRegion (0.0, 1.0));   // A (no scene)
+    REQUIRE (session.addRegion (3.0, 4.0));   // B (stored scene +4 dB)
+    const auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const auto regionA = markers[0].markerId;
+    const auto regionB = markers[1].markerId;
+
+    juce::String error;
+    REQUIRE (session.setMixScene (regionB,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": 4.0 } ] })",
+                                  error));
+
+    REQUIRE (session.setTrackGainDb (0, -1.0f));
+    session.setPositionSeconds (2.0);         // gap between A and B
+
+    rrs::RegionSceneController controller (session);
+    REQUIRE (controller.setSceneModeEnabled (true, error, /*applyActiveRegionScene*/ true));
+    CHECK (controller.isSceneModeEnabled());
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f)); // BASE kept
+
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f));
+
+    // Entering B applies its scene on the next tick.
+    session.setPositionSeconds (3.5);
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionB);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (4.0f).epsilon (0.01));
+
+    // Entering A (no scene) restores BASE.
+    session.setPositionSeconds (0.5);
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == regionA);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-1.0f).epsilon (0.01));
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    CHECK_FALSE (controller.isSceneModeEnabled());
+    session.close();
+}
+
+// P0-3 review follow-up (minor 5): a new Edit opened while the mode is ON follows
+// the same restore rule in `syncSession()` — BASE captured, active region's scene
+// applied; a render owning the Edit defers the whole restore to a safe tick.
+TEST_CASE ("region scenes: a new edit while enabled restores the active scene and defers while busy")
+{
+    auto dir = scratchDirectory ("region-scenes-new-edit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("First.tracktionedit")));
+    REQUIRE (session.addRegion (0.0, 1.0));
+
+    rrs::RegionSceneController controller (session);
+    bool busy = false;
+    controller.isBusy = [&busy] { return busy; };
+
+    juce::String error;
+    REQUIRE (controller.setSceneModeEnabled (true, error));   // manual ON (mode stays ON)
+    CHECK (controller.isSceneModeEnabled());
+
+    // A NEW Edit with its own region and stored scene.
+    REQUIRE (session.createNew (dir.getChildFile ("Second.tracktionedit")));
+    REQUIRE (session.addRegion (0.0, 1.0));
+    const auto region = session.getMarkers().back().markerId;
+    REQUIRE (session.setMixScene (region,
+                                  R"({ "version": 1, "tracks": [ { "index": 1, "gainDb": -7.0 } ] })",
+                                  error));
+    session.setPositionSeconds (0.5);
+    REQUIRE (session.setTrackGainDb (0, 0.0f));
+
+    // While a render owns the new Edit: the restore is deferred (mix untouched).
+    busy = true;
+    controller.tick();
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (0.0f));
+
+    busy = false;
+    controller.tick();
+    CHECK (controller.getActiveRegionId() == region);
+    CHECK (session.getTrackGainDb (0) == doctest::Approx (-7.0f).epsilon (0.01));
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    session.close();
+}
+
+// P0-3 review follow-up (major 3 + minor 5): a stored scene that fails to apply on
+// a new Edit is reported ONCE (no per-tick retry loop), and a restore from OFF that
+// fails leaves the mode OFF with the stored preference following the actual state.
+TEST_CASE ("region scenes: an invalid scene fails once and leaves the mode off on restore")
+{
+    auto dir = scratchDirectory ("region-scenes-invalid");
+    const auto invalidScene =
+        R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "NoSuchVendor", "name": "NoSuchComp" } ] })";
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("First.tracktionedit")));
+    REQUIRE (session.addRegion (0.0, 1.0));
+
+    rrs::RegionSceneController controller (session);
+    juce::String error;
+    REQUIRE (controller.setSceneModeEnabled (true, error));   // manual ON
+    CHECK (controller.isSceneModeEnabled());
+
+    // New Edit whose active region has a scene with a missing REQUIRED plugin.
+    REQUIRE (session.createNew (dir.getChildFile ("Second.tracktionedit")));
+    REQUIRE (session.addRegion (0.0, 1.0));
+    const auto region = session.getMarkers().back().markerId;
+    REQUIRE (session.setMixScene (region, invalidScene, error));
+    session.setPositionSeconds (0.5);
+
+    juce::StringArray notices;
+    controller.onNotice = [&notices] (const juce::String& text, bool)
+    {
+        notices.add (text);
+    };
+
+    controller.tick();   // syncSession: new Edit -> restore fails, notice ONCE
+    CHECK (controller.isSceneModeEnabled());
+    CHECK (controller.getActiveRegionId() == 0);
+    CHECK (notices.size() == 1);
+
+    for (int i = 0; i < 5; ++i)
+        controller.tick();   // playhead still in the failed region: no retry/spam
+
+    CHECK (notices.size() == 1);
+    CHECK (controller.getActiveRegionId() == 0);
+
+    REQUIRE (controller.setSceneModeEnabled (false, error));
+    CHECK_FALSE (controller.isSceneModeEnabled());
+
+    // Restore from OFF with the same invalid scene: fails, mode stays OFF, error is
+    // reported and the stored preference follows the actual mode (OFF).
+    {
+        rrs::RegionSceneController restoreController (session);
+        juce::String restoreError;
+        CHECK_FALSE (restoreController.setSceneModeEnabled (true, restoreError,
+                                                            /*applyActiveRegionScene*/ true));
+        CHECK_FALSE (restoreController.isSceneModeEnabled());
+        CHECK_FALSE (restoreError.isEmpty());
+        CHECK_FALSE (rrs::regionscenes::syncFollowRegionsPreference (
+            true, restoreController.isSceneModeEnabled()));
+    }
+
+    session.close();
+}
+
 // Owner request 2026-12-15: hand the musicians their song as RAW material — a bit-exact
 // slice of every selected track's source clips over a range, one 24-bit WAV per track
 // (`MultitrackExport`). No render, no processing: the samples must equal the source.
