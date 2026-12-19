@@ -32,6 +32,7 @@
 #include "studio/Session.h"
 #include "ui/BrandButton.h"
 #include "ui/FxWindowModel.h"
+#include "ui/SceneBadgeModel.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -143,6 +144,23 @@ namespace rrs
         /** Re-reads the chain, clip list and selected effect from the Session. */
         void refresh();
 
+        /** P3-3: in-process plugin settings / chain clipboard actions. A copy captures
+            the current mix as a v3 recipe snapshot (never persisted, never undo); a
+            paste applies that snapshot to a live target track (one undo + save). The
+            UI opens a target-track picker for the picker actions. */
+        bool copySelectedSettings();
+        bool copyCurrentChain();
+        bool pasteSettingsToTrack (int targetTrackIndex);
+        bool pasteChainToTrack (int targetTrackIndex);
+        bool applySelectedSettingsToTrack (int targetTrackIndex);
+        bool applyCurrentChainToTrack (int targetTrackIndex);
+
+        /** P3-4 scene context providers (owned by MainComponent -> RegionSceneController). */
+        std::function<bool()> sceneModeProvider;
+        std::function<int()> activeRegionProvider;
+        std::function<juce::String()> baseRecipeProvider;
+        std::function<bool()> sceneRestoredProvider;
+
         /** Busy lock while an offline render owns the Edit: scrim + blocker over
             the editor viewport; the editor is NOT destroyed. */
         void setLocked (bool shouldBeLocked);
@@ -174,6 +192,10 @@ namespace rrs
         };
         /** What the built-in sliders CURRENTLY display (read-only; test only). */
         std::vector<ParamDisplayInfo> getDisplayedParametersForTest() const;
+        /** Scene badge kind for every chain row (0 none, 1 added, 2 other, 3 missing). */
+        std::vector<int> getSceneBadgeKindsForTest() const;
+        juce::String getStatusTextForTest() const { return statusText; }
+        bool getStatusIsErrorForTest() const noexcept { return statusIsError; }
 #endif
 
     private:
@@ -243,6 +265,21 @@ namespace rrs
 
         void setStatus (const juce::String& text, bool isError);
         void layoutPicker();
+
+        // P3-3/P3-4 helpers.
+        bool captureCurrentRecipe (juce::String& outJson, juce::String& error,
+                                   juce::StringArray* warnings) const;
+        bool makeSelectedSelector (plugintransfer::PluginSelector& selector) const;
+        plugintransfer::ScopeAddress currentScopeAddress() const;
+        juce::String currentScopeDisplayLabel() const;
+        void applyRecipeToTrack (const juce::String& recipeJson, bool chain, int targetTrackIndex,
+                                 const juce::String& label);
+        void showTrackTransferMenu();
+        void chooseTargetTrack (const juce::String& title,
+                                std::function<void (int trackIndex)> onPicked);
+        void rebuildSceneBadges();
+        scenebadge::Kind selectedSceneBadgeKind() const;
+        juce::String tooltipForMousePosition (juce::Point<int>) const;
 
         bool pollNeedsRefresh();
 
@@ -323,6 +360,12 @@ namespace rrs
         BrandButton removeButton { tr (TextKey::Common_Remove), BrandButton::Style::Secondary };
         BrandButton closeButton { tr (TextKey::Common_Close), BrandButton::Style::Secondary };
 
+        BrandButton copySettingsButton { tr (TextKey::Fx_CopySettings), BrandButton::Style::Secondary };
+        BrandButton pasteSettingsButton { tr (TextKey::Fx_PasteSettings), BrandButton::Style::Secondary };
+        BrandButton copyChainButton { tr (TextKey::Fx_CopyChain), BrandButton::Style::Secondary };
+        BrandButton pasteChainButton { tr (TextKey::Fx_PasteChain), BrandButton::Style::Secondary };
+        BrandButton trackTransferButton { tr (TextKey::Fx_TrackTransferMenu), BrandButton::Style::Secondary };
+
         BrandButton openInWindowButton { tr (TextKey::Common_OpenInWindow), BrandButton::Style::Secondary };
         BrandButton bringToFrontButton { tr (TextKey::Fx_BringToFrontButton), BrandButton::Style::Secondary };
         BrandButton embedButton { tr (TextKey::Fx_EmbedButton), BrandButton::Style::Secondary };
@@ -348,6 +391,26 @@ namespace rrs
         fxwin::PickerTarget pickerTarget;
 
         std::unique_ptr<FxPluginPicker> picker;
+
+        // P3-4 scene badge cache (rebuilt only when the active scene / revision moves).
+        struct SceneBadgeCache
+        {
+            bool built = false;
+            int sessionSerial = -1;
+            int markerRevision = -1;
+            bool mode = false;
+            int regionId = 0;
+            bool hasActive = false;
+            mixrecipe::Recipe active;
+            bool hasBase = false;
+            mixrecipe::Recipe base;
+            std::vector<mixrecipe::Recipe> others;
+        };
+
+        SceneBadgeCache sceneBadgeCache;
+        std::vector<scenebadge::Kind> sceneBadgeKinds;
+        bool lastSceneModeForChip = false;
+        bool lastSceneRestoredForChip = false;
 
         // Cached layout rectangles (painted chrome).
         juce::Rectangle<int> titleBounds;

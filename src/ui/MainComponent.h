@@ -694,6 +694,10 @@ namespace rrs
             off). Restored into the controller when a session opens (after the Edit
             exists), never before a session. */
         bool scenesFollowRegionsPreference = false;
+        /** P3-4: the mode was restored from the persisted preference on session open
+            (shown as a visible chip in the FX / Markup overlays until the user toggles
+            the mode). */
+        bool scenesFollowRegionsRestored = false;
         int markerCacheSerial = -1;
         int markerCacheRevision = -1;
         void refreshMarkerCache();

@@ -837,6 +837,19 @@ namespace rrs::detail
             case TextKey::Marker_ApplyChainPickTrack: return "Применить цепь к треку";
             case TextKey::Fx_PasteToTrack: return "Вставить настройки в трек";
             case TextKey::Fx_PasteChainToTrack: return "Вставить цепь в трек";
+            case TextKey::Fx_TrackTransferMenu: return "В трек...";
+            case TextKey::Transfer_ScopeTrack: return "Трек {n}";
+            case TextKey::Transfer_ScopeBus: return "Шина {name}";
+            case TextKey::Transfer_ScopeMaster: return "Мастер";
+            case TextKey::Transfer_ScopeClip: return "Клип {name}";
+            case TextKey::Transfer_ChainCount: return "плагинов: {n}";
+            case TextKey::Transfer_OriginScene: return "Сцена: {name}";
+            case TextKey::Transfer_OriginCurrentMix: return "Текущий микс";
+            case TextKey::Transfer_PickTrackHint: return "Выберите целевой трек";
+            case TextKey::Fx_SceneBadgeAddedTip: return "Добавлено активной сценой; будет удалено при смене сцены";
+            case TextKey::Fx_SceneBadgeOtherTip: return "Нет в активной сцене; есть в сцене другого региона";
+            case TextKey::Fx_SceneBadgeMissingTip: return "Нет в активной сцене; будет удалено при смене сцены";
+            case TextKey::Marker_ScenesRestoredBadge: return "сцены восстановлены";
         }
 
         return "";

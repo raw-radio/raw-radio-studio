@@ -371,11 +371,20 @@ namespace rrs
 
         markerListPanel.sceneModeProvider = [this] { return sceneController.isSceneModeEnabled(); };
         markerListPanel.activeRegionProvider = [this] { return sceneController.getActiveRegionId(); };
+        markerListPanel.sceneRestoredProvider = [this] { return scenesFollowRegionsRestored; };
+
+        fxPanel.sceneModeProvider = [this] { return sceneController.isSceneModeEnabled(); };
+        fxPanel.activeRegionProvider = [this] { return sceneController.getActiveRegionId(); };
+        fxPanel.baseRecipeProvider = [this] { return sceneController.getBaseRecipeJson(); };
+        fxPanel.sceneRestoredProvider = [this] { return scenesFollowRegionsRestored; };
 
         markerListPanel.onSceneModeToggled = [this] (bool shouldEnable)
         {
             juce::String error;
             const bool ok = sceneController.setSceneModeEnabled (shouldEnable, error);
+
+            if (ok)
+                scenesFollowRegionsRestored = false;
 
             if (! ok && error.isNotEmpty())
                 showStatus (error, true);
@@ -397,6 +406,8 @@ namespace rrs
             }
 
             refreshTransportUi();
+            fxPanel.repaint();
+            markerListPanel.repaint();
             repaint();
         };
 
@@ -3028,6 +3039,9 @@ namespace rrs
             {
                 sceneController.setSceneModeEnabled (false, sceneModeError);
             }
+
+            scenesFollowRegionsRestored = sceneController.isSceneModeEnabled()
+                                          && scenesFollowRegionsPreference;
 
             // P0-3: the stored preference follows the ACTUAL controller mode after the
             // restore attempt — a failed restore turns it OFF instead of leaving the

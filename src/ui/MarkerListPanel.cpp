@@ -8,10 +8,14 @@
 #include "MarkerListPanel.h"
 
 #include <algorithm>
+#include <iterator>
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
 #include "ui/OverlayWindowGeometry.h"
+#include "ui/PluginTransferDialogs.h"
+#include "ui/PluginTransferUiModel.h"
+#include "ui/SceneBadgeModel.h"
 #include "ui/UiText.h"
 
 #include "studio/MultitrackExport.h"
@@ -447,11 +451,19 @@ constexpr int sceneWidth = 46;
         const auto mode = sceneModeProvider != nullptr && sceneModeProvider();
         const auto active = mode && activeRegionProvider != nullptr ? activeRegionProvider()
                                                                      : 0;
+        const auto restored = sceneRestoredProvider != nullptr && sceneRestoredProvider();
 
         if (mode != showedSceneMode)
         {
             showedSceneMode = mode;
             scenesToggle.setToggleState (mode, juce::dontSendNotification);
+            repaint();
+        }
+
+        if (restored != showedSceneRestored)
+        {
+            showedSceneRestored = restored;
+            repaint();
         }
 
         if (active != showedActiveRegion)
@@ -488,9 +500,31 @@ constexpr int sceneWidth = 46;
         g.setColour (brand::border);
         g.drawRect (getLocalBounds(), 1);
 
+        auto title = getLocalBounds().reduced (14).removeFromTop (30);
+        const auto modeActive = sceneModeProvider != nullptr && sceneModeProvider();
+
+        if (modeActive)
+        {
+            const auto restored = sceneRestoredProvider != nullptr
+                                  && sceneRestoredProvider();
+            const auto chip = scenebadge::sceneModeChip (restored);
+            const auto chipFont = brand::uiMedium (10.0f);
+            const auto chipWidth = juce::jlimit (80, juce::jmax (80, title.getWidth() / 2),
+                                                 juce::GlyphArrangement::getStringWidthInt (
+                                                     chipFont, chip)
+                                                     + 14);
+            const auto chipRect = title.removeFromRight (chipWidth)
+                                      .withSizeKeepingCentre (chipWidth, 16);
+            g.setColour (brand::accent.withAlpha (0.18f));
+            g.fillRoundedRectangle (chipRect.toFloat(), 3.0f);
+            g.setColour (restored ? brand::accent : brand::textSecondary);
+            g.setFont (chipFont);
+            g.drawFittedText (chip, chipRect, juce::Justification::centred, 1);
+            title.removeFromRight (8);
+        }
+
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
-        const auto title = getLocalBounds().reduced (14).removeFromTop (30);
         g.drawText (tr (TextKey::Marker_Title), title, juce::Justification::centredLeft);
 
         // Column captions, aligned with the row columns.
@@ -834,6 +868,7 @@ constexpr int sceneWidth = 46;
                                    : 0;
         showedActiveRegion = activeNow;
         showedSceneMode = sceneModeProvider != nullptr && sceneModeProvider();
+        showedSceneRestored = sceneRestoredProvider != nullptr && sceneRestoredProvider();
         scenesToggle.setToggleState (showedSceneMode, juce::dontSendNotification);
 
         for (auto& row : rows)
@@ -996,6 +1031,18 @@ constexpr int sceneWidth = 46;
         menu.addItem (14, tr (TextKey::Marker_MenuPasteHere), hasCopied);
         menu.addItem (15, tr (TextKey::Marker_MenuPasteGroup), hasCopied);
 
+        const bool isRegion = markerIsRegion (markerId);
+
+        if (isRegion)
+        {
+            menu.addSeparator();
+            menu.addItem (16, tr (TextKey::Marker_ApplySettingsToGroup), true);
+            menu.addItem (17, tr (TextKey::Marker_ApplyChainToRegions), true);
+            menu.addSeparator();
+            menu.addItem (18, tr (TextKey::Fx_ApplySettingsTrack), true);
+            menu.addItem (19, tr (TextKey::Fx_ApplyChainTrack), true);
+        }
+
         juce::Component::SafePointer<MarkerListPanel> safe (this);
 
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
@@ -1022,6 +1069,14 @@ constexpr int sceneWidth = 46;
                                     safe->pasteSceneToRegion (markerId);
                                 else if (result == 15)
                                     safe->pasteSceneToGroup (markerId);
+                                else if (result == 16)
+                                    safe->applyPluginSettingsToSameGroupFromRegion (markerId);
+                                else if (result == 17)
+                                    safe->applyChainToSelectedRegionsFromRegion (markerId);
+                                else if (result == 18)
+                                    safe->applySettingsToTrackFromRegion (markerId);
+                                else if (result == 19)
+                                    safe->applyChainToTrackFromRegion (markerId);
                             });
     }
 
@@ -1271,6 +1326,607 @@ constexpr int sceneWidth = 46;
         }
 
         report (tr (TextKey::Marker_PastedToRegions, { { "n", juce::String (pasted) } }));
+    }
+
+    //==============================================================================
+    // P3-3: apply plugin settings / chain to scenes and to live tracks
+    bool MarkerListPanel::markerIsRegion (int markerId) const
+    {
+        for (auto& row : rows)
+            if (row.markerId == markerId)
+                return row.isRegion;
+
+        for (auto& marker : session.getMarkers())
+            if (marker.markerId == markerId)
+                return marker.isRegion;
+
+        return false;
+    }
+
+    void MarkerListPanel::buildTrackPickList (juce::StringArray& labels,
+                                              std::vector<int>& engineIndices,
+                                              int& initialIndex) const
+    {
+        labels.clear();
+        engineIndices.clear();
+        initialIndex = -1;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            if (session.isMidiTrack (i))
+                continue;
+
+            auto name = session.getTrackName (i);
+
+            if (name.isEmpty())
+                name = tr (TextKey::Common_Track);
+
+            labels.add (juce::String (i + 1) + ". " + name);
+            engineIndices.push_back (i);
+        }
+
+        if (! engineIndices.empty())
+            initialIndex = 0;
+    }
+
+    void MarkerListPanel::applyPluginSettingsToRegions (
+        int sourceMarkerId, const plugintransfer::PluginSelector& selector,
+        const std::vector<int>& targetMarkerIds)
+    {
+        if (! scenesAllowed())
+            return;
+
+        juce::String error;
+        juce::StringArray warnings;
+        plugintransfer::TransferReport transferReport;
+        const bool ok = session.applyPluginSettingsToScenes (sourceMarkerId, targetMarkerIds,
+                                                              selector, error, &warnings,
+                                                              &transferReport);
+
+        transferui::SceneApplyResult result;
+        result.chain = false;
+        result.ok = ok;
+        result.applied = transferReport.applied;
+        result.skipped = transferReport.skipped;
+        result.incompatible = transferReport.incompatible;
+        result.warnings = warnings;
+        result.error = error;
+
+        const auto message = transferui::sceneApplyStatus (result);
+
+        if (! ok)
+        {
+            report (message, true);
+            return;
+        }
+
+        rebuildRows();
+        report (message, false);
+
+        if (onSceneActionDone != nullptr)
+            onSceneActionDone();
+    }
+
+    void MarkerListPanel::applyChainToRegions (int sourceMarkerId,
+                                               const plugintransfer::ScopeAddress& scope,
+                                               const std::vector<int>& targetMarkerIds)
+    {
+        if (! scenesAllowed())
+            return;
+
+        juce::String error;
+        juce::StringArray warnings;
+        plugintransfer::TransferReport transferReport;
+        const bool ok = session.applyChainToScenes (sourceMarkerId, targetMarkerIds, scope,
+                                                    error, &warnings, &transferReport);
+
+        transferui::SceneApplyResult result;
+        result.chain = true;
+        result.ok = ok;
+        result.applied = transferReport.applied;
+        result.skipped = transferReport.skipped;
+        result.incompatible = transferReport.incompatible;
+        result.warnings = warnings;
+        result.error = error;
+
+        const auto message = transferui::sceneApplyStatus (result);
+
+        if (! ok)
+        {
+            report (message, true);
+            return;
+        }
+
+        rebuildRows();
+        report (message, false);
+
+        if (onSceneActionDone != nullptr)
+            onSceneActionDone();
+    }
+
+    void MarkerListPanel::applyPluginSettingsToSameGroupFromRegion (int sourceMarkerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        std::vector<transferui::SceneRegionInfo> regions;
+        juce::String sourceLabel;
+
+        for (auto& info : session.getMixScenes())
+        {
+            regions.push_back ({ info.markerId, info.label, info.hasScene });
+
+            if (info.markerId == sourceMarkerId)
+                sourceLabel = info.label;
+        }
+
+        const auto targets = transferui::sameGroupTargets (regions, sourceMarkerId);
+
+        if (targets.empty())
+        {
+            report (transferui::dialogEmpty(), true);
+            return;
+        }
+
+        std::vector<transferui::SettingsChoice> choices;
+        juce::String captureError;
+        const auto numTracks = session.getNumAudioTracks();
+
+        auto appendChoices = [&] (const juce::String& recipeJson, int originMarkerId,
+                                  const juce::String& originLabel)
+        {
+            if (recipeJson.isEmpty())
+                return true;
+
+            mixrecipe::Recipe recipe;
+            juce::String parseError;
+
+            if (! mixrecipe::parseScene (recipeJson, numTracks, recipe, parseError))
+            {
+                if (captureError.isEmpty())
+                    captureError = parseError;
+
+                return false;
+            }
+
+            auto collected = transferui::collectSettingsChoices (recipe, originMarkerId,
+                                                                 originLabel);
+            choices.insert (choices.end(), std::make_move_iterator (collected.begin()),
+                            std::make_move_iterator (collected.end()));
+            return true;
+        };
+
+        appendChoices (session.getMixSceneRecipeJson (sourceMarkerId), sourceMarkerId,
+                       transferui::originSceneLabel (sourceLabel));
+
+        juce::String mixJson;
+        CaptureOptions captureOptions;
+        captureOptions.fullChains = true;
+
+        if (session.captureMixStateAsRecipeJson (mixJson, captureError, nullptr, captureOptions))
+            appendChoices (mixJson, 0, transferui::originCurrentMixLabel());
+
+        if (choices.empty())
+        {
+            transferui::SceneApplyResult result;
+            result.ok = false;
+            result.error = captureError.isNotEmpty()
+                               ? captureError
+                               : juce::String (transferui::dialogEmpty());
+            report (transferui::sceneApplyStatus (result), true);
+            return;
+        }
+
+        juce::StringArray sourceLabels;
+        juce::StringArray targetLabels;
+
+        for (auto& choice : choices)
+            sourceLabels.add (choice.label);
+
+        for (auto& target : targets)
+            targetLabels.add (target.label);
+
+        auto dialog = std::make_unique<RegionApplyDialog> (
+            transferui::dialogTitle(), transferui::dialogHint(), sourceLabels, targetLabels);
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        dialog->onAccept = [safe, choices, targets] (int sourceIndex,
+                                                     const std::vector<int>& targetIndices)
+        {
+            if (safe == nullptr || ! juce::isPositiveAndBelow (sourceIndex, (int) choices.size()))
+                return;
+
+            std::vector<int> markerIds;
+
+            for (int index : targetIndices)
+                if (juce::isPositiveAndBelow (index, (int) targets.size()))
+                    markerIds.push_back (targets[(size_t) index].markerId);
+
+            if (markerIds.empty())
+                return;
+
+            safe->applyPluginSettingsToRegions (choices[(size_t) sourceIndex].sourceMarkerId,
+                                                choices[(size_t) sourceIndex].selector,
+                                                markerIds);
+        };
+
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned (dialog.release());
+        options.dialogTitle = transferui::dialogTitle();
+        options.dialogBackgroundColour = brand::bgPanel;
+        options.componentToCentreAround = this;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.escapeKeyTriggersCloseButton = true;
+        options.launchAsync();
+    }
+
+    void MarkerListPanel::applyChainToSelectedRegionsFromRegion (int sourceMarkerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        std::vector<transferui::SceneRegionInfo> regions;
+        juce::String sourceLabel;
+
+        for (auto& info : session.getMixScenes())
+        {
+            regions.push_back ({ info.markerId, info.label, info.hasScene });
+
+            if (info.markerId == sourceMarkerId)
+                sourceLabel = info.label;
+        }
+
+        const auto targets = transferui::otherSceneRegions (regions, sourceMarkerId);
+
+        if (targets.empty())
+        {
+            report (transferui::dialogEmpty(), true);
+            return;
+        }
+
+        std::vector<transferui::ChainChoice> choices;
+        juce::String captureError;
+        const auto numTracks = session.getNumAudioTracks();
+
+        auto appendChoices = [&] (const juce::String& recipeJson, int originMarkerId,
+                                  const juce::String& originLabel)
+        {
+            if (recipeJson.isEmpty())
+                return true;
+
+            mixrecipe::Recipe recipe;
+            juce::String parseError;
+
+            if (! mixrecipe::parseScene (recipeJson, numTracks, recipe, parseError))
+            {
+                if (captureError.isEmpty())
+                    captureError = parseError;
+
+                return false;
+            }
+
+            auto collected = transferui::collectChainChoices (recipe, originMarkerId,
+                                                              originLabel);
+            choices.insert (choices.end(), std::make_move_iterator (collected.begin()),
+                            std::make_move_iterator (collected.end()));
+            return true;
+        };
+
+        appendChoices (session.getMixSceneRecipeJson (sourceMarkerId), sourceMarkerId,
+                       transferui::originSceneLabel (sourceLabel));
+
+        juce::String mixJson;
+        CaptureOptions captureOptions;
+        captureOptions.fullChains = true;
+
+        if (session.captureMixStateAsRecipeJson (mixJson, captureError, nullptr, captureOptions))
+            appendChoices (mixJson, 0, transferui::originCurrentMixLabel());
+
+        if (choices.empty())
+        {
+            transferui::SceneApplyResult result;
+            result.ok = false;
+            result.error = captureError.isNotEmpty()
+                               ? captureError
+                               : juce::String (transferui::dialogEmpty());
+            report (transferui::sceneApplyStatus (result), true);
+            return;
+        }
+
+        juce::StringArray sourceLabels;
+        juce::StringArray targetLabels;
+
+        for (auto& choice : choices)
+            sourceLabels.add (choice.label);
+
+        for (auto& target : targets)
+            targetLabels.add (target.label);
+
+        auto dialog = std::make_unique<RegionApplyDialog> (
+            transferui::dialogTitle(), transferui::dialogHint(), sourceLabels, targetLabels);
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        dialog->onAccept = [safe, choices, targets] (int sourceIndex,
+                                                     const std::vector<int>& targetIndices)
+        {
+            if (safe == nullptr || ! juce::isPositiveAndBelow (sourceIndex, (int) choices.size()))
+                return;
+
+            std::vector<int> markerIds;
+
+            for (int index : targetIndices)
+                if (juce::isPositiveAndBelow (index, (int) targets.size()))
+                    markerIds.push_back (targets[(size_t) index].markerId);
+
+            if (markerIds.empty())
+                return;
+
+            safe->applyChainToRegions (choices[(size_t) sourceIndex].sourceMarkerId,
+                                       choices[(size_t) sourceIndex].scope, markerIds);
+        };
+
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned (dialog.release());
+        options.dialogTitle = transferui::dialogTitle();
+        options.dialogBackgroundColour = brand::bgPanel;
+        options.componentToCentreAround = this;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.escapeKeyTriggersCloseButton = true;
+        options.launchAsync();
+    }
+
+    void MarkerListPanel::applySettingsToTrackFromRegion (int sourceMarkerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        std::vector<transferui::SettingsChoice> choices;
+        std::vector<juce::String> recipeJsons;
+        juce::String captureError;
+        const auto numTracks = session.getNumAudioTracks();
+        juce::String sourceLabel;
+
+        for (auto& info : session.getMixScenes())
+            if (info.markerId == sourceMarkerId)
+            {
+                sourceLabel = info.label;
+                break;
+            }
+
+        auto appendChoices = [&] (const juce::String& recipeJson, int originMarkerId,
+                                  const juce::String& originLabel)
+        {
+            if (recipeJson.isEmpty())
+                return true;
+
+            mixrecipe::Recipe recipe;
+            juce::String parseError;
+
+            if (! mixrecipe::parseScene (recipeJson, numTracks, recipe, parseError))
+            {
+                if (captureError.isEmpty())
+                    captureError = parseError;
+
+                return false;
+            }
+
+            auto collected = transferui::collectSettingsChoices (recipe, originMarkerId,
+                                                                 originLabel);
+
+            for (auto& choice : collected)
+            {
+                choices.push_back (choice);
+                recipeJsons.push_back (recipeJson);
+            }
+
+            return true;
+        };
+
+        appendChoices (session.getMixSceneRecipeJson (sourceMarkerId), sourceMarkerId,
+                       transferui::originSceneLabel (sourceLabel));
+
+        juce::String mixJson;
+        CaptureOptions captureOptions;
+        captureOptions.fullChains = true;
+
+        if (session.captureMixStateAsRecipeJson (mixJson, captureError, nullptr, captureOptions))
+            appendChoices (mixJson, 0, transferui::originCurrentMixLabel());
+
+        if (choices.empty())
+        {
+            auto errorText = captureError;
+            if (errorText.isEmpty()) errorText = "No source plugins.";
+            report (transferui::pasteFailedStatus (errorText), true);
+            return;
+        }
+
+        juce::StringArray sourceLabels;
+        juce::StringArray trackLabels;
+        std::vector<int> engineIndices;
+        int initialTrack = -1;
+
+        for (auto& choice : choices)
+            sourceLabels.add (choice.label);
+
+        buildTrackPickList (trackLabels, engineIndices, initialTrack);
+
+        if (engineIndices.empty())
+        {
+            auto errorText = "No target track.";
+            report (transferui::pasteFailedStatus (errorText), true);
+            return;
+        }
+
+        auto dialog = std::make_unique<SourceTrackPickDialog> (
+            tr (TextKey::Marker_ApplySettingsPickTrack), tr (TextKey::Transfer_PickTrackHint),
+            sourceLabels, trackLabels, initialTrack);
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        dialog->onAccept = [safe, choices, recipeJsons, engineIndices] (int sourceIndex,
+                                                                        int trackIndex)
+        {
+            if (safe == nullptr || ! juce::isPositiveAndBelow (sourceIndex, (int) choices.size())
+                || ! juce::isPositiveAndBelow (trackIndex, (int) engineIndices.size()))
+                return;
+
+            juce::String error;
+            juce::StringArray warnings;
+            const bool ok = safe->session.applyPluginSettingsRecipeToTrack (
+                recipeJsons[(size_t) sourceIndex], choices[(size_t) sourceIndex].selector,
+                engineIndices[(size_t) trackIndex], error, &warnings, true);
+
+            if (! ok)
+            {
+                const auto message = transferui::pasteFailedStatus (
+                    error.isNotEmpty() ? error : safe->session.getLastError());
+                safe->report (message, true);
+                return;
+            }
+
+            safe->report (transferui::appendWarnings (
+                              transferui::pastedSettingsStatus (
+                                  choices[(size_t) sourceIndex].label),
+                              warnings),
+                          ! warnings.isEmpty());
+        };
+
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned (dialog.release());
+        options.dialogTitle = tr (TextKey::Marker_ApplySettingsPickTrack);
+        options.dialogBackgroundColour = brand::bgPanel;
+        options.componentToCentreAround = this;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.escapeKeyTriggersCloseButton = true;
+        options.launchAsync();
+    }
+
+    void MarkerListPanel::applyChainToTrackFromRegion (int sourceMarkerId)
+    {
+        if (! scenesAllowed())
+            return;
+
+        std::vector<transferui::ChainChoice> choices;
+        std::vector<juce::String> recipeJsons;
+        juce::String captureError;
+        const auto numTracks = session.getNumAudioTracks();
+        juce::String sourceLabel;
+
+        for (auto& info : session.getMixScenes())
+            if (info.markerId == sourceMarkerId)
+            {
+                sourceLabel = info.label;
+                break;
+            }
+
+        auto appendChoices = [&] (const juce::String& recipeJson, int originMarkerId,
+                                  const juce::String& originLabel)
+        {
+            if (recipeJson.isEmpty())
+                return true;
+
+            mixrecipe::Recipe recipe;
+            juce::String parseError;
+
+            if (! mixrecipe::parseScene (recipeJson, numTracks, recipe, parseError))
+            {
+                if (captureError.isEmpty())
+                    captureError = parseError;
+
+                return false;
+            }
+
+            auto collected = transferui::collectChainChoices (recipe, originMarkerId,
+                                                              originLabel);
+
+            for (auto& choice : collected)
+            {
+                choices.push_back (choice);
+                recipeJsons.push_back (recipeJson);
+            }
+
+            return true;
+        };
+
+        appendChoices (session.getMixSceneRecipeJson (sourceMarkerId), sourceMarkerId,
+                       transferui::originSceneLabel (sourceLabel));
+
+        juce::String mixJson;
+        CaptureOptions captureOptions;
+        captureOptions.fullChains = true;
+
+        if (session.captureMixStateAsRecipeJson (mixJson, captureError, nullptr, captureOptions))
+            appendChoices (mixJson, 0, transferui::originCurrentMixLabel());
+
+        if (choices.empty())
+        {
+            auto errorText = captureError;
+            if (errorText.isEmpty()) errorText = "No source plugins.";
+            report (transferui::pasteFailedStatus (errorText), true);
+            return;
+        }
+
+        juce::StringArray sourceLabels;
+        juce::StringArray trackLabels;
+        std::vector<int> engineIndices;
+        int initialTrack = -1;
+
+        for (auto& choice : choices)
+            sourceLabels.add (choice.label);
+
+        buildTrackPickList (trackLabels, engineIndices, initialTrack);
+
+        if (engineIndices.empty())
+        {
+            auto errorText = "No target track.";
+            report (transferui::pasteFailedStatus (errorText), true);
+            return;
+        }
+
+        auto dialog = std::make_unique<SourceTrackPickDialog> (
+            tr (TextKey::Marker_ApplyChainPickTrack), tr (TextKey::Transfer_PickTrackHint),
+            sourceLabels, trackLabels, initialTrack);
+        juce::Component::SafePointer<MarkerListPanel> safe (this);
+
+        dialog->onAccept = [safe, choices, recipeJsons, engineIndices] (int sourceIndex,
+                                                                        int trackIndex)
+        {
+            if (safe == nullptr || ! juce::isPositiveAndBelow (sourceIndex, (int) choices.size())
+                || ! juce::isPositiveAndBelow (trackIndex, (int) engineIndices.size()))
+                return;
+
+            juce::String error;
+            juce::StringArray warnings;
+            const bool ok = safe->session.applyChainRecipeToTrack (
+                recipeJsons[(size_t) sourceIndex], choices[(size_t) sourceIndex].scope,
+                engineIndices[(size_t) trackIndex], error, &warnings, true);
+
+            if (! ok)
+            {
+                const auto message = transferui::pasteFailedStatus (
+                    error.isNotEmpty() ? error : safe->session.getLastError());
+                safe->report (message, true);
+                return;
+            }
+
+            safe->report (transferui::appendWarnings (
+                              transferui::pastedChainStatus (
+                                  choices[(size_t) sourceIndex].label),
+                              warnings),
+                          ! warnings.isEmpty());
+        };
+
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned (dialog.release());
+        options.dialogTitle = tr (TextKey::Marker_ApplyChainPickTrack);
+        options.dialogBackgroundColour = brand::bgPanel;
+        options.componentToCentreAround = this;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.escapeKeyTriggersCloseButton = true;
+        options.launchAsync();
     }
 
     void MarkerListPanel::exportMultitrackRegion (int markerId)

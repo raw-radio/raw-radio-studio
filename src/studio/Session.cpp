@@ -3764,7 +3764,8 @@ namespace rrs
                                                const std::vector<int>& targetMarkerIds,
                                                const plugintransfer::PluginSelector& selector,
                                                juce::String& error,
-                                               juce::StringArray* warnings)
+                                               juce::StringArray* warnings,
+                                               plugintransfer::TransferReport* reportOut)
     {
         error.clear();
 
@@ -3774,10 +3775,20 @@ namespace rrs
             return false;
         }
 
+        plugintransfer::TransferReport aggregate;
+
         auto addWarning = [&] (const juce::String& text)
         {
+            aggregate.warnings.add (text);
+
             if (warnings != nullptr)
                 warnings->add (text);
+        };
+
+        auto publishReport = [&] ()
+        {
+            if (reportOut != nullptr)
+                *reportOut = aggregate;
         };
 
         juce::String sourceJson;
@@ -3842,6 +3853,7 @@ namespace rrs
         {
             if (! isRegionMarker (targetId))
             {
+                ++aggregate.skipped;
                 addWarning ("skipped: unknown region " + juce::String (targetId));
                 continue;
             }
@@ -3850,6 +3862,7 @@ namespace rrs
 
             if (targetJson.isEmpty())
             {
+                ++aggregate.skipped;
                 addWarning ("skipped: region " + juce::String (targetId)
                             + " has no scene");
                 continue;
@@ -3860,6 +3873,7 @@ namespace rrs
             if (! mixrecipe::parseScene (targetJson, getNumAudioTracks(), targetRecipe,
                                          parseError))
             {
+                ++aggregate.skipped;
                 addWarning ("skipped: region " + juce::String (targetId)
                             + " has an invalid scene: " + parseError);
                 continue;
@@ -3867,6 +3881,9 @@ namespace rrs
 
             const auto report = plugintransfer::applyPluginSettings (targetRecipe, *settings,
                                                                      selector.scope);
+
+            aggregate.skipped += report.skipped;
+            aggregate.incompatible += report.incompatible;
 
             for (auto& warning : report.warnings)
                 addWarning (warning);
@@ -3882,11 +3899,14 @@ namespace rrs
                 return false;
             }
 
+            aggregate.changed = true;
+            aggregate.applied += report.applied;
             changedScenes[targetId] = mixrecipe::toJson (targetRecipe);
         }
 
         if (changedScenes.empty())
         {
+            publishReport();
             clearLastError();
             return true;
         }
@@ -3894,6 +3914,7 @@ namespace rrs
         if (! setMixScenes (changedScenes, error))
             return false;
 
+        publishReport();
         clearLastError();
         return true;
     }
@@ -3901,7 +3922,8 @@ namespace rrs
     bool Session::applyChainToScenes (int sourceMarkerId,
                                       const std::vector<int>& targetMarkerIds,
                                       const plugintransfer::ScopeAddress& scope,
-                                      juce::String& error, juce::StringArray* warnings)
+                                      juce::String& error, juce::StringArray* warnings,
+                                      plugintransfer::TransferReport* reportOut)
     {
         error.clear();
 
@@ -3911,10 +3933,20 @@ namespace rrs
             return false;
         }
 
+        plugintransfer::TransferReport aggregate;
+
         auto addWarning = [&] (const juce::String& text)
         {
+            aggregate.warnings.add (text);
+
             if (warnings != nullptr)
                 warnings->add (text);
+        };
+
+        auto publishReport = [&] ()
+        {
+            if (reportOut != nullptr)
+                *reportOut = aggregate;
         };
 
         juce::String sourceJson;
@@ -3978,6 +4010,7 @@ namespace rrs
         {
             if (! isRegionMarker (targetId))
             {
+                ++aggregate.skipped;
                 addWarning ("skipped: unknown region " + juce::String (targetId));
                 continue;
             }
@@ -3986,6 +4019,7 @@ namespace rrs
 
             if (targetJson.isEmpty())
             {
+                ++aggregate.skipped;
                 addWarning ("skipped: region " + juce::String (targetId)
                             + " has no scene");
                 continue;
@@ -3996,6 +4030,7 @@ namespace rrs
             if (! mixrecipe::parseScene (targetJson, getNumAudioTracks(), targetRecipe,
                                          parseError))
             {
+                ++aggregate.skipped;
                 addWarning ("skipped: region " + juce::String (targetId)
                             + " has an invalid scene: " + parseError);
                 continue;
@@ -4005,6 +4040,9 @@ namespace rrs
             const auto report = plugintransfer::applyChain (
                 targetRecipe, scope, *chain, sourceRecipe.pluginsExact,
                 /*exactChains*/ true, getNumAudioTracks(), &applyError);
+
+            aggregate.skipped += report.skipped;
+            aggregate.incompatible += report.incompatible;
 
             for (auto& warning : report.warnings)
                 addWarning (warning);
@@ -4027,11 +4065,14 @@ namespace rrs
                 return false;
             }
 
+            aggregate.changed = true;
+            aggregate.applied += report.applied;
             changedScenes[targetId] = mixrecipe::toJson (targetRecipe);
         }
 
         if (changedScenes.empty())
         {
+            publishReport();
             clearLastError();
             return true;
         }
@@ -4039,78 +4080,21 @@ namespace rrs
         if (! setMixScenes (changedScenes, error))
             return false;
 
+        publishReport();
         clearLastError();
         return true;
     }
 
-    bool Session::applyPluginSettingsToTrack (int sourceMarkerId,
-                                               const plugintransfer::PluginSelector& selector,
-                                               int targetTrackIndex, juce::String& error,
-                                               juce::StringArray* warnings, bool persist)
+    bool Session::applyPluginSettingsFromRecipe (const mixrecipe::Recipe& sourceRecipe,
+                                                 const plugintransfer::PluginSelector& selector,
+                                                 int targetTrackIndex, juce::String& error,
+                                                 juce::StringArray* warnings, bool persist)
     {
-        error.clear();
-
-        if (edit == nullptr)
-        {
-            error = lastError = "No open session.";
-            return false;
-        }
-
-        if (targetTrackIndex < 0 || targetTrackIndex >= getNumAudioTracks())
-        {
-            error = lastError = "No such target track.";
-            return false;
-        }
-
         auto addWarning = [&] (const juce::String& text)
         {
             if (warnings != nullptr)
                 warnings->add (text);
         };
-
-        juce::String sourceJson;
-
-        if (sourceMarkerId <= 0)
-        {
-            CaptureOptions captureOptions;
-            captureOptions.fullChains = true;
-            juce::String captureError;
-
-            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
-                                               captureOptions))
-            {
-                error = lastError = captureError.isNotEmpty()
-                                        ? captureError
-                                        : juce::String ("Could not capture the current mix.");
-                return false;
-            }
-        }
-        else
-        {
-            if (! isRegionMarker (sourceMarkerId))
-            {
-                error = lastError = "No such region.";
-                return false;
-            }
-
-            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
-
-            if (sourceJson.isEmpty())
-            {
-                error = lastError = "No mix scene for the source region.";
-                return false;
-            }
-        }
-
-        mixrecipe::Recipe sourceRecipe;
-        juce::String parseError;
-
-        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
-                                     parseError))
-        {
-            error = lastError = parseError;
-            return false;
-        }
 
         juce::String extractError;
         const auto settings = plugintransfer::extractPluginSettings (sourceRecipe, selector,
@@ -4415,10 +4399,10 @@ namespace rrs
         return true;
     }
 
-    bool Session::applyChainToTrack (int sourceMarkerId,
-                                     const plugintransfer::ScopeAddress& sourceScope,
-                                     int targetTrackIndex, juce::String& error,
-                                     juce::StringArray* warnings, bool persist)
+    bool Session::applyPluginSettingsToTrack (int sourceMarkerId,
+                                               const plugintransfer::PluginSelector& selector,
+                                               int targetTrackIndex, juce::String& error,
+                                               juce::StringArray* warnings, bool persist)
     {
         error.clear();
 
@@ -4433,12 +4417,6 @@ namespace rrs
             error = lastError = "No such target track.";
             return false;
         }
-
-        auto addWarning = [&] (const juce::String& text)
-        {
-            if (warnings != nullptr)
-                warnings->add (text);
-        };
 
         juce::String sourceJson;
 
@@ -4483,6 +4461,57 @@ namespace rrs
             error = lastError = parseError;
             return false;
         }
+
+        return applyPluginSettingsFromRecipe (sourceRecipe, selector, targetTrackIndex, error,
+                                              warnings, persist);
+    }
+
+    bool Session::applyPluginSettingsRecipeToTrack (const juce::String& sourceRecipeJson,
+                                                    const plugintransfer::PluginSelector& selector,
+                                                    int targetTrackIndex, juce::String& error,
+                                                    juce::StringArray* warnings, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (targetTrackIndex < 0 || targetTrackIndex >= getNumAudioTracks())
+        {
+            error = lastError = "No such target track.";
+            return false;
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        // The snapshot may come from a session with more tracks (the in-process
+        // clipboard lives across open sessions): source track references are not
+        // bounded by THIS session's track count — only the live target is.
+        if (! mixrecipe::parseScene (sourceRecipeJson, std::numeric_limits<int>::max(),
+                                     sourceRecipe, parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        return applyPluginSettingsFromRecipe (sourceRecipe, selector, targetTrackIndex, error,
+                                              warnings, persist);
+    }
+
+    bool Session::applyChainFromRecipe (const mixrecipe::Recipe& sourceRecipe,
+                                        const plugintransfer::ScopeAddress& sourceScope,
+                                        int targetTrackIndex, juce::String& error,
+                                        juce::StringArray* warnings, bool persist)
+    {
+        auto addWarning = [&] (const juce::String& text)
+        {
+            if (warnings != nullptr)
+                warnings->add (text);
+        };
 
         if (! sourceRecipe.pluginsExact)
         {
@@ -4999,6 +5028,108 @@ namespace rrs
 
         clearLastError();
         return true;
+    }
+
+    bool Session::applyChainToTrack (int sourceMarkerId,
+                                     const plugintransfer::ScopeAddress& sourceScope,
+                                     int targetTrackIndex, juce::String& error,
+                                     juce::StringArray* warnings, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (targetTrackIndex < 0 || targetTrackIndex >= getNumAudioTracks())
+        {
+            error = lastError = "No such target track.";
+            return false;
+        }
+
+        juce::String sourceJson;
+
+        if (sourceMarkerId <= 0)
+        {
+            CaptureOptions captureOptions;
+            captureOptions.fullChains = true;
+            juce::String captureError;
+
+            if (! captureMixStateAsRecipeJson (sourceJson, captureError, warnings,
+                                               captureOptions))
+            {
+                error = lastError = captureError.isNotEmpty()
+                                        ? captureError
+                                        : juce::String ("Could not capture the current mix.");
+                return false;
+            }
+        }
+        else
+        {
+            if (! isRegionMarker (sourceMarkerId))
+            {
+                error = lastError = "No such region.";
+                return false;
+            }
+
+            sourceJson = getMixSceneRecipeJson (sourceMarkerId);
+
+            if (sourceJson.isEmpty())
+            {
+                error = lastError = "No mix scene for the source region.";
+                return false;
+            }
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        if (! mixrecipe::parseScene (sourceJson, getNumAudioTracks(), sourceRecipe,
+                                     parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        return applyChainFromRecipe (sourceRecipe, sourceScope, targetTrackIndex, error,
+                                     warnings, persist);
+    }
+
+    bool Session::applyChainRecipeToTrack (const juce::String& sourceRecipeJson,
+                                           const plugintransfer::ScopeAddress& sourceScope,
+                                           int targetTrackIndex, juce::String& error,
+                                           juce::StringArray* warnings, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        if (targetTrackIndex < 0 || targetTrackIndex >= getNumAudioTracks())
+        {
+            error = lastError = "No such target track.";
+            return false;
+        }
+
+        mixrecipe::Recipe sourceRecipe;
+        juce::String parseError;
+
+        // Source track references in the snapshot are not bounded by this session's
+        // track count (cross-session clipboard from the same app run).
+        if (! mixrecipe::parseScene (sourceRecipeJson, std::numeric_limits<int>::max(),
+                                     sourceRecipe, parseError))
+        {
+            error = lastError = parseError;
+            return false;
+        }
+
+        return applyChainFromRecipe (sourceRecipe, sourceScope, targetTrackIndex, error,
+                                     warnings, persist);
     }
 
     juce::String Session::getMixSceneRecipeJson (int markerId) const

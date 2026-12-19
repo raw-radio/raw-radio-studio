@@ -57,6 +57,31 @@ namespace rrs::scenebadge
         }
     }
 
+    /** Tooltip explaining a scene badge (empty for `none`). */
+    inline juce::String tooltip (Kind kind)
+    {
+        switch (kind)
+        {
+            case Kind::addedByThisScene: return tr (TextKey::Fx_SceneBadgeAddedTip);
+            case Kind::onlyInAnotherScene: return tr (TextKey::Fx_SceneBadgeOtherTip);
+            case Kind::missingInScene: return tr (TextKey::Fx_SceneBadgeMissingTip);
+            case Kind::none:
+            default: return {};
+        }
+    }
+
+    /** Chip text for the "Scenes follow regions" mode indicator; `restored` adds the
+        restored-mode marker after a session reopen. */
+    inline juce::String sceneModeChip (bool restored)
+    {
+        auto text = tr (TextKey::Marker_ScenesToggle);
+
+        if (restored)
+            text << " - " << tr (TextKey::Marker_ScenesRestoredBadge);
+
+        return text;
+    }
+
     /** True when `recipe` lists the built-in `typeId` in `scope` (track 1-based,
         bus name, master or clip). */
     inline bool recipeHasBuiltin (const mixrecipe::Recipe& recipe,
@@ -143,5 +168,68 @@ namespace rrs::scenebadge
         }
 
         return false;
+    }
+
+    //==============================================================================
+    // Live-chain presence against scene recipes (P3-4)
+
+    struct ChainIdentity
+    {
+        bool builtin = false;
+        juce::String typeId;
+        juce::String vendor;
+        juce::String name;
+    };
+
+    /** True when `recipe` lists the live chain entry `identity` in `scope`. */
+    inline bool recipeHasIdentity (const mixrecipe::Recipe& recipe,
+                                   const plugintransfer::ScopeAddress& scope,
+                                   const ChainIdentity& identity)
+    {
+        if (identity.builtin)
+            return recipeHasBuiltin (recipe, scope, identity.typeId);
+
+        return recipeHasExternal (recipe, scope, identity.vendor, identity.name);
+    }
+
+    /** Presence of one LIVE chain entry relative to the active scene:
+        * `inCurrentScene` — the active scene's recipe lists it;
+        * `inAnotherScene` — any other region's scene lists it;
+        * `addedWhileSceneActive` — it is in the active scene and the base mix
+          (captured before scene mode) does not list it, i.e. the scene brought it
+          in and a switch to a region/base without it will remove it. */
+    inline Presence presenceFor (const mixrecipe::Recipe& activeScene,
+                                 const mixrecipe::Recipe* baseMix,
+                                 const std::vector<const mixrecipe::Recipe*>& otherScenes,
+                                 const plugintransfer::ScopeAddress& scope,
+                                 const ChainIdentity& identity)
+    {
+        Presence presence;
+        const bool inActive = recipeHasIdentity (activeScene, scope, identity);
+        const bool inBase = baseMix != nullptr
+                            && recipeHasIdentity (*baseMix, scope, identity);
+        bool inOther = false;
+
+        if (! inActive)
+            for (auto* other : otherScenes)
+                if (other != nullptr && recipeHasIdentity (*other, scope, identity))
+                {
+                    inOther = true;
+                    break;
+                }
+
+        presence.inCurrentScene = inActive;
+        presence.inAnotherScene = inOther;
+        presence.addedWhileSceneActive = inActive && baseMix != nullptr && ! inBase;
+        return presence;
+    }
+
+    inline Kind badgeFor (const mixrecipe::Recipe& activeScene,
+                          const mixrecipe::Recipe* baseMix,
+                          const std::vector<const mixrecipe::Recipe*>& otherScenes,
+                          const plugintransfer::ScopeAddress& scope,
+                          const ChainIdentity& identity)
+    {
+        return decide (presenceFor (activeScene, baseMix, otherScenes, scope, identity));
     }
 }
