@@ -52,6 +52,27 @@ namespace rrs::inputpanel
     }
 
     //==========================================================================
+    // Bottom-panel height for the Inputs/Tracks panel.
+    //
+    // Expanded: the old fixed-height rule — concert: `min(preferred, max(80, bottom/2))`
+    // (keeps the arrangement usable), studio: `min(preferred, max(80, bottom-120))`
+    // (keeps the arrangement's 120 px floor). Collapsed: only the header strip, so
+    // the arrangement gets the rest of the bottom area back.
+
+    /** Height of the collapsed panel (its compact header row + padding). */
+    inline constexpr int collapsedPanelHeight = 30;
+
+    inline int inputsPanelHeight (bool collapsed, int preferredHeight, int bottomHeight,
+                                  bool concert) noexcept
+    {
+        if (collapsed)
+            return collapsedPanelHeight;
+
+        const auto floorHeight = juce::jmax (80, concert ? bottomHeight / 2 : bottomHeight - 120);
+        return juce::jmin (preferredHeight, floorHeight);
+    }
+
+    //==========================================================================
     // Input-row control columns (InputsTracksPanel::InputRow).
     //
     // BUG fixed here: the row's meter used to be the LEFTOVER after every control,

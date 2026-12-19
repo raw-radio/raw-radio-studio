@@ -7354,6 +7354,28 @@ TEST_CASE ("Inputs/Tracks row reserves an explicit meter column after Arm")
     CHECK (oneLine.number.getWidth() == rowNumberWidth);
 }
 
+TEST_CASE ("Inputs/Tracks bottom-panel height: expanded rules and collapsed header strip")
+{
+    using namespace rrs::inputpanel;
+
+    CHECK (collapsedPanelHeight == 30);
+
+    // Collapsed: only the compact header strip, in concert and studio mode alike.
+    CHECK (inputsPanelHeight (true, 280, 400, true) == collapsedPanelHeight);
+    CHECK (inputsPanelHeight (true, 280, 60, true) == collapsedPanelHeight);
+    CHECK (inputsPanelHeight (true, 280, 400, false) == collapsedPanelHeight);
+
+    // Concert expanded: min(preferred, max(80, bottom/2)).
+    CHECK (inputsPanelHeight (false, 280, 400, true) == 200);
+    CHECK (inputsPanelHeight (false, 280, 100, true) == 80);
+    CHECK (inputsPanelHeight (false, 280, 800, true) == 280);
+
+    // Studio expanded: min(preferred, max(80, bottom-120)).
+    CHECK (inputsPanelHeight (false, 280, 400, false) == 280);
+    CHECK (inputsPanelHeight (false, 280, 300, false) == 180);
+    CHECK (inputsPanelHeight (false, 280, 150, false) == 80);
+}
+
 TEST_CASE ("concert finalize: the startup window split and the track-name charset")
 {
     using Signals = rrs::ConcertRecorder::FinalizeSignals;
@@ -11902,6 +11924,33 @@ TEST_CASE ("ui text: RU strings stay within fixed-slot budgets")
         }
 }
 
+TEST_CASE ("ui text: concert retake and inputs collapse strings")
+{
+    using namespace rrs;
+
+    {
+        const ScopedUiLanguage en (UiLanguage::En);
+        CHECK (tr (TextKey::Concert_RetakeTitle) == "Start recording again?");
+        CHECK (tr (TextKey::Concert_RetakeBody) == "Old clips will be overwritten.");
+        CHECK (tr (TextKey::Inputs_CollapseTip).isNotEmpty());
+        CHECK (tr (TextKey::Inputs_ExpandTip).isNotEmpty());
+        CHECK (tr (TextKey::Inputs_CollapseTip) != tr (TextKey::Inputs_ExpandTip));
+    }
+
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        CHECK (tr (TextKey::Concert_RetakeTitle) == "Начать запись заново?");
+        CHECK (tr (TextKey::Concert_RetakeBody) == "Старые клипы будут перезаписаны.");
+
+        // Both dialog strings fit one AlertWindow message line, and the tooltips stay
+        // within a normal tooltip width budget (12 px UI font).
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Concert_RetakeTitle)) <= 360);
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Concert_RetakeBody)) <= 360);
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Inputs_CollapseTip)) <= 360);
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Inputs_ExpandTip)) <= 360);
+    }
+}
+
 TEST_CASE ("ui text: RU validation and notices are Cyrillic")
 {
     using namespace rrs;
@@ -11921,6 +11970,8 @@ TEST_CASE ("ui text: RU validation and notices are Cyrillic")
         TextKey::Main_SessionClosed, TextKey::Main_AddedTrackProblem,
         TextKey::Main_NoInputAssignedStatus, TextKey::Main_CannotRemoveRecording,
         TextKey::Recovery_RestoreFailed,
+        TextKey::Concert_RetakeTitle, TextKey::Concert_RetakeBody,
+        TextKey::Inputs_CollapseTip, TextKey::Inputs_ExpandTip,
     };
 
     for (auto key : keys)

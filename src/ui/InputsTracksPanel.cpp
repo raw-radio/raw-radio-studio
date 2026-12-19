@@ -880,11 +880,75 @@ namespace rrs
     };
 
     //==============================================================================
+    /** Header chevron: collapses/expands the panel (the same header-toggle idea as
+        MixerPanel). Draws a small chevron in the panel's accent/neutral palette and
+        exposes the collapse/expand tooltip in both UI languages. */
+    class InputsTracksPanel::CollapseButton final : public juce::Button
+    {
+    public:
+        explicit CollapseButton (std::function<bool()> isCollapsedGetterIn)
+            : juce::Button ("inputs-collapse"),
+              isCollapsedGetter (std::move (isCollapsedGetterIn))
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            refreshTooltip();
+        }
+
+        void refreshTooltip()
+        {
+            setTooltip (tr (collapsedNow() ? TextKey::Inputs_ExpandTip
+                                           : TextKey::Inputs_CollapseTip));
+            repaint();
+        }
+
+        void paintButton (juce::Graphics& g, bool highlighted, bool down) override
+        {
+            if (highlighted || down)
+            {
+                g.setColour (brand::accentMuted.withAlpha (down ? 0.35f : 0.22f));
+                g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 4.0f);
+            }
+
+            auto r = getLocalBounds().toFloat().reduced (5.0f, 6.0f);
+            juce::Path p;
+
+            if (collapsedNow())
+            {
+                p.startNewSubPath (r.getX(), r.getBottom());
+                p.lineTo (r.getCentreX(), r.getY());
+                p.lineTo (r.getRight(), r.getBottom());
+            }
+            else
+            {
+                p.startNewSubPath (r.getX(), r.getY());
+                p.lineTo (r.getCentreX(), r.getBottom());
+                p.lineTo (r.getRight(), r.getY());
+            }
+
+            g.setColour (brand::textSecondary);
+            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
+        }
+
+    private:
+        bool collapsedNow() const
+        {
+            return isCollapsedGetter != nullptr && isCollapsedGetter();
+        }
+
+        std::function<bool()> isCollapsedGetter;
+    };
+
+    //==============================================================================
     InputsTracksPanel::InputsTracksPanel (Session& s) : session (s)
     {
         header.setFont (brand::uiSemiBold (12.0f));
         header.setColour (juce::Label::textColourId, brand::textSecondary);
         addAndMakeVisible (header);
+
+        collapseButton = std::make_unique<CollapseButton> ([this] { return collapsed; });
+        collapseButton->onClick = [this] { toggleCollapsed(); };
+        addAndMakeVisible (*collapseButton);
 
         for (auto* title : { &inputsTitle, &tracksTitle })
         {
@@ -974,6 +1038,48 @@ namespace rrs
     void InputsTracksPanel::setNoticeCallback (std::function<void (const juce::String&, bool)> callback)
     {
         onNotice = std::move (callback);
+    }
+
+    void InputsTracksPanel::setCollapsed (bool shouldBeCollapsed)
+    {
+        if (collapsed == shouldBeCollapsed)
+            return;
+
+        collapsed = shouldBeCollapsed;
+        applyCollapsedVisibility();
+        updateCollapseButton();
+        resized();
+        repaint();
+    }
+
+    void InputsTracksPanel::toggleCollapsed()
+    {
+        setCollapsed (! collapsed);
+
+        if (onCollapsedChanged != nullptr)
+            onCollapsedChanged (collapsed);
+    }
+
+    void InputsTracksPanel::updateCollapseButton()
+    {
+        if (collapseButton != nullptr)
+            collapseButton->refreshTooltip();
+    }
+
+    void InputsTracksPanel::applyCollapsedVisibility()
+    {
+        const bool expanded = ! collapsed;
+
+        monitorLabel.setVisible (expanded);
+        monitorMode.setVisible (expanded);
+        monitorGate.setVisible (expanded);
+        removeUnusedButton.setVisible (expanded);
+        rebuildButton.setVisible (expanded
+                                  && session.getConcertSessionRoot() != juce::File());
+        inputsTitle.setVisible (expanded);
+        tracksTitle.setVisible (expanded);
+        inputsViewport.setVisible (expanded);
+        tracksViewport.setVisible (expanded);
     }
 
     void InputsTracksPanel::report (const juce::String& message, bool isError)
@@ -1690,6 +1796,7 @@ namespace rrs
     {
         rebuildRows();
         updateHeader();
+        updateCollapseButton();
     }
 
     void InputsTracksPanel::rebuildRows()
@@ -1811,6 +1918,14 @@ namespace rrs
             return;
         }
 
+        // Collapsed to the header: nothing but the title strip is on screen, so the
+        // 20 Hz meter/row pass has nothing to refresh.
+        if (collapsed)
+        {
+            updateHeader();
+            return;
+        }
+
         // Only rows inside a viewport's visible area are REFRESHED (review P0 #5):
         // a 20 Hz widget-state sync over off-screen rows is wasted work. The METER is
         // fed for EVERY row (see below) — skipping it made the meter of a row that
@@ -1912,6 +2027,20 @@ namespace rrs
         auto area = getLocalBounds().reduced (8, 4);
 
         auto headerRow = area.removeFromTop (22);
+
+        if (collapseButton != nullptr)
+            collapseButton->setBounds (headerRow.removeFromRight (22));
+
+        headerRow.removeFromRight (4);
+
+        // Collapsed: the compact header strip only (title + chevron); the controls
+        // and the two lists are hidden and keep no layout.
+        if (collapsed)
+        {
+            header.setBounds (headerRow);
+            return;
+        }
+
         monitorGate.setBounds (headerRow.removeFromRight (54));
         headerRow.removeFromRight (4);
         rebuildButton.setVisible (session.getConcertSessionRoot() != juce::File());

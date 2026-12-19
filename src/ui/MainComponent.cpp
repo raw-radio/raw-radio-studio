@@ -154,6 +154,15 @@ namespace rrs
             showStatus (message, isError);
         });
 
+        // Manual collapse of the Inputs/Tracks panel (header chevron): re-lay out the
+        // bottom area and persist the choice, like the mixer's collapse.
+        inputsTracksPanel.onCollapsedChanged = [this] (bool)
+        {
+            persistUiState();
+            resized();
+            repaint();
+        };
+
         // Bottom-panel tabs (studio): Mixer | Inputs. The Inputs/Tracks panel used
         // to exist ONLY in a concert session, so the owner could never reach the
         // input roles / arm / meters / Remove buttons in an ordinary project.
@@ -972,28 +981,7 @@ namespace rrs
 
         recordButton.onClick = [this]
         {
-            if (anyExportBusy())
-                return;
-
-            if (session.isRecording())
-                session.stop();
-            else
-            {
-                const bool concertSession = session.isConcertRecordingSession();
-
-                if (! session.record())
-                    showStatus (session.getLastError(), true);
-                else if (concertSession)
-                {
-                    // FR-CAP-28: Record after Open prepares the take in the SAME
-                    // session and behaves exactly like Record from the dialog.
-                    concertTakeStartedMs = juce::Time::currentTimeMillis();
-                    showStatus (tr (TextKey::Main_RecordingConcert,
-                                    { { "n", juce::String (session.getNumAudioTracks()) } }));
-                }
-            }
-
-            refreshTransportUi();
+            requestRecord();
         };
 
         playButton.onClick = [this]
@@ -1840,58 +1828,145 @@ namespace rrs
                                               // same readiness gate as R2-A1), then
                                               // roll; the take is never started
                                               // inside the device-list rebuild.
-                                              auto attemptsLeft = std::make_shared<int> (150);
-                                              auto tick = std::make_shared<std::function<void()>>();
-                                              juce::Component::SafePointer<MainComponent> safe (this);
-
-                                              *tick = [safe, attemptsLeft, tick, action]
-                                              {
-                                                  if (safe == nullptr)
-                                                      return;
-
-                                                  if (! safe->session.isConcertRecordingReady())
-                                                  {
-                                                      if (--(*attemptsLeft) > 0)
-                                                      {
-                                                          juce::Timer::callAfterDelay (200, *tick);
-                                                          return;
-                                                      }
-
-                                                      safe->showStatus (tr (TextKey::Main_TakeNotStarted)
-                                                                            + safe->session.getLastError(), true);
-                                                      return;
-                                                  }
-
-                                                  if (action == ConcertDialogAction::openOnly)
-                                                  {
-                                                      // FR-CAP-28: prepared, NOT rolling. The
-                                                      // transport Record button starts the
-                                                      // take in this same session.
-                                                      safe->concertTakeStartedMs = 0;
-                                                      safe->showStatus (
-                                                          tr (TextKey::Main_ConcertSessionOpened,
-                                                              { { "n", juce::String (
-                                                                    safe->session.getNumAudioTracks()) } }));
-                                                      safe->refreshTransportUi();
-                                                      return;
-                                                  }
-
-                                                  if (! safe->session.record())
-                                                  {
-                                                      safe->showStatus (safe->session.getLastError(), true);
-                                                      return;
-                                                  }
-
-                                                  safe->concertTakeStartedMs = juce::Time::currentTimeMillis();
-                                                  safe->showStatus (tr (TextKey::Main_RecordingConcert,
-                                                                        { { "n", juce::String (safe->session.getNumAudioTracks()) } }));
-                                                  safe->refreshTransportUi();
-                                              };
-
-                                              juce::Timer::callAfterDelay (200, *tick);
+                                              startConcertTakeWhenReady (action
+                                                                         == ConcertDialogAction::openOnly);
                                           });
                                   });
         });
+    }
+
+    void MainComponent::startConcertTakeWhenReady (bool openOnly)
+    {
+        // Wait for the engine to settle (the same readiness gate as R2-A1), then
+        // roll; the take is never started inside the device-list rebuild. Shared by
+        // Record/Open-from-dialog (FR-CAP-28) and the concert retake.
+        auto attemptsLeft = std::make_shared<int> (150);
+        auto tick = std::make_shared<std::function<void()>>();
+        juce::Component::SafePointer<MainComponent> safe (this);
+
+        *tick = [safe, attemptsLeft, tick, openOnly]
+        {
+            if (safe == nullptr)
+                return;
+
+            if (! safe->session.isConcertRecordingReady())
+            {
+                if (--(*attemptsLeft) > 0)
+                {
+                    juce::Timer::callAfterDelay (200, *tick);
+                    return;
+                }
+
+                safe->showStatus (tr (TextKey::Main_TakeNotStarted)
+                                      + safe->session.getLastError(), true);
+                return;
+            }
+
+            if (openOnly)
+            {
+                // FR-CAP-28: prepared, NOT rolling. The transport Record button starts
+                // the take in this same session.
+                safe->concertTakeStartedMs = 0;
+                safe->showStatus (
+                    tr (TextKey::Main_ConcertSessionOpened,
+                        { { "n", juce::String (safe->session.getNumAudioTracks()) } }));
+                safe->refreshTransportUi();
+                return;
+            }
+
+            if (! safe->session.record())
+            {
+                safe->showStatus (safe->session.getLastError(), true);
+                return;
+            }
+
+            safe->concertTakeStartedMs = juce::Time::currentTimeMillis();
+            safe->showStatus (tr (TextKey::Main_RecordingConcert,
+                                  { { "n", juce::String (safe->session.getNumAudioTracks()) } }));
+            safe->inputsTracksPanel.refreshStructure();
+            safe->resized();
+            safe->refreshTransportUi();
+        };
+
+        juce::Timer::callAfterDelay (200, *tick);
+    }
+
+    void MainComponent::retakeConcertTake()
+    {
+        if (anyExportBusy() || session.isRecording())
+            return;
+
+        juce::String error;
+
+        if (! session.retakeConcertRecording (error))
+        {
+            showStatus (error.isNotEmpty() ? error : session.getLastError(), true);
+            return;
+        }
+
+        concertTakeStartedMs = 0;
+
+        // The Edit was rebuilt (empty, no clips, cursor at 0): refresh the window and
+        // the channel rails exactly like a freshly opened concert session, then wait
+        // for the device to settle and roll like Record after Open.
+        onSessionOpened();
+        inputsTracksPanel.refreshStructure();
+        resized();
+        startConcertTakeWhenReady (/*openOnly=*/false);
+    }
+
+    void MainComponent::requestRecord()
+    {
+        if (anyExportBusy())
+            return;
+
+        if (session.isRecording())
+        {
+            session.stop();
+            refreshTransportUi();
+            return;
+        }
+
+        // A concert session records exactly one take; asking again must not silently
+        // destroy the finished recording (Session::record() refuses too). Confirm,
+        // then rebuild the session and roll a fresh take.
+        if (session.isConcertRecordingSession() && session.hasConcertTake())
+        {
+            juce::Component::SafePointer<MainComponent> safe (this);
+
+            juce::AlertWindow::showOkCancelBox (
+                juce::MessageBoxIconType::QuestionIcon,
+                tr (TextKey::Concert_RetakeTitle),
+                tr (TextKey::Concert_RetakeBody),
+                tr (TextKey::Common_Ok), tr (TextKey::Common_Cancel), nullptr,
+                juce::ModalCallbackFunction::create ([safe] (int result)
+                {
+                    if (safe == nullptr || result != 1)
+                        return;
+
+                    safe->retakeConcertTake();
+                }));
+
+            refreshTransportUi();
+            return;
+        }
+
+        const bool concertSession = session.isConcertRecordingSession();
+
+        if (! session.record())
+        {
+            showStatus (session.getLastError(), true);
+        }
+        else if (concertSession)
+        {
+            // FR-CAP-28: Record after Open prepares the take in the SAME session and
+            // behaves exactly like Record from the dialog.
+            concertTakeStartedMs = juce::Time::currentTimeMillis();
+            showStatus (tr (TextKey::Main_RecordingConcert,
+                            { { "n", juce::String (session.getNumAudioTracks()) } }));
+        }
+
+        refreshTransportUi();
     }
 
     void MainComponent::closeSession()
@@ -3521,6 +3596,7 @@ namespace rrs
         settings->setValue ("ui.sidebarSections", sidebar::encodeSections (sidebarPanel.getSections()));
         settings->setValue ("ui.trackHeightPreset", trackHeightPreset);
         settings->setValue ("ui.mixerCollapsed", mixerPanel.isCollapsed());
+        settings->setValue ("ui.inputsCollapsed", inputsTracksPanel.isCollapsed());
         settings->setValue (languageSettingKey, languageSettingToString (languageSetting));
         settings->setValue ("ui.waveformScale", clipwave::waveformScaleToString (waveformScale));
         settings->setValue ("ui.waveformNormalise",
@@ -3574,6 +3650,7 @@ namespace rrs
         sidebarPanel.setSections (sidebar::decodeSections (settings->getValue ("ui.sidebarSections")));
         trackHeightPreset = juce::jlimit (0, 2, settings->getIntValue ("ui.trackHeightPreset", 1));
         mixerPanel.setCollapsed (settings->getBoolValue ("ui.mixerCollapsed", false));
+        inputsTracksPanel.setCollapsed (settings->getBoolValue ("ui.inputsCollapsed", false));
 
         // WV-2: the view is stored as TEXT and parsed with the clipwave helpers, so
         // a MISSING key and an UNREADABLE one both land on the same default
@@ -4311,14 +4388,17 @@ namespace rrs
             // Inputs/Tracks uses a FIXED height (like the mixer), never the whole
             // bottom area: the arrangement keeps >=120 px so the ruler/lanes stay
             // usable (the owner saw the arrangement vanish when the tab was chosen).
-            const int panelHeight = concertMode
-                                        ? juce::jmin (InputsTracksPanel::preferredHeight,
-                                                      juce::jmax (80, bottom.getHeight() / 2))
-                                        : juce::jmin (InputsTracksPanel::preferredHeight,
-                                                      juce::jmax (80, bottom.getHeight() - 120));
+            // Manually collapsed, only the compact header strip stays and the
+            // arrangement gets the rest back.
+            const bool inputsCollapsed = inputsTracksPanel.isCollapsed();
+            const int panelHeight = rrs::inputpanel::inputsPanelHeight (
+                inputsCollapsed, InputsTracksPanel::preferredHeight, bottom.getHeight(),
+                concertMode);
 
             inputsTracksPanel.setBounds (bottom.removeFromBottom (panelHeight));
-            bottom.removeFromBottom (8);
+
+            if (! inputsCollapsed)
+                bottom.removeFromBottom (8);
         }
         else
         {
@@ -5800,14 +5880,8 @@ namespace rrs
                     return true;
 
                 if (! anyExportBusy())
-                {
-                    if (session.isRecording())
-                        session.stop();
-                    else if (! session.record())
-                        showStatus (session.getLastError(), true);
-                }
+                    requestRecord();
 
-                refreshTransportUi();
                 return true;
             }
 

@@ -329,6 +329,8 @@ namespace rrs::detail
             case TextKey::Concert_NoChannelsSelected: return "  (no channels selected)";
             case TextKey::Concert_SpaceLine: return "Free: {free}   required: {needed} + {reserve} head-room";
             case TextKey::Concert_MinLimitSuffix: return "   ({n} min limit)";
+            case TextKey::Concert_RetakeTitle: return "Start recording again?";
+            case TextKey::Concert_RetakeBody: return "Old clips will be overwritten.";
             case TextKey::Plugin_BrowserTitle: return "Plugins";
             case TextKey::Plugin_AvailablePlugins: return "Available plugins";
             case TextKey::Plugin_AvailableInstruments: return "Available instruments";
@@ -449,6 +451,8 @@ namespace rrs::detail
             case TextKey::Inputs_RebuildDialogButton: return "Rebuild";
             case TextKey::Inputs_Rebuilt: return "Project rebuilt from record.json.";
             case TextKey::Inputs_RebuildFailed: return "Rebuild failed: {error}";
+            case TextKey::Inputs_CollapseTip: return "Collapse the Inputs/Tracks panel";
+            case TextKey::Inputs_ExpandTip: return "Expand the Inputs/Tracks panel";
             case TextKey::Inputs_EnabledStatus: return "IN {n} enabled.";
             case TextKey::Inputs_DisabledStatus: return "IN {n} disabled.";
             case TextKey::Inputs_DisabledDisarmed: return "IN {n} disabled: {count} track(s) were disarmed.";

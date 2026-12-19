@@ -264,6 +264,15 @@ namespace rrs
             if (! changed)
                 return;
 
+            // A retake/new session can replace this document while the pass runs:
+            // never overwrite a record.json that now belongs to a different session.
+            const auto sessionId = document.getProperty ("sessionId", juce::var()).toString();
+            const auto current = readJsonObject (recordFile);
+
+            if (! current.isObject()
+                || current.getProperty ("sessionId", juce::var()).toString() != sessionId)
+                return;
+
             juce::String error;
             writeJsonAtomically (recordFile, document, error);
         }

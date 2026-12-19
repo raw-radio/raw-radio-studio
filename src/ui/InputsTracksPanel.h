@@ -44,6 +44,14 @@ namespace rrs
         /** Rebuilds both lists from the session model (call on session changes). */
         void refreshStructure();
 
+        /** Manual collapse (the header chevron): collapsed shows only the compact
+            header strip (`collapsedHeight`) and gives the arrangement the space back. */
+        void setCollapsed (bool shouldBeCollapsed);
+        bool isCollapsed() const noexcept { return collapsed; }
+
+        /** Fired when the user toggles the collapse from the header chevron. */
+        std::function<void (bool collapsed)> onCollapsedChanged;
+
         /** Surfaces a model validation problem or an informational notice
             (MainComponent -> status line). `isError` picks the colour. */
         void setNoticeCallback (std::function<void (const juce::String&, bool isError)> callback);
@@ -139,13 +147,22 @@ namespace rrs
         /** Test-only: let `setMeter` run for a panel that is not on the desktop, so
             a snapshot test can prove the bar is DRAWN at the level it holds. */
         void setMetersForcedForTest (bool shouldForce) { metersForcedForTest = shouldForce; }
+        /** Test-only: are the two list viewports currently visible (collapsed hides them)? */
+        bool contentVisibleForTest() const
+        {
+            return inputsViewport.isVisible() && tracksViewport.isVisible();
+        }
+        /** Test-only: the header chevron's click action. */
+        void toggleCollapsedForTest() { toggleCollapsed(); }
 #endif
 
         static constexpr int preferredHeight = 280;
+        static constexpr int collapsedHeight = rrs::inputpanel::collapsedPanelHeight;
 
     private:
         class InputRow;
         class TrackRow;
+        class CollapseButton;
 
         void timerCallback() override;      // 20 Hz: meters + row state
         /** Map a 1-based MODEL track index to the 0-based ENGINE track index via
@@ -162,9 +179,13 @@ namespace rrs
         void showAddInputMenu();
         void rebuildRows();
         void updateHeader();
+        void updateCollapseButton();
+        void applyCollapsedVisibility();
+        void toggleCollapsed();
         void report (const juce::String& message, bool isError = false);
 
         Session& session;
+        bool collapsed = false;
         juce::Label header;
         juce::Label inputsTitle, tracksTitle;
         juce::TextButton addInputButton { tr (TextKey::Inputs_PlusInput) };
@@ -174,6 +195,7 @@ namespace rrs
         juce::ComboBox monitorMode;
         juce::ToggleButton monitorGate { tr (TextKey::Inputs_GateToggle) };
         juce::TextButton rebuildButton { tr (TextKey::Inputs_RebuildButton) };
+        std::unique_ptr<CollapseButton> collapseButton;
         juce::Viewport inputsViewport, tracksViewport;
         juce::Component inputsContent, tracksContent;
         std::vector<std::unique_ptr<InputRow>> inputRows;

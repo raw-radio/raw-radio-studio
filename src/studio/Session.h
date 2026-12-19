@@ -643,6 +643,17 @@ namespace rrs
         // is replaced. The ordinary (non-concert) recording path is unaffected.
         bool beginConcertRecording (const ConcertSessionRequest& request);
 
+        /** Retake of a FINALIZED concert take in the same session/folder: runs every
+            preflight (device/channels, disk guard, write access) BEFORE touching the
+            old take, then removes only the take's own artifacts (`record.json`,
+            `journal.jsonl`, the planned `audiofiles/NN_<role>.wav` files and
+            `audiofiles/.take/`), rebuilds the session through
+            `beginConcertRecording(storedRequest)` (empty Edit, cursor 0, armed) and
+            returns true. On any failure `error` is filled, `lastError` is set and
+            the old take/files stay untouched. The caller starts the new take with
+            `record()` once `isConcertRecordingReady()`. */
+        bool retakeConcertRecording (juce::String& error);
+
         /** Epic 9 (R2-A3d): re-points the concert tracks' clips at the CANONICAL
             `audiofiles/NN_<role>.wav` files (the take segments are deleted at
             finalize, and an older edit may reference `Recordings/*`). One
@@ -3221,6 +3232,10 @@ namespace rrs
         std::unique_ptr<ConcertRecorder> concertRecorder;
         /** `<parent>/<slug>` of the concert session; empty for ordinary ones. */
         juce::File concertSessionRoot;
+        /** Normalised request of the live concert session (device fields filled by
+            `beginConcertRecording`), kept for `retakeConcertRecording()`. */
+        ConcertSessionRequest concertRequest;
+        bool hasConcertRequest = false;
         /** A take has been recorded and finalized in this session. */
         bool concertTakeFinalized = false;
         /** The transport has actually rolled for this take (guards the settle

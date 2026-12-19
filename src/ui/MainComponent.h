@@ -116,6 +116,16 @@ namespace rrs
             preview, disk preflight) runs first; nothing starts until the user
             confirms. */
         void recordConcertSession();
+        /** Transport Record (button + R hotkey): start/stop the take, or ask before
+            replacing a finalized concert take (retake). */
+        void requestRecord();
+        /** Starts (or prepares, for `openOnly`) a concert take once the device has
+            settled — the shared polling path used after Record/Open and after a
+            retake. */
+        void startConcertTakeWhenReady (bool openOnly);
+        /** Retake confirmed: rebuild the finalized concert session in the same folder
+            and roll a fresh take through `startConcertTakeWhenReady`. */
+        void retakeConcertTake();
         /** The "Concert" button dropdown: open an existing session or record a
             new one. */
         void showConcertMenu();
