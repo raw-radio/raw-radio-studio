@@ -74,6 +74,7 @@
 #include "ui/UiText.h"
 #include "ui/UiLanguage.h"
 #include "ui/MixFileModel.h"
+#include "ui/SceneBadgeModel.h"
 
 #include <vector>
 #include <array>
@@ -11843,4 +11844,52 @@ TEST_CASE ("mix file model: strict parse errors, json extension and status strin
 
     const ScopedUiLanguage ru (UiLanguage::Ru);
     CHECK (saveItem().contains ("mix.json"));
+}
+
+TEST_CASE ("scene badge model: presence decides added/other/missing labels (P3-4)")
+{
+    using namespace rrs::scenebadge;
+
+    Presence p;
+    CHECK (decide (p) == Kind::none);
+    p.addedWhileSceneActive = true;
+    CHECK (decide (p) == Kind::addedByThisScene);
+    p = {};
+    p.inCurrentScene = false;
+    CHECK (decide (p) == Kind::missingInScene);
+    p.inAnotherScene = true;
+    CHECK (decide (p) == Kind::onlyInAnotherScene);
+    p.inCurrentScene = true;
+    CHECK (decide (p) == Kind::none);
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (label (Kind::none).isEmpty());
+    CHECK (label (Kind::addedByThisScene) == "this scene");
+    CHECK (label (Kind::onlyInAnotherScene) == "other scene");
+    CHECK (label (Kind::missingInScene) == "missing in scene");
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 3;
+    recipe.pluginsExact = true;
+    rrs::mixrecipe::PluginRef eq;
+    eq.builtin = "eq";
+    recipe.plugins.push_back ({ 2, eq });
+    rrs::mixrecipe::PluginRef ext;
+    ext.vendor = "RAW Radio";
+    ext.name = "Hall";
+    recipe.masterPlugins.push_back (ext);
+    rrs::mixrecipe::PluginRef clip;
+    clip.builtin = "lowpass";
+    recipe.clipPlugins.push_back ({ 1, "clip-1", clip });
+
+    using S = rrs::plugintransfer::ScopeAddress;
+    CHECK (recipeHasBuiltin (recipe, S::forTrack (2), "eq"));
+    CHECK_FALSE (recipeHasBuiltin (recipe, S::forTrack (1), "eq"));
+    CHECK (recipeHasExternal (recipe, S::forMaster(), "RAW Radio", "Hall"));
+    CHECK_FALSE (recipeHasBuiltin (recipe, S::forMaster(), "eq"));
+    CHECK (recipeHasBuiltin (recipe, S::forClip (1, "clip-1"), "lowpass"));
+    CHECK_FALSE (recipeHasBuiltin (recipe, S::forClip (1, "other"), "lowpass"));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (label (Kind::addedByThisScene) == uiText (TextKey::Fx_SceneBadgeAdded, UiLanguage::Ru));
 }
