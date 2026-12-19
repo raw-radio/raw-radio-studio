@@ -73,6 +73,7 @@
 #include "ui/InputMenuModel.h"
 #include "ui/UiText.h"
 #include "ui/UiLanguage.h"
+#include "ui/MixFileModel.h"
 
 #include <vector>
 #include <array>
@@ -11786,4 +11787,60 @@ TEST_CASE ("master meter model: LUFS / true-peak / GR formatting never lies (P3-
     const ScopedUiLanguage ru (UiLanguage::Ru);
     CHECK (formatLufs (-14.2f, true) == "-14.2");
     CHECK (line (TextKey::Master_MeterGr, "0.0").contains ("GR"));
+}
+
+TEST_CASE ("mix file model: strict parse errors, json extension and status strings (P3-3)")
+{
+    using namespace rrs::mixfile;
+
+    const auto withExt = withJsonExtension (juce::File ("/tmp/mymix"));
+    CHECK (withExt.getFileName() == "mymix.json");
+    CHECK (withJsonExtension (juce::File ("/tmp/mymix.json")).getFileName() == "mymix.json");
+
+    rrs::mixrecipe::Recipe parsed;
+    juce::String error;
+    REQUIRE (parseMixJson (R"({ "version": 1, "masterGainDb": -3.0,
+                                   "tracks": [ { "index": 1, "gainDb": -6.0 } ] })",
+                           2, {}, parsed, error));
+    CHECK (error.isEmpty());
+    CHECK (parsed.masterGainDb.has_value());
+    CHECK (*parsed.masterGainDb == doctest::Approx (-3.0));
+    REQUIRE (parsed.tracks.size() == 1);
+    CHECK (parsed.tracks[0].index == 1);
+    CHECK (parsed.tracks[0].gainDb.value() == doctest::Approx (-6.0));
+
+    // Field + reason errors (same strict parser as the CLI), no partial output.
+    rrs::mixrecipe::Recipe untouched;
+    untouched.version = 99;
+    error.clear();
+    CHECK_FALSE (parseMixJson (R"({ "version": 1, "tracks": [ { "index": 1, "gain": 0 } ] })",
+                               2, {}, untouched, error));
+    CHECK (error.contains ("unknown key"));
+    CHECK (error.contains ("gain"));
+    CHECK (untouched.version == 99);
+
+    CHECK_FALSE (parseMixJson ("not json", 2, {}, untouched, error));
+    CHECK (error.isNotEmpty());
+
+    // 1-based track range is enforced.
+    CHECK_FALSE (parseMixJson (R"({ "version": 1, "tracks": [ { "index": 3 } ] })",
+                               2, {}, untouched, error));
+    CHECK (error.contains ("outside 1 .. 2"));
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (saveItem().contains ("mix.json"));
+    CHECK (loadItem().contains ("mix.json"));
+    CHECK (savedStatus ("/tmp/mix.json").contains ("/tmp/mix.json"));
+    CHECK (parseErrorStatus ("mix.json", "tracks[0].index: outside 1 .. 2")
+           .contains ("tracks[0].index"));
+    CHECK (confirmBody ("mix.json").contains ("mix.json"));
+
+    const auto applied = appliedStatus (2, 1, 3, 4);
+    CHECK (applied.contains ("2"));
+    CHECK (applied.contains ("1"));
+    CHECK (applied.contains ("3"));
+    CHECK (applied.contains ("4"));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (saveItem().contains ("mix.json"));
 }

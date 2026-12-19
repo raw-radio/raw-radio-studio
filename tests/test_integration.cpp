@@ -88,6 +88,7 @@ int main (int argc, char** argv)
 #include "ui/TrackLaneLayout.h"
 #include "ui/UiLanguage.h"
 #include "ui/UiText.h"
+#include "ui/MixFileModel.h"
 
 #include <array>
 #include <atomic>
@@ -27749,5 +27750,95 @@ TEST_CASE ("master loudness: engine meter pass-through readings, reset and prote
         session.close();
     }
 
+    dir.deleteRecursively();
+}
+
+// P3-3 (A5): mix.json export -> import parity through the GUI model (writer,
+// strict parser and MixRecipeApply) — a full v3 capture parses and restores the
+// same mix on a fresh session; a malformed file fails with field+reason and
+// touches nothing.
+TEST_CASE ("mix file: export -> import parity through the GUI model and no mutation on error")
+{
+    auto dir = scratchDirectory ("mix-file-parity");
+
+    juce::String captured;
+    juce::String error;
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile ("A.tracktionedit")));
+        REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("a.wav"),
+                                                        48000.0, 0.3)));
+        REQUIRE (session.getNumAudioTracks() == 2);
+
+        REQUIRE (session.setTrackGainDb (1, -6.0f));
+        REQUIRE (session.setTrackPan (1, -0.35f));
+        REQUIRE (session.setMasterGainDb (-2.5f));
+        REQUIRE (session.createCueMix ("Reverb") == 0);
+        const auto cue = session.getCueMix (0);
+        REQUIRE (cue.returnTrackIndex >= 0);
+        REQUIRE (session.setTrackGainDb (cue.returnTrackIndex, -8.0f));
+        REQUIRE (session.setCueSendLevelDb (1, 0, -11.0f));
+        REQUIRE (session.setCueSendEnabled (1, 0, true));
+        REQUIRE (session.insertBuiltinPlugin (1, "eq", error));
+        REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+        rrs::CaptureOptions options;
+        options.fullChains = true;
+        REQUIRE (session.captureMixStateAsRecipeJson (captured, error, nullptr, options));
+        INFO (error.toStdString());
+        session.close();
+    }
+
+    rrs::mixrecipe::Recipe recipe;
+    REQUIRE (rrs::mixfile::parseMixJson (captured, 2, {}, recipe, error));
+    CHECK (recipe.pluginsExact);
+    REQUIRE (recipe.masterGainDb.has_value());
+    CHECK (*recipe.masterGainDb == doctest::Approx (-2.5));
+    REQUIRE (recipe.buses.size() == 1);
+    CHECK (recipe.buses[0].name == "Reverb");
+    CHECK (recipe.buses[0].returnGainDb.value() == doctest::Approx (-8.0));
+    REQUIRE (recipe.sends.size() == 1);
+    CHECK (recipe.sends[0].bus == "Reverb");
+    CHECK (recipe.sends[0].levelDb == doctest::Approx (-11.0));
+    CHECK (recipe.sends[0].enabled);
+
+    AudioEngine audioB (false);
+    Session sessionB (audioB);
+    REQUIRE (sessionB.createNew (dir.getChildFile ("B.tracktionedit")));
+    REQUIRE (sessionB.importAudioFile (dir.getChildFile ("a.wav")));
+    REQUIRE (sessionB.getNumAudioTracks() == 2);
+
+    rrs::PluginHost hostB (audioB.engine());
+    const auto outcome = rrs::mixrecipe::apply (sessionB, recipe, hostB);
+
+    for (auto& e : outcome.errors)
+        INFO (e.toStdString());
+
+    REQUIRE (outcome.ok);
+    CHECK (sessionB.getMasterGainDb() == doctest::Approx (-2.5f));
+    CHECK (sessionB.getTrackGainDb (1) == doctest::Approx (-6.0f));
+    CHECK (sessionB.getTrackPan (1) == doctest::Approx (-0.35f).epsilon (1.0e-3));
+    REQUIRE (sessionB.getNumCueMixes() == 1);
+    CHECK (sessionB.getCueMix (0).name == "Reverb");
+    CHECK (sessionB.getTrackGainDb (sessionB.getCueMix (0).returnTrackIndex)
+           == doctest::Approx (-8.0f));
+    CHECK (sessionB.isCueSendEnabled (1, 0));
+    CHECK (sessionB.getCueSendLevelDb (1, 0) == doctest::Approx (-11.0f).epsilon (0.5f));
+    CHECK (sessionB.getTrackBuiltinPlugins (1).size() == 1);
+    CHECK (sessionB.getMasterBuiltinPlugins().size() == 1);
+    CHECK (sessionB.getMasterBuiltinPlugins()[0].typeId == "compressor");
+
+    // Malformed file: exact field + reason, and nothing in the session changes.
+    rrs::mixrecipe::Recipe badRecipe;
+    juce::String typoError;
+    CHECK_FALSE (rrs::mixfile::parseMixJson (
+        R"({ "version": 1, "tracks": [ { "index": 1, "gain": -6 } ] })",
+        sessionB.getNumAudioTracks(), {}, badRecipe, typoError));
+    CHECK (typoError.contains ("unknown key"));
+    CHECK (typoError.contains ("gain"));
+    CHECK (sessionB.getTrackGainDb (1) == doctest::Approx (-6.0f));
+
+    sessionB.close();
     dir.deleteRecursively();
 }

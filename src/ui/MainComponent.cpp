@@ -3,6 +3,8 @@
 #include "MainComponent.h"
 
 #include "studio/AppPaths.h"
+#include "studio/MixRecipeApply.h"
+#include "ui/MixFileModel.h"
 #include "studio/ConcertRecordSetup.h"
 #include "ui/ConcertRecordDialog.h"
 #include "ui/RecordHudModel.h"
@@ -176,7 +178,7 @@ namespace rrs
                               &saveAsButton,
                               &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &routingButton, &markupButton,
+                              &stemsButton, &pluginsButton, &mixFileButton, &routingButton, &markupButton,
                               &fxButton,
                               &addTrackButton, &removeTrackButton,
                               &midiTrackButton, &pianoRollButton,
@@ -481,6 +483,9 @@ namespace rrs
         pluginsButton.setIconName ("waveform");
         pluginsButton.setIconOnly (true);
         pluginsButton.setTooltip (tr (TextKey::Main_PluginsTip));
+        mixFileButton.setIconName ("copy");
+        mixFileButton.setIconOnly (true);
+        mixFileButton.setTooltip (tr (TextKey::MixFile_MenuTip));
         routingButton.setIconName ("headphones");
         routingButton.setIconOnly (true);
         routingButton.setTooltip (tr (TextKey::Main_RoutingTip));
@@ -654,6 +659,7 @@ namespace rrs
             refreshTransportUi();
         };
         stemsButton.onClick     = [this] { exportStems(); };
+        mixFileButton.onClick   = [this] { showMixFileMenu(); };
         pluginsButton.onClick   = [this]
         {
             if (session.getEdit() == nullptr)
@@ -1052,7 +1058,7 @@ namespace rrs
 
         for (auto* button : { &saveButton, &saveAsButton, &importButton, &normaliseButton, &exportButton,
                               &exportRegionButton, &clearRegionButton,
-                              &stemsButton, &pluginsButton, &routingButton, &markupButton,
+                              &stemsButton, &pluginsButton, &mixFileButton, &routingButton, &markupButton,
                               &fxButton,
                               &armButton, &recordButton, &playButton, &stopButton, &goToStartButton,
                               &monitorButton, &metronomeButton })
@@ -2014,6 +2020,241 @@ namespace rrs
                               });
     }
 
+    void MainComponent::showMixFileMenu()
+    {
+        if (session.getEdit() == nullptr)
+        {
+            showStatus (tr (TextKey::MixFile_OpenFirst), true);
+            return;
+        }
+
+        juce::PopupMenu menu;
+        menu.addItem (1, mixfile::saveItem());
+        menu.addItem (2, mixfile::loadItem());
+
+        juce::Component::SafePointer<MainComponent> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&mixFileButton),
+                            [safe] (int result)
+                            {
+                                if (safe == nullptr)
+                                    return;
+
+                                if (result == 1)
+                                    safe->saveMixFile();
+                                else if (result == 2)
+                                    safe->loadMixFile();
+                            });
+    }
+
+    void MainComponent::saveMixFile()
+    {
+        if (session.getEdit() == nullptr)
+        {
+            showStatus (tr (TextKey::MixFile_OpenFirst), true);
+            return;
+        }
+
+        flushRegionScenes();
+
+        juce::String json;
+        juce::String error;
+        juce::StringArray warnings;
+        rrs::CaptureOptions options;
+        options.fullChains = true;
+
+        if (! session.captureMixStateAsRecipeJson (json, error, &warnings, options))
+        {
+            showStatus (mixfile::saveFailedStatus (error.isNotEmpty() ? error
+                                                                     : session.getLastError()),
+                        true);
+            return;
+        }
+
+        auto fallbackDir = session.getEditFile() != juce::File()
+                               ? session.getEditFile().getParentDirectory()
+                               : paths::projectsDirectory();
+        auto startDir = lastDirectories != nullptr
+                            ? lastDirectories->getDirectory (LastDirectoryStore::Kind::mixFile,
+                                                             fallbackDir)
+                            : fallbackDir;
+
+        auto chooser = std::make_shared<juce::FileChooser> (
+            mixfile::saveTitle(), startDir.getChildFile (mixfile::defaultFileName), "*.json");
+
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                  | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this, chooser, json, warnings] (const juce::FileChooser& fc)
+                              {
+                                  auto file = fc.getResult();
+
+                                  if (file == juce::File())
+                                      return;
+
+                                  file = mixfile::withJsonExtension (file);
+
+                                  if (lastDirectories != nullptr)
+                                      lastDirectories->rememberFile (LastDirectoryStore::Kind::mixFile,
+                                                                     file);
+
+                                  if (! file.replaceWithText (json))
+                                  {
+                                      showStatus (mixfile::saveFailedStatus (file.getFullPathName()),
+                                                  true);
+                                      return;
+                                  }
+
+                                  showStatus (mixfile::savedStatus (file.getFullPathName()));
+
+                                  if (! warnings.isEmpty())
+                                      showWarning (mixfile::joinMessages (warnings));
+                              });
+    }
+
+    void MainComponent::loadMixFile()
+    {
+        if (session.getEdit() == nullptr)
+        {
+            showStatus (tr (TextKey::MixFile_OpenFirst), true);
+            return;
+        }
+
+        if (anyExportBusy())
+            return;
+
+        flushRegionScenes();
+
+        auto fallbackDir = session.getEditFile() != juce::File()
+                               ? session.getEditFile().getParentDirectory()
+                               : paths::projectsDirectory();
+        auto startDir = lastDirectories != nullptr
+                            ? lastDirectories->getDirectory (LastDirectoryStore::Kind::mixFile,
+                                                             fallbackDir)
+                            : fallbackDir;
+
+        auto chooser = std::make_shared<juce::FileChooser> (
+            mixfile::openTitle(), startDir.getChildFile (mixfile::defaultFileName), "*.json");
+
+        chooser->launchAsync (juce::FileBrowserComponent::openMode
+                                  | juce::FileBrowserComponent::canSelectFiles,
+                              [this, chooser] (const juce::FileChooser& fc)
+                              {
+                                  auto file = fc.getResult();
+
+                                  if (file == juce::File())
+                                      return;
+
+                                  if (lastDirectories != nullptr)
+                                      lastDirectories->rememberFile (LastDirectoryStore::Kind::mixFile,
+                                                                     file);
+
+                                  if (session.getEdit() == nullptr || anyExportBusy())
+                                      return;
+
+                                  std::vector<rrs::mixrecipe::SceneRegion> regions;
+
+                                  for (auto& marker : session.getMarkers())
+                                      if (marker.isRegion)
+                                          regions.push_back ({ marker.markerId, marker.name });
+
+                                  rrs::mixrecipe::Recipe recipe;
+                                  juce::String error;
+
+                                  // Parse/validate FIRST: a bad file touches nothing
+                                  // (same strict parser and "<field>: <what>" error
+                                  // as the CLI --apply-mix).
+                                  if (! rrs::mixfile::parseMixJson (file.loadFileAsString(),
+                                                                    session.getNumAudioTracks(),
+                                                                    regions, recipe, error))
+                                  {
+                                      showStatus (rrs::mixfile::parseErrorStatus (file.getFileName(),
+                                                                                  error),
+                                                  true);
+                                      return;
+                                  }
+
+                                  juce::Component::SafePointer<MainComponent> safe (this);
+                                  const auto fileName = file.getFileName();
+
+                                  juce::NativeMessageBox::showAsync (
+                                      juce::MessageBoxOptions()
+                                          .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                          .withTitle (rrs::mixfile::confirmTitle())
+                                          .withMessage (rrs::mixfile::confirmBody (fileName))
+                                          .withButton (rrs::mixfile::applyButton())
+                                          .withButton (tr (TextKey::Common_Cancel)),
+                                      [safe, recipe, fileName] (int result)
+                                      {
+                                          auto* self = safe.getComponent();
+
+                                          if (self == nullptr || result != 0)
+                                              return;
+
+                                          if (self->session.getEdit() == nullptr
+                                              || self->anyExportBusy())
+                                              return;
+
+                                          auto& session = self->session;
+
+                                          // Listening-only monitor state is lifted
+                                          // before any mix mutation.
+                                          session.clearCueMixListening();
+
+                                          const auto scan = rrs::mixrecipe::ensurePluginsScanned (
+                                              self->pluginHost,
+                                              rrs::mixrecipe::needsPluginScan (recipe));
+
+                                          for (auto& warning : scan.warnings)
+                                              self->showWarning (warning);
+
+                                          if (scan.result == rrs::mixrecipe::ScanResult::timedOut)
+                                              self->showWarning (
+                                                  tr (TextKey::MixFile_ScanTimeout));
+
+                                          const auto outcome = rrs::mixrecipe::apply (
+                                              session, recipe, self->pluginHost);
+
+                                          if (! outcome.ok)
+                                          {
+                                              const auto reason = outcome.errors.isEmpty()
+                                                                      ? juce::String ("apply failed")
+                                                                      : outcome.errors[0];
+
+                                              self->showStatus (
+                                                  rrs::mixfile::applyFailedStatus (reason), true);
+                                              self->refreshTransportUi();
+                                              return;
+                                          }
+
+                                          if (! recipe.scenes.empty())
+                                          {
+                                              std::map<int, juce::String> scenes;
+
+                                              for (auto& scene : recipe.scenes)
+                                                  scenes[scene.markerId] = scene.sceneJson;
+
+                                              juce::String sceneError;
+
+                                              if (! session.setMixScenes (scenes, sceneError)
+                                                  && sceneError.isNotEmpty())
+                                                  self->showWarning (sceneError);
+                                          }
+
+                                          self->sceneController.noteExternalStateChange();
+                                          self->routingPanel.refresh();
+                                          self->refreshTransportUi();
+                                          self->showStatus (rrs::mixfile::appliedStatus (outcome.tracks, outcome.buses, outcome.sends, outcome.plugins));
+
+                                          if (! outcome.warnings.isEmpty())
+                                              self->showWarning (
+                                                  rrs::mixfile::joinMessages (outcome.warnings));
+
+                                          if (self->settings != nullptr)
+                                              self->settings->saveIfNeeded();
+                                      });
+                              });
+    }
+
     void MainComponent::exportSession()
     {
         flushRegionScenes();
@@ -2158,6 +2399,7 @@ namespace rrs
         // SOLO BYPASS: solo mutes the non-solo tracks for LISTENING only; the
         // export must contain every track (and the bypass is always lifted after).
         // A monitoring FX bypass is also listening-only: lift it before the render.
+        session.clearCueMixListening();
         session.clearMonitoringBypass();
         session.setSoloBypassForRender (true);
 
@@ -6451,8 +6693,8 @@ namespace rrs
             { &saveButton, 0 }, { &saveAsButton, 0 },
             { &closeButton, 1 }, { &importButton, 1 }, { &normaliseButton, 1 },
             { &exportButton, 1 }, { &exportRegionButton, 1 }, { &clearRegionButton, 1 },
-            { &stemsButton, 1 }, { &pluginsButton, 1 }, { &routingButton, 1 },
-            { &fxButton, 1 }, { &markupButton, 1 },
+            { &stemsButton, 1 }, { &pluginsButton, 1 }, { &mixFileButton, 1 },
+            { &routingButton, 1 }, { &fxButton, 1 }, { &markupButton, 1 },
             { &addTrackButton, 1 }, { &removeTrackButton, 1 },
             { &midiTrackButton, 1 }, { &pianoRollButton, 1 },
             { &settingsButton, 2 }, { &aboutButton, 2 } };

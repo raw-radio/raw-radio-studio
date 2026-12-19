@@ -786,7 +786,51 @@
     X(Master_ResetMeter) \
     X(Master_ResetTip) \
     X(Master_FxChip) \
-    X(Master_FxTip)
+    X(Master_FxTip) \
+    X(MixFile_MenuTip) \
+    X(MixFile_Save) \
+    X(MixFile_Load) \
+    X(MixFile_SaveTitle) \
+    X(MixFile_OpenTitle) \
+    X(MixFile_Saved) \
+    X(MixFile_SaveFailed) \
+    X(MixFile_LoadError) \
+    X(MixFile_ConfirmTitle) \
+    X(MixFile_ConfirmBody) \
+    X(MixFile_Apply) \
+    X(MixFile_Applied) \
+    X(MixFile_ApplyFailed) \
+    X(MixFile_OpenFirst) \
+    X(MixFile_ScanTimeout) \
+    X(Fx_CopySettings) \
+    X(Fx_PasteSettings) \
+    X(Fx_CopyChain) \
+    X(Fx_PasteChain) \
+    X(Fx_CopiedSettings) \
+    X(Fx_CopiedChain) \
+    X(Fx_PastedSettings) \
+    X(Fx_PastedChain) \
+    X(Fx_CopyFailed) \
+    X(Fx_PasteFailed) \
+    X(Fx_NoClipboard) \
+    X(Fx_SceneBadgeAdded) \
+    X(Fx_SceneBadgeOther) \
+    X(Fx_SceneBadgeMissing) \
+    X(Marker_ApplySettingsToGroup) \
+    X(Marker_ApplyChainToRegions) \
+    X(Marker_ApplyDialogTitle) \
+    X(Marker_ApplyDialogHint) \
+    X(Marker_ApplyDialogEmpty) \
+    X(Marker_ApplySettingsDone) \
+    X(Marker_ApplyChainDone) \
+    X(Marker_ApplySkipped) \
+    X(Marker_ApplyFailed) \
+    X(Fx_ApplySettingsTrack) \
+    X(Fx_ApplyChainTrack) \
+    X(Marker_ApplySettingsPickTrack) \
+    X(Marker_ApplyChainPickTrack) \
+    X(Fx_PasteToTrack) \
+    X(Fx_PasteChainToTrack)
 
 namespace rrs
 {

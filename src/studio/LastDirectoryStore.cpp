@@ -18,6 +18,7 @@ namespace rrs
             case Kind::exportFile:  return "lastDir.export";
             case Kind::exportStems: return "lastDir.exportStems";
             case Kind::concertSession: return "lastDir.concertSession";
+            case Kind::mixFile:     return "lastDir.mixFile";
         }
 
         jassertfalse;
