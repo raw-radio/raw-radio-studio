@@ -369,6 +369,15 @@ namespace rrs
         /** True once this take's files were seen (the take really produced audio). */
         bool hasTakeFiles() const noexcept                { return takeFilesStarted; }
 
+        /** True once the take actually began (the engine requested a take file, a
+            segment restarted, or the take was interrupted). A prepared-only session
+            (FR-CAP-28 Open) that never rolled stays false — a device loss while it
+            waits must not turn it into a failed take. */
+        bool hasTakeStarted() const noexcept
+        {
+            return takeAttempted || takeFilesStarted || interrupted || segmentIndex > 1;
+        }
+
         /** `journal.lastSeq` (0 before `begin`). */
         int getLastSeq() const noexcept                   { return seq; }
 

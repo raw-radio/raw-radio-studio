@@ -14155,6 +14155,139 @@ TEST_CASE ("concert Open: a prepared session starts no take and closes as planne
     CHECK (sentinel.loadFileAsString() == "do not touch");
 }
 
+// Review Major (d390741): a prepared session (Open, idle) that loses the audio device
+// must NOT be finalized as failed; it stays prepared and Record works once the device
+// is back. Only a take that really rolled reacts to a device loss (FR-CAP-20).
+TEST_CASE ("concert Open: device loss before the take keeps the session prepared")
+{
+    auto dir = scratchDirectory ("concert-open-device-loss");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Open Device Loss";
+    request.roles = { "kick", "snare" };
+
+    REQUIRE (session.beginConcertRecording (request));
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+    REQUIRE (session.getConcertRecorder() != nullptr);
+    CHECK_FALSE (session.isRecording());
+
+    // Drop the audio device while the prepared session waits for Record.
+    player.reset();
+    audio.deviceManager().dispatchPendingUpdates();
+
+    // Pump well past the 250 ms device-loss debounce + several 10 Hz polls.
+    for (int i = 0; i < 60; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+
+    REQUIRE (session.getConcertRecorder() != nullptr);
+    CHECK (session.getConcertRecorder()->isActive());
+    CHECK_FALSE (session.getConcertRecorder()->isFinalized());
+    CHECK_FALSE (session.getConcertRecorder()->wasDeviceLost());
+    CHECK_FALSE (session.isRecording());
+    CHECK (session.isConcertRecordingSession());
+
+    // The manifest is still the prepared one, not failed/degraded.
+    {
+        const auto record = juce::JSON::parse (root.getChildFile ("record.json").loadFileAsString());
+        CHECK (record.getProperty ("status", juce::var()).toString() == "recording");
+        CHECK (record.getProperty ("summary", juce::var())
+                   .getProperty ("degradedReason", juce::var()).toString().isEmpty());
+    }
+
+    // The device comes back: Record must start the take in the SAME session.
+    player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+
+    bool ready = false;
+
+    for (int i = 0; i < 600 && ! ready; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        ready = session.isConcertRecordingReady();
+    }
+
+    INFO ("last error: " << session.getLastError());
+    REQUIRE (ready);
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+    REQUIRE (session.getConcertRecorder() != nullptr);
+    CHECK (session.getConcertRecorder()->getPlan().getRoot() == root);
+
+    session.close();
+}
+
+TEST_CASE ("concert Open: device loss before the take then close finalizes as planned")
+{
+    auto dir = scratchDirectory ("concert-open-loss-planned");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Open Loss Planned";
+    request.roles = { "kick", "snare" };
+
+    REQUIRE (session.beginConcertRecording (request));
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+
+    player.reset();
+    audio.deviceManager().dispatchPendingUpdates();
+
+    for (int i = 0; i < 60; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+
+    REQUIRE (session.getConcertRecorder() != nullptr);
+    CHECK (session.getConcertRecorder()->isActive());
+    CHECK_FALSE (session.getConcertRecorder()->isFinalized());
+
+    session.close();
+
+    const auto record = juce::JSON::parse (root.getChildFile ("record.json").loadFileAsString());
+    CHECK (record.getProperty ("status", juce::var()).toString() == "planned");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString().isEmpty());
+    CHECK_FALSE ((bool) record.getProperty ("repair", juce::var())
+                     .getProperty ("required", juce::var()));
+    CHECK (record.getProperty ("files", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("files", juce::var()).getArray()->isEmpty());
+}
+
+//==============================================================================
 TEST_CASE ("concert Open: transport Record starts the take later in the same session")
 {
     auto dir = scratchDirectory ("concert-open-then-record");

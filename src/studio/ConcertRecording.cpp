@@ -1666,8 +1666,9 @@ namespace rrs
     ConcertRecorder::FinalizeSignals ConcertRecorder::collectFinalizeSignals() const
     {
         FinalizeSignals signals;
-        signals.takeStarted = takeAttempted || takeFilesStarted || deviceLost || interrupted
-                              || segmentIndex > 1;
+        // `deviceLost` is NOT part of "take started": a prepared-only session (Open)
+        // that loses the device before Record must stay `planned` on close, not failed.
+        signals.takeStarted = hasTakeStarted();
         signals.deviceLost = deviceLost;
         signals.interrupted = interrupted;
         signals.gapFrames = getGapsTotalFrames();

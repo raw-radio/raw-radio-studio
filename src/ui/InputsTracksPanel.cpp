@@ -644,7 +644,17 @@ namespace rrs
             addAndMakeVisible (applySuggest);
         }
 
-        ~TrackRow() override { stopTimer(); }
+        ~TrackRow() override
+        {
+            stopTimer();
+
+            // A panel closed/refreshed <400 ms after a wheel burst still persists it.
+            if (wheelSavePending)
+            {
+                wheelSavePending = false;
+                panel.onTrackModelEditEnd();
+            }
+        }
 
         void timerCallback() override
         {

@@ -7569,6 +7569,32 @@ TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-l
         CHECK (reason.isEmpty());
         CHECK (cause.isEmpty());
     }
+
+    // A real device loss while a PREPARED session waits (take never started) is
+    // NOT a failed take: closing it stays `planned` (Session also skips the
+    // device-lost finalize until the take really started).
+    {
+        Signals signals;
+        signals.deviceLost = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "planned");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
+    }
+
+    // ...but a take that DID start (takeStarted) and lost the device with frames
+    // stays degraded / device-lost (the active-take contract, FR-CAP-20).
+    {
+        Signals signals;
+        signals.takeStarted = true;
+        signals.maxFrames = 48000 * 10;
+        signals.deviceLost = true;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "device-lost");
+        CHECK (cause == "device-lost");
+    }
 }
 
 TEST_CASE ("fader drag/wheel: 0.1 dB wheel step, trackpad accumulation, fine drag")
@@ -7624,6 +7650,35 @@ TEST_CASE ("fader drag/wheel: 0.1 dB wheel step, trackpad accumulation, fine dra
         // A zero delta never produces steps.
         CHECK (acc.takeSteps (0.0f, true) == 0);
         CHECK (acc.takeSteps (0.0f, false) == 0);
+    }
+
+    SUBCASE ("switching trackpad <-> notched wheel drops the stale remainder")
+    {
+        // A negative trackpad remainder (-0.96) must not swallow the first real
+        // wheel notch (+1 step) when the input device changes.
+        WheelAccumulator acc;
+        for (int i = 0; i < 12; ++i)
+            CHECK (acc.takeSteps (-0.01f, true) == 0);
+        CHECK (acc.accumulated == doctest::Approx (-0.96f).epsilon (1.0e-4f));
+
+        CHECK (acc.takeSteps (0.039f, false) == 1);
+        CHECK (acc.accumulated == doctest::Approx (0.0f));
+
+        // Positive trackpad remainder, then a negative notch: also not swallowed.
+        WheelAccumulator other;
+        for (int i = 0; i < 12; ++i)
+            other.takeSteps (0.01f, true);
+        CHECK (other.accumulated == doctest::Approx (0.96f).epsilon (1.0e-4f));
+        CHECK (other.takeSteps (-0.234f, false) == -1);
+        CHECK (other.accumulated == doctest::Approx (0.0f));
+
+        // Notch -> smooth starts clean, then smooth accumulates normally.
+        CHECK (other.takeSteps (0.234f, false) == 1);
+        for (int i = 0; i < 12; ++i)
+            CHECK (other.takeSteps (0.01f, true) == 0);
+        CHECK (other.accumulated == doctest::Approx (0.96f).epsilon (1.0e-4f));
+        CHECK (other.takeSteps (0.01f, true) == 1);
+        CHECK (other.accumulated == doctest::Approx (0.04f).epsilon (1.0e-4f));
     }
 
     SUBCASE ("fine relative drag is 0.1 dB/px, quantized and clamped")

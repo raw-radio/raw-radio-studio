@@ -79,11 +79,22 @@ namespace rrs::faderdrag
     struct WheelAccumulator
     {
         float accumulated = 0.0f;
+        /** -1 none yet, 0 notched wheel, 1 smooth trackpad. Switching the input
+            device drops the sub-step remainder so the first notch of a real wheel
+            is never swallowed by a trackpad remainder (and vice versa). */
+        int lastSmooth = -1;
 
         int takeSteps (float deltaY, bool isSmooth) noexcept
         {
             if (! (deltaY > 0.0f || deltaY < 0.0f))
                 return 0;
+
+            const int mode = isSmooth ? 1 : 0;
+
+            if (lastSmooth >= 0 && mode != lastSmooth)
+                accumulated = 0.0f;
+
+            lastSmooth = mode;
 
             const auto normalised = isSmooth
                                         ? deltaY * smoothWheelScale
@@ -95,7 +106,11 @@ namespace rrs::faderdrag
             return steps;
         }
 
-        void reset() noexcept { accumulated = 0.0f; }
+        void reset() noexcept
+        {
+            accumulated = 0.0f;
+            lastSmooth = -1;
+        }
     };
 
     /** Applies `steps` of 0.1 dB to `currentDb`, clamped to the taper.
