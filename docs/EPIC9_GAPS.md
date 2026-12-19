@@ -2116,42 +2116,80 @@ duplicated logic in `planPlugin`; all documented here.
 > devops (pending). Open follow-ups above are **not** blockers of delivery (review `approve with
 > comments` on `0f4b37d`; HANDOFF §7.13).
 
-### 5.4w Concert-prep (Open + faders + mono VU) — **in progress (planned)**; stereo spread/width + plugins — backlog (owner decision 2026-12-19)
+### 5.4w Concert-prep (Open + faders + mono VU) — **delivered (merge `4f71621`, 2026-12-19)**; stereo spread/width + plugins — backlog (owner decision 2026-12-19)
 
-> **Status (2026-12-19, evening):** owner decision — a new concert is on the evening of 2026-12-19;
-> priority is the **Open** button. The package **concert-prep** is **in progress / planned** (not
-> delivered), branched from `main` **after the P3 remainder merges**, implemented by
-> `cpp-audio-dev`. Requirements assigned in `STUDIO_SPEC.md` 1.18.0: **FR-CAP-28** (Open),
-> **FR-MX-9** (fader wheel/fine drag at 0.1 dB), **FR-MET-1** implementation defect (mono VU).
-> Manual checklist — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). The concert
-> `~/concerts/concert-2026-12-12` and its `studio/` are not touched.
-
-- **P3.6-1 — Open (FR-CAP-28), planned.** In *Record a concert session* dialog — button **Open**
-  (`Concert_OpenButton` EN `Open` / RU `Открыть`, tooltip `Concert_OpenTip`; designed keys), enabled
-  by the same validity/disk conditions as Record. Open runs the same
+> **Status (2026-12-19, evening): delivered in `main`.** Owner decision — a new concert is on
+> the evening of 2026-12-19; priority was the **Open** button. The package **concert-prep** —
+> branch **`feat/concert-prep`** based on `main` **`76cbf02`** (P3 fully closed): commits
+> **`d390741`** (`feat(ui): concert Open, 0.1 dB faders and mono meter (concert-prep)`) + fix
+> **`2caa5d0`** (`fix(studio): keep prepared Open session on device loss; wheel/save edge
+> cases`) → **merged `4f71621`** (`merge: concert-prep — concert session Open, 0.1 dB faders,
+> mono input meters`; `--no-ff --signoff`). **Review:** `approve with comments` on `d390741` →
+> fix round (**Major**: `deviceLost` on an idle prepared session + 2 minors) → **`approve` on
+> `2caa5d0`**. **Gate 2 on `2caa5d0`:** Release **12/12** (`341.26 s`), ASan **12/12** (`390.72 s`)
+> on the 105 box. **Local numbers:** author (final) — fast-set **3/3**, unit **219 / 83 231**,
+> integration `concert Open*,concert recording*` **8/172**, `check_ui_ascii.py src --i18n` OK,
+> `add_test = 12` (on `d390741`: unit 219 / 83 191, `concert Open*` 2/46); reviewer (on `2caa5d0`)
+> — integration `concert Open*` **4/4 (76 assertions)**. New tests: unit `ConcertRecorder: Open
+> without a take finalizes as planned and keeps files intact`, `fader drag/wheel: 0.1 dB wheel
+> step, trackpad accumulation, fine drag` (4 subcases), `mixer meter: mono input strips paint one
+> column, stereo and master two`; integration `concert Open: a prepared session starts no take
+> and closes as planned`, `concert Open: transport Record starts the take later in the same
+> session`. Requirements: **FR-CAP-28** (Open), **FR-MX-9** (faders 0.1 dB), **FR-MET-1**
+> (mono VU — defect closed) — all **delivered** in `main`; both P3-3/P3-4 UI (`76cbf02`) and
+> concert-prep (`4f71621`) are in `main`. Manual checklist —
+> [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). The concert
+> `~/concerts/concert-2026-12-12` and its `studio/` are not touched. **Dmg/install — pending
+> devops** (devops builds the dmg from `main` — P3 `76cbf02` + concert-prep — and installs; actual
+> dmg/size/mtime/sha/binary/rollback to be recorded separately, not invented).
+- **P3.6-1 — Open (FR-CAP-28), delivered.** The *Record a concert session* dialog
+  shows `[Open] [Record] [Cancel]` (`ConcertDialogAction { openOnly, recordNow }`); `Open`
+  (`Concert_OpenButton` EN `Open` / RU `Открыть`, tooltip `Concert_OpenTip` — `Prepare the session,
+  channels and files without starting the recording; press Record to start` / RU), enabled by the
+  same validity/disk conditions as Record; `Enter` = Record, `Esc` = Cancel (`TextEditor` may
+  consume the keys — open minor/manual check). Open runs the same
   `Session::beginConcertRecording(request)` preparation (directory `<destination>/<slug>/`,
   `record.json` v3, `audiofiles/`, `journal.jsonl`, `studio/session.tracktionedit`,
   `studio/notes.json`, channel tracks with roles — mono, input mapping, arm, console monitoring,
-  24-bit/48 kHz, namer, output safety), waits `isConcertRecordingReady()` **without** calling
-  `session.record()`; status `Concert session ready: {n} channel(s). Press Record to start.` / RU
-  (`Main_ConcertSessionOpened`, designed key); panels/HUD refresh. The take starts only from the
-  transport Record (`session.record()`, existing concert path) with the duration limit and status
-  line working there; dialog-Record keeps prepare + immediate start. Cancel/close without a take —
-  the existing `endConcertRecording()` → `ConcertRecorder::finalize()` zero-frame path gives
-  `status: failed`, `degradedReason: channel-error` (verified in `ConcertRecording.cpp`
-  `classifyForFinalize`, `maxFrames <= 0`); no new `record.json` status is invented — whether
-  concert-prep wants different handling is an **open question** (`PLAN_STUDIO_LEVEL.md` §9 п. 13).
-- **P3.6-2 — faders (FR-MX-9), planned.** Mouse wheel / trackpad over a fader changes it in
-  **0.1 dB** steps (accumulated for smooth trackpads; one gesture = one undo = one save); drag is
-  finer and quantised to 0.1 dB — mixer track gain, master gain, record trim, and the Inputs/Tracks
-  horizontal volume slider. Current observed drag sensitivity ≈ 0.4–0.6 dB/px (mixer), ≈ 0.36 dB/px
-  (Inputs volume) is to be replaced; the fader law (FR-MX-1), ranges and trim S-curve stay.
-- **P3.6-3 — mono VU (FR-MET-1 defect), planned.** `MixerPanel::drawMeter` draws two L/R columns
-  for **all** strips, and for a mono input `mixer_meter::readStrip` duplicates
-  `peakDb[1] = peakDb[0]` — a defect against FR-MET-1 («mono track draws one bar; master L/R;
-  stereo two bars»). Fix: an input track with `InputLayout::Mono` (and a concert session's mono
-  channels) draws **one bar across the full meter width**; stereo/multi tracks and the master draw
-  two. `CompactMeters` (mono → 1 bar) and `InputsTracksPanel` (one bar per row) already conform.
+  24-bit/48 kHz, namer, output safety), waits `isConcertRecordingReady()` (150 × 200 ms) **without**
+  calling `session.record()`; status `Main_ConcertSessionOpened` — `Concert session ready: {n}
+  channel(s). Press Record to start.` / `Концертная сессия готова: каналов - {n}. Нажмите Record
+  для старта.`; panels/HUD refresh. The take starts only from the transport Record
+  (`session.record()`; the transport handler sets `concertTakeStartedMs` + `Main_RecordingConcert`
+  for a concert session); dialog-Record keeps prepare + immediate start. **Cancel/close without a
+  started take** finalises as `record.json` **`status: "planned"`** (cm schema DATA-04 —
+  "recording was never started"; `degradedReason` empty, `repair.required=false`, empty
+  `files[]`/`clips[]`, journal `stop` with `status: planned`; `cm import` rejects it as
+  `recording-planned`). Criteria: `takeAttempted=false`, `takeFilesStarted=false`,
+  `deviceLost=false`, `interrupted=false`, `segmentIndex<=1`, `getTakeFrames()==0`, no take files.
+  A take that **did** start with 0 frames stays `failed` / `channel-error` (unchanged).
+- **P3.6-2 — faders (FR-MX-9), delivered.** Pure `src/ui/FaderDragMath.h`
+  (`stepDb=0.1`, `dragDbPerPixel=0.1`, `smoothWheelScale=8`, `WheelAccumulator`, `applyWheelDb`,
+  `applyDragDb`, `clampAndQuantize`; mute detent `-inf` kept — wheel up lands on floor + 1 step,
+  wheel down stays muted). Mixer: `MixerPanel::mouseWheelMove` over a fader/trim (`track gain`,
+  `master gain`, `record trim`) = 0.1 dB per notch, smooth trackpad accumulates, one **debounced
+  save** per wheel burst (400 ms), drag saves once on mouse-up, jump-to-click kept, during
+  playback the curve goes through `offsetTrackVolumeAutomation` (gesture); relative drag 0.1 dB/px,
+  quantized to 0.1 dB, clamped. Inputs/Tracks: `WheelSlider` over the horizontal `volume` slider —
+  0.1 dB wheel step, `setSliderSnapsToMousePosition(false)`, `setMouseDragSensitivity(1000)`,
+  debounced save per wheel burst. Fader law (FR-MX-1), ranges and trim S-curve unchanged;
+  **limitation:** the dialog's `makeup` trim was not changed (0.5 dB step, no wheel).
+- **P3.6-3 — mono VU (FR-MET-1 defect closed).** Pure
+  `MixerMeterModel::meterIsMono` (`src/ui/MixerMeterModel.h`): a mono input/concert strip
+  (`InputLayout::Mono`, or `Auto`/`MultiChannel` resolving to ≤ 1 channel) paints **one**
+  full-width column; stereo/multi tracks, a bus return and the master stay L/R.
+  `CompactMeters` (mono → 1 bar) and `InputsTracksPanel` (one bar per row) already conform.
+- **Open follow-ups concert-prep (not blockers; review `approve` on `2caa5d0`, `approve with
+  comments` on `d390741`):**
+  - `Enter`/`Esc` in `ConcertRecordDialog::keyPressed` while focus is inside a `TextEditor` — JUCE
+    consumes Return/Esc first (verify / attach a `KeyListener`);
+  - an early transport Record after Open (before `isConcertRecordingReady()`) reports "still
+    initialising" (a second press may be needed);
+  - the dialog's `makeup` trim has no wheel and keeps its 0.5 dB step;
+  - `concertTakeStartedMs`/`concertLimitMinutes` are actually not read (nit);
+  - `InputsTracksPanel` destructor flush calls `save()` on an already-closed session (nit);
+  - manual acceptance — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) on the dmg
+    after devops; dmg/install — pending devops.
 - **Stereo spread / width (Haas / doubler / widener) + own plugins — backlog, P5 (owner decision
   2026-12-19).** Universal for **any** source — track/instrument, group/bus, bus-return, master —
   parameters **amount / delay / decay / mono compatibility**, mandatory **mono check**; per-section

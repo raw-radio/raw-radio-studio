@@ -46,15 +46,23 @@ service (finished recordings are uploaded by hand, outside the app).
 > dialogs from the current mix, scene badges in the FX chain, apply warnings in the status line,
 > restored-scene badge — UX spec [`docs/UX_FX_WINDOW.md`](docs/UX_FX_WINDOW.md) §8 is synchronised
 > with the code; open follow-ups (M-A empty-chain cleanup is Major, etc.) — `EPIC9_GAPS.md`
-> §5.4v / `HANDOFF_MIX_MASTERING.md` §7.13. **P3 dmg/install — after devops (pending; the
-> installed build is still P1+FX-fix).** Next priority — **concert-prep** (planned, in progress —
-> branch from `main` `76cbf02`): the **Open** button (prepare a concert session without starting
-> the take, FR-CAP-28), fader wheel / fine drag at 0.1 dB (FR-MX-9) and the **mono-VU** fix
-> (FR-MET-1 defect) — see [`docs/PLAN_STUDIO_LEVEL.md`](docs/PLAN_STUDIO_LEVEL.md) §4.5; then P2
-> → P4 → **P5** (backlog): stereo spread / width (Haas / doubler / widener) for any source —
-> track/instrument, group/bus, bus-return, master — plus **own plugins developed as separate
-> plugin projects** (hosted like third-party plugins, never bundled; owner decision 2026-12-19,
-> FR-MM-17 / D34, NG9 clarified, ADR 0006 planned) → P0.5b → package R → agent.
+> §5.4v / `HANDOFF_MIX_MASTERING.md` §7.13. **concert-prep is delivered too** — merge
+> **`4f71621`** (`merge: concert-prep — concert session Open, 0.1 dB faders, mono input meters`;
+> branch `feat/concert-prep` from `76cbf02`: `d390741` + fix `2caa5d0`; review `approve with
+> comments` on `d390741` → **`approve` on `2caa5d0`**; gate 2 on `2caa5d0`: Release 12/12
+> `341.26 s`, ASan 12/12 `390.72 s`): **Open** (prepare a concert session without starting the
+> take, FR-CAP-28; `[Open][Record][Cancel]`, `beginConcertRecording`, start only from the
+> transport Record, close without a take → `record.json` `status: planned`, cm DATA-04), fader
+> wheel / fine drag at 0.1 dB (FR-MX-9: `FaderDragMath.h`, debounced save, Inputs `WheelSlider`,
+> `makeup` untouched) and the **mono-VU** fix (FR-MET-1: `MixerMeterModel::meterIsMono`) — open
+> follow-ups — `EPIC9_GAPS.md` §5.4w / `HANDOFF_MIX_MASTERING.md` §7.14; manual checklist
+> [`docs/MANUAL_TEST_CONCERT_PREP.md`](docs/MANUAL_TEST_CONCERT_PREP.md). **Dmg/install — pending
+> devops** (dmg from `main` = P3 `76cbf02` + concert-prep `4f71621`; the installed build is still
+> P1+FX-fix; actual dmg/sha recorded after devops). After devops: P2 → P4 → **P5** (backlog):
+> stereo spread / width (Haas / doubler / widener) for any source — track/instrument, group/bus,
+> bus-return, master — plus **own plugins developed as separate plugin projects** (hosted like
+> third-party plugins, never bundled; owner decision 2026-12-19, FR-MM-17 / D34, NG9 clarified,
+> ADR 0006 planned) → P0.5b → package R → agent.
 
 > **Status: pre-alpha (v0.1.3).** Epics 0–5 are **delivered**: capture/monitor/export,
 > multitrack device-agnostic I/O with software cue mixes, a mixer with routing and
@@ -101,13 +109,12 @@ service (finished recordings are uploaded by hand, outside the app).
   single output device (no multi-interface aggregation); all I/O therefore shares
   one clock, with no cross-device drift compensation or resampling.
 - **Track/master metering is stereo L/R** — stereo/multi tracks and the master draw two bars (per-channel
-  peak hold and clip, `MixerPanel.cpp`, `a0e89e8`; FR-MET-1/2); a mono track must draw one bar
-  (FR-MET-1). **Known defect (in progress — concert-prep):** `MixerPanel::drawMeter` still draws two
-  L/R columns for every strip (a mono input's single reading is duplicated into both columns); the
-  fix is one full-width bar for an input track with `InputLayout::Mono` and for a concert session's
-  mono channels, two bars for stereo/multi and master — `CompactMeters` and `InputsTracksPanel`
-  already conform (`EPIC9_GAPS.md` §5.4w). The **recording input meters** (up to 32 physical channels,
-  Epic 9 R2/R2b) are a separate subsystem and are also per-channel.
+  peak hold and clip, `MixerPanel.cpp`, `a0e89e8`; FR-MET-1/2); a mono track draws one bar
+  (FR-MET-1, `MixerMeterModel::meterIsMono` — **delivered** `4f71621`: one full-width bar for an
+  input track with `InputLayout::Mono` / concert mono channels, two for stereo/multi and the
+  master; `CompactMeters` and `InputsTracksPanel` conform; `EPIC9_GAPS.md` §5.4w). The
+  **recording input meters** (up to 32 physical channels, Epic 9 R2/R2b) are a separate subsystem
+  and are also per-channel.
 - **Output protection is the master plugin, not a device-callback clamp.** The former
   «unconditional −1 dBFS clamp in the last device callback» could not work (Tracktion writes the real
   output buffer; our callbacks receive a temporary one) and is **withdrawn** (FR-CAP-27, revised
@@ -172,12 +179,16 @@ service (finished recordings are uploaded by hand, outside the app).
   headers instead of reporting them `consistent` unexamined.
 - **No `xrun` counter in the UI** — dropouts are journalled as `xrun` events and counted in the
   headless report only.
-- **No Open (prepare the concert session without starting the take) yet** — planned, in progress
-  as **concert-prep** (FR-CAP-28, `PLAN_STUDIO_LEVEL.md` §4.5): today the dialog's Record both
-  prepares and starts a take; the planned **Open** button prepares and waits for the transport
-  Record; cancel/close without a take is the existing zero-frame finalisation (`status: failed`,
-  `degradedReason: channel-error` — open question whether to keep it). Fader wheel / fine drag at
-  0.1 dB (FR-MX-9) is part of the same package.
+- **Open (prepare the concert session without starting the take) is delivered in `main`**
+  (`4f71621`, FR-CAP-28, `PLAN_STUDIO_LEVEL.md` §4.5): the dialog gets `[Open][Record][Cancel]`;
+  Open prepares via `beginConcertRecording` and waits for the transport Record (status
+  `Concert session ready: {n} channel(s). Press Record to start.`), dialog Record keeps prepare +
+  immediate start; closing without a started take finalises `record.json` as **`status:
+  planned`** (cm schema DATA-04; `cm import` rejects it as `recording-planned`; a take that
+  started with 0 frames stays `failed`/`channel-error`). Fader wheel / fine drag at 0.1 dB
+  (FR-MX-9; `FaderDragMath.h`, debounced save, Inputs `WheelSlider`; the dialog's `makeup` trim is
+  not changed — open follow-up) and the mono-VU fix (FR-MET-1) are delivered too; dmg/install —
+  pending devops. Open follow-ups — `EPIC9_GAPS.md` §5.4w.
 - **A duplicate take is a copy of the primary take.** Two armed tracks on one input are allowed, but
   the engine records an input once, so the second track receives a byte copy of the first take.
 - **Record channel presets are built in** (`band-18`, `band-8`, `board-2`; roles → channel N); there

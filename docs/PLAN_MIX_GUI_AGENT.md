@@ -392,8 +392,12 @@ live LUFS-I/S/TP/LRA + GR (`LoudnessMeterPlugin`), P3-3 `mix.json` Save/Load в 
 Release/ASan 12/12 на 105; локально unit 214 / 82 434, targeted integration 88/88 (3724);
 `EPIC9_GAPS.md` §5.4u, `MANUAL_TEST_C4.md`; спека 1.18.0. **Остаток P3 (P3-3/P3-4 UI)** —
 ветка `feat/p3-3-p3-4-ui` (`14d4f7c` + фикс `0f4b37d`), дельта-ревью `approve with comments` на
-`0f4b37d`, **доставлено merge `76cbf02`** (P3 полностью закрыт; `EPIC9_GAPS.md` §5.4v); следующий приоритет — **concert-prep** (Open FR-CAP-28, фейдеры 0.1 дБ
-FR-MX-9, моно-VU FR-MET-1; `PLAN_STUDIO_LEVEL.md` §4.5), затем P2–P4, **P5** (стерео-спред/ширина
+`0f4b37d`, **доставлено merge `76cbf02`** (P3 полностью закрыт; `EPIC9_GAPS.md` §5.4v); **concert-prep** (Open FR-CAP-28, фейдеры 0.1 дБ
+FR-MX-9, моно-VU FR-MET-1; `PLAN_STUDIO_LEVEL.md` §4.5) — **доставлено** merge `4f71621`
+(`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`, гейт 2 на `2caa5d0` Release 12/12 `341.26 s`
++ ASan 12/12 `390.72 s`; локально unit 219 / 83 231, integration `concert Open*,concert
+recording*` 8/172; follow-up'ы — `EPIC9_GAPS.md` §5.4w; dmg/установка — pending devops); затем
+P2–P4, **P5** (стерео-спред/ширина
 + внешние/свои плагины, backlog; §5.5) и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md);
 компактный handoff — `HANDOFF_NEXT_SESSION.md`.
 
@@ -444,8 +448,10 @@ FR-MX-9, моно-VU FR-MET-1; `PLAN_STUDIO_LEVEL.md` §4.5), затем P2–P4
   return, мастер + live LUFS/TP, `mix.json` Save/Load, pure-бейджи (`4bc00dc`, §5.4u; миноры §7.12
   HANDOFF); остаток P3 (P3-3/P3-4 UI) — **доставлено** merge `76cbf02` (`14d4f7c` + `0f4b37d`),
   `approve with comments` на `0f4b37d`, гейт 2 12/12 (P3 полностью закрыт; `EPIC9_GAPS.md`
-  §5.4v; открытые follow-up'ы — §7.13 / §5.4v); следующий приоритет — concert-prep (§5.4w);
-  backlog — P5 (стерео-спред/ширина + внешние/свои плагины).
+  §5.4v; открытые follow-up'ы — §7.13 / §5.4v); **concert-prep** — **доставлено** merge `4f71621`
+  (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`, гейт 2 на `2caa5d0` 12/12; открытые
+  follow-up'ы — §7.14 / §5.4w; dmg/установка — pending devops); backlog — P5 (стерео-спред/ширина
+  + внешние/свои плагины).
   Остаются — автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back усиления,
   а не лимитер (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
   `concert-2026-12-12` цель −13.5 LUFS / TP −1.0 **достигнута** (2026-12-18, все 30 песен:

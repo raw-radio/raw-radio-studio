@@ -308,14 +308,21 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 > session is finalised `degraded` / `device-lost` and the journal gets `device.lost`. There is no
 > auto-resume; the warning appears in the status line.
 
-> **Planned (concert-prep, in progress — not delivered):** the dialog will get an **Open** button
-> (`Concert_OpenButton`, tooltip `Concert_OpenTip`) that prepares the session and channels ahead of
-> time (`<destination>/<slug>/`, `record.json` v3, `audiofiles/`, `journal.jsonl`, `studio/`,
-> channel tracks) **without starting the recording**; the status line reads
-> `Concert session ready: {n} channel(s). Press Record to start.` / RU, and the take starts from the
-> transport **Record** button. Cancel/close without recording creates the session with no take
-> (existing zero-frame finalisation path — `status: failed`, `degradedReason: channel-error`); the
-> keys/strings are designed. Manual checklist after delivery —
+> **Prepare the session first and start from the transport Record (concert-prep, FR-CAP-28) —
+> delivered in `main` merge `4f71621` (`d390741` + fix `2caa5d0`, `approve` on `2caa5d0`, gate 2 on
+> `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; install — after the dmg, pending
+> devops — the installed P1+FX-fix build does not have the button yet):** the dialog
+> shows `[Open] [Record] [Cancel]` (`Open`, tooltip — prepare the session without starting the
+> recording); `Open` performs the same preparation (`<destination>/<slug>/`, `record.json` v3,
+> `audiofiles/`, `journal.jsonl`, `studio/`, channel tracks), waits for the device to settle and
+> does **not** start recording: status `Concert session ready: {n} channel(s). Press Record to
+> start.` / RU; the take starts from the transport **Record** button (status `Recording concert
+> session: {n} channels`); `Record` in the dialog keeps its old behaviour (prepare + immediate
+> start). `Enter` = Record, `Esc` = Cancel (a `TextEditor` may consume the keys — manual check).
+> Closing/cancelling without recording: the take never started → `record.json` **`status:
+> "planned"`** (valid cm DATA-04 status, `degradedReason` empty, `repair.required=false`;
+> `cm import` rejects it as `recording-planned`); a take that started with 0 frames stays
+> `failed`/`channel-error`. Manual checklist —
 > [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md).
 
 ---
@@ -396,20 +403,22 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
-- **Faders: wheel and fine drag (FR-MX-9, planned — concert-prep, in progress).** Planned: a mouse
-  wheel / trackpad gesture over a fader changes the value in **0.1 dB** steps (accumulated for smooth
-  trackpads; one gesture = one undo = one save); dragging is finer and quantised to 0.1 dB. Applies
-  to track gain, master gain and record trim in the mixer and the horizontal volume slider in the
-  Inputs/Tracks panel. Today the wheel does not move faders; drag sensitivity is observed at
-  ≈ 0.4–0.6 dB/px in the mixer and ≈ 0.36 dB/px in Inputs. The fader law, ranges and the trim S-curve
-  stay unchanged.
-- **Strip meters: mono VU (FR-MET-1 defect, planned — concert-prep, in progress).** The contract is
-  one bar for a mono track, two for stereo, L/R for the master; today `MixerPanel::drawMeter` draws
-  two L/R columns for every strip (a mono input reading is duplicated into both columns) — a known
-  implementation defect. Fix: an input track with a mono input (`InputLayout::Mono`) and a concert
-  session's mono channels draw **one** bar across the full meter width; stereo/multi tracks and the
-  master draw two. `CompactMeters` (mono → one bar) and `InputsTracksPanel` (one bar per row)
-  already conform.
+- **Faders: wheel and fine drag at 0.1 dB (FR-MX-9 — delivered merge `4f71621`; install — after
+  the dmg, pending devops).** A mouse wheel notch over a fader is
+  **0.1 dB**; a smooth trackpad delta accumulates (×8 scale, remainder kept); one wheel burst
+  saves once (debounce ~400 ms), a drag saves once on mouse-up; dragging is relative at
+  **0.1 dB/px**, quantized to 0.1 dB, clamped; the mute detent (`-inf`) is kept; mixer
+  jump-to-click is kept. During playback with a track volume curve the wheel goes through
+  `offsetTrackVolumeAutomation` (one gesture). Surfaces: track gain, master gain, record trim in
+  the mixer and the horizontal **volume** slider in Inputs/Tracks (`WheelSlider`: 0.1 dB wheel,
+  fine relative drag sensitivity 1000, jump-to-click disabled — a click no longer jumps to the
+  point). Fader law, ranges and the trim S-curve are unchanged. **Limitation:** the dialog's
+  `makeup` trim is not changed (0.5 dB step, no wheel).
+- **Strip meters: mono VU (FR-MET-1 — defect fixed; delivered merge `4f71621`).** An input
+  track with a mono input (`InputLayout::Mono`, including a concert session's mono channels)
+  paints **one** full-width meter column; stereo/multi tracks, a bus return and the master paint
+  **two** L/R columns (`MixerMeterModel::meterIsMono`). `CompactMeters` (mono → one bar) and
+  `InputsTracksPanel` (one bar per row) conform.
 
 ### Inputs row: `Rec` and `Mon`; the input choice lives on the track row (S1)
 
@@ -710,8 +719,8 @@ a combo, an Inputs row); a text field keeps its own keys.
 - **A vertical swipe** over the lanes still **scrolls the tracks**; over the ruler it does nothing.
 
 Outside the time axis (the mixer, the panels, the scrollbar) the gesture is **not intercepted** — those
-areas handle the wheel themselves (in the mixer a wheel over a fader is planned — FR-MX-9 /
-concert-prep: 0.1 dB step, one gesture = one undo/save; see §12). Panning takes the view **off the playhead**: the follow is switched
+areas handle the wheel themselves (in the mixer a wheel over a fader is FR-MX-9, delivered `4f71621`: 0.1 dB step, one save per burst, see §12;
+the Inputs volume slider also takes the wheel and a click no longer jumps to the point). Panning takes the view **off the playhead**: the follow is switched
 OFF with a status line reminder, shown once — "Timeline follow: OFF (manual pan) - press F to
 re-enable." — and not during a take (`F` turns it back on), so the view stays where you put it. The
 swipe direction follows the system scrolling setting (natural scrolling); the sign is still being

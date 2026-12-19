@@ -4,10 +4,13 @@
 > API, тесты и критерии приёмки. Требования с новыми ID в `STUDIO_SPEC.md` присвоены этим
 > docs-пакетом (1.18.0): **FR-CAP-28** (Open, concert-prep), **FR-MX-9** (фейдеры 0.1 дБ,
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
-> FR-MM-15 и **D34**; все они — **planned** (в работе concert-prep).
+> FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
+> FR-MM-17 / D34 — backlog P5.
 > **Дата:** 2026-12-19 (обновлено: **P3 полностью доставлен** — base `4bc00dc` + остаток P3-3/P3-4
-> UI `76cbf02`, гейт 2 на `0f4b37d` 12/12; P3-3/P3-4 UI — delivered; команда/следующий пакет —
-> **concert-prep** в работе; P5 — backlog), `main` HEAD `76cbf02` (+ docs-коммит), версия 0.1.3.
+> UI `76cbf02`, гейт 2 на `0f4b37d` 12/12; **concert-prep** — **доставлен**: ветка
+> `feat/concert-prep` `d390741` + `2caa5d0`, merge `4f71621`, гейт 2 на `2caa5d0` Release 12/12
+> `341.26 s` + ASan 12/12 `390.72 s`; dmg/установка — pending devops; P5 — backlog), `main` HEAD
+> `4f71621`, версия 0.1.3.
 > **Не трогать:** боевой концерт `~/concerts/concert-2026-12-12` (в т.ч. идущий отдельный рендер новых
 > групп) и 8 существующих сцен `studio/mix/regions/1..8.json` — все изменения плана **ленивые**:
 > существующие файлы не переписываются, парсер читает v1/v2/v3, writer пишет минимальную версию.
@@ -529,8 +532,9 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 >   статусы — `EPIC9_GAPS.md` §5.4v; чек-лист — `MANUAL_TEST_C4.md` §3a. **Follow-up'ы (не
 >   блокеры, открыты):** M-A пустая цепь-очистка (Major) и др. — `EPIC9_GAPS.md` §5.4v,
 >   `HANDOFF_MIX_MASTERING.md` §7.13. **Вне пакета P3:** track reorder / clip drag — позже.
-> - **Следующий пакет — `concert-prep`** (§4.5, в работе/planned); P3 dmg/install — после devops
->   (pending). Дизайн ниже — проектный план.
+> - **Следующий пакет — `concert-prep`** (§4.5) — **доставлен** merge `4f71621` (гейт 2 на
+>   `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`); P3/concert-prep dmg/install —
+>   после devops (pending). Дизайн ниже — проектный план.
 
 - **P3-1 (базовый):** A3/(c) посылы/шины/return в микшере (send UI, «слушать шину», `returnGainDb`/
   плагины шины); A4/FR-MM-8/9 мастер-секция: GUI мастер-цепи (builtin+external, вставка/удаление/
@@ -559,80 +563,95 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   (badges, enablement, transfer reports, bulk selection) — unit в существующих бинарях; `ui_ascii`.
   **Оценка:** XL (резать P3-1a/b, P3-2, P3-3, P3-4). **Зависимости:** P1-2…P1-5, P0-1/P0-2.
 
-## 4.5 Пакет concert-prep — Open (подготовка сессии без старта), фейдеры 0.1 дБ, моно-VU (**в работе**)
+## 4.5 Пакет concert-prep — Open (подготовка сессии без старта), фейдеры 0.1 дБ, моно-VU (**доставлено: merge `4f71621`**)
 
-> **Статус (2026-12-19, вечер): в работе, не доставлено.** Решение владельца 2026-12-19: вечером
-> новый концерт; приоритет — кнопка **Open** (подготовить сессию и каналы заранее, запись
-> стартует по команде). Ветка — от `main` (`76cbf02`, P3 доставлен полностью); дедлайн —
-> концерт 2026-12-19 вечером;
-> реализует `cpp-audio-dev`. Требования присвоены в `STUDIO_SPEC.md` 1.18.0: **FR-CAP-28**
-> (Open), **FR-MX-9** (фейдеры), **FR-MET-1** (дефект моно-VU). Ручной чек-лист —
-> [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) (новый). Концерт
+> **Статус (2026-12-19, вечер): доставлено в `main` — merge `4f71621`** (`merge: concert-prep —
+> concert session Open, 0.1 dB faders, mono input meters`; `--no-ff --signoff`), ветка
+> `feat/concert-prep` от `main` `76cbf02` (P3 полностью закрыт): коммиты **`d390741`**
+> (`feat(ui): concert Open, 0.1 dB faders and mono meter (concert-prep)`) + фикс **`2caa5d0`**
+> (`fix(studio): keep prepared Open session on device loss; wheel/save edge cases`). Ревью:
+> `approve with comments` на `d390741` → фикс-раунд (Major `deviceLost` на idle-подготовленной
+> сессии + 2 minor) → **`approve` на `2caa5d0`**. **Гейт 2 на `2caa5d0`:** Release **12/12**
+> (`341.26 s`), ASan **12/12** (`390.72 s`) на 105. Локально: автор — fast-set **3/3**, unit
+> **219 / 83 231**, integration `concert Open*,concert recording*` **8/172**, `check_ui_ascii.py
+> src --i18n` OK, `add_test=12` (на `d390741` unit 219 / 83 191, `concert Open*` 2/46); ревьюер —
+> integration `concert Open*` **4/4 (76 assertions)**. Требования `STUDIO_SPEC.md` 1.18.0:
+> **FR-CAP-28** (Open), **FR-MX-9** (фейдеры), **FR-MET-1** (моно-VU; дефект закрыт) —
+> **delivered**. **Dmg/установка — pending devops** (dmg из `main` — P3 `76cbf02` + concert-prep —
+> и установка; фактические dmg/sha/rollback впишутся отдельно). Ручной чек-лист —
+> [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). Концерт
 > `~/concerts/concert-2026-12-12` и его `studio/` не трогать.
 
 ### P3.6-1. Open — подготовка сессии без старта записи (FR-CAP-28)
 
-- **UX:** в диалоге **«Record a concert session»** рядом с `Record`/`Cancel` — кнопка **Open**
-  (`Concert_OpenButton`: EN `Open`, RU `Открыть`; тултип `Concert_OpenTip` — «подготовить сессию
-  и каналы без старта записи»). Enabled по тем же условиям валидности/места на диске, что и
-  `Record` (последняя настройка запоминается как сейчас).
+- **UX:** диалог **«Record a concert session»** — кнопки **`[Open] [Record] [Cancel]`**
+  (`ConcertDialogAction { openOnly, recordNow }`); `Open` (`Concert_OpenButton`: EN `Open`, RU
+  `Открыть`; тултип `Concert_OpenTip` — `Prepare the session, channels and files without starting
+  the recording; press Record to start` / RU «Подготовить сессию, каналы и файлы без старта
+  записи; запись начнётся по кнопке Record»). Enabled по тем же условиям валидности/места на
+  диске, что и `Record`. `Enter` = Record, `Esc` = Cancel (в `TextEditor` клавиши может
+  перехватить сам редактор — ручная проверка / открытый minor).
 - **Поведение:** Open выполняет **ту же подготовку**, что и Record —
   `Session::beginConcertRecording(request)`: каталог `<назначение>/<slug>/`, `record.json` v3
   (`ConcertRecorder::begin()`), `audiofiles/`, `journal.jsonl`, `studio/session.tracktionedit`,
   `studio/notes.json`, треки-каналы с ролями (mono, input mapping, арм, консоль-мониторинг,
-  24 бит/48 кГц, namer, output safety) — затем ждёт `isConcertRecordingReady()` (как сейчас), но
-  **НЕ вызывает `session.record()`**. Статус: `Concert session ready: {n} channel(s). Press Record
-  to start.` / RU (`Main_ConcertSessionOpened`, проектируемый ключ); панели Inputs/Tracks и HUD
-  обновляются.
+  24 бит/48 кГц, namer, output safety) — затем ждёт `isConcertRecordingReady()` (150 × 200 мс), но
+  **НЕ вызывает `session.record()`**. Статус — ключ `Main_ConcertSessionOpened`: EN `Concert
+  session ready: {n} channel(s). Press Record to start.`, RU «Концертная сессия готова:
+  каналов - {n}. Нажмите Record для старта.»; панели Inputs/Tracks и HUD обновляются.
 - **Старт записи:** только по явной команде — транспортной кнопкой **Record** (`session.record()`,
-  существующий concert-путь: `concertRecorder != nullptr`), которая не должна срывать
-  подготовленную сессию. Лимит длительности (`durationLimitSeconds`/`concertTakeStartedMs`) и
-  строка статуса должны работать одинаково при старте с транспорта. `Record` в диалоге сохраняет
-  прежнее поведение (подготовка + немедленный старт тейка).
-- **Отмена/закрытие без записи:** каталог сессии создан, тейка нет — это существующий путь
-  `endConcertRecording()` → `ConcertRecorder::finalize()` без кадров; в коде
-  (`ConcertRecording.cpp`, `classifyForFinalize`: `maxFrames <= 0`) он даёт `status: failed`,
-  `degradedReason: channel-error`. **Новый статус `record.json` не выдумывать**; нужно ли
-  concert-prep обрабатывать этот случай иначе (например, не финализировать пустую сессию или
-  помечать её) — **открытый вопрос** к владельцу до реализации.
-- **Файлы (ожидаемо):** `src/ui/ConcertRecordDialog.{h,cpp}`, `src/ui/MainComponent.{h,cpp}`
-  (lambda запуска диалога), `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp` (3 новых
-  ключа — проектируемые). Ключи — через каталог (`TextKey`), `check_ui_ascii.py --i18n` зелёный.
-- **Приёмка:** Open создаёт каталог/`record.json`/треки без запуска записи и без тейка; после
-  Open транспортный Record стартует тейк в той же сессии; лимит длительности и статус работают;
-  Record в диалоге не изменился; отмена/закрытие без записи не ломает существующую сессию и не
-  оставляет висящих файлов сверх документированного поведения. Тесты: unit — pure-логика
-  состояния диалога/статуса (где выносится), integration — headless-путь `beginConcertRecording`
-  + `record()` остаётся зелёным; GUI-визуал — ручной чек-лист.
+  существующий concert-путь); обработчик транспорта для концертной сессии выставляет
+  `concertTakeStartedMs` и статус `Main_RecordingConcert` (`Recording concert session: {n}
+  channels`). Подготовленная сессия не срывается; лимит длительности работает. `Record` в
+  диалоге сохраняет прежнее поведение (подготовка + немедленный старт тейка).
+- **Отмена/закрытие без записи — `status: planned`:** если тейк **не начинался**
+  (`takeAttempted=false`, `takeFilesStarted=false`, `deviceLost=false`, `interrupted=false`,
+  `segmentIndex<=1`, `getTakeFrames()==0`, take-файлов нет), `ConcertRecorder::finalize()` пишет
+  `record.json` **`status: "planned"`** (валидный enum cm schema DATA-04 — «запись не
+  начиналась»), `degradedReason` пуст, `repair.required=false`, `files[]`/`clips[]` пусты,
+  `journal.jsonl` — `stop` со `status: planned`. `cm import` отклоняет такой каталог как
+  `recording-planned` (импортировать нечего). Тейк **начался**, но 0 кадров — по-прежнему
+  `failed` / `channel-error`.
+- **Файлы (факт):** `src/ui/ConcertRecordDialog.{h,cpp}` (`ConcertDialogAction`, `openButton`,
+  `keyPressed`), `src/ui/MainComponent.{h,cpp}` (ветка `openOnly` после ready-ти́ка; транспортный
+  Record), `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp` (3 ключа), `src/studio/
+  ConcertRecording.{h,cpp}` (`takeAttempted`, `FinalizeSignals::takeStarted`, `planned`).
+- **Тесты:** unit `ConcertRecorder: Open without a take finalizes as planned and keeps files
+  intact`; integration `concert Open: a prepared session starts no take and closes as planned`,
+  `concert Open: transport Record starts the take later in the same session`.
 
 ### P3.6-2. Фейдеры: колесо и тонкое перетаскивание, шаг 0.1 дБ (FR-MX-9)
 
-- **Требование:** колесо мыши/тачпад над фейдером меняет значение с шагом **0.1 дБ** (накопление
-  для плавного тачпада; **один жест = один undo/save**); перетаскивание — тоньше, с квантованием
-  0.1 дБ. Применяется к: **track gain**, **master gain**, **record trim** в микшере и
-  горизонтальному слайдеру **volume** в панели Inputs/Tracks. Закон фейдера (FR-MX-1), диапазоны
-  и S-кривая trim (FR-CAP-25) не меняются.
-- **Факты (наблюдение):** сейчас колесо фейдеры не обрабатывают; перетаскивание в микшере
-  ≈ 0.4–0.6 дБ/px (`MixerPanel::mouseDrag` → `faderPosAtY`/`posToDb`), в Inputs ≈ 0.36 дБ/px
-  (`juce::Slider` volume, диапазон −60…+12 дБ). Заменить на finer + квантование 0.1 дБ.
-- **Файлы (ожидаемо):** `src/ui/MixerPanel.{h,cpp}` (`mouseWheelMove`, drag-quantize, единый
-  gesture undo/save), `src/ui/InputsTracksPanel.cpp` (volume slider / wheel), `src/ui/FaderTaper.h`
-  (чистый helper накопления/квантования, если нужен). Тесты: unit — накопление колеса и
-  квантование 0.1 дБ (в существующем unit-бинаре), `add_test = 12` не растёт; GUI — ручной
-  чек-лист.
+- **Требование/реализация:** pure `src/ui/FaderDragMath.h` (`stepDb=0.1`, `dragDbPerPixel=0.1`,
+  `smoothWheelScale=8`, `WheelAccumulator`, `applyWheelDb`, `applyDragDb`, `clampAndQuantize`);
+  один notched-щелчок колеса = ровно **0.1 дБ** на любой платформе; плавный тачпад накапливается
+  (×8, остаток переносится); drag относительный — `anchorDb + deltaPixels × 0.1 дБ/px`, квантование
+  0.1 дБ, clamp; mute-detent (`-inf`) сохраняется (вверх из mute → нижняя ступень + шаг, вниз —
+  mute). **Микшер** (`MixerPanel::mouseWheelMove`): track gain, master gain, record trim — 0.1 дБ
+  за щелчок; **один debounced save (400 мс) на wheel burst**, drag сохраняет один раз на mouse-up,
+  jump-to-click сохранён; при играющей volume-кривой колесо идёт через
+  `offsetTrackVolumeAutomation` (жест). **Inputs/Tracks:** `WheelSlider` над горизонтальным
+  `volume` — 0.1 дБ колесом, `setSliderSnapsToMousePosition(false)`, относительный drag с
+  чувствительностью 1000, debounced save на burst. Закон фейдера (FR-MX-1), диапазоны и S-кривая
+  trim (FR-CAP-25) не меняются. **Ограничение:** `makeup` в диалоге не трогался (шаг 0.5 дБ, без
+  колеса).
+- **Файлы (факт):** `src/ui/FaderDragMath.h`, `src/ui/MixerPanel.{h,cpp}`,
+  `src/ui/InputsTracksPanel.cpp`.
+- **Тесты:** unit `fader drag/wheel: 0.1 dB wheel step, trackpad accumulation, fine drag`
+  (4 subcase: notch на всех платформах, накопление smooth, тонкий drag 0.1 дБ/px/clamp,
+  mute-detent).
 
-### P3.6-3. Моно-VU: одна колонка для моно-стрипа (дефект FR-MET-1)
+### P3.6-3. Моно-VU: одна колонка для моно-стрипа (FR-MET-1 — дефект закрыт)
 
-- **Дефект (факт кода):** `FR-MET-1` требует «моно-трек рисует одну шкалу; мастер L/R; стерео —
-  две», но `MixerPanel::drawMeter` рисует **две колонки L/R для всех стрипов**, а для моно-входа
-  `mixer_meter::readStrip` дублирует `peakDb[1] = peakDb[0]`.
-- **Исправление:** input-трек с `InputLayout::Mono` (и концертные моно-каналы) — **одна** колонка
-  на всю ширину метра; stereo/multi-треки и мастер — **две**. `CompactMeters` (mono → 1 bar) и
-  `InputsTracksPanel` (одна полоса на строку) уже соответствуют.
-- **Файлы (ожидаемо):** `src/ui/MixerPanel.{h,cpp}` (решение «сколько колонок» — чистая функция
-  для unit-теста), `src/ui/MixerStripMeter.cpp` (если нужно отличить моно-вход/концерт-канал).
-  Тесты: unit — pure-решение о числе колонок (моно-вход/концерт-моно → 1, стерео/multi/мастер →
-  2); ручной чек-лист.
+- **Дефект (был):** `MixerPanel::drawMeter` рисовал две колонки L/R для всех стрипов, а для
+  моно-входа `mixer_meter::readStrip` дублировал `peakDb[1] = peakDb[0]`.
+- **Исправление (факт):** pure `MixerMeterModel::meterIsMono` (`src/ui/MixerMeterModel.h`):
+  input-стрип с `InputLayout::Mono` (и концертные моно-каналы; `Auto`/`MultiChannel` при ≤ 1
+  канале) — **одна** колонка на всю ширину метра; stereo/multi-треки, return-шина и мастер —
+  **две** L/R (`MixerPanel` держит `meterMono` в раскладке стрипа). `CompactMeters` (mono → 1 bar)
+  и `InputsTracksPanel` (одна полоса на строку) уже соответствовали.
+- **Файлы (факт):** `src/ui/MixerMeterModel.h`, `src/ui/MixerPanel.{h,cpp}`.
+- **Тесты:** unit `mixer meter: mono input strips paint one column, stereo and master two`.
 
 ### Приёмка и гейты пакета concert-prep
 
@@ -640,6 +659,15 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   обязателен; замечания → фикс → ревью дельты) → гейт 2 на Linux-боксе (Release + ASan `ctest`
   12/12) → локальный fast-set → опциональный CI → мерж DCO → docs-обновление (`EPIC9_GAPS.md`,
   `HANDOFF*`, `USAGE*`, `STUDIO_SPEC.md` delivery note, `README.md`).
+- **Открытые follow-up'ы concert-prep (не блокеры; ревью `approve` на `2caa5d0`, `approve with
+  comments` на `d390741`):** `Enter`/`Esc` в `ConcertRecordDialog::keyPressed` при фокусе в
+  `TextEditor` (JUCE потребляет Return/Esc — проверить/KeyListener); ранний транспортный Record
+  после Open до `isConcertRecordingReady()` даёт «still initialising» (может понадобиться
+  второе нажатие); `makeup` слайдер диалога без wheel/шаг 0.5; `concertTakeStartedMs`/
+  `concertLimitMinutes` фактически не читаются (nit); `InputsTracksPanel` destructor flush
+  `save()` на закрытой сессии (nit); приёмка на dmg — после devops.
+- **Dmg/установка — pending devops** (dmg из `main`: P3 `76cbf02` + concert-prep; фактические
+  dmg/размер/mtime/sha/бинарь/rollback — не выдумывать).
 - Ручной чек-лист — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md); `add_test` = 12;
   GUI-визуал автотестами не покрывается. Новый концерт 2026-12-19 вечера — не трогать; проверки
   на копии в `$TMPDIR/raw-radio-concert-prep/`.
@@ -671,7 +699,7 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 5.5 Пакет P5 — стерео-спред/ширина (Haas / doubler / widener) и внешние/свои плагины (backlog)
 
-> **Статус (2026-12-19): backlog / planned — после основных работ** (P3 остаток, concert-prep, P2,
+> **Статус (2026-12-19): backlog / planned — после основных работ** (P3, concert-prep, P2,
 > P4, P0.5b, пакет R). **Решение владельца 2026-12-19:** использовать **и внешние, и разрабатывать
 > свои плагины**; требование **FR-MM-17**, решение **D34**, уточнение **NG9 / FR-MM-2** и
 > расширение **FR-MM-15** — в `STUDIO_SPEC.md` (1.18.0); **ADR 0006** — планируется вместе с
@@ -764,9 +792,9 @@ mono-safe).
 | Автоматизация pan/master + режимы + лейн; фаза 2 параметры плагинов | P2-1, P2-2 |
 | R6 follow-ups (`version`, фоновый замер, ошибки, прогресс/Cancel, ±1 мс/NFC, dither); живые метры | P4-1, P4-2 |
 | A/B эталона (FR-AB-1…5); путь −13.5 LUFS; FR-MM-15 VST-набор; FR-MM-10 UI | P4-3, P4-4 |
-| Open — подготовка концертной сессии без старта записи (FR-CAP-28) | **concert-prep** (в работе) |
-| Фейдеры: колесо/тонкий drag 0.1 дБ, один жест = undo/save (FR-MX-9) | **concert-prep** (в работе) |
-| Моно-VU: одна колонка для моно-стрипа (дефект FR-MET-1) | **concert-prep** (в работе) |
+| Open — подготовка концертной сессии без старта записи (FR-CAP-28) | **concert-prep** (доставлено `4f71621`) |
+| Фейдеры: колесо/тонкий drag 0.1 дБ, один жест = undo/save (FR-MX-9) | **concert-prep** (доставлено `4f71621`) |
+| Моно-VU: одна колонка для моно-стрипа (дефект FR-MET-1) | **concert-prep** (доставлено `4f71621`) |
 | Стерео-спред/ширина: универсальный Haas/doubler/widener (трек/шина/мастер, mono-safe); внешний плагин + свой отдельный плагин-проект; FR-MM-17, D34 | **P5** (backlog, внешние + свои плагины) |
 
 ## 7. Дорожная карта, зависимости, приоритеты
@@ -786,7 +814,7 @@ mono-safe).
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3 — после devops (pending) |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
-| 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | — (main `76cbf02`) | M | **в работе / следующий пакет** (`cpp-audio-dev`), ветка от `main`; чек-лист `MANUAL_TEST_CONCERT_PREP.md` |
+| 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **dmg/установка — pending devops**; чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
 | 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | backlog | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **backlog**, решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён, ADR 0006 planned) — после основных работ |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый
@@ -863,17 +891,25 @@ dmg/sha256 в доке после приёмки. `grep -c add_test CMakeLists.t
     переводятся; плюрализация — шаблонами `«X: {n}»`; RU-вёрстка: бюджеты длин — чипы 68 px,
     бейджи, кнопки 168 px, статус 22 px, измерение реальным шрифтом в unit; ручной чек-лист
     `MANUAL_TEST_I18N.md`.
-13. **concert-prep — открытие без записи (FR-CAP-28):** что делать с сессией, подготовленной
-    через **Open** и закрытой без старта записи: сегодня `endConcertRecording()` →
-    `ConcertRecorder::finalize()` без кадров даёт `record.json` `status: failed`,
-    `degradedReason: channel-error`. Оставить ли это поведение (сессия без тейка = `failed`) или
-    ввести отдельную обработку — **подтвердить владельцу до реализации**; новый статус
-    `record.json` не выдумывать. Ключи `Concert_OpenButton`/`Concert_OpenTip`/
-    `Main_ConcertSessionOpened` — проектируемые (EN/RU).
-14. **concert-prep — фейдеры (FR-MX-9):** один жест колеса = один undo/save — как считать «жест»
-    для тачпада (пауза/таймаут между тиками, тот же механизм, что у существующих drag-жестов
-    undo); drag тоньше — точная чувствительность (предложение: ≤ 0.1 дБ/px + квантование 0.1) и
-    поведение для trim S-кривой — **подтвердить при реализации**.
+13. **concert-prep — открытие без записи (FR-CAP-28) — доставлено (`4f71621`):** сессия,
+    подготовленная через **Open** и закрытая без старта тейка, пишет `record.json`
+    **`status: "planned"`** (cm DATA-04, `degradedReason` пуст, `repair.required=false`,
+    `files[]`/`clips[]` пусты, `journal` `stop` planned; `cm import` отклоняет как
+    `recording-planned`); тейк, начавшийся с 0 кадров, остаётся `failed`/`channel-error`.
+    Ключи `Concert_OpenButton`/`Concert_OpenTip`/`Main_ConcertSessionOpened` в каталоге EN/RU.
+    Major `deviceLost` на idle-подготовленной сессии (`2caa5d0`) — исправлен: сессия остаётся
+    подготовленной (`planned`). Открытые follow-up'ы — `Enter`/`Esc` в `TextEditor`,
+    `concertTakeStartedMs`/`concertLimitMinutes` не читаются (nit), destructor flush
+    `InputsTracksPanel` (nit).
+14. **concert-prep — фейдеры (FR-MX-9) — доставлено (`4f71621`):** `FaderDragMath.h` —
+    notched-колесо 0.1 дБ за щелчок, плавный тачпад ×8 accumulate с остатком, mute-detent;
+    относительный drag `anchorDb + deltaPixels × 0.1 дБ/px`, квантование 0.1 дБ, clamp; в
+    микшере debounced save 400 мс на wheel burst, drag save на mouse-up, jump-to-click
+    сохранён, при volume-кривой — `offsetTrackVolumeAutomation`; Inputs `WheelSlider` — 0.1 дБ,
+    `setSliderSnapsToMousePosition(false)`, sens 1000, debounced save. Открытые пункты:
+    `makeup` в диалоге не трогался (0.5 дБ, без колеса — ограничение); ранний транспортный
+    Record после Open до `isConcertRecordingReady()` даёт «still initialising» (может
+    понадобиться второе нажатие).
 15. **P5 — стерео-спред и свои плагины (D34/FR-MM-17):** конкретный внешний кандидат **не
     выбран** — проверять лицензию, arm64, формат (VST3/AU/LV2), state ≤ 2 MiB и моно-совместимость
     перед рекомендацией; репозиторий/лицензия/название своего плагина — решение при старте P5;

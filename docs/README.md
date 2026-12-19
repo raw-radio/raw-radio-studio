@@ -84,10 +84,13 @@ licensing/corresponding-source section).
   дельта-ревью `approve with comments` на `0f4b37d`, гейт 2 на `0f4b37d` 12/12 (P3 полностью
   закрыт); открытые follow-up'ы (M-A и др.) — `EPIC9_GAPS.md` §5.4v; **concert-prep**
   (§4.5 — Open FR-CAP-28, фейдеры
-  0.1 дБ FR-MX-9, моно-VU дефект FR-MET-1) — **в работе/planned**; **P5** (§5.5 — стерео-спред/
+  0.1 дБ FR-MX-9, моно-VU FR-MET-1) — **доставлено** merge `4f71621` (`d390741` + фикс
+  `2caa5d0`, `approve` на `2caa5d0`, гейт 2 на `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12
+  `390.72 s`; локально unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172);
+  открытые follow-up'ы — `EPIC9_GAPS.md` §5.4w; dmg/установка — pending devops; **P5** (§5.5 — стерео-спред/
   ширина Haas/doubler/widener + внешние/свои плагины) — **backlog** (решение владельца
   2026-12-19, FR-MM-17/D34/ADR 0006 planned); далее P2–P4; P0.5b после P1-2 разблокирован.
-  Спека 1.18.0 содержит планируемые требования (FR-CAP-28, FR-MX-9, FR-MM-17, D34).
+  Спека 1.18.0: FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-MM-17, D34 — backlog P5.
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
