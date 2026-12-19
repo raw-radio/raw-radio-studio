@@ -10351,6 +10351,7 @@ namespace rrs
         embeddedPluginId = te::EditItemID();
         embeddedClipId = te::EditItemID();
         embeddedIsClip = false;
+        embeddedIsMaster = false;
     }
 
     void Session::releaseEmbeddedEditorIfOwnedBy (const te::ExternalPlugin& plugin)
@@ -10418,7 +10419,7 @@ namespace rrs
 
     juce::Component* Session::acquirePluginEditorFor (te::ExternalPlugin& external,
                                                       bool isClip, te::EditItemID clipId,
-                                                      juce::String& error)
+                                                      juce::String& error, bool isMaster)
     {
         error.clear();
 
@@ -10436,7 +10437,8 @@ namespace rrs
 
         // Idempotent for the same plugin: the existing editor is returned.
         if (embeddedEditor != nullptr && embeddedPluginId == external.itemID
-            && embeddedIsClip == isClip && embeddedClipId == clipId)
+            && embeddedIsClip == isClip && embeddedClipId == clipId
+            && embeddedIsMaster == isMaster)
             return embeddedEditor.get();
 
         // Destroy-before-create: release any other embedded editor first.
@@ -10459,6 +10461,7 @@ namespace rrs
         embeddedPluginId = external.itemID;
         embeddedClipId = clipId;
         embeddedIsClip = isClip;
+        embeddedIsMaster = isMaster;
         return embeddedEditor.get();
     }
 
@@ -10510,7 +10513,7 @@ namespace rrs
 
     void Session::releaseTrackPluginEditor()
     {
-        if (embeddedEditor != nullptr && ! embeddedIsClip)
+        if (embeddedEditor != nullptr && ! embeddedIsClip && ! embeddedIsMaster)
             releaseEmbeddedEditor();
     }
 
@@ -10518,6 +10521,67 @@ namespace rrs
     {
         if (embeddedEditor != nullptr && embeddedIsClip)
             releaseEmbeddedEditor();
+    }
+
+    void Session::releaseMasterPluginEditor()
+    {
+        if (embeddedEditor != nullptr && embeddedIsMaster)
+            releaseEmbeddedEditor();
+    }
+
+    juce::Component* Session::acquireMasterPluginEditor (int pluginIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            return nullptr;
+        }
+
+        auto* external = masterExternalPluginAt (*edit, pluginIndex);
+
+        if (external == nullptr)
+        {
+            error = "No such plugin.";
+            return nullptr;
+        }
+
+        return acquirePluginEditorFor (*external, false, te::EditItemID(), error, true);
+    }
+
+    bool Session::isMasterPluginEditorWindowOpen (int pluginIndex) const
+    {
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+        return external != nullptr && isPluginEditorWindowOpen (*external);
+    }
+
+    bool Session::closeMasterPluginEditorWindow (int pluginIndex)
+    {
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+        return external != nullptr && closePluginEditorWindow (*external);
+    }
+
+    bool Session::bringMasterPluginEditorWindowToFront (int pluginIndex)
+    {
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+        return external != nullptr && bringPluginWindowToFront (*external);
+    }
+
+    bool Session::showMasterPluginEditor (int pluginIndex)
+    {
+        if (edit == nullptr)
+            return false;
+
+        auto* external = masterExternalPluginAt (*edit, pluginIndex);
+
+        if (external == nullptr || externalMissing (*external))
+            return false;
+
+        releaseEmbeddedEditorIfOwnedBy (*external);
+        ensureExternalInstance (*external);
+        external->showWindowExplicitly();
+        return isMasterPluginEditorWindowOpen (pluginIndex);
     }
 
     bool Session::isTrackPluginEditorWindowOpen (int trackIndex, int pluginIndex) const
@@ -12558,6 +12622,10 @@ namespace rrs
             return -1;
         }
 
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ true);
+
+        beginUndoTransaction ("Create bus");
         const auto returns = collectCueReturns (*edit);
 
         int nextBus = 0;
@@ -12603,6 +12671,9 @@ namespace rrs
         if (edit == nullptr)
             return false;
 
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ true);
+
         auto returns = collectCueReturns (*edit);
 
         if (! juce::isPositiveAndBelow (cueIndex, (int) returns.size()))
@@ -12614,6 +12685,7 @@ namespace rrs
         // C3: the cue-return track is an ordinary audio track whose pluginList can
         // host an embedded FX editor — drop it before the track (and plugins) go.
         releaseEmbeddedEditor();
+        beginUndoTransaction ("Remove bus");
         edit->deleteTrack (returns[(size_t) cueIndex].track);
         commitStructural();
         clearLastError();
@@ -12733,7 +12805,8 @@ namespace rrs
         return false;
     }
 
-    bool Session::setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable)
+    bool Session::setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable,
+                                     bool persist)
     {
         auto* track = getTrack (trackIndex);
 
@@ -12770,12 +12843,17 @@ namespace rrs
         if (send != nullptr)
             send->setEnabled (shouldEnable);
 
-        commitStructural();
+        if (persist)
+            commitStructural();
+        else
+            notifyChanged();
+
         clearLastError();
         return true;
     }
 
-    bool Session::setCueSendLevelDb (int trackIndex, int cueIndex, float db)
+    bool Session::setCueSendLevelDb (int trackIndex, int cueIndex, float db,
+                                     bool persist)
     {
         auto* track = getTrack (trackIndex);
 
@@ -12816,9 +12894,152 @@ namespace rrs
         send->setGainDb (juce::jlimit (-100.0f, 12.0f, db));
         send->setEnabled (true);
 
-        commitStructural();
+        if (persist)
+            commitStructural();
+        else
+            notifyChanged();
+
         clearLastError();
         return true;
+    }
+
+    //==============================================================================
+    // A3 "listen to bus": transient cue-monitoring of one return track.
+    //
+    // The return is routed to the DEFAULT (main) output and every other track's
+    // direct output is set to NONE ("bus track mode": the track's plugin chain
+    // still runs, so its aux sends keep feeding the return, but its direct signal
+    // is not summed into the main output). Mix mute flags and the project's undo
+    // history are never touched, and every original output device is restored by
+    // clearCueMixListening()/save()/close().
+    namespace
+    {
+        juce::ValueTree trackOutputDeviceNode (te::AudioTrack& track)
+        {
+            auto outputState = track.getOutput().state;
+
+            if (! outputState.isValid())
+                return {};
+
+            return outputState.getChildWithName (te::IDs::DEVICE);
+        }
+    }
+
+    bool Session::writeTrackOutputNameTransient (int trackIndex, const juce::String& name)
+    {
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return false;
+
+        auto node = trackOutputDeviceNode (*track);
+
+        if (! node.isValid())
+        {
+            // TrackOutput::initialise() creates it; be defensive for a fresh track.
+            auto outputState = track->getOutput().state;
+
+            if (! outputState.isValid())
+                return false;
+
+            node = outputState.getOrCreateChildWithName (te::IDs::DEVICE, nullptr);
+        }
+
+        if (! node.isValid())
+            return false;
+
+        node.setProperty (te::IDs::name, name, nullptr);
+        return true;
+    }
+
+    bool Session::setCueMixListening (int cueIndex, bool shouldListen)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session before listening to a bus.";
+            return false;
+        }
+
+        if (! shouldListen)
+        {
+            if (listeningCueMixIndex == cueIndex)
+                clearCueMixListening();
+
+            return true;
+        }
+
+        auto returns = collectCueReturns (*edit);
+
+        if (! juce::isPositiveAndBelow (cueIndex, (int) returns.size()))
+        {
+            lastError = "No such cue mix.";
+            return false;
+        }
+
+        if (listeningCueMixIndex == cueIndex)
+            return true;
+
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+        const int targetReturnTrack = te::getAudioTracks (*edit).indexOf (returns[(size_t) cueIndex].track);
+        const auto defaultDevice = te::DeviceManager::getDefaultAudioOutDeviceName (false);
+
+        cueListenSavedOutputs.clear();
+        const int numTracks = getNumAudioTracks();
+
+        for (int i = 0; i < numTracks; ++i)
+        {
+            auto* track = getTrack (i);
+
+            if (track == nullptr)
+                continue;
+
+            auto node = trackOutputDeviceNode (*track);
+            const auto original = node.isValid() ? node.getProperty (te::IDs::name).toString()
+                                                 : juce::String();
+
+            cueListenSavedOutputs.push_back ({ i, original });
+            const auto desired = (i == targetReturnTrack) ? defaultDevice : juce::String ("(none)");
+            writeTrackOutputNameTransient (i, desired);
+        }
+
+        listeningCueMixIndex = cueIndex;
+        edit->restartPlayback();
+        clearLastError();
+        notifyChanged();
+        return true;
+    }
+
+    bool Session::isCueMixListening (int cueIndex) const
+    {
+        return listeningCueMixIndex >= 0 && listeningCueMixIndex == cueIndex;
+    }
+
+    void Session::clearCueMixListening()
+    {
+        clearCueMixListeningInternal (/*notify*/ true, /*restartPlayback*/ true);
+    }
+
+    void Session::clearCueMixListeningInternal (bool notify, bool restartPlayback)
+    {
+        const bool wasActive = listeningCueMixIndex >= 0;
+
+        if (edit != nullptr)
+        {
+            for (auto& saved : cueListenSavedOutputs)
+                if (saved.trackIndex >= 0 && saved.trackIndex < getNumAudioTracks())
+                    writeTrackOutputNameTransient (saved.trackIndex, saved.deviceName);
+
+            if (wasActive && restartPlayback)
+                edit->restartPlayback();
+        }
+
+        cueListenSavedOutputs.clear();
+        listeningCueMixIndex = -1;
+
+        if (wasActive && notify)
+            notifyChanged();
     }
 
     //==============================================================================
@@ -12963,6 +13184,11 @@ namespace rrs
         if (monitoringBypassActive)
             clearMonitoringBypass();
 
+        // A transient bus-listen mode is monitoring-only too: restore the real
+        // output routing before the Edit is serialised.
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
         return saveInternal (/*warnOfFailure*/ true);
     }
 
@@ -13008,6 +13234,9 @@ namespace rrs
 
         if (monitoringBypassActive)
             clearMonitoringBypass();
+
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
 
         if (! file.getParentDirectory().createDirectory())
         {
@@ -13059,10 +13288,15 @@ namespace rrs
     //==============================================================================
     void Session::close()
     {
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
         if (monitoringBypassActive)
             clearMonitoringBypass();
 
         monitoringBypassIds.clear();
+        listeningCueMixIndex = -1;
+        cueListenSavedOutputs.clear();
 
         // Hardware monitoring is a *device-level* setting (WaveInputDevice), not
         // part of the Edit, so it would survive the teardown below and leave the

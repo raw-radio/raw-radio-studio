@@ -741,6 +741,33 @@ namespace rrs::detail
             case TextKey::Mixer_MonitorBypassTip: return "Bypass all effects for monitoring (not in render)";
             case TextKey::Mixer_MonitorBypassBanner: return "MONITOR BYPASS - not in render";
             case TextKey::Mixer_TrackBypassTip: return "Bypass all effects on this track for monitoring (not in render)";
+            case TextKey::Bus_DefaultName: return "Bus {n}";
+            case TextKey::Bus_Count: return "Buses: {n}";
+            case TextKey::Bus_DbInf: return "-inf";
+            case TextKey::Bus_ListenButton: return "Listen";
+            case TextKey::Bus_StopListenButton: return "Stop";
+            case TextKey::Bus_ListenTip: return "Listen to this bus (monitor only, not a mix mute)";
+            case TextKey::Bus_ListeningStatus: return "Listening to bus: {name}";
+            case TextKey::Bus_ListenOffStatus: return "Bus listen off";
+            case TextKey::Bus_SendTooltip: return "Send from {track} to {bus}";
+            case TextKey::Bus_NewButton: return "New bus";
+            case TextKey::Bus_RemoveButton: return "Remove bus";
+            case TextKey::Bus_ReturnGainLabel: return "Return";
+            case TextKey::Bus_ReturnFxButton: return "FX";
+            case TextKey::Bus_ReturnFxTip: return "Open the effects chain of this bus return";
+            case TextKey::Bus_NoBuses: return "No buses yet. Press New bus to add one.";
+            case TextKey::Bus_NewTip: return "Create a new effect bus (undoable)";
+            case TextKey::Bus_RemoveTip: return "Remove the selected bus (undoable)";
+            case TextKey::Bus_CreateFailed: return "Could not create the bus.";
+            case TextKey::Bus_RemoveFailed: return "Could not remove the bus.";
+            case TextKey::Bus_PanelTitle: return "Buses";
+            case TextKey::Bus_SendsHeader: return "Sends";
+            case TextKey::Bus_ReturnHeader: return "Return";
+            case TextKey::Bus_SendEnableTip: return "Enable / mute this send";
+            case TextKey::Bus_SendLevelTip: return "Send level";
+            case TextKey::Bus_ListenFailed: return "Could not start bus monitoring.";
+            case TextKey::Bus_PanelTip: return "Open the buses panel (sends, returns, plugins)";
+            case TextKey::Bus_ReturnPrefix: return "RET";
         }
 
         return "";

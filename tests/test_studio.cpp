@@ -61,6 +61,7 @@
 #include "ui/IconCache.h"
 #include "ui/MeterBallistics.h"
 #include "ui/MixerLayout.h"
+#include "ui/BusModel.h"
 #include "ui/TrackLaneLayout.h"
 #include "ui/SidebarLayout.h"
 #include "studio/MeterCache.h"
@@ -11674,4 +11675,64 @@ TEST_CASE ("ui text: brand fonts have Cyrillic glyphs for RU keys")
                 CHECK (false);
             }
     }
+}
+
+TEST_CASE ("bus model: send levels, labels and strip send-row geometry (A3/P3-1)")
+{
+    using namespace rrs::busmodel;
+
+    CHECK (clampSendDb (-200.0f) == doctest::Approx (-100.0f));
+    CHECK (clampSendDb (99.0f) == doctest::Approx (12.0f));
+    CHECK (clampSendDb (std::numeric_limits<float>::quiet_NaN()) == doctest::Approx (-100.0f));
+    CHECK (sendDbText (-100.0f) == "-inf");
+    CHECK (sendDbText (-7.5f) == "-7.5");
+
+    // Position <-> dB round-trips inside the fader travel and bottoms out to the
+    // off detent (-100 dB).
+    CHECK (sendDbToPos (-100.0f) == doctest::Approx (0.0f));
+    CHECK (sendPosToDb (0.0f) == doctest::Approx (-100.0f));
+    CHECK (sendDbToPos (0.0f) == doctest::Approx (fader::level.unityPos()).epsilon (1.0e-4f));
+
+    for (float db : { -30.0f, -20.0f, -12.0f, -6.0f, 0.0f, 4.0f })
+    {
+        const float pos = sendDbToPos (db);
+        CHECK (pos >= 0.0f);
+        CHECK (pos <= 1.0f);
+        CHECK (sendPosToDb (pos) == doctest::Approx (db).epsilon (1.0e-3f));
+    }
+
+    // One row: chip | bar | value never overlap and stay inside the row.
+    const SendRowLayout layout = layoutSendRow ({ 10, 20, 64, sendRowHeight });
+    CHECK (layout.chip.getRight() <= layout.bar.getX());
+    CHECK (layout.bar.getRight() <= layout.value.getX());
+    CHECK (layout.row.contains (layout.chip));
+    CHECK (layout.row.contains (layout.bar));
+    CHECK (layout.row.contains (layout.value));
+    CHECK (layout.bar.getWidth() > 0);
+
+    // Stacks up to `maxSendRows` and consumes its rows from the top.
+    juce::Rectangle<int> area (0, 0, 64, 100);
+    const auto rows = layoutSendRows (area, 5);
+    CHECK ((int) rows.size() == maxSendRows);
+
+    for (size_t i = 1; i < rows.size(); ++i)
+        CHECK (rows[i].row.getY() >= rows[i - 1].row.getBottom() + sendRowGap - 1);
+
+    CHECK (area.getY() == maxSendRows * (sendRowHeight + sendRowGap));
+
+    // Labels go through the EN/RU catalog (placeholders match).
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (defaultBusName (2) == "Bus 2");
+    CHECK (busCountText (3) == "Buses: 3");
+    CHECK (listenButtonText (false) == "Listen");
+    CHECK (listenButtonText (true) == "Stop");
+    CHECK (sendChipText (1) == "S1");
+    CHECK (sendTooltip ("mic", "Bus 1").contains ("mic"));
+    CHECK (sendTooltip ("mic", "Bus 1").contains ("Bus 1"));
+    CHECK (listenStatusText ("Bus 1", true).contains ("Bus 1"));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (defaultBusName (2) == applyPlaceholders (uiText (TextKey::Bus_DefaultName, UiLanguage::Ru),
+                                                    { { "n", "2" } }));
+    CHECK (defaultBusName (2).contains ("2"));
 }

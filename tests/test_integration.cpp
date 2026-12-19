@@ -75,6 +75,7 @@ int main (int argc, char** argv)
 #include "ui/MarkerListModel.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/MixerStripMeter.h"
+#include "ui/BusModel.h"
 #include "ui/Timeline.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
@@ -27253,6 +27254,145 @@ TEST_CASE ("fx panel: built-in sliders show the live parameter values on open, r
         CHECK (sceneShown);
         panel.setVisible (false);
     }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P3-1 (A3): software cue buses from the UI — one undo step per create/remove,
+// the transient "listen to bus" monitoring mode (never a mix mute, never saved),
+// and capture parity with the mix recipe.
+TEST_CASE ("bus UI: create and remove a cue bus is one undo step")
+{
+    auto dir = scratchDirectory ("bus-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BusUndo.tracktionedit")));
+    REQUIRE (session.getNumAudioTracks() == 1);
+    CHECK (session.getNumCueMixes() == 0);
+
+    const int created = session.createCueMix ("Bus 1");
+    REQUIRE (created == 0);
+    REQUIRE (session.getNumCueMixes() == 1);
+    REQUIRE (session.getNumAudioTracks() == 2);
+    CHECK (session.getCueMix (0).name == "Bus 1");
+    CHECK (session.isCueReturnTrack (session.getCueMix (0).returnTrackIndex));
+
+    REQUIRE (session.undo());
+    CHECK (session.getNumCueMixes() == 0);
+    CHECK (session.getNumAudioTracks() == 1);
+
+    REQUIRE (session.redo());
+    REQUIRE (session.getNumCueMixes() == 1);
+    CHECK (session.getCueMix (0).name == "Bus 1");
+
+    REQUIRE (session.removeCueMix (0));
+    CHECK (session.getNumCueMixes() == 0);
+    CHECK (session.getNumAudioTracks() == 1);
+
+    REQUIRE (session.undo());
+    REQUIRE (session.getNumCueMixes() == 1);
+    CHECK (session.getCueMix (0).name == "Bus 1");
+    CHECK (session.isCueReturnTrack (session.getCueMix (0).returnTrackIndex));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bus UI: listen to bus is transient cue monitoring, not a mix mute, and never saved")
+{
+    auto dir = scratchDirectory ("bus-listen");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BusListen.tracktionedit")));
+    REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.3)));
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+    const int returnTrack = session.getCueMix (0).returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+
+    const int sourceTrack = 0;
+    REQUIRE (session.setTrackGainDb (sourceTrack, -6.0f));
+    REQUIRE (session.setCueSendLevelDb (sourceTrack, 0, -7.5f));
+
+    // Snapshot the real output device names before listening.
+    auto outputName = [&] (int trackIndex)
+    {
+        auto* track = session.getTrack (trackIndex);
+        REQUIRE (track != nullptr);
+        auto out = track->getOutput().state;
+        auto node = out.getChildWithName (te::IDs::DEVICE);
+        return node.isValid() ? node.getProperty (te::IDs::name).toString() : juce::String();
+    };
+
+    const auto sourceOutputBefore = outputName (sourceTrack);
+    const auto returnOutputBefore = outputName (returnTrack);
+
+    REQUIRE (session.setCueMixListening (0, true));
+    CHECK (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == 0);
+
+    // Only the return is routed to the main output; the source track keeps
+    // processing its aux sends (outputsToNone = bus track mode) but is not heard.
+    CHECK (session.getTrack (returnTrack)->getOutput().usesDefaultAudioOut());
+    CHECK (session.getTrack (sourceTrack)->getOutput().outputsToNone());
+
+    // Mix mute flags are untouched.
+    CHECK_FALSE (session.isTrackMuted (sourceTrack));
+    CHECK_FALSE (session.isTrackMuted (returnTrack));
+
+    // The transient monitoring state never enters the mix recipe.
+    juce::String captured;
+    juce::String error;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    rrs::mixrecipe::Recipe recipe;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), recipe, error));
+    INFO (error.toStdString());
+    REQUIRE (recipe.sends.size() == 1);
+    CHECK (recipe.sends[0].levelDb == doctest::Approx (-7.5));
+    CHECK (recipe.sends[0].enabled);
+    // No source-track fader/mute change appeared because of listening.
+    for (auto& entry : recipe.tracks)
+        if (entry.index == sourceTrack + 1)
+        {
+            CHECK (entry.gainDb.has_value());
+            CHECK (*entry.gainDb == doctest::Approx (-6.0));
+            CHECK_FALSE (entry.mute.value_or (false));
+        }
+
+    // A second cue replaces the first (only one bus can be listened to).
+    REQUIRE (session.createCueMix ("Bus 2") == 1);
+    CHECK_FALSE (session.isCueMixListening (0));
+
+    REQUIRE (session.setCueMixListening (1, true));
+    CHECK (session.isCueMixListening (1));
+    const int return2 = session.getCueMix (1).returnTrackIndex;
+    REQUIRE (return2 >= 0);
+    CHECK (session.getTrack (return2)->getOutput().usesDefaultAudioOut());
+
+    // Saving lifts the monitoring mode and restores the real routing.
+    REQUIRE (session.save());
+    CHECK_FALSE (session.isCueMixListening (1));
+    CHECK (session.getListeningCueMixIndex() == -1);
+    CHECK_FALSE (session.getTrack (sourceTrack)->getOutput().outputsToNone());
+    CHECK (outputName (sourceTrack) == sourceOutputBefore);
+    CHECK (outputName (returnTrack) == returnOutputBefore);
+    // The project on disk was saved WITHOUT the transient routing.
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("BusListen.tracktionedit")));
+    CHECK (session.getNumCueMixes() == 2);
+    CHECK_FALSE (session.isCueMixListening (0));
+    CHECK_FALSE (session.isCueMixListening (1));
+    CHECK_FALSE (session.getTrack (0)->getOutput().outputsToNone());
+
+    // Unknown cue is refused with a reason and changes nothing.
+    CHECK_FALSE (session.setCueMixListening (99, true));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getListeningCueMixIndex() == -1);
 
     session.close();
     dir.deleteRecursively();

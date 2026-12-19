@@ -742,6 +742,33 @@ namespace rrs::detail
             case TextKey::Mixer_MonitorBypassTip: return "Отключить все эффекты для прослушивания (не в рендере)";
             case TextKey::Mixer_MonitorBypassBanner: return "ОБХОД МОНИТОРИНГА - не в рендере";
             case TextKey::Mixer_TrackBypassTip: return "Отключить все эффекты дорожки для прослушивания (не в рендере)";
+            case TextKey::Bus_DefaultName: return "Шина {n}";
+            case TextKey::Bus_Count: return "Шины: {n}";
+            case TextKey::Bus_DbInf: return "-inf";
+            case TextKey::Bus_ListenButton: return "Слушать";
+            case TextKey::Bus_StopListenButton: return "Стоп";
+            case TextKey::Bus_ListenTip: return "Слушать эту шину (только мониторинг, не мьют микса)";
+            case TextKey::Bus_ListeningStatus: return "Прослушивается шина: {name}";
+            case TextKey::Bus_ListenOffStatus: return "Прослушивание шины выключено";
+            case TextKey::Bus_SendTooltip: return "Посыл из {track} в {bus}";
+            case TextKey::Bus_NewButton: return "Новая шина";
+            case TextKey::Bus_RemoveButton: return "Удалить шину";
+            case TextKey::Bus_ReturnGainLabel: return "Возврат";
+            case TextKey::Bus_ReturnFxButton: return "FX";
+            case TextKey::Bus_ReturnFxTip: return "Открыть цепь эффектов возврата шины";
+            case TextKey::Bus_NoBuses: return "Шин пока нет. Нажмите Новую шину.";
+            case TextKey::Bus_NewTip: return "Создать новую шину эффектов (с отменой)";
+            case TextKey::Bus_RemoveTip: return "Удалить выбранную шину (с отменой)";
+            case TextKey::Bus_CreateFailed: return "Не удалось создать шину.";
+            case TextKey::Bus_RemoveFailed: return "Не удалось удалить шину.";
+            case TextKey::Bus_PanelTitle: return "Шины";
+            case TextKey::Bus_SendsHeader: return "Посылы";
+            case TextKey::Bus_ReturnHeader: return "Возврат";
+            case TextKey::Bus_SendEnableTip: return "Включить / выключить посыл";
+            case TextKey::Bus_SendLevelTip: return "Уровень посыла";
+            case TextKey::Bus_ListenFailed: return "Не удалось включить прослушивание шины.";
+            case TextKey::Bus_PanelTip: return "Открыть панель шин (посылы, возвраты, плагины)";
+            case TextKey::Bus_ReturnPrefix: return "ВОЗВР";
         }
 
         return "";

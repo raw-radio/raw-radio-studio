@@ -210,6 +210,7 @@ namespace rrs
                             { { "name", session.getTrackName (trackIndex) } }));
         };
         routingPanel.onClose = [this] { routingPanel.setVisible (false); };
+        routingPanel.onOpenFx = [this] (int trackIndex) { openFxPanel (trackIndex); };
 
         addChildComponent (fxPanel);
         fxPanel.onClose = [this] { fxPanel.setVisible (false); };
@@ -569,6 +570,14 @@ namespace rrs
         // The mixer routes e.g. "why can't I arm this?" to the status line (RT-4 M2).
         mixerPanel.onStatus = [this] (const juce::String& message, bool isError) { showStatus (message, isError); };
         mixerPanel.onOpenFx = [this] (int trackIndex) { openFxPanel (trackIndex); };
+        mixerPanel.onOpenBuses = [this]
+        {
+            if (session.getEdit() == nullptr)
+                return;
+
+            routingPanel.refresh();
+            toggleOverlay (routingPanel);
+        };
 
         // Owner decision R-B: the lane-height switcher is a compact icon-dropdown
         // at the right edge of the edit row (not inside the sidebar).

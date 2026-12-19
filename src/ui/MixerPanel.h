@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "MeterBallistics.h"
+#include "ui/BusModel.h"
 #include "studio/Session.h"
 
 namespace rrs
@@ -65,6 +66,9 @@ namespace rrs
         /** Per-track FX panel: fired by the "FX" chip on a track strip. */
         std::function<void (int trackIndex)> onOpenFx;
 
+        /** Opens the buses panel (sends / returns / bus FX). */
+        std::function<void()> onOpenBuses;
+
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void timerCallback() override;
@@ -86,9 +90,13 @@ namespace rrs
             juce::Rectangle<int> solo;
             juce::Rectangle<int> limiterToggle;   ///< Master: monitor limiter on/off.
             juce::Rectangle<int> limiterCeiling;  ///< Master: ceiling readout (click cycles).
+            juce::Rectangle<int> listen;          ///< Return track: "listen to bus" chip.
             bool isMaster = false;
             bool isInput = false; ///< Track: record/input track (arm + input chips shown).
+            bool isReturn = false; ///< Track is a cue bus return (A3).
+            int cueIndex = -1;     ///< Cue index for a return track / -1.
             int trackIndex = -1;
+            std::vector<busmodel::SendRowLayout> sends; ///< Per-cue send rows (track strips).
         };
 
         struct MeterVisual
@@ -112,6 +120,9 @@ namespace rrs
         /** Global "FX BYP" monitoring A/B chip in the mixer header. */
         juce::Rectangle<int> headerBypassBounds() const;
 
+        /** "Buses" chip in the mixer header (opens the buses panel). */
+        juce::Rectangle<int> headerBusesBounds() const;
+
         /** Opens the per-track input-assignment popup (channel + layout, FR-REC-3). */
         void showInputMenu (int trackIndex);
 
@@ -125,9 +136,11 @@ namespace rrs
         std::vector<MeterVisual> meters;
         int stripCount = -1;
 
-        enum class DragTarget { None, Fader, Pan, Trim };
+        enum class DragTarget { None, Fader, Pan, Trim, Send };
         DragTarget dragTarget = DragTarget::None;
         int dragIndex = -1;
+        int dragSendCue = -1;
+        bool sendDragDirty = false;
 
         /** True when a trim drag applied a live gain change that has not yet been
             persisted. The session file is written once on mouse-up instead of on

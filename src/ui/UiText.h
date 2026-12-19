@@ -737,7 +737,34 @@
     X(Mixer_FxBypassChip) \
     X(Mixer_MonitorBypassTip) \
     X(Mixer_MonitorBypassBanner) \
-    X(Mixer_TrackBypassTip)
+    X(Mixer_TrackBypassTip) \
+    X(Bus_DefaultName) \
+    X(Bus_Count) \
+    X(Bus_DbInf) \
+    X(Bus_ListenButton) \
+    X(Bus_StopListenButton) \
+    X(Bus_ListenTip) \
+    X(Bus_ListeningStatus) \
+    X(Bus_ListenOffStatus) \
+    X(Bus_SendTooltip) \
+    X(Bus_NewButton) \
+    X(Bus_RemoveButton) \
+    X(Bus_ReturnGainLabel) \
+    X(Bus_ReturnFxButton) \
+    X(Bus_ReturnFxTip) \
+    X(Bus_NoBuses) \
+    X(Bus_NewTip) \
+    X(Bus_RemoveTip) \
+    X(Bus_CreateFailed) \
+    X(Bus_RemoveFailed) \
+    X(Bus_PanelTitle) \
+    X(Bus_SendsHeader) \
+    X(Bus_ReturnHeader) \
+    X(Bus_SendEnableTip) \
+    X(Bus_SendLevelTip) \
+    X(Bus_ListenFailed) \
+    X(Bus_PanelTip) \
+    X(Bus_ReturnPrefix)
 
 namespace rrs
 {

@@ -31,6 +31,9 @@ namespace rrs
 
         std::function<void()> onClose;
 
+        /** Opens the FX window on a bus return track (A3). */
+        std::function<void (int trackIndex)> onOpenFx;
+
         /** Re-reads the session (tracks/submixes/cues) — call when shown. */
         void refresh();
 
@@ -53,6 +56,8 @@ namespace rrs
         void applyTrackOutput();
         void applyCueOutput();
         void applySend();
+        void applyReturnGain();
+        void toggleBusListen();
 
         Session& session;
         bool updating = false;
@@ -73,6 +78,13 @@ namespace rrs
         BrandButton sendToggle { tr (TextKey::Routing_SendChip), BrandButton::Style::Chip };
         juce::Slider sendSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
         juce::Label sendLabel;
+
+        // A3 bus return controls: listen (cue-monitor, not a mix mute), return gain
+        // and the bus FX chain button.
+        BrandButton listenButton { tr (TextKey::Bus_ListenButton), BrandButton::Style::Chip };
+        BrandButton returnFxButton { tr (TextKey::Bus_ReturnFxButton) };
+        juce::Slider returnGainSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+        juce::Label returnGainLabel;
 
         juce::Label statusLabel;
         BrandButton closeButton { tr (TextKey::Common_Close) };

@@ -4,6 +4,7 @@
 
 #include "ui/BrandColours.h"
 #include "ui/BrandFonts.h"
+#include "ui/BusModel.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -29,6 +30,10 @@ namespace rrs
         addAndMakeVisible (sendToggle);
         addAndMakeVisible (sendSlider);
         addAndMakeVisible (sendLabel);
+        addAndMakeVisible (listenButton);
+        addAndMakeVisible (returnFxButton);
+        addAndMakeVisible (returnGainSlider);
+        addAndMakeVisible (returnGainLabel);
         addAndMakeVisible (statusLabel);
 
         trackBox.setTooltip (tr (TextKey::Routing_TrackBoxTip));
@@ -49,6 +54,20 @@ namespace rrs
         sendLabel.setJustificationType (juce::Justification::centredRight);
         sendLabel.setText (tr (TextKey::Routing_SendLabel), juce::dontSendNotification);
 
+        listenButton.setTooltip (tr (TextKey::Bus_ListenTip));
+        returnFxButton.setTooltip (tr (TextKey::Bus_ReturnFxTip));
+
+        returnGainSlider.setRange (busmodel::minSendDb, busmodel::maxSendDb, 0.5);
+        returnGainSlider.setTextValueSuffix (" dB");
+        returnGainSlider.setTooltip (tr (TextKey::Bus_ReturnGainLabel));
+        returnGainSlider.setColour (juce::Slider::textBoxTextColourId, brand::textPrimary);
+        returnGainSlider.setColour (juce::Slider::textBoxOutlineColourId, brand::border);
+
+        returnGainLabel.setFont (brand::uiRegular (12.0f));
+        returnGainLabel.setColour (juce::Label::textColourId, brand::textSecondary);
+        returnGainLabel.setJustificationType (juce::Justification::centredRight);
+        returnGainLabel.setText (tr (TextKey::Bus_ReturnGainLabel), juce::dontSendNotification);
+
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
         statusLabel.setJustificationType (juce::Justification::centredLeft);
@@ -59,6 +78,21 @@ namespace rrs
         cueOutputBox.onChange = [this] { applyCueOutput(); };
         sendToggle.onClick = [this] { applySend(); };
         sendSlider.onDragEnd = [this] { applySend(); };
+        listenButton.onClick = [this] { toggleBusListen(); };
+        returnGainSlider.onDragEnd = [this] { applyReturnGain(); };
+
+        returnFxButton.onClick = [this]
+        {
+            const auto cue = selectedCueIndex();
+
+            if (cue >= 0 && onOpenFx != nullptr)
+            {
+                const auto info = session.getCueMix (cue);
+
+                if (info.returnTrackIndex >= 0)
+                    onOpenFx (info.returnTrackIndex);
+            }
+        };
 
         addSubmixButton.onClick = [this]
         {
@@ -88,7 +122,14 @@ namespace rrs
         };
         addCueButton.onClick = [this]
         {
-            session.createCueMix ({});
+            const auto result = session.createCueMix (
+                busmodel::defaultBusName (session.getNumCueMixes() + 1));
+
+            if (result < 0)
+            {
+                statusLabel.setText (tr (TextKey::Bus_CreateFailed), juce::dontSendNotification);
+                return;
+            }
 
             rebuildCueList();
 
@@ -102,8 +143,11 @@ namespace rrs
         {
             const auto cue = selectedCueIndex();
 
-            if (cue >= 0)
-                session.removeCueMix (cue);
+            if (cue >= 0 && ! session.removeCueMix (cue))
+            {
+                statusLabel.setText (tr (TextKey::Bus_RemoveFailed), juce::dontSendNotification);
+                return;
+            }
 
             rebuildCueList();
             refreshControlsFromSelection();
@@ -188,9 +232,9 @@ namespace rrs
         auto cueRow = area.removeFromTop (30);
         cueBox.setBounds (cueRow.removeFromLeft (200));
         cueRow.removeFromLeft (8);
-        addCueButton.setBounds (cueRow.removeFromLeft (90));
+        addCueButton.setBounds (cueRow.removeFromLeft (120));
         cueRow.removeFromLeft (6);
-        removeCueButton.setBounds (cueRow.removeFromLeft (100));
+        removeCueButton.setBounds (cueRow.removeFromLeft (120));
         cueRow.removeFromLeft (8);
         cueOutputBox.setBounds (cueRow);
 
@@ -198,6 +242,17 @@ namespace rrs
 
         auto sendRow = area.removeFromTop (30);
         sendSlider.setBounds (sendRow.removeFromLeft (juce::jmin (320, sendRow.getWidth())));
+
+        area.removeFromTop (8);
+
+        // A3 bus return row: listen (monitor only), return gain, bus FX chain.
+        auto returnRow = area.removeFromTop (30);
+        listenButton.setBounds (returnRow.removeFromLeft (110));
+        returnRow.removeFromLeft (8);
+        returnGainLabel.setBounds (returnRow.removeFromLeft (72));
+        returnGainSlider.setBounds (returnRow.removeFromLeft (juce::jmin (240, returnRow.getWidth())));
+        returnRow.removeFromLeft (8);
+        returnFxButton.setBounds (returnRow.removeFromLeft (72));
 
         // Footer: status + close.
         auto footer = getLocalBounds().reduced (14).removeFromBottom (30);
@@ -292,7 +347,8 @@ namespace rrs
 
         if (cue >= 0)
         {
-            rebuildOutputList (cueOutputBox, session.getCueMix (cue).outputDeviceID);
+            const auto info = session.getCueMix (cue);
+            rebuildOutputList (cueOutputBox, info.outputDeviceID);
 
             if (track >= 0)
             {
@@ -308,12 +364,28 @@ namespace rrs
                 sendToggle.setEnabled (false);
                 sendSlider.setEnabled (false);
             }
+
+            const bool listening = session.isCueMixListening (cue);
+            listenButton.setEnabled (true);
+            listenButton.setToggleState (listening, juce::dontSendNotification);
+            listenButton.setButtonText (busmodel::listenButtonText (listening));
+            returnFxButton.setEnabled (info.returnTrackIndex >= 0);
+            returnGainSlider.setEnabled (info.returnTrackIndex >= 0);
+
+            if (info.returnTrackIndex >= 0)
+                returnGainSlider.setValue (session.getTrackGainDb (info.returnTrackIndex),
+                                           juce::dontSendNotification);
         }
         else
         {
             rebuildOutputList (cueOutputBox, {});
             sendToggle.setEnabled (false);
             sendSlider.setEnabled (false);
+            listenButton.setEnabled (false);
+            listenButton.setToggleState (false, juce::dontSendNotification);
+            listenButton.setButtonText (busmodel::listenButtonText (false));
+            returnFxButton.setEnabled (false);
+            returnGainSlider.setEnabled (false);
         }
 
         repaint();
@@ -326,6 +398,12 @@ namespace rrs
                           { "buses", juce::String (session.getNumSubmixFolders()) },
                           { "cues", juce::String (session.getNumCueMixes()) },
                           { "outputs", juce::String (session.getAvailableOutputDeviceIDs().size()) } });
+
+        if (session.getListeningCueMixIndex() >= 0)
+        {
+            const auto listening = session.getCueMix (session.getListeningCueMixIndex());
+            text << "   -   " << busmodel::listenStatusText (listening.name, true);
+        }
 
         if (session.getLastError().isNotEmpty())
             text << "   -   " << session.getLastError();
@@ -401,6 +479,47 @@ namespace rrs
 
         session.setCueSendLevelDb (track, cue, (float) sendSlider.getValue());
         session.setCueSendEnabled (track, cue, sendToggle.getToggleState());
+
+        refreshControlsFromSelection();
+        updateStatus();
+    }
+
+    void RoutingPanel::applyReturnGain()
+    {
+        if (updating)
+            return;
+
+        const auto cue = selectedCueIndex();
+
+        if (cue < 0)
+            return;
+
+        const auto info = session.getCueMix (cue);
+
+        if (info.returnTrackIndex >= 0)
+            session.setTrackGainDb (info.returnTrackIndex, (float) returnGainSlider.getValue());
+
+        updateStatus();
+    }
+
+    void RoutingPanel::toggleBusListen()
+    {
+        if (updating)
+            return;
+
+        const auto cue = selectedCueIndex();
+
+        if (cue < 0)
+            return;
+
+        const bool wasListening = session.isCueMixListening (cue);
+
+        if (wasListening)
+            session.clearCueMixListening();
+        else if (! session.setCueMixListening (cue, true))
+            statusLabel.setText (session.getLastError().isNotEmpty() ? session.getLastError()
+                                                                     : tr (TextKey::Bus_ListenFailed),
+                                 juce::dontSendNotification);
 
         refreshControlsFromSelection();
         updateStatus();
