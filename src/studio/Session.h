@@ -49,10 +49,17 @@ namespace rrs
         bool fullChains = false;
     };
 
+    namespace mixrecipe
+    {
+        struct Recipe;
+    }
+
     namespace plugintransfer
     {
         struct PluginSelector;
         struct ScopeAddress;
+        struct PluginSettings;
+        struct TransferReport;
     }
 
     /** The application session: one `Edit` with 1..N audio tracks. */
@@ -441,7 +448,8 @@ namespace rrs
                                           const std::vector<int>& targetMarkerIds,
                                           const plugintransfer::PluginSelector& selector,
                                           juce::String& error,
-                                          juce::StringArray* warnings = nullptr);
+                                          juce::StringArray* warnings = nullptr,
+                                          plugintransfer::TransferReport* report = nullptr);
 
         /** P1-5: copies the selected scope's whole chain (builtin + external) from
             `sourceMarkerId`'s scene (or the CURRENT mix when < 0) into the target
@@ -450,7 +458,8 @@ namespace rrs
                                  const std::vector<int>& targetMarkerIds,
                                  const plugintransfer::ScopeAddress& scope,
                                  juce::String& error,
-                                 juce::StringArray* warnings = nullptr);
+                                 juce::StringArray* warnings = nullptr,
+                                 plugintransfer::TransferReport* report = nullptr);
 
         /** P1-5: applies extracted plugin settings to a LIVE target track (cross-track
             copy): matching builtin type / external vendor+name on `targetTrackIndex`,
@@ -473,6 +482,48 @@ namespace rrs
                                 int targetTrackIndex, juce::String& error,
                                 juce::StringArray* warnings = nullptr,
                                 bool persist = true);
+
+        /** P3-3: the same live track applies from a previously captured recipe
+            snapshot (in-process clipboard). The source snapshot is parsed with the
+            strict parser and never re-read from the live mix. */
+        bool applyPluginSettingsRecipeToTrack (const juce::String& sourceRecipeJson,
+                                               const plugintransfer::PluginSelector& selector,
+                                               int targetTrackIndex, juce::String& error,
+                                               juce::StringArray* warnings = nullptr,
+                                               bool persist = true);
+
+        /** P3-3: replaces the live target track's chain from a captured recipe
+            snapshot and source scope (exact v3 chains). */
+        bool applyChainRecipeToTrack (const juce::String& sourceRecipeJson,
+                                      const plugintransfer::ScopeAddress& sourceScope,
+                                      int targetTrackIndex, juce::String& error,
+                                      juce::StringArray* warnings = nullptr,
+                                      bool persist = true);
+
+        /** P3-3: applies plugin settings from a captured recipe snapshot to the
+            matching plugin of the live TARGET SCOPE (track / clip / master / bus
+            return track). One undo transaction + one save when `persist` is true;
+            `optional` on the target is preserved; mismatch/error leaves the target
+            untouched. */
+        bool applyPluginSettingsRecipeToScope (const juce::String& sourceRecipeJson,
+                                               const plugintransfer::PluginSelector& selector,
+                                               const plugintransfer::ScopeAddress& targetScope,
+                                               juce::String& error,
+                                               juce::StringArray* warnings = nullptr,
+                                               bool persist = true);
+
+        /** P3-3: replaces the live target scope's chain with the source scope's exact
+            chain from a captured recipe snapshot (clip limit 5, master limit 16 and
+            protected system inserts are respected; bus targets its return track). */
+        bool applyChainRecipeToScope (const juce::String& sourceRecipeJson,
+                                      const plugintransfer::ScopeAddress& sourceScope,
+                                      const plugintransfer::ScopeAddress& targetScope,
+                                      juce::String& error,
+                                      juce::StringArray* warnings = nullptr,
+                                      bool persist = true);
+
+        /** All stored region scene recipe JSONs, keyed by marker id (one map read). */
+        std::map<int, juce::String> getMixSceneRecipes() const;
 
         /** Removes the region's scene (one undo transaction) and deletes its audit
             file. Clearing a region that has no scene succeeds as a no-op. */
@@ -1449,6 +1500,8 @@ namespace rrs
             juce::String format;
             /** v3 (P1-4): engine `Plugin::isEnabled()` — false = bypassed. */
             bool enabled = true;
+            /** True for instrument/synth plugins (never matched by effect-settings transfer). */
+            bool isInstrument = false;
         };
 
         std::vector<PluginIdentity> getTrackPlugins (int trackIndex) const;
@@ -2761,6 +2814,36 @@ namespace rrs
         juce::String markerAuditSignature() const;
 
         /** Mix scenes storage helpers (see the public per-region mix scenes block). */
+        bool applyPluginSettingsFromRecipe (const mixrecipe::Recipe& sourceRecipe,
+                                            const plugintransfer::PluginSelector& selector,
+                                            int targetTrackIndex, juce::String& error,
+                                            juce::StringArray* warnings, bool persist);
+        bool applyChainFromRecipe (const mixrecipe::Recipe& sourceRecipe,
+                                   const plugintransfer::ScopeAddress& sourceScope,
+                                   int targetTrackIndex, juce::String& error,
+                                   juce::StringArray* warnings, bool persist);
+        bool applyPluginSettingsToTrackCore (const plugintransfer::PluginSettings& settings,
+                                             const plugintransfer::PluginSelector& selector,
+                                             int targetTrackIndex, juce::String& error,
+                                             juce::StringArray* warnings, bool persist);
+        bool applyPluginSettingsToClip (const mixrecipe::Recipe& sourceRecipe,
+                                        const plugintransfer::PluginSelector& selector,
+                                        int targetTrackIndex, const juce::String& targetClipId,
+                                        juce::String& error, juce::StringArray* warnings,
+                                        bool persist);
+        bool applyPluginSettingsToMaster (const mixrecipe::Recipe& sourceRecipe,
+                                          const plugintransfer::PluginSelector& selector,
+                                          juce::String& error, juce::StringArray* warnings,
+                                          bool persist);
+        bool applyChainToClip (const mixrecipe::Recipe& sourceRecipe,
+                               const plugintransfer::ScopeAddress& sourceScope,
+                               int targetTrackIndex, const juce::String& targetClipId,
+                               juce::String& error, juce::StringArray* warnings, bool persist);
+        bool applyChainToMaster (const mixrecipe::Recipe& sourceRecipe,
+                                 const plugintransfer::ScopeAddress& sourceScope,
+                                 juce::String& error, juce::StringArray* warnings, bool persist);
+        bool resolveBusReturnTrack (const juce::String& busName, int& returnTrackIndex,
+                                    juce::String& error) const;
         std::map<int, juce::String> readMixScenesMap() const;
         void storeMixScenesMap (const std::map<int, juce::String>&, const juce::String& transactionName,
                                 bool beginTransaction = true);

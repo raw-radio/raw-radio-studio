@@ -36,6 +36,7 @@
 #include <memory>
 #include <vector>
 
+#include "studio/PluginSettingsTransfer.h"
 #include "studio/StemsExport.h"
 #include "ui/BrandButton.h"
 #include "ui/MarkerListModel.h"
@@ -109,6 +110,18 @@ namespace rrs
         void pasteSceneToRegion (int markerId);
         void pasteSceneToGroup (int markerId);
 
+        /** P3-3: apply plugin settings / a chain to the target regions' scenes (one
+            undo transaction; targets without a scene are skipped with a warning, no
+            scene is created implicitly). Exposed for dialogs and headless tests. */
+        void applyPluginSettingsToRegions (int sourceMarkerId,
+                                           const plugintransfer::PluginSelector& selector,
+                                           const std::vector<int>& targetMarkerIds,
+                                           const juce::StringArray* captureWarnings = nullptr);
+        void applyChainToRegions (int sourceMarkerId,
+                                  const plugintransfer::ScopeAddress& scope,
+                                  const std::vector<int>& targetMarkerIds,
+                                  const juce::StringArray* captureWarnings = nullptr);
+
         /** Asks the OWNER whether a render may start: another export (a full session
             export, a stems batch) may already own the Edit, and two `EditRenderer`s on
             one Edit would share the in-process plugins. The panel never guesses - it
@@ -131,6 +144,7 @@ namespace rrs
             only DISPLAYS the toggle and the active-region badge; the controller (owned
             by MainComponent) answers and acts. */
         std::function<bool()> sceneModeProvider;
+        std::function<bool()> sceneRestoredProvider;
         std::function<void (bool)> onSceneModeToggled;
         std::function<int()> activeRegionProvider;
         /** A REGION row was clicked: the owner switches the live scene when enabled. */
@@ -190,6 +204,12 @@ namespace rrs
         /** Pulls the toggle + active-row highlight from the providers (cheap; called
             on the panel's timer tick and after a rebuild). */
         void syncSceneUi();
+        /** P3-3 region-menu dialog actions (message thread). */
+        void applyPluginSettingsToSameGroupFromRegion (int sourceMarkerId);
+        void applyChainToSelectedRegionsFromRegion (int sourceMarkerId);
+        bool markerIsRegion (int markerId) const;
+        void reportWithWarnings (const juce::String& message,
+                                 const juce::StringArray& warnings);
         /** True while a row's inline editor has the keyboard focus. */
         bool inlineEditActive() const;
         int indexOfRow (int markerId) const;
@@ -217,6 +237,7 @@ namespace rrs
         juce::Label statusLabel;
         juce::ToggleButton scenesToggle { tr (TextKey::Marker_ScenesToggle) };
         bool showedSceneMode = false;
+        bool showedSceneRestored = false;
         int showedActiveRegion = 0;
         BrandButton addMarkerButton { tr (TextKey::Marker_AddMarkerButton), BrandButton::Style::Primary };
         BrandButton makeRegionButton { tr (TextKey::Marker_MakeRegionButton) };

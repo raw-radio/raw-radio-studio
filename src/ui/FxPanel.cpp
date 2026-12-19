@@ -7,6 +7,8 @@
 #include "studio/BuiltinEffects.h"
 #include "ui/EffectGuidance.h"
 #include "ui/OverlayWindowGeometry.h"
+#include "ui/PluginTransferDialogs.h"
+#include "ui/PluginTransferUiModel.h"
 #include "ui/UiText.h"
 
 #include <algorithm>
@@ -712,6 +714,8 @@ namespace rrs
 
         for (auto* b : { &trackChip, &clipChip, &masterChip, &addBuiltinButton, &addPluginButton,
                          &bypassButton, &moveUpButton, &moveDownButton, &removeButton, &closeButton,
+                         &copySettingsButton, &pasteSettingsButton, &copyChainButton,
+                         &pasteChainButton, &trackTransferButton,
                          &openInWindowButton, &bringToFrontButton, &embedButton, &retryButton })
             b->setWantsKeyboardFocus (false);
 
@@ -726,6 +730,21 @@ namespace rrs
         bringToFrontButton.onClick = [this] { bringToFrontSelected(); };
         embedButton.onClick = [this] { embedSelected(); };
         retryButton.onClick = [this] { retryEditor(); };
+        copySettingsButton.onClick = [this] { copySelectedSettings(); };
+        pasteSettingsButton.onClick = [this] { pasteSettingsToCurrentScope(); };
+        copyChainButton.onClick = [this] { copyCurrentChain(); };
+        pasteChainButton.onClick = [this] { pasteChainToCurrentScope(); };
+        trackTransferButton.onClick = [this] { showTrackTransferMenu(); };
+
+        for (auto* b : { &copySettingsButton, &pasteSettingsButton, &copyChainButton,
+                         &pasteChainButton, &trackTransferButton })
+            b->setLabelFont (brand::uiMedium (12.0f));
+
+        copySettingsButton.setTooltip (tr (TextKey::Fx_CopySettings));
+        pasteSettingsButton.setTooltip (tr (TextKey::Fx_PasteSettings));
+        copyChainButton.setTooltip (tr (TextKey::Fx_CopyChain));
+        pasteChainButton.setTooltip (tr (TextKey::Fx_PasteChain));
+        trackTransferButton.setTooltip (tr (TextKey::Fx_TrackTransferMenu));
 
         statusLabel.setFont (brand::uiRegular (12.0f));
         statusLabel.setColour (juce::Label::textColourId, brand::textSecondary);
@@ -760,6 +779,11 @@ namespace rrs
         addChildComponent (moveDownButton);
         addAndMakeVisible (removeButton);
         addAndMakeVisible (closeButton);
+        addAndMakeVisible (copySettingsButton);
+        addAndMakeVisible (pasteSettingsButton);
+        addAndMakeVisible (copyChainButton);
+        addAndMakeVisible (pasteChainButton);
+        addAndMakeVisible (trackTransferButton);
         addAndMakeVisible (statusLabel);
         addChildComponent (openInWindowButton);
         addChildComponent (bringToFrontButton);
@@ -885,6 +909,28 @@ namespace rrs
 
     bool FxPanel::pollNeedsRefresh()
     {
+        const bool hasEdit = session.getEdit() != nullptr;
+        const bool hasTrack = hasEdit && trackIndex >= 0
+                              && trackIndex < session.getNumAudioTracks();
+        const bool hasSource = hasEdit
+                               && (source == fxwin::Source::Master || hasTrack);
+
+        if (hasSource && sceneModeProvider != nullptr)
+        {
+            const bool modeNow = sceneModeProvider();
+            const int activeNow = modeNow && activeRegionProvider != nullptr
+                                      ? activeRegionProvider()
+                                      : 0;
+
+            if (! sceneBadgeCache.built || sceneBadgeCache.mode != modeNow
+                || sceneBadgeCache.regionId != activeNow || lastSceneModeForChip != modeNow)
+                return true;
+
+            if (sceneRestoredProvider != nullptr
+                && sceneRestoredProvider() != lastSceneRestoredForChip)
+                return true;
+        }
+
         if (source == fxwin::Source::Clip && trackIndex >= 0)
         {
             if (clipId.isNotEmpty())
@@ -1132,13 +1178,28 @@ namespace rrs
                                           juce::jmax (0, badgeRect.getX() - 6 - bypassWidth),
                                           (height - 14) / 2, bypassWidth, 14);
 
+        const auto sceneKind = row < (int) sceneBadgeKinds.size()
+                                   ? sceneBadgeKinds[(size_t) row]
+                                   : scenebadge::Kind::none;
+        const auto sceneLabel = scenebadge::label (sceneKind);
+        auto rightEdge = entry.enabled ? badgeRect.getX() : bypassRect.getX();
+        juce::Rectangle<int> sceneRect;
+
+        if (sceneLabel.isNotEmpty())
+        {
+            const auto sceneWidth = juce::GlyphArrangement::getStringWidthInt (badgeFont,
+                                                                               sceneLabel) + 12;
+            sceneRect = juce::Rectangle<int> (juce::jmax (0, rightEdge - 6 - sceneWidth),
+                                              (height - 14) / 2, sceneWidth, 14);
+            rightEdge = sceneRect.getX();
+        }
+
         g.setFont (brand::uiMedium (10.0f));
         g.setColour (entry.missing ? brand::warning : brand::textTertiary);
         g.drawText (juce::String (row + 1), 8, 0, 16, height, juce::Justification::centredLeft,
                     false);
 
         const auto labelX = 26;
-        const auto rightEdge = entry.enabled ? badgeRect.getX() : bypassRect.getX();
         const auto labelWidth = juce::jmax (0, rightEdge - 6 - labelX);
         g.setColour (entry.missing ? brand::warning
                                    : (! entry.enabled
@@ -1163,6 +1224,29 @@ namespace rrs
         g.setColour (entry.missing ? brand::warning : brand::textSecondary);
         g.setFont (badgeFont);
         g.drawText (entry.badge, badgeRect, juce::Justification::centred, true);
+
+        if (sceneLabel.isNotEmpty())
+        {
+            juce::Colour background = brand::bgElevated;
+            juce::Colour sceneColour = brand::textSecondary;
+
+            if (sceneKind == scenebadge::Kind::missingInScene)
+            {
+                background = brand::warning.withAlpha (0.22f);
+                sceneColour = brand::warning;
+            }
+            else if (sceneKind == scenebadge::Kind::addedByThisScene)
+            {
+                background = brand::accentMuted;
+                sceneColour = rowIsSelected ? brand::textPrimary : brand::accent;
+            }
+
+            g.setColour (background);
+            g.fillRoundedRectangle (sceneRect.toFloat(), 3.0f);
+            g.setColour (sceneColour);
+            g.setFont (badgeFont);
+            g.drawFittedText (sceneLabel, sceneRect, juce::Justification::centred, 1);
+        }
     }
 
     void FxPanel::selectedRowsChanged (int lastRowSelected)
@@ -1608,6 +1692,656 @@ namespace rrs
     }
 
     //==============================================================================
+    // P3-3: in-process plugin settings / chain transfer
+    bool FxPanel::captureCurrentRecipe (juce::String& outJson, juce::String& error,
+                                        juce::StringArray* warnings) const
+    {
+        CaptureOptions options;
+        options.fullChains = true;
+        return session.captureMixStateAsRecipeJson (outJson, error, warnings, options);
+    }
+
+    plugintransfer::ScopeAddress FxPanel::currentScopeAddress() const
+    {
+        if (source == fxwin::Source::Master)
+            return plugintransfer::ScopeAddress::forMaster();
+
+        if (source == fxwin::Source::Clip)
+            return plugintransfer::ScopeAddress::forClip (trackIndex + 1, clipId);
+
+        if (trackIndex >= 0 && trackIndex < session.getNumAudioTracks()
+            && session.isCueReturnTrack (trackIndex))
+        {
+            for (int i = 0; i < session.getNumCueMixes(); ++i)
+            {
+                const auto info = session.getCueMix (i);
+
+                if (info.returnTrackIndex == trackIndex && info.name.isNotEmpty())
+                    return plugintransfer::ScopeAddress::forBus (info.name);
+            }
+        }
+
+        return plugintransfer::ScopeAddress::forTrack (trackIndex + 1);
+    }
+
+    juce::String FxPanel::currentScopeDisplayLabel() const
+    {
+        const auto scope = currentScopeAddress();
+
+        if (source == fxwin::Source::Master)
+            return tr (TextKey::Transfer_ScopeMaster);
+
+        if (scope.kind == plugintransfer::ScopeAddress::Kind::bus)
+            return transferui::scopeLabel (scope);
+
+        if (source == fxwin::Source::Clip && isClipResolved())
+            return tr (TextKey::Transfer_ScopeClip, { { "name", selectedClipName() } });
+
+        auto label = juce::String ("TRK ") + juce::String (trackIndex + 1);
+
+        if (trackIndex >= 0 && trackIndex < session.getNumAudioTracks())
+        {
+            const auto name = session.getTrackName (trackIndex);
+
+            if (name.isNotEmpty())
+                label << " " << name;
+        }
+
+        return label;
+    }
+
+    bool FxPanel::makeSelectedSelector (plugintransfer::PluginSelector& selector) const
+    {
+        const auto* entry = selectedEntry();
+
+        if (entry == nullptr || session.getEdit() == nullptr)
+            return false;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return false;
+
+        selector = {};
+        selector.scope = currentScopeAddress();
+        selector.builtin = entry->builtin;
+
+        if (entry->builtin)
+        {
+            selector.typeId = entry->typeId;
+        }
+        else
+        {
+            selector.vendor = entry->vendor;
+            selector.name = entry->name;
+            selector.ordinal = entry->index;
+        }
+
+        return true;
+    }
+
+    bool FxPanel::copySelectedSettings()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        auto reportError = [this] (const juce::String& error)
+        {
+            const auto message = transferui::copyFailedStatus (
+                error.isNotEmpty() ? error : juce::String (tr (TextKey::Fx_NoClipboard)));
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+
+            updateControls();
+            return false;
+        };
+
+        if (selectedEntry() == nullptr)
+            return reportError (tr (TextKey::Fx_NoClipboard));
+
+        if (selectedIsMissing())
+            return reportError (tr (TextKey::Fx_MissingTitle));
+
+        plugintransfer::PluginSelector selector;
+
+        if (! makeSelectedSelector (selector))
+            return reportError (tr (TextKey::Fx_NoClipboard));
+
+        const auto label = selectedEntry()->label;
+        juce::String recipeJson;
+        juce::String error;
+        juce::StringArray warnings;
+
+        if (! captureCurrentRecipe (recipeJson, error, &warnings))
+            return reportError (error);
+
+        if (! transferui::rememberSettings (recipeJson, session.getNumAudioTracks(), selector,
+                                           label, error))
+            return reportError (error);
+
+        setStatusWithWarnings (transferui::copiedSettingsStatus (label), warnings, false);
+        updateControls();
+        repaint();
+        return true;
+    }
+
+    bool FxPanel::copyCurrentChain()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        auto reportError = [this] (const juce::String& error)
+        {
+            const auto message = transferui::copyFailedStatus (
+                error.isNotEmpty() ? error : juce::String (tr (TextKey::Fx_NoClipboard)));
+            setStatus (message, true);
+
+            if (onNotice != nullptr)
+                onNotice (message, true);
+
+            updateControls();
+            return false;
+        };
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return reportError (tr (TextKey::Fx_NoClipboard));
+
+        if (source != fxwin::Source::Master
+            && (trackIndex < 0 || trackIndex >= session.getNumAudioTracks()))
+            return reportError (tr (TextKey::Fx_NoClipboard));
+
+        const auto scope = currentScopeAddress();
+        const auto label = currentScopeDisplayLabel();
+        juce::String recipeJson;
+        juce::String error;
+        juce::StringArray warnings;
+
+        if (! captureCurrentRecipe (recipeJson, error, &warnings))
+            return reportError (error);
+
+        if (! transferui::rememberChain (recipeJson, session.getNumAudioTracks(), scope, label,
+                                        error))
+            return reportError (error);
+
+        setStatusWithWarnings (transferui::copiedChainStatus (label), warnings, false);
+        updateControls();
+        repaint();
+        return true;
+    }
+
+    void FxPanel::setStatusWithWarnings (const juce::String& base,
+                                         const juce::StringArray& warnings, bool notifyHost)
+    {
+        const auto message = transferui::warningStatus (base, warnings);
+        setStatus (message, false);
+        statusLabel.setTooltip (warnings.isEmpty() ? juce::String()
+                                                   : transferui::warningsTooltip (warnings));
+
+        if (notifyHost && onNotice != nullptr)
+            onNotice (message, false);
+    }
+
+    void FxPanel::setErrorStatus (const juce::String& message, bool notifyHost)
+    {
+        setStatus (message, true);
+
+        if (notifyHost && onNotice != nullptr)
+            onNotice (message, true);
+    }
+
+    bool FxPanel::pasteSettingsToCurrentScope()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        const auto& clip = transferui::clipboard();
+
+        if (clip.kind != transferui::ClipboardKind::settings)
+        {
+            setErrorStatus (transferui::noClipboardStatus());
+            return false;
+        }
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                tr (TextKey::Fx_PanelNoAudioClips)));
+            return false;
+        }
+
+        if (source == fxwin::Source::Track
+            && (trackIndex < 0 || trackIndex >= session.getNumAudioTracks()))
+        {
+            setErrorStatus (transferui::pasteFailedStatus (tr (TextKey::Fx_PanelNoTrack)));
+            return false;
+        }
+
+        if (selectedIsMissing())
+        {
+            setErrorStatus (transferui::pasteFailedStatus (tr (TextKey::Fx_MissingTitle)));
+            return false;
+        }
+
+        juce::String error;
+        juce::StringArray warnings;
+        const bool ok = session.applyPluginSettingsRecipeToScope (
+            clip.recipeJson, clip.selector, currentScopeAddress(), error, &warnings, true);
+
+        if (! ok)
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                error.isNotEmpty() ? error : session.getLastError()));
+            refresh();
+            return false;
+        }
+
+        setStatusWithWarnings (transferui::pastedSettingsStatus (clip.label), warnings, true);
+        refresh();
+        return true;
+    }
+
+    bool FxPanel::pasteChainToCurrentScope()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        const auto& clip = transferui::clipboard();
+
+        if (clip.kind != transferui::ClipboardKind::chain)
+        {
+            setErrorStatus (transferui::noClipboardStatus());
+            return false;
+        }
+
+        if (source == fxwin::Source::Clip
+            && (! isClipResolved() || ! haveAudioClips))
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                tr (TextKey::Fx_PanelNoAudioClips)));
+            return false;
+        }
+
+        if (source == fxwin::Source::Track
+            && (trackIndex < 0 || trackIndex >= session.getNumAudioTracks()))
+        {
+            setErrorStatus (transferui::pasteFailedStatus (tr (TextKey::Fx_PanelNoTrack)));
+            return false;
+        }
+
+        juce::String error;
+        juce::StringArray warnings;
+        const bool ok = session.applyChainRecipeToScope (
+            clip.recipeJson, clip.scope, currentScopeAddress(), error, &warnings, true);
+
+        if (! ok)
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                error.isNotEmpty() ? error : session.getLastError()));
+            refresh();
+            return false;
+        }
+
+        setStatusWithWarnings (transferui::pastedChainStatus (clip.label), warnings, true);
+        refresh();
+        return true;
+    }
+
+    bool FxPanel::pasteSettingsToTrack (int targetTrackIndex)
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        const auto& clip = transferui::clipboard();
+
+        if (clip.kind != transferui::ClipboardKind::settings)
+        {
+            setErrorStatus (transferui::noClipboardStatus());
+            return false;
+        }
+
+        juce::String error;
+        juce::StringArray warnings;
+        const bool ok = session.applyPluginSettingsRecipeToTrack (
+            clip.recipeJson, clip.selector, targetTrackIndex, error, &warnings, true);
+
+        if (! ok)
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                error.isNotEmpty() ? error : session.getLastError()));
+            refresh();
+            return false;
+        }
+
+        setStatusWithWarnings (transferui::pastedSettingsStatus (clip.label), warnings, true);
+        refresh();
+        return true;
+    }
+
+    bool FxPanel::pasteChainToTrack (int targetTrackIndex)
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        const auto& clip = transferui::clipboard();
+
+        if (clip.kind != transferui::ClipboardKind::chain)
+        {
+            setErrorStatus (transferui::noClipboardStatus());
+            return false;
+        }
+
+        juce::String error;
+        juce::StringArray warnings;
+        const bool ok = session.applyChainRecipeToTrack (clip.recipeJson, clip.scope,
+                                                         targetTrackIndex, error, &warnings,
+                                                         true);
+
+        if (! ok)
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                error.isNotEmpty() ? error : session.getLastError()));
+            refresh();
+            return false;
+        }
+
+        setStatusWithWarnings (transferui::pastedChainStatus (clip.label), warnings, true);
+        refresh();
+        return true;
+    }
+
+    bool FxPanel::applySelectedSettingsToTrack (int targetTrackIndex)
+    {
+        if (locked || session.getEdit() == nullptr || selectedEntry() == nullptr)
+            return false;
+
+        if (selectedIsMissing())
+        {
+            setErrorStatus (transferui::pasteFailedStatus (tr (TextKey::Fx_MissingTitle)));
+            return false;
+        }
+
+        plugintransfer::PluginSelector selector;
+
+        if (! makeSelectedSelector (selector))
+            return false;
+
+        const auto label = selectedEntry()->label;
+        juce::String error;
+        juce::StringArray warnings;
+        const bool ok = session.applyPluginSettingsToTrack (0, selector, targetTrackIndex, error,
+                                                            &warnings, true);
+
+        if (! ok)
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                error.isNotEmpty() ? error : session.getLastError()));
+            refresh();
+            return false;
+        }
+
+        setStatusWithWarnings (transferui::pastedSettingsStatus (label), warnings, true);
+        refresh();
+        return true;
+    }
+
+    bool FxPanel::applyCurrentChainToTrack (int targetTrackIndex)
+    {
+        if (locked || session.getEdit() == nullptr)
+            return false;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return false;
+
+        const auto scope = currentScopeAddress();
+        const auto label = currentScopeDisplayLabel();
+        juce::String error;
+        juce::StringArray warnings;
+        const bool ok = session.applyChainToTrack (0, scope, targetTrackIndex, error, &warnings,
+                                                   true);
+
+        if (! ok)
+        {
+            setErrorStatus (transferui::pasteFailedStatus (
+                error.isNotEmpty() ? error : session.getLastError()));
+            refresh();
+            return false;
+        }
+
+        setStatusWithWarnings (transferui::pastedChainStatus (label), warnings, true);
+        refresh();
+        return true;
+    }
+
+    void FxPanel::chooseTargetTrack (const juce::String& title,
+                                     std::function<void (int trackIndex)> onPicked)
+    {
+        if (session.getEdit() == nullptr)
+            return;
+
+        juce::StringArray labels;
+        std::vector<int> trackIndices;
+        int initialIndex = -1;
+        int disabledIndex = -1;
+
+        for (int i = 0; i < session.getNumAudioTracks(); ++i)
+        {
+            if (session.isMidiTrack (i))
+                continue;
+
+            if (i == trackIndex)
+            {
+                if (source == fxwin::Source::Track)
+                    disabledIndex = (int) trackIndices.size();
+                else
+                    initialIndex = (int) trackIndices.size();
+            }
+
+            auto name = session.getTrackName (i);
+
+            if (name.isEmpty())
+                name = tr (TextKey::Common_Track);
+
+            labels.add (juce::String ("TRK ") + juce::String (i + 1) + " " + name);
+            trackIndices.push_back (i);
+        }
+
+        if (trackIndices.empty())
+        {
+            setErrorStatus (transferui::pasteFailedStatus (tr (TextKey::Transfer_NoTargetTrack)));
+            return;
+        }
+
+        if (disabledIndex >= 0)
+            initialIndex = -1;
+        else if (initialIndex < 0)
+            initialIndex = 0;
+
+        auto dialog = std::make_unique<TrackPickDialog> (title, labels, initialIndex,
+                                                         disabledIndex);
+        juce::Component::SafePointer<FxPanel> safe (this);
+        dialog->onAccept = [safe, trackIndices, onPicked] (int pickedIndex)
+        {
+            if (safe == nullptr || pickedIndex < 0
+                || pickedIndex >= (int) trackIndices.size() || onPicked == nullptr)
+                return;
+
+            onPicked (trackIndices[(size_t) pickedIndex]);
+        };
+
+        juce::DialogWindow::LaunchOptions options;
+        options.content.setOwned (dialog.release());
+        options.dialogTitle = title;
+        options.dialogBackgroundColour = brand::bgPanel;
+        options.componentToCentreAround = this;
+        options.useNativeTitleBar = true;
+        options.resizable = false;
+        options.escapeKeyTriggersCloseButton = true;
+        options.launchAsync();
+    }
+
+    void FxPanel::showTrackTransferMenu()
+    {
+        if (locked || session.getEdit() == nullptr)
+            return;
+
+        const bool hasSelected = selectedEntry() != nullptr && ! selectedIsMissing();
+        const bool hasChain = ! entries.empty()
+                              && ! (source == fxwin::Source::Clip && ! isClipResolved());
+        const auto& clip = transferui::clipboard();
+        const bool hasSettingsClip = clip.kind == transferui::ClipboardKind::settings;
+        const bool hasChainClip = clip.kind == transferui::ClipboardKind::chain;
+
+        juce::PopupMenu menu;
+        menu.addItem (1, tr (TextKey::Fx_ApplySettingsTrack), hasSelected);
+        menu.addItem (2, tr (TextKey::Fx_ApplyChainTrack), hasChain);
+        menu.addSeparator();
+        menu.addItem (3, tr (TextKey::Fx_PasteToTrack), hasSettingsClip);
+        menu.addItem (4, tr (TextKey::Fx_PasteChainToTrack), hasChainClip);
+
+        juce::Component::SafePointer<FxPanel> safe (this);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&trackTransferButton),
+                            [safe] (int result)
+                            {
+                                if (safe == nullptr || result == 0)
+                                    return;
+
+                                if (result == 1)
+                                    safe->chooseTargetTrack (
+                                        tr (TextKey::Fx_ApplySettingsTrack),
+                                        [safe] (int target)
+                                        {
+                                            if (safe != nullptr)
+                                                safe->applySelectedSettingsToTrack (target);
+                                        });
+                                else if (result == 2)
+                                    safe->chooseTargetTrack (
+                                        tr (TextKey::Fx_ApplyChainTrack),
+                                        [safe] (int target)
+                                        {
+                                            if (safe != nullptr)
+                                                safe->applyCurrentChainToTrack (target);
+                                        });
+                                else if (result == 3)
+                                    safe->chooseTargetTrack (
+                                        tr (TextKey::Fx_PasteToTrack),
+                                        [safe] (int target)
+                                        {
+                                            if (safe != nullptr)
+                                                safe->pasteSettingsToTrack (target);
+                                        });
+                                else if (result == 4)
+                                    safe->chooseTargetTrack (
+                                        tr (TextKey::Fx_PasteChainToTrack),
+                                        [safe] (int target)
+                                        {
+                                            if (safe != nullptr)
+                                                safe->pasteChainToTrack (target);
+                                        });
+                            });
+    }
+
+    //==============================================================================
+    // P3-4: per-plugin scene badges
+    void FxPanel::rebuildSceneBadges()
+    {
+        sceneBadgeKinds.assign (entries.size(), scenebadge::Kind::none);
+
+        const bool mode = sceneModeProvider != nullptr && sceneModeProvider();
+        const int regionId = mode && activeRegionProvider != nullptr ? activeRegionProvider() : 0;
+        const int serial = session.getSessionSerial();
+        const int revision = session.getMarkerRevision();
+        juce::String baseJsonNow;
+
+        if (mode && regionId > 0 && baseRecipeProvider != nullptr)
+            baseJsonNow = baseRecipeProvider();
+
+        auto& cache = sceneBadgeCache;
+        const bool needsRebuild = ! cache.built || cache.sessionSerial != serial
+                                  || cache.markerRevision != revision || cache.mode != mode
+                                  || cache.regionId != regionId
+                                  || cache.baseJsonKey != baseJsonNow;
+
+        if (needsRebuild)
+        {
+            cache = {};
+            cache.built = true;
+            cache.sessionSerial = serial;
+            cache.markerRevision = revision;
+            cache.mode = mode;
+            cache.regionId = regionId;
+            cache.baseJsonKey = baseJsonNow;
+
+            if (mode && regionId > 0 && session.getEdit() != nullptr)
+            {
+                // One read of the scene map (never getMixSceneRecipeJson per region).
+                const auto scenesMap = session.getMixSceneRecipes();
+                const auto activeIt = scenesMap.find (regionId);
+                juce::String parseError;
+
+                if (activeIt != scenesMap.end() && activeIt->second.isNotEmpty()
+                    && mixrecipe::parseScene (activeIt->second, session.getNumAudioTracks(),
+                                              cache.active, parseError))
+                {
+                    cache.hasActive = true;
+
+                    if (baseJsonNow.isNotEmpty()
+                        && mixrecipe::parseScene (baseJsonNow, session.getNumAudioTracks(),
+                                                  cache.base, parseError))
+                        cache.hasBase = true;
+
+                    for (auto& [markerId, json] : scenesMap)
+                    {
+                        if (markerId == regionId || json.isEmpty())
+                            continue;
+
+                        mixrecipe::Recipe other;
+
+                        if (mixrecipe::parseScene (json, session.getNumAudioTracks(), other,
+                                                   parseError))
+                            cache.others.push_back (std::move (other));
+                    }
+                }
+            }
+        }
+
+        if (! cache.mode || cache.regionId <= 0 || ! cache.hasActive || entries.empty())
+            return;
+
+        if (source == fxwin::Source::Clip && ! isClipResolved())
+            return;
+
+        const auto scope = currentScopeAddress();
+        const std::optional<bool> dirtyEdits = sceneDirtyProvider != nullptr
+                                                   ? std::optional<bool> (sceneDirtyProvider())
+                                                   : std::nullopt;
+        std::vector<const mixrecipe::Recipe*> others;
+
+        for (auto& other : cache.others)
+            others.push_back (&other);
+
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const auto& entry = entries[i];
+            scenebadge::ChainIdentity identity;
+            identity.builtin = entry.builtin;
+            identity.typeId = entry.typeId;
+            identity.vendor = entry.vendor;
+            identity.name = entry.name;
+            sceneBadgeKinds[i] = scenebadge::badgeFor (
+                cache.active, cache.hasBase ? &cache.base : nullptr, others, scope, identity,
+                dirtyEdits);
+        }
+    }
+
+    scenebadge::Kind FxPanel::selectedSceneBadgeKind() const
+    {
+        if (selectedRow < 0 || selectedRow >= (int) sceneBadgeKinds.size())
+            return scenebadge::Kind::none;
+
+        return sceneBadgeKinds[(size_t) selectedRow];
+    }
+
+    //==============================================================================
     fxwin::PanelInputs FxPanel::collectPanelInputs() const
     {
         const bool hasSession = session.getEdit() != nullptr;
@@ -1881,6 +2615,26 @@ namespace rrs
         {
             clipBox.setTooltip ({});
         }
+
+        const auto badgeKind = selectedSceneBadgeKind();
+        chainList.setTooltip (badgeKind == scenebadge::Kind::none
+                                  ? juce::String()
+                                  : scenebadge::tooltip (badgeKind));
+
+        copySettingsButton.setTooltip (selectedIsMissing() ? tr (TextKey::Fx_MissingTitle)
+                                                           : tr (TextKey::Fx_CopySettings));
+        pasteSettingsButton.setTooltip (
+            transferui::hasClipboard (transferui::ClipboardKind::settings)
+                ? (selectedIsMissing() ? tr (TextKey::Fx_MissingTitle)
+                                       : tr (TextKey::Fx_PasteSettings))
+                : tr (TextKey::Fx_NoClipboard));
+        copyChainButton.setTooltip (entries.empty() ? juce::String()
+                                                    : tr (TextKey::Fx_CopyChain));
+        pasteChainButton.setTooltip (
+            transferui::hasClipboard (transferui::ClipboardKind::chain)
+                ? tr (TextKey::Fx_PasteChain)
+                : tr (TextKey::Fx_NoClipboard));
+        trackTransferButton.setTooltip (tr (TextKey::Fx_TrackTransferMenu));
     }
 
     void FxPanel::updateControls()
@@ -1928,6 +2682,21 @@ namespace rrs
         const bool missing = selectedIsMissing();
         const bool windowOpen = isSelectedWindowOpen();
 
+        const bool clipReady = source != fxwin::Source::Clip
+                               || (isClipResolved() && haveAudioClips);
+        const bool hasSelectedPlugin = selected != nullptr && ! missing;
+
+        copySettingsButton.setEnabled (hasSource && ! locked && hasSelectedPlugin);
+        pasteSettingsButton.setEnabled (hasSource && ! locked && clipReady
+                                        && hasSelectedPlugin
+                                        && transferui::hasClipboard (
+                                            transferui::ClipboardKind::settings));
+        copyChainButton.setEnabled (hasSource && ! locked && clipReady && ! entries.empty());
+        pasteChainButton.setEnabled (hasSource && ! locked && clipReady
+                                     && transferui::hasClipboard (
+                                         transferui::ClipboardKind::chain));
+        trackTransferButton.setEnabled (hasSource && ! locked);
+
         openInWindowButton.setEnabled (
             fxwin::canOpenInWindow (external, missing, windowOpen, locked));
 
@@ -1943,6 +2712,7 @@ namespace rrs
         statusText = text;
         statusIsError = isError;
         statusLabel.setText (text, juce::dontSendNotification);
+        statusLabel.setTooltip ({});
         statusLabel.setColour (juce::Label::textColourId,
                                isError ? brand::errorText : brand::textSecondary);
     }
@@ -2596,6 +3366,11 @@ namespace rrs
             clipResolved = false;
             haveAudioClips = false;
             titleText = "FX";
+            sceneBadgeKinds.assign (entries.size(), scenebadge::Kind::none);
+            sceneBadgeCache = {};
+            lastSceneModeForChip = sceneModeProvider != nullptr && sceneModeProvider();
+            lastSceneRestoredForChip = sceneRestoredProvider != nullptr
+                                       && sceneRestoredProvider();
             chainList.updateContent();
             chainList.deselectAllRows();
             updateSelectionUi();
@@ -2721,6 +3496,10 @@ namespace rrs
 
         syncParametersForSelection();
         syncEditorForSelection();
+        lastSceneModeForChip = sceneModeProvider != nullptr && sceneModeProvider();
+        lastSceneRestoredForChip = sceneRestoredProvider != nullptr
+                                   && sceneRestoredProvider();
+        rebuildSceneBadges();
         updateSelectionUi();
         resized();
         repaint();
@@ -2734,9 +3513,49 @@ namespace rrs
         g.setColour (brand::border);
         g.drawRect (getLocalBounds(), 1);
 
+        auto titleArea = titleTextBounds;
+        sceneChipBounds = {};
+        rightSceneBadgeBounds = {};
+
+        if (lastSceneModeForChip && titleArea.getWidth() > 160)
+        {
+            const auto chipFont = brand::uiMedium (10.0f);
+            const auto sceneChipFont = brand::uiMedium (10.0f);
+            auto sceneChipText = tr (TextKey::Marker_SceneBadge);
+
+            if (lastSceneRestoredForChip)
+            {
+                auto restoredText = tr (TextKey::Marker_ScenesRestoredBadge);
+                const auto restoredWidth = juce::GlyphArrangement::getStringWidthInt (
+                                               sceneChipFont, restoredText)
+                                           + 16;
+                const auto restoredRect = titleArea.removeFromRight (restoredWidth)
+                                              .withSizeKeepingCentre (restoredWidth, 16);
+                g.setColour (brand::accentMuted);
+                g.fillRoundedRectangle (restoredRect.toFloat(), 3.0f);
+                g.setColour (brand::accent);
+                g.setFont (sceneChipFont);
+                g.drawFittedText (restoredText, restoredRect, juce::Justification::centred, 1);
+                titleArea.removeFromRight (6);
+            }
+
+            const auto sceneChipWidth = juce::GlyphArrangement::getStringWidthInt (
+                                            sceneChipFont, sceneChipText)
+                                        + 16;
+            const auto chipRect = titleArea.removeFromRight (sceneChipWidth)
+                                      .withSizeKeepingCentre (sceneChipWidth, 16);
+            sceneChipBounds = chipRect;
+            g.setColour (brand::bgElevated);
+            g.fillRoundedRectangle (chipRect.toFloat(), 3.0f);
+            g.setColour (brand::textSecondary);
+            g.setFont (chipFont);
+            g.drawFittedText (sceneChipText, chipRect, juce::Justification::centred, 1);
+            titleArea.removeFromRight (8);
+        }
+
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiSemiBold (16.0f));
-        g.drawText (titleText, titleTextBounds, juce::Justification::centredLeft, true);
+        g.drawText (titleText, titleArea, juce::Justification::centredLeft, true);
 
         const bool hasEdit = session.getEdit() != nullptr;
         const bool hasTrack = hasEdit && trackIndex >= 0
@@ -2790,8 +3609,17 @@ namespace rrs
             const auto badgeWidth = juce::GlyphArrangement::getStringWidthInt (badgeFont,
                                                                                entry->badge) + 20;
             const auto badgeHeight = 16;
+            const auto selectedSceneKind = selectedSceneBadgeKind();
+            const auto sceneText = scenebadge::label (selectedSceneKind);
+            const auto sceneWidth = sceneText.isEmpty()
+                                        ? 0
+                                        : juce::GlyphArrangement::getStringWidthInt (badgeFont,
+                                                                                     sceneText)
+                                              + 14;
+            const auto sceneSlot = sceneWidth > 0 ? sceneWidth + 6 : 0;
             const auto nameFont = brand::uiSemiBold (12.0f);
-            const auto maxNameWidth = juce::jmax (0, nameArea.getWidth() - badgeWidth - 8);
+            const auto maxNameWidth = juce::jmax (
+                0, nameArea.getWidth() - badgeWidth - sceneSlot - 8);
             const auto nameWidth = juce::jmin (maxNameWidth,
                                                juce::GlyphArrangement::getStringWidthInt (nameFont,
                                                                                           entry->label));
@@ -2801,7 +3629,7 @@ namespace rrs
             g.drawText (entry->label, nameArea.getX(), nameArea.getY(), maxNameWidth,
                         nameArea.getHeight(), juce::Justification::centredLeft, true);
 
-            const auto badgeX = juce::jmin (nameArea.getRight() - badgeWidth,
+            const auto badgeX = juce::jmin (nameArea.getRight() - badgeWidth - sceneSlot,
                                             nameArea.getX() + nameWidth + 8);
             const auto badgeRect = juce::Rectangle<int> (badgeX,
                                                          rightHeaderBounds.getCentreY()
@@ -2813,6 +3641,33 @@ namespace rrs
             g.setColour (entry->missing ? brand::warning : brand::textSecondary);
             g.setFont (badgeFont);
             g.drawText (entry->badge, badgeRect, juce::Justification::centred, true);
+
+            if (sceneWidth > 0)
+            {
+                const auto sceneRect = juce::Rectangle<int> (
+                    juce::jmin (nameArea.getRight() - sceneWidth, badgeRect.getRight() + 6),
+                    rightHeaderBounds.getCentreY() - badgeHeight / 2, sceneWidth, badgeHeight);
+                rightSceneBadgeBounds = sceneRect;
+                juce::Colour background = brand::bgElevated;
+                juce::Colour sceneColour = brand::textSecondary;
+
+                if (selectedSceneKind == scenebadge::Kind::missingInScene)
+                {
+                    background = brand::warning.withAlpha (0.22f);
+                    sceneColour = brand::warning;
+                }
+                else if (selectedSceneKind == scenebadge::Kind::addedByThisScene)
+                {
+                    background = brand::accentMuted;
+                    sceneColour = brand::accent;
+                }
+
+                g.setColour (background);
+                g.fillRoundedRectangle (sceneRect.toFloat(), 3.0f);
+                g.setColour (sceneColour);
+                g.setFont (badgeFont);
+                g.drawFittedText (sceneText, sceneRect, juce::Justification::centred, 1);
+            }
         }
 
         const auto footer = fxwin::footerText (state);
@@ -2961,9 +3816,10 @@ namespace rrs
         contentWholeBounds.removeFromBottom (fxwin::bottomZoneHeight);
         editorBlocker.setBounds (contentWholeBounds);
 
-        // Bottom zone: action row + status centred vertically in its 96 px.
+        // Bottom zone: two action rows + status centred vertically in its 124 px.
         {
-            const int rowsHeight = fxwin::actionRowHeight + 8 + fxwin::statusHeight;
+            const int rowsHeight = fxwin::actionRowHeight + 6 + fxwin::actionRowHeight + 8
+                                   + fxwin::statusHeight;
             const int topPad = juce::jmax (0, (bottom.getHeight() - rowsHeight) / 2);
             auto rows = bottom.withTrimmedTop (topPad);
 
@@ -2980,6 +3836,27 @@ namespace rrs
             closeButton.setBounds (row.removeFromRight (84).withSizeKeepingCentre (84, 28));
             row.removeFromRight (8);
             removeButton.setBounds (row.removeFromRight (92).withSizeKeepingCentre (92, 28));
+
+            rows.removeFromTop (6);
+            auto transferRow = rows.removeFromTop (fxwin::actionRowHeight);
+            auto transfer = transferRow;
+
+            auto placeTransfer = [&transfer] (BrandButton& button)
+            {
+                const int width = juce::jmin (button.getPreferredWidth(),
+                                              juce::jmax (0, transfer.getWidth()));
+                button.setBounds (transfer.removeFromLeft (width)
+                                      .withSizeKeepingCentre (width, 28));
+
+                if (transfer.getWidth() > 0)
+                    transfer.removeFromLeft (8);
+            };
+
+            placeTransfer (copySettingsButton);
+            placeTransfer (pasteSettingsButton);
+            placeTransfer (copyChainButton);
+            placeTransfer (pasteChainButton);
+            placeTransfer (trackTransferButton);
 
             rows.removeFromTop (8);
             statusBounds = rows.removeFromTop (fxwin::statusHeight);
@@ -3216,6 +4093,28 @@ namespace rrs
             return;
         }
 
+        const auto position = e.getPosition();
+
+        if (statusBounds.contains (position) && statusLabel.getTooltip().isNotEmpty())
+        {
+            setTooltip (statusLabel.getTooltip());
+        }
+        else if (lastSceneModeForChip && sceneChipBounds.contains (position))
+        {
+            setTooltip (tr (TextKey::Marker_SwitchScenesTooltip));
+        }
+        else if (! rightSceneBadgeBounds.isEmpty()
+                 && rightSceneBadgeBounds.contains (position))
+        {
+            const auto kind = selectedSceneBadgeKind();
+            setTooltip (kind == scenebadge::Kind::none ? juce::String()
+                                                       : scenebadge::tooltip (kind));
+        }
+        else
+        {
+            setTooltip ({});
+        }
+
         if (titleDragActive)
         {
             setMouseCursor (juce::MouseCursor::DraggingHandCursor);
@@ -3381,6 +4280,17 @@ namespace rrs
                                        row->getDefaultRaw() });
 
         return displayed;
+    }
+
+    std::vector<int> FxPanel::getSceneBadgeKindsForTest() const
+    {
+        std::vector<int> kinds;
+        kinds.reserve (sceneBadgeKinds.size());
+
+        for (auto kind : sceneBadgeKinds)
+            kinds.push_back ((int) kind);
+
+        return kinds;
     }
 #endif
 } // namespace rrs

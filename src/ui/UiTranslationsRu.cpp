@@ -837,6 +837,14 @@ namespace rrs::detail
             case TextKey::Marker_ApplyChainPickTrack: return "Применить цепь к треку";
             case TextKey::Fx_PasteToTrack: return "Вставить настройки в трек";
             case TextKey::Fx_PasteChainToTrack: return "Вставить цепь в трек";
+            case TextKey::Fx_TrackTransferMenu: return "В трек...";
+            case TextKey::Transfer_ScopeTrack: return "Трек {n}";
+            case TextKey::Transfer_ScopeBus: return "Шина {name}";
+            case TextKey::Transfer_ScopeMaster: return "Мастер";
+            case TextKey::Transfer_ScopeClip: return "Клип {name}";
+            case TextKey::Transfer_ChainCount: return "плагинов: {n}";
+            case TextKey::Transfer_NoTargetTrack: return "Нет целевого трека.";
+            case TextKey::Marker_ScenesRestoredBadge: return "сцены восстановлены";
         }
 
         return "";

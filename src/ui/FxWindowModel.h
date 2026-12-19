@@ -51,7 +51,7 @@ namespace rrs::fxwin
     constexpr int chainRowHeight = 24;
     constexpr int rightHeaderHeight = 32;
     constexpr int footerHeight = 22;
-    constexpr int bottomZoneHeight = 96;
+    constexpr int bottomZoneHeight = 124;
     constexpr int actionRowHeight = 28;
     constexpr int statusHeight = 22;
     constexpr int editorInset = 8;
@@ -252,6 +252,8 @@ namespace rrs::fxwin
         juce::String badge;
         juce::String format;    ///< hosted plugin format (empty for built-in)
         bool enabled = true;    ///< P1-4: false = bypassed (dimmed row)
+        juce::String vendor;    ///< external identity (empty for built-in)
+        juce::String name;      ///< external identity (empty for built-in)
     };
 
     /** Engine order: all built-ins first, then hosted plugins. */
@@ -280,6 +282,8 @@ namespace rrs::fxwin
             e.index = (int) entries.size() - (int) builtins.size();
             e.missing = x.missing;
             e.format = x.format;
+            e.vendor = x.vendor;
+            e.name = x.name;
             e.label = externalLabel (x.vendor, x.name);
             e.badge = externalBadge (x.format, x.missing);
             e.enabled = x.enabled;

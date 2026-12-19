@@ -5,6 +5,7 @@
 #include "studio/AppPaths.h"
 #include "studio/MixRecipeApply.h"
 #include "ui/MixFileModel.h"
+#include "ui/PluginTransferUiModel.h"
 #include "studio/ConcertRecordSetup.h"
 #include "ui/ConcertRecordDialog.h"
 #include "ui/RecordHudModel.h"
@@ -371,11 +372,21 @@ namespace rrs
 
         markerListPanel.sceneModeProvider = [this] { return sceneController.isSceneModeEnabled(); };
         markerListPanel.activeRegionProvider = [this] { return sceneController.getActiveRegionId(); };
+        markerListPanel.sceneRestoredProvider = [this] { return scenesFollowRegionsRestored; };
+
+        fxPanel.sceneModeProvider = [this] { return sceneController.isSceneModeEnabled(); };
+        fxPanel.activeRegionProvider = [this] { return sceneController.getActiveRegionId(); };
+        fxPanel.baseRecipeProvider = [this] { return sceneController.getBaseRecipeJson(); };
+        fxPanel.sceneRestoredProvider = [this] { return scenesFollowRegionsRestored; };
+        fxPanel.sceneDirtyProvider = [this] { return sceneController.hasUnsavedSceneEdits(); };
 
         markerListPanel.onSceneModeToggled = [this] (bool shouldEnable)
         {
             juce::String error;
             const bool ok = sceneController.setSceneModeEnabled (shouldEnable, error);
+
+            if (ok)
+                scenesFollowRegionsRestored = false;
 
             if (! ok && error.isNotEmpty())
                 showStatus (error, true);
@@ -397,6 +408,8 @@ namespace rrs
             }
 
             refreshTransportUi();
+            fxPanel.repaint();
+            markerListPanel.repaint();
             repaint();
         };
 
@@ -808,6 +821,7 @@ namespace rrs
 
     MainComponent::~MainComponent()
     {
+        rrs::transferui::clearClipboard();
         stopTimer();
         session.removeChangeListener (this);
 
@@ -1869,6 +1883,7 @@ namespace rrs
             if (self == nullptr)
                 return;
 
+            rrs::transferui::clearClipboard();
             self->session.close();
             self->sessionProvenanceTitle.clear();
             self->titleLabel.setText (tr (TextKey::Main_TitleNoSession), juce::dontSendNotification);
@@ -3001,6 +3016,9 @@ namespace rrs
 
     void MainComponent::onSessionOpened()
     {
+        // P3-3: the in-process FX clipboard is cleared on New / Open / session close.
+        rrs::transferui::clearClipboard();
+
         // A new/opened session has different tracks: drop any stale selection so
         // Remove track can never target a track index from the previous edit.
         selectClip (-1, -1);
@@ -3028,6 +3046,9 @@ namespace rrs
             {
                 sceneController.setSceneModeEnabled (false, sceneModeError);
             }
+
+            scenesFollowRegionsRestored = sceneController.isSceneModeEnabled()
+                                          && scenesFollowRegionsPreference;
 
             // P0-3: the stored preference follows the ACTUAL controller mode after the
             // restore attempt — a failed restore turns it OFF instead of leaving the

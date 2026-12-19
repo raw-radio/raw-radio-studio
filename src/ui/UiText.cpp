@@ -836,6 +836,14 @@ namespace rrs::detail
             case TextKey::Marker_ApplyChainPickTrack: return "Apply chain to track";
             case TextKey::Fx_PasteToTrack: return "Paste settings to track";
             case TextKey::Fx_PasteChainToTrack: return "Paste chain to track";
+            case TextKey::Fx_TrackTransferMenu: return "To track...";
+            case TextKey::Transfer_ScopeTrack: return "Track {n}";
+            case TextKey::Transfer_ScopeBus: return "Bus {name}";
+            case TextKey::Transfer_ScopeMaster: return "Master";
+            case TextKey::Transfer_ScopeClip: return "Clip {name}";
+            case TextKey::Transfer_ChainCount: return "{n} plugins";
+            case TextKey::Transfer_NoTargetTrack: return "No target track.";
+            case TextKey::Marker_ScenesRestoredBadge: return "scenes restored";
         }
 
         return "";

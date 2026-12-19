@@ -75,6 +75,7 @@
 #include "ui/UiLanguage.h"
 #include "ui/MixFileModel.h"
 #include "ui/SceneBadgeModel.h"
+#include "ui/PluginTransferUiModel.h"
 
 #include <vector>
 #include <array>
@@ -11896,4 +11897,302 @@ TEST_CASE ("scene badge model: presence decides added/other/missing labels (P3-4
 
     const ScopedUiLanguage ru (UiLanguage::Ru);
     CHECK (label (Kind::addedByThisScene) == uiText (TextKey::Fx_SceneBadgeAdded, UiLanguage::Ru));
+}
+
+TEST_CASE ("plugin transfer ui: clipboard snapshots, choices, targets and report strings (P3-3)")
+{
+    using namespace rrs::transferui;
+    using namespace rrs::mixrecipe;
+
+    clearClipboard();
+    CHECK (clipboard().kind == ClipboardKind::none);
+
+    const auto sourceJson = juce::String (R"({ "version": 3, "pluginsExact": true,
+        "plugins": [
+            { "trackIndex": 1, "builtin": "eq", "params": { "frequency": 120.0 } },
+            { "trackIndex": 1, "vendor": "RAW Radio", "name": "Hall", "ordinal": 0,
+              "state": "AQIDBA==", "enabled": false } ],
+        "buses": [ { "name": "Bus 1", "plugins": [ { "builtin": "delay" } ] } ],
+        "masterPlugins": [ { "vendor": "RAW Radio", "name": "Master Hall" } ],
+        "clipPlugins": [ { "trackIndex": 1, "clipId": "clip-1", "builtin": "lowpass" } ] })");
+
+    Recipe parsed;
+    juce::String error;
+    REQUIRE (parseScene (sourceJson, 2, parsed, error));
+    INFO (error.toStdString());
+
+    // Copy settings validates the selected plugin and stores the recipe snapshot.
+    rrs::plugintransfer::PluginSelector eqSelector;
+    eqSelector.scope = plugintransfer::ScopeAddress::forTrack (1);
+    eqSelector.builtin = true;
+    eqSelector.typeId = "eq";
+
+    CHECK (rememberSettings (sourceJson, 2, eqSelector, "4-band EQ", error));
+    CHECK (error.isEmpty());
+    CHECK (clipboard().kind == ClipboardKind::settings);
+    CHECK (clipboard().label == "4-band EQ");
+    CHECK (clipboard().recipeJson == sourceJson);
+    CHECK (clipboard().selector.typeId == "eq");
+
+    const auto savedClipboard = clipboard();
+    rrs::plugintransfer::PluginSelector missing = eqSelector;
+    missing.typeId = "reverb";
+    error.clear();
+    CHECK_FALSE (rememberSettings (sourceJson, 2, missing, "Reverb", error));
+    CHECK (error.contains ("not found"));
+    CHECK (clipboard().kind == ClipboardKind::settings);
+    CHECK (clipboard().recipeJson == savedClipboard.recipeJson);
+    CHECK (clipboard().selector.typeId == "eq");
+    CHECK (clipboard().label == savedClipboard.label);
+
+    rrs::plugintransfer::PluginSelector externalSelector;
+    externalSelector.scope = plugintransfer::ScopeAddress::forTrack (1);
+    externalSelector.builtin = false;
+    externalSelector.vendor = "RAW Radio";
+    externalSelector.name = "Hall";
+    externalSelector.ordinal = 0;
+    CHECK (rememberSettings (sourceJson, 2, externalSelector, "RAW Radio / Hall", error));
+    CHECK (clipboard().kind == ClipboardKind::settings);
+    CHECK_FALSE (clipboard().selector.builtin);
+
+    // Copy chain stores an exact snapshot; sparse recipes / empty scopes refuse.
+    CHECK (rememberChain (sourceJson, 2, plugintransfer::ScopeAddress::forTrack (1), "Track 1",
+                          error));
+    CHECK (clipboard().kind == ClipboardKind::chain);
+    CHECK (clipboard().scope.kind == plugintransfer::ScopeAddress::Kind::track);
+    CHECK (clipboard().scope.trackIndex == 1);
+    const auto chainClipboard = clipboard();
+
+    const auto sparseJson = juce::String (R"({ "version": 2, "plugins": [
+        { "trackIndex": 1, "builtin": "eq" } ] })");
+    error.clear();
+    CHECK_FALSE (rememberChain (sparseJson, 2, plugintransfer::ScopeAddress::forTrack (1),
+                                "Track 1", error));
+    CHECK (error.containsIgnoreCase ("sparse"));
+    CHECK (clipboard().kind == ClipboardKind::chain);
+    CHECK (clipboard().recipeJson == chainClipboard.recipeJson);
+
+    error.clear();
+    CHECK_FALSE (rememberChain (sourceJson, 2,
+                                plugintransfer::ScopeAddress::forTrack (2), "Track 2",
+                                error));
+    CHECK (error.isNotEmpty());
+    CHECK (clipboard().scope.trackIndex == 1);
+
+    // Source choices enumerate every scope of the recipe.
+    const auto settingsChoices = collectSettingsChoices (parsed, 7, "Origin");
+    REQUIRE (settingsChoices.size() == 5);
+    CHECK (settingsChoices[0].sourceMarkerId == 7);
+    CHECK (settingsChoices[0].selector.scope.kind
+           == plugintransfer::ScopeAddress::Kind::track);
+    CHECK (settingsChoices[0].selector.scope.trackIndex == 1);
+    CHECK (settingsChoices[0].selector.builtin);
+    CHECK (settingsChoices[0].selector.typeId == "eq");
+    CHECK (settingsChoices[0].label.contains ("Origin"));
+    CHECK_FALSE (settingsChoices[1].selector.builtin);
+    CHECK (settingsChoices[1].selector.ordinal == 0);
+    CHECK (settingsChoices[2].selector.scope.kind
+           == plugintransfer::ScopeAddress::Kind::bus);
+    CHECK (settingsChoices[2].selector.scope.busName == "Bus 1");
+    CHECK (settingsChoices[3].selector.scope.kind
+           == plugintransfer::ScopeAddress::Kind::master);
+    CHECK (settingsChoices[4].selector.scope.kind
+           == plugintransfer::ScopeAddress::Kind::clip);
+    CHECK (settingsChoices[4].selector.scope.clipId == "clip-1");
+
+    const auto chainChoices = collectChainChoices (parsed, 0, "");
+    REQUIRE (chainChoices.size() == 4);
+    CHECK (chainChoices[0].scope.kind == plugintransfer::ScopeAddress::Kind::track);
+    CHECK (chainChoices[0].scope.trackIndex == 1);
+    CHECK (chainChoices[0].label.contains ("2"));
+    CHECK (chainChoices[1].scope.kind == plugintransfer::ScopeAddress::Kind::bus);
+    CHECK (chainChoices[2].scope.kind == plugintransfer::ScopeAddress::Kind::master);
+    CHECK (chainChoices[3].scope.kind == plugintransfer::ScopeAddress::Kind::clip);
+
+    // Same-group targets use the region label prefix and skip scene-less regions.
+    const std::vector<SceneRegionInfo> regions {
+        { 1, "Song A - Intro", true }, { 2, "Song A - Verse", true },
+        { 3, "Song A - Solo", false }, { 4, "Song B - X", true },
+        { 5, "Standalone", true }
+    };
+    const auto targets = sameGroupTargets (regions, 1);
+    REQUIRE (targets.size() == 1);
+    CHECK (targets[0].markerId == 2);
+    CHECK (targets[0].label == "Song A - Verse");
+    CHECK (sameGroupTargets (regions, 5).empty());
+    CHECK (sameGroupTargets (regions, 2).size() == 1);
+    CHECK (sameGroupTargets (regions, 2)[0].markerId == 1);
+
+    const auto others = otherSceneRegions (regions, 1);
+    REQUIRE (others.size() == 3);
+    CHECK (others[0].markerId == 2);
+    CHECK (others[1].markerId == 4);
+    CHECK (others[2].markerId == 5);
+
+    // Status / report strings.
+    {
+        const ScopedUiLanguage en (UiLanguage::En);
+        CHECK (copiedSettingsStatus ("EQ").contains ("EQ"));
+        CHECK (copiedChainStatus ("Track 1").contains ("Track 1"));
+        CHECK (pastedSettingsStatus ("EQ").contains ("EQ"));
+        CHECK (pastedChainStatus ("Track 1").contains ("Track 1"));
+        CHECK (copyFailedStatus ("bad").contains ("bad"));
+        CHECK (pasteFailedStatus ("bad").contains ("bad"));
+        CHECK (noClipboardStatus().isNotEmpty());
+
+        const auto warnStatus = warningStatus ("base", { "warn", "two" });
+        CHECK (warnStatus.contains ("base"));
+        CHECK (warnStatus.contains (tr (TextKey::Marker_ApplySkipped, { { "n", "2" } })));
+        CHECK (warningStatus ("base", {}).contains ("base"));
+        CHECK (warningsTooltip ({ "warn", "two" }).contains ("warn"));
+        CHECK (warningsTooltip ({ "warn", "two" }).contains ("two"));
+        CHECK (statusSeparator().contains (" "));
+
+        SceneApplyResult result;
+        result.chain = false;
+        result.applied = 2;
+        result.skipped = 1;
+        result.warnings.add ("warning: one");
+        const auto message = sceneApplyStatus (result);
+        CHECK (message.contains ("2"));
+        CHECK (message.contains ("1"));
+        CHECK (message.contains ("warning: one"));
+        CHECK (message.contains (tr (TextKey::Marker_ApplySkipped, { { "n", "1" } })));
+
+        result.chain = true;
+        CHECK (sceneApplyStatus (result).contains ("2"));
+
+        result.ok = false;
+        result.error = "boom";
+        CHECK (sceneApplyStatus (result).contains ("boom"));
+        CHECK (dialogTitle().isNotEmpty());
+        CHECK (dialogHint().isNotEmpty());
+        CHECK (dialogEmpty().isNotEmpty());
+        CHECK (scopeLabel (plugintransfer::ScopeAddress::forTrack (3)).contains ("3"));
+        CHECK (scopeLabel (plugintransfer::ScopeAddress::forBus ("Bus 1")).contains ("Bus 1"));
+        CHECK (scopeLabel (plugintransfer::ScopeAddress::forMaster()).isNotEmpty());
+        CHECK (scopeLabel (plugintransfer::ScopeAddress::forClip (1, "c1")).contains ("c1"));
+
+        // Target preselection: same-group ticks all; selected-regions intersects the
+        // Markup selection when present, otherwise all.
+        const std::vector<TargetChoice> targetChoices { { 2, "A - B" }, { 4, "A - C" } };
+        const auto sameGroup = initialTargetSelection (targetChoices, 2, false);
+        CHECK (sameGroup == std::vector<bool> { true, true });
+        const auto noSelection = initialTargetSelection (targetChoices, 0, true);
+        CHECK (noSelection == std::vector<bool> { true, true });
+        const auto intersect = initialTargetSelection (targetChoices, 2, true);
+        CHECK (intersect == std::vector<bool> { true, false });
+        const auto noHit = initialTargetSelection (targetChoices, 99, true);
+        CHECK (noHit == std::vector<bool> { false, false });
+    }
+
+    {
+        const ScopedUiLanguage ru (UiLanguage::Ru);
+        CHECK (scopeLabel (plugintransfer::ScopeAddress::forTrack (1)).contains ("1"));
+        CHECK (chainChoiceLabel (plugintransfer::ScopeAddress::forMaster(), 2).contains ("2"));
+
+        // RU width budgets for the new P3-3/P3-4 controls (actual fonts).
+        const auto buttonFont = brand::uiMedium (12.0f);
+        const TextKey transferButtons[] = {
+            TextKey::Fx_CopySettings, TextKey::Fx_PasteSettings, TextKey::Fx_CopyChain,
+            TextKey::Fx_PasteChain, TextKey::Fx_TrackTransferMenu
+        };
+
+        for (auto key : transferButtons)
+        {
+            INFO (tr (key).toStdString());
+            CHECK (textWidth (buttonFont, tr (key)) + 24 <= 168);
+        }
+
+        const auto sceneBadgeFont = brand::uiMedium (10.0f);
+        const TextKey sceneBadges[] = {
+            TextKey::Fx_SceneBadgeAdded, TextKey::Fx_SceneBadgeOther,
+            TextKey::Fx_SceneBadgeMissing
+        };
+
+        for (auto key : sceneBadges)
+        {
+            INFO (tr (key).toStdString());
+            CHECK (textWidth (sceneBadgeFont, tr (key)) + 12 <= 68);
+        }
+    }
+
+    clearClipboard();
+}
+
+TEST_CASE ("scene badge model: live presence against active, base and other scenes (P3-4)")
+{
+    using namespace rrs::scenebadge;
+
+    auto parse = [] (const char* json)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String error;
+
+        if (! rrs::mixrecipe::parseScene (juce::String (json), 2, recipe, error))
+            return rrs::mixrecipe::Recipe {};
+
+        return recipe;
+    };
+
+    const auto active = parse (R"({ "version": 3, "plugins": [
+        { "trackIndex": 1, "builtin": "eq" },
+        { "trackIndex": 1, "builtin": "reverb" } ] })");
+    const auto base = parse (R"({ "version": 3, "plugins": [
+        { "trackIndex": 1, "builtin": "eq" } ] })");
+    const auto other = parse (R"({ "version": 3, "plugins": [
+        { "trackIndex": 1, "builtin": "delay" } ] })");
+    const auto other2 = parse (R"({ "version": 3, "plugins": [
+        { "trackIndex": 1, "vendor": "RAW Radio", "name": "Hall" } ] })");
+    REQUIRE (recipeHasBuiltin (active, plugintransfer::ScopeAddress::forTrack (1), "eq"));
+
+    const auto scope = plugintransfer::ScopeAddress::forTrack (1);
+    std::vector<const rrs::mixrecipe::Recipe*> others { &other, &other2 };
+
+    ChainIdentity eq { true, "eq", {}, {} };
+    ChainIdentity reverb { true, "reverb", {}, {} };
+    ChainIdentity delay { true, "delay", {}, {} };
+    ChainIdentity lowpass { true, "lowpass", {}, {} };
+    ChainIdentity hall { false, {}, "RAW Radio", "Hall" };
+
+    CHECK (badgeFor (active, &base, others, scope, eq) == Kind::none);
+    CHECK (badgeFor (active, &base, others, scope, reverb) == Kind::addedByThisScene);
+    CHECK (badgeFor (active, &base, others, scope, delay) == Kind::onlyInAnotherScene);
+    CHECK (badgeFor (active, &base, others, scope, lowpass) == Kind::missingInScene);
+    CHECK (badgeFor (active, &base, others, scope, hall) == Kind::onlyInAnotherScene);
+
+    // Without a base snapshot an entry present in the active scene is still
+    // reported as "this scene" (conservative fallback, never suppressed).
+    CHECK (badgeFor (active, nullptr, others, scope, reverb) == Kind::addedByThisScene);
+
+    // UX §8.3 dirty semantics: when the controller supplies dirty=false, even an
+    // active-scene entry without a base match is NOT "this scene"; dirty=true marks
+    // active-scene entries as "this scene" regardless of the base snapshot.
+    CHECK (badgeFor (active, &base, others, scope, eq, false) == Kind::none);
+    CHECK (badgeFor (active, &base, others, scope, eq, true) == Kind::addedByThisScene);
+    CHECK (badgeFor (active, &base, others, scope, reverb, false) == Kind::none);
+    CHECK (badgeFor (active, &base, others, scope, reverb, true) == Kind::addedByThisScene);
+    CHECK (badgeFor (active, &base, others, scope, delay, true) == Kind::onlyInAnotherScene);
+    CHECK (badgeFor (active, nullptr, others, scope, reverb, false) == Kind::none);
+
+    // Presence flags are exposed for callers that inspect them directly.
+    const auto presence = presenceFor (active, &base, others, scope, reverb);
+    CHECK (presence.inCurrentScene);
+    CHECK_FALSE (presence.inAnotherScene);
+    CHECK (presence.addedWhileSceneActive);
+
+    const auto missingPresence = presenceFor (active, &base, others, scope, delay);
+    CHECK_FALSE (missingPresence.inCurrentScene);
+    CHECK (missingPresence.inAnotherScene);
+    CHECK_FALSE (missingPresence.addedWhileSceneActive);
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (tooltip (Kind::none).isEmpty());
+    CHECK (tooltip (Kind::addedByThisScene) == label (Kind::addedByThisScene));
+    CHECK (tooltip (Kind::onlyInAnotherScene) == label (Kind::onlyInAnotherScene));
+    CHECK (tooltip (Kind::missingInScene) == label (Kind::missingInScene));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (label (Kind::missingInScene).contains ("сцене"));
+    CHECK (tooltip (Kind::missingInScene) == label (Kind::missingInScene));
 }

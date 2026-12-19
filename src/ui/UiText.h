@@ -832,7 +832,15 @@
     X(Marker_ApplySettingsPickTrack) \
     X(Marker_ApplyChainPickTrack) \
     X(Fx_PasteToTrack) \
-    X(Fx_PasteChainToTrack)
+    X(Fx_PasteChainToTrack) \
+    X(Fx_TrackTransferMenu) \
+    X(Transfer_ScopeTrack) \
+    X(Transfer_ScopeBus) \
+    X(Transfer_ScopeMaster) \
+    X(Transfer_ScopeClip) \
+    X(Transfer_ChainCount) \
+    X(Transfer_NoTargetTrack) \
+    X(Marker_ScenesRestoredBadge)
 
 namespace rrs
 {

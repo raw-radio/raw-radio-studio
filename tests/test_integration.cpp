@@ -89,6 +89,7 @@ int main (int argc, char** argv)
 #include "ui/UiLanguage.h"
 #include "ui/UiText.h"
 #include "ui/MixFileModel.h"
+#include "ui/PluginTransferUiModel.h"
 
 #include <array>
 #include <atomic>
@@ -27993,6 +27994,1028 @@ TEST_CASE ("master chain: loudness meter is inserted at open without undo and th
     CHECK (session.getMasterBuiltinPlugins().size() == userSlots);
     CHECK (session.getEdit()->getMasterPluginList().size() == 16);
 
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P3-3/P3-4 UI: region apply dialog model + panel report (one undo), FX window
+// clipboard cross-track paste, scene badges and apply warnings in the status.
+TEST_CASE ("plugin transfer ui: region apply dialog model and panel report is one undo (P3-3)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("transfer-ui-regions");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TransferUiRegions.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    REQUIRE (session.insertBuiltinPlugin (track, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (track, "delay", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+
+    for (auto& info : session.getBuiltinPluginParameters (track, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            paramId = info.paramID;
+            paramMin = info.minValue;
+            paramMax = info.maxValue;
+            break;
+        }
+
+    REQUIRE (paramId.isNotEmpty());
+    const float sourceValue = paramMin + 0.25f * (paramMax - paramMin);
+    const float oldValue = paramMin + 0.75f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (track, 0, paramId, sourceValue, error));
+
+    REQUIRE (session.addRegion (0.0, 0.1));
+    REQUIRE (session.addRegion (0.2, 0.3));
+    REQUIRE (session.addRegion (0.4, 0.5));
+    REQUIRE (session.addRegion (0.6, 0.7));
+    auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 4);
+    const int regionA = markers[0].markerId;
+    const int regionB = markers[1].markerId;
+    const int regionC = markers[2].markerId;
+    const int regionD = markers[3].markerId;
+    REQUIRE (session.setMarkerName (regionA, "Song A - Intro"));
+    REQUIRE (session.setMarkerName (regionB, "Song A - Verse"));
+    REQUIRE (session.setMarkerName (regionC, "Song A - Solo"));
+    REQUIRE (session.setMarkerName (regionD, "Other - X"));
+
+    rrs::CaptureOptions captureOptions;
+    captureOptions.fullChains = true;
+    juce::String sceneA;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneA, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+
+    // Target scene B: eq at oldValue + reverb (the chain to be replaced later).
+    REQUIRE (session.setBuiltinPluginParameter (track, 0, paramId, oldValue, error));
+    REQUIRE (session.removeBuiltinPlugin (track, 1, error));
+    REQUIRE (session.insertBuiltinPlugin (track, "reverb", error));
+    juce::String sceneB;
+    REQUIRE (session.captureMixStateAsRecipeJson (sceneB, error, nullptr, captureOptions));
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+    REQUIRE (session.setMixScene (regionD, sceneB, error));
+    // regionC has no scene.
+
+    // The pure dialog model finds the same-group target, excludes the source,
+    // scene-less region C and the other group D.
+    std::vector<rrs::transferui::SceneRegionInfo> regionInfos;
+
+    for (auto& info : session.getMixScenes())
+        regionInfos.push_back ({ info.markerId, info.label, info.hasScene });
+
+    const auto targets = rrs::transferui::sameGroupTargets (regionInfos, regionA);
+    REQUIRE (targets.size() == 1);
+    CHECK (targets[0].markerId == regionB);
+
+    rrs::mixrecipe::Recipe sourceRecipe;
+    REQUIRE (rrs::mixrecipe::parseScene (sceneA, session.getNumAudioTracks(), sourceRecipe,
+                                         error));
+    const auto choices = rrs::transferui::collectSettingsChoices (
+        sourceRecipe, regionA, "Song A - Intro");
+    REQUIRE (choices.size() == 2);
+    CHECK (choices[0].selector.builtin);
+    CHECK (choices[0].selector.typeId == "eq");
+    CHECK (choices[0].label.contains ("Song A - Intro"));
+
+    MarkerListPanel panel (session);
+    panel.setSize (MarkerListPanel::preferredWidth, MarkerListPanel::preferredHeight);
+    juce::String lastNotice;
+    bool lastWasError = false;
+    panel.setNoticeCallback ([&] (const juce::String& text, bool isError)
+                             {
+                                 lastNotice = text;
+                                 lastWasError = isError;
+                             });
+
+    const auto sceneBBefore = session.getMixSceneRecipeJson (regionB);
+    panel.applyPluginSettingsToRegions (regionA, choices[0].selector, { regionB });
+    INFO (lastNotice.toStdString());
+    CHECK_FALSE (lastWasError);
+    CHECK (lastNotice.contains ("Applied plugin settings to 1"));
+    CHECK (session.getMixSceneRecipeJson (regionB) != sceneBBefore);
+
+    auto targetRecipe = [&] ()
+    {
+        rrs::mixrecipe::Recipe parsed;
+        juce::String parseError;
+        REQUIRE (rrs::mixrecipe::parseScene (session.getMixSceneRecipeJson (regionB),
+                                             session.getNumAudioTracks(), parsed, parseError));
+        return parsed;
+    };
+
+    auto eqValue = [&] ()
+    {
+        const auto recipe = targetRecipe();
+
+        for (auto& entry : recipe.plugins)
+            if (entry.trackIndex == track + 1 && entry.plugin.builtin == "eq")
+                for (auto& [id, value] : entry.plugin.params)
+                    if (id == paramId)
+                        return (float) value;
+
+        return -999.0f;
+    };
+
+    CHECK (eqValue() == doctest::Approx (sourceValue).epsilon (0.001));
+
+    // ONE undo reverts the scene apply.
+    CHECK (session.getUndoDescription() == "Set region mix scenes");
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBBefore);
+
+    // Incompatible target (source has "delay", the target scene does not): reported
+    // as skipped/incompatible and the target scene is unchanged.
+    REQUIRE (choices.size() == 2);
+    CHECK (choices[1].selector.typeId == "delay");
+    const auto sceneBAfterUndo = session.getMixSceneRecipeJson (regionB);
+    panel.applyPluginSettingsToRegions (regionA, choices[1].selector, { regionB });
+    INFO (lastNotice.toStdString());
+    CHECK (lastNotice.contains ("skipped"));
+    CHECK_FALSE (lastWasError);
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBAfterUndo);
+
+    // A target without a scene is skipped with a warning and never created.
+    panel.applyPluginSettingsToRegions (regionA, choices[0].selector, { regionC });
+    INFO (lastNotice.toStdString());
+    CHECK (lastNotice.contains ("skipped"));
+    CHECK (session.getMixSceneRecipeJson (regionC).isEmpty());
+
+    // Chain apply: replaces the target scene chain with the exact source chain.
+    panel.applyChainToRegions (regionA,
+                               rrs::plugintransfer::ScopeAddress::forTrack (track + 1),
+                               { regionB });
+    INFO (lastNotice.toStdString());
+    CHECK_FALSE (lastWasError);
+    CHECK (lastNotice.contains ("Applied chain to 1"));
+    {
+        const auto recipe = targetRecipe();
+        CHECK (recipe.pluginsExact);
+        juce::StringArray types;
+
+        for (auto& entry : recipe.plugins)
+            if (entry.trackIndex == track + 1 && entry.plugin.isBuiltin())
+                types.add (entry.plugin.builtin);
+
+        CHECK (types == juce::StringArray { "eq", "delay" });
+
+        for (auto& entry : recipe.plugins)
+            CHECK (entry.plugin.builtin != "reverb");
+    }
+    CHECK (session.getUndoDescription() == "Set region mix scenes");
+    REQUIRE (session.undo());
+    CHECK (session.getMixSceneRecipeJson (regionB) == sceneBBefore);
+
+    // MixRecipeApply warnings (missing optional clip) reach the panel status.
+    const auto missingClipScene = juce::String (
+        "{ \"version\": 2, \"clipPlugins\": [ { \"trackIndex\": ")
+        + juce::String (track + 1)
+        + ", \"clipId\": \"gone-clip\", \"builtin\": \"lowpass\", \"optional\": true } ] }";
+    REQUIRE (session.setMixScene (regionC, missingClipScene, error));
+    panel.applySceneToRegion (regionC);
+    INFO (lastNotice.toStdString());
+    CHECK (lastNotice.containsIgnoreCase ("gone-clip"));
+    CHECK (lastNotice.containsIgnoreCase ("warning"));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer ui: FX clipboard cross-track settings/chain paste is one undo and warns (P3-3)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    rrs::transferui::clearClipboard();
+
+    auto dir = scratchDirectory ("transfer-ui-fx");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("TransferUiFx.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int targetTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int otherTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "delay", error));
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (otherTrack, "reverb", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+
+    for (auto& info : session.getBuiltinPluginParameters (sourceTrack, 0))
+        if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+        {
+            paramId = info.paramID;
+            paramMin = info.minValue;
+            paramMax = info.maxValue;
+            break;
+        }
+
+    REQUIRE (paramId.isNotEmpty());
+    const float sourceValue = paramMin + 0.3f * (paramMax - paramMin);
+    const float changedSourceValue = paramMin + 0.6f * (paramMax - paramMin);
+    const float targetOldValue = paramMin + 0.8f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+    REQUIRE (session.setBuiltinPluginParameter (targetTrack, 0, paramId, targetOldValue,
+                                                error));
+
+    auto paramValue = [&] (int trackIndex, int builtinIndex, const juce::String& id)
+    {
+        for (auto& info : session.getBuiltinPluginParameters (trackIndex, builtinIndex))
+            if (info.paramID == id)
+                return info.currentValue;
+
+        return -999.0f;
+    };
+
+    auto builtinTypes = [&] (int trackIndex)
+    {
+        juce::StringArray types;
+
+        for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
+            types.add (info.typeId);
+
+        return types;
+    };
+
+    PluginHost host (audio.engine());
+    FxPanel panel (session, host);
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    panel.setSize (FxPanel::preferredWidth, FxPanel::preferredHeight);
+
+    // Copy settings captures the CURRENT source value in a snapshot.
+    REQUIRE (panel.copySelectedSettings());
+    CHECK (panel.getStatusTextForTest().contains ("Copied plugin settings"));
+    CHECK (rrs::transferui::clipboard().kind
+           == rrs::transferui::ClipboardKind::settings);
+    const auto clipboardJsonBefore = rrs::transferui::clipboard().recipeJson;
+    REQUIRE (clipboardJsonBefore.isNotEmpty());
+
+    // Changing the source after Copy must not change what Paste applies.
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId,
+                                                changedSourceValue, error));
+    const auto savesBeforePaste = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    REQUIRE (panel.pasteSettingsToTrack (targetTrack));
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted plugin settings"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (paramValue (targetTrack, 0, paramId) == doctest::Approx (sourceValue)
+                                                        .epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforePaste + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin settings");
+    REQUIRE (session.undo());
+    CHECK (paramValue (targetTrack, 0, paramId) == doctest::Approx (targetOldValue)
+                                                        .epsilon (0.001));
+
+    // Incompatible target: warnings reach the status (never silent), no mutation.
+    const auto othersBefore = session.getTrackBuiltinPlugins (otherTrack);
+    const auto savesBeforeMismatch = session.getSaveInvocationCountForTest();
+    CHECK (panel.pasteSettingsToTrack (otherTrack));
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().containsIgnoreCase ("skipped"));
+    CHECK (panel.getStatusTextForTest().containsIgnoreCase ("incompatible"));
+    // M2: a successful operation with warnings is NOT an error colour / onNotice(true);
+    // the full warning list lives in the status tooltip.
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (panel.getStatusTooltipForTest().containsIgnoreCase ("no built-in"));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeMismatch);
+    CHECK (session.getTrackBuiltinPlugins (otherTrack).size() == othersBefore.size());
+
+    // Copy chain from the source track; paste replaces the target chain exactly.
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copyCurrentChain());
+    CHECK (panel.getStatusTextForTest().contains ("Copied chain"));
+    CHECK (rrs::transferui::clipboard().kind == rrs::transferui::ClipboardKind::chain);
+
+    panel.setTrack (targetTrack);
+    panel.refresh();
+    CHECK (builtinTypes (targetTrack) == juce::StringArray { "eq", "reverb" });
+    const auto savesBeforeChain = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteChainToTrack (targetTrack));
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted chain"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (builtinTypes (targetTrack) == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeChain + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin chain");
+    REQUIRE (session.undo());
+    CHECK (builtinTypes (targetTrack) == juce::StringArray { "eq", "reverb" });
+
+    // Nothing copied -> refusal is surfaced (no silent no-op).
+    rrs::transferui::clearClipboard();
+    CHECK_FALSE (panel.pasteSettingsToTrack (targetTrack));
+    CHECK (panel.getStatusTextForTest() == rrs::transferui::noClipboardStatus());
+
+    rrs::transferui::clearClipboard();
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("scene badges: FX panel draws this/other/missing per active scene and track (P3-4)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("scene-badge-fx");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SceneBadgeFx.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int trackA = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int trackB = session.getNumAudioTracks() - 1;
+    juce::String error;
+
+    // Live chains: trackA = eq, reverb, delay, lowpass; trackB = lowpass.
+    REQUIRE (session.insertBuiltinPlugin (trackA, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (trackA, "reverb", error));
+    REQUIRE (session.insertBuiltinPlugin (trackA, "delay", error));
+    REQUIRE (session.insertBuiltinPlugin (trackA, "lowpass", error));
+    REQUIRE (session.insertBuiltinPlugin (trackB, "lowpass", error));
+
+    REQUIRE (session.addRegion (0.0, 0.1));
+    REQUIRE (session.addRegion (0.2, 0.3));
+    auto markers = session.getMarkers();
+    REQUIRE (markers.size() == 2);
+    const int regionA = markers[0].markerId;
+    const int regionB = markers[1].markerId;
+
+    using Recipe = rrs::mixrecipe::Recipe;
+
+    auto buildRecipe = [&] (std::initializer_list<std::pair<int, juce::String>> plugins)
+    {
+        Recipe recipe;
+        recipe.version = 3;
+        recipe.pluginsExact = true;
+
+        for (auto& [trackIndex, type] : plugins)
+        {
+            rrs::mixrecipe::PluginRef ref;
+            ref.builtin = type;
+            recipe.plugins.push_back ({ trackIndex, ref });
+        }
+
+        return rrs::mixrecipe::toJson (recipe);
+    };
+
+    const auto sceneA = buildRecipe ({ { trackA + 1, "eq" }, { trackA + 1, "reverb" } });
+    auto sceneB = buildRecipe ({ { trackA + 1, "delay" } });
+    const auto baseJson = buildRecipe ({ { trackA + 1, "eq" }, { trackB + 1, "lowpass" } });
+    REQUIRE (session.setMixScene (regionA, sceneA, error));
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+
+    bool mode = true;
+    int activeRegion = regionA;
+    PluginHost host (audio.engine());
+    FxPanel panel (session, host);
+    panel.sceneModeProvider = [&] { return mode; };
+    panel.activeRegionProvider = [&] { return activeRegion; };
+    panel.baseRecipeProvider = [&] { return baseJson; };
+    panel.sceneRestoredProvider = [&] { return false; };
+    panel.resetForOpen();
+    panel.setTrack (trackA);
+    panel.refresh();
+    panel.setSize (FxPanel::preferredWidth, FxPanel::preferredHeight);
+
+    auto kinds = panel.getSceneBadgeKindsForTest();
+    REQUIRE (kinds.size() == 4);
+    // eq: in active + in base -> none; reverb: added by active scene -> this scene;
+    // delay: only in region B's scene -> other scene; lowpass: nowhere -> missing.
+    CHECK (kinds[0] == (int) rrs::scenebadge::Kind::none);
+    CHECK (kinds[1] == (int) rrs::scenebadge::Kind::addedByThisScene);
+    CHECK (kinds[2] == (int) rrs::scenebadge::Kind::onlyInAnotherScene);
+    CHECK (kinds[3] == (int) rrs::scenebadge::Kind::missingInScene);
+
+    // Switch the active scene to region B: the badges flip.
+    activeRegion = regionB;
+    panel.refresh();
+    kinds = panel.getSceneBadgeKindsForTest();
+    REQUIRE (kinds.size() == 4);
+    CHECK (kinds[0] == (int) rrs::scenebadge::Kind::onlyInAnotherScene);
+    CHECK (kinds[1] == (int) rrs::scenebadge::Kind::onlyInAnotherScene);
+    CHECK (kinds[2] == (int) rrs::scenebadge::Kind::addedByThisScene);
+    CHECK (kinds[3] == (int) rrs::scenebadge::Kind::missingInScene);
+
+    // Switch track: trackB's lowpass is missing in B's scene ...
+    panel.setTrack (trackB);
+    panel.refresh();
+    kinds = panel.getSceneBadgeKindsForTest();
+    REQUIRE (kinds.size() == 1);
+    CHECK (kinds[0] == (int) rrs::scenebadge::Kind::missingInScene);
+
+    // ... and becomes "in current scene and in base" after B's scene lists it.
+    sceneB = buildRecipe ({ { trackA + 1, "delay" }, { trackB + 1, "lowpass" } });
+    REQUIRE (session.setMixScene (regionB, sceneB, error));
+    panel.refresh();
+    kinds = panel.getSceneBadgeKindsForTest();
+    REQUIRE (kinds.size() == 1);
+    CHECK (kinds[0] == (int) rrs::scenebadge::Kind::none);
+
+    // Scene mode off: no scene badges at all.
+    mode = false;
+    panel.refresh();
+    kinds = panel.getSceneBadgeKindsForTest();
+    REQUIRE (kinds.size() == 1);
+    CHECK (kinds[0] == (int) rrs::scenebadge::Kind::none);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P3-3 review fixes (B1): live scope paste for Clip/Master, limits, invalid
+// inputs, missing-external no-mutation and persist=false.
+namespace
+{
+    juce::String firstAudioClipId (Session& session, int trackIndex)
+    {
+        for (auto& clip : session.getClips (trackIndex))
+            if (session.isAudioClip (trackIndex, clip.clipIndex))
+                return session.getClipId (trackIndex, clip.clipIndex);
+
+        return {};
+    }
+
+    juce::StringArray builtinTypeIds (const std::vector<Session::BuiltinPluginInfo>& infos)
+    {
+        juce::StringArray types;
+
+        for (auto& info : infos)
+            types.add (info.typeId);
+
+        return types;
+    }
+
+    juce::StringArray clipBuiltinTypeIds (Session& session, int trackIndex, int clipIndex)
+    {
+        return builtinTypeIds (session.getClipBuiltinPlugins (trackIndex, clipIndex));
+    }
+
+    float builtinParamValue (const std::vector<Session::BuiltinParameterInfo>& params,
+                             const juce::String& paramId)
+    {
+        for (auto& info : params)
+            if (info.paramID == paramId)
+                return info.currentValue;
+
+        return -999.0f;
+    }
+
+    bool findParamRange (const std::vector<Session::BuiltinParameterInfo>& params,
+                         juce::String& paramId, float& minValue, float& maxValue)
+    {
+        for (auto& info : params)
+            if (info.paramID.isNotEmpty() && info.maxValue > info.minValue)
+            {
+                paramId = info.paramID;
+                minValue = info.minValue;
+                maxValue = info.maxValue;
+                return true;
+            }
+
+        return false;
+    }
+}
+
+TEST_CASE ("plugin transfer ui: clip paste settings and chain stay in clip scope, limit 5, one undo (P3-3)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    rrs::transferui::clearClipboard();
+
+    auto dir = scratchDirectory ("transfer-ui-clip-scope");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ClipScope.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int targetTrack = session.getNumAudioTracks() - 1;
+
+    const auto targetClipId = firstAudioClipId (session, targetTrack);
+    REQUIRE (targetClipId.isNotEmpty());
+    const int targetClipIndex = session.findClipIndexById (targetTrack, targetClipId);
+    REQUIRE (targetClipIndex >= 0);
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "delay", error));
+    REQUIRE (session.insertBuiltinPlugin (targetTrack, "chorus", error));
+
+    REQUIRE (session.insertClipBuiltinPlugin (targetTrack, targetClipIndex, "eq", error));
+    REQUIRE (session.insertClipBuiltinPlugin (targetTrack, targetClipIndex, "reverb", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    REQUIRE (findParamRange (session.getBuiltinPluginParameters (sourceTrack, 0), paramId,
+                             paramMin, paramMax));
+    const float sourceValue = paramMin + 0.25f * (paramMax - paramMin);
+    const float oldValue = paramMin + 0.75f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+    REQUIRE (session.setClipBuiltinPluginParameter (targetTrack, targetClipIndex, 0, paramId,
+                                                    oldValue, error));
+
+    PluginHost host (audio.engine());
+    FxPanel panel (session, host);
+
+    // Copy the selected eq settings from the SOURCE TRACK.
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copySelectedSettings());
+    CHECK (rrs::transferui::clipboard().kind
+           == rrs::transferui::ClipboardKind::settings);
+
+    // Point the FX window at the TARGET CLIP scope.
+    panel.selectedClipIdProvider = [&] { return targetClipId; };
+    panel.resetForOpen();
+    panel.setTrack (targetTrack);
+    panel.selectSourceForTest (fxwin::Source::Clip);
+    panel.refresh();
+    REQUIRE (panel.getClipIdForTest() == targetClipId);
+
+    const auto savesBeforeSettings = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteSettingsToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted plugin settings"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (builtinParamValue (session.getClipBuiltinPluginParameters (targetTrack,
+                                                                      targetClipIndex, 0),
+                              paramId)
+           == doctest::Approx (sourceValue).epsilon (0.001));
+    // Wrong-scope regression: neither the target track's chain nor the source
+    // track's chain changed.
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (targetTrack))
+           == juce::StringArray { "chorus" });
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (sourceTrack))
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeSettings + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin settings");
+    REQUIRE (session.undo());
+    CHECK (builtinParamValue (session.getClipBuiltinPluginParameters (targetTrack,
+                                                                      targetClipIndex, 0),
+                              paramId)
+           == doctest::Approx (oldValue).epsilon (0.001));
+
+    // Copy the whole chain from the source track and paste it into the clip scope.
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copyCurrentChain());
+    CHECK (rrs::transferui::clipboard().kind == rrs::transferui::ClipboardKind::chain);
+
+    panel.resetForOpen();
+    panel.setTrack (targetTrack);
+    panel.selectSourceForTest (fxwin::Source::Clip);
+    panel.refresh();
+
+    const auto savesBeforeChain = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteChainToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted chain"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (clipBuiltinTypeIds (session, targetTrack, targetClipIndex)
+           == juce::StringArray { "eq", "delay" });
+    CHECK (builtinParamValue (session.getClipBuiltinPluginParameters (targetTrack,
+                                                                      targetClipIndex, 0),
+                              paramId)
+           == doctest::Approx (sourceValue).epsilon (0.001));
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (targetTrack))
+           == juce::StringArray { "chorus" });
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (sourceTrack))
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeChain + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin chain");
+    REQUIRE (session.undo());
+    CHECK (clipBuiltinTypeIds (session, targetTrack, targetClipIndex)
+           == juce::StringArray { "eq", "reverb" });
+
+    // Clip limit 5: a 6-plugin source chain is refused before any mutation.
+    rrs::mixrecipe::Recipe six;
+    six.version = 3;
+    six.pluginsExact = true;
+    const juce::StringArray sixTypes { "eq", "reverb", "delay", "chorus", "phaser",
+                                       "compressor" };
+
+    for (auto& type : sixTypes)
+    {
+        rrs::mixrecipe::PluginRef ref;
+        ref.builtin = type;
+        six.plugins.push_back ({ sourceTrack + 1, ref });
+    }
+
+    REQUIRE (rrs::transferui::rememberChain (
+        rrs::mixrecipe::toJson (six), session.getNumAudioTracks(),
+        rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1), "six", error));
+
+    panel.resetForOpen();
+    panel.setTrack (targetTrack);
+    panel.selectSourceForTest (fxwin::Source::Clip);
+    panel.refresh();
+
+    const auto savesBeforeLimit = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (panel.pasteChainToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusIsErrorForTest());
+    CHECK (panel.getStatusTextForTest().containsIgnoreCase ("limit"));
+    CHECK (clipBuiltinTypeIds (session, targetTrack, targetClipIndex)
+           == juce::StringArray { "eq", "reverb" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeLimit);
+
+    rrs::transferui::clearClipboard();
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer ui: master paste settings and chain keep system inserts, limit 16, one undo (P3-3)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    rrs::transferui::clearClipboard();
+
+    auto dir = scratchDirectory ("transfer-ui-master-scope");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MasterScope.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int otherTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "delay", error));
+    REQUIRE (session.insertBuiltinPlugin (otherTrack, "chorus", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    REQUIRE (findParamRange (session.getBuiltinPluginParameters (sourceTrack, 0), paramId,
+                             paramMin, paramMax));
+    const float sourceValue = paramMin + 0.25f * (paramMax - paramMin);
+    const float oldValue = paramMin + 0.75f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+    REQUIRE (session.setMasterBuiltinPluginParameter (0, paramId, oldValue, error));
+
+    const int limiterBefore = masterListCountType (session,
+                                                   rrs::MonitorLimiterPlugin::xmlTypeName);
+    const int loudnessBefore = masterListCountType (session,
+                                                    rrs::LoudnessMeterPlugin::xmlTypeName);
+
+    PluginHost host (audio.engine());
+    FxPanel panel (session, host);
+
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copySelectedSettings());
+
+    panel.openMaster();
+    panel.refresh();
+    const auto savesBeforeSettings = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteSettingsToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted plugin settings"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (builtinParamValue (session.getMasterBuiltinPluginParameters (0), paramId)
+           == doctest::Approx (sourceValue).epsilon (0.001));
+    CHECK (masterListCountType (session, rrs::MonitorLimiterPlugin::xmlTypeName) == limiterBefore);
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == loudnessBefore);
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (sourceTrack))
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeSettings + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin settings");
+    REQUIRE (session.undo());
+    CHECK (builtinParamValue (session.getMasterBuiltinPluginParameters (0), paramId)
+           == doctest::Approx (oldValue).epsilon (0.001));
+
+    // Chain paste into the master scope.
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copyCurrentChain());
+
+    panel.openMaster();
+    panel.refresh();
+    const auto savesBeforeChain = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteChainToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted chain"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (builtinTypeIds (session.getMasterBuiltinPlugins())
+           == juce::StringArray { "eq", "delay" });
+    CHECK (masterListCountType (session, rrs::MonitorLimiterPlugin::xmlTypeName) == limiterBefore);
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == loudnessBefore);
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (sourceTrack))
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeChain + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin chain");
+    REQUIRE (session.undo());
+    CHECK (builtinTypeIds (session.getMasterBuiltinPlugins()) == juce::StringArray { "eq" });
+
+    // Master limit: 16 user plugins plus the protected system inserts exceeds the
+    // budget and is refused without mutation.
+    rrs::mixrecipe::Recipe sixteen;
+    sixteen.version = 3;
+    sixteen.pluginsExact = true;
+
+    for (int i = 0; i < 16; ++i)
+    {
+        rrs::mixrecipe::PluginRef ref;
+        ref.builtin = "eq";
+        sixteen.plugins.push_back ({ sourceTrack + 1, ref });
+    }
+
+    REQUIRE (rrs::transferui::rememberChain (
+        rrs::mixrecipe::toJson (sixteen), session.getNumAudioTracks(),
+        rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1), "sixteen", error));
+
+    panel.openMaster();
+    panel.refresh();
+    const auto savesBeforeLimit = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (panel.pasteChainToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusIsErrorForTest());
+    CHECK (panel.getStatusTextForTest().containsIgnoreCase ("limit"));
+    CHECK (builtinTypeIds (session.getMasterBuiltinPlugins()) == juce::StringArray { "eq" });
+    CHECK (masterListCountType (session, rrs::MonitorLimiterPlugin::xmlTypeName) == limiterBefore);
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == loudnessBefore);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeLimit);
+
+    rrs::transferui::clearClipboard();
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer recipe scope: invalid input, missing external and persist=false (P3-3)")
+{
+    auto dir = scratchDirectory ("transfer-recipe-scope");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("ScopeValidation.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.importAudioFile (tone));
+    const int targetTrack = session.getNumAudioTracks() - 1;
+
+    const auto targetClipId = firstAudioClipId (session, targetTrack);
+    REQUIRE (targetClipId.isNotEmpty());
+    const int targetClipIndex = session.findClipIndexById (targetTrack, targetClipId);
+    REQUIRE (targetClipIndex >= 0);
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertClipBuiltinPlugin (targetTrack, targetClipIndex, "eq", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    REQUIRE (findParamRange (session.getBuiltinPluginParameters (sourceTrack, 0), paramId,
+                             paramMin, paramMax));
+    const float sourceValue = paramMin + 0.25f * (paramMax - paramMin);
+    const float oldValue = paramMin + 0.75f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+    REQUIRE (session.setClipBuiltinPluginParameter (targetTrack, targetClipIndex, 0, paramId,
+                                                    oldValue, error));
+    REQUIRE (session.setMasterBuiltinPluginParameter (0, paramId, oldValue, error));
+
+    rrs::mixrecipe::Recipe sourceRecipe;
+    sourceRecipe.version = 3;
+    sourceRecipe.pluginsExact = true;
+    rrs::mixrecipe::PluginRef sourceEq;
+    sourceEq.builtin = "eq";
+    sourceEq.params.emplace_back (paramId, (double) sourceValue);
+    sourceRecipe.plugins.push_back ({ sourceTrack + 1, sourceEq });
+    const auto sourceJson = rrs::mixrecipe::toJson (sourceRecipe);
+
+    rrs::plugintransfer::PluginSelector selector;
+    selector.scope = rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1);
+    selector.builtin = true;
+    selector.typeId = "eq";
+
+    const auto noMutate = [&] ()
+    {
+        return clipBuiltinTypeIds (session, targetTrack, targetClipIndex)
+                   == juce::StringArray { "eq" }
+               && builtinTypeIds (session.getMasterBuiltinPlugins())
+                      == juce::StringArray { "eq" };
+    };
+
+    const auto savesStart = session.getSaveInvocationCountForTest();
+    const auto bytesStart = session.getEditFile().loadFileAsString();
+
+    // Invalid JSON / invalid target scopes: false with a reason, nothing mutated.
+    error.clear();
+    CHECK_FALSE (session.applyPluginSettingsRecipeToScope (
+        "{bad json", selector,
+        rrs::plugintransfer::ScopeAddress::forClip (targetTrack + 1, targetClipId), error));
+    CHECK (error.isNotEmpty());
+    CHECK_FALSE (session.applyChainRecipeToScope (
+        "{bad json", rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forMaster(), error));
+    CHECK (error.isNotEmpty());
+
+    error.clear();
+    CHECK_FALSE (session.applyPluginSettingsRecipeToScope (
+        sourceJson, selector, rrs::plugintransfer::ScopeAddress::forTrack (99), error));
+    CHECK (error.contains ("target track"));
+    CHECK_FALSE (session.applyChainRecipeToScope (
+        sourceJson, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forTrack (99), error));
+    CHECK (error.contains ("target track"));
+
+    CHECK_FALSE (session.applyPluginSettingsRecipeToScope (
+        sourceJson, selector,
+        rrs::plugintransfer::ScopeAddress::forClip (targetTrack + 1, "missing-clip"), error));
+    CHECK (error.contains ("clip"));
+    CHECK_FALSE (session.applyChainRecipeToScope (
+        sourceJson, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forClip (targetTrack + 1, "missing-clip"), error));
+    CHECK (error.contains ("clip"));
+
+    CHECK_FALSE (session.applyPluginSettingsRecipeToScope (
+        sourceJson, selector, rrs::plugintransfer::ScopeAddress::forBus ("No such bus"), error));
+    CHECK (error.contains ("bus"));
+    CHECK_FALSE (session.applyChainRecipeToScope (
+        sourceJson, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forBus ("No such bus"), error));
+    CHECK (error.contains ("bus"));
+
+    CHECK (noMutate());
+    CHECK (session.getSaveInvocationCountForTest() == savesStart);
+    CHECK (session.getEditFile().loadFileAsString() == bytesStart);
+
+    // Missing non-optional external in the source chain: refused BEFORE any
+    // mutation for both Clip and Master targets (no partial chain replacement).
+    rrs::mixrecipe::Recipe missingExternal;
+    missingExternal.version = 3;
+    missingExternal.pluginsExact = true;
+    missingExternal.plugins.push_back ({ sourceTrack + 1, sourceEq });
+    rrs::mixrecipe::PluginRef gone;
+    gone.vendor = "NoSuchVendor";
+    gone.name = "NoSuchPlugin";
+    gone.optional = false;
+    missingExternal.plugins.push_back ({ sourceTrack + 1, gone });
+    const auto missingJson = rrs::mixrecipe::toJson (missingExternal);
+
+    error.clear();
+    CHECK_FALSE (session.applyChainRecipeToScope (
+        missingJson, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forClip (targetTrack + 1, targetClipId), error));
+    CHECK (error.containsIgnoreCase ("known-plugin"));
+    CHECK (noMutate());
+    error.clear();
+    CHECK_FALSE (session.applyChainRecipeToScope (
+        missingJson, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forMaster(), error));
+    CHECK (error.containsIgnoreCase ("known-plugin"));
+    CHECK (noMutate());
+    CHECK (session.getSaveInvocationCountForTest() == savesStart);
+    CHECK (session.getEditFile().loadFileAsString() == bytesStart);
+
+    // persist=false changes the live target but writes nothing.
+    juce::StringArray warnings;
+    error.clear();
+    REQUIRE (session.applyPluginSettingsRecipeToScope (
+        sourceJson, selector,
+        rrs::plugintransfer::ScopeAddress::forClip (targetTrack + 1, targetClipId), error,
+        &warnings, /*persist*/ false));
+    CHECK (error.isEmpty());
+    CHECK (builtinParamValue (session.getClipBuiltinPluginParameters (targetTrack,
+                                                                      targetClipIndex, 0),
+                              paramId)
+           == doctest::Approx (sourceValue).epsilon (0.001));
+    CHECK (session.getSaveInvocationCountForTest() == savesStart);
+    CHECK (session.getEditFile().loadFileAsString() == bytesStart);
+
+    rrs::mixrecipe::Recipe chainRecipe = sourceRecipe;
+    rrs::mixrecipe::PluginRef delayRef;
+    delayRef.builtin = "delay";
+    chainRecipe.plugins.push_back ({ sourceTrack + 1, delayRef });
+    const auto chainJson = rrs::mixrecipe::toJson (chainRecipe);
+    REQUIRE (session.applyChainRecipeToScope (
+        chainJson, rrs::plugintransfer::ScopeAddress::forTrack (sourceTrack + 1),
+        rrs::plugintransfer::ScopeAddress::forMaster(), error, &warnings, /*persist*/ false));
+    CHECK (error.isEmpty());
+    CHECK (builtinTypeIds (session.getMasterBuiltinPlugins())
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesStart);
+    CHECK (session.getEditFile().loadFileAsString() == bytesStart);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("plugin transfer ui: bus return FX scope paste targets the return track (P3-3)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    rrs::transferui::clearClipboard();
+
+    auto dir = scratchDirectory ("transfer-ui-bus-scope");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BusScope.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.4);
+    REQUIRE (session.importAudioFile (tone));
+    const int sourceTrack = session.getNumAudioTracks() - 1;
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+    const int returnTrack = session.getCueMix (0).returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+    REQUIRE (session.isCueReturnTrack (returnTrack));
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "eq", error));
+    REQUIRE (session.insertBuiltinPlugin (sourceTrack, "delay", error));
+    REQUIRE (session.insertBuiltinPlugin (returnTrack, "eq", error));
+
+    juce::String paramId;
+    float paramMin = 0.0f;
+    float paramMax = 0.0f;
+    REQUIRE (findParamRange (session.getBuiltinPluginParameters (sourceTrack, 0), paramId,
+                             paramMin, paramMax));
+    const float sourceValue = paramMin + 0.25f * (paramMax - paramMin);
+    const float oldValue = paramMin + 0.75f * (paramMax - paramMin);
+    REQUIRE (session.setBuiltinPluginParameter (sourceTrack, 0, paramId, sourceValue, error));
+    REQUIRE (session.setBuiltinPluginParameter (returnTrack, 0, paramId, oldValue, error));
+
+    PluginHost host (audio.engine());
+    FxPanel panel (session, host);
+
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copySelectedSettings());
+
+    panel.setTrack (returnTrack);
+    panel.refresh();
+    const auto savesBeforeSettings = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteSettingsToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted plugin settings"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (builtinParamValue (session.getBuiltinPluginParameters (returnTrack, 0), paramId)
+           == doctest::Approx (sourceValue).epsilon (0.001));
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (sourceTrack))
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeSettings + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin settings");
+    REQUIRE (session.undo());
+    CHECK (builtinParamValue (session.getBuiltinPluginParameters (returnTrack, 0), paramId)
+           == doctest::Approx (oldValue).epsilon (0.001));
+
+    panel.resetForOpen();
+    panel.setTrack (sourceTrack);
+    panel.refresh();
+    REQUIRE (panel.copyCurrentChain());
+
+    panel.setTrack (returnTrack);
+    panel.refresh();
+    const auto savesBeforeChain = session.getSaveInvocationCountForTest();
+    REQUIRE (panel.pasteChainToCurrentScope());
+    INFO (panel.getStatusTextForTest().toStdString());
+    CHECK (panel.getStatusTextForTest().contains ("Pasted chain"));
+    CHECK_FALSE (panel.getStatusIsErrorForTest());
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (returnTrack))
+           == juce::StringArray { "eq", "delay" });
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeChain + 1);
+    CHECK (session.getUndoDescription() == "Apply plugin chain");
+    REQUIRE (session.undo());
+    CHECK (builtinTypeIds (session.getTrackBuiltinPlugins (returnTrack))
+           == juce::StringArray { "eq" });
+
+    rrs::transferui::clearClipboard();
     session.close();
     dir.deleteRecursively();
 }

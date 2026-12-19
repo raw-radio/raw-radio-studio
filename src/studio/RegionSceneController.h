@@ -129,6 +129,8 @@ namespace rrs
         //==============================================================================
         bool isSceneModeEnabled() const noexcept   { return sceneMode; }
         int getActiveRegionId() const noexcept     { return activeRegionId; }
+        /** True while the active region has unsaved mix edits awaiting auto-save. */
+        bool hasUnsavedSceneEdits() const noexcept { return dirty; }
 
         /** Turns "Scenes follow regions" on/off. ON: captures the current mix as the
             in-memory BASE, adopts the region under the playhead, changes nothing in the
