@@ -843,12 +843,7 @@ namespace rrs::detail
             case TextKey::Transfer_ScopeMaster: return "Мастер";
             case TextKey::Transfer_ScopeClip: return "Клип {name}";
             case TextKey::Transfer_ChainCount: return "плагинов: {n}";
-            case TextKey::Transfer_OriginScene: return "Сцена: {name}";
-            case TextKey::Transfer_OriginCurrentMix: return "Текущий микс";
-            case TextKey::Transfer_PickTrackHint: return "Выберите целевой трек";
-            case TextKey::Fx_SceneBadgeAddedTip: return "Добавлено активной сценой; будет удалено при смене сцены";
-            case TextKey::Fx_SceneBadgeOtherTip: return "Нет в активной сцене; есть в сцене другого региона";
-            case TextKey::Fx_SceneBadgeMissingTip: return "Нет в активной сцене; будет удалено при смене сцены";
+            case TextKey::Transfer_NoTargetTrack: return "Нет целевого трека.";
             case TextKey::Marker_ScenesRestoredBadge: return "сцены восстановлены";
         }
 

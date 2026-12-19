@@ -839,12 +839,7 @@
     X(Transfer_ScopeMaster) \
     X(Transfer_ScopeClip) \
     X(Transfer_ChainCount) \
-    X(Transfer_OriginScene) \
-    X(Transfer_OriginCurrentMix) \
-    X(Transfer_PickTrackHint) \
-    X(Fx_SceneBadgeAddedTip) \
-    X(Fx_SceneBadgeOtherTip) \
-    X(Fx_SceneBadgeMissingTip) \
+    X(Transfer_NoTargetTrack) \
     X(Marker_ScenesRestoredBadge)
 
 namespace rrs

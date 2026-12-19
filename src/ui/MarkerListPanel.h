@@ -115,10 +115,12 @@ namespace rrs
             scene is created implicitly). Exposed for dialogs and headless tests. */
         void applyPluginSettingsToRegions (int sourceMarkerId,
                                            const plugintransfer::PluginSelector& selector,
-                                           const std::vector<int>& targetMarkerIds);
+                                           const std::vector<int>& targetMarkerIds,
+                                           const juce::StringArray* captureWarnings = nullptr);
         void applyChainToRegions (int sourceMarkerId,
                                   const plugintransfer::ScopeAddress& scope,
-                                  const std::vector<int>& targetMarkerIds);
+                                  const std::vector<int>& targetMarkerIds,
+                                  const juce::StringArray* captureWarnings = nullptr);
 
         /** Asks the OWNER whether a render may start: another export (a full session
             export, a stems batch) may already own the Edit, and two `EditRenderer`s on
@@ -205,12 +207,9 @@ namespace rrs
         /** P3-3 region-menu dialog actions (message thread). */
         void applyPluginSettingsToSameGroupFromRegion (int sourceMarkerId);
         void applyChainToSelectedRegionsFromRegion (int sourceMarkerId);
-        void applySettingsToTrackFromRegion (int sourceMarkerId);
-        void applyChainToTrackFromRegion (int sourceMarkerId);
         bool markerIsRegion (int markerId) const;
-        /** Builds the track picker labels + engine indices for an audio track. */
-        void buildTrackPickList (juce::StringArray& labels, std::vector<int>& engineIndices,
-                                 int& initialIndex) const;
+        void reportWithWarnings (const juce::String& message,
+                                 const juce::StringArray& warnings);
         /** True while a row's inline editor has the keyboard focus. */
         bool inlineEditActive() const;
         int indexOfRow (int markerId) const;

@@ -17,6 +17,8 @@
 #include "studio/PluginSettingsTransfer.h"
 #include "ui/UiText.h"
 
+#include <optional>
+
 namespace rrs::scenebadge
 {
     enum class Kind
@@ -57,29 +59,10 @@ namespace rrs::scenebadge
         }
     }
 
-    /** Tooltip explaining a scene badge (empty for `none`). */
+    /** Tooltip is the short badge text itself (UX §8.3/§8.6 — no extra keys). */
     inline juce::String tooltip (Kind kind)
     {
-        switch (kind)
-        {
-            case Kind::addedByThisScene: return tr (TextKey::Fx_SceneBadgeAddedTip);
-            case Kind::onlyInAnotherScene: return tr (TextKey::Fx_SceneBadgeOtherTip);
-            case Kind::missingInScene: return tr (TextKey::Fx_SceneBadgeMissingTip);
-            case Kind::none:
-            default: return {};
-        }
-    }
-
-    /** Chip text for the "Scenes follow regions" mode indicator; `restored` adds the
-        restored-mode marker after a session reopen. */
-    inline juce::String sceneModeChip (bool restored)
-    {
-        auto text = tr (TextKey::Marker_ScenesToggle);
-
-        if (restored)
-            text << " - " << tr (TextKey::Marker_ScenesRestoredBadge);
-
-        return text;
+        return label (kind);
     }
 
     /** True when `recipe` lists the built-in `typeId` in `scope` (track 1-based,
@@ -198,11 +181,17 @@ namespace rrs::scenebadge
         * `addedWhileSceneActive` — it is in the active scene and the base mix
           (captured before scene mode) does not list it, i.e. the scene brought it
           in and a switch to a region/base without it will remove it. */
+    /** `sceneDirtyEdits` (optional, from RegionSceneController) implements the UX
+        §8.3 rule: `this scene` means the active scene has unsaved edits (dirty).
+        When the controller does not provide it, the base-mix comparison is the
+        documented fallback; without a base snapshot an entry present in the active
+        scene is still reported as `this scene` (conservative, never suppressed). */
     inline Presence presenceFor (const mixrecipe::Recipe& activeScene,
                                  const mixrecipe::Recipe* baseMix,
                                  const std::vector<const mixrecipe::Recipe*>& otherScenes,
                                  const plugintransfer::ScopeAddress& scope,
-                                 const ChainIdentity& identity)
+                                 const ChainIdentity& identity,
+                                 std::optional<bool> sceneDirtyEdits = std::nullopt)
     {
         Presence presence;
         const bool inActive = recipeHasIdentity (activeScene, scope, identity);
@@ -220,7 +209,14 @@ namespace rrs::scenebadge
 
         presence.inCurrentScene = inActive;
         presence.inAnotherScene = inOther;
-        presence.addedWhileSceneActive = inActive && baseMix != nullptr && ! inBase;
+
+        if (sceneDirtyEdits.has_value())
+            presence.addedWhileSceneActive = inActive && *sceneDirtyEdits;
+        else if (baseMix != nullptr)
+            presence.addedWhileSceneActive = inActive && ! inBase;
+        else
+            presence.addedWhileSceneActive = inActive;
+
         return presence;
     }
 
@@ -228,8 +224,10 @@ namespace rrs::scenebadge
                           const mixrecipe::Recipe* baseMix,
                           const std::vector<const mixrecipe::Recipe*>& otherScenes,
                           const plugintransfer::ScopeAddress& scope,
-                          const ChainIdentity& identity)
+                          const ChainIdentity& identity,
+                          std::optional<bool> sceneDirtyEdits = std::nullopt)
     {
-        return decide (presenceFor (activeScene, baseMix, otherScenes, scope, identity));
+        return decide (presenceFor (activeScene, baseMix, otherScenes, scope, identity,
+                                    sceneDirtyEdits));
     }
 }

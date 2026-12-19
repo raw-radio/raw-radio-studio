@@ -842,12 +842,7 @@ namespace rrs::detail
             case TextKey::Transfer_ScopeMaster: return "Master";
             case TextKey::Transfer_ScopeClip: return "Clip {name}";
             case TextKey::Transfer_ChainCount: return "{n} plugins";
-            case TextKey::Transfer_OriginScene: return "Scene: {name}";
-            case TextKey::Transfer_OriginCurrentMix: return "Current mix";
-            case TextKey::Transfer_PickTrackHint: return "Choose the target track";
-            case TextKey::Fx_SceneBadgeAddedTip: return "Added by the active scene; removed on the next scene switch";
-            case TextKey::Fx_SceneBadgeOtherTip: return "Not in the active scene; present in another region's scene";
-            case TextKey::Fx_SceneBadgeMissingTip: return "Not in the active scene; will be removed on the next scene switch";
+            case TextKey::Transfer_NoTargetTrack: return "No target track.";
             case TextKey::Marker_ScenesRestoredBadge: return "scenes restored";
         }
 

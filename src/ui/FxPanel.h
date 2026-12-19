@@ -88,6 +88,7 @@ namespace rrs
     };
 
     class FxPanel final : public juce::Component,
+                          public juce::SettableTooltipClient,
                           private juce::ListBoxModel,
                           private juce::ChangeListener,
                           private juce::Timer,
@@ -150,6 +151,11 @@ namespace rrs
             UI opens a target-track picker for the picker actions. */
         bool copySelectedSettings();
         bool copyCurrentChain();
+        /** Paste into the CURRENT scope of this window (Track / Clip / Master /
+            bus return track). Cross-track is only the "To track..." picker. */
+        bool pasteSettingsToCurrentScope();
+        bool pasteChainToCurrentScope();
+        /** Cross-track picker target helpers (explicit target track index). */
         bool pasteSettingsToTrack (int targetTrackIndex);
         bool pasteChainToTrack (int targetTrackIndex);
         bool applySelectedSettingsToTrack (int targetTrackIndex);
@@ -160,6 +166,7 @@ namespace rrs
         std::function<int()> activeRegionProvider;
         std::function<juce::String()> baseRecipeProvider;
         std::function<bool()> sceneRestoredProvider;
+        std::function<bool()> sceneDirtyProvider;
 
         /** Busy lock while an offline render owns the Edit: scrim + blocker over
             the editor viewport; the editor is NOT destroyed. */
@@ -195,7 +202,11 @@ namespace rrs
         /** Scene badge kind for every chain row (0 none, 1 added, 2 other, 3 missing). */
         std::vector<int> getSceneBadgeKindsForTest() const;
         juce::String getStatusTextForTest() const { return statusText; }
+        juce::String getStatusTooltipForTest() { return statusLabel.getTooltip(); }
         bool getStatusIsErrorForTest() const noexcept { return statusIsError; }
+        /** Test-only source selection + current clip id for Clip-scope tests. */
+        void selectSourceForTest (fxwin::Source newSource) { switchSource (newSource); }
+        juce::String getClipIdForTest() const { return clipId; }
 #endif
 
     private:
@@ -272,14 +283,14 @@ namespace rrs
         bool makeSelectedSelector (plugintransfer::PluginSelector& selector) const;
         plugintransfer::ScopeAddress currentScopeAddress() const;
         juce::String currentScopeDisplayLabel() const;
-        void applyRecipeToTrack (const juce::String& recipeJson, bool chain, int targetTrackIndex,
-                                 const juce::String& label);
         void showTrackTransferMenu();
         void chooseTargetTrack (const juce::String& title,
                                 std::function<void (int trackIndex)> onPicked);
         void rebuildSceneBadges();
         scenebadge::Kind selectedSceneBadgeKind() const;
-        juce::String tooltipForMousePosition (juce::Point<int>) const;
+        void setStatusWithWarnings (const juce::String& base,
+                                    const juce::StringArray& warnings, bool notifyHost);
+        void setErrorStatus (const juce::String& message, bool notifyHost = true);
 
         bool pollNeedsRefresh();
 
@@ -404,6 +415,7 @@ namespace rrs
             mixrecipe::Recipe active;
             bool hasBase = false;
             mixrecipe::Recipe base;
+            juce::String baseJsonKey;
             std::vector<mixrecipe::Recipe> others;
         };
 
@@ -424,6 +436,8 @@ namespace rrs
         juce::Rectangle<int> rightFooterBounds;
         juce::Rectangle<int> contentWholeBounds;
         juce::Rectangle<int> statusBounds;
+        juce::Rectangle<int> sceneChipBounds;
+        juce::Rectangle<int> rightSceneBadgeBounds;
         juce::Rectangle<int> counterBounds;
         juce::Rectangle<int> cardBounds;
         juce::Rectangle<int> bringToFrontBounds;

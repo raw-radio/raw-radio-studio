@@ -12039,8 +12039,14 @@ TEST_CASE ("plugin transfer ui: clipboard snapshots, choices, targets and report
         CHECK (copyFailedStatus ("bad").contains ("bad"));
         CHECK (pasteFailedStatus ("bad").contains ("bad"));
         CHECK (noClipboardStatus().isNotEmpty());
-        CHECK (appendWarnings ("base", { "warn" }).contains ("warn"));
-        CHECK (appendWarnings ("base", {}).contains ("base"));
+
+        const auto warnStatus = warningStatus ("base", { "warn", "two" });
+        CHECK (warnStatus.contains ("base"));
+        CHECK (warnStatus.contains (tr (TextKey::Marker_ApplySkipped, { { "n", "2" } })));
+        CHECK (warningStatus ("base", {}).contains ("base"));
+        CHECK (warningsTooltip ({ "warn", "two" }).contains ("warn"));
+        CHECK (warningsTooltip ({ "warn", "two" }).contains ("two"));
+        CHECK (statusSeparator().contains (" "));
 
         SceneApplyResult result;
         result.chain = false;
@@ -12051,6 +12057,7 @@ TEST_CASE ("plugin transfer ui: clipboard snapshots, choices, targets and report
         CHECK (message.contains ("2"));
         CHECK (message.contains ("1"));
         CHECK (message.contains ("warning: one"));
+        CHECK (message.contains (tr (TextKey::Marker_ApplySkipped, { { "n", "1" } })));
 
         result.chain = true;
         CHECK (sceneApplyStatus (result).contains ("2"));
@@ -12065,14 +12072,49 @@ TEST_CASE ("plugin transfer ui: clipboard snapshots, choices, targets and report
         CHECK (scopeLabel (plugintransfer::ScopeAddress::forBus ("Bus 1")).contains ("Bus 1"));
         CHECK (scopeLabel (plugintransfer::ScopeAddress::forMaster()).isNotEmpty());
         CHECK (scopeLabel (plugintransfer::ScopeAddress::forClip (1, "c1")).contains ("c1"));
+
+        // Target preselection: same-group ticks all; selected-regions intersects the
+        // Markup selection when present, otherwise all.
+        const std::vector<TargetChoice> targetChoices { { 2, "A - B" }, { 4, "A - C" } };
+        const auto sameGroup = initialTargetSelection (targetChoices, 2, false);
+        CHECK (sameGroup == std::vector<bool> { true, true });
+        const auto noSelection = initialTargetSelection (targetChoices, 0, true);
+        CHECK (noSelection == std::vector<bool> { true, true });
+        const auto intersect = initialTargetSelection (targetChoices, 2, true);
+        CHECK (intersect == std::vector<bool> { true, false });
+        const auto noHit = initialTargetSelection (targetChoices, 99, true);
+        CHECK (noHit == std::vector<bool> { false, false });
     }
 
     {
         const ScopedUiLanguage ru (UiLanguage::Ru);
         CHECK (scopeLabel (plugintransfer::ScopeAddress::forTrack (1)).contains ("1"));
         CHECK (chainChoiceLabel (plugintransfer::ScopeAddress::forMaster(), 2).contains ("2"));
-        CHECK (originSceneLabel ("A").contains ("A"));
-        CHECK (originCurrentMixLabel().isNotEmpty());
+
+        // RU width budgets for the new P3-3/P3-4 controls (actual fonts).
+        const auto buttonFont = brand::uiMedium (12.0f);
+        const TextKey transferButtons[] = {
+            TextKey::Fx_CopySettings, TextKey::Fx_PasteSettings, TextKey::Fx_CopyChain,
+            TextKey::Fx_PasteChain, TextKey::Fx_TrackTransferMenu
+        };
+
+        for (auto key : transferButtons)
+        {
+            INFO (tr (key).toStdString());
+            CHECK (textWidth (buttonFont, tr (key)) + 24 <= 168);
+        }
+
+        const auto sceneBadgeFont = brand::uiMedium (10.0f);
+        const TextKey sceneBadges[] = {
+            TextKey::Fx_SceneBadgeAdded, TextKey::Fx_SceneBadgeOther,
+            TextKey::Fx_SceneBadgeMissing
+        };
+
+        for (auto key : sceneBadges)
+        {
+            INFO (tr (key).toStdString());
+            CHECK (textWidth (sceneBadgeFont, tr (key)) + 12 <= 68);
+        }
     }
 
     clearClipboard();
@@ -12119,8 +12161,19 @@ TEST_CASE ("scene badge model: live presence against active, base and other scen
     CHECK (badgeFor (active, &base, others, scope, lowpass) == Kind::missingInScene);
     CHECK (badgeFor (active, &base, others, scope, hall) == Kind::onlyInAnotherScene);
 
-    // Without a base snapshot nothing is reported as "added by this scene".
-    CHECK (badgeFor (active, nullptr, others, scope, reverb) == Kind::none);
+    // Without a base snapshot an entry present in the active scene is still
+    // reported as "this scene" (conservative fallback, never suppressed).
+    CHECK (badgeFor (active, nullptr, others, scope, reverb) == Kind::addedByThisScene);
+
+    // UX §8.3 dirty semantics: when the controller supplies dirty=false, even an
+    // active-scene entry without a base match is NOT "this scene"; dirty=true marks
+    // active-scene entries as "this scene" regardless of the base snapshot.
+    CHECK (badgeFor (active, &base, others, scope, eq, false) == Kind::none);
+    CHECK (badgeFor (active, &base, others, scope, eq, true) == Kind::addedByThisScene);
+    CHECK (badgeFor (active, &base, others, scope, reverb, false) == Kind::none);
+    CHECK (badgeFor (active, &base, others, scope, reverb, true) == Kind::addedByThisScene);
+    CHECK (badgeFor (active, &base, others, scope, delay, true) == Kind::onlyInAnotherScene);
+    CHECK (badgeFor (active, nullptr, others, scope, reverb, false) == Kind::none);
 
     // Presence flags are exposed for callers that inspect them directly.
     const auto presence = presenceFor (active, &base, others, scope, reverb);
@@ -12135,13 +12188,11 @@ TEST_CASE ("scene badge model: live presence against active, base and other scen
 
     const ScopedUiLanguage en (UiLanguage::En);
     CHECK (tooltip (Kind::none).isEmpty());
-    CHECK (tooltip (Kind::addedByThisScene).contains ("scene"));
-    CHECK (tooltip (Kind::onlyInAnotherScene).isNotEmpty());
-    CHECK (tooltip (Kind::missingInScene).isNotEmpty());
-    CHECK (sceneModeChip (false) == tr (TextKey::Marker_ScenesToggle));
-    CHECK (sceneModeChip (true).contains (tr (TextKey::Marker_ScenesRestoredBadge)));
+    CHECK (tooltip (Kind::addedByThisScene) == label (Kind::addedByThisScene));
+    CHECK (tooltip (Kind::onlyInAnotherScene) == label (Kind::onlyInAnotherScene));
+    CHECK (tooltip (Kind::missingInScene) == label (Kind::missingInScene));
 
     const ScopedUiLanguage ru (UiLanguage::Ru);
     CHECK (label (Kind::missingInScene).contains ("сцене"));
-    CHECK (sceneModeChip (true).contains (tr (TextKey::Marker_ScenesRestoredBadge)));
+    CHECK (tooltip (Kind::missingInScene) == label (Kind::missingInScene));
 }

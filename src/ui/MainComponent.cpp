@@ -5,6 +5,7 @@
 #include "studio/AppPaths.h"
 #include "studio/MixRecipeApply.h"
 #include "ui/MixFileModel.h"
+#include "ui/PluginTransferUiModel.h"
 #include "studio/ConcertRecordSetup.h"
 #include "ui/ConcertRecordDialog.h"
 #include "ui/RecordHudModel.h"
@@ -377,6 +378,7 @@ namespace rrs
         fxPanel.activeRegionProvider = [this] { return sceneController.getActiveRegionId(); };
         fxPanel.baseRecipeProvider = [this] { return sceneController.getBaseRecipeJson(); };
         fxPanel.sceneRestoredProvider = [this] { return scenesFollowRegionsRestored; };
+        fxPanel.sceneDirtyProvider = [this] { return sceneController.hasUnsavedSceneEdits(); };
 
         markerListPanel.onSceneModeToggled = [this] (bool shouldEnable)
         {
@@ -819,6 +821,7 @@ namespace rrs
 
     MainComponent::~MainComponent()
     {
+        rrs::transferui::clearClipboard();
         stopTimer();
         session.removeChangeListener (this);
 
@@ -1880,6 +1883,7 @@ namespace rrs
             if (self == nullptr)
                 return;
 
+            rrs::transferui::clearClipboard();
             self->session.close();
             self->sessionProvenanceTitle.clear();
             self->titleLabel.setText (tr (TextKey::Main_TitleNoSession), juce::dontSendNotification);
@@ -3012,6 +3016,9 @@ namespace rrs
 
     void MainComponent::onSessionOpened()
     {
+        // P3-3: the in-process FX clipboard is cleared on New / Open / session close.
+        rrs::transferui::clearClipboard();
+
         // A new/opened session has different tracks: drop any stale selection so
         // Remove track can never target a track index from the previous edit.
         selectClip (-1, -1);

@@ -72,16 +72,6 @@ namespace rrs::transferui
         return scopeLabel (scope) + " (" + countText + ")";
     }
 
-    inline juce::String originSceneLabel (const juce::String& regionLabel)
-    {
-        return tr (TextKey::Transfer_OriginScene, { { "name", regionLabel } });
-    }
-
-    inline juce::String originCurrentMixLabel()
-    {
-        return tr (TextKey::Transfer_OriginCurrentMix);
-    }
-
     //==============================================================================
     // In-process clipboard (lives for the app run, never persisted, never in undo)
     enum class ClipboardKind
@@ -474,13 +464,29 @@ namespace rrs::transferui
         return tr (TextKey::Fx_NoClipboard);
     }
 
-    inline juce::String appendWarnings (const juce::String& base,
-                                        const juce::StringArray& warnings)
+    /** Middle-dot status separator without a non-ASCII source literal. */
+    inline juce::String statusSeparator()
+    {
+        const auto dot = juce::String::charToString ((juce::juce_wchar) 0x00B7);
+        return juce::String (" ") + dot + " ";
+    }
+
+    /** Successful operation with warnings: secondary status base + ` · `
+        `Marker_ApplySkipped {n}`; the full list belongs in the status tooltip. */
+    inline juce::String warningStatus (const juce::String& base,
+                                       const juce::StringArray& warnings)
     {
         if (warnings.isEmpty())
             return base;
 
-        return base + " " + warnings.joinIntoString (" ");
+        return base + statusSeparator()
+               + tr (TextKey::Marker_ApplySkipped,
+                     { { "n", juce::String ((int) warnings.size()) } });
+    }
+
+    inline juce::String warningsTooltip (const juce::StringArray& warnings)
+    {
+        return warnings.joinIntoString ("\n");
     }
 
     struct SceneApplyResult
@@ -506,12 +512,28 @@ namespace rrs::transferui
         const int problems = result.skipped > 0 ? result.skipped : result.incompatible;
 
         if (problems > 0)
-            text << " " << tr (TextKey::Marker_ApplySkipped, { { "n", juce::String (problems) } });
+            text << statusSeparator()
+                 << tr (TextKey::Marker_ApplySkipped, { { "n", juce::String (problems) } });
 
         if (! result.warnings.isEmpty())
-            text << " " << result.warnings.joinIntoString (" ");
+            text << statusSeparator() << result.warnings[0];
 
         return text;
+    }
+
+    /** Markup dialog target preselection: "same group" ticks every listed target;
+        "selected regions" ticks the Markup selection when it intersects the list,
+        otherwise every target. */
+    inline std::vector<bool> initialTargetSelection (const std::vector<TargetChoice>& targets,
+                                                     int selectedMarkerId, bool chainMode)
+    {
+        std::vector<bool> selected (targets.size(), true);
+
+        if (chainMode && selectedMarkerId != 0)
+            for (size_t i = 0; i < targets.size(); ++i)
+                selected[i] = targets[i].markerId == selectedMarkerId;
+
+        return selected;
     }
 
     inline juce::String dialogTitle()     { return tr (TextKey::Marker_ApplyDialogTitle); }
