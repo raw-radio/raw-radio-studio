@@ -271,6 +271,12 @@ namespace rrs
             itself is PURE (unit-tested without a recorder). */
         struct FinalizeSignals
         {
+            /** True once a take actually began (the engine asked for a take file, a
+                segment restarted, or the device was lost while recording). A
+                prepared-but-never-started session (FR-CAP-28 Open, or a session
+                closed before any take) finalizes as `planned` (cm schema DATA-04)
+                instead of a misleading `failed` / `channel-error`. */
+            bool takeStarted = false;
             bool deviceLost = false;          ///< a REAL `device.lost` (`noteDeviceLost`)
             bool interrupted = false;         ///< the engine unlinked a take file
             bool anyChannelMissing = false;
@@ -347,7 +353,9 @@ namespace rrs
         /** Finalises: `files[]` (frames/bytes/sha256), `clips[]`, `summary`,
             the `stop` event and the final `record.json`. `status` is `completed`
             unless a channel is missing or its length differs (`degraded` /
-            `failed`, `degradedReason: channel-error`). When `synchronousHashes`
+            `failed`, `degradedReason: channel-error`); a session whose take never
+            started (no take file / no device loss) is `planned` (cm DATA-04, no
+            degraded reason). When `synchronousHashes`
             is false the digests are filled by a background pass (the document is
             valid without them — DATA-15 marks `sha256` optional). */
         bool finalize (bool synchronousHashes = false);
@@ -360,6 +368,15 @@ namespace rrs
 
         /** True once this take's files were seen (the take really produced audio). */
         bool hasTakeFiles() const noexcept                { return takeFilesStarted; }
+
+        /** True once the take actually began (the engine requested a take file, a
+            segment restarted, or the take was interrupted). A prepared-only session
+            (FR-CAP-28 Open) that never rolled stays false — a device loss while it
+            waits must not turn it into a failed take. */
+        bool hasTakeStarted() const noexcept
+        {
+            return takeAttempted || takeFilesStarted || interrupted || segmentIndex > 1;
+        }
 
         /** `journal.lastSeq` (0 before `begin`). */
         int getLastSeq() const noexcept                   { return seq; }
@@ -479,6 +496,10 @@ namespace rrs
         bool active = false;
         bool finalized = false;
         bool takeFilesStarted = false;
+        /** A take file was requested from the recorder namer (the take began) —
+            separates "prepared, never recorded" (`planned`) from "started, no audio"
+            (`failed` / `channel-error`). */
+        bool takeAttempted = false;
         bool headerWritten = false;
         bool interrupted = false;
         bool currentSegmentLost = false;

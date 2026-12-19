@@ -324,6 +324,8 @@ namespace rrs::detail
             case TextKey::Concert_None: return "Ничего";
             case TextKey::Concert_Invert: return "Инверт.";
             case TextKey::Concert_RecordButton: return "Записать";
+            case TextKey::Concert_OpenButton: return "Открыть";
+            case TextKey::Concert_OpenTip: return "Подготовить сессию, каналы и файлы без старта записи; запись начнётся по кнопке Record";
             case TextKey::Concert_CustomRoles: return "Свои роли";
             case TextKey::Concert_NoChannelsSelected: return "  (каналы не выбраны)";
             case TextKey::Concert_SpaceLine: return "Свободно: {free}   нужно: {needed} + {reserve} запас";
@@ -632,6 +634,7 @@ namespace rrs::detail
             case TextKey::Main_ConcertNameDefault: return "Концерт {date}";
             case TextKey::Main_TakeNotStarted: return "Аудиоустройство не стабилизировалось; тейк не начат. ";
             case TextKey::Main_RecordingConcert: return "Запись концертной сессии: {n} каналов";
+            case TextKey::Main_ConcertSessionOpened: return "Концертная сессия готова: каналов - {n}. Нажмите Record для старта.";
             case TextKey::Main_TitleNoSession: return "raw-radio-studio   -   Нет сессии";
             case TextKey::Main_TitleWithName: return "raw-radio-studio   -   {name}";
             case TextKey::Main_SessionClosedBut: return "Сессия закрыта, но {reason}";

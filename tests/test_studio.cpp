@@ -58,6 +58,8 @@
 #include "ui/TimelineWindowTracker.h"
 #include "ui/DevicePanelLayout.h"
 #include "ui/FaderTaper.h"
+#include "ui/FaderDragMath.h"
+#include "ui/MixerMeterModel.h"
 #include "ui/IconCache.h"
 #include "ui/MeterBallistics.h"
 #include "ui/MixerLayout.h"
@@ -6039,11 +6041,106 @@ TEST_CASE ("ConcertRecorder reports a missing channel as degraded and fills hash
     REQUIRE (emptyRecorder.begin (error));
     REQUIRE (emptyRecorder.finalize (true));
 
+    // FR-CAP-28 Open: a session whose take NEVER started finalizes as `planned`
+    // (cm DATA-04) with no degraded reason — not a misleading `failed`.
     const auto emptyRecord = emptyRecorder.readRecordJson();
-    CHECK (emptyRecord.getProperty ("status", juce::var()).toString() == "failed");
+    CHECK (emptyRecord.getProperty ("status", juce::var()).toString() == "planned");
+    CHECK (emptyRecord.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString().isEmpty());
+    CHECK_FALSE ((bool) emptyRecord.getProperty ("repair", juce::var())
+                     .getProperty ("required", juce::var()));
     CHECK (emptyRecord.getProperty ("clips", juce::var()).getArray() != nullptr);
     CHECK (emptyRecord.getProperty ("clips", juce::var()).getArray()->isEmpty());
     CHECK (emptyRecord.getProperty ("files", juce::var()).getArray()->isEmpty());
+    CHECK (emptyRecord.getProperty ("channels", juce::var()).getArray() != nullptr);
+    CHECK (emptyRecord.getProperty ("channels", juce::var()).getArray()->size() == 2);
+}
+
+TEST_CASE ("ConcertRecorder: Open without a take finalizes as planned and keeps files intact")
+{
+    auto parent = studioUnitScratchDir ("concert-open-planned");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Open Only";
+    request.roles = { "kick", "snare" };
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    // An unrelated file in the session root must survive a close without a take.
+    // (The session root is created by `begin`; write the sentinel after it.)
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+    CHECK (recorder.getTakeFrames() == 0);
+    CHECK_FALSE (recorder.hasTakeFiles());
+    CHECK (recorder.isActive());
+
+    const auto sentinel = plan.getRoot().getChildFile ("keep.txt");
+    REQUIRE (sentinel.replaceWithText ("do not touch"));
+
+    // No `record()` and no synthetic take: the session is just prepared.
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+    CHECK_FALSE (recorder.isActive());
+    CHECK (recorder.isFinalized());
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "planned");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString().isEmpty());
+    CHECK_FALSE ((bool) record.getProperty ("repair", juce::var())
+                     .getProperty ("required", juce::var()));
+    CHECK (record.getProperty ("files", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("files", juce::var()).getArray()->isEmpty());
+    CHECK (record.getProperty ("clips", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("clips", juce::var()).getArray()->isEmpty());
+    CHECK (record.getProperty ("channels", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("channels", juce::var()).getArray()->size() == 2);
+    CHECK (record.getProperty ("schemaVersion", juce::var()).toString() == "3");
+
+    // No take files were invented.
+    auto wavs = plan.getRoot().getChildFile ("audiofiles").findChildFiles (
+        juce::File::findFiles, true, "*.wav");
+    CHECK (wavs.isEmpty());
+
+    // The unrelated file is intact.
+    CHECK (sentinel.loadFileAsString() == "do not touch");
+
+    // The journal carries the closing `stop` event with status `planned`.
+    bool sawStop = false;
+
+    for (auto& line : readJournalLines (plan.getJournalFile()))
+    {
+        const auto event = juce::JSON::parse (line);
+
+        if (event.getProperty ("kind", juce::var()).toString() == "stop")
+        {
+            sawStop = true;
+            CHECK (event.getProperty ("status", juce::var()).toString() == "planned");
+        }
+    }
+
+    CHECK (sawStop);
+
+    // A second recorder whose take DID start (a take file was requested) but wrote
+    // zero frames stays `failed` / `channel-error` (not a clean `planned` session).
+    auto secondParent = studioUnitScratchDir ("concert-open-attempted");
+    rrs::ConcertSessionRequest attempted = request;
+    attempted.parentDirectory = secondParent;
+    attempted.concert = "Attempted";
+    rrs::ConcertSessionPlan attemptedPlan;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (attempted, attemptedPlan, error, warnings));
+    rrs::ConcertRecorder attemptedRecorder (attemptedPlan);
+    REQUIRE (attemptedRecorder.begin (error));
+    attemptedRecorder.noteTakeFile (1, attemptedRecorder.segmentFileFor (1, 1));
+    REQUIRE (attemptedRecorder.finalize (true));
+    const auto attemptedRecord = attemptedRecorder.readRecordJson();
+    CHECK (attemptedRecord.getProperty ("status", juce::var()).toString() == "failed");
+    CHECK (attemptedRecord.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString() == "channel-error");
 }
 
 TEST_CASE ("ConcertRecorder reads a data offset shifted by a JUNK chunk")
@@ -7453,14 +7550,206 @@ TEST_CASE ("concert finalize: the reason names the REAL cause, no false device-l
         CHECK (std::get<1> (finalise (unequal)) == "channel-error");
     }
 
-    // Nothing recorded at all is `failed`.
+    // A take that started but produced no audio is `failed`.
     {
         Signals signals;
+        signals.takeStarted = true;
         const auto [status, reason, cause] = finalise (signals);
         CHECK (status == "failed");
         CHECK (reason == "channel-error");
         CHECK (cause == "channel-error");
     }
+
+    // A prepared session whose take never started is `planned` (FR-CAP-28 Open,
+    // cm DATA-04): no failure, no degraded reason.
+    {
+        Signals signals;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "planned");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
+    }
+
+    // A real device loss while a PREPARED session waits (take never started) is
+    // NOT a failed take: closing it stays `planned` (Session also skips the
+    // device-lost finalize until the take really started).
+    {
+        Signals signals;
+        signals.deviceLost = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "planned");
+        CHECK (reason.isEmpty());
+        CHECK (cause.isEmpty());
+    }
+
+    // ...but a take that DID start (takeStarted) and lost the device with frames
+    // stays degraded / device-lost (the active-take contract, FR-CAP-20).
+    {
+        Signals signals;
+        signals.takeStarted = true;
+        signals.maxFrames = 48000 * 10;
+        signals.deviceLost = true;
+        signals.interrupted = true;
+        const auto [status, reason, cause] = finalise (signals);
+        CHECK (status == "degraded");
+        CHECK (reason == "device-lost");
+        CHECK (cause == "device-lost");
+    }
+}
+
+TEST_CASE ("fader drag/wheel: 0.1 dB wheel step, trackpad accumulation, fine drag")
+{
+    using namespace rrs::faderdrag;
+    using rrs::fader::level;
+    using rrs::fader::inputTrim;
+
+    SUBCASE ("one notched wheel click = one 0.1 dB step on every platform")
+    {
+        for (const float rawNotch : { 0.039f, 0.234f, 0.195f, 1.0f })
+        {
+            WheelAccumulator up;
+            CHECK (up.takeSteps (rawNotch, false) == 1);
+            CHECK (up.takeSteps (-rawNotch, false) == -1);
+            CHECK (up.accumulated == doctest::Approx (0.0f));
+        }
+
+        // Applying the steps: 0.1 dB per notch, quantized.
+        CHECK (applyWheelDb (level, 0.0f, 1) == doctest::Approx (0.1f).epsilon (1.0e-4f));
+        CHECK (applyWheelDb (level, 0.0f, -1) == doctest::Approx (-0.1f).epsilon (1.0e-4f));
+        CHECK (applyWheelDb (level, -3.4f, 3) == doctest::Approx (-3.1f).epsilon (1.0e-4f));
+        CHECK (applyWheelDb (level, -3.4f, 0) == doctest::Approx (-3.4f));
+    }
+
+    SUBCASE ("smooth trackpad deltas accumulate without losing fine motion")
+    {
+        WheelAccumulator acc;
+        int steps = 0;
+        const float perEvent = 0.01f;   // small smooth delta (raw)
+
+        // 12 events * 0.01 * 8 = 0.96 < 1.0: no step yet, remainder preserved.
+        for (int i = 0; i < 12; ++i)
+            steps += acc.takeSteps (perEvent, true);
+
+        CHECK (steps == 0);
+        CHECK (acc.accumulated == doctest::Approx (0.96f).epsilon (1.0e-4f));
+
+        // The 13th event pushes it over the threshold: exactly ONE 0.1 dB step,
+        // and the remainder (0.04) stays for the next events.
+        steps += acc.takeSteps (perEvent, true);
+        CHECK (steps == 1);
+        CHECK (acc.accumulated == doctest::Approx (0.04f).epsilon (1.0e-4f));
+
+        // Reversing direction cancels the remainder instead of leaving drift.
+        CHECK (acc.takeSteps (-0.01f, true) == 0);
+        CHECK (acc.accumulated == doctest::Approx (-0.04f).epsilon (1.0e-4f));
+
+        // Reset drops a mid-gesture remainder.
+        acc.reset();
+        CHECK (acc.accumulated == doctest::Approx (0.0f));
+
+        // A zero delta never produces steps.
+        CHECK (acc.takeSteps (0.0f, true) == 0);
+        CHECK (acc.takeSteps (0.0f, false) == 0);
+    }
+
+    SUBCASE ("switching trackpad <-> notched wheel drops the stale remainder")
+    {
+        // A negative trackpad remainder (-0.96) must not swallow the first real
+        // wheel notch (+1 step) when the input device changes.
+        WheelAccumulator acc;
+        for (int i = 0; i < 12; ++i)
+            CHECK (acc.takeSteps (-0.01f, true) == 0);
+        CHECK (acc.accumulated == doctest::Approx (-0.96f).epsilon (1.0e-4f));
+
+        CHECK (acc.takeSteps (0.039f, false) == 1);
+        CHECK (acc.accumulated == doctest::Approx (0.0f));
+
+        // Positive trackpad remainder, then a negative notch: also not swallowed.
+        WheelAccumulator other;
+        for (int i = 0; i < 12; ++i)
+            other.takeSteps (0.01f, true);
+        CHECK (other.accumulated == doctest::Approx (0.96f).epsilon (1.0e-4f));
+        CHECK (other.takeSteps (-0.234f, false) == -1);
+        CHECK (other.accumulated == doctest::Approx (0.0f));
+
+        // Notch -> smooth starts clean, then smooth accumulates normally.
+        CHECK (other.takeSteps (0.234f, false) == 1);
+        for (int i = 0; i < 12; ++i)
+            CHECK (other.takeSteps (0.01f, true) == 0);
+        CHECK (other.accumulated == doctest::Approx (0.96f).epsilon (1.0e-4f));
+        CHECK (other.takeSteps (0.01f, true) == 1);
+        CHECK (other.accumulated == doctest::Approx (0.04f).epsilon (1.0e-4f));
+    }
+
+    SUBCASE ("fine relative drag is 0.1 dB/px, quantized and clamped")
+    {
+        // Anchor 0 dB, +1 px = +0.1 dB; sub-0.05 dB motion quantizes to zero.
+        CHECK (applyDragDb (level, 0.0f, 0.0f) == doctest::Approx (0.0f));
+        CHECK (applyDragDb (level, 0.0f, 1.0f) == doctest::Approx (0.1f).epsilon (1.0e-4f));
+        CHECK (applyDragDb (level, 0.0f, 2.0f) == doctest::Approx (0.2f).epsilon (1.0e-4f));
+        CHECK (applyDragDb (level, 0.0f, 2.34f) == doctest::Approx (0.2f).epsilon (1.0e-4f));
+        CHECK (applyDragDb (level, 0.0f, -1.0f) == doctest::Approx (-0.1f).epsilon (1.0e-4f));
+        CHECK (applyDragDb (level, -12.0f, 10.0f) == doctest::Approx (-11.0f).epsilon (1.0e-4f));
+
+        // Clamped to the existing ranges (level -40..+6, trim -24..+6).
+        CHECK (applyDragDb (level, 5.9f, 100.0f) == doctest::Approx (level.maxDb));
+        CHECK (applyDragDb (level, -39.5f, -100.0f) == doctest::Approx (level.floorDb));
+        CHECK (applyDragDb (inputTrim, 5.9f, 100.0f) == doctest::Approx (inputTrim.maxDb));
+        CHECK (applyDragDb (inputTrim, -23.5f, -100.0f) == doctest::Approx (inputTrim.floorDb));
+        CHECK (applyWheelDb (inputTrim, 0.0f, 1) == doctest::Approx (0.1f).epsilon (1.0e-4f));
+    }
+
+    SUBCASE ("mute detent: scrolling up leaves mute, scrolling down keeps it")
+    {
+        const auto mute = level.posToDb (0.0f);
+        REQUIRE (isMuteDb (mute));
+
+        CHECK (applyWheelDb (level, mute, -1) == mute);
+        CHECK (applyWheelDb (level, mute, 1)
+               == doctest::Approx (level.floorDb + stepDb).epsilon (1.0e-4f));
+        CHECK (applyDragDb (level, mute, -5.0f) == mute);
+        CHECK (applyDragDb (level, mute, 1.0f)
+               == doctest::Approx (level.floorDb + stepDb).epsilon (1.0e-4f));
+
+        CHECK (quantizeDb (mute) == mute);
+        CHECK (clampAndQuantize (level, mute) == mute);
+        CHECK (dbEqual (mute, mute));
+        CHECK_FALSE (dbEqual (0.0f, 0.1f));
+        CHECK (dbEqual (0.1f, 0.1f));
+    }
+}
+
+TEST_CASE ("mixer meter: mono input strips paint one column, stereo and master two")
+{
+    using namespace rrs::mixer_meter;
+
+    CHECK (meterIsMono (false, true, InputLayout::Mono, 1));
+    CHECK (meterIsMono (false, true, InputLayout::MultiChannel, 1));
+    CHECK (meterIsMono (false, true, InputLayout::Auto, 1));
+
+    CHECK_FALSE (meterIsMono (false, true, InputLayout::Stereo, 2));
+    CHECK_FALSE (meterIsMono (false, true, InputLayout::MultiChannel, 2));
+    CHECK_FALSE (meterIsMono (false, true, InputLayout::None, 0));
+    CHECK_FALSE (meterIsMono (false, true, InputLayout::Auto, 2));
+
+    // The master bus and non-input tracks are always two columns.
+    CHECK_FALSE (meterIsMono (true, true, InputLayout::Mono, 1));
+    CHECK_FALSE (meterIsMono (true, false, InputLayout::Mono, 1));
+    CHECK_FALSE (meterIsMono (false, false, InputLayout::Mono, 1));
+
+    // Concert mono channels are InputLayout::Mono (one column); a concert plan's
+    // mapping resolves to one mapped channel.
+    rrs::InputMapping concertMapping { 3, 1, InputLayout::Mono };
+    const auto channels = rrs::mappedChannelsFor (concertMapping, 18);
+    CHECK (channels.size() == 1);
+    CHECK (meterIsMono (false, true,
+                        rrs::resolveInputLayout (concertMapping.layout, 18),
+                        (int) channels.size()));
+
+    rrs::InputMapping stereoMapping { 1, 2, InputLayout::Stereo };
+    CHECK (meterIsMono (false, true,
+                        rrs::resolveInputLayout (stereoMapping.layout, 18),
+                        (int) rrs::mappedChannelsFor (stereoMapping, 18).size()) == false);
 }
 
 TEST_CASE ("record HUD: headroom estimated from the bytes written, plus the status policy")
@@ -11574,6 +11863,7 @@ TEST_CASE ("ui text: RU strings stay within fixed-slot budgets")
         TextKey::Routing_Assign, TextKey::Routing_Unassign,
         TextKey::Device_ApplyButton, TextKey::Device_RescanButton,
         TextKey::Inputs_RemoveUnusedButton, TextKey::Concert_RecordButton,
+        TextKey::Concert_OpenButton,
         TextKey::Main_BtnExportRegion, TextKey::Main_BtnClearRegion,
         TextKey::Main_BtnSaveAs, TextKey::Main_BtnRemoveTrack,
         TextKey::Main_BtnTrackHeight, TextKey::Main_BtnClipWaveform,

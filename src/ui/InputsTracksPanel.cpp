@@ -4,6 +4,7 @@
 
 #include "BrandColours.h"
 #include "BrandFonts.h"
+#include "FaderDragMath.h"
 #include "MeterBallistics.h"
 
 #include "studio/Session.h"
@@ -98,6 +99,52 @@ namespace rrs
             }
 
             bool finishing = false;
+        };
+
+        /** FR-MX-9: a horizontal dB slider with a 0.1 dB wheel step over the control
+            (notches = 0.1 dB; smooth trackpad deltas accumulate in the pure
+            `faderdrag::WheelAccumulator`). `isWheelChanging()` lets the row tell a
+            wheel edit from a drag/keyboard edit so a wheel burst saves ONCE. */
+        class WheelSlider final : public juce::Slider
+        {
+        public:
+            WheelSlider (float rangeMin, float rangeMax) noexcept
+                : taper { rangeMin, rangeMax, false, 0.0f }
+            {
+            }
+
+            bool isWheelChanging() const noexcept { return wheelChanging; }
+
+            void mouseWheelMove (const juce::MouseEvent& e,
+                                 const juce::MouseWheelDetails& wheel) override
+            {
+                if (! isEnabled())
+                {
+                    juce::Slider::mouseWheelMove (e, wheel);
+                    return;
+                }
+
+                const int steps = accumulator.takeSteps (wheel.deltaY, wheel.isSmooth);
+
+                if (steps == 0)
+                    return; // consumed: the parent list must not scroll under the fader
+
+                const auto current = (float) getValue();
+                const auto target = (float) faderdrag::applyWheelDb (taper, current, steps);
+                const auto clamped = juce::jlimit ((float) getMinimum(), (float) getMaximum(),
+                                                   target);
+
+                if (faderdrag::dbEqual (current, clamped))
+                    return;
+
+                const juce::ScopedValueSetter<bool> guard (wheelChanging, true);
+                setValue ((double) clamped, juce::sendNotificationSync);
+            }
+
+        private:
+            fader::Taper taper;
+            faderdrag::WheelAccumulator accumulator;
+            bool wheelChanging = false;
         };
     }
 
@@ -467,11 +514,12 @@ namespace rrs
     };
 
     //==============================================================================
-    class InputsTracksPanel::TrackRow final : public juce::Component
+    class InputsTracksPanel::TrackRow final : public juce::Component,
+                                              private juce::Timer
     {
     public:
         TrackRow (InputsTracksPanel& ownerPanel, int trackIndex)
-            : panel (ownerPanel), index (trackIndex)
+            : panel (ownerPanel), index (trackIndex), volume (-60.0f, 12.0f)
         {
             // Explicit track identity next to the editable name: `TRK 2` (the INPUT
             // rows say `IN 02` — an ordinal and a hardware channel must never read the
@@ -508,16 +556,36 @@ namespace rrs
 
             volume.setSliderStyle (juce::Slider::LinearHorizontal);
             volume.setRange (-60.0, 12.0, 0.1);
+            // FR-MX-9: finer RELATIVE drag (full 72 dB over 1000 px ~= 0.072 dB/px;
+            // the 0.1 dB interval keeps the value quantized). JUCE only uses the
+            // relative drag path for LinearHorizontal when it does not snap the thumb
+            // to the mouse position.
+            volume.setSliderSnapsToMousePosition (false);
+            volume.setMouseDragSensitivity (1000);
             volume.setTextBoxStyle (juce::Slider::TextBoxRight, true, 44, 18);
             volume.setTooltip (tr (TextKey::Inputs_VolumeTip));
             volume.onValueChange = [this]
             {
                 panel.onTrackVolume (index, (float) volume.getValue());
 
-                // Discrete (keyboard/arrow) changes persist at once; a drag persists
-                // ONCE on mouse-up (`onDragEnd`), never per step (review P0 #5).
+                // A wheel burst saves once after a short debounce; a drag persists
+                // ONCE on mouse-up (`onDragEnd`), never per step (review P0 #5);
+                // discrete (keyboard/arrow) changes persist at once.
+                if (volume.isWheelChanging())
+                {
+                    wheelSavePending = true;
+                    stopTimer();
+                    startTimer (400);
+                    return;
+                }
+
                 if (! volume.isMouseButtonDown())
                     panel.onTrackModelEditEnd();
+            };
+            volume.onDragStart = [this]
+            {
+                stopTimer();
+                wheelSavePending = false;
             };
             volume.onDragEnd = [this] { panel.onTrackModelEditEnd(); };
             addAndMakeVisible (volume);
@@ -574,6 +642,31 @@ namespace rrs
                     panel.onTrackMakeup (index, lastSuggest);
             };
             addAndMakeVisible (applySuggest);
+        }
+
+        ~TrackRow() override
+        {
+            stopTimer();
+
+            // A panel closed/refreshed <400 ms after a wheel burst still persists it.
+            if (wheelSavePending)
+            {
+                wheelSavePending = false;
+                panel.onTrackModelEditEnd();
+            }
+        }
+
+        void timerCallback() override
+        {
+            stopTimer();
+
+            if (! wheelSavePending)
+                return;
+
+            wheelSavePending = false;
+
+            if (! volume.isMouseButtonDown() && ! volume.isWheelChanging())
+                panel.onTrackModelEditEnd();
         }
 
         int getIndex() const noexcept { return index; }
@@ -768,7 +861,9 @@ namespace rrs
         InlineEditor nameEditor;
         juce::String currentName;
         juce::ComboBox input;
-        juce::Slider volume, pan;
+        WheelSlider volume;
+        juce::Slider pan;
+        bool wheelSavePending = false; ///< FR-MX-9: one save per wheel burst (debounced)
         juce::ToggleButton armed;
         juce::TextButton newFromInput;
         juce::Label dupe;

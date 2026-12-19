@@ -7,6 +7,7 @@
 #include "FaderTaper.h"
 #include "InputMenu.h"
 #include "MixerLayout.h"
+#include "MixerMeterModel.h"
 #include "MixerStripMeter.h"
 #include "ui/MasterMeterModel.h"
 #include "ui/UiText.h"
@@ -22,6 +23,9 @@ namespace rrs
         // meters.
         constexpr float meterFloorDb = MeterBallistics::meterFloorDb;
         constexpr float meterCeilDb  = MeterBallistics::meterCeilDb;
+
+        /** FR-MX-9: wheel-burst debounce — one save / undo gesture per burst. */
+        constexpr juce::int64 wheelFlushDelayMs = 400;
 
         /** Small chevron for the mixer header collapse toggle. `pointingUp` is
             drawn when the mixer is collapsed (click to expand); the down chevron
@@ -62,8 +66,16 @@ namespace rrs
 
     MixerPanel::~MixerPanel()
     {
-        // A drag cut short (the panel is torn down mid-gesture) still closes its
-        // Session gesture, so no half-open automation transaction can linger.
+        // A wheel burst cut short still persists its single write / closes its
+        // automation gesture, and a drag cut short closes its Session gesture.
+        flushPendingWheel();
+
+        if (wheelCurveGesture)
+        {
+            session.endTrackVolumeAutomationGesture();
+            wheelCurveGesture = false;
+        }
+
         if (faderDragTrimsCurve)
             session.endTrackVolumeAutomationGesture();
 
@@ -124,6 +136,19 @@ namespace rrs
             c.isMaster = isMaster;
             c.trackIndex = trackIndex;
             c.isInput = ! isMaster && inputIndices.contains (trackIndex);
+
+            // FR-MET-1: a mono input strip paints ONE meter column. Ask the resolved
+            // mapping (Auto resolved to the device layout) how many channels the source
+            // really has — an unassigned track stays stereo (playback output).
+            if (c.isInput)
+            {
+                const auto mapping = session.getTrackInputMapping (trackIndex);
+                const auto deviceChannels = session.getNumInputChannels();
+                const auto resolvedLayout = resolveInputLayout (mapping.layout, deviceChannels);
+                const int mappedChannels =
+                    (int) mappedChannelsFor (mapping, deviceChannels).size();
+                c.meterMono = mixer_meter::meterIsMono (false, true, resolvedLayout, mappedChannels);
+            }
 
             if (! isMaster)
                 for (int cue = 0; cue < numCues; ++cue)
@@ -295,8 +320,14 @@ namespace rrs
             auto& visual = meters[i];
 
             // R4: real stereo metering (the strip used to collapse to max(L,R)).
-            visual.left.update (reading.peakDb[0], dt);
-            visual.right.update (reading.peakDb[1], dt);
+            // FR-MET-1: a mono strip reads the single (max) channel into the one column.
+            if (strip.meterMono)
+                visual.left.update (juce::jmax (reading.peakDb[0], reading.peakDb[1]), dt);
+            else
+            {
+                visual.left.update (reading.peakDb[0], dt);
+                visual.right.update (reading.peakDb[1], dt);
+            }
 
             if (reading.clipped)
                 visual.clipHold = 60;
@@ -312,6 +343,10 @@ namespace rrs
     {
         if (session.getNumAudioTracks() != stripCount)
             rebuildStrips();
+
+        if (pendingWheel != PendingWheel::none
+            && juce::Time::currentTimeMillis() >= pendingWheelDeadlineMs)
+            flushPendingWheel();
 
         const auto nowMs = juce::Time::getMillisecondCounterHiRes();
 
@@ -784,7 +819,7 @@ namespace rrs
             g.drawText (juce::String (trimDb, 1), valueArea, juce::Justification::centred);
         }
 
-        drawMeter (g, strip.meter, meter);
+        drawMeter (g, strip.meter, meter, strip.meterMono);
 
         // Fader.
         const auto& f = strip.fader;
@@ -878,14 +913,15 @@ namespace rrs
         }
     }
 
-    void MixerPanel::drawMeter (juce::Graphics& g, juce::Rectangle<int> area, const MeterVisual& meter)
+    void MixerPanel::drawMeter (juce::Graphics& g, juce::Rectangle<int> area,
+                                const MeterVisual& meter, bool mono)
     {
         auto bar = area.reduced (2, 0).toFloat();
         g.setColour (brand::meterTrough);
         g.fillRoundedRectangle (bar, 2.0f);
 
         const auto gap = 2.0f;
-        const auto channelWidth = (bar.getWidth() - gap) * 0.5f;
+        const auto channelWidth = mono ? bar.getWidth() : (bar.getWidth() - gap) * 0.5f;
 
         auto drawChannel = [&] (float x, const MeterBallistics& ballistics)
         {
@@ -906,8 +942,16 @@ namespace rrs
             }
         };
 
-        drawChannel (bar.getX(), meter.left);
-        drawChannel (bar.getX() + channelWidth + gap, meter.right);
+        if (mono)
+        {
+            // FR-MET-1: a mono source gets ONE full-width column (no duplicated L/R).
+            drawChannel (bar.getX(), meter.left);
+        }
+        else
+        {
+            drawChannel (bar.getX(), meter.left);
+            drawChannel (bar.getX() + channelWidth + gap, meter.right);
+        }
 
         if (meter.clipped)
         {
@@ -923,8 +967,172 @@ namespace rrs
     }
 
     //==============================================================================
+    // FR-MX-9: wheel over a fader / trim = 0.1 dB per notch (trackpad deltas
+    // accumulate); a burst writes once after a short debounce.
+    void MixerPanel::mouseWheelMove (const juce::MouseEvent& e,
+                                     const juce::MouseWheelDetails& wheel)
+    {
+        if (! collapsed && session.getEdit() != nullptr)
+        {
+            const auto pos = e.getPosition();
+
+            for (size_t i = 0; i < strips.size(); ++i)
+            {
+                const auto& strip = strips[i];
+
+                if (strip.fader.contains (pos))
+                {
+                    handleWheelFader (strip, (int) i, wheel);
+                    return;
+                }
+
+                if (strip.isInput && strip.trim.contains (pos))
+                {
+                    handleWheelTrim (strip, (int) i, wheel);
+                    return;
+                }
+            }
+        }
+
+        // Not over a fader/trim: let the parent keep its scroll gesture.
+        juce::Component::mouseWheelMove (e, wheel);
+    }
+
+    void MixerPanel::handleWheelFader (const StripControls& strip, int stripIndex,
+                                       const juce::MouseWheelDetails& wheel)
+    {
+        if (wheelTargetPart != 1 || wheelTargetStrip != stripIndex)
+        {
+            flushPendingWheel();
+            wheelAccumulator.reset();
+            wheelTargetPart = 1;
+            wheelTargetStrip = stripIndex;
+        }
+
+        const int steps = wheelAccumulator.takeSteps (wheel.deltaY, wheel.isSmooth);
+
+        if (steps == 0)
+            return;
+
+        const bool trimsCurve = ! strip.isMaster && session.isPlaying()
+                                && ! session.getTrackVolumeAutomation (strip.trackIndex).empty();
+
+        if (trimsCurve)
+        {
+            if (pendingWheel != PendingWheel::curveGesture && ! wheelCurveGesture)
+            {
+                flushPendingWheel();
+                juce::String error;
+                wheelCurveGesture = session.beginTrackVolumeAutomationGesture (strip.trackIndex,
+                                                                               error);
+
+                if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
+                    onStatus (error, true);
+            }
+
+            if (wheelCurveGesture)
+            {
+                juce::String error;
+                const auto deltaDb = (float) steps * faderdrag::stepDb;
+
+                if (session.offsetTrackVolumeAutomation (strip.trackIndex, deltaDb, error,
+                                                         /*persist*/ false))
+                {
+                    pendingWheel = PendingWheel::curveGesture;
+                    pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
+                    repaint();
+                }
+                else
+                {
+                    wheelCurveGesture = false;
+                    session.endTrackVolumeAutomationGesture();
+
+                    if (onStatus != nullptr && error.isNotEmpty())
+                        onStatus (error, true);
+                }
+
+                return;
+            }
+            // Gesture could not start: fall through to the plain fader path.
+        }
+
+        const float current = strip.isMaster ? session.getMasterGainDb()
+                                             : session.getTrackGainDb (strip.trackIndex);
+        const float target = faderdrag::applyWheelDb (fader::level, current, steps);
+
+        if (faderdrag::dbEqual (current, target))
+            return;
+
+        if (strip.isMaster)
+            session.setMasterGainDb (target);
+        else
+            session.setTrackGainDb (strip.trackIndex, target);
+
+        if (pendingWheel != PendingWheel::curveGesture)
+        {
+            pendingWheel = PendingWheel::gainSave;
+            pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
+        }
+
+        repaint();
+    }
+
+    void MixerPanel::handleWheelTrim (const StripControls& strip, int stripIndex,
+                                      const juce::MouseWheelDetails& wheel)
+    {
+        if (wheelTargetPart != 2 || wheelTargetStrip != stripIndex)
+        {
+            flushPendingWheel();
+            wheelAccumulator.reset();
+            wheelTargetPart = 2;
+            wheelTargetStrip = stripIndex;
+        }
+
+        const int steps = wheelAccumulator.takeSteps (wheel.deltaY, wheel.isSmooth);
+
+        if (steps == 0)
+            return;
+
+        const float current = session.getTrackInputGainDb (strip.trackIndex);
+        const float target = faderdrag::applyWheelDb (fader::inputTrim, current, steps);
+
+        if (faderdrag::dbEqual (current, target))
+            return;
+
+        session.setTrackInputGainDb (strip.trackIndex, target, /*persist*/ false);
+        pendingWheel = PendingWheel::trimSave;
+        pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
+        repaint();
+    }
+
+    void MixerPanel::flushPendingWheel()
+    {
+        if (pendingWheel == PendingWheel::none)
+            return;
+
+        const auto action = pendingWheel;
+        pendingWheel = PendingWheel::none;
+
+        if (action == PendingWheel::curveGesture)
+        {
+            if (wheelCurveGesture)
+            {
+                session.endTrackVolumeAutomationGesture();
+                wheelCurveGesture = false;
+            }
+        }
+        else if (action == PendingWheel::trimSave || action == PendingWheel::gainSave)
+        {
+            session.save();
+        }
+    }
+
+    //==============================================================================
     void MixerPanel::mouseDown (const juce::MouseEvent& e)
     {
+        // A click closes any wheel burst (one save / gesture per interaction).
+        flushPendingWheel();
+
         dragTarget = DragTarget::None;
         dragIndex = -1;
 
@@ -1017,7 +1225,23 @@ namespace rrs
             {
                 dragTarget = DragTarget::Trim;
                 dragIndex = (int) i;
-                mouseDrag (e);
+
+                // Jump-to-click on press (FR-CAP-25 law kept), then RELATIVE fine drag
+                // (FR-MX-9, 0.1 dB/px, quantized to 0.1 dB).
+                auto bar = strip.trim;
+                bar.removeFromLeft (26);
+                const auto left = (float) bar.getX() + 3.0f;
+                const auto right = (float) bar.getRight() - 3.0f;
+                const auto t = juce::jlimit (0.0f, 1.0f,
+                                             ((float) e.getPosition().x - left)
+                                                 / juce::jmax (1.0f, right - left));
+                const auto clickDb = faderdrag::clampAndQuantize (
+                    fader::inputTrim, fader::inputTrim.posToDb (t));
+                trimDragAnchor = e.getPosition();
+                trimDragAnchorDb = clickDb;
+                session.setTrackInputGainDb (strip.trackIndex, clickDb, false);
+                trimDragDirty = true;
+                repaint();
                 return;
             }
 
@@ -1150,10 +1374,12 @@ namespace rrs
                 // gain change would snap back). Paused / no curve / master: unchanged.
                 faderDragTrimsCurve = ! strip.isMaster && session.isPlaying()
                                       && ! session.getTrackVolumeAutomation (strip.trackIndex).empty();
-                faderDragBaseDb = strip.isMaster ? session.getMasterGainDb()
-                                                 : session.getTrackGainDb (strip.trackIndex);
+                const float currentDb = strip.isMaster ? session.getMasterGainDb()
+                                                       : session.getTrackGainDb (strip.trackIndex);
+                faderDragBaseDb = currentDb;
                 faderDragAppliedDeltaDb = 0.0f;
                 faderDragErrorReported = false;
+                faderDragDirty = false;
 
                 if (faderDragTrimsCurve)
                 {
@@ -1171,7 +1397,53 @@ namespace rrs
                     }
                 }
 
-                mouseDrag (e);
+                // Jump-to-click on press (kept from the absolute drag), quantized to
+                // 0.1 dB. The drag after the press is RELATIVE from this anchor:
+                // anchor dB + deltaPx * 0.1 dB/px (FR-MX-9).
+                const auto clickT = mixer_layout::faderPosAtY (strip.fader,
+                                                               (float) e.getPosition().y);
+                const auto clickRawDb = fader::level.posToDb (clickT);
+                const auto clickDb = faderdrag::isMuteDb (clickRawDb)
+                                         ? clickRawDb
+                                         : faderdrag::clampAndQuantize (fader::level,
+                                                                        clickRawDb);
+                faderDragAnchor = e.getPosition();
+                faderDragAnchorDb = clickDb;
+
+                if (faderDragTrimsCurve)
+                {
+                    const auto targetForCurve = faderdrag::isMuteDb (clickDb)
+                                                    ? fader::level.floorDb
+                                                    : clickDb;
+                    const auto step = targetForCurve - faderDragBaseDb;
+
+                    if (std::abs (step) > 0.001f)
+                    {
+                        juce::String error;
+
+                        if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
+                                                                 /*persist*/ false))
+                            faderDragAppliedDeltaDb += step;
+                        else if (! faderDragErrorReported)
+                        {
+                            faderDragErrorReported = true;
+
+                            if (onStatus != nullptr && error.isNotEmpty())
+                                onStatus (error, true);
+                        }
+                    }
+                }
+                else if (! faderdrag::dbEqual (currentDb, clickDb))
+                {
+                    if (strip.isMaster)
+                        session.setMasterGainDb (clickDb);
+                    else
+                        session.setTrackGainDb (strip.trackIndex, clickDb);
+
+                    faderDragDirty = true;
+                }
+
+                repaint();
                 return;
             }
 
@@ -1195,15 +1467,20 @@ namespace rrs
 
         if (dragTarget == DragTarget::Fader)
         {
-            const auto t = mixer_layout::faderPosAtY (strip.fader, (float) pos.y);
-            const auto db = fader::level.posToDb (t);
+            // FR-MX-9: RELATIVE fine drag from the press point: 0.1 dB/px, quantized
+            // to 0.1 dB, clamped by the shared level taper.
+            const auto deltaPx = (float) (faderDragAnchor.y - pos.y);
+            const auto db = faderdrag::applyDragDb (fader::level, faderDragAnchorDb, deltaPx);
 
             if (faderDragTrimsCurve)
             {
+                const auto targetForCurve = faderdrag::isMuteDb (db)
+                                                ? fader::level.floorDb
+                                                : db;
                 // INCREMENTAL: the desired total offset is (pointer dB - value at drag
                 // start); only the part not applied yet is sent, so the curve is never
                 // shifted twice.
-                const auto wanted = db - faderDragBaseDb;
+                const auto wanted = targetForCurve - faderDragBaseDb;
                 const auto step = wanted - faderDragAppliedDeltaDb;
 
                 if (std::abs (step) > 0.001f)
@@ -1227,11 +1504,19 @@ namespace rrs
             }
             else if (strip.isMaster)
             {
-                session.setMasterGainDb (db);
+                if (! faderdrag::dbEqual (session.getMasterGainDb(), db))
+                {
+                    session.setMasterGainDb (db);
+                    faderDragDirty = true;
+                }
             }
             else
             {
-                session.setTrackGainDb (strip.trackIndex, db);
+                if (! faderdrag::dbEqual (session.getTrackGainDb (strip.trackIndex), db))
+                {
+                    session.setTrackGainDb (strip.trackIndex, db);
+                    faderDragDirty = true;
+                }
             }
         }
         else if (dragTarget == DragTarget::Pan)
@@ -1260,17 +1545,14 @@ namespace rrs
         }
         else if (dragTarget == DragTarget::Trim && strip.isInput)
         {
-            auto bar = strip.trim;
-            bar.removeFromLeft (26);
-            const auto left = (float) bar.getX() + 3.0f;
-            const auto right = (float) bar.getRight() - 3.0f;
-
-            const auto t = juce::jlimit (0.0f, 1.0f,
-                                         ((float) pos.x - left) / juce::jmax (1.0f, right - left));
+            // FR-MX-9: relative fine drag from the press anchor (0.1 dB/px, quantized).
+            const auto deltaPx = (float) (pos.x - trimDragAnchor.x);
+            const auto trimDb = faderdrag::applyDragDb (fader::inputTrim, trimDragAnchorDb,
+                                                        deltaPx);
 
             // Apply the gain live but defer persisting: writing the session file
             // on every mouse-move made the drag lag. `mouseUp` saves once.
-            session.setTrackInputGainDb (strip.trackIndex, fader::inputTrim.posToDb (t), false);
+            session.setTrackInputGainDb (strip.trackIndex, trimDb, false);
             trimDragDirty = true;
         }
 
@@ -1297,7 +1579,10 @@ namespace rrs
         // writes nothing - the gesture knows).
         if (dragTarget == DragTarget::Fader && faderDragTrimsCurve)
             session.endTrackVolumeAutomationGesture();
+        else if (dragTarget == DragTarget::Fader && faderDragDirty)
+            session.save(); // one write per drag (FR-MX-9)
 
+        faderDragDirty = false;
         faderDragTrimsCurve = false;
         dragTarget = DragTarget::None;
         dragIndex = -1;

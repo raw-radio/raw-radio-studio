@@ -8493,6 +8493,27 @@ namespace rrs
         if (! concertRecorder->isActive())
             return;
 
+        // FR-CAP-28: a prepared session (Open) whose take has NOT begun yet must not
+        // be finalized as failed when the device disappears: it stays prepared and
+        // waits for the device; Record works once the device is back. Only a take
+        // that really rolled reacts to the loss below.
+        const bool concertTakeBegun = isRecording() || concertTakeRolled
+                                      || concertRecorder->hasTakeStarted()
+                                      || concertRecorder->hasTakeFiles();
+        const bool concertDeviceGone = ! audio.hasActiveDevice()
+                                       || audio.getCurrentSampleRate() <= 0.0
+                                       || audio.deviceManager().getNumWaveInDevices() <= 0;
+
+        if (! concertTakeBegun)
+        {
+            deviceGoneSinceMs = 0;
+
+            // A device change drops the engine's arm flags. Remember to re-arm the
+            // prepared channels once the device is back, so Record works right away.
+            if (concertDeviceGone)
+                concertArmPending = true;
+        }
+
         // FR-CAP-20/21: the audio device disappeared (unplugged, driver dropped,
         // sample rate gone). Stop and finalize immediately - never keep a "take"
         // that would silently record nothing.
@@ -8500,15 +8521,12 @@ namespace rrs
         // restart path handles it); a LOST device empties it (and/or the audio
         // device itself is closed). Require the condition to persist for a moment
         // so a one-tick blip during a rebuild is not mistaken for a loss.
-        if (! concertUserStopped && ! concertTakeFinalized && concertRecorder->isActive())
+        if (concertTakeBegun && ! concertUserStopped && ! concertTakeFinalized
+            && concertRecorder->isActive())
         {
-            const bool gone = ! audio.hasActiveDevice()
-                           || audio.getCurrentSampleRate() <= 0.0
-                           || audio.deviceManager().getNumWaveInDevices() <= 0;
-
             const auto nowMs = juce::Time::currentTimeMillis();
 
-            if (! gone)
+            if (! concertDeviceGone)
             {
                 deviceGoneSinceMs = 0;
             }
@@ -8522,9 +8540,8 @@ namespace rrs
             }
         }
 
-        if (! concertUserStopped && ! concertTakeFinalized && concertRecorder->isActive()
-            && (! audio.hasActiveDevice() || audio.getCurrentSampleRate() <= 0.0
-                || audio.deviceManager().getNumWaveInDevices() <= 0))
+        if (concertTakeBegun && ! concertUserStopped && ! concertTakeFinalized
+            && concertRecorder->isActive() && concertDeviceGone)
         {
             deviceGoneSinceMs = 0;
             concertRecorder->noteDeviceLost ("audio-device-disappeared");
@@ -10011,7 +10028,9 @@ namespace rrs
         // starting inside an asynchronous rebuild discards the take.
         if (concertRecorder != nullptr && concertTakeFinalized == false)
         {
-            if (concertArmPending)
+            // A device rebuild can silently clear the engine's arm flags on a
+            // prepared (Open) session: re-arm before refusing the take.
+            if (concertArmPending || ! isAnyTrackArmed())
             {
                 if (! armConcertTracks())
                     return false;

@@ -18,25 +18,36 @@
 
 namespace rrs
 {
+    /** What the dialog asks the host to do with an accepted setup:
+        `openOnly` prepares the session/channels/files without rolling the take
+        (FR-CAP-28), `recordNow` prepares and immediately starts recording. */
+    enum class ConcertDialogAction
+    {
+        openOnly,
+        recordNow
+    };
+
     class ConcertRecordDialog final : public juce::Component
     {
     public:
         ConcertRecordDialog (ConcertRecordSetup initialSetup,
                              juce::File parentDirectory,
-                             std::function<void (const ConcertRecordSetup&)> onAccept);
+                             std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> onAccept);
 
         static void launch (juce::Component* owner,
                             ConcertRecordSetup setup,
                             juce::File parentDirectory,
-                            std::function<void (const ConcertRecordSetup&)> onAccept);
+                            std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> onAccept);
 
         void paint (juce::Graphics&) override;
         void resized() override;
+        bool keyPressed (const juce::KeyPress&) override;
 
     private:
         class RoleRow;
         friend class RoleRow;
 
+        void accept (ConcertDialogAction action);
         void applyEditorsToSetup();
         void rebuildRows();
         void refresh ();
@@ -45,7 +56,7 @@ namespace rrs
 
         ConcertRecordSetup setup;
         const juce::File parent;
-        std::function<void (const ConcertRecordSetup&)> accepted;
+        std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> accepted;
 
         juce::Label title, destinationLabel;
         juce::Label concertLabel { {}, tr (TextKey::Concert_NameLabel) };
@@ -59,6 +70,7 @@ namespace rrs
         juce::TextEditor concertEditor, slugEditor, durationEditor, rolesHelp;
         juce::ComboBox presetBox;
         juce::TextButton allButton { tr (TextKey::Concert_All) }, noneButton { tr (TextKey::Concert_None) }, invertButton { tr (TextKey::Concert_Invert) };
+        juce::TextButton openButton { tr (TextKey::Concert_OpenButton) };
         juce::TextButton recordButton { tr (TextKey::Concert_RecordButton) }, cancelButton { tr (TextKey::Common_Cancel) };
         juce::Viewport rowsViewport;
         juce::Component rowsContent;

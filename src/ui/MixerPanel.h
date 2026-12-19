@@ -14,6 +14,7 @@
 
 #include <vector>
 
+#include "FaderDragMath.h"
 #include "MeterBallistics.h"
 #include "ui/BusModel.h"
 #include "studio/Session.h"
@@ -44,6 +45,7 @@ namespace rrs
         void mouseDrag (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
         /** Tooltip for the global monitoring FX-bypass chip in the header. */
         juce::String getTooltip() override;
@@ -97,6 +99,7 @@ namespace rrs
             juce::Rectangle<int> masterMeterText; ///< Master: LUFS/TP/LRA read-out block.
             bool isMaster = false;
             bool isInput = false; ///< Track: record/input track (arm + input chips shown).
+            bool meterMono = false; ///< FR-MET-1: one meter column (mono input/concert channel).
             bool isReturn = false; ///< Track is a cue bus return (A3).
             int cueIndex = -1;     ///< Cue index for a return track / -1.
             int trackIndex = -1;
@@ -115,7 +118,14 @@ namespace rrs
         void updateMeters();
         void drawStrip (juce::Graphics&, const StripControls&, const MeterVisual&, float gainDb,
                         float pan, bool muted, bool soloed, bool armed);
-        void drawMeter (juce::Graphics&, juce::Rectangle<int>, const MeterVisual&);
+        void drawMeter (juce::Graphics&, juce::Rectangle<int>, const MeterVisual&, bool mono);
+
+        /** FR-MX-9: wheel / relative-drag helpers. */
+        void handleWheelFader (const StripControls&, int stripIndex,
+                               const juce::MouseWheelDetails&);
+        void handleWheelTrim (const StripControls&, int stripIndex,
+                              const juce::MouseWheelDetails&);
+        void flushPendingWheel();
 
         /** The full-width header strip at the top of the panel (always the same
             rectangle whether collapsed or expanded; clicking it toggles). */
@@ -166,6 +176,22 @@ namespace rrs
         float faderDragBaseDb = 0.0f;          ///< fader value when the drag started
         float faderDragAppliedDeltaDb = 0.0f;  ///< curve offset already applied this drag
         bool faderDragErrorReported = false;   ///< an offset failure was shown this drag
+        juce::Point<int> faderDragAnchor;      ///< press point (jump-to-click anchor)
+        float faderDragAnchorDb = 0.0f;        ///< value applied at the press point
+        bool faderDragDirty = false;           ///< a plain fader drag changed the value
+
+        /** FR-MX-9: relative trim drag anchor (0.1 dB/px from the press point). */
+        juce::Point<int> trimDragAnchor;
+        float trimDragAnchorDb = 0.0f;
+
+        /** FR-MX-9: wheel accumulation + debounced save (one write per burst). */
+        faderdrag::WheelAccumulator wheelAccumulator;
+        int wheelTargetStrip = -1;
+        int wheelTargetPart = 0;               ///< 0 none, 1 fader, 2 trim
+        enum class PendingWheel { none, gainSave, trimSave, curveGesture };
+        PendingWheel pendingWheel = PendingWheel::none;
+        juce::int64 pendingWheelDeadlineMs = 0;
+        bool wheelCurveGesture = false;
 
         /** Timestamp of the previous meter update, for dt-based ballistics. */
         double lastMeterMs = 0.0;
