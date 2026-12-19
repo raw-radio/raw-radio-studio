@@ -69,6 +69,9 @@ namespace rrs
         /** Opens the buses panel (sends / returns / bus FX). */
         std::function<void()> onOpenBuses;
 
+        /** Opens the FX window on the MASTER chain (P3-2). */
+        std::function<void()> onOpenMasterFx;
+
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void timerCallback() override;
@@ -91,6 +94,7 @@ namespace rrs
             juce::Rectangle<int> limiterToggle;   ///< Master: monitor limiter on/off.
             juce::Rectangle<int> limiterCeiling;  ///< Master: ceiling readout (click cycles).
             juce::Rectangle<int> listen;          ///< Return track: "listen to bus" chip.
+            juce::Rectangle<int> masterMeterText; ///< Master: LUFS/TP/LRA read-out block.
             bool isMaster = false;
             bool isInput = false; ///< Track: record/input track (arm + input chips shown).
             bool isReturn = false; ///< Track is a cue bus return (A3).
@@ -122,6 +126,9 @@ namespace rrs
 
         /** "Buses" chip in the mixer header (opens the buses panel). */
         juce::Rectangle<int> headerBusesBounds() const;
+
+        /** "Master FX" chip in the mixer header (opens the FX window on Master). */
+        juce::Rectangle<int> headerMasterFxBounds() const;
 
         /** Opens the per-track input-assignment popup (channel + layout, FR-REC-3). */
         void showInputMenu (int trackIndex);
@@ -162,6 +169,10 @@ namespace rrs
 
         /** Timestamp of the previous meter update, for dt-based ballistics. */
         double lastMeterMs = 0.0;
+
+        /** P3-2: live master loudness snapshot (polled ~10 Hz on the message thread). */
+        Session::MasterLoudnessReading masterLoudness;
+        double lastLoudnessPollMs = 0.0;
 
         /** Manually collapsed to the header strip (Epic 8 phase 1a). */
         bool collapsed = false;

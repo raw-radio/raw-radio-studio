@@ -279,7 +279,8 @@ namespace rrs
 
             const auto type = plugin->getPluginType();
 
-            if (type == "rrsMonitorLimiter" || type == te::LevelMeterPlugin::xmlTypeName)
+            if (type == "rrsMonitorLimiter" || type == "rrsLoudnessMeter"
+                || type == te::LevelMeterPlugin::xmlTypeName)
                 continue;
 
             juce::DynamicObject::Ptr entry (new juce::DynamicObject());

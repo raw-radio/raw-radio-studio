@@ -764,7 +764,29 @@
     X(Bus_SendLevelTip) \
     X(Bus_ListenFailed) \
     X(Bus_PanelTip) \
-    X(Bus_ReturnPrefix)
+    X(Bus_ReturnPrefix) \
+    X(Fx_TitleMaster) \
+    X(Fx_SourceHintMaster) \
+    X(Fx_ChainCaptionMaster) \
+    X(Fx_EmptyChainTitleMaster) \
+    X(Fx_PickerTitleMaster) \
+    X(Fx_MasterChipTip) \
+    X(Fx_MoveUpButton) \
+    X(Fx_MoveDownButton) \
+    X(Fx_MoveUpTip) \
+    X(Fx_MoveDownTip) \
+    X(Fx_MoveFailed) \
+    X(Master_MeterIntegrated) \
+    X(Master_MeterShort) \
+    X(Master_MeterTruePeak) \
+    X(Master_MeterRange) \
+    X(Master_MeterGr) \
+    X(Master_MeterUnavailable) \
+    X(Master_MeterMinusInf) \
+    X(Master_ResetMeter) \
+    X(Master_ResetTip) \
+    X(Master_FxChip) \
+    X(Master_FxTip)
 
 namespace rrs
 {

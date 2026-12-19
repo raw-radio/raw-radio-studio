@@ -769,6 +769,28 @@ namespace rrs::detail
             case TextKey::Bus_ListenFailed: return "Не удалось включить прослушивание шины.";
             case TextKey::Bus_PanelTip: return "Открыть панель шин (посылы, возвраты, плагины)";
             case TextKey::Bus_ReturnPrefix: return "ВОЗВР";
+            case TextKey::Fx_TitleMaster: return "FX - Мастер";
+            case TextKey::Fx_SourceHintMaster: return "Эффекты мастер-шины действуют на весь микс.";
+            case TextKey::Fx_ChainCaptionMaster: return "Цепь ({n})";
+            case TextKey::Fx_EmptyChainTitleMaster: return "На мастер-шине нет эффектов.";
+            case TextKey::Fx_PickerTitleMaster: return "Добавить плагин - Мастер";
+            case TextKey::Fx_MasterChipTip: return "Цепь эффектов мастер-шины";
+            case TextKey::Fx_MoveUpButton: return "Вверх";
+            case TextKey::Fx_MoveDownButton: return "Вниз";
+            case TextKey::Fx_MoveUpTip: return "Переместить выбранный плагин выше в мастер-цепи";
+            case TextKey::Fx_MoveDownTip: return "Переместить выбранный плагин ниже в мастер-цепи";
+            case TextKey::Fx_MoveFailed: return "Не удалось переместить плагин.";
+            case TextKey::Master_MeterIntegrated: return "LUFS-I";
+            case TextKey::Master_MeterShort: return "LUFS-S";
+            case TextKey::Master_MeterTruePeak: return "TP";
+            case TextKey::Master_MeterRange: return "LRA";
+            case TextKey::Master_MeterGr: return "GR";
+            case TextKey::Master_MeterUnavailable: return "--.-";
+            case TextKey::Master_MeterMinusInf: return "-inf";
+            case TextKey::Master_ResetMeter: return "Сброс метра";
+            case TextKey::Master_ResetTip: return "Сбросить интегрированный метр громкости";
+            case TextKey::Master_FxChip: return "Мастер FX";
+            case TextKey::Master_FxTip: return "Открыть цепь эффектов мастера";
         }
 
         return "";

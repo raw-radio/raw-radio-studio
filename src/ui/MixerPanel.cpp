@@ -8,6 +8,7 @@
 #include "InputMenu.h"
 #include "MixerLayout.h"
 #include "MixerStripMeter.h"
+#include "ui/MasterMeterModel.h"
 #include "ui/UiText.h"
 
 namespace rrs
@@ -202,6 +203,9 @@ namespace rrs
                 }
             }
 
+            if (isMaster)
+                c.masterMeterText = inner.removeFromTop (38);
+
             c.meter = inner.removeFromRight (12);
             inner.removeFromRight (4);
 
@@ -309,6 +313,14 @@ namespace rrs
         if (session.getNumAudioTracks() != stripCount)
             rebuildStrips();
 
+        const auto nowMs = juce::Time::getMillisecondCounterHiRes();
+
+        if (nowMs - lastLoudnessPollMs >= 100.0)
+        {
+            lastLoudnessPollMs = nowMs;
+            masterLoudness = session.getMasterLoudness();
+        }
+
         updateMeters();
         repaint();
     }
@@ -370,6 +382,29 @@ namespace rrs
             .reduced (1, 3);
     }
 
+    juce::Rectangle<int> MixerPanel::headerMasterFxBounds() const
+    {
+        auto area = headerBounds().reduced (12, 0);
+        area.removeFromRight (18);   // collapse chevron
+        area.removeFromRight (6);
+
+        const auto bypass = headerBypassBounds();
+        const auto buses = headerBusesBounds();
+
+        if (buses.getX() > area.getX())
+            area.setRight (buses.getX() - 6);
+        else if (bypass.getX() > area.getX())
+            area.setRight (bypass.getX() - 6);
+
+        const auto label = tr (TextKey::Master_FxChip);
+        const auto width = juce::jmax (56,
+                                       juce::GlyphArrangement::getStringWidthInt (
+                                           brand::uiSemiBold (10.0f), label)
+                                           + 14);
+        return area.removeFromRight (juce::jmin (width, juce::jmax (0, area.getWidth() - 12)))
+            .reduced (1, 3);
+    }
+
     juce::String MixerPanel::getTooltip()
     {
         if (session.getNumAudioTracks() > 0
@@ -379,6 +414,15 @@ namespace rrs
         if (session.getNumAudioTracks() > 0
             && headerBusesBounds().contains (getMouseXYRelative()))
             return tr (TextKey::Bus_PanelTip);
+
+        if (session.getNumAudioTracks() > 0
+            && headerMasterFxBounds().contains (getMouseXYRelative()))
+            return tr (TextKey::Master_FxTip);
+
+        for (auto& strip : strips)
+            if (strip.isMaster && ! strip.masterMeterText.isEmpty()
+                && strip.masterMeterText.contains (getMouseXYRelative()))
+                return tr (TextKey::Master_ResetTip);
 
         for (auto& strip : strips)
         {
@@ -430,6 +474,12 @@ namespace rrs
 
         const auto bypassChipBounds = headerBypassBounds();
         const auto busesChipBounds = headerBusesBounds();
+        const auto masterChipBounds = headerMasterFxBounds();
+
+        if (hasChannels && ! masterChipBounds.isEmpty())
+            titleArea.removeFromRight (juce::jmin (
+                titleArea.getWidth(),
+                juce::jmax (0, titleArea.getRight() - (masterChipBounds.getX() - 6))));
 
         if (hasChannels && ! busesChipBounds.isEmpty())
             titleArea.removeFromRight (juce::jmin (
@@ -505,6 +555,20 @@ namespace rrs
                         juce::Justification::centred, true);
         }
 
+        // P3-2: master chain chip.
+        if (hasChannels && ! headerMasterFxBounds().isEmpty())
+        {
+            const auto chip = headerMasterFxBounds();
+            g.setColour (brand::bgPanel);
+            g.fillRoundedRectangle (chip.toFloat(), 4.0f);
+            g.setColour (brand::border);
+            g.drawRoundedRectangle (chip.toFloat().reduced (0.5f), 4.0f, 1.0f);
+            g.setColour (brand::textSecondary);
+            g.setFont (brand::uiSemiBold (10.0f));
+            g.drawText (tr (TextKey::Master_FxChip), chip,
+                        juce::Justification::centred, true);
+        }
+
         if (collapsed)
             return;
 
@@ -544,6 +608,38 @@ namespace rrs
         g.setFont (brand::uiMedium (11.0f));
         auto stripName = strip.isMaster ? tr (TextKey::Mixer_Master)
                                         : session.getTrackName (strip.trackIndex);
+
+        // P3-2: live master loudness block (LUFS-I / LUFS-S / TP / LRA).
+        if (strip.isMaster && ! strip.masterMeterText.isEmpty())
+        {
+            const auto& r = masterLoudness;
+            auto area = strip.masterMeterText;
+            const auto lineH = juce::jmax (8, area.getHeight() / 4);
+            g.setFont (brand::monoRegular (8.0f));
+
+            auto drawMeterLine = [&] (const juce::String& text)
+            {
+                if (area.getHeight() <= 0)
+                    return;
+
+                auto row = area.removeFromTop (juce::jmin (lineH, area.getHeight()));
+                g.setColour (brand::textSecondary);
+                g.drawFittedText (text, row, juce::Justification::centredLeft, 1);
+            };
+
+            drawMeterLine (mastermeter::line (TextKey::Master_MeterIntegrated,
+                                              mastermeter::formatLufs (r.integratedLufs,
+                                                                       r.integratedValid)));
+            drawMeterLine (mastermeter::line (TextKey::Master_MeterShort,
+                                              mastermeter::formatLufs (r.shortTermLufs,
+                                                                       r.shortTermValid)));
+            drawMeterLine (mastermeter::line (TextKey::Master_MeterTruePeak,
+                                              mastermeter::formatTruePeak (r.truePeakDb,
+                                                                           r.available)));
+            drawMeterLine (mastermeter::line (TextKey::Master_MeterRange,
+                                              mastermeter::formatLufs (r.loudnessRangeLu,
+                                                                       r.loudnessRangeValid)));
+        }
 
         if (strip.isReturn)
             stripName = tr (TextKey::Bus_ReturnPrefix) + " " + stripName;
@@ -767,9 +863,13 @@ namespace rrs
             drawChip (strip.limiterToggle, "LIM", session.isMonitorLimiterEnabled(),
                       brand::success);
             g.setColour (brand::textSecondary);
-            g.setFont (brand::monoRegular (10.0f));
-            g.drawText (juce::String (session.getMonitorLimiterCeilingDb(), 1) + " dB",
-                        strip.limiterCeiling, juce::Justification::centred);
+            g.setFont (brand::monoRegular (8.0f));
+            g.drawFittedText (
+                juce::String (session.getMonitorLimiterCeilingDb(), 1) + juce::String (" dB")
+                    + "  " + tr (TextKey::Master_MeterGr) + " "
+                    + mastermeter::formatGainReduction (
+                          session.peekMonitorLimiterGainReductionDb()),
+                strip.limiterCeiling, juce::Justification::centred, 1);
         }
     }
 
@@ -826,6 +926,14 @@ namespace rrs
         // Header strip: the FX BYP chip toggles the global monitoring bypass; the
         // rest of the strip toggles the manual collapse. Disabled when there are no
         // channels to show (spec: "Mixer · no channels").
+        if (session.getNumAudioTracks() > 0 && headerMasterFxBounds().contains (e.getPosition()))
+        {
+            if (onOpenMasterFx != nullptr)
+                onOpenMasterFx();
+
+            return;
+        }
+
         if (session.getNumAudioTracks() > 0 && headerBusesBounds().contains (e.getPosition()))
         {
             if (onOpenBuses != nullptr)
@@ -978,6 +1086,15 @@ namespace rrs
                 if (onOpenFx != nullptr)
                     onOpenFx (strip.trackIndex);
 
+                return;
+            }
+
+            if (strip.isMaster && ! strip.masterMeterText.isEmpty()
+                && strip.masterMeterText.contains (e.getPosition()))
+            {
+                session.resetMasterLoudness();
+                masterLoudness = {};
+                repaint();
                 return;
             }
 
@@ -1257,6 +1374,14 @@ namespace rrs
             if (strip.isInput && strip.trim.contains (e.getPosition()))
             {
                 session.setTrackInputGainDb (strip.trackIndex, 0.0f);
+                return;
+            }
+
+            if (strip.isMaster && strip.name.contains (e.getPosition()))
+            {
+                if (onOpenMasterFx != nullptr)
+                    onOpenMasterFx();
+
                 return;
             }
 

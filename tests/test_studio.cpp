@@ -62,6 +62,7 @@
 #include "ui/MeterBallistics.h"
 #include "ui/MixerLayout.h"
 #include "ui/BusModel.h"
+#include "ui/MasterMeterModel.h"
 #include "ui/TrackLaneLayout.h"
 #include "ui/SidebarLayout.h"
 #include "studio/MeterCache.h"
@@ -10848,6 +10849,25 @@ TEST_CASE ("fx window: action rules, picker titles and state machine")
 
     CHECK (pickerTitle (Source::Track, 2, "Vocal", "") == "Add plugin - TRK 3 Vocal");
     CHECK (pickerTitle (Source::Clip, 2, "Vocal", "vocal") == "Add plugin - Clip \"vocal\"");
+    CHECK (pickerTitle (Source::Master, -1, "", "") == "Add plugin - Master");
+    CHECK (masterTitle() == "FX - Master");
+    CHECK (sourceHint (Source::Master, -1).contains ("master bus"));
+    CHECK (chainCaption (Source::Master, 3) == "Chain (3)");
+    CHECK (emptyChainTitle (Source::Master).contains ("master bus"));
+
+    // Master source works without a track and has its own picker target.
+    PanelInputs masterIn;
+    masterIn.hasSession = true;
+    masterIn.source = Source::Master;
+    CHECK (decidePanelState (masterIn) == PanelState::EmptyChain);
+    masterIn.hasSelection = true;
+    masterIn.selectedBuiltin = true;
+    CHECK (decidePanelState (masterIn) == PanelState::Builtin);
+
+    const auto masterTarget = makePickerTarget (Source::Master, -1, {}, -1, {}, {});
+    CHECK (masterTarget.valid);
+    CHECK (masterTarget.title == "Add plugin - Master");
+    CHECK (pickerTargetError (masterTarget, true, 0, -1, false).isEmpty());
     CHECK (pickerEmptyText().contains ("No known plugins yet"));
     CHECK (pickerItemLabel ("Dragonfly", "Hall", "VST3") == "Dragonfly / Hall  (VST3)");
 
@@ -11280,11 +11300,12 @@ TEST_CASE ("fx window: title row reserves the control strip on the right (no ove
     CHECK_FALSE (trackLayout.clipControlsVisible);
     CHECK (clipLayout.clipControlsVisible);
 
-    // Exact geometry inside the right strip, in order: Track, Clip, clipBox, counter.
+    // Exact geometry inside the right strip, in order: Track, Clip, Master, clipBox, counter.
     CHECK (trackLayout.trackChip.getX() == titleArea.getRight() - titleRightStripWidth);
     CHECK (trackLayout.trackChip.getWidth() == titleChipWidth);
     CHECK (trackLayout.clipChip.getX() == trackLayout.trackChip.getRight() + titleChipGap);
-    CHECK (trackLayout.clipBox.getX() == trackLayout.clipChip.getRight() + titleControlGap);
+    CHECK (trackLayout.masterChip.getX() == trackLayout.clipChip.getRight() + titleChipGap);
+    CHECK (trackLayout.clipBox.getX() == trackLayout.masterChip.getRight() + titleControlGap);
     CHECK (trackLayout.clipBox.getWidth() == titleClipBoxWidth);
     CHECK (trackLayout.counter.getX() == trackLayout.clipBox.getRight() + titleControlGap);
     CHECK (trackLayout.counter.getRight() == titleArea.getRight());
@@ -11293,6 +11314,7 @@ TEST_CASE ("fx window: title row reserves the control strip on the right (no ove
     // Every control sits inside the title row and inside the row's bounds.
     CHECK (titleArea.contains (trackLayout.trackChip));
     CHECK (titleArea.contains (trackLayout.clipChip));
+    CHECK (titleArea.contains (trackLayout.masterChip));
     CHECK (titleArea.contains (trackLayout.clipBox));
     CHECK (titleArea.contains (trackLayout.counter));
 
@@ -11735,4 +11757,33 @@ TEST_CASE ("bus model: send levels, labels and strip send-row geometry (A3/P3-1)
     CHECK (defaultBusName (2) == applyPlaceholders (uiText (TextKey::Bus_DefaultName, UiLanguage::Ru),
                                                     { { "n", "2" } }));
     CHECK (defaultBusName (2).contains ("2"));
+}
+
+TEST_CASE ("master meter model: LUFS / true-peak / GR formatting never lies (P3-2)")
+{
+    using namespace rrs::mastermeter;
+
+    CHECK (formatLufs (-14.23f, true) == "-14.2");
+    CHECK (formatLufs (-100.0f, false) == "--.-");
+    CHECK (formatLufs (-100.0f, true) == "--.-");
+    CHECK (formatLufs (std::numeric_limits<float>::quiet_NaN(), true) == "--.-");
+
+    CHECK (formatTruePeak (-1.06f, true) == "-1.1");
+    CHECK (formatTruePeak (-100.0f, true) == "-inf");
+    CHECK (formatTruePeak (-100.0f, false) == "--.-");
+    CHECK (formatTruePeak (std::numeric_limits<float>::infinity(), true) == "--.-");
+
+    CHECK (formatGainReduction (0.0f) == "0.0");
+    CHECK (formatGainReduction (3.42f) == "3.4");
+    CHECK (formatGainReduction (-2.0f) == "0.0");
+    CHECK (formatGainReduction (std::numeric_limits<float>::quiet_NaN()) == "0.0");
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (line (TextKey::Master_MeterIntegrated, "-14.2") == "LUFS-I -14.2");
+    CHECK (line (TextKey::Master_MeterGr, "0.0") == "GR 0.0");
+    CHECK (line (TextKey::Master_MeterTruePeak, "-inf") == "TP -inf");
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (formatLufs (-14.2f, true) == "-14.2");
+    CHECK (line (TextKey::Master_MeterGr, "0.0").contains ("GR"));
 }

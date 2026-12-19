@@ -702,19 +702,24 @@ namespace rrs
         trackChip.setToggleState (true, juce::dontSendNotification);
         trackChip.setClickingTogglesState (false);
         clipChip.setClickingTogglesState (false);
+        masterChip.setClickingTogglesState (false);
         trackChip.setOnColours (brand::accentMuted, brand::borderFocus, brand::textPrimary);
         clipChip.setOnColours (brand::accentMuted, brand::borderFocus, brand::textPrimary);
+        masterChip.setOnColours (brand::accentMuted, brand::borderFocus, brand::textPrimary);
         trackChip.onClick = [this] { switchSource (fxwin::Source::Track); };
         clipChip.onClick = [this] { switchSource (fxwin::Source::Clip); };
+        masterChip.onClick = [this] { switchSource (fxwin::Source::Master); };
 
-        for (auto* b : { &trackChip, &clipChip, &addBuiltinButton, &addPluginButton, &bypassButton,
-                         &removeButton, &closeButton, &openInWindowButton, &bringToFrontButton,
-                         &embedButton, &retryButton })
+        for (auto* b : { &trackChip, &clipChip, &masterChip, &addBuiltinButton, &addPluginButton,
+                         &bypassButton, &moveUpButton, &moveDownButton, &removeButton, &closeButton,
+                         &openInWindowButton, &bringToFrontButton, &embedButton, &retryButton })
             b->setWantsKeyboardFocus (false);
 
         addBuiltinButton.onClick = [this] { addBuiltin(); };
         addPluginButton.onClick = [this] { openPicker(); };
         bypassButton.onClick = [this] { toggleSelectedBypass(); };
+        moveUpButton.onClick = [this] { moveSelected (-1); };
+        moveDownButton.onClick = [this] { moveSelected (1); };
         removeButton.onClick = [this] { removeSelected(); };
         closeButton.onClick = [this] { if (onClose != nullptr) onClose(); };
         openInWindowButton.onClick = [this] { openInWindowSelected(); };
@@ -746,10 +751,13 @@ namespace rrs
         addAndMakeVisible (builtinBox);
         addAndMakeVisible (trackChip);
         addAndMakeVisible (clipChip);
+        addAndMakeVisible (masterChip);
         addChildComponent (clipBox);
         addAndMakeVisible (addBuiltinButton);
         addAndMakeVisible (addPluginButton);
         addAndMakeVisible (bypassButton);
+        addChildComponent (moveUpButton);
+        addChildComponent (moveDownButton);
         addAndMakeVisible (removeButton);
         addAndMakeVisible (closeButton);
         addAndMakeVisible (statusLabel);
@@ -787,11 +795,19 @@ namespace rrs
     //==============================================================================
     void FxPanel::setTrack (int newTrackIndex)
     {
-        if (trackIndex == newTrackIndex)
+        const bool leavingMaster = source == fxwin::Source::Master;
+
+        if (trackIndex == newTrackIndex && ! leavingMaster)
             return;
 
         if (picker != nullptr && picker->isVisible())
             closePicker();
+
+        if (leavingMaster)
+        {
+            source = fxwin::Source::Track;
+            setStatus (juce::String(), false);
+        }
 
         trackIndex = newTrackIndex;
         selectedRow = -1;
@@ -801,6 +817,24 @@ namespace rrs
         clipResolved = false;
         releaseEditorNow();
         clearParameterRows();
+    }
+
+    void FxPanel::openMaster()
+    {
+        if (picker != nullptr && picker->isVisible())
+            closePicker();
+
+        source = fxwin::Source::Master;
+        trackIndex = -1;
+        clipId.clear();
+        clipIndex = -1;
+        clipResolved = false;
+        selectedRow = -1;
+        forcedSelectionRow = -2;
+        releaseEditorNow();
+        clearParameterRows();
+        setStatus (juce::String(), false);
+        refresh();
     }
 
     void FxPanel::resetForOpen()
@@ -890,11 +924,14 @@ namespace rrs
             && ! (paramClipScope ? (clipIndex < 0 || paramClipIndex < 0)
                                  : paramBuiltinIndex < 0))
         {
-            const auto parameters = paramClipScope
-                                        ? session.getClipBuiltinPluginParameters (
-                                              trackIndex, paramClipIndex, paramBuiltinIndex)
-                                        : session.getBuiltinPluginParameters (trackIndex,
-                                                                              paramBuiltinIndex);
+            const auto parameters = paramMasterScope
+                                        ? session.getMasterBuiltinPluginParameters (paramBuiltinIndex)
+                                        : (paramClipScope
+                                               ? session.getClipBuiltinPluginParameters (
+                                                     trackIndex, paramClipIndex,
+                                                     paramBuiltinIndex)
+                                               : session.getBuiltinPluginParameters (
+                                                     trackIndex, paramBuiltinIndex));
 
             if (parameters.size() != paramRows.size())
                 return true;
@@ -1020,6 +1057,9 @@ namespace rrs
         if (entry == nullptr || entry->builtin)
             return false;
 
+        if (source == fxwin::Source::Master)
+            return session.isMasterPluginEditorWindowOpen (entry->index);
+
         if (source == fxwin::Source::Track)
             return session.isTrackPluginEditorWindowOpen (trackIndex, entry->index);
 
@@ -1046,7 +1086,7 @@ namespace rrs
     {
         fxwin::EditorKey key;
         key.source = source;
-        key.trackIndex = trackIndex;
+        key.trackIndex = source == fxwin::Source::Master ? 0 : trackIndex;
         key.clipId = source == fxwin::Source::Clip ? clipId : juce::String();
 
         if (const auto* entry = selectedEntry())
@@ -1141,12 +1181,33 @@ namespace rrs
         entries.clear();
         chainCount = 0;
 
-        if (session.getEdit() == nullptr || trackIndex < 0
-            || trackIndex >= session.getNumAudioTracks())
+        if (session.getEdit() == nullptr)
+            return;
+
+        if (source != fxwin::Source::Master
+            && (trackIndex < 0 || trackIndex >= session.getNumAudioTracks()))
             return;
 
         std::vector<fxwin::BuiltinRef> builtins;
         std::vector<fxwin::ExternalRef> externals;
+
+        if (source == fxwin::Source::Master)
+        {
+            for (auto& info : session.getMasterBuiltinPlugins())
+            {
+                const auto* type = rrs::builtin::find (info.typeId);
+                builtins.push_back ({ info.typeId,
+                                      type != nullptr ? type->displayName : info.typeId,
+                                      info.enabled });
+            }
+
+            for (auto& id : session.getMasterPlugins())
+                externals.push_back ({ id.vendor, id.name, id.format, id.missing, id.enabled });
+
+            entries = fxwin::buildChain (builtins, externals);
+            chainCount = (int) entries.size();
+            return;
+        }
 
         if (source == fxwin::Source::Track)
         {
@@ -1359,6 +1420,7 @@ namespace rrs
 
         paramRows.clear();
         paramClipScope = false;
+        paramMasterScope = false;
         paramTrackIndex = -1;
         paramClipIndex = -1;
         paramBuiltinIndex = -1;
@@ -1375,16 +1437,20 @@ namespace rrs
             return;
 
         paramClipScope = source == fxwin::Source::Clip;
+        paramMasterScope = source == fxwin::Source::Master;
         paramTrackIndex = trackIndex;
         paramClipIndex = paramClipScope ? clipIndex : -1;
         paramBuiltinIndex = entry->index;
         paramTypeId = entry->typeId;
 
-        const auto parameters = paramClipScope
-                                    ? session.getClipBuiltinPluginParameters (trackIndex, clipIndex,
-                                                                              entry->index)
-                                    : session.getBuiltinPluginParameters (trackIndex,
-                                                                          entry->index);
+        const auto parameters = paramMasterScope
+                                    ? session.getMasterBuiltinPluginParameters (entry->index)
+                                    : (paramClipScope
+                                           ? session.getClipBuiltinPluginParameters (trackIndex,
+                                                                                     clipIndex,
+                                                                                     entry->index)
+                                           : session.getBuiltinPluginParameters (trackIndex,
+                                                                                 entry->index));
 
         if (parameters.empty())
         {
@@ -1426,8 +1492,11 @@ namespace rrs
         }
 
         const bool clipScope = source == fxwin::Source::Clip;
+        const bool masterScope = source == fxwin::Source::Master;
         const int scopeClip = clipScope ? clipIndex : -1;
-        const bool same = paramTypeId.isNotEmpty() && paramTrackIndex == trackIndex
+        const bool same = paramTypeId.isNotEmpty()
+                          && paramMasterScope == masterScope
+                          && (masterScope || paramTrackIndex == trackIndex)
                           && paramClipScope == clipScope && paramClipIndex == scopeClip
                           && paramBuiltinIndex == entry->index
                           && paramTypeId == entry->typeId;
@@ -1443,12 +1512,13 @@ namespace rrs
         if (paramRows.empty())
             return;
 
-        const auto parameters = paramClipScope
-                                    ? session.getClipBuiltinPluginParameters (trackIndex,
-                                                                              paramClipIndex,
-                                                                              paramBuiltinIndex)
-                                    : session.getBuiltinPluginParameters (trackIndex,
-                                                                          paramBuiltinIndex);
+        const auto parameters = paramMasterScope
+                                    ? session.getMasterBuiltinPluginParameters (paramBuiltinIndex)
+                                    : (paramClipScope
+                                           ? session.getClipBuiltinPluginParameters (
+                                                 trackIndex, paramClipIndex, paramBuiltinIndex)
+                                           : session.getBuiltinPluginParameters (trackIndex,
+                                                                                 paramBuiltinIndex));
 
         for (size_t i = 0; i < paramRows.size() && i < parameters.size(); ++i)
         {
@@ -1470,12 +1540,17 @@ namespace rrs
             return;
 
         juce::String error;
-        const bool ok = paramClipScope
-                            ? session.setClipBuiltinPluginParameter (trackIndex, paramClipIndex,
-                                                                     paramBuiltinIndex, paramId,
-                                                                     raw, error, true, true)
-                            : session.setBuiltinPluginParameter (trackIndex, paramBuiltinIndex,
-                                                                 paramId, raw, error, true, true);
+        const bool ok = paramMasterScope
+                            ? session.setMasterBuiltinPluginParameter (
+                                  paramBuiltinIndex, paramId, raw, error, /*persist*/ true,
+                                  /*joinGesture*/ true)
+                            : (paramClipScope
+                                   ? session.setClipBuiltinPluginParameter (
+                                         trackIndex, paramClipIndex, paramBuiltinIndex, paramId,
+                                         raw, error, true, true)
+                                   : session.setBuiltinPluginParameter (
+                                         trackIndex, paramBuiltinIndex, paramId, raw, error,
+                                         true, true));
 
         if (! ok)
         {
@@ -1492,12 +1567,16 @@ namespace rrs
             return;
 
         juce::String error;
-        const bool ok = paramClipScope
-                            ? session.setClipBuiltinPluginParameter (trackIndex, paramClipIndex,
-                                                                     paramBuiltinIndex, paramId,
-                                                                     raw, error, false, true)
-                            : session.setBuiltinPluginParameter (trackIndex, paramBuiltinIndex,
-                                                                 paramId, raw, error, false, true);
+        const bool ok = paramMasterScope
+                            ? session.setMasterBuiltinPluginParameter (
+                                  paramBuiltinIndex, paramId, raw, error, /*persist*/ true)
+                            : (paramClipScope
+                                   ? session.setClipBuiltinPluginParameter (
+                                         trackIndex, paramClipIndex, paramBuiltinIndex, paramId,
+                                         raw, error, false, true)
+                                   : session.setBuiltinPluginParameter (
+                                         trackIndex, paramBuiltinIndex, paramId, raw, error,
+                                         false, true));
 
         if (! ok)
         {
@@ -1540,7 +1619,7 @@ namespace rrs
         in.hasSession = hasSession;
         in.hasTrack = hasTrack;
         in.source = source;
-        in.clipAvailable = source == fxwin::Source::Track || clipResolved;
+        in.clipAvailable = source != fxwin::Source::Clip || clipResolved;
         in.hasSelection = entry != nullptr;
         in.selectedBuiltin = entry != nullptr && entry->builtin;
         in.selectedMissing = entry != nullptr && ! entry->builtin && entry->missing;
@@ -1572,6 +1651,7 @@ namespace rrs
         detachEmbeddedEditor();
         session.releaseTrackPluginEditor();
         session.releaseClipPluginEditor();
+        session.releaseMasterPluginEditor();
         editorKey = {};
         editorAttempted = false;
         editorFailed = false;
@@ -1650,6 +1730,7 @@ namespace rrs
                 detachEmbeddedEditor();
                 session.releaseTrackPluginEditor();
                 session.releaseClipPluginEditor();
+                session.releaseMasterPluginEditor();
                 editorHadComponent = false;
             }
 
@@ -1675,7 +1756,11 @@ namespace rrs
             juce::String error;
             juce::Component* created = nullptr;
 
-            if (source == fxwin::Source::Clip)
+            if (source == fxwin::Source::Master)
+            {
+                created = session.acquireMasterPluginEditor (entry->index, error);
+            }
+            else if (source == fxwin::Source::Clip)
             {
                 if (isClipResolved())
                     created = session.acquireClipPluginEditor (trackIndex, clipIndex, entry->index,
@@ -1736,7 +1821,11 @@ namespace rrs
 
         trackChip.setToggleState (source == fxwin::Source::Track, juce::dontSendNotification);
         clipChip.setToggleState (source == fxwin::Source::Clip, juce::dontSendNotification);
+        masterChip.setToggleState (source == fxwin::Source::Master, juce::dontSendNotification);
         clipBox.setVisible (source == fxwin::Source::Clip && hasTrack);
+        const bool master = source == fxwin::Source::Master;
+        moveUpButton.setVisible (master);
+        moveDownButton.setVisible (master);
 
         paramViewport.setVisible (state == fxwin::PanelState::Builtin);
         editorViewport.setVisible (state == fxwin::PanelState::EmbeddedEditor
@@ -1754,9 +1843,11 @@ namespace rrs
     {
         const bool hasTrack = session.getEdit() != nullptr && trackIndex >= 0
                               && trackIndex < session.getNumAudioTracks();
+        const bool hasSource = source == fxwin::Source::Master ? session.getEdit() != nullptr
+                                                                : hasTrack;
         const int clipCount = isClipResolved() ? chainCount : 0;
-        const int count = source == fxwin::Source::Track ? (int) entries.size() : clipCount;
-        const bool atLimit = hasTrack && fxwin::sourceAtLimit (source, count);
+        const int count = source == fxwin::Source::Clip ? clipCount : (int) entries.size();
+        const bool atLimit = hasSource && fxwin::sourceAtLimit (source, count);
 
         builtinBox.setTooltip (atLimit ? fxwin::clipLimitTooltip()
                                        : tr (TextKey::Fx_BuiltinBoxTip));
@@ -1771,6 +1862,9 @@ namespace rrs
         closeButton.setTooltip (tr (TextKey::Fx_CloseTip));
         trackChip.setTooltip (tr (TextKey::Fx_TrackChipTip));
         clipChip.setTooltip (tr (TextKey::Fx_ClipChipTip));
+        masterChip.setTooltip (tr (TextKey::Fx_MasterChipTip));
+        moveUpButton.setTooltip (tr (TextKey::Fx_MoveUpTip));
+        moveDownButton.setTooltip (tr (TextKey::Fx_MoveDownTip));
         openInWindowButton.setTooltip (selectedIsMissing()
                                            ? tr (TextKey::Fx_OpenMissingTip)
                                            : tr (TextKey::Fx_OpenWindowTip));
@@ -1794,8 +1888,9 @@ namespace rrs
         const bool hasEdit = session.getEdit() != nullptr;
         const bool hasTrack = hasEdit && trackIndex >= 0
                               && trackIndex < session.getNumAudioTracks();
-        const bool clipOk = source == fxwin::Source::Track || isClipResolved();
-        const bool hasSource = hasTrack && clipOk;
+        const bool master = source == fxwin::Source::Master;
+        const bool clipOk = source != fxwin::Source::Clip || isClipResolved();
+        const bool hasSource = master ? hasEdit : (hasTrack && clipOk);
         const int count = source == fxwin::Source::Clip
                               ? (isClipResolved() ? chainCount : 0)
                               : (int) entries.size();
@@ -1819,8 +1914,15 @@ namespace rrs
 
         trackChip.setEnabled (hasTrack && ! locked);
         clipChip.setEnabled (hasTrack && ! locked);
+        masterChip.setEnabled (hasEdit && ! locked);
         clipBox.setEnabled (hasTrack && source == fxwin::Source::Clip && haveAudioClips
                             && ! locked);
+
+        const auto* sel = selectedEntry();
+        const bool canReorder = master && sel != nullptr && hasSource && ! locked;
+        moveUpButton.setEnabled (canReorder && selectedRow > 0);
+        moveDownButton.setEnabled (canReorder && selectedRow >= 0
+                                   && selectedRow + 1 < (int) entries.size());
 
         const bool external = isSelectedExternal();
         const bool missing = selectedIsMissing();
@@ -1913,7 +2015,9 @@ namespace rrs
         if (locked || updating || session.getEdit() == nullptr)
             return;
 
-        if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+        const bool master = source == fxwin::Source::Master;
+
+        if (! master && (trackIndex < 0 || trackIndex >= session.getNumAudioTracks()))
             return;
 
         if (source == fxwin::Source::Clip && ! isClipResolved())
@@ -1939,10 +2043,13 @@ namespace rrs
         }
 
         juce::String error;
-        const bool inserted = source == fxwin::Source::Track
-                                  ? session.insertBuiltinPlugin (trackIndex, type.typeId, error)
-                                  : session.insertClipBuiltinPlugin (trackIndex, clipIndex,
-                                                                     type.typeId, error);
+        const bool inserted = master
+                                  ? session.insertMasterBuiltinPlugin (type.typeId, error)
+                                  : (source == fxwin::Source::Track
+                                         ? session.insertBuiltinPlugin (trackIndex, type.typeId,
+                                                                       error)
+                                         : session.insertClipBuiltinPlugin (trackIndex, clipIndex,
+                                                                            type.typeId, error));
 
         if (! inserted)
         {
@@ -1962,7 +2069,13 @@ namespace rrs
 
         int newBuiltinIndex = -1;
 
-        if (source == fxwin::Source::Track)
+        if (master)
+        {
+            for (auto& info : session.getMasterBuiltinPlugins())
+                if (info.typeId == type.typeId)
+                    newBuiltinIndex = info.pluginIndex;
+        }
+        else if (source == fxwin::Source::Track)
         {
             for (auto& info : session.getTrackBuiltinPlugins (trackIndex))
                 if (info.typeId == type.typeId)
@@ -2004,7 +2117,14 @@ namespace rrs
         juce::String error;
         bool removed = false;
 
-        if (source == fxwin::Source::Track)
+        if (source == fxwin::Source::Master)
+        {
+            if (entry.builtin)
+                removed = session.removeMasterBuiltinPlugin (entry.index, error);
+            else
+                removed = session.removeMasterPlugin (entry.index, error);
+        }
+        else if (source == fxwin::Source::Track)
         {
             if (entry.builtin)
             {
@@ -2047,6 +2167,55 @@ namespace rrs
         setStatus (fxwin::removedStatus (entry.label, undoShortcutKey()), false);
     }
 
+    void FxPanel::moveSelected (int delta)
+    {
+        if (locked || ! isMasterSource() || selectedRow < 0)
+            return;
+
+        auto* selected = selectedEntry();
+
+        if (selected == nullptr)
+            return;
+
+        const auto entry = *selected;
+        const int targetRow = selectedRow + delta;
+
+        if (targetRow < 0 || targetRow >= (int) entries.size())
+            return;
+
+        const auto& other = entries[(size_t) targetRow];
+
+        // Reorder within the same plugin kind (built-ins and externals have their
+        // own index spaces in the Session API and in `buildChain`).
+        if (other.builtin != entry.builtin)
+            return;
+
+        juce::String error;
+        const bool moved = entry.builtin
+                               ? session.moveMasterBuiltinPlugin (entry.index, other.index, error)
+                               : session.moveMasterPlugin (entry.index, other.index, error);
+
+        if (! moved)
+        {
+            if (error.isEmpty())
+                error = session.getLastError();
+
+            if (error.isEmpty())
+                error = tr (TextKey::Fx_MoveFailed);
+
+            setStatus (error, true);
+
+            if (onNotice != nullptr)
+                onNotice (error, true);
+
+            return;
+        }
+
+        forcedSelectionRow = targetRow;
+        refresh();
+        setStatus (juce::String(), false);
+    }
+
     void FxPanel::toggleSelectedBypass()
     {
         if (locked || session.getEdit() == nullptr)
@@ -2066,7 +2235,14 @@ namespace rrs
         juce::String error;
         bool changed = false;
 
-        if (source == fxwin::Source::Track)
+        if (source == fxwin::Source::Master)
+        {
+            changed = entry.builtin
+                          ? session.setMasterBuiltinPluginEnabled (entry.index, targetEnabled,
+                                                                   error)
+                          : session.setMasterPluginEnabled (entry.index, targetEnabled, error);
+        }
+        else if (source == fxwin::Source::Track)
         {
             changed = entry.builtin
                           ? session.setBuiltinPluginEnabled (trackIndex, entry.index,
@@ -2128,10 +2304,12 @@ namespace rrs
         // window (one editor per instance).
         releaseEditorNow();
 
-        const bool opened = source == fxwin::Source::Track
-                                ? session.showPluginEditor (trackIndex, pluginIndex)
-                                : session.showClipPluginEditor (trackIndex, clipIndex,
-                                                                pluginIndex);
+        const bool opened = source == fxwin::Source::Master
+                                ? session.showMasterPluginEditor (pluginIndex)
+                                : (source == fxwin::Source::Track
+                                       ? session.showPluginEditor (trackIndex, pluginIndex)
+                                       : session.showClipPluginEditor (trackIndex, clipIndex,
+                                                                       pluginIndex));
 
         if (! opened)
         {
@@ -2158,13 +2336,15 @@ namespace rrs
         if (selected == nullptr || selected->builtin || selected->missing)
             return;
 
-        const bool raised = source == fxwin::Source::Track
-                                ? session.bringTrackPluginEditorWindowToFront (trackIndex,
-                                                                                selected->index)
-                                : (isClipResolved()
-                                       ? session.bringClipPluginEditorWindowToFront (
-                                             trackIndex, clipIndex, selected->index)
-                                       : false);
+        const bool raised = source == fxwin::Source::Master
+                                ? session.bringMasterPluginEditorWindowToFront (selected->index)
+                                : (source == fxwin::Source::Track
+                                       ? session.bringTrackPluginEditorWindowToFront (
+                                             trackIndex, selected->index)
+                                       : (isClipResolved()
+                                              ? session.bringClipPluginEditorWindowToFront (
+                                                    trackIndex, clipIndex, selected->index)
+                                              : false));
 
         if (! raised)
         {
@@ -2195,10 +2375,14 @@ namespace rrs
             return;
 
         const int pluginIndex = selected->index;
-        const bool closed = source == fxwin::Source::Track
-                                ? session.closeTrackPluginEditorWindow (trackIndex, pluginIndex)
-                                : session.closeClipPluginEditorWindow (trackIndex, clipIndex,
-                                                                       pluginIndex);
+        const bool closed = source == fxwin::Source::Master
+                                ? session.closeMasterPluginEditorWindow (pluginIndex)
+                                : (source == fxwin::Source::Track
+                                       ? session.closeTrackPluginEditorWindow (trackIndex,
+                                                                               pluginIndex)
+                                       : session.closeClipPluginEditorWindow (trackIndex,
+                                                                              clipIndex,
+                                                                              pluginIndex));
 
         if (! closed)
         {
@@ -2254,7 +2438,9 @@ namespace rrs
         if (locked || picker == nullptr || session.getEdit() == nullptr)
             return;
 
-        if (trackIndex < 0 || trackIndex >= session.getNumAudioTracks())
+        const bool master = source == fxwin::Source::Master;
+
+        if (! master && (trackIndex < 0 || trackIndex >= session.getNumAudioTracks()))
             return;
 
         if (source == fxwin::Source::Clip && ! isClipResolved())
@@ -2265,12 +2451,12 @@ namespace rrs
         if (fxwin::sourceAtLimit (source, count))
             return;
 
-        const auto target = fxwin::makePickerTarget (source, trackIndex,
-                                                     source == fxwin::Source::Clip ? clipId
-                                                                                   : juce::String(),
-                                                     source == fxwin::Source::Clip ? clipIndex : -1,
-                                                     session.getTrackName (trackIndex),
-                                                     selectedClipName());
+        const auto target = fxwin::makePickerTarget (
+            source, master ? -1 : trackIndex,
+            source == fxwin::Source::Clip ? clipId : juce::String(),
+            source == fxwin::Source::Clip ? clipIndex : -1,
+            master ? juce::String() : session.getTrackName (trackIndex),
+            master ? juce::String() : selectedClipName());
 
         if (! target.valid)
             return;
@@ -2320,7 +2506,14 @@ namespace rrs
         juce::String error;
         bool inserted = false;
 
-        if (target.source == fxwin::Source::Track)
+        if (target.source == fxwin::Source::Master)
+        {
+            inserted = session.insertMasterPlugin (description, error);
+
+            if (! inserted && error.isEmpty())
+                error = session.getLastError();
+        }
+        else if (target.source == fxwin::Source::Track)
         {
             inserted = session.insertPlugin (target.trackIndex, description, -1);
 
@@ -2347,9 +2540,10 @@ namespace rrs
         closePicker();
 
         const bool stillShowingTarget = source == target.source
-                                        && trackIndex == target.trackIndex
-                                        && (source == fxwin::Source::Track
-                                            || clipId == target.clipId);
+                                        && (source == fxwin::Source::Master
+                                            || (trackIndex == target.trackIndex
+                                                && (source == fxwin::Source::Track
+                                                    || clipId == target.clipId)));
 
         if (stillShowingTarget)
         {
@@ -2376,10 +2570,11 @@ namespace rrs
         const juce::ScopedValueSetter<bool> guard (updating, true);
 
         const bool hasEdit = session.getEdit() != nullptr;
+        const bool isMaster = source == fxwin::Source::Master;
         const bool hasTrack = hasEdit && trackIndex >= 0
                               && trackIndex < session.getNumAudioTracks();
 
-        if (! hasEdit || ! hasTrack)
+        if (! hasEdit || (! isMaster && ! hasTrack))
         {
             if (picker != nullptr && picker->isVisible())
                 closePicker();
@@ -2401,7 +2596,8 @@ namespace rrs
             return;
         }
 
-        titleText = fxwin::titleText (trackIndex, session.getTrackName (trackIndex));
+        titleText = isMaster ? fxwin::masterTitle()
+                             : fxwin::titleText (trackIndex, session.getTrackName (trackIndex));
 
         if (source == fxwin::Source::Clip)
         {
@@ -2537,8 +2733,9 @@ namespace rrs
         const bool hasEdit = session.getEdit() != nullptr;
         const bool hasTrack = hasEdit && trackIndex >= 0
                               && trackIndex < session.getNumAudioTracks();
+        const bool hasSource = hasEdit && (source == fxwin::Source::Master || hasTrack);
 
-        if (hasTrack)
+        if (hasSource)
         {
             g.setColour (brand::textTertiary);
             g.setFont (brand::uiRegular (11.0f));
@@ -2574,7 +2771,7 @@ namespace rrs
         const auto* entry = selectedEntry();
 
         // Right header: name + badge (the Open in window button is a child).
-        if (entry != nullptr && hasTrack)
+        if (entry != nullptr && hasSource)
         {
             auto nameArea = rightHeaderBounds;
 
@@ -2744,6 +2941,7 @@ namespace rrs
             titleTextBounds = layout.titleText;
             trackChip.setBounds (layout.trackChip);
             clipChip.setBounds (layout.clipChip);
+            masterChip.setBounds (layout.masterChip);
             clipBox.setBounds (layout.clipBox);
             counterBounds = layout.counter;
         }
@@ -2787,7 +2985,20 @@ namespace rrs
         {
             auto leftContent = left;
             sourceHintBounds = leftContent.removeFromTop (30);
-            chainCaptionBounds = leftContent.removeFromTop (18);
+            auto captionRow = leftContent.removeFromTop (18);
+            chainCaptionBounds = captionRow;
+
+            if (source == fxwin::Source::Master)
+            {
+                auto btnRow = captionRow.removeFromRight (96);
+                moveDownButton.setBounds (btnRow.removeFromRight (46)
+                                              .withSizeKeepingCentre (46, 18));
+                btnRow.removeFromRight (4);
+                moveUpButton.setBounds (btnRow.removeFromRight (46)
+                                            .withSizeKeepingCentre (46, 18));
+                chainCaptionBounds = captionRow;
+            }
+
             leftContent.removeFromTop (4);
             chainListBounds = leftContent;
             chainList.setBounds (chainListBounds);

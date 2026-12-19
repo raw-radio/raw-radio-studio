@@ -69,7 +69,8 @@ namespace rrs::fxwin
     constexpr int titleCounterWidth = 44;
     constexpr int titleRightStripWidth = titleCounterWidth + titleControlGap
                                          + titleClipBoxWidth + titleControlGap
-                                         + titleChipWidth + titleChipGap + titleChipWidth;
+                                         + titleChipWidth + titleChipGap + titleChipWidth
+                                         + titleChipGap + titleChipWidth;
 
     struct WindowSize
     {
@@ -116,7 +117,8 @@ namespace rrs::fxwin
     enum class Source
     {
         Track,
-        Clip
+        Clip,
+        Master
     };
 
     struct TitleRowLayout
@@ -124,6 +126,7 @@ namespace rrs::fxwin
         juce::Rectangle<int> titleText;
         juce::Rectangle<int> trackChip;
         juce::Rectangle<int> clipChip;
+        juce::Rectangle<int> masterChip;
         juce::Rectangle<int> clipBox;
         juce::Rectangle<int> counter;
         bool clipControlsVisible = false;
@@ -154,6 +157,9 @@ namespace rrs::fxwin
         strip.removeFromLeft (titleChipGap);
         layout.clipChip = strip.removeFromLeft (titleChipWidth)
                               .withSizeKeepingCentre (titleChipWidth, 24);
+        strip.removeFromLeft (titleChipGap);
+        layout.masterChip = strip.removeFromLeft (titleChipWidth)
+                                .withSizeKeepingCentre (titleChipWidth, 24);
         strip.removeFromLeft (titleControlGap);
         layout.clipBox = strip.removeFromLeft (titleClipBoxWidth)
                              .withSizeKeepingCentre (titleClipBoxWidth, 24);
@@ -296,8 +302,16 @@ namespace rrs::fxwin
         return text;
     }
 
+    inline juce::String masterTitle()
+    {
+        return tr (TextKey::Fx_TitleMaster);
+    }
+
     inline juce::String sourceHint (Source source, int trackIndex)
     {
+        if (source == Source::Master)
+            return tr (TextKey::Fx_SourceHintMaster);
+
         if (source == Source::Clip)
             return tr (TextKey::Fx_SourceHintClip);
 
@@ -309,6 +323,9 @@ namespace rrs::fxwin
                                       int limit = clipPluginLimit)
     {
         const auto n = juce::jmax (0, count);
+
+        if (source == Source::Master)
+            return tr (TextKey::Fx_ChainCaptionMaster, { { "n", juce::String (n) } });
 
         if (source == Source::Clip)
             return tr (TextKey::Fx_ChainCaptionClip,
@@ -343,6 +360,9 @@ namespace rrs::fxwin
 
     inline juce::String emptyChainTitle (Source source)
     {
+        if (source == Source::Master)
+            return tr (TextKey::Fx_EmptyChainTitleMaster);
+
         return source == Source::Clip ? tr (TextKey::Fx_EmptyChainTitleClip)
                                       : tr (TextKey::Fx_EmptyChainTitleTrack);
     }
@@ -365,6 +385,9 @@ namespace rrs::fxwin
 
         bool isValid() const noexcept
         {
+            if (source == Source::Master)
+                return index >= 0;
+
             return trackIndex >= 0 && index >= 0
                    && (source == Source::Track || clipId.isNotEmpty());
         }
@@ -417,7 +440,7 @@ namespace rrs::fxwin
         if (! in.hasSession)
             return PanelState::NoSession;
 
-        if (! in.hasTrack)
+        if (in.source != Source::Master && ! in.hasTrack)
             return PanelState::NoTrack;
 
         if (in.source == Source::Clip && ! in.clipAvailable)
@@ -585,9 +608,10 @@ namespace rrs::fxwin
         target.trackIndex = trackIndex;
         target.clipId = source == Source::Clip ? clipId : juce::String();
         target.clipIndex = source == Source::Clip ? clipIndex : -1;
-        target.valid = trackIndex >= 0
-                       && (source == Source::Track
-                           || (source == Source::Clip && clipId.isNotEmpty()));
+        target.valid = source == Source::Master
+                       || (trackIndex >= 0
+                           && (source == Source::Track
+                               || (source == Source::Clip && clipId.isNotEmpty())));
         target.title = pickerTitle (source, trackIndex, trackName, clipName);
         return target;
     }
@@ -603,6 +627,9 @@ namespace rrs::fxwin
 
         if (! target.valid)
             return tr (TextKey::Fx_PickerTargetNoTarget);
+
+        if (target.source == Source::Master)
+            return {};
 
         if (target.trackIndex < 0 || target.trackIndex >= numTracks)
             return tr (TextKey::Fx_PickerTargetNoTrack);
@@ -623,6 +650,9 @@ namespace rrs::fxwin
                                      const juce::String& trackName,
                                      const juce::String& clipName)
     {
+        if (source == Source::Master)
+            return tr (TextKey::Fx_PickerTitleMaster);
+
         if (source == Source::Clip)
             return tr (TextKey::Fx_PickerTitleClip, { { "name", clipName } });
 

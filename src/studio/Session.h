@@ -1485,6 +1485,16 @@ namespace rrs
             step. Never removes the monitor limiter or level meter. */
         bool removeMasterBuiltinPlugin (int builtinIndex, juce::String& error);
 
+        /** Reorders the master chain (P3-2, FR-MM-8/FR-MX-5): moves the built-in
+            / external plugin at `fromIndex` to `toIndex` (indices in the same
+            numbering as `getMasterBuiltinPlugins` / `getMasterPlugins`). ONE undo
+            step + save. The monitor limiter, level meter and loudness meter are
+            never addressable and keep their place. */
+        bool moveMasterBuiltinPlugin (int fromBuiltinIndex, int toBuiltinIndex,
+                                      juce::String& error);
+        bool moveMasterPlugin (int fromPluginIndex, int toPluginIndex,
+                               juce::String& error);
+
         /** P1-1 headless reopen: after a plugin scan, re-initialise every external
             plugin that opened as missing once its plugin is now in the engine's known
             list (`ExternalPlugin::forceFullReinitialise`). Returns how many loaded. */
@@ -1587,7 +1597,7 @@ namespace rrs
             `persist = false` skips both the save and the change notification. */
         bool setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
                                               float value, juce::String& error,
-                                              bool persist = true);
+                                              bool persist = true, bool joinGesture = false);
 
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with

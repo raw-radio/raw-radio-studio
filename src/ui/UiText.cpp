@@ -768,6 +768,28 @@ namespace rrs::detail
             case TextKey::Bus_ListenFailed: return "Could not start bus monitoring.";
             case TextKey::Bus_PanelTip: return "Open the buses panel (sends, returns, plugins)";
             case TextKey::Bus_ReturnPrefix: return "RET";
+            case TextKey::Fx_TitleMaster: return "FX - Master";
+            case TextKey::Fx_SourceHintMaster: return "Effects on the master bus apply to the whole mix.";
+            case TextKey::Fx_ChainCaptionMaster: return "Chain ({n})";
+            case TextKey::Fx_EmptyChainTitleMaster: return "No effects on the master bus.";
+            case TextKey::Fx_PickerTitleMaster: return "Add plugin - Master";
+            case TextKey::Fx_MasterChipTip: return "Master bus effects chain";
+            case TextKey::Fx_MoveUpButton: return "Up";
+            case TextKey::Fx_MoveDownButton: return "Down";
+            case TextKey::Fx_MoveUpTip: return "Move the selected plugin up in the master chain";
+            case TextKey::Fx_MoveDownTip: return "Move the selected plugin down in the master chain";
+            case TextKey::Fx_MoveFailed: return "Could not reorder the plugin.";
+            case TextKey::Master_MeterIntegrated: return "LUFS-I";
+            case TextKey::Master_MeterShort: return "LUFS-S";
+            case TextKey::Master_MeterTruePeak: return "TP";
+            case TextKey::Master_MeterRange: return "LRA";
+            case TextKey::Master_MeterGr: return "GR";
+            case TextKey::Master_MeterUnavailable: return "--.-";
+            case TextKey::Master_MeterMinusInf: return "-inf";
+            case TextKey::Master_ResetMeter: return "Reset meter";
+            case TextKey::Master_ResetTip: return "Reset the integrated loudness meter";
+            case TextKey::Master_FxChip: return "Master FX";
+            case TextKey::Master_FxTip: return "Open the master effects chain";
         }
 
         return "";

@@ -570,6 +570,7 @@ namespace rrs
         // The mixer routes e.g. "why can't I arm this?" to the status line (RT-4 M2).
         mixerPanel.onStatus = [this] (const juce::String& message, bool isError) { showStatus (message, isError); };
         mixerPanel.onOpenFx = [this] (int trackIndex) { openFxPanel (trackIndex); };
+        mixerPanel.onOpenMasterFx = [this] { openMasterFxPanel(); };
         mixerPanel.onOpenBuses = [this]
         {
             if (session.getEdit() == nullptr)
@@ -4433,6 +4434,34 @@ namespace rrs
         if (wasVisible)
         {
             // A different track while the overlay is open: switch and stay up.
+            fxPanel.toFront (false);
+            resized();
+            return;
+        }
+
+        toggleOverlay (fxPanel);
+    }
+
+    void MainComponent::openMasterFxPanel()
+    {
+        if (session.getEdit() == nullptr || anyExportBusy())
+            return;
+
+        if (fxPanel.isVisible() && fxPanel.isMasterSource())
+        {
+            fxPanel.setVisible (false);
+            return;
+        }
+
+        const bool wasVisible = fxPanel.isVisible();
+
+        if (! wasVisible)
+            fxPanel.resetForOpen();
+
+        fxPanel.openMaster();
+
+        if (wasVisible)
+        {
             fxPanel.toFront (false);
             resized();
             return;

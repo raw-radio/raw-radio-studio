@@ -1,5 +1,6 @@
 // raw-radio-studio - session model (Epic 1 walking skeleton + Epic 2 multitrack).
 
+#include "LoudnessMeterPlugin.h"
 #include "MonitorLimiterPlugin.h"
 #include "PluginSettingsTransfer.h"
 #include "Session.h"
@@ -493,6 +494,7 @@ namespace rrs
                 ops.deleteTempVersion();
             }
             masterLimiterPlugin = nullptr;
+            masterLoudnessPlugin = nullptr;
             edit.reset();
         }
 
@@ -661,6 +663,7 @@ namespace rrs
         ++sessionSerial;
 
         masterLimiterPlugin = nullptr;
+        masterLoudnessPlugin = nullptr;
         edit.reset();
 
         // A concert import belongs to the Edit being replaced; `openConcertSession`
@@ -2262,6 +2265,7 @@ namespace rrs
                 if (! buildConcertEdit (project))
                 {
                     masterLimiterPlugin = nullptr;
+                    masterLoudnessPlugin = nullptr;
                     edit.reset();
                     editFile = juce::File();
                     return false;
@@ -6044,6 +6048,7 @@ namespace rrs
             {
                 lastError = "Could not create the track for channel \"" + channel.role + "\".";
                 masterLimiterPlugin = nullptr;
+                masterLoudnessPlugin = nullptr;
                 edit.reset();
                 return false;
             }
@@ -8841,7 +8846,8 @@ namespace rrs
                 const auto type = plugin->getPluginType();
 
                 if (type == MonitorLimiterPlugin::xmlTypeName
-                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    || type == te::LevelMeterPlugin::xmlTypeName
+                    || type == LoudnessMeterPlugin::xmlTypeName)
                     continue;
 
                 if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
@@ -9021,7 +9027,8 @@ namespace rrs
             const auto type = plugin->getPluginType();
 
             if (type == MonitorLimiterPlugin::xmlTypeName
-                || type == te::LevelMeterPlugin::xmlTypeName)
+                || type == te::LevelMeterPlugin::xmlTypeName
+                || type == LoudnessMeterPlugin::xmlTypeName)
                 continue;
 
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
@@ -9843,7 +9850,8 @@ namespace rrs
         const auto type = external->getPluginType();
 
         if (type == MonitorLimiterPlugin::xmlTypeName
-            || type == te::LevelMeterPlugin::xmlTypeName)
+            || type == te::LevelMeterPlugin::xmlTypeName
+            || type == LoudnessMeterPlugin::xmlTypeName)
         {
             error = "The monitor limiter and level meter cannot be removed.";
             lastError = error;
@@ -9882,6 +9890,103 @@ namespace rrs
         beginUndoTransaction ("Remove master built-in effect");
         plugin->deleteFromParent();
 
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::moveMasterBuiltinPlugin (int fromBuiltinIndex, int toBuiltinIndex,
+                                           juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto& list = edit->getMasterPluginList();
+        const auto builtins = getMasterBuiltinPlugins();
+
+        if (! juce::isPositiveAndBelow (fromBuiltinIndex, (int) builtins.size())
+            || ! juce::isPositiveAndBelow (toBuiltinIndex, (int) builtins.size()))
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        if (fromBuiltinIndex == toBuiltinIndex)
+            return true;
+
+        auto* fromPlugin = builtinEffectInList (list, fromBuiltinIndex);
+        auto* toPlugin = builtinEffectInList (list, toBuiltinIndex);
+
+        if (fromPlugin == nullptr || toPlugin == nullptr)
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        const int oldIndex = list.state.indexOf (fromPlugin->state);
+        const int newIndex = list.state.indexOf (toPlugin->state);
+
+        if (oldIndex < 0 || newIndex < 0)
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        beginUndoTransaction ("Reorder master built-in effect");
+        list.state.moveChild (oldIndex, newIndex, &edit->getUndoManager());
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::moveMasterPlugin (int fromPluginIndex, int toPluginIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto& list = edit->getMasterPluginList();
+        const auto externals = getMasterPlugins();
+
+        if (! juce::isPositiveAndBelow (fromPluginIndex, (int) externals.size())
+            || ! juce::isPositiveAndBelow (toPluginIndex, (int) externals.size()))
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        if (fromPluginIndex == toPluginIndex)
+            return true;
+
+        auto* fromPlugin = masterExternalPluginAt (*edit, fromPluginIndex);
+        auto* toPlugin = masterExternalPluginAt (*edit, toPluginIndex);
+
+        if (fromPlugin == nullptr || toPlugin == nullptr)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        const int oldIndex = list.state.indexOf (fromPlugin->state);
+        const int newIndex = list.state.indexOf (toPlugin->state);
+
+        if (oldIndex < 0 || newIndex < 0)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        beginUndoTransaction ("Reorder master plugin");
+        list.state.moveChild (oldIndex, newIndex, &edit->getUndoManager());
         commitStructural();
         clearLastError();
         return true;
@@ -9930,7 +10035,7 @@ namespace rrs
 
     bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
                                                    float value, juce::String& error,
-                                                   bool persist)
+                                                   bool persist, bool joinGesture)
     {
         error.clear();
 
@@ -9971,11 +10076,20 @@ namespace rrs
                 return true;
             }
 
-            edit->getUndoManager().beginNewTransaction ("Set master built-in effect parameter");
+            const bool inGesture = joinGesture && builtinGestureActive;
+
+            if (! inGesture)
+                edit->getUndoManager().beginNewTransaction (
+                    "Set master built-in effect parameter");
+
             edit->getUndoManager().perform (new BuiltinParameterUndoAction (
                 *this, true, -1, pluginIndex, parameter->paramID, oldValue, clamped));
 
-            if (persist)
+            if (inGesture)
+            {
+                builtinGestureDirty = true;
+            }
+            else if (persist)
             {
                 save();
                 notifyChanged();
@@ -11077,7 +11191,8 @@ namespace rrs
                 const auto type = plugin->getPluginType();
 
                 if (type == MonitorLimiterPlugin::xmlTypeName
-                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    || type == te::LevelMeterPlugin::xmlTypeName
+                    || type == LoudnessMeterPlugin::xmlTypeName)
                     continue;
 
                 if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
@@ -13384,6 +13499,7 @@ namespace rrs
         }
 
         masterLimiterPlugin = nullptr;
+        masterLoudnessPlugin = nullptr;
         edit.reset();
         editFile = juce::File();
         inputsConfigured = false;
@@ -15068,6 +15184,100 @@ namespace rrs
             return ml->peekGainReductionDb();
 
         return 0.0f;
+    }
+
+    //==============================================================================
+    // Live master loudness meter (FR-MM-9 / FR-MST-1). The engine's te::LoudnessMeter
+    // lives in a pass-through master plugin (protected from remove/bypass and
+    // never part of the mix data). Readings are a lock-free snapshot polled on the
+    // message thread; reset uses the meter's own requestReset().
+    void Session::ensureMasterLoudnessPlugin()
+    {
+        if (edit == nullptr)
+        {
+            masterLoudnessPlugin = nullptr;
+            return;
+        }
+
+        auto& list = edit->getMasterPluginList();
+
+        if (masterLoudnessPlugin != nullptr)
+        {
+            bool present = false;
+
+            for (auto p : list.getPlugins())
+                if (p == masterLoudnessPlugin.get())
+                {
+                    present = true;
+                    break;
+                }
+
+            if (! present)
+                masterLoudnessPlugin = nullptr;
+        }
+
+        if (masterLoudnessPlugin != nullptr)
+            return;
+
+        for (auto p : list.getPlugins())
+            if (p != nullptr && p->getPluginType() == LoudnessMeterPlugin::xmlTypeName)
+            {
+                masterLoudnessPlugin = p;
+                return;
+            }
+
+        if (auto plugin = edit->getPluginCache().createNewPlugin (LoudnessMeterPlugin::create()))
+        {
+            list.insertPlugin (plugin, -1, nullptr);
+
+            for (auto p : list.getPlugins())
+                if (p != nullptr && p->getPluginType() == LoudnessMeterPlugin::xmlTypeName)
+                {
+                    masterLoudnessPlugin = p;
+                    return;
+                }
+        }
+
+        masterLoudnessPlugin = nullptr;
+    }
+
+    Session::MasterLoudnessReading Session::getMasterLoudness()
+    {
+        MasterLoudnessReading reading;
+
+        if (edit == nullptr)
+            return reading;
+
+        ensureMasterLoudnessPlugin();
+
+        auto* plugin = dynamic_cast<LoudnessMeterPlugin*> (masterLoudnessPlugin.get());
+
+        if (plugin == nullptr)
+            return reading;
+
+        const auto r = plugin->getReadings();
+        reading.available = true;
+        reading.integratedLufs = r.integratedLufs;
+        reading.shortTermLufs = r.shortTermLufs;
+        reading.momentaryLufs = r.momentaryLufs;
+        reading.truePeakDb = r.truePeakDb;
+        reading.loudnessRangeLu = r.loudnessRangeLu;
+        reading.integratedValid = r.integratedValid;
+        reading.shortTermValid = r.shortTermValid;
+        reading.momentaryValid = r.momentaryValid;
+        reading.loudnessRangeValid = r.loudnessRangeValid;
+        return reading;
+    }
+
+    void Session::resetMasterLoudness()
+    {
+        if (edit == nullptr)
+            return;
+
+        ensureMasterLoudnessPlugin();
+
+        if (auto* plugin = dynamic_cast<LoudnessMeterPlugin*> (masterLoudnessPlugin.get()))
+            plugin->requestReset();
     }
 
     //==============================================================================

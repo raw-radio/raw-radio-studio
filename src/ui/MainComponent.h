@@ -301,6 +301,7 @@ namespace rrs
             bug fix). `trackIndex` out of range clears the selection. */
         void selectTrack (int trackIndex);
         void openFxPanel (int trackIndex);
+        void openMasterFxPanel();
         Session::ClipInfo clipInfoFor (int trackIndex, int clipIndex) const;
         juce::Rectangle<int> clipRectFor (int trackIndex, const Session::ClipInfo&) const;
         /** Returns the topmost clip at `position` in `lane`, or -1. */
