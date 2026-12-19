@@ -8070,6 +8070,8 @@ namespace rrs
 
         concertRecorder = std::move (recorder);
         concertSessionRoot = plan.getRoot();
+        concertRequest = request;
+        hasConcertRequest = true;
 
         // D1: seed the HUD's free-space baseline at the LAST point before the take is live.
         // `endConcertRecording()` resets the field and is called from `createOrOpenEdit` too
@@ -8116,6 +8118,141 @@ namespace rrs
 
         save();
         notifyChanged();
+        return true;
+    }
+
+    bool Session::retakeConcertRecording (juce::String& error)
+    {
+        error.clear();
+        lastError.clear();
+
+        if (! isConcertRecordingSession() || ! hasConcertRequest)
+        {
+            error = "This is not a live concert recording session.";
+            lastError = error;
+            return false;
+        }
+
+        if (isRecording())
+        {
+            error = "Stop the recording before starting a retake.";
+            lastError = error;
+            return false;
+        }
+
+        if (! concertTakeFinalized)
+        {
+            error = "The concert session has no finished take to replace.";
+            lastError = error;
+            return false;
+        }
+
+        // Every check runs BEFORE a single old file is touched: a refusal must leave
+        // the finished take intact (device gone, disk too full, folder not writable).
+        const auto storedRequest = concertRequest;
+        const auto root = concertSessionRoot;
+
+        if (! audio.hasActiveDevice() || audio.getNumActiveInputChannels() <= 0)
+        {
+            error = "Open an input device with at least one channel before "
+                    "recording a concert session.";
+            lastError = error;
+            return false;
+        }
+
+        ConcertSessionPlan plan;
+        juce::StringArray planWarnings;
+
+        if (! ConcertSessionPlan::fromRequest (storedRequest, plan, error, planWarnings))
+        {
+            lastError = error;
+            return false;
+        }
+
+        const int channels = (int) plan.getChannels().size();
+
+        {
+            juce::String spaceError;
+            juce::int64 neededBytes = 0, reserveBytes = 0;
+            const auto freeBytes = plan.getRoot().getBytesFreeOnVolume();
+
+            if (! plan.checkFreeSpace (freeBytes, spaceError, neededBytes, reserveBytes))
+            {
+                error = spaceError;
+                lastError = error;
+                return false;
+            }
+        }
+
+        int highestInput = 0;
+
+        for (auto& channel : plan.getChannels())
+            highestInput = juce::jmax (highestInput, channel.hardwareInput);
+
+        if (highestInput > audio.getNumActiveInputChannels()
+            || channels > audio.getNumActiveInputChannels())
+        {
+            error = "The session needs device input " + juce::String (highestInput)
+                  + " (" + juce::String (channels) + " channel(s)) but the open device "
+                    "exposes only "
+                  + juce::String (audio.getNumActiveInputChannels()) + " input(s).";
+            lastError = error;
+            return false;
+        }
+
+        if (! root.isDirectory() || ! root.hasWriteAccess())
+        {
+            error = "The session folder is not writable:\n" + root.getFullPathName();
+            lastError = error;
+            return false;
+        }
+
+        // All checks passed. Tear the old take down and remove ONLY its own artifacts:
+        //   record.json, journal.jsonl, the planned channel WAVs and audiofiles/.take/.
+        // Unknown files in the root/audiofiles (sentinel/foreign files) are kept.
+        if (edit != nullptr)
+            edit->getTransport().stop (false, false);
+
+        endConcertRecording();
+
+        const auto audioDirectory = plan.getAudioDirectory();
+        bool deleteFailed = false;
+
+        auto removeOwned = [&deleteFailed] (const juce::File& file)
+        {
+            if (! file.exists())
+                return;
+
+            if (! file.deleteRecursively() && file.exists())
+                deleteFailed = true;
+        };
+
+        removeOwned (plan.getRecordFile());
+        removeOwned (plan.getJournalFile());
+
+        for (auto& channel : plan.getChannels())
+            removeOwned (audioDirectory.getChildFile (
+                ConcertSessionPlan::fileNameForChannel (channel.index, channel.role)));
+
+        removeOwned (audioDirectory.getChildFile (".take"));
+
+        if (deleteFailed)
+        {
+            error = "Could not remove the previous take's files from:\n"
+                  + root.getFullPathName();
+            lastError = error;
+            return false;
+        }
+
+        // Rebuild the session in the SAME folder (new Edit, no clips, cursor 0,
+        // tracks/roles/arming/console monitoring, fresh record.json/journal).
+        if (! beginConcertRecording (storedRequest))
+        {
+            error = lastError.isNotEmpty() ? lastError : "Could not prepare the concert retake.";
+            return false;
+        }
+
+        setPositionSeconds (0.0);
         return true;
     }
 
@@ -8766,6 +8903,8 @@ namespace rrs
         // MIDI device rebuilds the playback context, which deadlocks while the
         // meters/edit are being torn down.
         concertSessionRoot = juce::File();
+        concertRequest = ConcertSessionRequest();
+        hasConcertRequest = false;
         concertPairs.clear();
         concertFreeBytesAtStart = -1;
         concertUserStopped = false;

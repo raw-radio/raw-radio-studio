@@ -14386,6 +14386,325 @@ TEST_CASE ("concert Open: transport Record starts the take later in the same ses
     session.close();
 }
 
+namespace
+{
+    bool waitForConcertReadyForTest (Session& session, AudioEngine& audio)
+    {
+        for (int i = 0; i < 600; ++i)
+        {
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            if (session.isConcertRecordingReady())
+                return true;
+        }
+
+        return false;
+    }
+
+    bool waitForConcertFinalizedForTest (Session& session, AudioEngine& audio)
+    {
+        for (int i = 0; i < 600; ++i)
+        {
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+            if (session.hasConcertTake())
+                return true;
+        }
+
+        return false;
+    }
+
+    void feedConcertTakeForTest (te::test_utilities::EnginePlayer& player, AudioEngine& audio,
+                                 float level, int blocks = 40)
+    {
+        juce::AudioBuffer<float> input (2, 256);
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int sample = 0; sample < input.getNumSamples(); ++sample)
+                input.setSample (ch, sample, level);
+
+        for (int block = 0; block < blocks; ++block)
+        {
+            player.process (input);
+            audio.deviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        }
+    }
+}
+
+TEST_CASE ("Inputs/Tracks panel: manual collapse hides the lists and notifies")
+{
+    AudioEngine audio (false);
+    Session session (audio);
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 400);
+    panel.refreshStructure();
+
+    CHECK_FALSE (panel.isCollapsed());
+    CHECK (panel.contentVisibleForTest());
+
+    int notifications = 0;
+    bool lastValue = true;
+    panel.onCollapsedChanged = [&] (bool value)
+    {
+        ++notifications;
+        lastValue = value;
+    };
+
+    // Programmatic setCollapsed does not fire the USER callback.
+    panel.setCollapsed (true);
+    CHECK (panel.isCollapsed());
+    CHECK_FALSE (panel.contentVisibleForTest());
+    CHECK (notifications == 0);
+
+    // Header chevron click expands and notifies.
+    panel.toggleCollapsedForTest();
+    CHECK_FALSE (panel.isCollapsed());
+    CHECK (panel.contentVisibleForTest());
+    CHECK (notifications == 1);
+    CHECK_FALSE (lastValue);
+
+    panel.toggleCollapsedForTest();
+    CHECK (panel.isCollapsed());
+    CHECK_FALSE (panel.contentVisibleForTest());
+    CHECK (notifications == 2);
+    CHECK (lastValue);
+}
+
+//==============================================================================
+TEST_CASE ("concert retake: replaces the finalized take in the same folder and keeps foreign files")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("concert-retake");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Retake One";
+    request.roles = { "kick", "snare" };
+    request.synchronousHashes = true;
+
+    juce::String error;
+    CHECK_FALSE (session.retakeConcertRecording (error));   // not a concert session
+    CHECK (error.isNotEmpty());
+
+    REQUIRE (session.beginConcertRecording (request));
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+
+    const auto recordFile = root.getChildFile ("record.json");
+    const auto journalFile = root.getChildFile ("journal.jsonl");
+    const auto audioDir = root.getChildFile ("audiofiles");
+    const auto kickFile = audioDir.getChildFile ("01_kick.wav");
+    const auto snareFile = audioDir.getChildFile ("02_snare.wav");
+
+    // Prepared (Open) but not finalized: retake refuses and leaves the session alone.
+    {
+        const auto before = recordFile.loadFileAsString();
+        juce::String preparedError;
+        CHECK_FALSE (session.retakeConcertRecording (preparedError));
+        CHECK (preparedError.isNotEmpty());
+        CHECK (recordFile.loadFileAsString() == before);
+    }
+
+    REQUIRE (waitForConcertReadyForTest (session, audio));
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+
+    // While recording a retake is refused too.
+    {
+        juce::String busyError;
+        CHECK_FALSE (session.retakeConcertRecording (busyError));
+        CHECK (busyError.isNotEmpty());
+        CHECK (session.isRecording());
+    }
+
+    feedConcertTakeForTest (*player, audio, 0.25f);
+    session.stop();
+    REQUIRE (waitForConcertFinalizedForTest (session, audio));
+    REQUIRE (session.hasConcertTake());
+
+    REQUIRE (recordFile.existsAsFile());
+    REQUIRE (kickFile.existsAsFile());
+    REQUIRE (snareFile.existsAsFile());
+
+    const auto oldRecordText = recordFile.loadFileAsString();
+    const auto oldJournalText = journalFile.loadFileAsString();
+    const auto oldRecord = juce::JSON::parse (oldRecordText);
+    const auto oldSessionId = oldRecord.getProperty ("sessionId", juce::var()).toString();
+    CHECK (oldRecord.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (oldSessionId.isNotEmpty());
+
+    const auto oldKickSha = ConcertRecorder::sha256OfFile (kickFile);
+    const auto oldSnareSha = ConcertRecorder::sha256OfFile (snareFile);
+    CHECK (oldKickSha.isNotEmpty());
+    CHECK (oldSnareSha.isNotEmpty());
+    CHECK_FALSE (session.getClips (0).empty());
+    CHECK_FALSE (session.getClips (1).empty());
+
+    // Foreign files in the root and in audiofiles must survive the retake.
+    const auto rootSentinel = root.getChildFile ("keep.txt");
+    const auto audioSentinel = audioDir.getChildFile ("keep-data.bin");
+    REQUIRE (rootSentinel.replaceWithText ("do not touch"));
+    REQUIRE (audioSentinel.replaceWithText ("audio sentinel"));
+
+    REQUIRE (session.retakeConcertRecording (error));
+    INFO ("error: " << error << " lastError: " << session.getLastError());
+    CHECK (error.isEmpty());
+
+    CHECK (session.isConcertRecordingSession());
+    CHECK (session.getConcertSessionRoot() == root);
+    CHECK_FALSE (session.hasConcertTake());
+    CHECK_FALSE (session.isRecording());
+    CHECK (session.getPositionSeconds() == doctest::Approx (0.0));
+    CHECK (session.getNumAudioTracks() == 2);
+
+    // The fresh Edit has no clips.
+    for (int track = 0; track < session.getNumAudioTracks(); ++track)
+        CHECK (session.getClips (track).empty());
+
+    // Old take artifacts are gone/rewritten; the channel WAVs return only after the
+    // replacement take finalizes.
+    CHECK_FALSE (kickFile.existsAsFile());
+    CHECK_FALSE (snareFile.existsAsFile());
+    REQUIRE (recordFile.existsAsFile());
+    REQUIRE (journalFile.existsAsFile());
+
+    const auto newRecordText = recordFile.loadFileAsString();
+    const auto newRecord = juce::JSON::parse (newRecordText);
+    CHECK (newRecord.getProperty ("status", juce::var()).toString() == "recording");
+    CHECK (newRecord.getProperty ("sessionId", juce::var()).toString() != oldSessionId);
+    CHECK (newRecordText != oldRecordText);
+    CHECK (journalFile.loadFileAsString() != oldJournalText);
+
+    CHECK (rootSentinel.loadFileAsString() == "do not touch");
+    CHECK (audioSentinel.loadFileAsString() == "audio sentinel");
+
+    // A retake before any new take is finalized is refused.
+    {
+        juce::String againError;
+        CHECK_FALSE (session.retakeConcertRecording (againError));
+        CHECK (againError.isNotEmpty());
+    }
+
+    // Record the replacement take into the same folder.
+    REQUIRE (waitForConcertReadyForTest (session, audio));
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+    feedConcertTakeForTest (*player, audio, 0.5f);
+    session.stop();
+    REQUIRE (waitForConcertFinalizedForTest (session, audio));
+    REQUIRE (session.hasConcertTake());
+
+    REQUIRE (kickFile.existsAsFile());
+    REQUIRE (snareFile.existsAsFile());
+
+    const auto newRecordFinal = juce::JSON::parse (recordFile.loadFileAsString());
+    CHECK (newRecordFinal.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (newRecordFinal.getProperty ("sessionId", juce::var()).toString() != oldSessionId);
+    CHECK (ConcertRecorder::sha256OfFile (kickFile) != oldKickSha);
+    CHECK (ConcertRecorder::sha256OfFile (snareFile) != oldSnareSha);
+    CHECK (rootSentinel.loadFileAsString() == "do not touch");
+    CHECK (audioSentinel.loadFileAsString() == "audio sentinel");
+
+    // A repeated retake after the replacement take works as well.
+    error.clear();
+    REQUIRE (session.retakeConcertRecording (error));
+    CHECK_FALSE (session.hasConcertTake());
+    CHECK_FALSE (session.isRecording());
+    CHECK (rootSentinel.loadFileAsString() == "do not touch");
+    CHECK (audioSentinel.loadFileAsString() == "audio sentinel");
+
+    session.close();
+}
+
+TEST_CASE ("concert retake: device loss refusal keeps the finalized take intact")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("concert-retake-refuse");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Retake Refuse";
+    request.roles = { "kick", "snare" };
+    request.synchronousHashes = true;
+
+    REQUIRE (session.beginConcertRecording (request));
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+
+    REQUIRE (waitForConcertReadyForTest (session, audio));
+    REQUIRE (session.record());
+    feedConcertTakeForTest (*player, audio, 0.25f);
+    session.stop();
+    REQUIRE (waitForConcertFinalizedForTest (session, audio));
+    REQUIRE (session.hasConcertTake());
+
+    const auto recordFile = root.getChildFile ("record.json");
+    const auto kickFile = root.getChildFile ("audiofiles").getChildFile ("01_kick.wav");
+    REQUIRE (recordFile.existsAsFile());
+    REQUIRE (kickFile.existsAsFile());
+
+    const auto recordBefore = recordFile.loadFileAsString();
+    const auto kickBefore = ConcertRecorder::sha256OfFile (kickFile);
+    CHECK (kickBefore.isNotEmpty());
+
+    const auto sentinel = root.getChildFile ("keep.txt");
+    REQUIRE (sentinel.replaceWithText ("do not touch"));
+
+    // The audio device disappears before the retake: the preflight must refuse BEFORE
+    // deleting anything, so the finished take stays exactly as it was.
+    player.reset();
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+    juce::String error;
+    CHECK_FALSE (session.retakeConcertRecording (error));
+    CHECK (error.isNotEmpty());
+
+    CHECK (session.hasConcertTake());
+    CHECK (session.isConcertRecordingSession());
+    CHECK (session.getConcertSessionRoot() == root);
+    CHECK (recordFile.existsAsFile());
+    CHECK (recordFile.loadFileAsString() == recordBefore);
+    CHECK (kickFile.existsAsFile());
+    CHECK (ConcertRecorder::sha256OfFile (kickFile) == kickBefore);
+    CHECK (sentinel.loadFileAsString() == "do not touch");
+
+    session.close();
+    CHECK (recordFile.loadFileAsString() == recordBefore);
+}
+
 TEST_CASE ("concert session: an 18-channel cm project imports every channel, roles and its link pair")
 {
     auto dir = scratchDirectory ("concert-18ch");

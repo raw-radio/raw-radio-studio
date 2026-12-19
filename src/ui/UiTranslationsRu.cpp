@@ -330,6 +330,8 @@ namespace rrs::detail
             case TextKey::Concert_NoChannelsSelected: return "  (каналы не выбраны)";
             case TextKey::Concert_SpaceLine: return "Свободно: {free}   нужно: {needed} + {reserve} запас";
             case TextKey::Concert_MinLimitSuffix: return "   (лимит {n} мин)";
+            case TextKey::Concert_RetakeTitle: return "Начать запись заново?";
+            case TextKey::Concert_RetakeBody: return "Старые клипы будут перезаписаны.";
             case TextKey::Plugin_BrowserTitle: return "Плагины";
             case TextKey::Plugin_AvailablePlugins: return "Доступные плагины";
             case TextKey::Plugin_AvailableInstruments: return "Доступные инструменты";
@@ -450,6 +452,8 @@ namespace rrs::detail
             case TextKey::Inputs_RebuildDialogButton: return "Пересобрать";
             case TextKey::Inputs_Rebuilt: return "Проект пересобран из record.json.";
             case TextKey::Inputs_RebuildFailed: return "Пересборка не удалась: {error}";
+            case TextKey::Inputs_CollapseTip: return "Свернуть панель входов/треков";
+            case TextKey::Inputs_ExpandTip: return "Развернуть панель входов/треков";
             case TextKey::Inputs_EnabledStatus: return "IN {n} включён.";
             case TextKey::Inputs_DisabledStatus: return "IN {n} выключен.";
             case TextKey::Inputs_DisabledDisarmed: return "IN {n} выключен: разоружено треков: {count}.";

@@ -326,6 +326,8 @@
     X(Concert_NoChannelsSelected) \
     X(Concert_SpaceLine) \
     X(Concert_MinLimitSuffix) \
+    X(Concert_RetakeTitle) \
+    X(Concert_RetakeBody) \
     X(Plugin_BrowserTitle) \
     X(Plugin_AvailablePlugins) \
     X(Plugin_AvailableInstruments) \
@@ -446,6 +448,8 @@
     X(Inputs_RebuildDialogButton) \
     X(Inputs_Rebuilt) \
     X(Inputs_RebuildFailed) \
+    X(Inputs_CollapseTip) \
+    X(Inputs_ExpandTip) \
     X(Inputs_EnabledStatus) \
     X(Inputs_DisabledStatus) \
     X(Inputs_DisabledDisarmed) \
