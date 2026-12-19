@@ -164,6 +164,19 @@ C3 делает одно окно **«внешний плагин — как в�
   - Track: `Effects on TRK 3 apply to the whole track.`
   - Clip: `Effects on this clip apply only while it plays (max 5 plugins).`
   (для новичка: почему в Track цепь бесконечна, а в Clip — «5»).
+- **Источник `Master` (P3-2, `4bc00dc`):** в заголовке появляется третий сегмент-чип **`Master`**
+  (`Master FX` на микшере открывает окно сразу с ним) — окно показывает мастер-цепь: заголовок
+  `FX - Master`, подпись `Effects on the master bus apply to the whole mix.`, цепь
+  `Chain (N)` (built-in и external — два отдельных списка; `Up`/`Down` не смешивает их, статус
+  `Fx_MoveBlocked`), пикер `Add plugin - Master`, пустая цепь `No effects on the master bus.`,
+  кнопки **`Up`/`Down`** (reorder выбранного, undo), **`Bypass`/`Enable`** + бейдж `BYP`,
+  редактор/`Open in window`/`Embed` (слот одного редактора, `showMasterPluginEditor` и др.).
+  Системные вставки — монитор-лимитер, мастер level meter, live loudness meter — в списке
+  пользовательских плагинов не показываются и защищены от remove/bypass; лимит мастер-цепи —
+  **16** плагинов (`AudioEngine::getEditLimits().maxNumMasterPlugins = 16`). Ключи:
+  `Fx_TitleMaster`, `Fx_SourceHintMaster`, `Fx_ChainCaptionMaster`, `Fx_EmptyChainTitleMaster`,
+  `Fx_PickerTitleMaster`, `Fx_MasterChipTip`, `Fx_MoveUpButton`/`Fx_MoveDownButton`,
+  `Fx_MoveUpTip`/`Fx_MoveDownTip`, `Fx_MoveFailed`, `Fx_MoveBlocked`.
 
 ### 1.3 Левая колонка: цепь
 
@@ -307,7 +320,16 @@ Header 32 px (painted кроме кнопки): слева — имя выбра
 > форматы не переводятся. **P1 (`e12d9f2`):** в правой зоне окна FX — кнопка **`Bypass`** /
 > **`Enable`** (`Обход`/`Включить`) для выбранного плагина, приглушённая строка и бейдж **`BYP`**
 > (`ОБХ`), статус `Bypass toggled: {name}`; ключи `Fx_BypassButton`, `Fx_EnableButton`,
-> `Fx_BypassedBadge`, `Fx_BypassTip`, `Fx_BypassStatus` (`EPIC9_GAPS.md` §5.4s).
+> `Fx_BypassedBadge`, `Fx_BypassTip`, `Fx_BypassStatus` (`EPIC9_GAPS.md` §5.4s). **P3
+> (`4bc00dc`):** ключи Master-источника (`Fx_TitleMaster`, `Fx_SourceHintMaster`,
+> `Fx_ChainCaptionMaster`, `Fx_EmptyChainTitleMaster`, `Fx_PickerTitleMaster`, `Fx_MasterChipTip`,
+> `Fx_MoveUpButton`, `Fx_MoveDownButton`, `Fx_MoveUpTip`, `Fx_MoveDownTip`, `Fx_MoveFailed`,
+> `Fx_MoveBlocked`), мастер-метров (`Master_MeterIntegrated`/`Short`/`TruePeak`/`Range`/`Gr`,
+> `Master_MeterUnavailable`, `Master_ResetMeter`, `Master_ResetTip`, `Master_FxChip`,
+> `Master_FxTip`), `mix.json` (`MixFile_*`) и зарезервированные под остаток P3-3/P3-4
+> `Fx_CopySettings`/`Fx_PasteSettings`/`Fx_CopyChain`/`Fx_PasteChain`,
+> `Marker_ApplySettingsToGroup`/`Marker_ApplyChainToRegions`, `Fx_SceneBadge*` (`EPIC9_GAPS.md`
+> §5.4u).
 
 | Ключ | Строка (EN) | Примечание |
 |---|---|---|

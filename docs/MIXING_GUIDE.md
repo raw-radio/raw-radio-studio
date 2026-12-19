@@ -574,7 +574,19 @@ BLOOD DEALERS 19–30 — см. §11.1.
 
 ### 11.1 Финальный общий релиз 30 песен (2026-12-18): NIDAVELLIR, Aftershock, ВОЛЕРУМ, BLOOD DEALERS
 
-- **Обновление (2026-12-18, после P1 + round dynamics):** live `studio/` — **объединённый Edit**
+> **Итог 2026-12-19:** релиз откопирован владельцем и **удалён** из
+> `~/concerts/concert-2026-12-12/studio/Renders/` (студия/audiofiles оставлены; очистка ~65.5 GiB
+> → 164 GiB free; `studio/` 215M, `audiofiles/` 19G; reclaim prealloc-хвоста — хвоста нет,
+> `mix-work/reclaim/REPORT.md`); live `studio/` — merged Edit, 30 сцен v3 exact, NB sends
+> disabled, `--verify ok`; текущие sha: `session` `4773caac…`, `notes` `82246dc4…`. **Aftershock
+> 04–08 финал (round dynamics + owner balance):** comp outputs owner: mic +1.5…+2.07, git
+> +2.2…+3.22, bass +2.44/+2.14/0/0; looser thr/ratio/attack; master comp thr .38 ratio .60 out 0;
+> LRA **2.9 / 2.2 / 2.7 / 7.2 / 3.6**, LUFS **−13.5**, TP **−2.1…−4.1**. Подробности —
+> `HANDOFF_MIX_MASTERING.md` §1/§6.6, `HANDOFF_NEXT_SESSION.md`. Ниже — история релиза
+> (round dynamics 2026-12-18; числа Aftershock 5.4–7.2/TP −3.10…−2.08 частично устарели —
+> актуальны строки выше).
+>
+> **Обновление (2026-12-18, после P1 + round dynamics):** live `studio/` — **объединённый Edit**
   (base union 34 плагина + **30 сцен v3 exact**: Doob 1–8 с новыми правками владельца 4–8 +
   ВОЛЕРУМ/BLOOD 9–30; new-bands сцены с `sends enabled:false` на Reverb T2/T3/T4/T6/T7;
   `--verify ok`, 38 маркеров; `session` sha `6a024dc9…`, `notes` `0e11f6a1…`, `recipes/final.json`

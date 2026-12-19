@@ -498,6 +498,18 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 4. Пакет P3 — UI/UX: шины/мастер/`mix.json` + UI новых требований
 
+> **Статус (2026-12-19): P3 доставлен частично (merge `4bc00dc`; коммиты `130fc1c`, `423cf1f`,
+> `0badcc9`, `16525ab`, `793dca8`, `edfc364`)** — P3-1 (шины/посылы/return + transient bus-listen),
+> P3-2 (мастер-цепь, лимит 16, live LUFS-I/S/TP/LRA + GR, источник Master в FxPanel), P3-3 **часть**
+> (`mix.json` Save/Load в GUI) и P3-4 **pure** (`SceneBadgeModel` + EN/RU-ключи) доставлены;
+> ревью `approve with comments` на `edfc364` (1-й раунд `changes requested` → фикс), гейт 2
+> Release 12/12 (`331.69 s`) + ASan 12/12 (`380.10 s`), локально unit 214 / 82 434, targeted
+> integration 88/88 (3724), `ui_ascii --i18n` OK; детали — `EPIC9_GAPS.md` §5.4u, чек-лист —
+> `MANUAL_TEST_C4.md`. **Остаток P3:** P3-3 UI `Copy settings`/`Paste settings`/`Copy chain`/
+> `Paste chain`, меню/диалог Apply to same group/selected regions, кросс-трек live-paste; P3-4
+> отрисовка бейджей сцены в цепи FX и вывод предупреждений apply в статус; reorder треков/clip
+> drag; docs MANUAL_TEST_C4/UX/SPEC — частично этим пакетом. Дизайн ниже — проектный план.
+
 - **P3-1 (базовый):** A3/(c) посылы/шины/return в микшере (send UI, «слушать шину», `returnGainDb`/
   плагины шины); A4/FR-MM-8/9 мастер-секция: GUI мастер-цепи (builtin+external, вставка/удаление/
   открытие, перед монитор-лимитером), живой LUFS-I/short-term/LRA/TP метр (`te::LoudnessMeter` из
@@ -589,9 +601,9 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 | 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | **доставлено `e12d9f2`**; ядро «плагины посценно»; резать на a/b |
 | 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | **доставлено `e12d9f2`** (API + UI FxPanel/MixerPanel); миноры — HANDOFF §7.10 |
 | 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | **доставлено `e12d9f2`**; UI-команды/пикер — P3-3 |
-| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | можно параллельно P3 |
-| 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | часть A3/A5 можно раньше, после P1-2 |
-| 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | designer + docs-writer |
+| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | можно параллельно P3; **следующий после остатка P3** |
+| 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
+| 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **частично `4bc00dc`**: P3-4 pure `SceneBadgeModel`, ключи P3-3; остаток — P3-3 UI copy/paste/apply, P3-4 отрисовка |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый

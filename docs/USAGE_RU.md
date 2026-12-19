@@ -846,6 +846,65 @@ prompt «Язык интерфейса изменится после перез�
 
 ---
 
+## 17. Шины/посылы, мастер-секция и `mix.json` (P3)
+
+**Шины и посылы (P3-1).** В микшере на стрипах треков — **send-строки** (по одной на шину, до 3
+строк): чип включения, полоса уровня, значение в дБ, **перетаскивание** уровня (один drag = один
+undo-шаг) и **двойной клик**; тултип `Send from <трек> to <шина>`. На **return-стрипе** B-слот
+становится чипом прослушивания **`L`** (`Listen`), рядом — `FX` шины; кнопка **Buses** /
+меню `RoutingPanel`: **New bus** / **Remove bus** (одно undo-действие), `Listen`/`Stop`,
+`Return` gain, `FX` return-трека, счётчик `Buses: N`, имя по умолчанию `Bus N` (RU: `Шина N`).
+Диапазон посыла **−100…+12 дБ** (`-inf` = выкл).
+
+- **P3-1 transient bus-listen:** нажатие `Listen` на шине (мониторинг, **не** mix mute):
+  return-трек идёт в **default (main) output**, а остальные треки — в **(none)** — их цепи и
+  aux-sends продолжают работать и питать return, но прямой сигнал в main не суммируется. Флаги
+  mute и undo не трогаются; исходные outputs запоминаются по `EditItemID` и восстанавливаются при
+  `Save`/`Save As`, закрытии, `New`/`Open`, автосохранении (tmp-версия пишется с уже снятым
+  listen) и при любом экспорте/рендере (`withCueMixListenLifted`). Статус `Listening to bus:
+  <name>` / `Bus listen off`; в микшере — баннер/чип.
+- **Ограничение:** listen — только мониторинг; в файл/рендер не попадает.
+
+**Мастер-секция и live-метры (P3-2).** Мастер — **master gain** + мастер-цепь built-in и
+external: вставка/удаление, перемещение **Up**/**Down** (`moveMasterBuiltinPlugin`/
+`moveMasterPlugin`), редактор плагина (один слот редактора), **Bypass/Enable** (persistent);
+источник **`Master`** в окне FX (`FX - Master`, кнопка `Master FX` на микшере). **Лимит
+мастер-плагинов — 16** (`AudioEngine::getEditLimits` → `maxNumMasterPlugins = 16`); системные
+вставки (монитор-лимитер, level meter, live loudness meter) защищены от удаления и bypass.
+
+- **Live LUFS-метры:** на мастер-стрипе — **LUFS-I**, **LUFS-S**, **TP**, **LRA** (движковый
+  EBU R128 `te::LoudnessMeter` в pass-through плагине `LoudnessMeterPlugin`) и **GR** лимитера;
+  кнопка **Reset meter** сбрасывает integrated. Метр вставляется при открытии сессии **без
+  undo**, не пишется в рецепты/сцены/отчёт и **bypass в офлайн-рендере** (уровень доставки
+  задаёт mastering-нормализация). Нет доступных чтений — `--.-`/`-inf`.
+- **Bypass:** per-plugin `enabled` в данных микса (кнопка `Bypass`/`Enable`, бейдж `BYP`),
+  временный monitoring bypass — чипы `B`/`FX BYP` и баннер `MONITOR BYPASS - not in render`
+  (см. §13/§15).
+
+**`mix.json` Save/Load в GUI (P3-3, часть).** Меню/кнопка **Mix file**: `Save mix.json...` и
+`Load mix.json...` (FileChooser, расширение `.json`, запоминается последняя папка).
+
+- **Save:** пишет `MixRecipe` **v3** (`pluginsExact:true`, полная цепь built-in+external, `enabled:
+  false`, `clipEdits`, сцены `scenes[]` из текущего Edit); статус `Mix saved: <путь>` +
+  предупреждения capture.
+- **Load:** строгий парсер тот же, что `--apply-mix` (v1/v2/v3; ошибки — без мутаций, статус
+  `Mix file error: <файл>: <ошибка>`), подтверждение `Load mix.json?` (заменяет текущий микс и
+  одноимённые сцены), скан плагинов, безопасный повторный parse после скана, сцены применяются
+  батчем (одна undo-транзакция); статус `Mix loaded: {tracks} tracks, {buses} buses, {sends}
+  sends, {plugins} plugins`; при таймауте скана — предупреждение `MixFile_ScanTimeout`.
+  `MixFile_OpenFirst` — если сессия не открыта.
+- **Ограничения P3 (остаток):** UI-команды **Copy settings / Paste settings / Copy chain /
+  Paste chain** и меню/диалог **Apply plugin settings to same group… / Apply chain to selected
+  regions…**, кросс-трек live-paste **пока не подключены** (ключи EN/RU и Session API P1-5
+  готовы — P3-3 остаток); бейджи сцены в цепи FX (`SceneBadgeModel`: `this scene`/`other
+  scene`/`missing in scene`) и вывод apply-предупреждений в статус **не отрисовываются** (P3-4
+  остаток); reorder треков/clip drag — позже. Мастер-плагины built-in и external хранятся в двух
+  списках (Up/Down не смешивает их — статус `Fx_MoveBlocked`: `Built-in and external plugins keep
+  separate chains in the master list.`).
+- **Чек-лист приёмки P3:** [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md).
+
+---
+
 ## Где что лежит
 
 | Что | Расположение |

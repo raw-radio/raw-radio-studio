@@ -851,6 +851,63 @@ application."; there is no live switch without restart.
 
 ---
 
+## 17. Buses/sends, master section and `mix.json` (P3)
+
+**Buses and sends (P3-1).** In the mixer, track strips carry **send rows** (one per bus, up to 3
+rows): an enable chip, level bar, dB read-out, **drag** (one gesture = one undo step) and
+**double-click**; tooltip `Send from <track> to <bus>`. On a **return strip** the B slot becomes a
+**`L`** listen chip (`Listen`), next to the bus `FX`; the **Buses** button / `RoutingPanel` offers
+**New bus** / **Remove bus** (one undo step), `Listen`/`Stop`, `Return` gain, the return's `FX`,
+`Buses: N` counter, default name `Bus N`. Send range **−100…+12 dB** (`-inf` = off).
+
+- **P3-1 transient bus-listen:** pressing `Listen` on a bus (monitoring, **not** a mix mute):
+  the return track goes to the **default (main) output** and every other track to **(none)** — their
+  chains and aux sends keep running and feeding the return, but their direct signal is not summed
+  into main. Mute flags and undo are untouched; original outputs are saved by `EditItemID` and
+  restored by `Save`/`Save As`, close, `New`/`Open`, autosave (the temp version is written with
+  listen already lifted) and every export/render (`withCueMixListenLifted`). Status
+  `Listening to bus: <name>` / `Bus listen off`; the mixer shows a chip/banner.
+- **Limitation:** listen is monitoring-only; it never enters files or renders.
+
+**Master section and live meters (P3-2).** Master — **master gain** + built-in and external master
+chain: insert/remove, **Up**/**Down** reorder (`moveMasterBuiltinPlugin`/`moveMasterPlugin`),
+plugin editor (one editor slot), **Bypass/Enable** (persistent); **`Master`** source in the FX
+window (`FX - Master`, `Master FX` button on the mixer). **Master plugin budget — 16**
+(`AudioEngine::getEditLimits` → `maxNumMasterPlugins = 16`); system inserts (monitor limiter,
+level meter, live loudness meter) are protected from removal/bypass.
+
+- **Live LUFS meters:** on the master strip — **LUFS-I**, **LUFS-S**, **TP**, **LRA** (engine EBU
+  R128 `te::LoudnessMeter` in the `LoudnessMeterPlugin` pass-through) and the limiter's **GR**;
+  **Reset meter** resets integrated. The meter is inserted at session open **without undo**, is
+  never written into recipes/scenes/report and is **bypassed in offline renders** (delivery level
+  comes from mastering normalisation). No readings — `--.-`/`-inf`.
+- **Bypass:** per-plugin `enabled` in mix data (`Bypass`/`Enable` button, `BYP` badge); transient
+  monitoring bypass — `B`/`FX BYP` chips and `MONITOR BYPASS - not in render` banner (see §13/§15).
+
+**`mix.json` Save/Load in the GUI (P3-3, part).** The **Mix file** menu/button: `Save mix.json...`
+and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
+
+- **Save:** writes a **v3** `MixRecipe` (`pluginsExact:true`, full built-in+external chain,
+  `enabled:false`, `clipEdits`, `scenes[]` from the current Edit); status `Mix saved: <path>` +
+  capture warnings.
+- **Load:** same strict parser as `--apply-mix` (v1/v2/v3; errors — no mutation, status
+  `Mix file error: <file>: <error>`), confirmation `Load mix.json?` (replaces the current mix and
+  same-named scenes), plugin scan, safe reparse after the scan, scenes stored as a batch (one undo
+  transaction); status `Mix loaded: {tracks} tracks, {buses} buses, {sends} sends, {plugins}
+  plugins`; a scan timeout shows the `MixFile_ScanTimeout` warning. `MixFile_OpenFirst` when no
+  session is open.
+- **P3 limitations (remainder):** the **Copy settings / Paste settings / Copy chain / Paste
+  chain** UI commands and the **Apply plugin settings to same group… / Apply chain to selected
+  regions…** menus/dialog, and cross-track live paste are **not wired yet** (EN/RU keys and the P1-5
+  Session API are ready — P3-3 remainder); the scene badges in the FX chain (`SceneBadgeModel`:
+  `this scene`/`other scene`/`missing in scene`) and apply warnings in the status line are **not
+  painted yet** (P3-4 remainder); track reorder/clip drag — later. Built-in and external master
+  plugins live in two separate lists (Up/Down never mixes them — status `Fx_MoveBlocked`:
+  `Built-in and external plugins keep separate chains in the master list.`).
+- **P3 acceptance checklist:** [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md).
+
+---
+
 ## Where things live
 
 | Thing | Location |

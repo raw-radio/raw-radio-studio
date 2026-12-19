@@ -5,8 +5,21 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.16.0
-> **Last updated:** 2026-12-18 (Epic 9 — **delivery note, no requirement change**: **P1**
+> **Document version:** 1.17.0
+> **Last updated:** 2026-12-19 (Epic 9 — **delivery note, no requirement change**: **P3**
+> (`130fc1c`…`edfc364`, merge `4bc00dc`) — **mixer buses/sends/returns**: send rows
+> (chip/bar/dB, drag/double-click), return strip listen/FX, Buses panel create/remove
+> (undoable), transient **bus-listen** (return → default output, other tracks → NONE, never a
+> mix mute; restored by save/saveAs/close/New/Open/autosave and every export); **master section**:
+> master gain, built-in + external chain (insert/remove/move Up-Down/editor/bypass), master
+> plugin budget **16** (`AudioEngine::getEditLimits`), `Master` source in the FX window; **live
+> master loudness** (`LoudnessMeterPlugin` pass-through over the engine `te::LoudnessMeter`:
+> LUFS-I/LUFS-S/TP/LRA + limiter GR, lock-free snapshot, inserted at open without undo, excluded
+> from recipes/scenes/report and bypassed in offline renders); **`mix.json` Save/Load in the
+> GUI** (`Mix file` menu, strict v1/v2/v3 parser identical to `--apply-mix`, plugin scan, confirm,
+> batch scene store, no mutation on error); **pure `SceneBadgeModel`** + EN/RU labels (UI wiring
+> remains the next P3 step); P3-3 UI copy/paste/apply-to-regions and P3-4 badge painting are not
+> wired yet. Previously, 2026-12-18 (Epic 9 — **delivery note, no requirement change**: **P1**
 > (`864029c`…`24e326e`, merge `e12d9f2`) — **MixRecipe v3**: `clipEdits[]` (per-audio-clip
 > `gainDb`/`pan`/`offsetSeconds`/`pitchSemitones`, addressed like `clipPlugins`), per-plugin
 > `enabled` (builtin/external/clip/master), `pluginsExact` (full-chain snapshot: extra plugins
@@ -2372,6 +2385,43 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.17.0] — 2026-12-19 — Epic 9: P3 mixer buses/sends/return, master section + live LUFS/TP, mix.json GUI, pure scene badges (delivery note; no requirement change)
+
+- **Delivery note (no requirement amended, no ID added).** **P3** (`130fc1c`, `423cf1f`, `0badcc9`,
+  `16525ab`, `793dca8`, `edfc364`, merge `4bc00dc`): **P3-1 — mixer buses/sends/return**
+  (`src/ui/BusModel.h`; send rows chip/level bar/dB, drag = one undo gesture, double-click;
+  return strip B slot = listen chip; `RoutingPanel` create/remove bus one undo, listen, return
+  gain, FX of the return; transient bus-listen: return → default output, other tracks' direct
+  output → NONE so their chains/sends keep feeding the return, mix mute/flags untouched, output
+  devices saved by `EditItemID` and restored by save/saveAs/close/New/Open/autosave and every
+  export). **P3-2 — master section**: master gain, built-in + external master chain
+  insert/remove/move Up-Down/editor/bypass, master plugin budget **16**
+  (`AudioEngine::getEditLimits().maxNumMasterPlugins = 16`, with protected system inserts: monitor
+  limiter, master level meter, live loudness meter), `Master` source in `FxPanel` (`FX - Master`,
+  `Master FX` chip/button); live EBU R128 meter as pass-through master plugin
+  (`LoudnessMeterPlugin`, `rrsLoudnessMeter`, engine `te::LoudnessMeter`): LUFS-I/LUFS-S/TP/LRA +
+  limiter GR, lock-free reading snapshot, reset, inserted at session open without undo, never
+  persisted in recipes/scenes, excluded from report, bypassed in offline renders (FR-LIM-5).
+  **P3-3 (part) — `mix.json` Save/Load in the GUI**: `Mix file` menu → Save/Load through a
+  FileChooser; save captures v3 (`fullChains=true`); load uses the strict v1/v2/v3 parser
+  (`MixFileModel.h`, same as `--apply-mix`), scans plugins, asks confirmation, reparses safely
+  after the scan, stores scenes as a batch (`setMixScenes`, one undo), no mutation on error.
+  **P3-4 (pure)** — `SceneBadgeModel.h` (added by this scene / only in another scene / missing in
+  scene over MixRecipe v3 for track/bus/master/clip) + EN/RU labels; UI wiring remains open.
+  **Also:** library switches (`setCueSendEnabled`/`setCueSendLevelDb`/`beginCueSendGesture`/
+  `endCueSendGesture`, `setCueMixListening`/`clearCueMixListening`), master chain APIs and
+  master-editor slot, `LastDirectoryStore::Kind::mixFile`, EN/RU catalogue additions.
+  **Not delivered in P3 yet:** P3-3 UI `Copy settings`/`Paste settings`/`Copy chain`/`Paste
+  chain`, region-menu Apply to same group / selected regions dialogs, cross-track live paste;
+  P3-4 badge painting in the FX chain and apply warnings in the status line; track reorder/clip
+  drag. Review: round 1 `changes requested` → fix `edfc364` → `approve with comments`; gate 2
+  Release 12/12 (`331.69 s`) + ASan 12/12 (`380.10 s`); local fast 3/3, unit 214 / 82 434
+  assertions, targeted integration 88/88 (3724 assertions), `check_ui_ascii.py src --i18n` OK.
+  Statuses and requirement wording unchanged; details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4u,
+  [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.12, manual checklist —
+  [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md).
+- Bumped document version to **1.17.0**.
 
 ### [1.16.0] — 2026-12-18 — Epic 9: P1 MixRecipe v3, exact structural scenes, bypass, multi-clip remap, plugin transfer (delivery note; no requirement change)
 

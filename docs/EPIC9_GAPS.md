@@ -1947,6 +1947,102 @@ duplicated logic in `planPlugin`; all documented here.
 - **Следующий шаг:** приёмка владельцем (C3/P1 чек-листы, проверка параметров при открытии);
   затем P2/P3/P4 и P0.5b (перевод ошибок `src/studio`).
 
+### 5.4u P3 package — mixer buses/sends/return, master section + live LUFS/TP meter, `mix.json` GUI, pure scene badges — delivered (2026-12-19)
+
+> **Commits** `130fc1c` (P3-1), `423cf1f` (P3-2), `0badcc9` (P3-3 mix.json GUI), `16525ab` (P3-4
+> pure badges), `793dca8` (lift bus-listen before exports), `edfc364` (review fixes), merge `4bc00dc`
+> in `main`. **Review:** round 1 `changes requested` — **B1** bus-listen New/Open, **B2** autosave,
+> **M1** send undo/drag, **M2** `loadMixFile` UAF, **M3** lazy loudness meter, minors → fix
+> `edfc364` → **`approve with comments`** (follow-ups — `HANDOFF_MIX_MASTERING.md` §7.12). **Gate 2:**
+> Release **12/12** (`331.69 s`) and ASan **12/12** (`380.10 s`) on the 105 box. **Local:** fast-set
+> 3/3, unit **214 / 82 434 assertions**, targeted integration **88/88 (3724 assertions)**,
+> `grep -c add_test CMakeLists.txt` = **12**, `check_ui_ascii.py src --i18n` OK [прогон]. **CI:** run
+> `50450653832` — at check time `status: queued`, conclusion empty; jobs: `build + package
+> (ubuntu-24.04)` in_progress, `build + package (macos-latest)` queued, `asan (linux)` queued —
+> **not finished yet**; verify later [gh]. Spec bumped **1.17.0** (delivery note, no new FR IDs).
+> Manual checklist — [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md). **P3 остаток:** P3-3 UI
+> `Copy settings`/`Paste settings`/`Copy chain`/`Paste chain`, меню/диалог «Apply plugin settings
+> to same group…»/«Apply chain to selected regions…», кросс-трек live-paste (EN/RU-ключи уже есть,
+> UI-команды не подключены); P3-4 отрисовка бейджей сцены в цепи FX и предупреждения apply в
+> статусе (модель `SceneBadgeModel` и ключи готовы, не подключены к панелям); reorder треков/clip
+> drag; docs `MANUAL_TEST_C4.md`/UX/SPEC — частично этим пакетом.
+>
+> **Концерт-итог (2026-12-19):** релиз откопирован владельцем и **удалён** из
+> `~/concerts/concert-2026-12-12/studio/Renders/`; старые `studio.bak-*` и temp-артефакты
+> удалены (освобождено ~65.5 GiB → 164 GiB free); оставлено `studio/` 215M (`notes.json` —
+> 38 маркеров, `session.tracktionedit` — 30 сцен v3 exact merged Doob+ВОЛЕРУМ/BLOOD, `mix/` —
+> 30 audit JSON, `mix-work/` — рецепты/знания/логи), `audiofiles/` 19G, `record.json`/
+> `journal.jsonl`/`report/`; prealloc-хвоста нет (`st_blocks=1.82G/файл`, sha 11/11 OK,
+> `mix-work/reclaim/REPORT.md`); `~/concerts/_acceptance` почищен 687M→80K (оставлены
+> `BASELINE_XR18.md`, `baseline-xr18-2026-12-06/`, `ROUTING_XR18.md`). Aftershock 04–08 итог:
+> баланс владельца (comp outputs owner: mic +1.5…+2.07, git +2.2…+3.22, bass +2.44/+2.14/0/0;
+> looser thr/ratio/attack; master comp thr .38 ratio .60 out 0), LRA **2.9 / 2.2 / 2.7 / 7.2 / 3.6**,
+> LUFS **−13.5**, TP **−2.1…−4.1**. Live merged: 30 сцен v3 exact, NB sends disabled, `--verify ok`;
+> текущие sha: `session.tracktionedit` `4773caac…`, `notes.json` `82246dc4…` [файл + отчёт]. Детали —
+> `HANDOFF_MIX_MASTERING.md` §1/§6.6, `HANDOFF_NEXT_SESSION.md`.
+
+- **P3-1 — шины/посылы/return в микшере:** pure `src/ui/BusModel.h` (send dB clamp −100…+12,
+  отображение `-inf`/dB, геометрия send-строки: pure размеры 12 px, gap 2, chip 18, value 30,
+  до 3 строк; `defaultBusName` «Bus {n}», `busCountText`, `listenButtonText`,
+  `listenStatusText`, `sendChipText`, `sendTooltip`); `MixerPanel` — send-строки на стрипах
+  треков (chip enabled/bar level/dB, drag, double-click), на return-стрипе B-слот становится
+  `listen`-чипом (`L`), кнопка/панель **Buses**; `RoutingPanel` — create/remove cue bus (одна
+  undo-транзакция), listen, return gain, FX шины (открывает `FxPanel` на return-треке). Session API:
+  `setCueSendEnabled`, `setCueSendLevelDb`, `beginCueSendGesture`/`endCueSendGesture`,
+  `applyCueSendLevelDirect`, `setCueMixListening`/`isCueMixListening`/`clearCueMixListening`,
+  get/set return gain. **Transient bus-listen:** return → default (main) output, все остальные
+  треки → NONE (их цепи и aux-sends продолжают работать, прямой сигнал в main не суммируется),
+  **не mix mute**; outputs запоминаются по `EditItemID`; снимается `save()`/`saveAs()`/`close()`/
+  `New`/`Open`/autosave и всеми экспортами (`withCueMixListenLifted`, `793dca8`).
+- **P3-2 — мастер-секция:** master gain; мастер-цепь built-in + external: insert/remove,
+  move Up/Down (`moveMasterBuiltinPlugin`/`moveMasterPlugin`), editor (слот одного редактора,
+  `acquireMasterPluginEditor`/`releaseMasterPluginEditor`/`showMasterPluginEditor`), bypass;
+  лимит мастер-плагинов **16** (`AudioEngine::getEditLimits` → `maxNumMasterPlugins = 16`; две
+  системные вставки — монитор-лимитер и level meter — плюс live loudness meter защищены от
+  remove/bypass); источник **Master** в `FxPanel` (`Fx - Master`, чип `Master FX`, кнопка
+  `Master FX` на микшере). **Live-метры:** `LoudnessMeterPlugin` (`rrsLoudnessMeter`) —
+  pass-through мастер-плагин на движковом `te::LoudnessMeter` (EBU R128): LUFS-I/LUFS-S/TP/LRA
+  (lock-free snapshot `getMasterLoudness()`, `resetMasterLoudness()`), плюс **GR** лимитера;
+  вставляется при открытии сессии **без undo** (`ensureMasterLoudnessPlugin` в
+  `loadMonitorLimiterState`), исключён из рецептов/сцен, в офлайн-рендере bypass, в отчёт не
+  попадает; RT-safe (lock-free/без аллокаций; плагин компилируется в бинарь). UI-ключи
+  `Master_Meter*`/`Master_ResetMeter`/`Master_FxChip`/`Master_FxTip`.
+- **P3-3 (часть) — `mix.json` Save/Load в GUI:** кнопка/меню **Mix file** → `Save mix.json...` /
+  `Load mix.json...` (`FileChooser`, `LastDirectoryStore::Kind::mixFile`, расширение `.json`
+  добавляется; `MixFileModel.h` — strict parse тот же, что `--apply-mix` (v1/v2/v3), ошибки без
+  мутаций, статусы/подтверждение); Save пишет `captureMixStateAsRecipeJson(fullChains=true)`
+  (v3, `pluginsExact:true` + `clipEdits` + `enabled:false` + скрипты в текущем Edit); Load:
+  предупреждение о подтверждении (заменяет текущий микс и одноимённые сцены), скан плагинов,
+  **safe reparse после скана**, сцены применяются батчем (`setMixScenes`, одна undo-транзакция),
+  ошибки парсера/скана — без мутаций; status `Mix loaded: {tracks} tracks, {buses} buses,
+  {sends} sends, {plugins} plugins`, предупреждение `MixFile_ScanTimeout` при таймауте скана.
+- **P3-4 (pure) — `SceneBadgeModel.h`:** модель бейджей «посценно» (`addedByThisScene` /
+  `onlyInAnotherScene` / `missingInScene`) по MixRecipe v3 с запросами scope (track, bus, master,
+  clip) + EN/RU-ключи (`Fx_SceneBadgeAdded/Other/Missing`); **отрисовка в FX-панели и вывод
+  предупреждений apply в статус — не подключены** (остаток P3-4). EN/RU-ключи для P3-3 команд
+  (`Fx_CopySettings`/`Fx_PasteSettings`/`Fx_CopyChain`/`Fx_PasteChain`, `Marker_ApplySettingsToGroup`,
+  `Marker_ApplyChainToRegions`, `Fx_PasteToTrack`/`Fx_PasteChainToTrack` и статусы) уже добавлены в
+  каталог.
+- **Тесты (новые):** unit **4** — `bus model: send levels, labels and strip send-row geometry
+  (A3/P3-1)`, `master meter model: LUFS / true-peak / GR formatting never lies (P3-2)`,
+  `mix file model: strict parse errors, json extension and status strings (P3-3)`, `scene badge
+  model: presence decides added/other/missing labels (P3-4)` (unit total **214 / 82 434**);
+  integration **9** — `bus UI: create and remove a cue bus is one undo step`,
+  `bus UI: listen to bus is transient cue monitoring, not a mix mute, and never saved`,
+  `master chain: builtin insert/reorder/remove undo and protected system inserts`,
+  `master chain: external plugin state round-trip, reorder, save/open and editor slot`,
+  `master loudness: engine meter pass-through readings, reset and protection`,
+  `mix file: export -> import parity through the GUI model and no mutation on error`,
+  `bus listen cannot leak across New/Open and is lifted from the autosave temp version`,
+  `bus sends: chip toggle is one undo step and a drag gesture is one undo step, keeps disabled
+  sends off`, `master chain: loudness meter is inserted at open without undo and the budget holds
+  16 plugins` [файл: `tests/test_studio.cpp`, `tests/test_integration.cpp`].
+- **Follow-up-миноры ревью (`HANDOFF_MIX_MASTERING.md` §7.12):** double-click send gesture,
+  лишний dirty, return gain keyboard save, 17-й loudness при 16 legacy, reload recipe scan,
+  Bus N нейтрально, и др. Остаток P3: P3-3 UI copy/paste/apply-to-scenes/кросс-трек, P3-4
+  бейджи и статус-предупреждения, reorder треков/clip drag. Следующие пакеты — P2 (автоматизация),
+  P4 (R6/A-B/VST-набор), P0.5b (ошибки `src/studio`), recorder prealloc-tail (пакет R), агент.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)

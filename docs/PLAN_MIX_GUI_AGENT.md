@@ -381,9 +381,19 @@ multi-clip remap (split/dup/offset/fades/gain/pan/pitch/clip-плагины/`cli
 headless скан-recovery, `PluginSettingsTransfer.h` + `setMixScenes`/`apply*ToScenes`/`apply*ToTrack`,
 split/duplicate копируют clip-плагины с новым `clipId`; ревью **`approve`** на `24e326e`; гейт 2
 Release/ASan 12/12 на 105; локально unit 210 / 77 791 assertions; `EPIC9_GAPS.md` §5.4s,
-`MANUAL_TEST_P1.md`; спека 1.16.0. **Следующий шаг — объединить Doob + new-bands сцены в живой
-студии**, затем P2–P4; P0.5b (перевод ошибок `src/studio`) разблокирован после P1-2 —
-[`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md).
+`MANUAL_TEST_P1.md`; спека 1.16.0. **На 2026-12-18 FX-фикс доставлен** (`0d6f930`, merge `833cf2f`):
+слайдеры built-in сразу показывают живые значения при открытии и обновляются по сцене/undo;
+`EPIC9_GAPS.md` §5.4t. **На 2026-12-18 live studio объединён** (30 сцен v3 exact merged Doob +
+ВОЛЕРУМ/BLOOD, NB sends disabled, `--verify ok`); **2026-12-19 релиз откопирован владельцем и
+удалён из студии**, очистка ~65.5 GiB. **На 2026-12-19 P3 доставлен частично** (`130fc1c`…`edfc364`,
+merge `4bc00dc`): P3-1 шины/посылы/return + transient bus-listen, P3-2 мастер-цепь (лимит 16) +
+live LUFS-I/S/TP/LRA + GR (`LoudnessMeterPlugin`), P3-3 `mix.json` Save/Load в GUI, P3-4 pure
+`SceneBadgeModel` + EN/RU-ключи; ревью `approve with comments` на `edfc364`; гейт 2
+Release/ASan 12/12 на 105; локально unit 214 / 82 434, targeted integration 88/88 (3724);
+`EPIC9_GAPS.md` §5.4u, `MANUAL_TEST_C4.md`; спека 1.17.0. **Следующий шаг — остаток P3** (P3-3 UI
+copy/paste/apply-to-scenes, P3-4 отрисовка бейджей и статус-предупреждения, reorder/clip drag),
+затем P2–P4 и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
+`HANDOFF_NEXT_SESSION.md`.
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
   закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
@@ -428,9 +438,11 @@ Release/ASan 12/12 на 105; локально unit 210 / 77 791 assertions; `EPI
 - **(f) Пакет R** — рекордер prealloc-tail (`§2a`, `EPIC9_GAPS.md` §4.2 п. 20).
 - **(g) Агент** — Ollama/105, tool-calling модель, `MIXING_GUIDE.md` (`§4`).
 - **(h) Известные follow-up'ы** — сцены: сироты и структурный откат/точные сцены и `paste-to-group`
-  закрыты в P1 (`e12d9f2`, `EPIC9_GAPS.md` §5.4s; миноры §7.10 HANDOFF); остаются — автоматизация
-  выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back усиления, а не лимитер
-  (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
+  закрыты в P1 (`e12d9f2`, `EPIC9_GAPS.md` §5.4s; миноры §7.10 HANDOFF); P3 закрыл шины/посылы/
+  return, мастер + live LUFS/TP, `mix.json` Save/Load, pure-бейджи (`4bc00dc`, §5.4u; миноры §7.12
+  HANDOFF); остаток P3 — P3-3 UI copy/paste/apply, P3-4 отрисовка бейджей, reorder/clip drag.
+  Остаются — автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back усиления,
+  а не лимитер (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
   `concert-2026-12-12` цель −13.5 LUFS / TP −1.0 **достигнута** (2026-12-18, все 30 песен:
   −13.50 LUFS, TP ≤ −1.0) через external `AUPeakLimiter` Pre-Gain в сценах + master-компрессор
   (`EPIC9_GAPS.md` §5.4p); отдельный brickwall-лимитер остаётся пакетом/решением в P4
@@ -439,8 +451,8 @@ Release/ASan 12/12 на 105; локально unit 210 / 77 791 assertions; `EPI
   §6.6).
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
-уровня (P0, P0.5, P1 доставлены; следующий — объединить Doob + new-bands сцены в живой студии,
-затем P2–P4; P0.5b после P1-2 разблокирован, новые требования владельца, 2026-12-18).
+уровня (P0, P0.5, P1, FX-фикс и ядро P3 доставлены; остаток P3, затем P2/P4; P0.5b после P1-2
+разблокирован, новые требования владельца, 2026-12-19).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно
