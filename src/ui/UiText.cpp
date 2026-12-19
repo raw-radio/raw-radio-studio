@@ -516,6 +516,7 @@ namespace rrs::detail
             case TextKey::Main_BtnClearRegion: return "Clear region";
             case TextKey::Main_BtnExportStems: return "Export stems";
             case TextKey::Main_BtnPlugins: return "Plugins";
+            case TextKey::Main_BtnMixFile: return "Mix file";
             case TextKey::Main_BtnRouting: return "Routing";
             case TextKey::Main_BtnMarkup: return "Markup";
             case TextKey::Main_BtnAddTrack: return "Add track";
@@ -779,6 +780,7 @@ namespace rrs::detail
             case TextKey::Fx_MoveUpTip: return "Move the selected plugin up in the master chain";
             case TextKey::Fx_MoveDownTip: return "Move the selected plugin down in the master chain";
             case TextKey::Fx_MoveFailed: return "Could not reorder the plugin.";
+            case TextKey::Fx_MoveBlocked: return "Built-in and external plugins keep separate chains in the master list.";
             case TextKey::Master_MeterIntegrated: return "LUFS-I";
             case TextKey::Master_MeterShort: return "LUFS-S";
             case TextKey::Master_MeterTruePeak: return "TP";

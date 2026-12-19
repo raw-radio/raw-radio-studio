@@ -517,6 +517,7 @@ namespace rrs::detail
             case TextKey::Main_BtnClearRegion: return "Сброс региона";
             case TextKey::Main_BtnExportStems: return "Экспорт стемов";
             case TextKey::Main_BtnPlugins: return "Плагины";
+            case TextKey::Main_BtnMixFile: return "Файл микса";
             case TextKey::Main_BtnRouting: return "Маршрут.";
             case TextKey::Main_BtnMarkup: return "Разметка";
             case TextKey::Main_BtnAddTrack: return "Добавить трек";
@@ -780,6 +781,7 @@ namespace rrs::detail
             case TextKey::Fx_MoveUpTip: return "Переместить выбранный плагин выше в мастер-цепи";
             case TextKey::Fx_MoveDownTip: return "Переместить выбранный плагин ниже в мастер-цепи";
             case TextKey::Fx_MoveFailed: return "Не удалось переместить плагин.";
+            case TextKey::Fx_MoveBlocked: return "Встроенные и внешние плагины в мастер-цепи идут отдельными списками.";
             case TextKey::Master_MeterIntegrated: return "LUFS-I";
             case TextKey::Master_MeterShort: return "LUFS-S";
             case TextKey::Master_MeterTruePeak: return "TP";

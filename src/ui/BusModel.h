@@ -125,9 +125,12 @@ namespace rrs::busmodel
 
     /** Header caption: "Bus 1" / "Bus 2" default name when the operator adds a
         bus without typing a name. */
+    /** Stable neutral bus name written into the project (NOT localised): the
+        project data must not depend on the UI language. */
     inline juce::String defaultBusName (int ordinal)
     {
-        return tr (TextKey::Bus_DefaultName, { { "n", juce::String (juce::jmax (1, ordinal)) } });
+        return applyPlaceholders (uiText (TextKey::Bus_DefaultName, UiLanguage::En),
+                                  { { "n", juce::String (juce::jmax (1, ordinal)) } });
     }
 
     /** Selected/active bus summary caption (list panel). */

@@ -11747,6 +11747,7 @@ TEST_CASE ("bus model: send levels, labels and strip send-row geometry (A3/P3-1)
     // Labels go through the EN/RU catalog (placeholders match).
     const ScopedUiLanguage en (UiLanguage::En);
     CHECK (defaultBusName (2) == "Bus 2");
+    CHECK (defaultBusName (5) == "Bus 5");
     CHECK (busCountText (3) == "Buses: 3");
     CHECK (listenButtonText (false) == "Listen");
     CHECK (listenButtonText (true) == "Stop");
@@ -11756,9 +11757,7 @@ TEST_CASE ("bus model: send levels, labels and strip send-row geometry (A3/P3-1)
     CHECK (listenStatusText ("Bus 1", true).contains ("Bus 1"));
 
     const ScopedUiLanguage ru (UiLanguage::Ru);
-    CHECK (defaultBusName (2) == applyPlaceholders (uiText (TextKey::Bus_DefaultName, UiLanguage::Ru),
-                                                    { { "n", "2" } }));
-    CHECK (defaultBusName (2).contains ("2"));
+    CHECK (defaultBusName (2) == "Bus 2");
 }
 
 TEST_CASE ("master meter model: LUFS / true-peak / GR formatting never lies (P3-2)")
@@ -11773,6 +11772,11 @@ TEST_CASE ("master meter model: LUFS / true-peak / GR formatting never lies (P3-
     CHECK (formatTruePeak (-1.06f, true) == "-1.1");
     CHECK (formatTruePeak (-100.0f, true) == "-inf");
     CHECK (formatTruePeak (-100.0f, false) == "--.-");
+    CHECK_FALSE (truePeakReadingValid (true, false, -100.0f));
+    CHECK (formatTruePeak (-100.0f, truePeakReadingValid (true, false, -100.0f)) == "--.-");
+    CHECK (truePeakReadingValid (true, false, -20.0f));
+    CHECK (truePeakReadingValid (true, true, -100.0f));
+    CHECK_FALSE (truePeakReadingValid (false, true, -20.0f));
     CHECK (formatTruePeak (std::numeric_limits<float>::infinity(), true) == "--.-");
 
     CHECK (formatGainReduction (0.0f) == "0.0");

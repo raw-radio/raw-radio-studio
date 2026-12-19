@@ -33,6 +33,8 @@
 
 namespace rrs
 {
+    class CueSendLevelUndoAction;
+
     /** The per-channel input level accumulator lives in its own engine-free
         header (`InputLevels.h`) so the audio-thread maths can be unit-tested
         without Tracktion; Session adds the choc-buffer adapters below. */
@@ -61,6 +63,8 @@ namespace rrs
     public:
         explicit Session (AudioEngine&);
         ~Session() override;
+
+        friend class CueSendLevelUndoAction;
 
         //==============================================================================
         // Session lifecycle
@@ -721,6 +725,8 @@ namespace rrs
         int monitorModeDuringApplyForTest() const noexcept { return monitorModeDuringApply; }
         /** A routing `save()` is waiting for the transport to go idle. */
         bool isRoutingSavePendingForTest() const noexcept { return routingSavePending; }
+        /** Runs the real autosave temp-version path (lift/restore transient states). */
+        bool runAutosaveForTest();
 #endif
 
         /** Renames a MODEL track (inline editor). Narrow on purpose: only the name
@@ -1597,7 +1603,7 @@ namespace rrs
             `persist = false` skips both the save and the change notification. */
         bool setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
                                               float value, juce::String& error,
-                                              bool persist = true, bool joinGesture = false);
+                                              bool joinGesture = false, bool persist = true);
 
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
@@ -2045,10 +2051,20 @@ namespace rrs
         bool isCueSendEnabled (int trackIndex, int cueIndex) const;
         bool setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable,
                                 bool persist = true);
-        /** Send level in dB (-100 = effectively off). Returns -100 when unset. */
+        /** Send level in dB (-100 = effectively off). Returns -100 when unset.
+            `enableIfDisabled = false` keeps a disabled send disabled (mixer drag). */
         float getCueSendLevelDb (int trackIndex, int cueIndex) const;
         bool setCueSendLevelDb (int trackIndex, int cueIndex, float db,
-                                bool persist = true);
+                                bool persist = true, bool enableIfDisabled = true);
+
+        /** ONE undo gesture for a mixer send drag: `begin` opens a single undo
+            transaction; `setCueSendLevelDb(..., persist=false, ...)` calls join it
+            (no per-move undo/save); `end` saves once and seals the transaction. */
+        void beginCueSendGesture();
+        void endCueSendGesture();
+        /** Apply a send level directly (used by the undoable action; no undo). */
+        void applyCueSendLevelDirect (const tracktion::EditItemID& trackId, int busNumber,
+                                      float db);
 
         /** Transient "listen to bus" monitor mode (A3): routes the selected cue
             return track to the MAIN output and sets every other track's output to
@@ -2602,14 +2618,35 @@ namespace rrs
         // per track index, restored on clear/save/close.
         struct CueListenSavedOutput
         {
-            int trackIndex = -1;
+            tracktion::EditItemID trackId;
             juce::String deviceName;
         };
 
         int listeningCueMixIndex = -1;
         std::vector<CueListenSavedOutput> cueListenSavedOutputs;
         void clearCueMixListeningInternal (bool notify, bool restartPlayback);
-        bool writeTrackOutputNameTransient (int trackIndex, const juce::String& name);
+        void resetCueListenStateForEditReplacement();
+        bool writeTrackOutputNameTransient (tracktion::AudioTrack&, const juce::String& name);
+
+        template <typename WriteFn>
+        void withCueMixListenLifted (WriteFn&& write)
+        {
+            const int savedIndex = listeningCueMixIndex;
+
+            if (savedIndex >= 0)
+                clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+            write();
+
+            if (savedIndex >= 0 && edit != nullptr)
+                setCueMixListening (savedIndex, true);
+        }
+
+        bool writeAutosaveTempVersion();
+
+        // A3 send drag gesture: one undo transaction for all persist=false steps.
+        bool cueSendGestureActive = false;
+        bool cueSendGestureDirty = false;
 
         void clearMonitoringBypassInternal (bool notify, bool restartPlayback = true);
         void restoreMonitoringBypassState (const std::vector<tracktion::EditItemID>& ids,

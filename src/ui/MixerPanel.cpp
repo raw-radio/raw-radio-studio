@@ -633,9 +633,14 @@ namespace rrs
             drawMeterLine (mastermeter::line (TextKey::Master_MeterShort,
                                               mastermeter::formatLufs (r.shortTermLufs,
                                                                        r.shortTermValid)));
-            drawMeterLine (mastermeter::line (TextKey::Master_MeterTruePeak,
-                                              mastermeter::formatTruePeak (r.truePeakDb,
-                                                                           r.available)));
+            drawMeterLine (mastermeter::line (
+                TextKey::Master_MeterTruePeak,
+                mastermeter::formatTruePeak (
+                    r.truePeakDb,
+                    mastermeter::truePeakReadingValid (r.available,
+                                                       r.integratedValid || r.shortTermValid
+                                                           || r.momentaryValid,
+                                                       r.truePeakDb))));
             drawMeterLine (mastermeter::line (TextKey::Master_MeterRange,
                                               mastermeter::formatLufs (r.loudnessRangeLu,
                                                                        r.loudnessRangeValid)));
@@ -1055,6 +1060,7 @@ namespace rrs
                 dragIndex = (int) i;
                 dragSendCue = si;
                 sendDragDirty = false;
+                session.beginCueSendGesture();
 
                 if (send.bar.contains (e.getPosition()))
                     mouseDrag (e);
@@ -1248,7 +1254,8 @@ namespace rrs
             const auto t = juce::jlimit (0.0f, 1.0f,
                                          ((float) pos.x - left) / juce::jmax (1.0f, right - left));
             session.setCueSendLevelDb (strip.trackIndex, dragSendCue,
-                                       busmodel::sendPosToDb (t), false);
+                                       busmodel::sendPosToDb (t), /*persist*/ false,
+                                       /*enableIfDisabled*/ false);
             sendDragDirty = true;
         }
         else if (dragTarget == DragTarget::Trim && strip.isInput)
@@ -1279,9 +1286,9 @@ namespace rrs
             trimDragDirty = false;
         }
 
-        if (dragTarget == DragTarget::Send && sendDragDirty)
+        if (dragTarget == DragTarget::Send)
         {
-            session.save();
+            session.endCueSendGesture();
             sendDragDirty = false;
         }
 
@@ -1408,7 +1415,8 @@ namespace rrs
             for (int si = 0; si < (int) strip.sends.size(); ++si)
                 if (strip.sends[(size_t) si].bar.contains (e.getPosition()))
                 {
-                    session.setCueSendLevelDb (strip.trackIndex, si, 0.0f);
+                    session.setCueSendLevelDb (strip.trackIndex, si, 0.0f, /*persist*/ true,
+                                              /*enableIfDisabled*/ false);
                     return;
                 }
         }

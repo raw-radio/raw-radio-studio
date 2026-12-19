@@ -1683,7 +1683,8 @@ namespace rrs::mixrecipe
 
                         if (scope.kind == ExactScope::Kind::master)
                             ok = session.setMasterBuiltinPluginParameter (
-                                actualIndex, paramId, value, error, /*persist*/ false);
+                                actualIndex, paramId, value, error, /*joinGesture*/ false,
+                                /*persist*/ false);
                         else if (scope.kind == ExactScope::Kind::clip)
                         {
                             ok = session.setClipBuiltinPluginParameter (
@@ -1932,7 +1933,8 @@ namespace rrs::mixrecipe
                     // persist=false: the recipe owns the ONE final save below (and
                     // a transient apply with persist=false must write nothing).
                     if (! session.setMasterBuiltinPluginParameter (masterIndex, paramId, value,
-                                                                   error, /*persist*/ false))
+                                                                   error, /*joinGesture*/ false,
+                                                                   /*persist*/ false))
                         outcome.errors.add ("error: " + plan.where + ".params: " + error);
                 }
 

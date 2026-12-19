@@ -515,6 +515,7 @@
     X(Main_BtnPlugins) \
     X(Main_BtnRouting) \
     X(Main_BtnMarkup) \
+    X(Main_BtnMixFile) \
     X(Main_BtnAddTrack) \
     X(Main_BtnRemoveTrack) \
     X(Main_BtnMidiTrack) \
@@ -776,6 +777,7 @@
     X(Fx_MoveUpTip) \
     X(Fx_MoveDownTip) \
     X(Fx_MoveFailed) \
+    X(Fx_MoveBlocked) \
     X(Master_MeterIntegrated) \
     X(Master_MeterShort) \
     X(Master_MeterTruePeak) \

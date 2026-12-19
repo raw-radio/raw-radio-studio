@@ -44,6 +44,17 @@ namespace rrs::mastermeter
         return juce::String (valueDb, 1);
     }
 
+    /** True when the true-peak reading is meaningful for the UI: the meter is
+        loaded AND has seen at least one block (any loudness window valid) or a
+        real peak above the silence floor. Before that the read-out is `--.-`
+        (never a misleading `-inf`). */
+    inline bool truePeakReadingValid (bool available, bool anyLoudnessValid,
+                                      float truePeakDb) noexcept
+    {
+        return available && (anyLoudnessValid || std::isfinite (truePeakDb)
+                             && truePeakDb > silenceFloorDb);
+    }
+
     /** Limiter gain reduction in dB (>= 0): one decimal, never negative. */
     inline juce::String formatGainReduction (float grDb)
     {

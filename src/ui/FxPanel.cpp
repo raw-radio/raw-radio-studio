@@ -825,7 +825,6 @@ namespace rrs
             closePicker();
 
         source = fxwin::Source::Master;
-        trackIndex = -1;
         clipId.clear();
         clipIndex = -1;
         clipResolved = false;
@@ -1542,8 +1541,8 @@ namespace rrs
         juce::String error;
         const bool ok = paramMasterScope
                             ? session.setMasterBuiltinPluginParameter (
-                                  paramBuiltinIndex, paramId, raw, error, /*persist*/ true,
-                                  /*joinGesture*/ true)
+                                  paramBuiltinIndex, paramId, raw, error, /*joinGesture*/ true,
+                                  /*persist*/ true)
                             : (paramClipScope
                                    ? session.setClipBuiltinPluginParameter (
                                          trackIndex, paramClipIndex, paramBuiltinIndex, paramId,
@@ -1569,7 +1568,8 @@ namespace rrs
         juce::String error;
         const bool ok = paramMasterScope
                             ? session.setMasterBuiltinPluginParameter (
-                                  paramBuiltinIndex, paramId, raw, error, /*persist*/ true)
+                                  paramBuiltinIndex, paramId, raw, error, /*joinGesture*/ false,
+                                  /*persist*/ true)
                             : (paramClipScope
                                    ? session.setClipBuiltinPluginParameter (
                                          trackIndex, paramClipIndex, paramBuiltinIndex, paramId,
@@ -2188,7 +2188,15 @@ namespace rrs
         // Reorder within the same plugin kind (built-ins and externals have their
         // own index spaces in the Session API and in `buildChain`).
         if (other.builtin != entry.builtin)
+        {
+            const auto notice = tr (TextKey::Fx_MoveBlocked);
+            setStatus (notice, true);
+
+            if (onNotice != nullptr)
+                onNotice (notice, true);
+
             return;
+        }
 
         juce::String error;
         const bool moved = entry.builtin

@@ -2063,8 +2063,6 @@ namespace rrs
             return;
         }
 
-        flushRegionScenes();
-
         juce::String json;
         juce::String error;
         juce::StringArray warnings;
@@ -2131,8 +2129,6 @@ namespace rrs
         if (anyExportBusy())
             return;
 
-        flushRegionScenes();
-
         auto fallbackDir = session.getEditFile() != juce::File()
                                ? session.getEditFile().getParentDirectory()
                                : paths::projectsDirectory();
@@ -2160,6 +2156,7 @@ namespace rrs
                                   if (session.getEdit() == nullptr || anyExportBusy())
                                       return;
 
+                                  const auto mixJson = file.loadFileAsString();
                                   std::vector<rrs::mixrecipe::SceneRegion> regions;
 
                                   for (auto& marker : session.getMarkers())
@@ -2172,7 +2169,7 @@ namespace rrs
                                   // Parse/validate FIRST: a bad file touches nothing
                                   // (same strict parser and "<field>: <what>" error
                                   // as the CLI --apply-mix).
-                                  if (! rrs::mixfile::parseMixJson (file.loadFileAsString(),
+                                  if (! rrs::mixfile::parseMixJson (mixJson,
                                                                     session.getNumAudioTracks(),
                                                                     regions, recipe, error))
                                   {
@@ -2184,6 +2181,7 @@ namespace rrs
 
                                   juce::Component::SafePointer<MainComponent> safe (this);
                                   const auto fileName = file.getFileName();
+                                  const int sessionSerialBefore = session.getSessionSerial();
 
                                   juce::NativeMessageBox::showAsync (
                                       juce::MessageBoxOptions()
@@ -2192,7 +2190,7 @@ namespace rrs
                                           .withMessage (rrs::mixfile::confirmBody (fileName))
                                           .withButton (rrs::mixfile::applyButton())
                                           .withButton (tr (TextKey::Common_Cancel)),
-                                      [safe, recipe, fileName] (int result)
+                                      [safe, recipe, fileName, mixJson, sessionSerialBefore] (int result)
                                       {
                                           auto* self = safe.getComponent();
 
@@ -2203,15 +2201,53 @@ namespace rrs
                                               || self->anyExportBusy())
                                               return;
 
-                                          auto& session = self->session;
-
                                           // Listening-only monitor state is lifted
                                           // before any mix mutation.
-                                          session.clearCueMixListening();
+                                          self->session.clearCueMixListening();
 
+                                          // The scan may pump the message loop for a
+                                          // few seconds: it must not leave a stale
+                                          // MainComponent/Edit pointer behind.
                                           const auto scan = rrs::mixrecipe::ensurePluginsScanned (
                                               self->pluginHost,
                                               rrs::mixrecipe::needsPluginScan (recipe));
+
+                                          self = safe.getComponent();
+
+                                          if (self == nullptr || self->session.getEdit() == nullptr
+                                              || self->anyExportBusy())
+                                              return;
+
+                                          rrs::mixrecipe::Recipe effectiveRecipe = recipe;
+
+                                          if (self->session.getSessionSerial() != sessionSerialBefore)
+                                          {
+                                              // Session changed under the scan: re-validate
+                                              // against the CURRENT Edit before touching it.
+                                              std::vector<rrs::mixrecipe::SceneRegion> currentRegions;
+
+                                              for (auto& marker : self->session.getMarkers())
+                                                  if (marker.isRegion)
+                                                      currentRegions.push_back (
+                                                          { marker.markerId, marker.name });
+
+                                              rrs::mixrecipe::Recipe reparsed;
+                                              juce::String reparseError;
+
+                                              if (! rrs::mixfile::parseMixJson (
+                                                      mixJson,
+                                                      self->session.getNumAudioTracks(),
+                                                      currentRegions, reparsed, reparseError))
+                                              {
+                                                  self->showStatus (
+                                                      rrs::mixfile::parseErrorStatus (fileName,
+                                                                                      reparseError),
+                                                      true);
+                                                  return;
+                                              }
+
+                                              effectiveRecipe = std::move (reparsed);
+                                          }
 
                                           for (auto& warning : scan.warnings)
                                               self->showWarning (warning);
@@ -2220,8 +2256,13 @@ namespace rrs
                                               self->showWarning (
                                                   tr (TextKey::MixFile_ScanTimeout));
 
+                                          // Persist pending active-region scene edits only
+                                          // now, after a valid file + confirmation + scan.
+                                          self->flushRegionScenes();
+
+                                          auto& session = self->session;
                                           const auto outcome = rrs::mixrecipe::apply (
-                                              session, recipe, self->pluginHost);
+                                              session, effectiveRecipe, self->pluginHost);
 
                                           if (! outcome.ok)
                                           {
@@ -2235,11 +2276,11 @@ namespace rrs
                                               return;
                                           }
 
-                                          if (! recipe.scenes.empty())
+                                          if (! effectiveRecipe.scenes.empty())
                                           {
                                               std::map<int, juce::String> scenes;
 
-                                              for (auto& scene : recipe.scenes)
+                                              for (auto& scene : effectiveRecipe.scenes)
                                                   scenes[scene.markerId] = scene.sceneJson;
 
                                               juce::String sceneError;
@@ -2252,7 +2293,9 @@ namespace rrs
                                           self->sceneController.noteExternalStateChange();
                                           self->routingPanel.refresh();
                                           self->refreshTransportUi();
-                                          self->showStatus (rrs::mixfile::appliedStatus (outcome.tracks, outcome.buses, outcome.sends, outcome.plugins));
+                                          self->showStatus (rrs::mixfile::appliedStatus (
+                                              outcome.tracks, outcome.buses, outcome.sends,
+                                              outcome.plugins));
 
                                           if (! outcome.warnings.isEmpty())
                                               self->showWarning (
@@ -4710,6 +4753,10 @@ namespace rrs
 
         if (! wasVisible)
             fxPanel.resetForOpen();
+
+        if (fxPanel.getTrackIndex() < 0 && session.getNumAudioTracks() > 0)
+            fxPanel.setTrack (juce::jlimit (0, session.getNumAudioTracks() - 1,
+                                            selectedTrackIndex >= 0 ? selectedTrackIndex : 0));
 
         fxPanel.openMaster();
 

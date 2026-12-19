@@ -442,7 +442,7 @@ namespace rrs
         BrandButton clearRegionButton { tr (TextKey::Main_BtnClearRegion) };
         BrandButton stemsButton { tr (TextKey::Main_BtnExportStems) };
         BrandButton pluginsButton { tr (TextKey::Main_BtnPlugins) };
-        BrandButton mixFileButton { tr (TextKey::Main_BtnPlugins), BrandButton::Style::Secondary };
+        BrandButton mixFileButton { tr (TextKey::Main_BtnMixFile), BrandButton::Style::Secondary };
         BrandButton routingButton { tr (TextKey::Main_BtnRouting) };
         BrandButton fxButton { "FX" };
         BrandButton markupButton { tr (TextKey::Main_BtnMarkup) };

@@ -79,7 +79,15 @@ namespace rrs
         sendToggle.onClick = [this] { applySend(); };
         sendSlider.onDragEnd = [this] { applySend(); };
         listenButton.onClick = [this] { toggleBusListen(); };
-        returnGainSlider.onDragEnd = [this] { applyReturnGain(); };
+        returnGainSlider.onValueChange = [this] { applyReturnGain(); };
+        returnGainSlider.onDragEnd = [this]
+        {
+            if (selectedCueIndex() >= 0)
+            {
+                session.save();
+                updateStatus();
+            }
+        };
 
         returnFxButton.onClick = [this]
         {
