@@ -320,6 +320,8 @@
     X(Concert_None) \
     X(Concert_Invert) \
     X(Concert_RecordButton) \
+    X(Concert_OpenButton) \
+    X(Concert_OpenTip) \
     X(Concert_CustomRoles) \
     X(Concert_NoChannelsSelected) \
     X(Concert_SpaceLine) \
@@ -628,6 +630,7 @@
     X(Main_ConcertNameDefault) \
     X(Main_TakeNotStarted) \
     X(Main_RecordingConcert) \
+    X(Main_ConcertSessionOpened) \
     X(Main_TitleNoSession) \
     X(Main_TitleWithName) \
     X(Main_SessionClosedBut) \

@@ -323,6 +323,8 @@ namespace rrs::detail
             case TextKey::Concert_None: return "None";
             case TextKey::Concert_Invert: return "Invert";
             case TextKey::Concert_RecordButton: return "Record";
+            case TextKey::Concert_OpenButton: return "Open";
+            case TextKey::Concert_OpenTip: return "Prepare the session, channels and files without starting the recording; press Record to start";
             case TextKey::Concert_CustomRoles: return "Custom roles";
             case TextKey::Concert_NoChannelsSelected: return "  (no channels selected)";
             case TextKey::Concert_SpaceLine: return "Free: {free}   required: {needed} + {reserve} head-room";
@@ -631,6 +633,7 @@ namespace rrs::detail
             case TextKey::Main_ConcertNameDefault: return "Concert {date}";
             case TextKey::Main_TakeNotStarted: return "The audio device did not settle; the take has not started. ";
             case TextKey::Main_RecordingConcert: return "Recording concert session: {n} channels";
+            case TextKey::Main_ConcertSessionOpened: return "Concert session ready: {n} channel(s). Press Record to start.";
             case TextKey::Main_TitleNoSession: return "raw-radio-studio   -   No session";
             case TextKey::Main_TitleWithName: return "raw-radio-studio   -   {name}";
             case TextKey::Main_SessionClosedBut: return "Session closed, but {reason}";

@@ -883,6 +883,7 @@ namespace rrs
         finalized = false;
         seq = 0;
         takeFilesStarted = false;
+        takeAttempted = false;
         headerWritten = false;
         xrunCount = 0;
         droppedFrames = 0;
@@ -999,6 +1000,8 @@ namespace rrs
     {
         if (! active || finalized)
             return;
+
+        takeAttempted = true;
 
         for (size_t i = 0; i < channels.size(); ++i)
         {
@@ -1546,7 +1549,8 @@ namespace rrs
         document->setProperty ("edits", juce::var (edits));
 
         auto* repair = new juce::DynamicObject();
-        repair->setProperty ("required", status != "completed" && status != "recording");
+        repair->setProperty ("required",
+                             status != "completed" && status != "recording" && status != "planned");
         repair->setProperty ("reason", degradedReason.isNotEmpty() ? juce::var (degradedReason)
                                                                    : juce::var());
         document->setProperty ("repair", juce::var (repair));
@@ -1662,6 +1666,8 @@ namespace rrs
     ConcertRecorder::FinalizeSignals ConcertRecorder::collectFinalizeSignals() const
     {
         FinalizeSignals signals;
+        signals.takeStarted = takeAttempted || takeFilesStarted || deviceLost || interrupted
+                              || segmentIndex > 1;
         signals.deviceLost = deviceLost;
         signals.interrupted = interrupted;
         signals.gapFrames = getGapsTotalFrames();
@@ -1706,6 +1712,15 @@ namespace rrs
 
         if (signals.maxFrames <= 0)
         {
+            // A prepared session whose take never started is NOT a failure: cm's
+            // schema (DATA-04) defines `planned` for exactly this state ("the
+            // recording was never started; nothing to import").
+            if (! signals.takeStarted)
+            {
+                degradedReason.clear();
+                return "planned";
+            }
+
             degradedReason = "channel-error";
             return "failed";
         }
@@ -1748,6 +1763,9 @@ namespace rrs
 
     juce::String ConcertRecorder::degradedCauseForSignals (const FinalizeSignals& signals)
     {
+        if (signals.maxFrames <= 0 && ! signals.takeStarted)
+            return {};
+
         if (signals.deviceLost)
             return "device-lost";
 

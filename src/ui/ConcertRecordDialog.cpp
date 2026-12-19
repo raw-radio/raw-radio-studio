@@ -107,7 +107,7 @@ namespace rrs
     //==============================================================================
     ConcertRecordDialog::ConcertRecordDialog (ConcertRecordSetup initialSetup,
                                               juce::File parentDirectory,
-                                              std::function<void (const ConcertRecordSetup&)> onAccept)
+                                              std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> onAccept)
         : setup (std::move (initialSetup))
         , parent (std::move (parentDirectory))
         , accepted (std::move (onAccept))
@@ -204,19 +204,9 @@ namespace rrs
         errorLabel.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (errorLabel);
 
-        recordButton.onClick = [this]
-        {
-            applyEditorsToSetup();
-
-            if (! setup.preview().isValid() || ! setup.space (parent.getBytesFreeOnVolume()).fits)
-                return;
-
-            if (accepted != nullptr)
-                accepted (setup);
-
-            if (auto* window = findParentComponentOfClass<juce::DialogWindow>())
-                window->exitModalState (1);
-        };
+        openButton.setTooltip (tr (TextKey::Concert_OpenTip));
+        openButton.onClick = [this] { accept (ConcertDialogAction::openOnly); };
+        recordButton.onClick = [this] { accept (ConcertDialogAction::recordNow); };
 
         cancelButton.onClick = [this]
         {
@@ -224,16 +214,50 @@ namespace rrs
                 window->exitModalState (0);
         };
 
+        addAndMakeVisible (openButton);
         addAndMakeVisible (recordButton);
         addAndMakeVisible (cancelButton);
 
         rebuildRows();
     }
 
+    void ConcertRecordDialog::accept (ConcertDialogAction action)
+    {
+        applyEditorsToSetup();
+
+        if (! setup.preview().isValid() || ! setup.space (parent.getBytesFreeOnVolume()).fits)
+            return;
+
+        if (accepted != nullptr)
+            accepted (setup, action);
+
+        if (auto* window = findParentComponentOfClass<juce::DialogWindow>())
+            window->exitModalState (1);
+    }
+
+    bool ConcertRecordDialog::keyPressed (const juce::KeyPress& key)
+    {
+        if (key == juce::KeyPress (juce::KeyPress::returnKey))
+        {
+            accept (ConcertDialogAction::recordNow);
+            return true;
+        }
+
+        if (key == juce::KeyPress (juce::KeyPress::escapeKey))
+        {
+            if (auto* window = findParentComponentOfClass<juce::DialogWindow>())
+                window->exitModalState (0);
+
+            return true;
+        }
+
+        return false;
+    }
+
     void ConcertRecordDialog::launch (juce::Component* owner,
                                       ConcertRecordSetup setup,
                                       juce::File parentDirectory,
-                                      std::function<void (const ConcertRecordSetup&)> onAccept)
+                                      std::function<void (const ConcertRecordSetup&, ConcertDialogAction)> onAccept)
     {
         juce::DialogWindow::LaunchOptions options;
         options.dialogTitle = tr (TextKey::Concert_DialogTitle);
@@ -362,7 +386,9 @@ namespace rrs
 
         errorLabel.setText (problems.joinIntoString ("\n"), juce::dontSendNotification);
 
-        recordButton.setEnabled (result.isValid() && space.fits);
+        const bool ready = result.isValid() && space.fits;
+        openButton.setEnabled (ready);
+        recordButton.setEnabled (ready);
 
         for (auto& row : rowComponents)
         {
@@ -438,5 +464,7 @@ namespace rrs
         cancelButton.setBounds (buttons.removeFromRight (110));
         buttons.removeFromRight (8);
         recordButton.setBounds (buttons.removeFromRight (130));
+        buttons.removeFromRight (8);
+        openButton.setBounds (buttons.removeFromRight (110));
     }
 }

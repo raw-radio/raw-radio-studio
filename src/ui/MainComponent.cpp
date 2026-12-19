@@ -977,8 +977,21 @@ namespace rrs
 
             if (session.isRecording())
                 session.stop();
-            else if (! session.record())
-                showStatus (session.getLastError(), true);
+            else
+            {
+                const bool concertSession = session.isConcertRecordingSession();
+
+                if (! session.record())
+                    showStatus (session.getLastError(), true);
+                else if (concertSession)
+                {
+                    // FR-CAP-28: Record after Open prepares the take in the SAME
+                    // session and behaves exactly like Record from the dialog.
+                    concertTakeStartedMs = juce::Time::currentTimeMillis();
+                    showStatus (tr (TextKey::Main_RecordingConcert,
+                                    { { "n", juce::String (session.getNumAudioTracks()) } }));
+                }
+            }
 
             refreshTransportUi();
         };
@@ -1794,7 +1807,8 @@ namespace rrs
                                       }
 
                                       ConcertRecordDialog::launch (this, setup, parent,
-                                          [this, parent] (const ConcertRecordSetup& accepted)
+                                          [this, parent] (const ConcertRecordSetup& accepted,
+                                                          ConcertDialogAction action)
                                           {
                                               if (settings != nullptr)
                                               {
@@ -1830,7 +1844,7 @@ namespace rrs
                                               auto tick = std::make_shared<std::function<void()>>();
                                               juce::Component::SafePointer<MainComponent> safe (this);
 
-                                              *tick = [safe, attemptsLeft, tick]
+                                              *tick = [safe, attemptsLeft, tick, action]
                                               {
                                                   if (safe == nullptr)
                                                       return;
@@ -1845,6 +1859,20 @@ namespace rrs
 
                                                       safe->showStatus (tr (TextKey::Main_TakeNotStarted)
                                                                             + safe->session.getLastError(), true);
+                                                      return;
+                                                  }
+
+                                                  if (action == ConcertDialogAction::openOnly)
+                                                  {
+                                                      // FR-CAP-28: prepared, NOT rolling. The
+                                                      // transport Record button starts the
+                                                      // take in this same session.
+                                                      safe->concertTakeStartedMs = 0;
+                                                      safe->showStatus (
+                                                          tr (TextKey::Main_ConcertSessionOpened,
+                                                              { { "n", juce::String (
+                                                                    safe->session.getNumAudioTracks()) } }));
+                                                      safe->refreshTransportUi();
                                                       return;
                                                   }
 

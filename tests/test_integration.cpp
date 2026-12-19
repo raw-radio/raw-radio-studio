@@ -14064,6 +14064,195 @@ TEST_CASE ("concert recording: a 1..10,14 console opens 14 channels and maps efi
     session.close();
 }
 
+//==============================================================================
+// FR-CAP-28 Open: `beginConcertRecording` prepares the session and channels but
+// rolls NO take. Closing it without recording must not report a misleading
+// `failed` / `channel-error`: the session finalizes as `planned` (cm DATA-04).
+TEST_CASE ("concert Open: a prepared session starts no take and closes as planned")
+{
+    auto dir = scratchDirectory ("concert-open-only");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Open Only";
+    request.roles = { "kick", "snare" };
+
+    REQUIRE (session.beginConcertRecording (request));
+    REQUIRE (session.isConcertRecordingSession());
+    REQUIRE (session.getConcertRecorder() != nullptr);
+
+    // Prepared only: no transport roll, no take frames, no take files.
+    CHECK_FALSE (session.isRecording());
+    CHECK (session.getConcertRecorder()->isActive());
+    CHECK (session.getConcertRecorder()->getTakeFrames() == 0);
+    CHECK_FALSE (session.getConcertRecorder()->hasTakeFiles());
+
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+    const auto recordFile = root.getChildFile ("record.json");
+    REQUIRE (recordFile.existsAsFile());
+    REQUIRE (root.getChildFile ("audiofiles").isDirectory());
+    REQUIRE (root.getChildFile ("journal.jsonl").existsAsFile());
+    REQUIRE (root.getChildFile ("studio").getChildFile ("notes.json").existsAsFile());
+
+    {
+        const auto record = juce::JSON::parse (recordFile.loadFileAsString());
+        CHECK (record.getProperty ("status", juce::var()).toString() == "recording");
+        REQUIRE (record.getProperty ("channels", juce::var()).getArray() != nullptr);
+        CHECK (record.getProperty ("channels", juce::var()).getArray()->size() == 2);
+    }
+
+    // Let the session's own 10 Hz timer run: it must NOT start the take by itself.
+    for (int i = 0; i < 25; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+
+    CHECK_FALSE (session.isRecording());
+    CHECK (session.getConcertRecorder()->getTakeFrames() == 0);
+    CHECK_FALSE (session.getConcertRecorder()->hasTakeFiles());
+
+    // No audiofiles/*.wav exist yet.
+    {
+        auto wavs = root.getChildFile ("audiofiles").findChildFiles (juce::File::findFiles,
+                                                                     true, "*.wav");
+        CHECK (wavs.isEmpty());
+    }
+
+    // Unrelated files in the session root must survive closing without a take.
+    const auto sentinel = root.getChildFile ("keep.txt");
+    REQUIRE (sentinel.replaceWithText ("do not touch"));
+
+    session.close();
+
+    REQUIRE (recordFile.existsAsFile());
+    const auto record = juce::JSON::parse (recordFile.loadFileAsString());
+    CHECK (record.getProperty ("status", juce::var()).toString() == "planned");
+    CHECK (record.getProperty ("summary", juce::var())
+               .getProperty ("degradedReason", juce::var()).toString().isEmpty());
+    CHECK_FALSE ((bool) record.getProperty ("repair", juce::var())
+                     .getProperty ("required", juce::var()));
+    CHECK (record.getProperty ("files", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("files", juce::var()).getArray()->isEmpty());
+    CHECK (record.getProperty ("clips", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("clips", juce::var()).getArray()->isEmpty());
+    REQUIRE (record.getProperty ("channels", juce::var()).getArray() != nullptr);
+    CHECK (record.getProperty ("channels", juce::var()).getArray()->size() == 2);
+    CHECK (sentinel.loadFileAsString() == "do not touch");
+}
+
+TEST_CASE ("concert Open: transport Record starts the take later in the same session")
+{
+    auto dir = scratchDirectory ("concert-open-then-record");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Open Then Record";
+    request.roles = { "kick", "snare" };
+
+    REQUIRE (session.beginConcertRecording (request));
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+
+    // Wait for the same readiness gate the UI polls (device list stable for 1.5 s).
+    bool ready = false;
+
+    for (int i = 0; i < 500 && ! ready; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        ready = session.isConcertRecordingReady();
+    }
+
+    INFO ("last error: " << session.getLastError());
+    REQUIRE (ready);
+    CHECK_FALSE (session.isRecording());
+
+    // The take starts ONLY now, in the SAME prepared session (no second folder).
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+    REQUIRE (session.getConcertRecorder() != nullptr);
+    CHECK (session.getConcertRecorder()->getPlan().getRoot() == root);
+
+    int concertFolders = 0;
+
+    for (auto& child : dir.findChildFiles (juce::File::findDirectories, false))
+        if (child.getChildFile ("record.json").existsAsFile())
+            ++concertFolders;
+
+    CHECK (concertFolders == 1);
+
+    // Feed a short take through the hosted device, then stop and let the session
+    // finalize its manifest.
+    juce::AudioBuffer<float> input (2, 256);
+
+    for (int ch = 0; ch < 2; ++ch)
+        for (int s = 0; s < input.getNumSamples(); ++s)
+            input.setSample (ch, s, 0.25f);
+
+    for (int block = 0; block < 40; ++block)
+    {
+        player->process (input);
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+    }
+
+    session.stop();
+
+    const auto deadline = juce::Time::currentTimeMillis() + 5000;
+    bool finalized = false;
+
+    while (juce::Time::currentTimeMillis() < deadline)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        if (session.getConcertRecorder() != nullptr
+            && session.getConcertRecorder()->isFinalized())
+        {
+            finalized = true;
+            break;
+        }
+    }
+
+    INFO ("last error: " << session.getLastError());
+    REQUIRE (finalized);
+
+    const auto record = juce::JSON::parse (root.getChildFile ("record.json").loadFileAsString());
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    CHECK (root.getChildFile ("audiofiles").getChildFile ("01_kick.wav").existsAsFile());
+    CHECK (root.getChildFile ("audiofiles").getChildFile ("02_snare.wav").existsAsFile());
+
+    session.close();
+}
+
 TEST_CASE ("concert session: an 18-channel cm project imports every channel, roles and its link pair")
 {
     auto dir = scratchDirectory ("concert-18ch");
