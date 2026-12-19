@@ -87,7 +87,7 @@ licensing/corresponding-source section).
   0.1 дБ FR-MX-9, моно-VU FR-MET-1) — **доставлено** merge `4f71621` (`d390741` + фикс
   `2caa5d0`, `approve` на `2caa5d0`, гейт 2 на `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12
   `390.72 s`; локально unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172);
-  открытые follow-up'ы — `EPIC9_GAPS.md` §5.4w; dmg/установка — pending devops; **P5** (§5.5 — стерео-спред/
+  открытые follow-up'ы — `EPIC9_GAPS.md` §5.4w; **установлено devops 2026-12-19** (dmg `da877660…`, бинарь `1538df7d…`, `installed — awaiting owner acceptance`; rollback `…20261219T111459Z/`, бинарь `6d22210f…` — расхождение с ранее задокументированной `9ba8bdde…`); **P5** (§5.5 — стерео-спред/
   ширина Haas/doubler/widener + внешние/свои плагины) — **backlog** (решение владельца
   2026-12-19, FR-MM-17/D34/ADR 0006 planned); далее P2–P4; P0.5b после P1-2 разблокирован.
   Спека 1.18.0: FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-MM-17, D34 — backlog P5.

@@ -9,8 +9,9 @@
 > **Дата:** 2026-12-19 (обновлено: **P3 полностью доставлен** — base `4bc00dc` + остаток P3-3/P3-4
 > UI `76cbf02`, гейт 2 на `0f4b37d` 12/12; **concert-prep** — **доставлен**: ветка
 > `feat/concert-prep` `d390741` + `2caa5d0`, merge `4f71621`, гейт 2 на `2caa5d0` Release 12/12
-> `341.26 s` + ASan 12/12 `390.72 s`; dmg/установка — pending devops; P5 — backlog), `main` HEAD
-> `4f71621`, версия 0.1.3.
+> `341.26 s` + ASan 12/12 `390.72 s`; **установлено** P3+concert-prep — dmg `da877660…` /
+> бинарь `1538df7d…`, `installed — awaiting owner acceptance`; P5 — backlog), `main` HEAD
+> `be80300` (код `4f71621`), версия 0.1.3.
 > **Не трогать:** боевой концерт `~/concerts/concert-2026-12-12` (в т.ч. идущий отдельный рендер новых
 > групп) и 8 существующих сцен `studio/mix/regions/1..8.json` — все изменения плана **ленивые**:
 > существующие файлы не переписываются, парсер читает v1/v2/v3, writer пишет минимальную версию.
@@ -534,7 +535,8 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 >   `HANDOFF_MIX_MASTERING.md` §7.13. **Вне пакета P3:** track reorder / clip drag — позже.
 > - **Следующий пакет — `concert-prep`** (§4.5) — **доставлен** merge `4f71621` (гейт 2 на
 >   `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`); P3/concert-prep dmg/install —
->   после devops (pending). Дизайн ниже — проектный план.
+>   **выполнено devops (2026-12-19):** установлено, `installed — awaiting owner acceptance`.
+>   Дизайн ниже — проектный план.
 
 - **P3-1 (базовый):** A3/(c) посылы/шины/return в микшере (send UI, «слушать шину», `returnGainDb`/
   плагины шины); A4/FR-MM-8/9 мастер-секция: GUI мастер-цепи (builtin+external, вставка/удаление/
@@ -577,8 +579,14 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 > src --i18n` OK, `add_test=12` (на `d390741` unit 219 / 83 191, `concert Open*` 2/46); ревьюер —
 > integration `concert Open*` **4/4 (76 assertions)**. Требования `STUDIO_SPEC.md` 1.18.0:
 > **FR-CAP-28** (Open), **FR-MX-9** (фейдеры), **FR-MET-1** (моно-VU; дефект закрыт) —
-> **delivered**. **Dmg/установка — pending devops** (dmg из `main` — P3 `76cbf02` + concert-prep —
-> и установка; фактические dmg/sha/rollback впишутся отдельно). Ручной чек-лист —
+> **delivered**. **Dmg/установка — выполнено devops (2026-12-19):** Release
+> `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build 241 s, ccache 411/784 = 52.42 %);
+> dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 921 825 B**, mtime 2026-12-19 14:14:51
+> MSK, sha256 `da877660a0e0d42f71184b6856a5e160d5c88b2c0462c118abd4e1a7aa3e7220` (`hdiutil verify`
+> VALID); бинарь `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91` (32 201 984 B),
+> `--version` 0.1.3; установлено — **installed — awaiting owner acceptance** (GUI не запускался);
+> rollback `Applications-raw-radio-studio.app.20261219T111459Z/` (фактический бинарь `6d22210f…`,
+> расхождение с ранее задокументированной `9ba8bdde…`). Ручной чек-лист —
 > [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). Концерт
 > `~/concerts/concert-2026-12-12` и его `studio/` не трогать.
 
@@ -665,9 +673,11 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   после Open до `isConcertRecordingReady()` даёт «still initialising» (может понадобиться
   второе нажатие); `makeup` слайдер диалога без wheel/шаг 0.5; `concertTakeStartedMs`/
   `concertLimitMinutes` фактически не читаются (nit); `InputsTracksPanel` destructor flush
-  `save()` на закрытой сессии (nit); приёмка на dmg — после devops.
-- **Dmg/установка — pending devops** (dmg из `main`: P3 `76cbf02` + concert-prep; фактические
-  dmg/размер/mtime/sha/бинарь/rollback — не выдумывать).
+  `save()` на закрытой сессии (nit); приёмка — на установленной сборке (`installed — awaiting owner acceptance`).
+- **Dmg/установка — выполнено devops (2026-12-19):** установлено; **installed — awaiting owner
+  acceptance** (владелец ещё не принимал); факты — см. статус §4.5 / `HANDOFF_MIX_MASTERING.md`
+  §1; rollback-бинарь `6d22210f…` (расхождение с задокументированной `9ba8bdde…` — зафиксировано
+  фактом).
 - Ручной чек-лист — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md); `add_test` = 12;
   GUI-визуал автотестами не покрывается. Новый концерт 2026-12-19 вечера — не трогать; проверки
   на копии в `$TMPDIR/raw-radio-concert-prep/`.
@@ -812,9 +822,9 @@ mono-safe).
 | 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | **доставлено `e12d9f2`**; UI-команды/пикер — P3-3 |
 | 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | можно параллельно P3; **после concert-prep** |
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
-| 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3 — после devops (pending) |
+| 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3+concert-prep — выполнено devops (2026-12-19), installed — awaiting owner acceptance |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
-| 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **dmg/установка — pending devops**; чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
+| 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **установлено devops (2026-12-19):** dmg `da877660…` (14 921 825 B), бинарь `1538df7d…` (32 201 984 B), `installed — awaiting owner acceptance` (GUI не запускался); rollback `…20261219T111459Z/` (бинарь `6d22210f…`, расхождение с ранее задокументированной `9ba8bdde…`); чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
 | 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | backlog | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **backlog**, решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён, ADR 0006 planned) — после основных работ |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый

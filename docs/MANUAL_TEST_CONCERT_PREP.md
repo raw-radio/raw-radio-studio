@@ -13,11 +13,20 @@
 > `76cbf02`: `d390741` + фикс `2caa5d0` (`fix(studio): keep prepared Open session on device
 > loss; wheel/save edge cases`). Ревью: `approve with comments` на `d390741` (Major
 > deviceLost-idle + 2 minor) → **`approve` на `2caa5d0`**. **Гейт 2 на `2caa5d0`:** Release
-> **12/12** (`341.26 s`), ASan **12/12** (`390.72 s`) на 105. **Dmg/сборка/установка — pending
-> devops** (dmg из `main`: P3 `76cbf02` + concert-prep `4f71621`; фактические dmg/размер/mtime/
-> sha256/бинарь/rollback — вписать после devops, не выдумывать; установленная сборка пока
-> P1+FX-фикс `833cf2f` — после установки: `--version` 0.1.3, символы `Concert_OpenButton`/
-> `Main_ConcertSessionOpened`/`FaderDragMath`/`MixerMeterModel` в бинаре).
+> **12/12** (`341.26 s`), ASan **12/12** (`390.72 s`) на 105. **Установлено devops 2026-12-19**
+> (P3 `76cbf02` + concert-prep `4f71621`, docs-состояние `be80300`): Release-сборка
+> `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build 241 s, ccache 411/784 = 52.42 %),
+> `--version` `raw-radio-studio 0.1.3 (JUCE 9.0.3, Tracktion Engine 3.5.0)`, Info.plist 0.1.3;
+> **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 921 825 B**, mtime **2026-12-19
+> 14:14:51 MSK**, sha256 `da877660a0e0d42f71184b6856a5e160d5c88b2c0462c118abd4e1a7aa3e7220`
+> (`hdiutil verify` VALID, `make-dmg` exit 0); **бинарь** `/Applications/raw-radio-studio.app/
+> Contents/MacOS/raw-radio-studio` — **32 201 984 B**, sha256
+> `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91`, `--version` 0.1.3 (exit 0),
+> quarantine снят, **GUI не запускался — installed — awaiting owner acceptance** (владелец ещё не
+> принимал). Rollback: `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T111459Z/`
+> — прежняя установленная сборка, фактический бинарь `6d22210f…` (расхождение с ранее
+> задокументированной `9ba8bdde…`). В установленном бинаре: `Concert_OpenButton`/
+> `Main_ConcertSessionOpened`/`FaderDragMath`/`MixerMeterModel`.
 
 **Безопасность:** всё делать на **копиях/во временном каталоге** `$TMPDIR/raw-radio-concert-prep/`;
 боевой `~/concerts/concert-2026-12-12` (и его `studio/`) и новый концерт **не трогать**.

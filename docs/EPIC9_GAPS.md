@@ -2061,8 +2061,9 @@ duplicated logic in `planPlugin`; all documented here.
 > **6 removed** (per delta). UX spec [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) **§8** is synchronised
 > with the code (`0f4b37d`); §8.6 holds the remaining open UX questions. `MANUAL_TEST_C4.md` has
 > the P3-3/P3-4 UI manual section (section 3a). **P3 is now fully closed** (base `4bc00dc` + this
-> merge); next package — **concert-prep** (§5.4w). **Dmg/install of P3 — after devops** (pending;
-> installed build is still P1+FX-fix).
+> merge); next package — **concert-prep** (§5.4w). **Dmg/install (devops, 2026-12-19):** installed
+> P3 (`76cbf02`) + concert-prep (`4f71621`) — dmg `da877660…`, binary `1538df7d…`,
+> `installed — awaiting owner acceptance` (see §5.4w / `HANDOFF_MIX_MASTERING.md` §1).
 >
 > **What the package ships (in `14d4f7c` + `0f4b37d`):** **P3-3 UI** — `Copy settings` / `Paste
 > settings` / `Copy chain` / `Paste chain` in the FX window (second row, lower zone **124 px**;
@@ -2139,9 +2140,22 @@ duplicated logic in `planPlugin`; all documented here.
 > (mono VU — defect closed) — all **delivered** in `main`; both P3-3/P3-4 UI (`76cbf02`) and
 > concert-prep (`4f71621`) are in `main`. Manual checklist —
 > [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). The concert
-> `~/concerts/concert-2026-12-12` and its `studio/` are not touched. **Dmg/install — pending
-> devops** (devops builds the dmg from `main` — P3 `76cbf02` + concert-prep — and installs; actual
-> dmg/size/mtime/sha/binary/rollback to be recorded separately, not invented).
+> `~/concerts/concert-2026-12-12` and its `studio/` are not touched. **Dmg/install (devops,
+> 2026-12-19) — DONE:** Release build `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build
+> 241 s, ccache 411/784 = 52.42 %), `--version` `raw-radio-studio 0.1.3 (JUCE 9.0.3, Tracktion
+> Engine 3.5.0)`, Info.plist 0.1.3; **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` —
+> **14 921 825 B**, mtime **2026-12-19 14:14:51 MSK**, sha256
+> `da877660a0e0d42f71184b6856a5e160d5c88b2c0462c118abd4e1a7aa3e7220` (`hdiutil verify` VALID,
+> `make-dmg` exit 0); **binary** `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio`
+> — **32 201 984 B**, sha256 `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91`,
+> `--version` 0.1.3 (exit 0), quarantine removed, **GUI not launched** — **installed — awaiting
+> owner acceptance** (владелец ещё не принимал). **Rollback:** prior installed build at
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T111459Z/raw-radio-studio.app`;
+> its actual binary sha256 is `6d22210f7d25a79517e17b240391deb29383dfd9ada3ef849b6cc8ebb053cef1`
+> (0.1.3) — a **discrepancy** with the previously documented `9ba8bdde…` (2026-12-18, P1+FX-fix);
+> recorded as a fact, root cause not investigated; old backups (9 previous + `app-installed-bd916697/`)
+> untouched. In the installed build: P3-3/P3-4 UI, Open in the concert dialog, ±0.1 dB faders/fine
+> drag, mono VU.
 - **P3.6-1 — Open (FR-CAP-28), delivered.** The *Record a concert session* dialog
   shows `[Open] [Record] [Cancel]` (`ConcertDialogAction { openOnly, recordNow }`); `Open`
   (`Concert_OpenButton` EN `Open` / RU `Открыть`, tooltip `Concert_OpenTip` — `Prepare the session,
@@ -2188,8 +2202,8 @@ duplicated logic in `planPlugin`; all documented here.
   - the dialog's `makeup` trim has no wheel and keeps its 0.5 dB step;
   - `concertTakeStartedMs`/`concertLimitMinutes` are actually not read (nit);
   - `InputsTracksPanel` destructor flush calls `save()` on an already-closed session (nit);
-  - manual acceptance — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) on the dmg
-    after devops; dmg/install — pending devops.
+  - manual acceptance — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) on the
+    installed build (dmg `da877660…`, binary `1538df7d…`; **installed — awaiting owner acceptance**).
 - **Stereo spread / width (Haas / doubler / widener) + own plugins — backlog, P5 (owner decision
   2026-12-19).** Universal for **any** source — track/instrument, group/bus, bus-return, master —
   parameters **amount / delay / decay / mono compatibility**, mandatory **mono check**; per-section

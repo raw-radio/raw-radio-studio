@@ -56,9 +56,19 @@ service (finished recordings are uploaded by hand, outside the app).
 > wheel / fine drag at 0.1 dB (FR-MX-9: `FaderDragMath.h`, debounced save, Inputs `WheelSlider`,
 > `makeup` untouched) and the **mono-VU** fix (FR-MET-1: `MixerMeterModel::meterIsMono`) — open
 > follow-ups — `EPIC9_GAPS.md` §5.4w / `HANDOFF_MIX_MASTERING.md` §7.14; manual checklist
-> [`docs/MANUAL_TEST_CONCERT_PREP.md`](docs/MANUAL_TEST_CONCERT_PREP.md). **Dmg/install — pending
-> devops** (dmg from `main` = P3 `76cbf02` + concert-prep `4f71621`; the installed build is still
-> P1+FX-fix; actual dmg/sha recorded after devops). After devops: P2 → P4 → **P5** (backlog):
+> [`docs/MANUAL_TEST_CONCERT_PREP.md`](docs/MANUAL_TEST_CONCERT_PREP.md). **Dmg/install DONE
+> (devops, 2026-12-19):** Release build `scripts/local-macos-build.sh --jobs 4` (configure 9 s,
+> build 241 s, ccache 411/784 = 52.42 %), `--version` `raw-radio-studio 0.1.3 (JUCE 9.0.3,
+> Tracktion Engine 3.5.0)`; **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 921 825 B**,
+> mtime **2026-12-19 14:14:51 MSK**, sha256
+> `da877660a0e0d42f71184b6856a5e160d5c88b2c0462c118abd4e1a7aa3e7220` (`hdiutil verify` VALID);
+> **binary** `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91` (32 201 984 B),
+> quarantine removed, GUI not launched — **installed — awaiting owner acceptance** (owner has not
+> accepted yet). Rollback: prior installed build at
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T111459Z/` — its
+> actual binary sha256 is `6d22210f7d25a79517e17b240391deb29383dfd9ada3ef849b6cc8ebb053cef1` (a
+> discrepancy with the previously documented `9ba8bdde…`, recorded as fact). After owner
+> acceptance: P2 → P4 → **P5** (backlog):
 > stereo spread / width (Haas / doubler / widener) for any source — track/instrument, group/bus,
 > bus-return, master — plus **own plugins developed as separate plugin projects** (hosted like
 > third-party plugins, never bundled; owner decision 2026-12-19, FR-MM-17 / D34, NG9 clarified,
@@ -110,7 +120,7 @@ service (finished recordings are uploaded by hand, outside the app).
   one clock, with no cross-device drift compensation or resampling.
 - **Track/master metering is stereo L/R** — stereo/multi tracks and the master draw two bars (per-channel
   peak hold and clip, `MixerPanel.cpp`, `a0e89e8`; FR-MET-1/2); a mono track draws one bar
-  (FR-MET-1, `MixerMeterModel::meterIsMono` — **delivered** `4f71621`: one full-width bar for an
+  (FR-MET-1, `MixerMeterModel::meterIsMono` — **delivered** `4f71621` and installed: one full-width bar for an
   input track with `InputLayout::Mono` / concert mono channels, two for stereo/multi and the
   master; `CompactMeters` and `InputsTracksPanel` conform; `EPIC9_GAPS.md` §5.4w). The
   **recording input meters** (up to 32 physical channels, Epic 9 R2/R2b) are a separate subsystem
@@ -187,8 +197,9 @@ service (finished recordings are uploaded by hand, outside the app).
   planned`** (cm schema DATA-04; `cm import` rejects it as `recording-planned`; a take that
   started with 0 frames stays `failed`/`channel-error`). Fader wheel / fine drag at 0.1 dB
   (FR-MX-9; `FaderDragMath.h`, debounced save, Inputs `WheelSlider`; the dialog's `makeup` trim is
-  not changed — open follow-up) and the mono-VU fix (FR-MET-1) are delivered too; dmg/install —
-  pending devops. Open follow-ups — `EPIC9_GAPS.md` §5.4w.
+  not changed — open follow-up) and the mono-VU fix (FR-MET-1) are delivered too and in the
+  installed build (dmg `da877660…`, binary `1538df7d…`, installed — awaiting owner acceptance).
+  Open follow-ups — `EPIC9_GAPS.md` §5.4w.
 - **A duplicate take is a copy of the primary take.** Two armed tracks on one input are allowed, but
   the engine records an input once, so the second track receives a byte copy of the first take.
 - **Record channel presets are built in** (`band-18`, `band-8`, `board-2`; roles → channel N); there

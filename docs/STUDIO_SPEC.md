@@ -15,7 +15,8 @@
 > `341.26 s` + ASan 12/12 `390.72 s`): **FR-CAP-28** — Open (prepare a concert session without
 > starting a take; closed without a take → `status: planned`, cm DATA-04), **FR-MX-9** — fader
 > wheel / fine drag at 0.1 dB; **FR-MET-1** — mono-VU fix (`MixerMeterModel::meterIsMono`; defect
-> closed) — dmg/install pending devops; **stereo spread / width (Haas / doubler / widener)** — **FR-MM-17**, package **P5**
+> closed) — installed 2026-12-19 (dmg `da877660…`, binary `1538df7d…`,
+> installed — awaiting owner acceptance); **stereo spread / width (Haas / doubler / widener)** — **FR-MM-17**, package **P5**
 > (owner decision 2026-12-19: **both external and own plugins**); **NG9 / FR-MM-2** clarified — the
 > studio core still contains no DSP, own plugins are developed as separate plugin projects
 > (separate repository / licence), hosted the same way as third-party plugins and **never bundled**
@@ -774,7 +775,9 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > reviewer integration `concert Open*` **4/4 (76 assertions)**. **FR-CAP-28** (Open),
 > **FR-MX-9** (faders) and **FR-MET-1** (mono VU) are **delivered**; the three EN/RU keys
 > (`Concert_OpenButton`, `Concert_OpenTip`, `Main_ConcertSessionOpened`) are in the catalogue.
-> Open follow-ups (`EPIC9_GAPS.md` §5.4w) are not blockers. Dmg/install — pending devops.
+> Open follow-ups (`EPIC9_GAPS.md` §5.4w) are not blockers. Dmg/install — **done by devops
+> (2026-12-19)**: dmg `da877660…` (14 921 825 B), binary `1538df7d…`, installed — awaiting owner
+> acceptance.
 
 ### 3.11 Mixer — strips, metering and the master limiter (stage R4, planned)
 
@@ -2488,8 +2491,8 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   --i18n` OK, `add_test = 12`; reviewer unit 216 / 82 768, 8 new keys, 6 removed. UX spec
   [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) §8 synchronised with the code; manual checklist —
   [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md) §3a. **P3 is now fully closed** (base `4bc00dc` + this
-  merge); P3 dmg/install — after devops (pending). Details —
-  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4v, §5.4w.
+  merge); P3 + concert-prep dmg/install — done by devops (2026-12-19), installed — awaiting
+  owner acceptance. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4v, §5.4w.
 - **Delivery note — concert-prep (no requirement amended, no ID added).** **FR-CAP-28 / FR-MX-9 /
   FR-MET-1 delivered** — merge **`4f71621`** (`merge: concert-prep — concert session Open, 0.1 dB
   faders, mono input meters`; `--no-ff --signoff`), branch `feat/concert-prep` from `main`
@@ -2511,9 +2514,19 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
   `TextEditor`, early transport Record after Open before `isConcertRecordingReady()`, `makeup`
   without wheel/0.5 dB step, `concertTakeStartedMs`/`concertLimitMinutes` not read (nit),
   `InputsTracksPanel` destructor flush `save()` on a closed session (nit). Manual checklist —
-  [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). **Dmg/install — pending devops**
-  (from `main`: P3 `76cbf02` + concert-prep `4f71621`); details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md)
-  §5.4w.
+  [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). **Dmg/install — done by devops
+  (2026-12-19):** Release build `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build
+  241 s, ccache 411/784 = 52.42 %), `--version` `raw-radio-studio 0.1.3 (JUCE 9.0.3, Tracktion
+  Engine 3.5.0)`; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 921 825 B**, mtime
+  **2026-12-19 14:14:51 MSK**, sha256
+  `da877660a0e0d42f71184b6856a5e160d5c88b2c0462c118abd4e1a7aa3e7220` (`hdiutil verify` VALID);
+  binary `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio` — **32 201 984 B**,
+  sha256 `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91`, `--version` 0.1.3,
+  quarantine removed, GUI not launched — **installed — awaiting owner acceptance**. Rollback:
+  prior installed build at `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T111459Z/`
+  (actual binary sha256 `6d22210f7d25a79517e17b240391deb29383dfd9ada3ef849b6cc8ebb053cef1` — a
+  discrepancy with the documented `9ba8bdde…`, recorded as fact). Details —
+  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4w.
 - Bumped document version to **1.18.0**.
 
 ### [1.17.0] — 2026-12-19 — Epic 9: P3 mixer buses/sends/return, master section + live LUFS/TP, mix.json GUI, pure scene badges (delivery note; no requirement change)

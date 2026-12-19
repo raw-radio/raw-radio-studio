@@ -310,8 +310,9 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 
 > **Prepare the session first and start from the transport Record (concert-prep, FR-CAP-28) —
 > delivered in `main` merge `4f71621` (`d390741` + fix `2caa5d0`, `approve` on `2caa5d0`, gate 2 on
-> `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; install — after the dmg, pending
-> devops — the installed P1+FX-fix build does not have the button yet):** the dialog
+> `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; **installed by devops 2026-12-19**:
+> dmg `da877660…`, binary `1538df7d…`, `installed — awaiting owner acceptance`):** the installed
+> build has the `Open` button. The dialog
 > shows `[Open] [Record] [Cancel]` (`Open`, tooltip — prepare the session without starting the
 > recording); `Open` performs the same preparation (`<destination>/<slug>/`, `record.json` v3,
 > `audiofiles/`, `journal.jsonl`, `studio/`, channel tracks), waits for the device to settle and
@@ -403,8 +404,9 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
-- **Faders: wheel and fine drag at 0.1 dB (FR-MX-9 — delivered merge `4f71621`; install — after
-  the dmg, pending devops).** A mouse wheel notch over a fader is
+- **Faders: wheel and fine drag at 0.1 dB (FR-MX-9 — delivered merge `4f71621`, installed
+  2026-12-19: dmg `da877660…`, binary `1538df7d…`, `installed — awaiting owner acceptance`).**
+  A mouse wheel notch over a fader is
   **0.1 dB**; a smooth trackpad delta accumulates (×8 scale, remainder kept); one wheel burst
   saves once (debounce ~400 ms), a drag saves once on mouse-up; dragging is relative at
   **0.1 dB/px**, quantized to 0.1 dB, clamped; the mute detent (`-inf`) is kept; mixer
@@ -949,8 +951,9 @@ and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
   status line and the restored badge `Marker_ScenesRestoredBadge` were implemented on branch
   **`feat/p3-3-p3-4-ui`** (`14d4f7c` + fix `0f4b37d`; delta review `approve with comments` on
   `0f4b37d`) and merged as **`76cbf02`**; gate 2 on `0f4b37d`: Release 12/12 (`334.23 s`) + ASan
-  12/12 (`384.92 s`). **Install:** the P3 dmg/build is after devops (pending; the installed app is
-  still P1+FX-fix, so it does not have these commands yet). Dialogs/pickers are modal top-level
+  12/12 (`384.92 s`). **Install:** done by devops 2026-12-19 — P3 (`76cbf02`) + concert-prep
+  (`4f71621`) installed (dmg `da877660…`, binary `1538df7d…`, installed — awaiting owner
+  acceptance); the installed build has these commands. Dialogs/pickers are modal top-level
   `juce::DialogWindow`s; the FX lower zone is 124 px. **Known limits of P3-3/P3-4 UI:** pasting/
   applying an empty chain as "clear" does **not** work (follow-up M-A); track reorder/clip drag —
   later. UX spec — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) §8 (synced with the code). Built-in and
