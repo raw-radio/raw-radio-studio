@@ -305,7 +305,16 @@ namespace rrs
         // `EditRenderer`s on one Edit share the in-process plugins, so every render is
         // SERIALISED through `anyExportBusy()`: the panel asks before it starts, and it
         // owns only its own flag (it can never clear somebody else's render).
-        markerListPanel.canStartRender = [this] { return ! anyExportBusy(); };
+        markerListPanel.canStartRender = [this]
+        {
+            if (anyExportBusy())
+                return false;
+
+            // A transient bus-listen routes outputs away from the main mix; lift it
+            // before any render reads the Edit.
+            session.clearCueMixListening();
+            return true;
+        };
         markerListPanel.onRenderBusy = [this] (bool busy)
         {
             // The active region's pending scene edits are written BEFORE the render
@@ -2500,6 +2509,8 @@ namespace rrs
     void MainComponent::exportStems()
     {
         flushRegionScenes();
+        session.clearCueMixListening();
+
         if (anyExportBusy() || session.getEdit() == nullptr)
         {
             if (session.getEdit() == nullptr)
