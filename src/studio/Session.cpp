@@ -1,5 +1,6 @@
 // raw-radio-studio - session model (Epic 1 walking skeleton + Epic 2 multitrack).
 
+#include "LoudnessMeterPlugin.h"
 #include "MonitorLimiterPlugin.h"
 #include "PluginSettingsTransfer.h"
 #include "Session.h"
@@ -30,6 +31,37 @@
 
 namespace rrs
 {
+    class CueSendLevelUndoAction final : public juce::UndoableAction
+    {
+    public:
+        CueSendLevelUndoAction (Session& sessionRef, tracktion::EditItemID trackIdRef,
+                                int busRef, float oldDbRef, float newDbRef)
+            : session (sessionRef), trackId (trackIdRef), busNumber (busRef),
+              oldDb (oldDbRef), newDb (newDbRef) {}
+
+        bool perform() override
+        {
+            session.applyCueSendLevelDirect (trackId, busNumber, newDb);
+            return true;
+        }
+
+        bool undo() override
+        {
+            session.applyCueSendLevelDirect (trackId, busNumber, oldDb);
+            return true;
+        }
+
+        int getSizeInUnits() override { return (int) sizeof (*this); }
+
+    private:
+        Session& session;
+        tracktion::EditItemID trackId;
+        int busNumber = -1;
+        float oldDb = 0.0f;
+        float newDb = 0.0f;
+    };
+
+
     namespace te = tracktion;
 
     /** One built-in parameter change as an undo action. The engine's attached
@@ -443,6 +475,8 @@ namespace rrs
     {
         stopTimer();
 
+        resetCueListenStateForEditReplacement();
+
         if (edit != nullptr && monitoringBypassActive)
             clearMonitoringBypass();
 
@@ -493,6 +527,7 @@ namespace rrs
                 ops.deleteTempVersion();
             }
             masterLimiterPlugin = nullptr;
+            masterLoudnessPlugin = nullptr;
             edit.reset();
         }
 
@@ -660,7 +695,12 @@ namespace rrs
         clearStudioWarnings();
         ++sessionSerial;
 
+        resetCueListenStateForEditReplacement();
+        cueSendGestureActive = false;
+        cueSendGestureDirty = false;
+
         masterLimiterPlugin = nullptr;
+        masterLoudnessPlugin = nullptr;
         edit.reset();
 
         // A concert import belongs to the Edit being replaced; `openConcertSession`
@@ -2213,6 +2253,7 @@ namespace rrs
     {
         clearSelection();
         clearStudioWarnings();
+        resetCueListenStateForEditReplacement();
 
         const auto studioDir = project.getStudioDirectory();
         const auto studioEditFile = studioDir.getChildFile ("session.tracktionedit");
@@ -2262,6 +2303,7 @@ namespace rrs
                 if (! buildConcertEdit (project))
                 {
                     masterLimiterPlugin = nullptr;
+                    masterLoudnessPlugin = nullptr;
                     edit.reset();
                     editFile = juce::File();
                     return false;
@@ -2375,6 +2417,8 @@ namespace rrs
 
     bool Session::buildConcertEdit (const StudioProject& project)
     {
+        resetCueListenStateForEditReplacement();
+
         // `createEmptyEdit` adds one default (input) track. A concert session is
         // playback-only, so start from an empty track list.
         for (auto* track : te::getAudioTracks (*edit))
@@ -6044,6 +6088,7 @@ namespace rrs
             {
                 lastError = "Could not create the track for channel \"" + channel.role + "\".";
                 masterLimiterPlugin = nullptr;
+                masterLoudnessPlugin = nullptr;
                 edit.reset();
                 return false;
             }
@@ -8841,7 +8886,8 @@ namespace rrs
                 const auto type = plugin->getPluginType();
 
                 if (type == MonitorLimiterPlugin::xmlTypeName
-                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    || type == te::LevelMeterPlugin::xmlTypeName
+                    || type == LoudnessMeterPlugin::xmlTypeName)
                     continue;
 
                 if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
@@ -9021,7 +9067,8 @@ namespace rrs
             const auto type = plugin->getPluginType();
 
             if (type == MonitorLimiterPlugin::xmlTypeName
-                || type == te::LevelMeterPlugin::xmlTypeName)
+                || type == te::LevelMeterPlugin::xmlTypeName
+                || type == LoudnessMeterPlugin::xmlTypeName)
                 continue;
 
             if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
@@ -9812,6 +9859,14 @@ namespace rrs
         beginUndoTransaction ("Insert master built-in effect");
         list.insertPlugin (plugin, insertIndex, nullptr);
 
+        if (list.indexOf (plugin.get()) < 0)
+        {
+            error = lastError = "Could not add the built-in effect to the master chain: "
+                                + type->displayName;
+            edit->getUndoManager().beginNewTransaction();
+            return false;
+        }
+
         commitStructural();
         lastError.clear();
         return true;
@@ -9843,7 +9898,8 @@ namespace rrs
         const auto type = external->getPluginType();
 
         if (type == MonitorLimiterPlugin::xmlTypeName
-            || type == te::LevelMeterPlugin::xmlTypeName)
+            || type == te::LevelMeterPlugin::xmlTypeName
+            || type == LoudnessMeterPlugin::xmlTypeName)
         {
             error = "The monitor limiter and level meter cannot be removed.";
             lastError = error;
@@ -9882,6 +9938,103 @@ namespace rrs
         beginUndoTransaction ("Remove master built-in effect");
         plugin->deleteFromParent();
 
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::moveMasterBuiltinPlugin (int fromBuiltinIndex, int toBuiltinIndex,
+                                           juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto& list = edit->getMasterPluginList();
+        const auto builtins = getMasterBuiltinPlugins();
+
+        if (! juce::isPositiveAndBelow (fromBuiltinIndex, (int) builtins.size())
+            || ! juce::isPositiveAndBelow (toBuiltinIndex, (int) builtins.size()))
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        if (fromBuiltinIndex == toBuiltinIndex)
+            return true;
+
+        auto* fromPlugin = builtinEffectInList (list, fromBuiltinIndex);
+        auto* toPlugin = builtinEffectInList (list, toBuiltinIndex);
+
+        if (fromPlugin == nullptr || toPlugin == nullptr)
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        const int oldIndex = list.state.indexOf (fromPlugin->state);
+        const int newIndex = list.state.indexOf (toPlugin->state);
+
+        if (oldIndex < 0 || newIndex < 0)
+        {
+            error = lastError = "No such master built-in effect.";
+            return false;
+        }
+
+        beginUndoTransaction ("Reorder master built-in effect");
+        list.state.moveChild (oldIndex, newIndex, &edit->getUndoManager());
+        commitStructural();
+        clearLastError();
+        return true;
+    }
+
+    bool Session::moveMasterPlugin (int fromPluginIndex, int toPluginIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = lastError = "No open session.";
+            return false;
+        }
+
+        auto& list = edit->getMasterPluginList();
+        const auto externals = getMasterPlugins();
+
+        if (! juce::isPositiveAndBelow (fromPluginIndex, (int) externals.size())
+            || ! juce::isPositiveAndBelow (toPluginIndex, (int) externals.size()))
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        if (fromPluginIndex == toPluginIndex)
+            return true;
+
+        auto* fromPlugin = masterExternalPluginAt (*edit, fromPluginIndex);
+        auto* toPlugin = masterExternalPluginAt (*edit, toPluginIndex);
+
+        if (fromPlugin == nullptr || toPlugin == nullptr)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        const int oldIndex = list.state.indexOf (fromPlugin->state);
+        const int newIndex = list.state.indexOf (toPlugin->state);
+
+        if (oldIndex < 0 || newIndex < 0)
+        {
+            error = lastError = "No such master plugin.";
+            return false;
+        }
+
+        beginUndoTransaction ("Reorder master plugin");
+        list.state.moveChild (oldIndex, newIndex, &edit->getUndoManager());
         commitStructural();
         clearLastError();
         return true;
@@ -9930,7 +10083,7 @@ namespace rrs
 
     bool Session::setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
                                                    float value, juce::String& error,
-                                                   bool persist)
+                                                   bool joinGesture, bool persist)
     {
         error.clear();
 
@@ -9971,11 +10124,20 @@ namespace rrs
                 return true;
             }
 
-            edit->getUndoManager().beginNewTransaction ("Set master built-in effect parameter");
+            const bool inGesture = joinGesture && builtinGestureActive;
+
+            if (! inGesture)
+                edit->getUndoManager().beginNewTransaction (
+                    "Set master built-in effect parameter");
+
             edit->getUndoManager().perform (new BuiltinParameterUndoAction (
                 *this, true, -1, pluginIndex, parameter->paramID, oldValue, clamped));
 
-            if (persist)
+            if (inGesture)
+            {
+                builtinGestureDirty = true;
+            }
+            else if (persist)
             {
                 save();
                 notifyChanged();
@@ -10351,6 +10513,7 @@ namespace rrs
         embeddedPluginId = te::EditItemID();
         embeddedClipId = te::EditItemID();
         embeddedIsClip = false;
+        embeddedIsMaster = false;
     }
 
     void Session::releaseEmbeddedEditorIfOwnedBy (const te::ExternalPlugin& plugin)
@@ -10418,7 +10581,7 @@ namespace rrs
 
     juce::Component* Session::acquirePluginEditorFor (te::ExternalPlugin& external,
                                                       bool isClip, te::EditItemID clipId,
-                                                      juce::String& error)
+                                                      juce::String& error, bool isMaster)
     {
         error.clear();
 
@@ -10436,7 +10599,8 @@ namespace rrs
 
         // Idempotent for the same plugin: the existing editor is returned.
         if (embeddedEditor != nullptr && embeddedPluginId == external.itemID
-            && embeddedIsClip == isClip && embeddedClipId == clipId)
+            && embeddedIsClip == isClip && embeddedClipId == clipId
+            && embeddedIsMaster == isMaster)
             return embeddedEditor.get();
 
         // Destroy-before-create: release any other embedded editor first.
@@ -10459,6 +10623,7 @@ namespace rrs
         embeddedPluginId = external.itemID;
         embeddedClipId = clipId;
         embeddedIsClip = isClip;
+        embeddedIsMaster = isMaster;
         return embeddedEditor.get();
     }
 
@@ -10510,7 +10675,7 @@ namespace rrs
 
     void Session::releaseTrackPluginEditor()
     {
-        if (embeddedEditor != nullptr && ! embeddedIsClip)
+        if (embeddedEditor != nullptr && ! embeddedIsClip && ! embeddedIsMaster)
             releaseEmbeddedEditor();
     }
 
@@ -10518,6 +10683,67 @@ namespace rrs
     {
         if (embeddedEditor != nullptr && embeddedIsClip)
             releaseEmbeddedEditor();
+    }
+
+    void Session::releaseMasterPluginEditor()
+    {
+        if (embeddedEditor != nullptr && embeddedIsMaster)
+            releaseEmbeddedEditor();
+    }
+
+    juce::Component* Session::acquireMasterPluginEditor (int pluginIndex, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            return nullptr;
+        }
+
+        auto* external = masterExternalPluginAt (*edit, pluginIndex);
+
+        if (external == nullptr)
+        {
+            error = "No such plugin.";
+            return nullptr;
+        }
+
+        return acquirePluginEditorFor (*external, false, te::EditItemID(), error, true);
+    }
+
+    bool Session::isMasterPluginEditorWindowOpen (int pluginIndex) const
+    {
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+        return external != nullptr && isPluginEditorWindowOpen (*external);
+    }
+
+    bool Session::closeMasterPluginEditorWindow (int pluginIndex)
+    {
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+        return external != nullptr && closePluginEditorWindow (*external);
+    }
+
+    bool Session::bringMasterPluginEditorWindowToFront (int pluginIndex)
+    {
+        auto* external = edit != nullptr ? masterExternalPluginAt (*edit, pluginIndex) : nullptr;
+        return external != nullptr && bringPluginWindowToFront (*external);
+    }
+
+    bool Session::showMasterPluginEditor (int pluginIndex)
+    {
+        if (edit == nullptr)
+            return false;
+
+        auto* external = masterExternalPluginAt (*edit, pluginIndex);
+
+        if (external == nullptr || externalMissing (*external))
+            return false;
+
+        releaseEmbeddedEditorIfOwnedBy (*external);
+        ensureExternalInstance (*external);
+        external->showWindowExplicitly();
+        return isMasterPluginEditorWindowOpen (pluginIndex);
     }
 
     bool Session::isTrackPluginEditorWindowOpen (int trackIndex, int pluginIndex) const
@@ -11013,7 +11239,8 @@ namespace rrs
                 const auto type = plugin->getPluginType();
 
                 if (type == MonitorLimiterPlugin::xmlTypeName
-                    || type == te::LevelMeterPlugin::xmlTypeName)
+                    || type == te::LevelMeterPlugin::xmlTypeName
+                    || type == LoudnessMeterPlugin::xmlTypeName)
                     continue;
 
                 if (dynamic_cast<te::ExternalPlugin*> (plugin) != nullptr
@@ -12558,6 +12785,10 @@ namespace rrs
             return -1;
         }
 
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ true);
+
+        beginUndoTransaction ("Create bus");
         const auto returns = collectCueReturns (*edit);
 
         int nextBus = 0;
@@ -12570,6 +12801,7 @@ namespace rrs
         if (track == nullptr)
         {
             lastError = "Could not create the cue return track.";
+            edit->getUndoManager().beginNewTransaction();
             return -1;
         }
 
@@ -12611,9 +12843,13 @@ namespace rrs
             return false;
         }
 
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ true);
+
         // C3: the cue-return track is an ordinary audio track whose pluginList can
         // host an embedded FX editor — drop it before the track (and plugins) go.
         releaseEmbeddedEditor();
+        beginUndoTransaction ("Remove bus");
         edit->deleteTrack (returns[(size_t) cueIndex].track);
         commitStructural();
         clearLastError();
@@ -12733,7 +12969,8 @@ namespace rrs
         return false;
     }
 
-    bool Session::setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable)
+    bool Session::setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable,
+                                     bool persist)
     {
         auto* track = getTrack (trackIndex);
 
@@ -12749,6 +12986,9 @@ namespace rrs
             lastError = "No such cue mix.";
             return false;
         }
+
+        if (persist && ! cueSendGestureActive)
+            beginUndoTransaction ("Set cue send");
 
         auto* send = findAuxSend (*track, getCueMix (cueIndex).busNumber);
 
@@ -12770,12 +13010,25 @@ namespace rrs
         if (send != nullptr)
             send->setEnabled (shouldEnable);
 
-        commitStructural();
+        if (persist)
+        {
+            commitStructural();
+            edit->getUndoManager().beginNewTransaction();
+        }
+        else
+        {
+            if (cueSendGestureActive)
+                cueSendGestureDirty = true;
+
+            notifyChanged();
+        }
+
         clearLastError();
         return true;
     }
 
-    bool Session::setCueSendLevelDb (int trackIndex, int cueIndex, float db)
+    bool Session::setCueSendLevelDb (int trackIndex, int cueIndex, float db,
+                                     bool persist, bool enableIfDisabled)
     {
         auto* track = getTrack (trackIndex);
 
@@ -12793,6 +13046,9 @@ namespace rrs
             return false;
         }
 
+        if (persist && ! cueSendGestureActive)
+            beginUndoTransaction ("Set cue send level");
+
         auto* send = findAuxSend (*track, info.busNumber);
 
         if (send == nullptr)
@@ -12803,6 +13059,7 @@ namespace rrs
             {
                 newSend->busNumber = info.busNumber;
                 track->pluginList.insertPlugin (plugin, -1, nullptr);
+                newSend->setEnabled (enableIfDisabled);
                 send = newSend;
             }
         }
@@ -12813,12 +13070,242 @@ namespace rrs
             return false;
         }
 
-        send->setGainDb (juce::jlimit (-100.0f, 12.0f, db));
-        send->setEnabled (true);
+        const float clamped = juce::jlimit (-100.0f, 12.0f, db);
+        const float oldDb = send->getGainDb();
 
-        commitStructural();
+        if (enableIfDisabled && ! send->isEnabled())
+            send->setEnabled (true);
+
+        if ((persist || cueSendGestureActive) && std::abs (oldDb - clamped) > 0.0005f)
+        {
+            edit->getUndoManager().perform (new CueSendLevelUndoAction (
+                *this, track->itemID, info.busNumber, oldDb, clamped));
+        }
+        else if (! cueSendGestureActive)
+        {
+            send->setGainDb (clamped);
+        }
+
+        if (persist)
+        {
+            commitStructural();
+            edit->getUndoManager().beginNewTransaction();
+        }
+        else
+        {
+            if (cueSendGestureActive)
+                cueSendGestureDirty = true;
+
+            notifyChanged();
+        }
+
         clearLastError();
         return true;
+    }
+
+    void Session::beginCueSendGesture()
+    {
+        if (edit == nullptr || cueSendGestureActive)
+            return;
+
+        cueSendGestureActive = false;
+        cueSendGestureDirty = false;
+        beginUndoTransaction ("Set cue send");
+        cueSendGestureActive = true;
+    }
+
+    void Session::endCueSendGesture()
+    {
+        if (! cueSendGestureActive)
+            return;
+
+        cueSendGestureActive = false;
+
+        if (edit == nullptr)
+            return;
+
+        edit->getUndoManager().beginNewTransaction();
+
+        if (cueSendGestureDirty)
+        {
+            cueSendGestureDirty = false;
+            save();
+            notifyChanged();
+        }
+
+        cueSendGestureDirty = false;
+    }
+
+    void Session::applyCueSendLevelDirect (const te::EditItemID& trackId, int busNumber,
+                                           float db)
+    {
+        if (edit == nullptr)
+            return;
+
+        for (auto* track : te::getAudioTracks (*edit))
+        {
+            if (track == nullptr || track->itemID != trackId)
+                continue;
+
+            if (auto* send = findAuxSend (*track, busNumber))
+                send->setGainDb (juce::jlimit (-100.0f, 12.0f, db));
+
+            return;
+        }
+    }
+
+    //==============================================================================
+    // A3 "listen to bus": transient cue-monitoring of one return track.
+    //
+    // The return is routed to the DEFAULT (main) output and every other track's
+    // direct output is set to NONE ("bus track mode": the track's plugin chain
+    // still runs, so its aux sends keep feeding the return, but its direct signal
+    // is not summed into the main output). Mix mute flags and the project's undo
+    // history are never touched, and every original output device is restored by
+    // clearCueMixListening()/save()/close().
+    namespace
+    {
+        juce::ValueTree trackOutputDeviceNode (te::AudioTrack& track)
+        {
+            auto outputState = track.getOutput().state;
+
+            if (! outputState.isValid())
+                return {};
+
+            return outputState.getChildWithName (te::IDs::DEVICE);
+        }
+    }
+
+    bool Session::writeTrackOutputNameTransient (te::AudioTrack& trackRef, const juce::String& name)
+    {
+        auto* track = &trackRef;
+
+        if (track == nullptr)
+            return false;
+
+        auto node = trackOutputDeviceNode (*track);
+
+        if (! node.isValid())
+        {
+            // TrackOutput::initialise() creates it; be defensive for a fresh track.
+            auto outputState = track->getOutput().state;
+
+            if (! outputState.isValid())
+                return false;
+
+            node = outputState.getOrCreateChildWithName (te::IDs::DEVICE, nullptr);
+        }
+
+        if (! node.isValid())
+            return false;
+
+        node.setProperty (te::IDs::name, name, nullptr);
+        return true;
+    }
+
+    bool Session::setCueMixListening (int cueIndex, bool shouldListen)
+    {
+        if (edit == nullptr)
+        {
+            lastError = "Open a session before listening to a bus.";
+            return false;
+        }
+
+        if (! shouldListen)
+        {
+            if (listeningCueMixIndex == cueIndex)
+                clearCueMixListening();
+
+            return true;
+        }
+
+        auto returns = collectCueReturns (*edit);
+
+        if (! juce::isPositiveAndBelow (cueIndex, (int) returns.size()))
+        {
+            lastError = "No such cue mix.";
+            return false;
+        }
+
+        if (listeningCueMixIndex == cueIndex)
+            return true;
+
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+        const int targetReturnTrack = te::getAudioTracks (*edit).indexOf (returns[(size_t) cueIndex].track);
+        const auto defaultDevice = te::DeviceManager::getDefaultAudioOutDeviceName (false);
+
+        cueListenSavedOutputs.clear();
+        const int numTracks = getNumAudioTracks();
+
+        for (int i = 0; i < numTracks; ++i)
+        {
+            auto* track = getTrack (i);
+
+            if (track == nullptr)
+                continue;
+
+            auto node = trackOutputDeviceNode (*track);
+            const auto original = node.isValid() ? node.getProperty (te::IDs::name).toString()
+                                                 : juce::String();
+
+            cueListenSavedOutputs.push_back ({ track->itemID, original });
+            const auto desired = (i == targetReturnTrack) ? defaultDevice : juce::String ("(none)");
+            writeTrackOutputNameTransient (*track, desired);
+        }
+
+        listeningCueMixIndex = cueIndex;
+        edit->restartPlayback();
+        clearLastError();
+        notifyChanged();
+        return true;
+    }
+
+    bool Session::isCueMixListening (int cueIndex) const
+    {
+        return listeningCueMixIndex >= 0 && listeningCueMixIndex == cueIndex;
+    }
+
+    void Session::clearCueMixListening()
+    {
+        clearCueMixListeningInternal (/*notify*/ true, /*restartPlayback*/ true);
+    }
+
+    void Session::clearCueMixListeningInternal (bool notify, bool restartPlayback)
+    {
+        const bool wasActive = listeningCueMixIndex >= 0;
+
+        if (edit != nullptr)
+        {
+            for (auto& saved : cueListenSavedOutputs)
+            {
+                for (auto* track : te::getAudioTracks (*edit))
+                    if (track != nullptr && track->itemID == saved.trackId)
+                    {
+                        writeTrackOutputNameTransient (*track, saved.deviceName);
+                        break;
+                    }
+            }
+
+            if (wasActive && restartPlayback)
+                edit->restartPlayback();
+        }
+
+        cueListenSavedOutputs.clear();
+        listeningCueMixIndex = -1;
+
+        if (wasActive && notify)
+            notifyChanged();
+    }
+
+    void Session::resetCueListenStateForEditReplacement()
+    {
+        if (edit != nullptr && listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+        cueListenSavedOutputs.clear();
+        listeningCueMixIndex = -1;
     }
 
     //==============================================================================
@@ -12963,6 +13450,11 @@ namespace rrs
         if (monitoringBypassActive)
             clearMonitoringBypass();
 
+        // A transient bus-listen mode is monitoring-only too: restore the real
+        // output routing before the Edit is serialised.
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
         return saveInternal (/*warnOfFailure*/ true);
     }
 
@@ -13008,6 +13500,9 @@ namespace rrs
 
         if (monitoringBypassActive)
             clearMonitoringBypass();
+
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
 
         if (! file.getParentDirectory().createDirectory())
         {
@@ -13059,10 +13554,17 @@ namespace rrs
     //==============================================================================
     void Session::close()
     {
+        if (listeningCueMixIndex >= 0)
+            clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
         if (monitoringBypassActive)
             clearMonitoringBypass();
 
         monitoringBypassIds.clear();
+        listeningCueMixIndex = -1;
+        cueListenSavedOutputs.clear();
+        cueSendGestureActive = false;
+        cueSendGestureDirty = false;
 
         // Hardware monitoring is a *device-level* setting (WaveInputDevice), not
         // part of the Edit, so it would survive the teardown below and leave the
@@ -13150,6 +13652,7 @@ namespace rrs
         }
 
         masterLimiterPlugin = nullptr;
+        masterLoudnessPlugin = nullptr;
         edit.reset();
         editFile = juce::File();
         inputsConfigured = false;
@@ -14788,6 +15291,7 @@ namespace rrs
     void Session::loadMonitorLimiterState()
     {
         ensureMasterLimiterPlugin();
+        ensureMasterLoudnessPlugin();
     }
 
     void Session::setMonitorLimiterEnabled (bool shouldEnable)
@@ -14834,6 +15338,103 @@ namespace rrs
             return ml->peekGainReductionDb();
 
         return 0.0f;
+    }
+
+    //==============================================================================
+    // Live master loudness meter (FR-MM-9 / FR-MST-1). The engine's te::LoudnessMeter
+    // lives in a pass-through master plugin (protected from remove/bypass and
+    // never part of the mix data). Readings are a lock-free snapshot polled on the
+    // message thread; reset uses the meter's own requestReset().
+    void Session::ensureMasterLoudnessPlugin()
+    {
+        if (edit == nullptr)
+        {
+            masterLoudnessPlugin = nullptr;
+            return;
+        }
+
+        auto& list = edit->getMasterPluginList();
+
+        if (masterLoudnessPlugin != nullptr)
+        {
+            bool present = false;
+
+            for (auto p : list.getPlugins())
+                if (p == masterLoudnessPlugin.get())
+                {
+                    present = true;
+                    break;
+                }
+
+            if (! present)
+                masterLoudnessPlugin = nullptr;
+        }
+
+        if (masterLoudnessPlugin != nullptr)
+            return;
+
+        for (auto p : list.getPlugins())
+            if (p != nullptr && p->getPluginType() == LoudnessMeterPlugin::xmlTypeName)
+            {
+                masterLoudnessPlugin = p;
+                return;
+            }
+
+        // NOT via PluginList::insertPlugin: that calls state.addChild with the
+        // Edit's UndoManager, which would make the system insert an undoable user
+        // step (undo/redo would remove/duplicate the meter). Add the state child
+        // without undo and read the plugin back from the list.
+        if (auto plugin = edit->getPluginCache().createNewPlugin (LoudnessMeterPlugin::create()))
+        {
+            plugin->removeFromParent();
+            list.state.addChild (plugin->state, list.state.getNumChildren(), nullptr);
+
+            for (auto p : list.getPlugins())
+                if (p != nullptr && p->getPluginType() == LoudnessMeterPlugin::xmlTypeName)
+                {
+                    masterLoudnessPlugin = p;
+                    return;
+                }
+        }
+
+        masterLoudnessPlugin = nullptr;
+    }
+
+    Session::MasterLoudnessReading Session::getMasterLoudness()
+    {
+        MasterLoudnessReading reading;
+
+        if (edit == nullptr)
+            return reading;
+
+        // The meter plugin is inserted at session open (loadMonitorLimiterState),
+        // never lazily from this getter (a getter must not mutate the Edit/undo).
+        auto* plugin = dynamic_cast<LoudnessMeterPlugin*> (masterLoudnessPlugin.get());
+
+        if (plugin == nullptr)
+            return reading;
+
+        const auto r = plugin->getReadings();
+        reading.available = true;
+        reading.integratedLufs = r.integratedLufs;
+        reading.shortTermLufs = r.shortTermLufs;
+        reading.momentaryLufs = r.momentaryLufs;
+        reading.truePeakDb = r.truePeakDb;
+        reading.loudnessRangeLu = r.loudnessRangeLu;
+        reading.integratedValid = r.integratedValid;
+        reading.shortTermValid = r.shortTermValid;
+        reading.momentaryValid = r.momentaryValid;
+        reading.loudnessRangeValid = r.loudnessRangeValid;
+        return reading;
+    }
+
+    void Session::resetMasterLoudness()
+    {
+        if (edit == nullptr)
+            return;
+
+        if (auto* plugin = dynamic_cast<LoudnessMeterPlugin*> (masterLoudnessPlugin.get()))
+            plugin->requestReset();
     }
 
     //==============================================================================
@@ -17164,30 +17765,53 @@ namespace rrs
 
                 if (edit->hasChangedSinceSaved())
                 {
-                    te::EditFileOperations ops (*edit);
-
                     // Autosave can fire during a record pass or a monitoring A/B:
-                    // lift the transient pass mutes AND any monitoring bypass so the
-                    // recovered `.tmp_` edit has audible takes and the real enabled
-                    // values (never the temporary A/B bypass), then reinstate them.
+                    // lift the transient pass mutes AND any monitoring bypass / bus
+                    // listen so the recovered `.tmp_` edit has audible takes, the real
+                    // enabled values and the REAL output routing, then reinstate them.
                     //
                     // LIMITATION: PluginNode reads Plugin::isEnabled() on every audio
                     // block, so flipping `enabled=true` while the transport is PLAYING
                     // would audibly enable the bypassed plugins for the duration of the
-                    // save. While a monitoring bypass is active during playback we skip
-                    // this autosave tick (the next tick after stop/bypass-clear writes
-                    // the lifted real state).
-                    if (! (monitoringBypassActive && isPlaying()))
-                    {
-                        withMonitoringBypassLifted ([&]
-                        {
-                            withRecordPassMutesLifted ([&] { ops.saveTempVersion (true); });
-                        });
-                    }
+                    // save; restoring bus-listen outputs also rebuilds the output graph.
+                    // While a transient monitor state is active during playback we skip
+                    // this autosave tick (the next tick after stop/clear writes the
+                    // lifted real state).
+                    if (! ((monitoringBypassActive || listeningCueMixIndex >= 0) && isPlaying()))
+                        writeAutosaveTempVersion();
                 }
             }
         }
     }
+
+    bool Session::writeAutosaveTempVersion()
+    {
+        if (edit == nullptr)
+            return false;
+
+        bool saved = false;
+
+        withCueMixListenLifted ([&]
+        {
+            withMonitoringBypassLifted ([&]
+            {
+                withRecordPassMutesLifted ([&]
+                {
+                    te::EditFileOperations ops (*edit);
+                    saved = ops.saveTempVersion (true);
+                });
+            });
+        });
+
+        return saved;
+    }
+
+#if RRS_STUDIO_TEST_HOOKS
+    bool Session::runAutosaveForTest()
+    {
+        return writeAutosaveTempVersion();
+    }
+#endif
 
     //==============================================================================
     void Session::writeInterruptionMarker()

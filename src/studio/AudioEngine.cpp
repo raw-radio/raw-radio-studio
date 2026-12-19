@@ -5,6 +5,7 @@
 #include "DeviceError.h"
 #include "DeviceSelection.h"
 #include "InputChannelPlan.h"
+#include "LoudnessMeterPlugin.h"
 #include "MonitorLimiterPlugin.h"
 #include "TrackGainStagePlugin.h"
 #include "ui/BrandColours.h"
@@ -277,6 +278,9 @@ namespace rrs
 
         if (type == TrackGainStagePlugin::xmlTypeName)
             return new TrackGainStagePlugin (info);
+
+        if (type == LoudnessMeterPlugin::xmlTypeName)
+            return new LoudnessMeterPlugin (info);
 
         return {};
     }

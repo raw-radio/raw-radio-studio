@@ -44,7 +44,9 @@ namespace rrs
             /** Epic 9: "Open concert session" directory chooser (a cm project or a
                 recording root). Kept separate so browsing a session never clobbers
                 the `.tracktionedit` project location. */
-            concertSession
+            concertSession,
+            /** P3-3: mix.json save/load choosers (kept apart from project/export). */
+            mixFile
         };
 
         /** Minimal key/value persistence seam. The application adapts a

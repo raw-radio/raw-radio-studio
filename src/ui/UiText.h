@@ -515,6 +515,7 @@
     X(Main_BtnPlugins) \
     X(Main_BtnRouting) \
     X(Main_BtnMarkup) \
+    X(Main_BtnMixFile) \
     X(Main_BtnAddTrack) \
     X(Main_BtnRemoveTrack) \
     X(Main_BtnMidiTrack) \
@@ -737,7 +738,101 @@
     X(Mixer_FxBypassChip) \
     X(Mixer_MonitorBypassTip) \
     X(Mixer_MonitorBypassBanner) \
-    X(Mixer_TrackBypassTip)
+    X(Mixer_TrackBypassTip) \
+    X(Bus_DefaultName) \
+    X(Bus_Count) \
+    X(Bus_DbInf) \
+    X(Bus_ListenButton) \
+    X(Bus_StopListenButton) \
+    X(Bus_ListenTip) \
+    X(Bus_ListeningStatus) \
+    X(Bus_ListenOffStatus) \
+    X(Bus_SendTooltip) \
+    X(Bus_NewButton) \
+    X(Bus_RemoveButton) \
+    X(Bus_ReturnGainLabel) \
+    X(Bus_ReturnFxButton) \
+    X(Bus_ReturnFxTip) \
+    X(Bus_NoBuses) \
+    X(Bus_NewTip) \
+    X(Bus_RemoveTip) \
+    X(Bus_CreateFailed) \
+    X(Bus_RemoveFailed) \
+    X(Bus_PanelTitle) \
+    X(Bus_SendsHeader) \
+    X(Bus_ReturnHeader) \
+    X(Bus_SendEnableTip) \
+    X(Bus_SendLevelTip) \
+    X(Bus_ListenFailed) \
+    X(Bus_PanelTip) \
+    X(Bus_ReturnPrefix) \
+    X(Fx_TitleMaster) \
+    X(Fx_SourceHintMaster) \
+    X(Fx_ChainCaptionMaster) \
+    X(Fx_EmptyChainTitleMaster) \
+    X(Fx_PickerTitleMaster) \
+    X(Fx_MasterChipTip) \
+    X(Fx_MoveUpButton) \
+    X(Fx_MoveDownButton) \
+    X(Fx_MoveUpTip) \
+    X(Fx_MoveDownTip) \
+    X(Fx_MoveFailed) \
+    X(Fx_MoveBlocked) \
+    X(Master_MeterIntegrated) \
+    X(Master_MeterShort) \
+    X(Master_MeterTruePeak) \
+    X(Master_MeterRange) \
+    X(Master_MeterGr) \
+    X(Master_MeterUnavailable) \
+    X(Master_MeterMinusInf) \
+    X(Master_ResetMeter) \
+    X(Master_ResetTip) \
+    X(Master_FxChip) \
+    X(Master_FxTip) \
+    X(MixFile_MenuTip) \
+    X(MixFile_Save) \
+    X(MixFile_Load) \
+    X(MixFile_SaveTitle) \
+    X(MixFile_OpenTitle) \
+    X(MixFile_Saved) \
+    X(MixFile_SaveFailed) \
+    X(MixFile_LoadError) \
+    X(MixFile_ConfirmTitle) \
+    X(MixFile_ConfirmBody) \
+    X(MixFile_Apply) \
+    X(MixFile_Applied) \
+    X(MixFile_ApplyFailed) \
+    X(MixFile_OpenFirst) \
+    X(MixFile_ScanTimeout) \
+    X(Fx_CopySettings) \
+    X(Fx_PasteSettings) \
+    X(Fx_CopyChain) \
+    X(Fx_PasteChain) \
+    X(Fx_CopiedSettings) \
+    X(Fx_CopiedChain) \
+    X(Fx_PastedSettings) \
+    X(Fx_PastedChain) \
+    X(Fx_CopyFailed) \
+    X(Fx_PasteFailed) \
+    X(Fx_NoClipboard) \
+    X(Fx_SceneBadgeAdded) \
+    X(Fx_SceneBadgeOther) \
+    X(Fx_SceneBadgeMissing) \
+    X(Marker_ApplySettingsToGroup) \
+    X(Marker_ApplyChainToRegions) \
+    X(Marker_ApplyDialogTitle) \
+    X(Marker_ApplyDialogHint) \
+    X(Marker_ApplyDialogEmpty) \
+    X(Marker_ApplySettingsDone) \
+    X(Marker_ApplyChainDone) \
+    X(Marker_ApplySkipped) \
+    X(Marker_ApplyFailed) \
+    X(Fx_ApplySettingsTrack) \
+    X(Fx_ApplyChainTrack) \
+    X(Marker_ApplySettingsPickTrack) \
+    X(Marker_ApplyChainPickTrack) \
+    X(Fx_PasteToTrack) \
+    X(Fx_PasteChainToTrack)
 
 namespace rrs
 {

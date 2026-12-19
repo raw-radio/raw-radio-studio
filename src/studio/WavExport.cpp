@@ -6,6 +6,7 @@
 
 #include "AudioEngine.h"
 #include "BuiltinEffects.h"
+#include "LoudnessMeterPlugin.h"
 
 #ifndef RAW_RADIO_STUDIO_VERSION
  #define RAW_RADIO_STUDIO_VERSION "0.1.3-dev"
@@ -279,7 +280,8 @@ namespace rrs
 
             const auto type = plugin->getPluginType();
 
-            if (type == "rrsMonitorLimiter" || type == te::LevelMeterPlugin::xmlTypeName)
+            if (type == "rrsMonitorLimiter" || type == rrs::LoudnessMeterPlugin::xmlTypeName
+                || type == te::LevelMeterPlugin::xmlTypeName)
                 continue;
 
             juce::DynamicObject::Ptr entry (new juce::DynamicObject());

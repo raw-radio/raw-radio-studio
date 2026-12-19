@@ -33,6 +33,8 @@
 
 namespace rrs
 {
+    class CueSendLevelUndoAction;
+
     /** The per-channel input level accumulator lives in its own engine-free
         header (`InputLevels.h`) so the audio-thread maths can be unit-tested
         without Tracktion; Session adds the choc-buffer adapters below. */
@@ -61,6 +63,8 @@ namespace rrs
     public:
         explicit Session (AudioEngine&);
         ~Session() override;
+
+        friend class CueSendLevelUndoAction;
 
         //==============================================================================
         // Session lifecycle
@@ -721,6 +725,8 @@ namespace rrs
         int monitorModeDuringApplyForTest() const noexcept { return monitorModeDuringApply; }
         /** A routing `save()` is waiting for the transport to go idle. */
         bool isRoutingSavePendingForTest() const noexcept { return routingSavePending; }
+        /** Runs the real autosave temp-version path (lift/restore transient states). */
+        bool runAutosaveForTest();
 #endif
 
         /** Renames a MODEL track (inline editor). Narrow on purpose: only the name
@@ -1378,6 +1384,29 @@ namespace rrs
 
         bool setMasterGainDb (float db);
         float getMasterGainDb() const;
+
+        /** Live EBU R128 master loudness (FR-MM-9 / FR-MST-1), measured by the
+            engine's `te::LoudnessMeter` inside a pass-through master plugin. The
+            plugin is inserted lazily (never in the recipe/scene data; protected
+            from remove/bypass). `getMasterLoudness()` is a lock-free snapshot safe
+            to call on the message thread at UI rate; `resetMasterLoudness()` calls
+            the meter's own `requestReset()` (applied on the next audio block). */
+        struct MasterLoudnessReading
+        {
+            float integratedLufs = -100.0f;
+            float shortTermLufs = -100.0f;
+            float momentaryLufs = -100.0f;
+            float truePeakDb = -100.0f;
+            float loudnessRangeLu = 0.0f;
+            bool integratedValid = false;
+            bool shortTermValid = false;
+            bool momentaryValid = false;
+            bool loudnessRangeValid = false;
+            bool available = false;   ///< the meter plugin exists and is loaded
+        };
+
+        MasterLoudnessReading getMasterLoudness();
+        void resetMasterLoudness();
         bool setMasterPan (float pan);                     ///< -1 (L) .. 0 (centre) .. 1 (R)
         float getMasterPan() const;
         bool setMasterMute (bool shouldMute);
@@ -1461,6 +1490,16 @@ namespace rrs
             master's built-ins, same numbering as `getMasterBuiltinPlugins`) as ONE undo
             step. Never removes the monitor limiter or level meter. */
         bool removeMasterBuiltinPlugin (int builtinIndex, juce::String& error);
+
+        /** Reorders the master chain (P3-2, FR-MM-8/FR-MX-5): moves the built-in
+            / external plugin at `fromIndex` to `toIndex` (indices in the same
+            numbering as `getMasterBuiltinPlugins` / `getMasterPlugins`). ONE undo
+            step + save. The monitor limiter, level meter and loudness meter are
+            never addressable and keep their place. */
+        bool moveMasterBuiltinPlugin (int fromBuiltinIndex, int toBuiltinIndex,
+                                      juce::String& error);
+        bool moveMasterPlugin (int fromPluginIndex, int toPluginIndex,
+                               juce::String& error);
 
         /** P1-1 headless reopen: after a plugin scan, re-initialise every external
             plugin that opened as missing once its plugin is now in the engine's known
@@ -1564,7 +1603,7 @@ namespace rrs
             `persist = false` skips both the save and the change notification. */
         bool setMasterBuiltinPluginParameter (int pluginIndex, const juce::String& nameOrId,
                                               float value, juce::String& error,
-                                              bool persist = true);
+                                              bool joinGesture = false, bool persist = true);
 
         /** Inserts a hosted plugin onto a track's plugin chain. Appends when
             `pluginIndex` < 0. Persists the session. Returns false with
@@ -1618,6 +1657,16 @@ namespace rrs
                                            int pluginIndex) const;
         bool closeTrackPluginEditorWindow (int trackIndex, int pluginIndex);
         bool closeClipPluginEditorWindow (int trackIndex, int clipIndex, int pluginIndex);
+
+        /** Master-chain siblings of the editor slot (P3-2): the same one-editor
+            slot, addressed by the 0-based index AMONG the master's external plugins
+            (`getMasterPlugins`). Separate window API mirrors the track one. */
+        juce::Component* acquireMasterPluginEditor (int pluginIndex, juce::String& error);
+        void releaseMasterPluginEditor();
+        bool isMasterPluginEditorWindowOpen (int pluginIndex) const;
+        bool closeMasterPluginEditorWindow (int pluginIndex);
+        bool bringMasterPluginEditorWindowToFront (int pluginIndex);
+        bool showMasterPluginEditor (int pluginIndex);
 
         /** Brings the plugin's separate editor window to the front (restores it
             if minimised, then `toFront(true)`); does not create a new window.
@@ -2000,10 +2049,34 @@ namespace rrs
         /** The cue send from `trackIndex` to `cueIndex`. Enabling creates the
             aux-send point on first use. */
         bool isCueSendEnabled (int trackIndex, int cueIndex) const;
-        bool setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable);
-        /** Send level in dB (-100 = effectively off). Returns -100 when unset. */
+        bool setCueSendEnabled (int trackIndex, int cueIndex, bool shouldEnable,
+                                bool persist = true);
+        /** Send level in dB (-100 = effectively off). Returns -100 when unset.
+            `enableIfDisabled = false` keeps a disabled send disabled (mixer drag). */
         float getCueSendLevelDb (int trackIndex, int cueIndex) const;
-        bool setCueSendLevelDb (int trackIndex, int cueIndex, float db);
+        bool setCueSendLevelDb (int trackIndex, int cueIndex, float db,
+                                bool persist = true, bool enableIfDisabled = true);
+
+        /** ONE undo gesture for a mixer send drag: `begin` opens a single undo
+            transaction; `setCueSendLevelDb(..., persist=false, ...)` calls join it
+            (no per-move undo/save); `end` saves once and seals the transaction. */
+        void beginCueSendGesture();
+        void endCueSendGesture();
+        /** Apply a send level directly (used by the undoable action; no undo). */
+        void applyCueSendLevelDirect (const tracktion::EditItemID& trackId, int busNumber,
+                                      float db);
+
+        /** Transient "listen to bus" monitor mode (A3): routes the selected cue
+            return track to the MAIN output and sets every other track's output to
+            NONE (so it still processes its aux sends into the return but is not
+            heard directly). Never touches mix mute flags and never persists:
+            `save()`/`saveAs()`/`close()`/`clearCueMixListening()` restore every
+            output device, and only ONE cue can be listened to at a time. Message
+            thread only. */
+        bool setCueMixListening (int cueIndex, bool shouldListen);
+        bool isCueMixListening (int cueIndex) const;
+        int getListeningCueMixIndex() const noexcept { return listeningCueMixIndex; }
+        void clearCueMixListening();
 
         //==============================================================================
         // Metering
@@ -2541,6 +2614,40 @@ namespace rrs
         int monitoringBypassTrackIndex = -1;
         std::vector<tracktion::EditItemID> monitoringBypassIds;
 
+        // Transient "listen to bus" state (A3): original output device strings
+        // per track index, restored on clear/save/close.
+        struct CueListenSavedOutput
+        {
+            tracktion::EditItemID trackId;
+            juce::String deviceName;
+        };
+
+        int listeningCueMixIndex = -1;
+        std::vector<CueListenSavedOutput> cueListenSavedOutputs;
+        void clearCueMixListeningInternal (bool notify, bool restartPlayback);
+        void resetCueListenStateForEditReplacement();
+        bool writeTrackOutputNameTransient (tracktion::AudioTrack&, const juce::String& name);
+
+        template <typename WriteFn>
+        void withCueMixListenLifted (WriteFn&& write)
+        {
+            const int savedIndex = listeningCueMixIndex;
+
+            if (savedIndex >= 0)
+                clearCueMixListeningInternal (/*notify*/ false, /*restartPlayback*/ false);
+
+            write();
+
+            if (savedIndex >= 0 && edit != nullptr)
+                setCueMixListening (savedIndex, true);
+        }
+
+        bool writeAutosaveTempVersion();
+
+        // A3 send drag gesture: one undo transaction for all persist=false steps.
+        bool cueSendGestureActive = false;
+        bool cueSendGestureDirty = false;
+
         void clearMonitoringBypassInternal (bool notify, bool restartPlayback = true);
         void restoreMonitoringBypassState (const std::vector<tracktion::EditItemID>& ids,
                                            MonitoringBypassScope scope, int trackIndex,
@@ -2863,6 +2970,11 @@ namespace rrs
             bypassed while `Edit::isRendering()`. */
         tracktion::Plugin::Ptr masterLimiterPlugin;
         void ensureMasterLimiterPlugin();
+
+        /** Live loudness meter plugin (engine `te::LoudnessMeter` pass-through,
+            kept in the master chain; protected like the limiter/meter). */
+        tracktion::Plugin::Ptr masterLoudnessPlugin;
+        void ensureMasterLoudnessPlugin();
         /** Inserts the pre-FX tap, the post-FX makeup and the post-fader tap into
             every audio track (idempotent; keeps them at their stage positions). */
         void ensureTrackGainStagePlugins();
@@ -3086,6 +3198,7 @@ namespace rrs
         tracktion::EditItemID embeddedPluginId;
         tracktion::EditItemID embeddedClipId;
         bool embeddedIsClip = false;
+        bool embeddedIsMaster = false;
 
         /** Destroys the slot's in-window editor (message thread). */
         void releaseEmbeddedEditor();
@@ -3096,7 +3209,7 @@ namespace rrs
         /** Shared acquire path: `external` validated by the caller. */
         juce::Component* acquirePluginEditorFor (tracktion::ExternalPlugin& external,
                                                  bool isClip, tracktion::EditItemID clipId,
-                                                 juce::String& error);
+                                                 juce::String& error, bool isMaster = false);
         /** Closes/drops the plugin's separate window (returns true when none remains). */
         static bool closePluginEditorWindow (tracktion::ExternalPlugin& external);
         static bool isPluginEditorWindowOpen (const tracktion::ExternalPlugin& external);

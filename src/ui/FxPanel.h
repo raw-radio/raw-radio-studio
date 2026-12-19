@@ -127,9 +127,14 @@ namespace rrs
         std::function<juce::String()> selectedClipIdProvider;
 
         /** Points the panel at a track (engine index). Source is preserved; the
-            clip selection is re-resolved on the next refresh. */
+            clip selection is re-resolved on the next refresh. Opening a track from
+            Master mode switches back to the Track source. */
         void setTrack (int trackIndex);
         int getTrackIndex() const noexcept { return trackIndex; }
+
+        /** P3-2: points the panel at the MASTER plugin chain. */
+        void openMaster();
+        bool isMasterSource() const noexcept { return source == fxwin::Source::Master; }
 
         /** Resets the panel for a fresh open: source always Track, no clip/selection,
             picker closed, status cleared (owner decision — never remembered). */
@@ -224,6 +229,7 @@ namespace rrs
 
         void addBuiltin();
         void removeSelected();
+        void moveSelected (int delta);
         void toggleSelectedBypass();
         void openInWindowSelected();
         void bringToFrontSelected();
@@ -270,6 +276,7 @@ namespace rrs
 
         // Built-in parameter rows (track or clip scope, selected built-in only).
         bool paramClipScope = false;
+        bool paramMasterScope = false;
         int paramTrackIndex = -1;
         int paramClipIndex = -1;
         int paramBuiltinIndex = -1;
@@ -306,10 +313,13 @@ namespace rrs
         FxClipComboBox clipBox;
         BrandButton trackChip { tr (TextKey::Common_Track), BrandButton::Style::Chip };
         BrandButton clipChip { tr (TextKey::Common_Clip), BrandButton::Style::Chip };
+        BrandButton masterChip { tr (TextKey::Mixer_Master), BrandButton::Style::Chip };
 
         BrandButton addBuiltinButton { tr (TextKey::Fx_AddBuiltinButton), BrandButton::Style::Primary };
         BrandButton addPluginButton { tr (TextKey::Fx_AddPluginButton), BrandButton::Style::Secondary };
         BrandButton bypassButton { tr (TextKey::Fx_BypassButton), BrandButton::Style::Secondary };
+        BrandButton moveUpButton { tr (TextKey::Fx_MoveUpButton), BrandButton::Style::Secondary };
+        BrandButton moveDownButton { tr (TextKey::Fx_MoveDownButton), BrandButton::Style::Secondary };
         BrandButton removeButton { tr (TextKey::Common_Remove), BrandButton::Style::Secondary };
         BrandButton closeButton { tr (TextKey::Common_Close), BrandButton::Style::Secondary };
 

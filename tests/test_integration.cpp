@@ -62,6 +62,7 @@ int main (int argc, char** argv)
 #include "studio/Session.h"
 #include "studio/TrackGainStagePlugin.h"
 #include "studio/RoutingModel.h"
+#include "studio/LoudnessMeterPlugin.h"
 #include "studio/MonitorLimiterPlugin.h"
 #include "studio/StemsExport.h"
 #include "studio/WavExport.h"
@@ -75,6 +76,7 @@ int main (int argc, char** argv)
 #include "ui/MarkerListModel.h"
 #include "ui/MarkerListPanel.h"
 #include "ui/MixerStripMeter.h"
+#include "ui/BusModel.h"
 #include "ui/Timeline.h"
 #include "ui/TimelineMapping.h"
 #include "ui/TimelineWindowTracker.h"
@@ -86,6 +88,7 @@ int main (int argc, char** argv)
 #include "ui/TrackLaneLayout.h"
 #include "ui/UiLanguage.h"
 #include "ui/UiText.h"
+#include "ui/MixFileModel.h"
 
 #include <array>
 #include <atomic>
@@ -183,6 +186,13 @@ namespace
         bool autoInitialiseDeviceManager() override   { return false; }
         bool shouldOpenAudioInputByDefault() override { return false; }
 
+        te::EditLimits getEditLimits() override
+        {
+            auto limits = te::EditLimits{};
+            limits.maxNumMasterPlugins = 16;
+            return limits;
+        }
+
         // Re-create OUR internal plugins when a session saved by the app is loaded
         // by this headless engine (otherwise Tracktion logs "Failed to create
         // plugin" and drops them).
@@ -195,6 +205,9 @@ namespace
 
             if (type == rrs::TrackGainStagePlugin::xmlTypeName)
                 return new rrs::TrackGainStagePlugin (info);
+
+            if (type == rrs::LoudnessMeterPlugin::xmlTypeName)
+                return new rrs::LoudnessMeterPlugin (info);
 
             return {};
         }
@@ -27253,6 +27266,732 @@ TEST_CASE ("fx panel: built-in sliders show the live parameter values on open, r
         CHECK (sceneShown);
         panel.setVisible (false);
     }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P3-1 (A3): software cue buses from the UI — one undo step per create/remove,
+// the transient "listen to bus" monitoring mode (never a mix mute, never saved),
+// and capture parity with the mix recipe.
+TEST_CASE ("bus UI: create and remove a cue bus is one undo step")
+{
+    auto dir = scratchDirectory ("bus-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BusUndo.tracktionedit")));
+    REQUIRE (session.getNumAudioTracks() == 1);
+    CHECK (session.getNumCueMixes() == 0);
+
+    const int created = session.createCueMix ("Bus 1");
+    REQUIRE (created == 0);
+    REQUIRE (session.getNumCueMixes() == 1);
+    REQUIRE (session.getNumAudioTracks() == 2);
+    CHECK (session.getCueMix (0).name == "Bus 1");
+    CHECK (session.isCueReturnTrack (session.getCueMix (0).returnTrackIndex));
+
+    REQUIRE (session.undo());
+    CHECK (session.getNumCueMixes() == 0);
+    CHECK (session.getNumAudioTracks() == 1);
+
+    REQUIRE (session.redo());
+    REQUIRE (session.getNumCueMixes() == 1);
+    CHECK (session.getCueMix (0).name == "Bus 1");
+
+    REQUIRE (session.removeCueMix (0));
+    CHECK (session.getNumCueMixes() == 0);
+    CHECK (session.getNumAudioTracks() == 1);
+
+    REQUIRE (session.undo());
+    REQUIRE (session.getNumCueMixes() == 1);
+    CHECK (session.getCueMix (0).name == "Bus 1");
+    CHECK (session.isCueReturnTrack (session.getCueMix (0).returnTrackIndex));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bus UI: listen to bus is transient cue monitoring, not a mix mute, and never saved")
+{
+    auto dir = scratchDirectory ("bus-listen");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("BusListen.tracktionedit")));
+    REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.3)));
+    REQUIRE (session.getNumAudioTracks() == 2);
+
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+    const int returnTrack = session.getCueMix (0).returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+
+    const int sourceTrack = 0;
+    REQUIRE (session.setTrackGainDb (sourceTrack, -6.0f));
+    REQUIRE (session.setCueSendLevelDb (sourceTrack, 0, -7.5f));
+
+    // Snapshot the real output device names before listening.
+    auto outputName = [&] (int trackIndex)
+    {
+        auto* track = session.getTrack (trackIndex);
+        REQUIRE (track != nullptr);
+        auto out = track->getOutput().state;
+        auto node = out.getChildWithName (te::IDs::DEVICE);
+        return node.isValid() ? node.getProperty (te::IDs::name).toString() : juce::String();
+    };
+
+    const auto sourceOutputBefore = outputName (sourceTrack);
+    const auto returnOutputBefore = outputName (returnTrack);
+
+    REQUIRE (session.setCueMixListening (0, true));
+    CHECK (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == 0);
+
+    // Only the return is routed to the main output; the source track keeps
+    // processing its aux sends (outputsToNone = bus track mode) but is not heard.
+    CHECK (session.getTrack (returnTrack)->getOutput().usesDefaultAudioOut());
+    CHECK (session.getTrack (sourceTrack)->getOutput().outputsToNone());
+
+    // Mix mute flags are untouched.
+    CHECK_FALSE (session.isTrackMuted (sourceTrack));
+    CHECK_FALSE (session.isTrackMuted (returnTrack));
+
+    // The transient monitoring state never enters the mix recipe.
+    juce::String captured;
+    juce::String error;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    rrs::mixrecipe::Recipe recipe;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), recipe, error));
+    INFO (error.toStdString());
+    REQUIRE (recipe.sends.size() == 1);
+    CHECK (recipe.sends[0].levelDb == doctest::Approx (-7.5));
+    CHECK (recipe.sends[0].enabled);
+    // No source-track fader/mute change appeared because of listening.
+    for (auto& entry : recipe.tracks)
+        if (entry.index == sourceTrack + 1)
+        {
+            CHECK (entry.gainDb.has_value());
+            CHECK (*entry.gainDb == doctest::Approx (-6.0));
+            CHECK_FALSE (entry.mute.value_or (false));
+        }
+
+    // A second cue replaces the first (only one bus can be listened to).
+    REQUIRE (session.createCueMix ("Bus 2") == 1);
+    CHECK_FALSE (session.isCueMixListening (0));
+
+    REQUIRE (session.setCueMixListening (1, true));
+    CHECK (session.isCueMixListening (1));
+    const int return2 = session.getCueMix (1).returnTrackIndex;
+    REQUIRE (return2 >= 0);
+    CHECK (session.getTrack (return2)->getOutput().usesDefaultAudioOut());
+
+    // Saving lifts the monitoring mode and restores the real routing.
+    REQUIRE (session.save());
+    CHECK_FALSE (session.isCueMixListening (1));
+    CHECK (session.getListeningCueMixIndex() == -1);
+    CHECK_FALSE (session.getTrack (sourceTrack)->getOutput().outputsToNone());
+    CHECK (outputName (sourceTrack) == sourceOutputBefore);
+    CHECK (outputName (returnTrack) == returnOutputBefore);
+    // The project on disk was saved WITHOUT the transient routing.
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("BusListen.tracktionedit")));
+    CHECK (session.getNumCueMixes() == 2);
+    CHECK_FALSE (session.isCueMixListening (0));
+    CHECK_FALSE (session.isCueMixListening (1));
+    CHECK_FALSE (session.getTrack (0)->getOutput().outputsToNone());
+
+    // Unknown cue is refused with a reason and changes nothing.
+    CHECK_FALSE (session.setCueMixListening (99, true));
+    CHECK (session.getLastError().isNotEmpty());
+    CHECK (session.getListeningCueMixIndex() == -1);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P3-2 (FR-MM-8 / FR-MM-9 / FR-MST-1 / FR-MX-5): master chain UI/API, protected
+// system inserts, master external state round-trip and the live LUFS meter.
+namespace
+{
+    bool masterListHasType (Session& session, const juce::String& type)
+    {
+        if (session.getEdit() == nullptr)
+            return false;
+
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+            if (plugin != nullptr && plugin->getPluginType() == type)
+                return true;
+
+        return false;
+    }
+
+    int masterListCountType (Session& session, const juce::String& type)
+    {
+        int count = 0;
+
+        if (session.getEdit() == nullptr)
+            return 0;
+
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+            if (plugin != nullptr && plugin->getPluginType() == type)
+                ++count;
+
+        return count;
+    }
+}
+
+TEST_CASE ("master chain: builtin insert/reorder/remove undo and protected system inserts")
+{
+    auto dir = scratchDirectory ("master-chain-builtins");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MasterChain.tracktionedit")));
+
+    session.setMonitorLimiterEnabled (true);
+    CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+
+    juce::String error;
+    REQUIRE (session.insertMasterBuiltinPlugin ("reverb", error));
+    INFO (error.toStdString());
+    REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+
+    auto types = [&] ()
+    {
+        std::vector<juce::String> out;
+
+        for (auto& info : session.getMasterBuiltinPlugins())
+            out.push_back (info.typeId);
+
+        return out;
+    };
+
+    REQUIRE (types().size() == 2);
+    CHECK (types()[0] == "reverb");
+    CHECK (types()[1] == "eq");
+    CHECK (session.getMasterPlugins().empty());
+
+    // Reorder one undo step; undo/redo keep the system inserts intact.
+    REQUIRE (session.moveMasterBuiltinPlugin (0, 1, error));
+    INFO (error.toStdString());
+    CHECK (types()[0] == "eq");
+    CHECK (types()[1] == "reverb");
+    CHECK (masterListCountType (session, rrs::MonitorLimiterPlugin::xmlTypeName) == 1);
+
+    REQUIRE (session.undo());
+    CHECK (types()[0] == "reverb");
+    CHECK (types()[1] == "eq");
+    REQUIRE (session.redo());
+    CHECK (types()[0] == "eq");
+    CHECK (types()[1] == "reverb");
+
+    // Out-of-range / bad reorder is refused without touching the chain.
+    error.clear();
+    CHECK_FALSE (session.moveMasterBuiltinPlugin (0, 99, error));
+    CHECK (error.isNotEmpty());
+    CHECK (types().size() == 2);
+
+    // Remove one built-in (undoable); the monitor limiter stays.
+    REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+    CHECK (types().size() == 1);
+    CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+    REQUIRE (session.undo());
+    CHECK (types().size() == 2);
+
+    // The limiter can never be addressed as a removable/reorderable plugin.
+    error.clear();
+    CHECK_FALSE (session.removeMasterBuiltinPlugin (99, error));
+    CHECK (error.isNotEmpty());
+    CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("master chain: external plugin state round-trip, reorder, save/open and editor slot")
+{
+    FxEditorCounters::reset();
+    auto dir = scratchDirectory ("master-chain-external");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MasterExt.tracktionedit")));
+    installTestEditorHost (audio);
+
+    session.setMonitorLimiterEnabled (true);
+
+    juce::String error;
+    REQUIRE (session.insertMasterPlugin (testGainDescription(), error));
+    INFO (error.toStdString());
+    REQUIRE (session.insertMasterPlugin (testGainDescription(), error));
+    REQUIRE (session.getMasterPlugins().size() == 2);
+
+    // State round-trip: equal bytes are a no-op, different bytes are one undo step.
+    REQUIRE (session.setMasterPluginState (0, gainStateBlock (0.25f), error));
+    REQUIRE (session.setMasterPluginState (1, gainStateBlock (0.5f), error));
+
+    juce::MemoryBlock read;
+    REQUIRE (session.getMasterPluginState (0, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.25f).epsilon (1.0e-5));
+    REQUIRE (session.getMasterPluginState (1, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.5f).epsilon (1.0e-5));
+
+    // Reorder swaps the two plugins (state follows the instance); undo restores.
+    REQUIRE (session.moveMasterPlugin (0, 1, error));
+    INFO (error.toStdString());
+    REQUIRE (session.getMasterPluginState (0, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.5f).epsilon (1.0e-5));
+    REQUIRE (session.getMasterPluginState (1, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.25f).epsilon (1.0e-5));
+
+    REQUIRE (session.undo());
+    REQUIRE (session.getMasterPluginState (0, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.25f).epsilon (1.0e-5));
+    REQUIRE (session.getMasterPluginState (1, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.5f).epsilon (1.0e-5));
+
+    // Master external state survives save/open (the headless engine re-creates
+    // our custom plugins through createCustomPlugin).
+    REQUIRE (session.save());
+    session.close();
+    REQUIRE (session.open (dir.getChildFile ("MasterExt.tracktionedit")));
+    REQUIRE (session.getMasterPlugins().size() == 2);
+    REQUIRE (session.getMasterPluginState (0, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.25f).epsilon (1.0e-5));
+    REQUIRE (session.getMasterPluginState (1, read, error));
+    CHECK (gainFromBlock (read) == doctest::Approx (0.5f).epsilon (1.0e-5));
+    CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+
+    // Editor slot works for master externals and is isolated from the track slot.
+    // Free one user slot first (the chain holds the two gains + system inserts).
+    REQUIRE (session.removeMasterPlugin (1, error));
+    REQUIRE (session.getMasterPlugins().size() == 1);
+    REQUIRE (session.insertMasterPlugin (testEditorDescription(), error));
+    REQUIRE (session.getMasterPlugins().size() == 2);
+    const int editorIndex = 1;
+
+    juce::String editorError;
+    auto* masterEditor = session.acquireMasterPluginEditor (editorIndex, editorError);
+    INFO (editorError.toStdString());
+    REQUIRE (masterEditor != nullptr);
+    CHECK (FxEditorCounters::live == 1);
+
+    // Releasing the track/clip slot must not drop the master editor.
+    session.releaseTrackPluginEditor();
+    session.releaseClipPluginEditor();
+    CHECK (FxEditorCounters::live == 1);
+    CHECK (session.hasEmbeddedPluginEditor());
+    session.releaseMasterPluginEditor();
+    CHECK (FxEditorCounters::live == 0);
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+
+    REQUIRE (session.showMasterPluginEditor (editorIndex));
+    CHECK (session.isMasterPluginEditorWindowOpen (editorIndex));
+    CHECK_FALSE (session.hasEmbeddedPluginEditor());
+    CHECK (session.bringMasterPluginEditorWindowToFront (editorIndex));
+    CHECK (session.closeMasterPluginEditorWindow (editorIndex));
+    CHECK_FALSE (session.isMasterPluginEditorWindowOpen (editorIndex));
+    CHECK_FALSE (session.showMasterPluginEditor (99));
+
+    // Removing a master plugin is undoable; the limiter remains.
+    REQUIRE (session.removeMasterPlugin (0, error));
+    CHECK (session.getMasterPlugins().size() == 1);
+    CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+    REQUIRE (session.undo());
+    CHECK (session.getMasterPlugins().size() == 2);
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("master loudness: engine meter pass-through readings, reset and protection")
+{
+    auto dir = scratchDirectory ("master-loudness");
+
+    // --- 1) direct plugin pass-through + EBU R128 readings --------------------
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile ("LoudnessDirect.tracktionedit")));
+
+        auto plugin = session.getEdit()->getPluginCache().createNewPlugin (
+            rrs::LoudnessMeterPlugin::create());
+        REQUIRE (plugin != nullptr);
+        auto* meter = dynamic_cast<rrs::LoudnessMeterPlugin*> (plugin.get());
+        REQUIRE (meter != nullptr);
+
+        meter->initialise ({ te::TimePosition(), 48000.0, 256 });
+
+        constexpr double sampleRate = 48000.0;
+        constexpr double freq = 1000.0;
+        constexpr float amplitude = 0.1f;   // -20 dBFS sine
+        juce::AudioBuffer<float> buffer (2, 256);
+
+        for (int i = 0; i < 256; ++i)
+        {
+            const auto v = amplitude * (float) std::sin (2.0 * juce::MathConstants<double>::pi
+                                                          * freq * i / sampleRate);
+            buffer.setSample (0, i, v);
+            buffer.setSample (1, i, v);
+        }
+
+        juce::AudioBuffer<float> copy;
+        copy.makeCopyOf (buffer);
+
+        // 3.4 seconds (enough for short-term / LRA gating).
+        for (int block = 0; block < 640; ++block)
+        {
+            te::PluginRenderContext rc (&buffer, 0, buffer.getNumSamples(), nullptr, 0.0,
+                                        te::TimeRange(), false, false, false, false);
+            meter->applyToBuffer (rc);
+        }
+
+        // Pass-through: the audible signal is never changed by the meter.
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                CHECK (buffer.getSample (ch, i) == doctest::Approx (copy.getSample (ch, i)));
+
+        const auto readings = meter->getReadings();
+        INFO ("integrated=" << readings.integratedLufs << " short=" << readings.shortTermLufs
+                            << " TP=" << readings.truePeakDb);
+        CHECK (readings.integratedValid);
+        CHECK (readings.shortTermValid);
+        CHECK (readings.integratedLufs > -35.0f);
+        CHECK (readings.integratedLufs < -10.0f);
+        CHECK (readings.shortTermLufs == doctest::Approx (readings.integratedLufs).epsilon (0.15f));
+        CHECK (readings.truePeakDb > -20.5f);
+        CHECK (readings.truePeakDb < -19.0f);
+        CHECK (readings.loudnessRangeValid);
+
+        // Reset is the meter's own requestReset(): the next block applies it.
+        meter->requestReset();
+        {
+            juce::AudioBuffer<float> quiet (2, 256);
+            quiet.clear();
+            te::PluginRenderContext rc (&quiet, 0, quiet.getNumSamples(), nullptr, 0.0,
+                                        te::TimeRange(), false, false, false, false);
+            meter->applyToBuffer (rc);
+        }
+
+        const auto afterReset = meter->getReadings();
+        CHECK_FALSE (afterReset.integratedValid);
+        CHECK_FALSE (afterReset.shortTermValid);
+        CHECK (afterReset.integratedLufs <= -99.0f);
+
+        // Offline render is ignored: the live meter is not disturbed by a render.
+        meter->requestReset();
+        juce::AudioBuffer<float> renderBlock (2, 256);
+        renderBlock.clear();
+        te::PluginRenderContext renderRc (&renderBlock, 0, renderBlock.getNumSamples(), nullptr,
+                                          0.0, te::TimeRange(), false, false, false,
+                                          /*isRendering*/ true);
+        meter->applyToBuffer (renderRc);
+        CHECK_FALSE (meter->getReadings().momentaryValid);
+
+        meter = nullptr;
+        plugin.reset();
+        session.close();
+    }
+
+    // --- 2) Session API: lazy insert, protection, recipe exclusion, reopen -----
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        const auto editFile = dir.getChildFile ("LoudnessSession.tracktionedit");
+        REQUIRE (session.createNew (editFile));
+
+        session.setMonitorLimiterEnabled (true);
+        const auto reading = session.getMasterLoudness();
+        CHECK (reading.available);
+        CHECK_FALSE (reading.integratedValid);
+        CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+
+        // Never part of the mix data (recipe / external / builtin lists).
+        CHECK (session.getMasterBuiltinPlugins().empty());
+        CHECK (session.getMasterPlugins().empty());
+
+        juce::String captured;
+        juce::String error;
+        REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+        rrs::mixrecipe::Recipe recipe;
+        REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(), recipe, error));
+        CHECK (recipe.masterPlugins.empty());
+
+        // Monitoring bypass never disables the loudness meter or the limiter.
+        REQUIRE (session.setMonitoringBypass (Session::MonitoringBypassScope::allFx));
+        CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+        CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+        for (auto* plugin : session.getEdit()->getMasterPluginList())
+            if (plugin != nullptr
+                && (plugin->getPluginType() == rrs::LoudnessMeterPlugin::xmlTypeName
+                    || plugin->getPluginType() == rrs::MonitorLimiterPlugin::xmlTypeName))
+                CHECK (plugin->isEnabled());
+        session.clearMonitoringBypass();
+
+        // A second call reuses the same plugin; reset is safe.
+        (void) session.getMasterLoudness();
+        CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+        session.resetMasterLoudness();
+
+        // Protection: cannot be removed/reordered as a user built-in/external.
+        error.clear();
+        CHECK_FALSE (session.removeMasterBuiltinPlugin (0, error));
+        CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+
+        // Persist + reopen keeps the meter plugin loaded (custom plugin factory).
+        REQUIRE (session.save());
+        session.close();
+        REQUIRE (session.open (editFile));
+        const auto reopened = session.getMasterLoudness();
+        CHECK (reopened.available);
+        CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+        CHECK (masterListHasType (session, rrs::MonitorLimiterPlugin::xmlTypeName));
+
+        session.close();
+    }
+
+    dir.deleteRecursively();
+}
+
+// P3-3 (A5): mix.json export -> import parity through the GUI model (writer,
+// strict parser and MixRecipeApply) — a full v3 capture parses and restores the
+// same mix on a fresh session; a malformed file fails with field+reason and
+// touches nothing.
+TEST_CASE ("mix file: export -> import parity through the GUI model and no mutation on error")
+{
+    auto dir = scratchDirectory ("mix-file-parity");
+
+    juce::String captured;
+    juce::String error;
+    {
+        AudioEngine audio (false);
+        Session session (audio);
+        REQUIRE (session.createNew (dir.getChildFile ("A.tracktionedit")));
+        REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("a.wav"),
+                                                        48000.0, 0.3)));
+        REQUIRE (session.getNumAudioTracks() == 2);
+
+        REQUIRE (session.setTrackGainDb (1, -6.0f));
+        REQUIRE (session.setTrackPan (1, -0.35f));
+        REQUIRE (session.setMasterGainDb (-2.5f));
+        REQUIRE (session.createCueMix ("Reverb") == 0);
+        const auto cue = session.getCueMix (0);
+        REQUIRE (cue.returnTrackIndex >= 0);
+        REQUIRE (session.setTrackGainDb (cue.returnTrackIndex, -8.0f));
+        REQUIRE (session.setCueSendLevelDb (1, 0, -11.0f));
+        REQUIRE (session.setCueSendEnabled (1, 0, true));
+        REQUIRE (session.insertBuiltinPlugin (1, "eq", error));
+        REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+        rrs::CaptureOptions options;
+        options.fullChains = true;
+        REQUIRE (session.captureMixStateAsRecipeJson (captured, error, nullptr, options));
+        INFO (error.toStdString());
+        session.close();
+    }
+
+    rrs::mixrecipe::Recipe recipe;
+    REQUIRE (rrs::mixfile::parseMixJson (captured, 2, {}, recipe, error));
+    CHECK (recipe.pluginsExact);
+    REQUIRE (recipe.masterGainDb.has_value());
+    CHECK (*recipe.masterGainDb == doctest::Approx (-2.5));
+    REQUIRE (recipe.buses.size() == 1);
+    CHECK (recipe.buses[0].name == "Reverb");
+    CHECK (recipe.buses[0].returnGainDb.value() == doctest::Approx (-8.0));
+    REQUIRE (recipe.sends.size() == 1);
+    CHECK (recipe.sends[0].bus == "Reverb");
+    CHECK (recipe.sends[0].levelDb == doctest::Approx (-11.0));
+    CHECK (recipe.sends[0].enabled);
+
+    AudioEngine audioB (false);
+    Session sessionB (audioB);
+    REQUIRE (sessionB.createNew (dir.getChildFile ("B.tracktionedit")));
+    REQUIRE (sessionB.importAudioFile (dir.getChildFile ("a.wav")));
+    REQUIRE (sessionB.getNumAudioTracks() == 2);
+
+    rrs::PluginHost hostB (audioB.engine());
+    const auto outcome = rrs::mixrecipe::apply (sessionB, recipe, hostB);
+
+    for (auto& e : outcome.errors)
+        INFO (e.toStdString());
+
+    REQUIRE (outcome.ok);
+    CHECK (sessionB.getMasterGainDb() == doctest::Approx (-2.5f));
+    CHECK (sessionB.getTrackGainDb (1) == doctest::Approx (-6.0f));
+    CHECK (sessionB.getTrackPan (1) == doctest::Approx (-0.35f).epsilon (1.0e-3));
+    REQUIRE (sessionB.getNumCueMixes() == 1);
+    CHECK (sessionB.getCueMix (0).name == "Reverb");
+    CHECK (sessionB.getTrackGainDb (sessionB.getCueMix (0).returnTrackIndex)
+           == doctest::Approx (-8.0f));
+    CHECK (sessionB.isCueSendEnabled (1, 0));
+    CHECK (sessionB.getCueSendLevelDb (1, 0) == doctest::Approx (-11.0f).epsilon (0.5f));
+    CHECK (sessionB.getTrackBuiltinPlugins (1).size() == 1);
+    CHECK (sessionB.getMasterBuiltinPlugins().size() == 1);
+    CHECK (sessionB.getMasterBuiltinPlugins()[0].typeId == "compressor");
+
+    // Malformed file: exact field + reason, and nothing in the session changes.
+    rrs::mixrecipe::Recipe badRecipe;
+    juce::String typoError;
+    CHECK_FALSE (rrs::mixfile::parseMixJson (
+        R"({ "version": 1, "tracks": [ { "index": 1, "gain": -6 } ] })",
+        sessionB.getNumAudioTracks(), {}, badRecipe, typoError));
+    CHECK (typoError.contains ("unknown key"));
+    CHECK (typoError.contains ("gain"));
+    CHECK (sessionB.getTrackGainDb (1) == doctest::Approx (-6.0f));
+
+    sessionB.close();
+    dir.deleteRecursively();
+}
+
+//==============================================================================
+// P3 review fixes (B1/B2/M1/M3 + limit 16): transient bus-listen lifetime,
+// autosave temp version, cue-send undo gesture and the eager loudness insert.
+TEST_CASE ("bus listen cannot leak across New/Open and is lifted from the autosave temp version")
+{
+    auto dir = scratchDirectory ("bus-listen-lifecycle");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto fileA = dir.getChildFile ("A.tracktionedit");
+    const auto fileB = dir.getChildFile ("B.tracktionedit");
+    REQUIRE (session.createNew (fileA));
+    REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.3)));
+    REQUIRE (session.getNumAudioTracks() == 2);
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+    REQUIRE (session.save());
+
+    // B1: New while listening -> the new Edit has clean outputs and no stale
+    // saved-output restore list (a save of the new session must not write "(none)").
+    REQUIRE (session.setCueMixListening (0, true));
+    CHECK (session.getTrack (0)->getOutput().outputsToNone());
+    REQUIRE (session.createNew (fileB));
+    CHECK_FALSE (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == -1);
+    CHECK_FALSE (session.getTrack (0)->getOutput().outputsToNone());
+    CHECK (session.getTrack (0)->getOutput().usesDefaultAudioOut());
+    REQUIRE (session.save());
+    CHECK_FALSE (fileB.loadFileAsString().contains ("(none)"));
+
+    // B1: Open while listening -> same reset before the new Edit is loaded.
+    REQUIRE (session.open (fileA));
+    REQUIRE (session.getNumCueMixes() == 1);
+    REQUIRE (session.setCueMixListening (0, true));
+    REQUIRE (session.open (fileB));
+    CHECK_FALSE (session.isCueMixListening (0));
+    CHECK (session.getListeningCueMixIndex() == -1);
+    CHECK_FALSE (session.getTrack (0)->getOutput().outputsToNone());
+    CHECK (session.getTrack (0)->getOutput().usesDefaultAudioOut());
+
+    // B2: autosave temp version (the timer path) lifts bus-listen for the write
+    // and restores it afterwards; the .tmp_ edit carries the REAL routing.
+    REQUIRE (session.open (fileA));
+    REQUIRE (session.setCueMixListening (0, true));
+    CHECK (session.isCueMixListening (0));
+    REQUIRE (session.runAutosaveForTest());
+    const auto tempFile = paths::tempEditFileFor (session.getEditFile());
+    REQUIRE (tempFile.existsAsFile());
+    const auto tempText = tempFile.loadFileAsString();
+    CHECK_FALSE (tempText.contains ("(none)"));
+    CHECK (session.isCueMixListening (0));
+    CHECK (session.getTrack (0)->getOutput().outputsToNone());
+
+    session.clearCueMixListening();
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("bus sends: chip toggle is one undo step and a drag gesture is one undo step, keeps disabled sends off")
+{
+    auto dir = scratchDirectory ("bus-send-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("SendUndo.tracktionedit")));
+    REQUIRE (session.importAudioFile (writeSineWav (dir.getChildFile ("a.wav"), 48000.0, 0.3)));
+    const int track = session.getNumAudioTracks() - 1;
+    REQUIRE (session.createCueMix ("Bus 1") == 0);
+
+    REQUIRE (session.setCueSendEnabled (track, 0, true));
+    REQUIRE (session.setCueSendLevelDb (track, 0, -6.0f));
+    CHECK (session.getCueSendLevelDb (track, 0) == doctest::Approx (-6.0f).epsilon (0.5f));
+
+    // A drag is ONE gesture: many persist=false moves, ONE undo step restores -6.
+    session.beginCueSendGesture();
+    REQUIRE (session.setCueSendLevelDb (track, 0, -10.0f, false));
+    REQUIRE (session.setCueSendLevelDb (track, 0, -12.0f, false));
+    REQUIRE (session.setCueSendLevelDb (track, 0, -15.0f, false));
+    session.endCueSendGesture();
+    CHECK (session.getCueSendLevelDb (track, 0) == doctest::Approx (-15.0f).epsilon (0.5f));
+
+    REQUIRE (session.undo());
+    CHECK (session.getCueSendLevelDb (track, 0) == doctest::Approx (-6.0f).epsilon (0.5f));
+    CHECK (session.isCueSendEnabled (track, 0));
+    REQUIRE (session.redo());
+    CHECK (session.getCueSendLevelDb (track, 0) == doctest::Approx (-15.0f).epsilon (0.5f));
+
+    // Chip toggle: one transaction of its own.
+    REQUIRE (session.setCueSendEnabled (track, 0, false));
+    CHECK_FALSE (session.isCueSendEnabled (track, 0));
+    REQUIRE (session.undo());
+    CHECK (session.isCueSendEnabled (track, 0));
+
+    // Dragging the level of a DISABLED send keeps it disabled (enableIfDisabled=false).
+    REQUIRE (session.setCueSendEnabled (track, 0, false));
+    session.beginCueSendGesture();
+    REQUIRE (session.setCueSendLevelDb (track, 0, -20.0f, false, false));
+    session.endCueSendGesture();
+    CHECK_FALSE (session.isCueSendEnabled (track, 0));
+    CHECK (session.getCueSendLevelDb (track, 0) == doctest::Approx (-20.0f).epsilon (0.5f));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("master chain: loudness meter is inserted at open without undo and the budget holds 16 plugins")
+{
+    auto dir = scratchDirectory ("master-chain-budget");
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("Budget.tracktionedit")));
+
+    // Eager insert at open (limiter + loudness meter), NOT a lazy getter mutation.
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+    CHECK (session.getMasterLoudness().available);
+
+    // Undo/redo of a normal edit never removes or duplicates the meter.
+    juce::String error;
+    REQUIRE (session.insertMasterBuiltinPlugin ("reverb", error));
+    REQUIRE (session.undo());
+    CHECK (session.getMasterBuiltinPlugins().empty());
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+    REQUIRE (session.redo());
+    CHECK (session.getMasterBuiltinPlugins().size() == 1);
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+
+    REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+
+    // The raised master-chain budget (16) allows a real mastering chain: the
+    // protected system inserts (limiter, level meter, loudness meter) count
+    // towards it, the remaining slots are user plugins.
+    const int baseMasterSize = session.getEdit()->getMasterPluginList().size();
+    const int userSlots = 16 - baseMasterSize;
+    REQUIRE (userSlots > 0);
+
+    for (int i = 0; i < userSlots; ++i)
+    {
+        REQUIRE (session.insertMasterBuiltinPlugin ("eq", error));
+        INFO ("insert #" << i << " error: " << error.toStdString());
+    }
+
+    CHECK (session.getMasterBuiltinPlugins().size() == userSlots);
+    CHECK (session.getEdit()->getMasterPluginList().size() == 16);
+    CHECK (masterListCountType (session, rrs::MonitorLimiterPlugin::xmlTypeName) == 1);
+    CHECK (masterListCountType (session, rrs::LoudnessMeterPlugin::xmlTypeName) == 1);
+    error.clear();
+    CHECK_FALSE (session.insertMasterBuiltinPlugin ("eq", error));
+    CHECK (error.isNotEmpty());
+    CHECK (session.getMasterBuiltinPlugins().size() == userSlots);
+    CHECK (session.getEdit()->getMasterPluginList().size() == 16);
 
     session.close();
     dir.deleteRecursively();

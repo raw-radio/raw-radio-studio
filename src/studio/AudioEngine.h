@@ -55,6 +55,18 @@ namespace rrs
             session without patching the engine. */
         tracktion::Plugin::Ptr createCustomPlugin (tracktion::PluginCreationInfo) override;
 
+        /** The engine default allows only 4 master plugins; two of those slots are
+            our protected system inserts (the monitor limiter and the master level
+            meter) plus the live loudness meter, leaving one user slot. Raise the
+            master-chain budget so a mastering chain (built-in + external) fits
+            (P3-2 / FR-MM-8). */
+        tracktion::EditLimits getEditLimits() override
+        {
+            auto limits = tracktion::EditLimits{};
+            limits.maxNumMasterPlugins = 16;
+            return limits;
+        }
+
     private:
         bool audioDevicesEnabled = true;
         juce::File recordingsDirectory;

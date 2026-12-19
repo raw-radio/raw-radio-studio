@@ -61,6 +61,8 @@
 #include "ui/IconCache.h"
 #include "ui/MeterBallistics.h"
 #include "ui/MixerLayout.h"
+#include "ui/BusModel.h"
+#include "ui/MasterMeterModel.h"
 #include "ui/TrackLaneLayout.h"
 #include "ui/SidebarLayout.h"
 #include "studio/MeterCache.h"
@@ -71,6 +73,8 @@
 #include "ui/InputMenuModel.h"
 #include "ui/UiText.h"
 #include "ui/UiLanguage.h"
+#include "ui/MixFileModel.h"
+#include "ui/SceneBadgeModel.h"
 
 #include <vector>
 #include <array>
@@ -10847,6 +10851,25 @@ TEST_CASE ("fx window: action rules, picker titles and state machine")
 
     CHECK (pickerTitle (Source::Track, 2, "Vocal", "") == "Add plugin - TRK 3 Vocal");
     CHECK (pickerTitle (Source::Clip, 2, "Vocal", "vocal") == "Add plugin - Clip \"vocal\"");
+    CHECK (pickerTitle (Source::Master, -1, "", "") == "Add plugin - Master");
+    CHECK (masterTitle() == "FX - Master");
+    CHECK (sourceHint (Source::Master, -1).contains ("master bus"));
+    CHECK (chainCaption (Source::Master, 3) == "Chain (3)");
+    CHECK (emptyChainTitle (Source::Master).contains ("master bus"));
+
+    // Master source works without a track and has its own picker target.
+    PanelInputs masterIn;
+    masterIn.hasSession = true;
+    masterIn.source = Source::Master;
+    CHECK (decidePanelState (masterIn) == PanelState::EmptyChain);
+    masterIn.hasSelection = true;
+    masterIn.selectedBuiltin = true;
+    CHECK (decidePanelState (masterIn) == PanelState::Builtin);
+
+    const auto masterTarget = makePickerTarget (Source::Master, -1, {}, -1, {}, {});
+    CHECK (masterTarget.valid);
+    CHECK (masterTarget.title == "Add plugin - Master");
+    CHECK (pickerTargetError (masterTarget, true, 0, -1, false).isEmpty());
     CHECK (pickerEmptyText().contains ("No known plugins yet"));
     CHECK (pickerItemLabel ("Dragonfly", "Hall", "VST3") == "Dragonfly / Hall  (VST3)");
 
@@ -11279,11 +11302,12 @@ TEST_CASE ("fx window: title row reserves the control strip on the right (no ove
     CHECK_FALSE (trackLayout.clipControlsVisible);
     CHECK (clipLayout.clipControlsVisible);
 
-    // Exact geometry inside the right strip, in order: Track, Clip, clipBox, counter.
+    // Exact geometry inside the right strip, in order: Track, Clip, Master, clipBox, counter.
     CHECK (trackLayout.trackChip.getX() == titleArea.getRight() - titleRightStripWidth);
     CHECK (trackLayout.trackChip.getWidth() == titleChipWidth);
     CHECK (trackLayout.clipChip.getX() == trackLayout.trackChip.getRight() + titleChipGap);
-    CHECK (trackLayout.clipBox.getX() == trackLayout.clipChip.getRight() + titleControlGap);
+    CHECK (trackLayout.masterChip.getX() == trackLayout.clipChip.getRight() + titleChipGap);
+    CHECK (trackLayout.clipBox.getX() == trackLayout.masterChip.getRight() + titleControlGap);
     CHECK (trackLayout.clipBox.getWidth() == titleClipBoxWidth);
     CHECK (trackLayout.counter.getX() == trackLayout.clipBox.getRight() + titleControlGap);
     CHECK (trackLayout.counter.getRight() == titleArea.getRight());
@@ -11292,6 +11316,7 @@ TEST_CASE ("fx window: title row reserves the control strip on the right (no ove
     // Every control sits inside the title row and inside the row's bounds.
     CHECK (titleArea.contains (trackLayout.trackChip));
     CHECK (titleArea.contains (trackLayout.clipChip));
+    CHECK (titleArea.contains (trackLayout.masterChip));
     CHECK (titleArea.contains (trackLayout.clipBox));
     CHECK (titleArea.contains (trackLayout.counter));
 
@@ -11674,4 +11699,201 @@ TEST_CASE ("ui text: brand fonts have Cyrillic glyphs for RU keys")
                 CHECK (false);
             }
     }
+}
+
+TEST_CASE ("bus model: send levels, labels and strip send-row geometry (A3/P3-1)")
+{
+    using namespace rrs::busmodel;
+
+    CHECK (clampSendDb (-200.0f) == doctest::Approx (-100.0f));
+    CHECK (clampSendDb (99.0f) == doctest::Approx (12.0f));
+    CHECK (clampSendDb (std::numeric_limits<float>::quiet_NaN()) == doctest::Approx (-100.0f));
+    CHECK (sendDbText (-100.0f) == "-inf");
+    CHECK (sendDbText (-7.5f) == "-7.5");
+
+    // Position <-> dB round-trips inside the fader travel and bottoms out to the
+    // off detent (-100 dB).
+    CHECK (sendDbToPos (-100.0f) == doctest::Approx (0.0f));
+    CHECK (sendPosToDb (0.0f) == doctest::Approx (-100.0f));
+    CHECK (sendDbToPos (0.0f) == doctest::Approx (fader::level.unityPos()).epsilon (1.0e-4f));
+
+    for (float db : { -30.0f, -20.0f, -12.0f, -6.0f, 0.0f, 4.0f })
+    {
+        const float pos = sendDbToPos (db);
+        CHECK (pos >= 0.0f);
+        CHECK (pos <= 1.0f);
+        CHECK (sendPosToDb (pos) == doctest::Approx (db).epsilon (1.0e-3f));
+    }
+
+    // One row: chip | bar | value never overlap and stay inside the row.
+    const SendRowLayout layout = layoutSendRow ({ 10, 20, 64, sendRowHeight });
+    CHECK (layout.chip.getRight() <= layout.bar.getX());
+    CHECK (layout.bar.getRight() <= layout.value.getX());
+    CHECK (layout.row.contains (layout.chip));
+    CHECK (layout.row.contains (layout.bar));
+    CHECK (layout.row.contains (layout.value));
+    CHECK (layout.bar.getWidth() > 0);
+
+    // Stacks up to `maxSendRows` and consumes its rows from the top.
+    juce::Rectangle<int> area (0, 0, 64, 100);
+    const auto rows = layoutSendRows (area, 5);
+    CHECK ((int) rows.size() == maxSendRows);
+
+    for (size_t i = 1; i < rows.size(); ++i)
+        CHECK (rows[i].row.getY() >= rows[i - 1].row.getBottom() + sendRowGap - 1);
+
+    CHECK (area.getY() == maxSendRows * (sendRowHeight + sendRowGap));
+
+    // Labels go through the EN/RU catalog (placeholders match).
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (defaultBusName (2) == "Bus 2");
+    CHECK (defaultBusName (5) == "Bus 5");
+    CHECK (busCountText (3) == "Buses: 3");
+    CHECK (listenButtonText (false) == "Listen");
+    CHECK (listenButtonText (true) == "Stop");
+    CHECK (sendChipText (1) == "S1");
+    CHECK (sendTooltip ("mic", "Bus 1").contains ("mic"));
+    CHECK (sendTooltip ("mic", "Bus 1").contains ("Bus 1"));
+    CHECK (listenStatusText ("Bus 1", true).contains ("Bus 1"));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (defaultBusName (2) == "Bus 2");
+}
+
+TEST_CASE ("master meter model: LUFS / true-peak / GR formatting never lies (P3-2)")
+{
+    using namespace rrs::mastermeter;
+
+    CHECK (formatLufs (-14.23f, true) == "-14.2");
+    CHECK (formatLufs (-100.0f, false) == "--.-");
+    CHECK (formatLufs (-100.0f, true) == "--.-");
+    CHECK (formatLufs (std::numeric_limits<float>::quiet_NaN(), true) == "--.-");
+
+    CHECK (formatTruePeak (-1.06f, true) == "-1.1");
+    CHECK (formatTruePeak (-100.0f, true) == "-inf");
+    CHECK (formatTruePeak (-100.0f, false) == "--.-");
+    CHECK_FALSE (truePeakReadingValid (true, false, -100.0f));
+    CHECK (formatTruePeak (-100.0f, truePeakReadingValid (true, false, -100.0f)) == "--.-");
+    CHECK (truePeakReadingValid (true, false, -20.0f));
+    CHECK (truePeakReadingValid (true, true, -100.0f));
+    CHECK_FALSE (truePeakReadingValid (false, true, -20.0f));
+    CHECK (formatTruePeak (std::numeric_limits<float>::infinity(), true) == "--.-");
+
+    CHECK (formatGainReduction (0.0f) == "0.0");
+    CHECK (formatGainReduction (3.42f) == "3.4");
+    CHECK (formatGainReduction (-2.0f) == "0.0");
+    CHECK (formatGainReduction (std::numeric_limits<float>::quiet_NaN()) == "0.0");
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (line (TextKey::Master_MeterIntegrated, "-14.2") == "LUFS-I -14.2");
+    CHECK (line (TextKey::Master_MeterGr, "0.0") == "GR 0.0");
+    CHECK (line (TextKey::Master_MeterTruePeak, "-inf") == "TP -inf");
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (formatLufs (-14.2f, true) == "-14.2");
+    CHECK (line (TextKey::Master_MeterGr, "0.0").contains ("GR"));
+}
+
+TEST_CASE ("mix file model: strict parse errors, json extension and status strings (P3-3)")
+{
+    using namespace rrs::mixfile;
+
+    const auto withExt = withJsonExtension (juce::File ("/tmp/mymix"));
+    CHECK (withExt.getFileName() == "mymix.json");
+    CHECK (withJsonExtension (juce::File ("/tmp/mymix.json")).getFileName() == "mymix.json");
+
+    rrs::mixrecipe::Recipe parsed;
+    juce::String error;
+    REQUIRE (parseMixJson (R"({ "version": 1, "masterGainDb": -3.0,
+                                   "tracks": [ { "index": 1, "gainDb": -6.0 } ] })",
+                           2, {}, parsed, error));
+    CHECK (error.isEmpty());
+    CHECK (parsed.masterGainDb.has_value());
+    CHECK (*parsed.masterGainDb == doctest::Approx (-3.0));
+    REQUIRE (parsed.tracks.size() == 1);
+    CHECK (parsed.tracks[0].index == 1);
+    CHECK (parsed.tracks[0].gainDb.value() == doctest::Approx (-6.0));
+
+    // Field + reason errors (same strict parser as the CLI), no partial output.
+    rrs::mixrecipe::Recipe untouched;
+    untouched.version = 99;
+    error.clear();
+    CHECK_FALSE (parseMixJson (R"({ "version": 1, "tracks": [ { "index": 1, "gain": 0 } ] })",
+                               2, {}, untouched, error));
+    CHECK (error.contains ("unknown key"));
+    CHECK (error.contains ("gain"));
+    CHECK (untouched.version == 99);
+
+    CHECK_FALSE (parseMixJson ("not json", 2, {}, untouched, error));
+    CHECK (error.isNotEmpty());
+
+    // 1-based track range is enforced.
+    CHECK_FALSE (parseMixJson (R"({ "version": 1, "tracks": [ { "index": 3 } ] })",
+                               2, {}, untouched, error));
+    CHECK (error.contains ("outside 1 .. 2"));
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (saveItem().contains ("mix.json"));
+    CHECK (loadItem().contains ("mix.json"));
+    CHECK (savedStatus ("/tmp/mix.json").contains ("/tmp/mix.json"));
+    CHECK (parseErrorStatus ("mix.json", "tracks[0].index: outside 1 .. 2")
+           .contains ("tracks[0].index"));
+    CHECK (confirmBody ("mix.json").contains ("mix.json"));
+
+    const auto applied = appliedStatus (2, 1, 3, 4);
+    CHECK (applied.contains ("2"));
+    CHECK (applied.contains ("1"));
+    CHECK (applied.contains ("3"));
+    CHECK (applied.contains ("4"));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (saveItem().contains ("mix.json"));
+}
+
+TEST_CASE ("scene badge model: presence decides added/other/missing labels (P3-4)")
+{
+    using namespace rrs::scenebadge;
+
+    Presence p;
+    CHECK (decide (p) == Kind::none);
+    p.addedWhileSceneActive = true;
+    CHECK (decide (p) == Kind::addedByThisScene);
+    p = {};
+    p.inCurrentScene = false;
+    CHECK (decide (p) == Kind::missingInScene);
+    p.inAnotherScene = true;
+    CHECK (decide (p) == Kind::onlyInAnotherScene);
+    p.inCurrentScene = true;
+    CHECK (decide (p) == Kind::none);
+
+    const ScopedUiLanguage en (UiLanguage::En);
+    CHECK (label (Kind::none).isEmpty());
+    CHECK (label (Kind::addedByThisScene) == "this scene");
+    CHECK (label (Kind::onlyInAnotherScene) == "other scene");
+    CHECK (label (Kind::missingInScene) == "missing in scene");
+
+    rrs::mixrecipe::Recipe recipe;
+    recipe.version = 3;
+    recipe.pluginsExact = true;
+    rrs::mixrecipe::PluginRef eq;
+    eq.builtin = "eq";
+    recipe.plugins.push_back ({ 2, eq });
+    rrs::mixrecipe::PluginRef ext;
+    ext.vendor = "RAW Radio";
+    ext.name = "Hall";
+    recipe.masterPlugins.push_back (ext);
+    rrs::mixrecipe::PluginRef clip;
+    clip.builtin = "lowpass";
+    recipe.clipPlugins.push_back ({ 1, "clip-1", clip });
+
+    using S = rrs::plugintransfer::ScopeAddress;
+    CHECK (recipeHasBuiltin (recipe, S::forTrack (2), "eq"));
+    CHECK_FALSE (recipeHasBuiltin (recipe, S::forTrack (1), "eq"));
+    CHECK (recipeHasExternal (recipe, S::forMaster(), "RAW Radio", "Hall"));
+    CHECK_FALSE (recipeHasBuiltin (recipe, S::forMaster(), "eq"));
+    CHECK (recipeHasBuiltin (recipe, S::forClip (1, "clip-1"), "lowpass"));
+    CHECK_FALSE (recipeHasBuiltin (recipe, S::forClip (1, "other"), "lowpass"));
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+    CHECK (label (Kind::addedByThisScene) == uiText (TextKey::Fx_SceneBadgeAdded, UiLanguage::Ru));
 }

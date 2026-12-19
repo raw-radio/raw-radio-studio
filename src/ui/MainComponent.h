@@ -124,6 +124,10 @@ namespace rrs
         void saveSessionAs();
         void importAudioFile();
         void exportSession();
+        /** P3-3 (A5): mix.json Save/Load through MixRecipe v3 + MixRecipeApply. */
+        void showMixFileMenu();
+        void saveMixFile();
+        void loadMixFile();
         void exportRegion();
         void exportStems();
         void exportStemsTo (const std::vector<int>& selectedTracks);
@@ -301,6 +305,7 @@ namespace rrs
             bug fix). `trackIndex` out of range clears the selection. */
         void selectTrack (int trackIndex);
         void openFxPanel (int trackIndex);
+        void openMasterFxPanel();
         Session::ClipInfo clipInfoFor (int trackIndex, int clipIndex) const;
         juce::Rectangle<int> clipRectFor (int trackIndex, const Session::ClipInfo&) const;
         /** Returns the topmost clip at `position` in `lane`, or -1. */
@@ -437,6 +442,7 @@ namespace rrs
         BrandButton clearRegionButton { tr (TextKey::Main_BtnClearRegion) };
         BrandButton stemsButton { tr (TextKey::Main_BtnExportStems) };
         BrandButton pluginsButton { tr (TextKey::Main_BtnPlugins) };
+        BrandButton mixFileButton { tr (TextKey::Main_BtnMixFile), BrandButton::Style::Secondary };
         BrandButton routingButton { tr (TextKey::Main_BtnRouting) };
         BrandButton fxButton { "FX" };
         BrandButton markupButton { tr (TextKey::Main_BtnMarkup) };
