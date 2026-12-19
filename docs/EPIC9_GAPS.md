@@ -2113,9 +2113,10 @@ duplicated logic in `planPlugin`; all documented here.
 > - nits: `trackIndex <= 0` overflow guard, stale comments, `notifyChanged` asymmetry.
 >
 > **Delivery / acceptance:** merged `76cbf02`; gate 2 green on `0f4b37d` (Release 12/12 `334.23 s`,
-> ASan 12/12 `384.92 s`); acceptance per `MANUAL_TEST_C4.md` §3a; P3 dmg build/install — after
-> devops (pending). Open follow-ups above are **not** blockers of delivery (review `approve with
-> comments` on `0f4b37d`; HANDOFF §7.13).
+> ASan 12/12 `384.92 s`); acceptance per `MANUAL_TEST_C4.md` §3a; P3 dmg/install — **done by
+> devops (2026-12-19)**: installed P3 (`76cbf02`) + concert-prep (`4f71621`) — dmg `da877660…`,
+> binary `1538df7d…`, `installed — awaiting owner acceptance`. Open follow-ups above are **not**
+> blockers of delivery (review `approve with comments` on `0f4b37d`; HANDOFF §7.13).
 
 ### 5.4w Concert-prep (Open + faders + mono VU) — **delivered (merge `4f71621`, 2026-12-19)**; stereo spread/width + plugins — backlog (owner decision 2026-12-19)
 
@@ -2140,8 +2141,9 @@ duplicated logic in `planPlugin`; all documented here.
 > (mono VU — defect closed) — all **delivered** in `main`; both P3-3/P3-4 UI (`76cbf02`) and
 > concert-prep (`4f71621`) are in `main`. Manual checklist —
 > [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). The concert
-> `~/concerts/concert-2026-12-12` and its `studio/` are not touched. **Dmg/install (devops,
-> 2026-12-19) — DONE:** Release build `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build
+> `~/concerts/concert-2026-12-12` and its `studio/` are not touched. **Later installed in a newer
+> build (`061a89e`: dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance).**
+> **Dmg/install (devops, 2026-12-19) — DONE:** Release build `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build
 > 241 s, ccache 411/784 = 52.42 %), `--version` `raw-radio-studio 0.1.3 (JUCE 9.0.3, Tracktion
 > Engine 3.5.0)`, Info.plist 0.1.3; **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` —
 > **14 921 825 B**, mtime **2026-12-19 14:14:51 MSK**, sha256
@@ -2220,6 +2222,106 @@ duplicated logic in `planPlugin`; all documented here.
   Haas/widener; split+clip plugins broke `--verify`/`remap` before (P1-1 multi-clip partly closed
   it, but a concert session is one clip per channel, tracks = channels — do not promise). Plan —
   [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §5.5; guide — [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
+
+### 5.4x Concert retake + collapsible Inputs/Tracks panel — **delivered (merge `061a89e`, 2026-12-19)**
+
+> **Status (2026-12-19): delivered in `main`.** Branch **`feat/concert-retake-collapse`**,
+> commit **`be13c87`** (`feat: collapsible Inputs/Tracks panel and concert retake confirmation`),
+> based on `main` **`f616862`** → **merged `061a89e`** (`merge: concert retake confirmation and
+> collapsible Inputs/Tracks panel`, `--no-ff --signoff`). **Review:** `approve with comments` on
+> `be13c87` (no blockers) → merge after gate 2. **Gate 2 on `be13c87`:** Release **12/12**
+> (`350.12 s`), ASan **12/12** (`397.84 s`) on the 105 box. Requirements: **FR-CAP-29** (retake)
+> and **FR-MX-10** (collapsible panel) — **delivered**; `STUDIO_SPEC.md` 1.19.0 (rows in §3.10.8 /
+> §3.11.1; delivery note in changelog). **Dmg/install of the new build — DONE (devops, 2026-12-19):**
+> incremental mac build `scripts/local-macos-build.sh --jobs 4` (48 steps, configure 7 s, build
+> 11 s, total 19 s; ctest not run — gate 2 on `be13c87` already green), `--version` 0.1.3,
+> Info.plist 0.1.3; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 932 721 B**, mtime
+> **2026-12-19 15:46:47 MSK**, sha256
+> `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a` (`hdiutil verify` VALID);
+> binary `4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15` (30.7M, `--version`
+> 0.1.3, quarantine removed, volume unmounted, GUI not launched) — **installed — awaiting owner
+> acceptance**; rollback `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/`
+> = prior installed P3+concert-prep build (binary `1538df7d…`). Installed build has P3-3/P3-4 UI,
+> concert-prep and retake/collapse — all three dmg/install **DONE**.
+> New EN/RU keys: `Concert_RetakeTitle` (`Start recording again?` / `Начать запись заново?`),
+> `Concert_RetakeBody` (`Old clips will be overwritten.` / `Старые клипы будут перезаписаны.`),
+> `Inputs_CollapseTip` (`Collapse the Inputs/Tracks panel` / `Свернуть панель входов/треков`),
+> `Inputs_ExpandTip` (`Expand the Inputs/Tracks panel` / `Развернуть панель входов/треков`).
+> Manual checklist — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) §3a.
+>
+> **Local numbers (author, `be13c87`, `[прогон]`):** macOS fast-set **3/3**,
+> `check_ui_ascii.py src --i18n` OK, `add_test = 12`; unit `Inputs/Tracks bottom-panel height:
+> expanded rules and collapsed header strip`, `ui text: concert retake and inputs collapse
+> strings`; targeted integration on the 105 box — `concert retake*` **2 passed / 89 assertions**,
+> `Inputs/Tracks panel: manual collapse*` **1 passed / 13 assertions** (Mac fast-set 3/3).
+> **Review:** `approve with comments` on `be13c87` (no blockers). **Gate 2 on `be13c87`:** Release
+> **12/12** (`350.12 s`) + ASan **12/12** (`397.84 s`). **Merge `061a89e`.** Manual checklist —
+> [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) §3a.
+
+- **P3.6a — Concert retake (FR-CAP-29), delivered.** In a concert session with a
+  **finalized** take (`isConcertRecordingSession()` + `hasConcertTake()` = `concertTakeFinalized`)
+  the transport **Record** button or the **`R`** hotkey asks for explicit confirmation
+  (`juce::AlertWindow::showOkCancelBox`, `SafePointer`): `Concert_RetakeTitle` / `Concert_RetakeBody`
+  with `Common_Ok` / `Common_Cancel`. **Cancel** changes nothing. **OK** → `MainComponent::
+  retakeConcertTake()` → `Session::retakeConcertRecording(error)`: **all preflights run before any
+  old file is touched** (active input device with ≥1 channel, stored normalized `concertRequest`
+  → `ConcertSessionPlan::fromRequest`, `checkFreeSpace`, device channel count for the plan,
+  `root.hasWriteAccess()`) — a refusal leaves the finished take intact; then stop +
+  `endConcertRecording()`, removes **only the take's own artifacts** (`record.json`,
+  `journal.jsonl`, the planned `audiofiles/NN_<role>.wav`, `audiofiles/.take/`; foreign/unknown
+  files kept — verified by test), rebuilds the session via `beginConcertRecording(storedRequest)`
+  (new Edit, no clips, cursor 0, tracks/roles/arming/console monitoring, fresh
+  `record.json`/`journal.jsonl`, `concertTakeFinalized=false`), and rolls through the shared
+  `startConcertTakeWhenReady(false)` (poll 150 × 200 ms → `session.record()` → `Main_RecordingConcert`;
+  timeout `Main_TakeNotStarted` + error). `requestRecord()` (Record button + `R`) keeps the
+  prepared-but-not-finalized (`Open`) path and leaves ordinary studio sessions untouched (new
+  takes from the cursor, no dialog); deleting clips does not trigger a retake. The background
+  hash pass (`ConcertRecording.cpp`) checks the current `record.json` `sessionId` before writing
+  so a stale pass cannot overwrite a retaken take. While recording, Stop works as before.
+- **P3.6b — Collapsible Inputs/Tracks panel (FR-MX-10), delivered.**
+  `InputsTracksPanel` header chevron (`CollapseButton`, tooltips `Inputs_CollapseTip` /
+  `Inputs_ExpandTip`); collapsed shows only the **30 px** header strip (`inputpanel::
+  collapsedPanelHeight`; pure rule `inputpanel::inputsPanelHeight(collapsed, preferred, bottom,
+  concert)` in `src/studio/InputTrackLayout.h`: expanded concert `min(preferred, max(80,
+  bottom/2))`, studio `min(preferred, max(80, bottom − 120))`; collapsed = 30 px with no extra
+  8 px reserve). Controls and both lists hidden, the 20 Hz timer skips row updates (header only);
+  `ui.inputsCollapsed` (app `PropertiesFile`, default `false`) persisted/applied in
+  `MainComponent`, `onCollapsedChanged` → relayout + persist; works in both concert and studio
+  modes (whenever Inputs/Tracks is shown — the `Inputs` tab).
+- **Tests (new, delivered):** unit — `Inputs/Tracks bottom-panel height: expanded rules and
+  collapsed header strip`, `ui text: concert retake and inputs collapse strings`; integration —
+  `Inputs/Tracks panel: manual collapse hides the lists and notifies`, `concert retake: replaces
+  the finalized take in the same folder and keeps foreign files`, `concert retake: device loss
+  refusal keeps the finalized take intact`.
+- **Open follow-ups (review `approve with comments` on `be13c87`; no blockers):**
+  - `startConcertTakeWhenReady` does **not** check `session.isRecording()` before
+    `session.record()` — a double Record after retake within the 200-ms window before the tick
+    can call `record()` twice (cheap guard: `if (session.isRecording()) return;`);
+  - `ConcertRecording.cpp` hash-pass: a narrow TOCTOU window between the `sessionId` check and
+    the atomic `record.json` write (follow-up: mutex / join the hash-pass on retake);
+  - the `Session.h` comment «On any failure … old take/files stay untouched» holds only for the
+    preflights (after `endConcertRecording()` the phase is irreversible) — reword;
+  - `InputsTracksPanel`: hide `addInputButton`/`addTrackButton` explicitly in
+    `applyCollapsedVisibility` (currently hidden via the viewports);
+  - test gaps: the hash-pass `sessionId` guard is not covered by a test (`synchronousHashes=false`
+    + a stale pass); `MainComponent` `AlertWindow`/`requestRecord` are not covered by an automated
+    test (manual check);
+  - nit: `Concert_RetakeBody` EN `Old clips will be overwritten.` — in fact the take's files are
+    deleted/replaced (wording; owner decision to keep);
+  - markers of the old take in `studio/notes.json` are overwritten with the new Edit's empty set
+    — expected when replacing a take;
+  - disk-guard shortage (`checkFreeSpace`) is validated before deletion but **not simulated** in
+    an integration test (device-loss refusal is covered);
+  - a rare file-deletion failure after `endConcertRecording` leaves the session non-concert
+    (disk / write access are pre-checked);
+  - the real `AlertWindow` is not automated in headless — manual check (incl. Enter/Esc);
+  - `ui.inputsCollapsed` must stay out of the project/Edit.
+- **Next:** **owner acceptance** of the installed build (`061a89e`; dmg `134cceae…`, binary
+  `4ce12769…`, installed — awaiting owner acceptance); dmg/install **DONE** (devops, 2026-12-19) (`MANUAL_TEST_CONCERT_PREP.md` §3a + base,
+  `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`,
+  (`MANUAL_TEST_FX_WINDOWS.md`) → **P2** → **P4** → **P5** → **P0.5b** → пакет **R** → **агент**;
+  **фикс macOS-раннера — после концерта отдельной строкой**; open follow-ups above — отдельной
+  строкой.
 
 ### 5.5 R5 — automation (fader + pan)
 

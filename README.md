@@ -67,12 +67,36 @@ service (finished recordings are uploaded by hand, outside the app).
 > accepted yet). Rollback: prior installed build at
 > `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T111459Z/` — its
 > actual binary sha256 is `6d22210f7d25a79517e17b240391deb29383dfd9ada3ef849b6cc8ebb053cef1` (a
-> discrepancy with the previously documented `9ba8bdde…`, recorded as fact). After owner
-> acceptance: P2 → P4 → **P5** (backlog):
-> stereo spread / width (Haas / doubler / widener) for any source — track/instrument, group/bus,
-> bus-return, master — plus **own plugins developed as separate plugin projects** (hosted like
-> third-party plugins, never bundled; owner decision 2026-12-19, FR-MM-17 / D34, NG9 clarified,
-> ADR 0006 planned) → P0.5b → package R → agent.
+> discrepancy with the previously documented `9ba8bdde…`, recorded as fact). **Delivered
+> (`061a89e`) and installed (devops, 2026-12-19):** branch **`feat/concert-retake-collapse`** @
+> **`be13c87`** (from `main` `f616862`) — **concert retake** (FR-CAP-29: Record / `R` on a
+> finalized concert take asks `Start recording again?` / `Old clips will be overwritten.`; OK
+> runs all preflights before deleting, replaces the take's own files in the same folder — foreign
+> files kept — rebuilds the session with no clips at cursor 0 and rolls; `Open` and ordinary
+> studio sessions unchanged) and the **collapsible Inputs/Tracks panel** (FR-MX-10: header
+> chevron, 30 px header strip, `ui.inputsCollapsed`; studio and concert modes): review
+> **`approve with comments` on `be13c87`** (no blockers; open follow-ups — `EPIC9_GAPS.md` §5.4x),
+> gate 2 on `be13c87`: Release 12/12 `350.12 s`, ASan 12/12 `397.84 s`; merged **`061a89e`**.
+> Local author facts — fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; targeted
+> integration on 105: `concert retake*` 2 passed / 89 assertions, `Inputs/Tracks panel: manual
+> collapse*` 1 passed / 13 assertions. **The installed build is now `061a89e`** (incremental mac
+> build, 48 steps, configure 7 s, build 11 s, total 19 s; **dmg**
+> `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 932 721 B**, mtime **2026-12-19 15:46:47
+> MSK**, sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a`, `hdiutil
+> verify` VALID; **binary** `4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15`,
+> 30.7M, `--version` 0.1.3, quarantine removed, volume unmounted, GUI not launched — **installed
+> — awaiting owner acceptance**; rollback:
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/` — prior
+> P3+concert-prep binary `1538df7d…`). The installed build has P3-3/P3-4 UI, concert-prep and
+> retake/collapse. Next: owner acceptance (`MANUAL_TEST_CONCERT_PREP.md` §3a + base,
+> `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`,
+> `MANUAL_TEST_FX_WINDOWS.md`); after acceptance: P2 → P4 → **P5** (backlog): stereo spread /
+> width (Haas / doubler / widener) for any source — track/instrument, group/bus, bus-return,
+> master — plus **own plugins developed as separate plugin projects** (hosted like third-party
+> plugins, never bundled; owner decision 2026-12-19, FR-MM-17 / D34, NG9 clarified, ADR 0006
+> planned) → P0.5b → package R → agent; the macOS runner fix — after the concert as a separate
+> line; P3-3/P3-4 UI, concert-prep and retake/collapse open follow-ups stay open (`EPIC9_GAPS.md`
+> §5.4v / §5.4w / §5.4x).
 
 > **Status: pre-alpha (v0.1.3).** Epics 0–5 are **delivered**: capture/monitor/export,
 > multitrack device-agnostic I/O with software cue mixes, a mixer with routing and

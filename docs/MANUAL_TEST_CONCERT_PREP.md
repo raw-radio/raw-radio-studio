@@ -8,7 +8,15 @@
 `src/studio/Session.cpp` (`beginConcertRecording`, `record`, `endConcertRecording`),
 `src/studio/ConcertRecording.cpp` (`finalize`, `classifyForFinalize`, `planned`).
 
-> **Статус: доставлено в `main` — merge `4f71621`** (`merge: concert-prep — concert session
+> **Доставлено (`061a89e`) и установлено (devops 2026-12-19):** пакет **concert-retake-collapse**
+> (`be13c87`: FR-CAP-29 retake, FR-MX-10 сворачивание Inputs/Tracks) — см. **§3a**; в
+> установленной сборке `4ce12769…` (dmg `134cceae…`, 14 932 721 B, mtime 2026-12-19 15:46:47 MSK) —
+> **installed — awaiting owner acceptance**. **Последняя установленная сборка — `061a89e`**
+> (инкрементальная мак-сборка: 48 шагов, configure 7 s, build 11 s, total 19 s; dmg `134cceae…`,
+> бинарь `4ce12769…`, 30.7M, `--version` 0.1.3; rollback `…20261219T124659Z/` = бинарь
+> `1538df7d…`); блок «Установлено devops 2026-12-19 (P3+concert-prep)» ниже — история.
+>
+> **Статус base-пакета: доставлено в `main` — merge `4f71621`** (`merge: concert-prep — concert session
 > Open, 0.1 dB faders, mono input meters`; `--no-ff --signoff`), ветка `feat/concert-prep` от
 > `76cbf02`: `d390741` + фикс `2caa5d0` (`fix(studio): keep prepared Open session on device
 > loss; wheel/save edge cases`). Ревью: `approve with comments` на `d390741` (Major
@@ -132,6 +140,123 @@ volume-кривой для проверки.
 - [ ] **`InputsTracksPanel`:** одна полоса на строку входа.
 - [ ] **Регресс:** живые входы при записи/арме, peak hold/clip, `mixer meter: mono input strips
       paint one column, stereo and master two` (unit) зелёный.
+
+---
+
+## 3a. Пакет concert-retake-collapse: retake финализированного тейка и сворачивание Inputs/Tracks (**доставлено merge `061a89e`, установлено devops 2026-12-19**)
+
+> **Статус:** **доставлено** merge `061a89e` (ветка `feat/concert-retake-collapse`, `be13c87`, от
+> `main` `f616862`; ревью `approve with comments` на `be13c87`, блокеров нет; гейт 2 на
+> `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`). **Установлено devops 2026-12-19**
+> (dmg `134cceae…`, 14 932 721 B, mtime 15:46:47 MSK; бинарь `4ce12769…`, 30.7M, `--version`
+> 0.1.3; `installed — awaiting owner acceptance`) — изменения есть в установленной сборке.
+> **FR-CAP-29** (retake), **FR-MX-10** (сворачивание панели); новые ключи
+> EN/RU: `Concert_RetakeTitle` (`Start recording again?` / `Начать запись заново?`),
+> `Concert_RetakeBody` (`Old clips will be overwritten.` / `Старые клипы будут перезаписаны.`),
+> `Inputs_CollapseTip` (`Collapse the Inputs/Tracks panel` / `Свернуть панель входов/треков`),
+> `Inputs_ExpandTip` (`Expand the Inputs/Tracks panel` / `Развернуть панель входов/треков`).
+> Код: `src/studio/Session.cpp` (`retakeConcertRecording`), `src/studio/ConcertRecording.cpp`
+> (sessionId-guard hash-pass), `src/ui/MainComponent.{h,cpp}` (`requestRecord`,
+> `retakeConcertTake`, `startConcertTakeWhenReady`), `src/ui/InputsTracksPanel.{h,cpp}`,
+> `src/studio/InputTrackLayout.h` (`inputsPanelHeight`, `collapsedPanelHeight = 30`).
+
+### 3a.1. Retake концертного тейка (FR-CAP-29)
+
+**Подготовка:** концертная сессия в `$TMPDIR/raw-radio-concert-prep/` с **финализированным**
+тейком (записали и остановили); в папке сессии рядом лежит посторонний файл-«свидетель»
+(например `foreign.txt`) и лишний файл в `audiofiles/`.
+
+- [ ] **Подтверждение:** нажать транспортную **Record** (или **`R`** на клавиатуре) →
+      диалог-вопрос `Start recording again?` / «Начать запись заново?», текст `Old clips will be
+      overwritten.` / «Старые клипы будут перезаписаны.», кнопки `OK` / `Cancel` (RU при
+      русском UI).
+- [ ] **Cancel:** `Cancel` (или закрытие/Esc диалога) → ничего не изменилось: старый тейк, файлы
+      и клипы на месте; запись не началась.
+- [ ] **OK → перезапись:** `OK` → сессия пересобирается **в той же папке**: старые клипы
+      удалены, новый Edit без клипов, курсор в 0; `record.json`/`journal.jsonl` свежие,
+      плановые `audiofiles/NN_<role>.wav` заменяются, `audiofiles/.take/` очищен; треки/роли/
+      арм/консоль-мониторинг заново; запись стартует (статус `Recording concert session: {n}
+      channels`); **посторонний файл `foreign.txt` и чужие файлы в `audiofiles/` сохранены**.
+- [ ] **После записи:** новый тейк финализируется как обычно (`completed`, равные длины
+      каналов); повторный **Record/`R`** снова показывает тот же диалог (можно делать retake
+      повторно).
+- [ ] **Отказ по устройству (до удаления):** перед `OK` отключить входное устройство (или
+      открыть устройство без нужных каналов) → `OK`: статус-ошибка (про устройство/каналы),
+      **старый финализированный тейк и его файлы целы** (ничего не удалено); вернуть устройство и
+      повторить.
+- [ ] **Отказ по диску/папке:** предпроверки идут до удаления (`checkFreeSpace`,
+      `root.hasWriteAccess`, каналы плана). *Интеграционно нехватка места не сымитирована* —
+      проверить при возможности (только чтение/квота на копии), иначе зафиксировать как
+      непокрытое; отказ по устройству покрыт.
+- [ ] **До истечения записи:** пока идёт запись — Record/Stop ведёт себя как раньше (Stop
+      останавливает и финализирует); диалог retake не показывается.
+- [ ] **Open-сессия (не финализирована):** `Open` → транспортный `Record` → **без диалога**,
+      обычный старт тейка (FR-CAP-28 поведение не изменилось).
+- [ ] **Обычная студийная сессия:** `Record` (кнопка/`R`) диалога **не показывает**, пишутся
+      новые тейки с курсора как раньше; удаление клипов вручную retake не запускает.
+- [ ] **Реальный AlertWindow в headless не автоматизирован** — проверять вручную на dmg/сборке
+      после мержа; в headless покрыты `retakeConcertRecording` (перезапись/сохранение чужих
+      файлов, отказ по потере устройства) — тесты ниже.
+- [ ] **Хэш-пасс:** после retake старый фоновый проход (пересчёт sha) не перезаписывает свежий
+      `record.json` (guard по `sessionId`) — проверить, что `record.json` нового тейка не
+      откатывается к старому.
+
+### 3a.2. Сворачивание панели Inputs/Tracks (FR-MX-10)
+
+- [ ] **Шеврон в заголовке** панели Inputs/Tracks (в студийной сессии — вкладка `Inputs`;
+      в концертной панель показана всегда): тултип развёрнутого «Свернуть панель входов/треков»
+      (`Collapse the Inputs/Tracks panel`), свёрнутого — «Развернуть панель входов/треков».
+- [ ] **Свёрнутая:** панель — только полоса-заголовок **30 px** (`collapsedPanelHeight`),
+      контролы (`Monitor`/`Gate`/`Rebuild` и пр.) и оба списка скрыты; аранжировка получает
+      освободившееся место (высота по `inputsPanelHeight(collapsed, preferred, bottom, concert)`;
+      для свёрнутой — 30 px без резерва 8 px); обновление строк на 20 Гц не крутится (только
+      заголовок).
+- [ ] **Развёрнутая:** старые правила высоты — концертная `min(preferred, max(80, bottom/2))`,
+      студийная `min(preferred, max(80, bottom − 120))` (120 px floor аранжировки); содержимое
+      возвращается.
+- [ ] **Persist:** перезапуск приложения — состояние запоминается (`ui.inputsCollapsed`, default
+      `false`, app `PropertiesFile`; в проект/Edit не пишется).
+- [ ] **Оба режима:** работает в концертной сессии и в студийной (когда панель показана через
+      вкладку `Inputs`); в концертной сворачивание/разворачивание не ломает каналы/треки.
+
+### 3a.3. Автотесты и факты пакета (ветка `be13c87`)
+
+- [ ] **Локально (автор, `[прогон]`):** fast-set **3/3**, `check_ui_ascii.py src --i18n` OK,
+      `add_test` = **12**; unit — `Inputs/Tracks bottom-panel height: expanded rules and collapsed
+      header strip`, `ui text: concert retake and inputs collapse strings`; integration
+      (targeted на 105) — `concert retake*`: **2 passed / 89 assertions**; `Inputs/Tracks panel:
+      manual collapse*`: **1 passed / 13 assertions**. Новые integration-кейсы: `Inputs/Tracks
+      panel: manual collapse hides the lists and notifies`, `concert retake: replaces the
+      finalized take in the same folder and keeps foreign files`, `concert retake: device loss
+      refusal keeps the finalized take intact`.
+- [ ] **Гейт 2 на `be13c87`:** Release **12/12** (`350.12 s`) + ASan **12/12** (`397.84 s`); ревью
+      **`approve with comments` на `be13c87`** (блокеров нет); merge `061a89e`; установлено
+      devops 2026-12-19 (dmg `134cceae…`, бинарь `4ce12769…`, awaiting owner acceptance).
+
+### 3a.4. Открытые follow-up'ы ревью `approve with comments` на `be13c87` (не блокеры)
+
+- `startConcertTakeWhenReady` не проверяет `session.isRecording()` перед `session.record()` —
+  двойной Record после retake в 200-мс окне до тика может вызвать `record()` дважды (guard
+  `if (session.isRecording()) return;`).
+- `ConcertRecording.cpp` hash-pass: узкое TOCTOU-окно между проверкой `sessionId` и атомарной
+  записью `record.json` (follow-up: мьютекс/джойн hash-pass при retake).
+- `Session.h` комментарий «On any failure … old take/files stay untouched» верен только для
+  префлайтов (после `endConcertRecording()` фаза необратима) — поправить формулировку.
+- `InputsTracksPanel`: `addInputButton`/`addTrackButton` явно скрывать в
+  `applyCollapsedVisibility` (сейчас скрыты через viewport'ы).
+- Тест-гэпы: hash-pass `sessionId`-гард не покрыт тестом (`synchronousHashes=false` +
+  устаревший проход); `MainComponent` `AlertWindow`/`requestRecord` автотестом не покрыт
+  (ручная проверка).
+- Nit: `Concert_RetakeBody` EN `Old clips will be overwritten.` — фактически файлы тейка
+  удаляются/заменяются (формулировка; оставить как решение владельца).
+- Маркеры старого тейка в `studio/notes.json` перезаписываются пустым набором нового Edit —
+  ожидаемо при замене тейка.
+- Disk-guard нехватка места не сымитирована интеграционно (валидация до удаления через
+  `plan.checkFreeSpace`; отказ по устройству покрыт).
+- Редкий сбой удаления файла после `endConcertRecording` оставит сессию не-концертной
+  (диск/write проверены заранее).
+- Реальный `AlertWindow` в headless не автоматизирован — ручная проверка; `ui.inputsCollapsed`
+  не должен попадать в проект/Edit.
 
 ---
 

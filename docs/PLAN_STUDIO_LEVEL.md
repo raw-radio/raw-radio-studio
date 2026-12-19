@@ -7,11 +7,13 @@
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
 > FR-MM-17 / D34 — backlog P5.
 > **Дата:** 2026-12-19 (обновлено: **P3 полностью доставлен** — base `4bc00dc` + остаток P3-3/P3-4
-> UI `76cbf02`, гейт 2 на `0f4b37d` 12/12; **concert-prep** — **доставлен**: ветка
-> `feat/concert-prep` `d390741` + `2caa5d0`, merge `4f71621`, гейт 2 на `2caa5d0` Release 12/12
-> `341.26 s` + ASan 12/12 `390.72 s`; **установлено** P3+concert-prep — dmg `da877660…` /
-> бинарь `1538df7d…`, `installed — awaiting owner acceptance`; P5 — backlog), `main` HEAD
-> `be80300` (код `4f71621`), версия 0.1.3.
+> UI `76cbf02`; **concert-prep** доставлен `4f71621` (гейт 2 на `2caa5d0` 12/12) и установлен
+> devops — dmg `da877660…` / бинарь `1538df7d…`, `installed — awaiting owner acceptance`;
+> **concert-retake-collapse** — **доставлено** merge `061a89e` (`be13c87`; ревью `approve with
+> comments` на `be13c87`, блокеров нет; гейт 2 на `be13c87` Release 12/12 `350.12 s` + ASan 12/12
+> `397.84 s`): FR-CAP-29 retake + FR-MX-10 сворачивание Inputs/Tracks; установлено devops
+> 2026-12-19 — dmg `134cceae…`, бинарь `4ce12769…`, `installed — awaiting owner acceptance`;
+> P5 — backlog), `main` HEAD `061a89e`, версия 0.1.3.
 > **Не трогать:** боевой концерт `~/concerts/concert-2026-12-12` (в т.ч. идущий отдельный рендер новых
 > групп) и 8 существующих сцен `studio/mix/regions/1..8.json` — все изменения плана **ленивые**:
 > существующие файлы не переписываются, парсер читает v1/v2/v3, writer пишет минимальную версию.
@@ -684,6 +686,95 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ---
 
+## 4.6 Пакет concert-retake-collapse — retake финализированного тейка + сворачивание Inputs/Tracks (**доставлено: merge `061a89e`**)
+
+> **Статус (2026-12-19): доставлено в `main` — merge `061a89e`** (`merge: concert retake
+> confirmation and collapsible Inputs/Tracks panel`; `--no-ff --signoff`), ветка
+> `feat/concert-retake-collapse` @ **`be13c87`** (от `main` `f616862`; код `4f71621` — P3 +
+> concert-prep, установленная сборка `1538df7d…` = `installed — awaiting owner acceptance`).
+> **Ревью:** `approve with comments` на `be13c87` (блокеров нет). **Гейт 2 на `be13c87`:**
+> Release **12/12** (`350.12 s`), ASan **12/12** (`397.84 s`) на 105. Требования `STUDIO_SPEC.md`
+> **1.19.0** (§3.10.8/§3.11.1 + delivery note в changelog): **FR-CAP-29** (retake), **FR-MX-10**
+> (сворачивание панели) — **delivered**. **Dmg/установка — DONE (devops, 2026-12-19):**
+> инкрементальная сборка `scripts/local-macos-build.sh --jobs 4` (48 шагов, configure 7 s, build
+> 11 s, total 19 s; ctest не запускался — гейт 2 на `be13c87` уже зелёный); dmg
+> `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 932 721 B**, mtime **2026-12-19 15:46:47
+> MSK**, sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a` (`hdiutil verify`
+> VALID); бинарь `4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15` (30.7M,
+> `--version` 0.1.3, quarantine снят, том отмонтирован, GUI не запускался) — **installed — awaiting
+> owner acceptance**; rollback — `Applications-raw-radio-studio.app.20261219T124659Z/` (бинарь
+> `1538df7d…`). Новые ключи EN/RU:
+> `Concert_RetakeTitle` (`Start recording again?`/`Начать запись заново?`), `Concert_RetakeBody`
+> (`Old clips will be overwritten.`/`Старые клипы будут перезаписаны.`), `Inputs_CollapseTip`
+> (`Collapse the Inputs/Tracks panel`/`Свернуть панель входов/треков`), `Inputs_ExpandTip`
+> (`Expand the Inputs/Tracks panel`/`Развернуть панель входов/треков`). Ручной чек-лист —
+> [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) §3a. Локально (автор, `[прогон]`):
+> macOS fast-set 3/3, `check_ui_ascii.py src --i18n` OK, `add_test=12`; targeted integration на
+> 105 — `concert retake*` 2 passed / 89 assertions, `Inputs/Tracks panel: manual collapse*`
+> 1 passed / 13 assertions. Концерт `~/concerts/concert-2026-12-12` не трогать.
+
+### P3.6a. Retake финализированного концертного тейка (FR-CAP-29)
+
+- **Поведение:** в концертной сессии с **финализированным** тейком транспортная **Record** или
+  хоткей **`R`** (`requestRecord()`) показывает подтверждение (`AlertWindow::showOkCancelBox`,
+  `SafePointer`): `Concert_RetakeTitle`/`Concert_RetakeBody`, `Common_Ok`/`Common_Cancel`.
+  `Cancel` — ничего не меняет. `OK` → `MainComponent::retakeConcertTake()` →
+  `Session::retakeConcertRecording(error)`: **все предпроверки до удаления** (активное устройство
+  и ≥1 вход, нормализованный сохранённый `concertRequest` → `fromRequest`, `checkFreeSpace`,
+  число каналов устройства, `root.hasWriteAccess()`) — при отказе старый тейк цел; далее stop +
+  `endConcertRecording()`, удаляются **только свои артефакты** (`record.json`, `journal.jsonl`,
+  плановые `audiofiles/NN_<role>.wav`, `audiofiles/.take/`; чужие файлы сохраняются) и сессия
+  пересобирается через `beginConcertRecording(storedRequest)` (новый Edit без клипов, курсор 0,
+  треки/роли/арм/консоль-мониторинг, свежие `record.json`/`journal.jsonl`,
+  `concertTakeFinalized=false`); старт — общий `startConcertTakeWhenReady(false)` (poll 150×200 мс
+  → `session.record()` → `Main_RecordingConcert`; таймаут `Main_TakeNotStarted` + error).
+  Открытая/подготовленная (`Open`) сессия — обычный `record()` без диалога; обычные студийные
+  сессии не затронуты (новые тейки с курсора, без диалога). Hash-pass в `ConcertRecording.cpp`
+  проверяет `sessionId` актуального `record.json` перед перезаписью.
+- **Файлы:** `src/studio/Session.{h,cpp}` (`retakeConcertRecording`, `concertRequest`,
+  `hasConcertRequest`, `hasConcertTake`), `src/studio/ConcertRecording.cpp`,
+  `src/ui/MainComponent.{h,cpp}` (`requestRecord`, `retakeConcertTake`,
+  `startConcertTakeWhenReady`), `src/ui/UiText.{h,cpp}`, `src/ui/UiTranslationsRu.cpp`.
+- **Тесты:** integration `concert retake: replaces the finalized take in the same folder and
+  keeps foreign files`, `concert retake: device loss refusal keeps the finalized take intact`;
+  unit `ui text: concert retake and inputs collapse strings`.
+
+### P3.6b. Сворачивание панели Inputs/Tracks (FR-MX-10)
+
+- **Поведение:** шеврон в заголовке панели (`InputsTracksPanel::CollapseButton`, тултипы
+  `Inputs_CollapseTip`/`Inputs_ExpandTip`); свёрнутая — только полоса **30 px**
+  (`inputpanel::collapsedPanelHeight`; pure `inputsPanelHeight(collapsed, preferred, bottom,
+  concert)` в `src/studio/InputTrackLayout.h`: развёрнутая концертная `min(preferred, max(80,
+  bottom/2))`, студийная `min(preferred, max(80, bottom − 120))`; свёрнутая — 30 px без резерва
+  8 px), контролы/списки скрыты, 20 Гц-обновление строк пропускается; `ui.inputsCollapsed`
+  (app `PropertiesFile`, default `false`) persist/apply в `MainComponent`; работает и в
+  концертной, и в студийной сессии (панель показана — вкладка `Inputs`).
+- **Файлы:** `src/studio/InputTrackLayout.h`, `src/ui/InputsTracksPanel.{h,cpp}`,
+  `src/ui/MainComponent.cpp` (`onCollapsedChanged`, `applyLoadedUiState`/`persistUiState`,
+  раскладка высоты через `inputsPanelHeight`).
+- **Тесты:** unit `Inputs/Tracks bottom-panel height: expanded rules and collapsed header strip`;
+  integration `Inputs/Tracks panel: manual collapse hides the lists and notifies`.
+
+### Приёмка и открытые пункты пакета
+
+- Процесс общий: ревью `code-reviewer` (`approve` обязателен) → гейт 2 на Linux-боксе (Release +
+  ASan `ctest` 12/12) → локальный fast-set → опциональный CI → мерж DCO → docs-обновление.
+- **Открытые follow-up'ы ревью `approve with comments` на `be13c87` (не блокеры):**
+  `startConcertTakeWhenReady` без `session.isRecording()`-guard (двойной Record в 200-мс окне
+  после retake); TOCTOU-окно hash-pass `sessionId` (мьютекс/джойн hash-pass при retake);
+  формулировка комментария `Session.h` (строки/файлы целы только при отказе префлайтов);
+  явно скрывать `addInputButton`/`addTrackButton` в `applyCollapsedVisibility`; тест-гэпы
+  (hash-pass `sessionId`-гард, `AlertWindow`/`requestRecord`); nit `Concert_RetakeBody`
+  («Old clips…» vs удаление файлов); маркеры старого тейка в `notes.json` перезаписываются
+  пустым набором; disk-guard не сымитирован интеграционно; редкий сбой удаления после
+  `endConcertRecording`; реальный `AlertWindow` — ручная проверка; подробно —
+  `EPIC9_GAPS.md` §5.4x, `HANDOFF_MIX_MASTERING.md` §7.15.
+- **Dmg/установка — DONE (devops, 2026-12-19):** dmg `134cceae…`, бинарь `4ce12769…`,
+  installed — awaiting owner acceptance. После приёмки — P2 → P4 → P5 → P0.5b → R → агент; фикс
+  macOS-раннера — после концерта отдельной строкой; open follow-ups отдельной строкой.
+
+---
+
 ## 5. Пакет P4 — R6/A-B/живые метры + VST-набор (базовый план)
 
 - **P4-1 Живые метры мастера (FR-MST-1/FR-MM-9):** `te::LoudnessMeter` на мастер-стрипе
@@ -806,6 +897,8 @@ mono-safe).
 | Фейдеры: колесо/тонкий drag 0.1 дБ, один жест = undo/save (FR-MX-9) | **concert-prep** (доставлено `4f71621`) |
 | Моно-VU: одна колонка для моно-стрипа (дефект FR-MET-1) | **concert-prep** (доставлено `4f71621`) |
 | Стерео-спред/ширина: универсальный Haas/doubler/widener (трек/шина/мастер, mono-safe); внешний плагин + свой отдельный плагин-проект; FR-MM-17, D34 | **P5** (backlog, внешние + свои плагины) |
+| Retake финализированного концертного тейка («Начать запись заново?», та же папка, чужие файлы целы) | **concert-retake-collapse** (доставлено `061a89e`; FR-CAP-29) |
+| Сворачивание панели Inputs/Tracks (шеврон, 30 px, `ui.inputsCollapsed`) | **concert-retake-collapse** (доставлено `061a89e`; FR-MX-10) |
 
 ## 7. Дорожная карта, зависимости, приоритеты
 
@@ -825,6 +918,7 @@ mono-safe).
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3+concert-prep — выполнено devops (2026-12-19), installed — awaiting owner acceptance |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
 | 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **установлено devops (2026-12-19):** dmg `da877660…` (14 921 825 B), бинарь `1538df7d…` (32 201 984 B), `installed — awaiting owner acceptance` (GUI не запускался); rollback `…20261219T111459Z/` (бинарь `6d22210f…`, расхождение с ранее задокументированной `9ba8bdde…`); чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
+| 8.6 | **concert-retake-collapse**: retake финализированного тейка (FR-CAP-29), сворачивание Inputs/Tracks (FR-MX-10) | **P1** (концерт 2026-12-19 вечера) | `main` `061a89e` (ветка `be13c87` от `f616862`) | M | **доставлено merge `061a89e`** (ревью `approve with comments` на `be13c87`, блокеров нет); гейт 2 на `be13c87`: Release 12/12 (`350.12 s`) + ASan 12/12 (`397.84 s`); локально fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2/89, `Inputs/Tracks panel: manual collapse*` 1/13; **dmg/установка — DONE (devops 2026-12-19):** dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §3a; open follow-ups — `EPIC9_GAPS.md` §5.4x |
 | 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | backlog | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **backlog**, решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён, ADR 0006 planned) — после основных работ |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый

@@ -11,18 +11,18 @@ P3-3 `mix.json` Save/Load в GUI; P3-4 pure `SceneBadgeModel` + EN/RU-ключи
 comments` на `0f4b37d`, гейт 2 на `0f4b37d` Release 12/12 `334.23 s` + ASan 12/12 `384.92 s`;
 `EPIC9_GAPS.md` §5.4v; P3 полностью закрыт).
 
-**Сборка/установка (devops, 2026-12-19):** установлено **P3 (`76cbf02`) + concert-prep
-(`4f71621`)** — dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 921 825 B**, mtime
-2026-12-19 14:14:51 MSK, sha256 `da877660a0e0d42f71184b6856a5e160d5c88b2c0462c118abd4e1a7aa3e7220`,
-`hdiutil verify` VALID); бинарь `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio`
-— **32 201 984 B**, sha256 `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91`,
-`--version` 0.1.3 (exit 0), quarantine снят, GUI не запускался — **installed — awaiting owner
-acceptance** (владелец ещё не принимал). Rollback — `$TMPDIR/raw-radio-studio-rollback/
-Applications-raw-radio-studio.app.20261219T111459Z/` (фактический бинарь `6d22210f…`;
-расхождение с ранее задокументированной `9ba8bdde…`). Проверка установленного: `--version` 0.1.3
-и наличие символов `MixFileModel`/`LoudnessMeterPlugin`/`getMasterLoudness`/`PluginTransferUiModel`/
-`TrackPickDialog`/`RegionApplyDialog`/`Marker_ScenesRestoredBadge` в бинаре. **Секция 3a
-(P3-3/P3-4 UI)** — в `main` (merge `76cbf02`) и в установленной сборке.
+**Сборка/установка (devops, 2026-12-19, последняя):** установлено **`061a89e`** — P3 (`76cbf02`)
++ concert-prep (`4f71621`) + retake/collapse (`061a89e`) — dmg
+`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 932 721 B**, mtime 2026-12-19 15:46:47 MSK,
+sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a`, `hdiutil verify` VALID);
+бинарь `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio` — **30.7M**, sha256
+`4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15`, `--version` 0.1.3, quarantine
+снят, том отмонтирован, GUI не запускался — **installed — awaiting owner acceptance** (владелец
+ещё не принимал). Rollback — `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/`
+(прежняя установленная P3+concert-prep, бинарь `1538df7d…`). Проверка установленного:
+`--version` 0.1.3 и наличие символов `MixFileModel`/`LoudnessMeterPlugin`/`getMasterLoudness`/
+`PluginTransferUiModel`/`TrackPickDialog`/`RegionApplyDialog`/`Marker_ScenesRestoredBadge` в
+бинаре. **Секция 3a (P3-3/P3-4 UI)** — в `main` (`76cbf02`) и в установленной сборке.
 
 **Безопасность:** работу с `mix.json`, шинами и мастером — на **копии** сессии/концерта в
 `$TMPDIR/raw-radio-p3/`; оригинал `~/concerts/concert-2026-12-12/studio/` не трогать.
@@ -126,8 +126,8 @@ cp -R ~/concerts/concert-2026-12-12/studio "$W/studio-copy"
 > (`334.23 s`), ASan **12/12** (`384.92 s`). Чек-лист — по фактическому коду (`0f4b37d`):
 > `src/ui/FxPanel.cpp`, `PluginTransferUiModel.h`, `PluginTransferDialogs.h`,
 > `MarkerListPanel.cpp`, `SceneBadgeModel.h`, `MainComponent.cpp`, `Session.cpp`. Установленная
-> сборка (devops, 2026-12-19): P3 (`76cbf02`) + concert-prep (`4f71621`), dmg `da877660…`,
-> бинарь `1538df7d…`, `installed — awaiting owner acceptance`.
+> сборка (devops, 2026-12-19): `061a89e` (P3 `76cbf02` + concert-prep `4f71621` + retake/
+> collapse), dmg `134cceae…`, бинарь `4ce12769…`, `installed — awaiting owner acceptance`.
 
 **Подготовка:** копия сессии с шиной **Reverb** (return), мастер-цепью (built-in + external),
 треками (≥2 аудио), клипом с 1+ плагином; **два региона одной группы** (`Song A - Intro`,

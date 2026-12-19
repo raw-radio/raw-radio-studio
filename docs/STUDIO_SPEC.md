@@ -5,9 +5,18 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.18.0
-> **Last updated:** 2026-12-19 (Epic 9 — **planned contract additions + owner decision 2026-12-19**;
-> no code delivered by this docs package; **P3-3/P3-4 UI** is **delivered** in `main` — merge
+> **Document version:** 1.19.0
+> **Last updated:** 2026-12-19 (Epic 9 — **delivery note + planned contract additions + owner
+> decision 2026-12-19**; **FR-CAP-29** concert retake and **FR-MX-10** collapsible Inputs/Tracks
+> panel are **delivered** in `main` — merge `061a89e` (branch `feat/concert-retake-collapse`,
+> `be13c87`; review `approve with comments` on `be13c87`, no blockers; gate 2 on `be13c87`:
+> Release 12/12 `350.12 s`, ASan 12/12 `397.84 s`); **installed devops 2026-12-19** — dmg
+> `134cceae…` (14 932 721 B, mtime 2026-12-19 15:46:47 MSK, sha256
+> `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a`, verify VALID), binary
+> `4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15` (30.7M, `--version` 0.1.3,
+> quarantine removed, GUI not launched) — installed — awaiting owner acceptance; rollback
+> `…20261219T124659Z/` (prior P3+concert-prep binary `1538df7d…`);
+> no code delivered by the earlier docs package; **P3-3/P3-4 UI** is **delivered** in `main` — merge
 > `76cbf02` (branch `feat/p3-3-p3-4-ui`, commits `14d4f7c` + fix `0f4b37d`; delta review
 > **`approve with comments` on `0f4b37d`**; gate 2 on `0f4b37d`: Release 12/12 `334.23 s`,
 > ASan 12/12 `384.92 s`), **P3 is fully closed**; **concert-prep** (**delivered** merge
@@ -754,6 +763,7 @@ after FR-CAP-22 so no existing requirement is renumbered.
 | FR-CAP-26 | **Monitoring is never auto-enabled; loop guards are mandatory.** A persisted «studio monitoring» state is ignored on open; no code path enables soft monitoring on record, on device change or in a self-test without an explicit flag. Enabling monitoring is refused while any trim is above 0 dB, and an in = out device shows an explicit «use headphones, speakers will feed back» warning. Self-tests default to monitoring off (`--allow-monitor` opts in). | [hard] | **delivered** (P0, 2026-12-08 incident) |
 | FR-CAP-27 | **Studio output protection lives in the master plugin — the device callback does not clamp.** **Revised 2026-12-10** after the old contract was found physically unworkable: Tracktion renders into its own real output buffer while our `AudioIODeviceCallback`s receive a **temporary** one, so a callback-level clamp could never sit on the real output path (the previous «unconditional −1 dBFS clamp» is **withdrawn**). The protection is a **master plugin inside the Edit graph**, where the real output exists. With the limiter **on**, the ceiling is the user value (default **−1.0 dBFS**, range **0.0 … −6.0 dBFS**, FR-LIM-1); with the limiter **off**, a **hard limit at 0 dBFS is always active** — an overload stays audible but the output never exceeds full scale. The limiter is a monitoring/mix-path component: it is **bypassed in every offline render** (session / region / stems), where the delivered level is set by the R6 normalisation (FR-LIM-5, FR-MST-2). | [hard] | **revised 2026-12-10 — planned (R4-8)**; the old callback clamp is superseded |
 | FR-CAP-28 | **Prepare a concert session without starting the take ("Open").** The *Record a concert session* dialog shows three buttons — `[Open] [Record] [Cancel]` (`ConcertDialogAction { openOnly, recordNow }`); `Open` (`Concert_OpenButton`: EN `Open`, RU `Открыть`, tooltip `Concert_OpenTip` — `Prepare the session, channels and files without starting the recording; press Record to start` / RU) is enabled under the same validity and free-space conditions as Record. `Enter` = Record, `Esc` = Cancel (noted: inside a `TextEditor` these keys may be consumed first — verified by the manual check). Open performs the **same preparation** as Record — `Session::beginConcertRecording(request)`: `<destination>/<slug>/`, `record.json` v3 (`ConcertRecorder::begin()`), `audiofiles/`, `journal.jsonl`, `studio/session.tracktionedit`, `studio/notes.json`, channel tracks with their roles (mono, input mapping, arm, console monitoring, 24-bit / 48 kHz, recorder namer, output safety) — then waits for `isConcertRecordingReady()` (150 × 200 ms), but **does not call `session.record()`**. The status line reads `Main_ConcertSessionOpened`: `Concert session ready: {n} channel(s). Press Record to start.` / `Концертная сессия готова: каналов - {n}. Нажмите Record для старта.`; Inputs/Tracks panel and the HUD refresh. The take starts **only** on the transport **Record** button (`session.record()`, the existing concert path): the transport handler sets `concertTakeStartedMs` and the status `Main_RecordingConcert` (`Recording concert session: {n} channels`) for a concert session; the prepared session must not be disturbed. **Record in the dialog keeps its current behaviour** (prepare + immediately start the take). **Cancel/close without recording:** a session whose take **never started** (`takeAttempted=false`, `takeFilesStarted=false`, `deviceLost=false`, `interrupted=false`, `segmentIndex<=1`, `getTakeFrames()==0`, no take files) finalises through `ConcertRecorder::finalize()` as **`record.json` `status: "planned"`** — a valid cm schema enum value (DATA-04, "recording was never started; nothing to import"); `degradedReason` is empty, `repair.required=false`, `files[]`/`clips[]` are empty, the journal gets `stop` with `status: planned`. `cm import` rejects `planned` as `recording-planned` (nothing to import). A take that **did** start but produced 0 frames remains `failed` / `channel-error`. | [hard] | **delivered (2026-12-19)** — merge `4f71621` (`d390741` + fix `2caa5d0`, `approve` on `2caa5d0`; gate 2 on `2caa5d0`: Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; local unit `219 / 83 231`, integration `concert Open*,concert recording*` `8/172`; reviewer `concert Open*` `4/4 (76)`); open follow-ups (`EPIC9_GAPS.md` §5.4w) |
+| FR-CAP-29 | **Concert retake — replace a finalized take in the same folder (retake).** When a **finalized** concert take is present (`isConcertRecordingSession()` + `hasConcertTake()` i.e. `concertTakeFinalized`), pressing transport **Record** (button or `R` hotkey) asks for explicit confirmation (`juce::AlertWindow::showOkCancelBox`, `SafePointer`): `Concert_RetakeTitle` — `Start recording again?` / `Начать запись заново?`, `Concert_RetakeBody` — `Old clips will be overwritten.` / `Старые клипы будут перезаписаны.`, buttons `Common_Ok` / `Common_Cancel`. **Cancel** changes nothing. **OK** calls `Session::retakeConcertRecording(error)`: all **preflights run before any old file is touched** (active input device with ≥1 channel, the stored normalized `concertRequest` → `ConcertSessionPlan::fromRequest`, `checkFreeSpace`, device channel count for the plan, `root.hasWriteAccess()`) — a refusal leaves the finished take intact; then transport stop + `endConcertRecording()`, removes **only the take's own artifacts** (`record.json`, `journal.jsonl`, the planned `audiofiles/NN_<role>.wav`, `audiofiles/.take/`) — foreign/unknown files in the folder are preserved; rebuilds the session through `beginConcertRecording(storedRequest)` (new Edit with **no clips**, cursor at 0, tracks/roles/arming/console monitoring, fresh `record.json`/`journal.jsonl`, `concertTakeFinalized=false`). `MainComponent` starts the new take through the shared `startConcertTakeWhenReady(false)` (poll 150 × 200 ms → `session.record()` → `Main_RecordingConcert`; timeout `Main_TakeNotStarted` + error), the same helper used by the Record/Open dialog flow (`requestRecord()` serves the Record button and `R`). A prepared-but-not-finalized (`Open`) session and ordinary studio sessions keep their behaviour (Record just records; studio sessions create new takes from the cursor — the confirmation is concert-only). The background hash pass in `ConcertRecording.cpp` checks the `sessionId` of the current `record.json` before overwriting so a stale pass cannot clobber a retaken take. While recording, Stop behaves as before. | [hard] | **delivered (2026-12-19)** — merge `061a89e` (`be13c87`; review `approve with comments`, no blockers; gate 2 on `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`); local fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`, integration `concert retake*` `2/89`; open follow-ups (`EPIC9_GAPS.md` §5.4x); dmg/install — DONE (devops, 2026-12-19): dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance; rollback `…20261219T124659Z/` (binary `1538df7d…`) |
 
 > **Incident that produced FR-CAP-25…27 (2026-12-08).** `--selftest-inputs` on a Mac with a live XR18
 > enabled soft monitoring, the studio output fed the microphones and the PA howled. The rules above —
@@ -778,6 +788,25 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > Open follow-ups (`EPIC9_GAPS.md` §5.4w) are not blockers. Dmg/install — **done by devops
 > (2026-12-19)**: dmg `da877660…` (14 921 825 B), binary `1538df7d…`, installed — awaiting owner
 > acceptance.
+
+> **Retake + panel-collapse package — delivered (2026-12-19, merge `061a89e`).** Branch
+> `feat/concert-retake-collapse` @ `be13c87` (from `main` `f616862`); review **`approve with
+> comments` on `be13c87`** (no blockers) → **merged `061a89e`** (`merge: concert retake confirmation
+> and collapsible Inputs/Tracks panel`, `--no-ff --signoff`). Gate 2 on `be13c87`: Release
+> **12/12** (`350.12 s`), ASan **12/12** (`397.84 s`) on the 105 box. **Installed devops
+> 2026-12-19:** dmg `134cceae…` (14 932 721 B, mtime 15:46:47 MSK), binary `4ce12769…` (30.7M,
+> `--version` 0.1.3, quarantine removed, GUI not launched) — installed — awaiting owner
+> acceptance; rollback `…20261219T124659Z/` (binary `1538df7d…`). **FR-CAP-29** (concert retake:
+> confirm → rebuild the finalized concert session in the same folder, old clips/files overwritten,
+> foreign files kept) and **FR-MX-10** (collapsible Inputs/Tracks panel, 30 px header,
+> `ui.inputsCollapsed`) are **delivered**; new EN/RU keys `Concert_RetakeTitle`,
+> `Concert_RetakeBody`, `Inputs_CollapseTip`, `Inputs_ExpandTip`. Local tests (author): fast-set
+> 3/3, `check_ui_ascii.py src --i18n` OK, `add_test = 12`; unit `Inputs/Tracks bottom-panel height:
+> expanded rules and collapsed header strip`, `ui text: concert retake and inputs collapse
+> strings`; integration (targeted on 105) `concert retake*` 2 passed / 89 assertions,
+> `Inputs/Tracks panel: manual collapse*` 1 passed / 13 assertions. Open follow-ups
+> (`EPIC9_GAPS.md` §5.4x) are not blockers. **Dmg/install — DONE (devops, 2026-12-19):** dmg
+> `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance.
 
 ### 3.11 Mixer — strips, metering and the master limiter (stage R4, planned)
 
@@ -816,6 +845,7 @@ after FR-CAP-22 so no existing requirement is renumbered.
 | FR-MX-7 | **Region as scope** (contract for FR-MM-4, closes the UI half of FR-CM-2). The active region can be **focused** (the rest dimmed), **soloed by region**, navigated to (next/prev marker) and **zoomed to** (`TimelineViewState::zoomToRange` already exists; R4 wires the action). Focus and region-solo are **transient view state**: they are never persisted as mutes, never mute clips, and leaving the region restores the mix exactly. Metering and the A/B reference (FR-AB-2) evaluate over the region. | [hard] | planned (R4) |
 | FR-MX-8 | **Export scope + progress + cancel** (contract for FR-MM-12). Export covers the full session, the active region, or **only the selected tracks** (`Renderer::Parameters::tracksToDo`), through the one render path (`WavExport`). The UI shows progress from `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`); a cancelled or failed render leaves **no partial file** and no `.part` in `<cm-project>/studio/Renders/` (render to a temp name, then rename). | [hard] | planned (R4) |
 | FR-MX-9 | **Fader gesture resolution — wheel and fine drag at 0.1 dB.** Pure `src/ui/FaderDragMath.h` (`stepDb = 0.1`, `dragDbPerPixel = 0.1`, `smoothWheelScale = 8`, `WheelAccumulator`, `applyWheelDb`, `applyDragDb`, `clampAndQuantize`): one notched wheel event = **one 0.1 dB step** on every platform; a smooth (trackpad) delta is scaled (×8) and accumulated, never losing sub-step motion; relative drag = `anchorDb + deltaPixels × 0.1 dB/px`, quantized to 0.1 dB and clamped; the mute detent (`−inf`) survives (wheel up from mute lands on the bottom of the travel + one step, wheel down keeps mute). Mixer: `MixerPanel::mouseWheelMove` over a fader/trim (`track gain`, `master gain`, `record trim`) — one **debounced save** per wheel burst (400 ms), drag saves once on mouse-up, jump-to-click kept; when playing with a track volume curve the wheel goes through `offsetTrackVolumeAutomation` (gesture). Inputs/Tracks: `WheelSlider` over the horizontal `volume` slider — 0.1 dB wheel step via the same accumulator, finer relative drag (`setSliderSnapsToMousePosition(false)`, `setMouseDragSensitivity(1000)`, value quantized to 0.1 dB) and a debounced save per wheel burst. The fader law (FR-MX-1), ranges and the trim S-curve (FR-CAP-25) are unchanged; the dialog's `makeup` trim is **not** changed (0.5 dB step, no wheel) — known limitation. | [hard] | **delivered (2026-12-19)** — merge `4f71621` (`d390741` + fix `2caa5d0`, `approve` on `2caa5d0`; gate 2 on `2caa5d0`: Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; local unit `219 / 83 231`, integration `concert Open*,concert recording*` `8/172`; reviewer `concert Open*` `4/4 (76)`); open follow-ups (`EPIC9_GAPS.md` §5.4w) |
+| FR-MX-10 | **Collapsible Inputs/Tracks panel (manual collapse, persisted).** The Inputs/Tracks panel header carries a chevron button (`InputsTracksPanel::CollapseButton`, tooltip `Inputs_CollapseTip` — `Collapse the Inputs/Tracks panel` / `Свернуть панель входов/треков`; collapsed state tooltip `Inputs_ExpandTip` — `Expand the Inputs/Tracks panel` / `Развернуть панель входов/треков`). Collapsed shows only the compact header strip (**30 px** — `inputpanel::collapsedPanelHeight`; pure rule `inputpanel::inputsPanelHeight(collapsed, preferredHeight, bottomHeight, concert)` in `src/studio/InputTrackLayout.h`): the controls and both lists are hidden, the 20 Hz timer skips row updates (header only), and the arrangement gets the bottom-panel area back. Expanded keeps the old rules: concert `min(preferred, max(80, bottom/2))`, studio `min(preferred, max(80, bottom − 120))` (the arrangement's 120 px floor); a collapsed panel reserves the 30 px header with no extra 8 px reservation. Works both in a concert session and in studio mode (whenever Inputs/Tracks is shown, via the `Mixer | Inputs` tabs). The choice persists as the app setting `ui.inputsCollapsed` (`PropertiesFile`, default `false`, applied in `MainComponent` layout; not in the project/Edit) and fires `onCollapsedChanged` → relayout + persist. | [hard] | **delivered (2026-12-19)** — merge `061a89e` (`be13c87`; review `approve with comments`, no blockers; gate 2 on `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`); local fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`, integration `Inputs/Tracks panel: manual collapse*` `1/13`; open follow-ups (`EPIC9_GAPS.md` §5.4x); dmg/install — DONE (devops, 2026-12-19): dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance; rollback `…20261219T124659Z/` (binary `1538df7d…`) |
 
 > **Scheduling note (documentation drift).** FR-MM-15 (curated free-plugin set + install/scan guide) is
 > scheduled in **stage R5** by the stage table in [§9](#9-roadmap-epics-09), while
@@ -2432,6 +2462,49 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.19.0] — 2026-12-19 — Epic 9: concert retake (FR-CAP-29) and collapsible Inputs/Tracks panel (FR-MX-10) — delivery note (new IDs)
+
+- **Contract additions (new FR IDs, delivered).** **FR-CAP-29 — concert retake:** in a concert
+  session with a finalized take, transport **Record** (button or **`R`**; `requestRecord()`) asks
+  (`AlertWindow::showOkCancelBox`, `SafePointer`): `Concert_RetakeTitle` `Start recording again?` /
+  «Начать запись заново?», `Concert_RetakeBody` `Old clips will be overwritten.` / «Старые клипы
+  будут перезаписаны.», `Common_Ok`/`Common_Cancel`. Cancel — nothing changes; OK →
+  `Session::retakeConcertRecording(error)`: all preflights before any old file is touched (active
+  input device with ≥1 channel, stored normalized `concertRequest` → `fromRequest`,
+  `checkFreeSpace`, device channel count, `root.hasWriteAccess()`), then stop +
+  `endConcertRecording()`, removes only the take's own artifacts (`record.json`, `journal.jsonl`,
+  planned `audiofiles/NN_<role>.wav`, `audiofiles/.take/`; foreign files kept), rebuilds through
+  `beginConcertRecording(storedRequest)` (new Edit, no clips, cursor 0, tracks/roles/arming/console,
+  fresh `record.json`/`journal.jsonl`, `concertTakeFinalized=false`) and rolls via the shared
+  `startConcertTakeWhenReady(false)` (poll 150 × 200 ms → `session.record()` → `Main_RecordingConcert`;
+  timeout `Main_TakeNotStarted`). `Open` and ordinary studio sessions unchanged; hash-pass
+  `ConcertRecording.cpp` guards `record.json` by `sessionId`. **FR-MX-10 — collapsible
+  Inputs/Tracks panel:** header chevron (`Inputs_CollapseTip` / `Inputs_ExpandTip`), collapsed =
+  **30 px** header strip (`inputpanel::collapsedPanelHeight`; pure `inputsPanelHeight()` in
+  `src/studio/InputTrackLayout.h`), controls/lists hidden, 20 Hz row refresh skipped;
+  `ui.inputsCollapsed` (app `PropertiesFile`, default `false`); works in studio and concert modes.
+- **Delivery note (no requirement amended).** Branch `feat/concert-retake-collapse` @ `be13c87`
+  (from `main` `f616862`), review **`approve with comments` on `be13c87`** (no blockers) →
+  **merged `061a89e`** (`merge: concert retake confirmation and collapsible Inputs/Tracks panel`;
+  `--no-ff --signoff`). Gate 2 on `be13c87`: Release **12/12** (`350.12 s`), ASan **12/12**
+  (`397.84 s`) on the 105 box. Local: fast-set 3/3, `check_ui_ascii.py src --i18n` OK,
+  `add_test = 12`; unit `Inputs/Tracks bottom-panel height: expanded rules and collapsed header
+  strip`, `ui text: concert retake and inputs collapse strings`; integration (targeted on 105)
+  `concert retake*` 2 passed / 89 assertions, `Inputs/Tracks panel: manual collapse*` 1 passed /
+  13 assertions. New EN/RU keys: `Concert_RetakeTitle`, `Concert_RetakeBody`, `Inputs_CollapseTip`,
+  `Inputs_ExpandTip`. Open follow-ups (`EPIC9_GAPS.md` §5.4x; review `approve with comments`):
+  `startConcertTakeWhenReady` lacks an `isRecording()` guard (double Record in the 200-ms window),
+  hash-pass `sessionId` TOCTOU window (mutex/join on retake), `Session.h` comment wording,
+  `addInputButton`/`addTrackButton` explicit hide, test gaps (hash-pass guard,
+  `AlertWindow`/`requestRecord`), nit `Concert_RetakeBody`, old-take markers in `notes.json`
+  overwritten by the new Edit; disk-guard not integration-simulated; rare delete failure after
+  `endConcertRecording`. **Dmg/install — DONE (devops, 2026-12-19):** dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance. Manual checklist —
+  [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) §3a; dmg/install **DONE** (devops,
+  2026-12-19) — incremental build (48 steps, configure 7 s, build 11 s, total 19 s; ctest not run
+  — gate 2 on `be13c87` already green), dmg `134cceae…` / binary `4ce12769…`, installed — awaiting
+  owner acceptance. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4x.
+- Bumped document version to **1.19.0**.
 
 ### [1.18.0] — 2026-12-19 — Epic 9: FR-CAP-28 Open, FR-MX-9 faders 0.1 dB, FR-MET-1 mono VU (concert-prep delivered `4f71621`), FR-MM-17 stereo spread + own plugins, D34, P3-3/P3-4 UI delivered `76cbf02`
 
