@@ -200,6 +200,12 @@ C3 делает одно окно **«внешний плагин — как в�
   - Selection: фон `brand::accentMuted`, текст `textPrimary` — как сейчас.
   - Missing-строка: label в `brand::warning`, бейдж `Missing`; selectable (нужен доступ к
     `Remove` и пояснению).
+  - **Бейджи сцены (P3-4, §8.3):** при разрешённой опорной сцене (активный регион со
+    сценой) в строке перед бейджем типа/`BYP` рисуется маленький бейдж сцены
+    (`this scene` / `other scene` / `missing in scene`, `uiMedium(10)`, высота 14) —
+    `[#][label …][scene badge][BYP][Built-in/VST/Missing]`; label по-прежнему обрезается
+    `…` (tooltip строки — полное имя), цвета и тултипы — §8.3. Без опорной сцены бейджа
+    сцены нет, строка выглядит как раньше.
   - Пустая цепь: список пуст, правая зона показывает empty-hint (см. §1.5 / вайрфрейм d1).
 - `chainList.setEnabled(hasSource && !busy)`; при busy — по общему lock (ниже).
 
@@ -298,9 +304,26 @@ Header 32 px (painted кроме кнопки): слева — имя выбра
   (константа `maxPluginsOnClip`; в UI — именованное `constexpr int clipPluginLimit = 5`, не
   магические числа). Для Track лимита нет → всегда false.
 - Пространство между `Add plugin…` и `Remove` — растяжка (flex stretch).
+- **Строка клипборда/переноса (P3-3, §8.1):** нижняя зона растёт 96 → **124 px**
+  (`fxwin::bottomZoneHeight = 124`): строка действий 28 px + **вторая строка** 28 px (gap 6) +
+  строка статуса 22 px (gap 8). В второй строке — **пять** кнопок `BrandButton::Secondary`
+  (высота 28; ширина по тексту + 12, min 112, бюджет RU ≤ **168 px**): `Copy settings` /
+  `Paste settings` / `Copy chain` / `Paste chain` / **`To track...`** (`Fx_TrackTransferMenu`,
+  popup-меню кросс-трек действий, §8.1.4; **шеврона `▾` у Paste нет**). Строка видна всегда в
+  Track/Clip/Master; enabled-условия и статусы — таблица §8.1.1.
+  Предпочтительный размер окна (1000×640) и минимум (840×560) не меняются; при нехватке
+  высоты справа срабатывает существующий fit-or-hide (§1.4.1).
 - **Status** (22 px, `uiRegular(12)`, `textSecondary`; ошибка — `brand::errorText`): последняя
   операция; ошибки `Session` (текст возвращаемого `error`/`getLastError()`) дублируются через
-  `onNotice(text, isError)` в статус-строку хоста (как сейчас). Сообщения — §3.9.
+  `onNotice(text, isError)` в статус-строку хоста (как сейчас). Сообщения — §3.9; строки
+  copy/paste/apply и предупреждения apply/warnings — §8.1/§8.2/§8.4.
+- **Индикатор `Scenes follow regions` (P3-4, §8.4):** при включённом режиме в заголовке окна
+  FX справа — painted-чип **`scene`** (`Marker_SceneBadge`, `bgElevated`, `textSecondary`,
+  `uiMedium(10)`, высота 16; tooltip `Marker_SwitchScenesTooltip`); при восстановленном из
+  настроек режиме рядом — **отдельный** restored-бейдж `Marker_ScenesRestoredBadge`; при
+  выключенном режиме обоих нет. В Markup — существующий тумблер + акцентная полоса активного
+  региона + restored-бейдж `Marker_ScenesRestoredBadge` в заголовке панели; бейдж `scene` — на
+  регионах со сценой.
 - `Edit` из старого FxPanel **упраздняется**: его роль выполняет `Open in window` в заголовке
   правой зоны (контекстный кнопке выбранного external); отдельная вторая кнопка не нужна.
 - Кнопки **не** получают клавиатурный фокус по клику (`setWantsKeyboardFocus(false)` для
@@ -329,7 +352,16 @@ Header 32 px (painted кроме кнопки): слева — имя выбра
 > `Master_FxTip`), `mix.json` (`MixFile_*`) и зарезервированные под остаток P3-3/P3-4
 > `Fx_CopySettings`/`Fx_PasteSettings`/`Fx_CopyChain`/`Fx_PasteChain`,
 > `Marker_ApplySettingsToGroup`/`Marker_ApplyChainToRegions`, `Fx_SceneBadge*` (`EPIC9_GAPS.md`
-> §5.4u).
+> §5.4u). **Остаток P3-3/P3-4 (UI, ветка `feat/p3-3-p3-4-ui`, `0f4b37d`, §8):** новых ключей
+> **8** (кумулятивно к `77d15e5`): `Fx_TrackTransferMenu` (`To track...` / `В трек...`),
+> `Transfer_ScopeTrack` (`Track {n}`), `Transfer_ScopeBus` (`Bus {name}`),
+> `Transfer_ScopeMaster` (`Master`), `Transfer_ScopeClip` (`Clip {name}`),
+> `Transfer_ChainCount` (`{n} plugins`), `Transfer_NoTargetTrack` (`No target track.`),
+> `Marker_ScenesRestoredBadge` (`scenes restored` / `сцены восстановлены`). Удалены/не
+> используются: `Transfer_OriginScene`, `Transfer_OriginCurrentMix`, `Transfer_PickTrackHint`,
+> `Fx_SceneBadgeAddedTip`/`OtherTip`/`MissingTip`; `Marker_ApplySettingsPickTrack`/
+> `Marker_ApplyChainPickTrack` остаются в каталоге, в коде не используются. RU-переводы — в
+> `UiTranslationsRu.cpp`; бюджеты RU-вёрстки (чипы 68, кнопки 168, статус 22 px) сохраняются.
 
 | Ключ | Строка (EN) | Примечание |
 |---|---|---|
@@ -1096,6 +1128,45 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
     `.tracktionedit`/проект не меняются.
 22. Известные плагины для пикера берутся из `PluginHost::getKnownPlugins` (эффекты); скан из
     пикера не ломает состояние `PluginBrowser`; `PluginBrowser` не изменён (0 правок в файле).
+23. **P3-3 FX (§8.1):** в окне FX — вторая строка 28 px (`Copy settings`, `Paste settings`,
+    `Copy chain`, `Paste chain`, **`To track...`**; нижняя зона 96 → **124 px**, preferred/min не
+    меняются); enabled по таблице §8.1.1; клипборд in-process (snapshot recipe-JSON; не
+    персистится, не undo, не dirty; переживает закрытие/повторное окно FX; очищается в
+    `~MainComponent`/`onSessionOpened`/`closeSession`); settings копируют params/state/
+    эффективный `enabled` **без** `optional`; chain заменяет цепь scope точной цепью (одна
+    undo-транзакция, persist); статусы `Copied…`/`Pasted…`/`Could not copy|paste: {error}`
+    (ключи §8.1.3), предупреждения/ошибки — без частичных мутаций; Clip-лимит 5/мастер-лимит 16
+    и защищённые системные вставки мастера соблюдаются; кнопка `To track...` открывает меню
+    `Apply/Paste … to track` (§8.1.4) с модальным `TrackPickDialog` (top-level
+    `juce::DialogWindow`; `TRK n <name>`, источник disabled, Enter/Esc), успех/ошибка/
+    предупреждения по §8.1.4; пустая цепь как очистка — **follow-up M-A** (§8.6).
+24. **P3-3 Markup (§8.2):** в меню региона — `Apply plugin settings to same group...` и
+    `Apply chain to selected regions...` (enabled при `isRegion && scenesOk`); правило группы —
+    `regionGroupKey` (trim prefix до первого `" - "` / `" — "`; пустой ключ → статус
+    `Marker_NoGroupKey`, диалог не открыт); диалог `Apply to regions` (top-level
+    `juce::DialogWindow`, §8.2.2): подсказка, выбор плагина (settings) / scope (chain)
+    **текущего микса** (chain — только непустые scope), список целевых регионов чекбоксами
+    (источник исключён, регионы без сцены не показываются), `All`/`None`, пусто →
+    `Marker_ApplyDialogEmpty` + Apply disabled, `Apply`/`Cancel`/`Esc`/`Enter`; отчёт
+    `Applied … to {n} scene(s)` (+ ` · skipped/incompatible: {n}`), ошибка →
+    `Apply failed: {error}` + `onNotice`; батч-запись — **одна** undo-транзакция, при ошибке
+    без мутаций; сцена активного региона не перетирается автосейвом (`onSceneActionDone` →
+    `noteExternalStateChange`).
+25. **P3-4 бейджи (§8.3):** в строке цепи и в header правой зоны — бейдж сцены по
+    `SceneBadgeModel::decide/label`: `this scene` (accentMuted/accent), `other scene`
+    (bgElevated/textSecondary), `missing in scene` (warning @22 % / warning); `this scene` — по
+    `hasUnsavedSceneEdits()` (dirty контроллера; fallback — сравнение с base-миксом); тултип —
+    короткий label; без опорной сцены/при `none` бейджа нет; существующие `Built-in`/`VST`/
+    `Missing`/`BYP` и цвета строк не меняются; новые токены/иконки не вводятся; чистая логика
+    бейджей покрыта unit.
+26. **P3-4 предупреждения/режим (§8.4):** предупреждения apply/capture (capacity skip, missing
+    clip/plugin, skipped target) доходят до статуса Markup/FX (`textSecondary`, суффикс
+    ` · Marker_ApplySkipped {n}`, первое предупреждение — текстом в `onNotice(msg,false)`, полный
+    список — tooltip; ошибки — `errorText`); индикатор восстановленного `Scenes follow regions` —
+    тумблер Markup = фактическое состояние контроллера, акцентная полоса активного региона,
+    бейдж `scene` на регионах со сценой, restored-бейдж `Marker_ScenesRestoredBadge` в Markup и
+    рядом с чипом `scene` в заголовке FX; после неудачного восстановления режим/тумблер OFF +
+    notice ошибки. `ui_ascii --i18n` OK (+8 ключей), RU-бюджеты 168/22 px соблюдены.
 
 ---
 
@@ -1117,6 +1188,15 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
 | `src/ui/EffectGuidance.h` | Не меняется. |
 | `src/ui/EditActionLock.h` | Не меняется (`"fx"` уже в `lockedPanels`, 6 панелей). |
 | `docs/USAGE_RU.md`, `docs/USAGE.md`, `docs/EPIC9_GAPS.md` | Вне кода C3 — docs-writer: описание окна FX (Track/Clip, лимит 5, пикер, `Open in window`, подпись «не undo», missing), delivery note §5.4o. |
+| `src/ui/PluginTransferUiModel.h` | **P3-3/P3-4 (§8):** pure-модель in-process клипборда FX (`ClipboardKind { none, settings, chain }`, `ClipboardEntry { recipeJson, label, selector, scope }`, `rememberSettings`/`rememberChain`/`extract*Snapshot`/`hasClipboard`/`clearClipboard`), snapshot recipe-JSON (без `optional`), source/target choices (`collectSettingsChoices`/`collectChainChoices` — chain только непустые; `sameGroupTargets`/`otherSceneRegions`/`initialTargetSelection`), форматирование статусов (`Fx_Copied*`/`Fx_Pasted*`/`Fx_Copy|PasteFailed`/`Marker_ApplySkipped`/`sceneApplyStatus`), метки scope (`Transfer_Scope*`/`Transfer_ChainCount`). GUI-независим, unit в `tests/test_studio.cpp`. |
+| `src/ui/PluginTransferDialogs.h` | **P3-3 (§8):** `TrackPickDialog` (радио-список `TRK n <name>`, source disabled, `Common_Ok`/`Common_Cancel`, Enter/Esc) и `RegionApplyDialog` (ComboBox источника, чекбоксы целей, `All`/`None`, `Marker_ApplyDialogEmpty`, Apply/Cancel, Enter/Esc); оба — модальные **top-level `juce::DialogWindow`** (как `ConcertRecordDialog`, native title bar), header-only. |
+| `src/studio/Session.h/.cpp` | **P3-3 (`0f4b37d`):** `applyPluginSettingsRecipeToScope`, `applyChainRecipeToScope`, `applyPluginSettingsRecipeToTrack`, `applyChainRecipeToTrack`, `applyPluginSettingsToTrack`/`applyChainToTrack` (текущий микс/`-1`/0), `getMixSceneRecipes`; внутренние `applyPluginSettingsToTrackCore`/`applyPluginSettingsToClip`/`applyPluginSettingsToMaster`/`applyChainToClip`/`applyChainToMaster`/`resolveBusReturnTrack`; одна undo-транзакция + save (`persist=true`), ошибка без частичных мутаций; Clip 5, Master 16, системные вставки защищены; `PluginIdentity::isInstrument` (инструменты не матчатся переносом эффектов). |
+| `src/ui/FxPanel.h/.cpp` | **P3-3 (§8.1):** вторая строка 28 px, нижняя зона 96 → **124 px** (`fxwin::bottomZoneHeight`); кнопки `copySettingsButton`/`pasteSettingsButton`/`copyChainButton`/`pasteChainButton`/`trackTransferButton` (`Fx_TrackTransferMenu`; Secondary 28, `setWantsKeyboardFocus(false)`), popup-меню `To track...` (`Fx_ApplySettingsTrack`/`Fx_ApplyChainTrack`/`Fx_PasteToTrack`/`Fx_PasteChainToTrack`), пикер `TrackPickDialog` через `juce::DialogWindow::LaunchOptions`; copy/paste через `transferui` + `Session::apply*RecipeToScope`, статусы §8.1.3 с предупреждениями-tooltip и `onNotice`; тултипы disabled-состояний. **P3-4 (§8.3/§8.4):** провайдеры `sceneModeProvider`/`activeRegionProvider`/`baseRecipeProvider`/`sceneDirtyProvider`/`sceneRestoredProvider`; бейдж сцены в `paintListBoxItem` (левее `BYP`/бейджа типа) и в header правой зоны; painted-чип `scene` (`Marker_SceneBadge`) + отдельный restored-бейдж (`Marker_ScenesRestoredBadge`) в заголовке. |
+| `src/ui/SceneBadgeModel.h` | **P3-4 (§8.3):** `Kind`/`Presence`/`decide`/`label`/`tooltip` (tooltip = label), `recipeHasBuiltin`/`recipeHasExternal`/`recipeHasIdentity`, `presenceFor`/`badgeFor` с `std::optional<bool> sceneDirtyEdits` (dirty контроллера; fallback — base-сравнение). Pure, unit-тесты. |
+| `src/ui/MarkerListPanel.h/.cpp` | **P3-3 (§8.2):** пункты меню `Marker_ApplySettingsToGroup`/`Marker_ApplyChainToRegions` (для регионов, `scenesOk`); `Marker_NoGroupKey`; `RegionApplyDialog` через `juce::DialogWindow::LaunchOptions`; источник — текущий микс (`captureMixStateAsRecipeJson(fullChains=true)`, choices с `sourceMarkerId=-1`); вызовы `Session::applyPluginSettingsToScenes`/`applyChainToScenes`, отчёт `Marker_ApplySettingsDone`/`ApplyChainDone` (+ `Marker_ApplySkipped`, первое предупреждение суффиксом + tooltip, `onNotice(msg,false)`), ошибка `Marker_ApplyFailed` + `onNotice`, `onSceneActionDone` → `noteExternalStateChange()`. **P3-4 (§8.4):** restored-бейдж `Marker_ScenesRestoredBadge` в заголовке (`accentMuted`/`accent`), тумблер = фактическое состояние, бейдж `Marker_SceneBadge` на регионах со сценой, полоса активного региона. |
+| `src/ui/MainComponent.h/.cpp` | **P3-3/P3-4 (§8):** владение/очистка клипборда `transferui::clearClipboard()` в `~MainComponent`, `onSessionOpened`, `closeSession`; провайдеры FX/Markup (`sceneModeProvider`, `activeRegionProvider`, `baseRecipeProvider`, `sceneDirtyProvider` = `sceneController.hasUnsavedSceneEdits()`, `sceneRestoredProvider`); `onSceneActionDone` → `sceneController.noteExternalStateChange()`; `onNotice` в статус хоста. |
+| `src/ui/UiText.h`, `src/ui/UiText.cpp`, `src/ui/UiTranslationsRu.cpp` | **P3-3/P3-4 (§8):** +8 ключей (`Fx_TrackTransferMenu`, `Transfer_ScopeTrack`/`Bus`/`Master`/`Clip`, `Transfer_ChainCount`, `Transfer_NoTargetTrack`, `Marker_ScenesRestoredBadge`); убраны `Transfer_OriginScene`/`Transfer_OriginCurrentMix`/`Transfer_PickTrackHint`/`Fx_SceneBadge*Tip`; `Marker_ApplySettingsPickTrack`/`Marker_ApplyChainPickTrack` в каталоге, в коде не используются. Проверка: `tools/check_ui_ascii.py src --i18n` OK, RU-бюджеты 168/22 px. |
+| `tests/test_studio.cpp`, `tests/test_integration.cpp` | **P3-3/P3-4 (§8):** unit `PluginTransferUiModel`/`SceneBadgeModel` (клипборд, choices/targets/строки отчёта, бейджи active/base/other/dirty); integration — FX clipboard cross-track paste settings/chain (одна undo, предупреждения), region apply dialog model + panel report (одна undo), clip/master/bus-return scope paste (лимиты 5/16, системные вставки), recipe scope invalid/missing/persist=false, scene badges в FX-панели; `add_test = 12` не растёт. |
 
 **Готовность C3 (для ревью/приёмки):** чек-лист §5 выполняется вручную; Release+ASan
 `ctest` 12/12 на Linux-боксе; `grep -c add_test CMakeLists.txt` не растёт без нужды; новые
@@ -1146,3 +1226,341 @@ scrim `brand::bgWindow` @60 % поверх всей области контен�
   настроек (п.3), выбор трека/плагина не запоминается.
 
 Открытых вопросов, блокирующих C3, не осталось.
+
+---
+
+## 8. P3-3/P3-4 UI: копирование/применение и бейджи сцены (остаток P3)
+
+> **Статус:** UX-спека синхронизирована с кодом и **доставлена** — ветка
+> **`feat/p3-3-p3-4-ui`**: коммиты **`14d4f7c`** + фикс **`0f4b37d`**, **merge `76cbf02`** в
+> `main` (`merge: P3 remainder — FX copy/paste settings and chains, apply to group/regions,
+> scene badges and warnings`); дельта-ревью **`approve with comments`** на `0f4b37d`; гейт 2 на
+> `0f4b37d`: Release **12/12** (`334.23 s`), ASan **12/12** (`384.92 s`) (на `14d4f7c` был зелёный:
+> Release 12/12 `331.46 s`, ASan 12/12 `380.09 s`). **P3 полностью закрыт.** Документ
+> описывает **реализованное** поведение (отклонения от исходного проекта помечены ниже);
+> открытые follow-up'ы (M-A и др.) — `EPIC9_GAPS.md` §5.4v / `HANDOFF_MIX_MASTERING.md` §7.13,
+> остаточные UX-вопросы — §8.6. Опирается на: EN/RU-каталог (`src/ui/UiText.h`),
+> `PluginSettingsTransfer.h` (P1-5), `Session::applyPluginSettings*`/`applyChain*` (P1-5 + `0f4b37d`),
+> `SceneBadgeModel.h`, `RegionMixScene.h::regionGroupKey`, `MixRecipeApply`/`warnings`.
+> Pure-модели: **`src/ui/PluginTransferUiModel.h`** и **`src/ui/PluginTransferDialogs.h`**
+> (не `FxClipboardModel.h`). Новые ключи EN/RU (§8.5) — 8 штук кумулятивно к `77d15e5`.
+
+### 8.1 Окно FX: `Copy settings` / `Paste settings` / `Copy chain` / `Paste chain` / `To track…`
+
+#### 8.1.1 Размещение и контролы
+
+- Нижняя зона окна FX — **124 px** (`fxwin::bottomZoneHeight = 124`, было 96): строка действий
+  (28 px) + **вторая строка** 28 px (gap 6) + строка статуса 22 px (gap 8):
+
+```
+├──────────────────────────────────────────────────────────────────────────────────────────────┤
+│ [ Compressor        ▾ ] [ Add built-in ] [ Add plugin… ] [ Bypass ]   [ Remove ]   [ Close ]  │ ← action 28
+│ [ Copy settings ] [ Paste settings ] [ Copy chain ] [ Paste chain ] [ To track... ]           │ ← transfer 28
+│ Status: Copied chain: TRK 3 Vocal                                                            │ ← status 22
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Во второй строке — **пять** кнопок `BrandButton::Secondary`, высота 28, ширина по тексту + 12
+  (min 112; **RU ≤ 168 px**), gap 8, выравнивание слева: `Copy settings`, `Paste settings`,
+  `Copy chain`, `Paste chain`, **`To track...`** (`Fx_TrackTransferMenu`). **Шеврона `▾` у
+  `Paste settings`/`Paste chain` нет** (отклонение от исходного проекта §8.1.4): кросс-трек
+  действия вынесены в отдельную кнопку `To track...` с popup-меню. Кнопки без клавиатурного
+  фокуса по клику (`setWantsKeyboardFocus(false)`).
+- Подсказки (существующие ключи, без новых): `Copy settings` → `Fx_CopySettings` (при missing —
+  `Fx_MissingTitle`); `Paste settings` → `Fx_PasteSettings` (при missing — `Fx_MissingTitle`);
+  при пустом клипборде — `Fx_NoClipboard`; `Copy chain` → `Fx_CopyChain` (при пустой цепи тултипа
+  нет); `Paste chain` → `Fx_PasteChain` / `Fx_NoClipboard`; `To track...` →
+  `Fx_TrackTransferMenu`. При `busy`/locked тултипы не важны (scrim §3.12).
+- Вторая строка видна всегда (Track/Clip/Master), в т.ч. при пустой цепи/отсутствии сессии —
+  кнопки disabled по таблице.
+
+| Контрол | Стиль / размер | Enabled когда | Поведение | Статус (ключ → EN / RU) |
+|---|---|---|---|---|
+| `Copy settings` | `BrandButton::Secondary`, h 28, RU ≤ 168 | `hasSource && !locked && selectedEntry() != nullptr && !selectedIsMissing()` | Снимает полный snapshot текущего микса (`captureCurrentRecipe` → `MixRecipe` v3 JSON, `fullChains=true`), затем `transferui::rememberSettings(recipeJson, numAudioTracks, selector, label, error)`: в клипборд кладётся **snapshot recipe-JSON** + `selector` (built-in `typeId` / external `vendor`+`name`+`ordinal`, scope) + `label`; `optional` **не переносится**. Ошибка чтения/снапшота — статус-ошибка без изменений клипборда | Успех: `Fx_CopiedSettings` `Copied plugin settings: {name}` / `Скопированы настройки плагина: {name}` (`{name}` = label выбранного). Capture-предупреждения — суффикс ` · Marker_ApplySkipped {n}` + tooltip. Ошибка: `Fx_CopyFailed` `Could not copy: {error}` / `Не удалось скопировать: {error}` + `onNotice(error,true)` |
+| `Paste settings` | то же | `hasSource && !locked && clipReady && selectedEntry() != nullptr && !selectedIsMissing() && clipboard.kind == settings` | `Session::applyPluginSettingsRecipeToScope(clip.recipeJson, clip.selector, currentScopeAddress(), ...)`: вставляет настройки в **выбранный** плагин целевого scope по совпадению (built-in — тот же `typeId`; external — `vendor`+`name`); `optional` цели сохраняется; несовпадение → отказ без мутаций; **одна undo-транзакция + один save** (`persist=true`); обновляет слайдеры/редактор | Успех: `Fx_PastedSettings` `Pasted plugin settings: {name}` / `Вставлены настройки плагина: {name}` (`{name}` = label цели); предупреждения — ` · Marker_ApplySkipped {n}` + `onNotice(msg,false)` + tooltip. Отказ/ошибка: `Fx_PasteFailed` `Could not paste: {error}` / `Не удалось вставить: {error}` + `onNotice(true)` |
+| `Copy chain` | `Secondary`, h 28, RU ≤ 168 | `hasSource && !locked && clipReady && !entries.empty()` | Снимает snapshot текущего микса (`fullChains=true`) и `transferui::rememberChain(recipeJson, numAudioTracks, scope, label, error)` — **только из полного точного snapshot** (`pluginsExact=true`; иначе отказ «The source chain is sparse…»); в клипборд — snapshot JSON + scope-источник + label | Успех: `Fx_CopiedChain` `Copied chain: {name}` / `Скопирована цепь: {name}` (`{name}` = подпись scope-источника: `TRK n <name>` / `Clip "<имя>"` / `Master`). Ошибка: `Fx_CopyFailed` |
+| `Paste chain` | `Secondary`, h 28, RU ≤ 168 | `hasSource && !locked && clipReady && clipboard.kind == chain` | `Session::applyChainRecipeToScope(clip.recipeJson, clip.scope, currentScopeAddress(), ...)` — **заменяет** цепь целевого scope точной цепью из клипборда (лишние удаляются, недостающие вставляются, совпадающие обновляются; `optional`/state/enabled как в P1-3); лимиты: Clip **5**, Master **16** + защита системных вставок; **одна** undo-транзакция + save; ошибка — без частичных мутаций | Успех: `Fx_PastedChain` `Pasted chain: {name}` / `Вставлена цепь: {name}`; предупреждения — ` · Marker_ApplySkipped {n}` + `onNotice(false)` + tooltip. Отказ/лимит/ошибка: `Fx_PasteFailed` + `onNotice(true)` |
+| `To track...` | `Secondary`, h 28, RU ≤ 168 | `hasSource && !locked` | Открывает popup-меню кросс-трек действий (§8.1.4): `Apply settings to track` / `Apply chain to track` / `Paste settings to track` / `Paste chain to track` (меню `withTargetComponent(&trackTransferButton)`) | Меню; ошибка — статус FX `Fx_PasteFailed` / `Transfer_NoTargetTrack` + `onNotice(true)` |
+
+- **Пустая цепь как «очистка» не реализована (follow-up M-A, см. §8.6):** `extractChain` на пустой
+  цепи возвращает ошибку `The source chain is empty.` (`Fx_CopyFailed`), а `collectChainChoices`
+  перечисляет только **непустые** scope (`count > 0`). Вставить пустую цепь (удалить все плагины
+  целевого scope) сейчас нельзя; для очистки — Remove/Load `mix.json` с пустой цепью/сцена.
+- Все кнопки дополнительно disabled при `locked` (офлайн-рендер: `setLocked`/scrim §3.12),
+  `!hasSource` (нет сессии/трека), в Clip-режиме без разрешённого клипа (`clipReady`).
+- После paste `refresh()` перерисовывает список цепи/слайдеры built-in параметров; редактор
+  external пересоздаётся по ключу (state применился к тому же инстансу — ключ не меняется).
+- Copy-операции не создают undo-шаг и не помечают проект dirty; capture-предупреждения
+  показываются в статусе FX (суффикс + tooltip), но `onNotice` на успешный copy не вызывается.
+- Paste-предупреждения (skipped/incompatible/capacity/missing) — та же строка статуса с суффиксом
+  ` · Marker_ApplySkipped {n}`, полный список — в tooltip статуса, первое/сводное сообщение
+  дублируется в статус хоста через `onNotice(message, false)` (**не ошибка**).
+
+#### 8.1.2 Клипборд (in-process, не персистится, не undo)
+
+- Pure-модель **`src/ui/PluginTransferUiModel.h`**: `ClipboardKind { none, settings, chain }`,
+  `ClipboardEntry { kind, recipeJson, label, selector, scope }`; функции `rememberSettings` /
+  `rememberChain` / `extractSettingsSnapshot` / `extractChainSnapshot` / `hasClipboard` /
+  `clearClipboard` / `clipboard()` (in-process синглтон в pure-заголовке).
+- **Клипборд держит snapshot `recipeJson`**, снятый в момент copy (`captureMixStateAsRecipeJson`
+  `fullChains=true`): последующий paste **не перечитывает** изменившийся источник; `selector`
+  (settings) / `scope` (chain) + `label` — для матчинга и статусов.
+- **Владение/жизненный цикл:** клипборд принадлежит приложению (`MainComponent`):
+
+  `rrs::transferui::clearClipboard()` вызывается в `~MainComponent()`, `onSessionOpened()`
+  (New/Open/создание концертной сессии) и `closeSession()`. Не пишется в проект/`PropertiesFile`,
+  не создаёт undo-шаг, не помечает проект dirty; переживает закрытие/повторное открытие окна FX,
+  смену трека/клипа/источника.
+- **Что переносится:** settings — параметры + state + эффективный `enabled`; `optional` —
+  **никогда** (цель сохраняет свой флаг). chain — весь список плагинов scope (built-in +
+  external) точной цепи; для сцен `applyChainToScenes` помечает `pluginsExact: true`.
+- **Совместимость:** settings built-in → только built-in того же `typeId`; external — только
+  external с тем же `vendor`+`name`; chain — к любому scope, лимиты цели (Clip 5, Master 16,
+  защищённые системные вставки) соблюдает движок; несовпадение/переполнение → отчёт/ошибка, без
+  «тихих» пропусков.
+
+#### 8.1.3 Статусы, предупреждения, ошибки
+
+| Событие | Ключ / формат | Поведение |
+|---|---|---|
+| Копирование настроек/цепи | `Fx_CopiedSettings` / `Fx_CopiedChain` (`{name}`) | `textSecondary`, без `onNotice`; `{name}` — label выбранного плагина / подпись scope-источника (`TRK n <name>` / `Clip "<имя>"` / `Master`) |
+| Вставка настроек/цепи | `Fx_PastedSettings` / `Fx_PastedChain` (`{name}`) | `textSecondary`; `{name}` — label цели (plugin) / имя scope-источника цепи; при предупреждениях — ` · Marker_ApplySkipped {n}` + `onNotice(msg,false)` + tooltip |
+| Ошибка копирования | `Fx_CopyFailed` `Could not copy: {error}` | `brand::errorText` + `onNotice(error, true)` |
+| Ошибка вставки/лимит/несовпадение/пустой клипборд | `Fx_PasteFailed` `Could not paste: {error}` / `Fx_NoClipboard` | `brand::errorText` + `onNotice(true)`; `{error}` — текст отчёта/движка (EN до P0.5b) |
+| Предупреждения при copy/paste | суффикс `transferui::warningStatus`: `base · ` + `Marker_ApplySkipped` `skipped/incompatible: {n}` | tooltip статуса — полный список (`warnings.joinToString("\n")`); при paste первое сообщение — `onNotice(msg,false)`; при copy `onNotice` не вызывается |
+| Нет подходящего трека для `To track...` | `Transfer_NoTargetTrack` `No target track.` | `Fx_PasteFailed` + `onNotice(true)` (пикер не открывается) |
+| Нет в клипборде | `Fx_NoClipboard` `Nothing copied yet.` | показывается как tooltip disabled-Paste; по клику недоступно (disabled) |
+
+- Ошибки также дублируются в статус-строку хоста (`onNotice`, как в §3.9); успешные операции
+  `onNotice` не вызывают (только предупреждения — как non-error).
+- RU-строки — существующие переводы `UiTranslationsRu.cpp`; проверка бюджетов — существующим
+  unit-тестом (`ui text: RU strings stay within fixed-slot budgets`), `ui_ascii --i18n`.
+
+#### 8.1.4 Кросс-трек: кнопка `To track...` и пикер трека
+
+- Кнопка **`To track...`** (`Fx_TrackTransferMenu`) открывает `juce::PopupMenu`:
+  1. `Fx_ApplySettingsTrack` — «Apply settings to track» / «Применить настройки к треку»
+     (enabled, когда выбран не-missing плагин в FX);
+  2. `Fx_ApplyChainTrack` — «Apply chain to track» / «Применить цепь к треку» (enabled, когда
+     цепь текущего scope непуста и клип разрешён);
+  3. separator;
+  4. `Fx_PasteToTrack` — «Paste settings to track» / «Вставить настройки в трек» (enabled, когда в
+     клипборде settings);
+  5. `Fx_PasteChainToTrack` — «Paste chain to track» / «Вставить цепь в трек» (enabled, когда в
+     клипборде chain).
+- Пункт меню открывает **модальный `juce::DialogWindow`** (`TrackPickDialog`,
+  `PluginTransferDialogs.h`; top-level окно с нативной рамкой, как `ConcertRecordDialog` —
+  **не** child+scrim; отклонение от исходного §8.5 зафиксировано в hand-off):
+  - Заголовок окна/диалога = текст выбранного пункта (`Fx_ApplySettingsTrack` /
+    `Fx_ApplyChainTrack` / `Fx_PasteToTrack` / `Fx_PasteChainToTrack`);
+  - Список — **радио-кнопки** (`juce::ToggleButton`, одна группа) по всем **аудио**трекам
+    (MIDI-треки пропускаются): `TRK <n> <name>` (`n` = индекс+1; пустое имя → `Common_Track`);
+  - Текущий трек-источник (когда источник FX — `Track`) **disabled**; для Clip/Master-источника
+    текущий трек просто предвыбран, если есть;
+  - Кнопки `Common_Ok` / `Common_Cancel` (`BrandButton::Primary` / `Secondary`); `Enter` = OK
+    (при выбранном), `Esc` = закрыть без изменений; `OK` disabled без выбора;
+  - Нет аудиотреков → `Transfer_NoTargetTrack` в статус FX, пикер не открывается.
+- Применение после OK: `Paste … to track` — `Session::applyPluginSettingsRecipeToTrack` /
+  `applyChainRecipeToTrack` со snapshot из клипборда; `Apply … to track` —
+  `Session::applyPluginSettingsToTrack(0, …)` / `applyChainToTrack(0, …)` (**текущий микс**,
+  клипборд не нужен). Одна undo-транзакция + один save (`persist=true`).
+- Результат: успех → статус FX `Fx_PastedSettings` / `Fx_PastedChain` с `{name}` = label
+  источника (plugin label / scope-источник); предупреждения — ` · Marker_ApplySkipped {n}` +
+  `onNotice(false)` + tooltip. Ошибка → **диалог уже закрыт** (принят по OK), ошибка в статус FX
+  (`Fx_PasteFailed` / `Fx_NoClipboard`) + `onNotice(true)`; частичных мутаций нет (движок
+  валидирует/rollback).
+- `Esc` закрывает активный диалог/меню, не окно FX/Markup.
+
+### 8.2 Меню региона (Markup): Apply to same group / selected regions
+
+#### 8.2.1 Пункты меню региона
+
+В меню региона (`MarkerListPanel::showExportMenu`, после `Paste scene to same group`) — separator
+и два новых пункта (только для регионов, `isRegion`):
+
+| Пункт | EN / RU (ключ) | Enabled | Условие/цели |
+|---|---|---|---|
+| Apply plugin settings to same group... | `Marker_ApplySettingsToGroup` → «Apply plugin settings to same group...» / «Применить настройки плагина к группе...» | `isRegion && scenesOk` (открытая сессия, не busy/рендер) | Клик: если `regionGroupKey(label)` пуст → статус `Marker_NoGroupKey` (`brand::errorText`, `onNotice`), диалог не открывается. Иначе диалог §8.2.2, цели = регионы той же группы со сценой, **исключая исходный** (`transferui::sameGroupTargets`) |
+| Apply chain to selected regions... | `Marker_ApplyChainToRegions` → «Apply chain to selected regions...» / «Применить цепь к выбранным регионам...» | `isRegion && scenesOk` | Диалог §8.2.2, цели = все другие регионы со сценой (`transferui::otherSceneRegions`), исключая исходный; пользователь отмечает чекбоксами |
+
+- Правило «same group» — `rrs::mixscene::regionGroupKey`: обрезанный префикс до **первого**
+  разделителя `" - "` или `" — "` (em dash); label без разделителя → пустой ключ.
+- При `busy`/рендере региона пункты disabled (как scene-пункты меню).
+
+#### 8.2.2 Диалог `Apply to regions`
+
+- **Источник обеих команд — текущий микс** (`captureMixStateAsRecipeJson(fullChains=true)`, затем
+  `collectSettingsChoices(recipe, -1, "")` / `collectChainChoices(recipe, -1, "")`); сцена
+  исходного региона как шаблон **не используется**.
+- Модальный **top-level `juce::DialogWindow`** (`RegionApplyDialog`, `PluginTransferDialogs.h`,
+  нативная рамка; не child+scrim). Заголовок — `Marker_ApplyDialogTitle`, подсказка —
+  `Marker_ApplyDialogHint`, ширина 440, высота `max(190, 166 + rows*24)`:
+
+```
+┌─ Apply to regions ───────────────────────────────────────────┐  ← Marker_ApplyDialogTitle
+│ Choose the target regions                                    │  ← Marker_ApplyDialogHint (11, textTertiary)
+│ [ Track 2 - Compressor                                 ▾ ]   │  ← ComboBox источника
+│ [x] Song A - Intro                                           │  ← ToggleButton, row 24
+│ [x] Song A - Verse                                           │
+│ [ ] Song A - Solo                                            │
+│                              [ All ] [ None ]  [ Apply ] [ Cancel ] │
+└──────────────────────────────────────────────────────────────┘
+```
+
+| Элемент | Стиль / размер | Содержание / поведение |
+|---|---|---|
+| Заголовок | painted, `uiMedium(13)`, `textPrimary` | `Marker_ApplyDialogTitle` «Apply to regions» / «Применить к регионам» |
+| Подсказка | `uiRegular(11)`, `textTertiary` | `Marker_ApplyDialogHint` «Choose the target regions» / «Выберите целевые регионы» |
+| Источник | `juce::ComboBox`, h 24 | Список выбора **текущего микса**: settings — `transferui::pluginChoiceLabel` (`<scope> - <plugin>`, scope: `Track n` / `Bus <name>` / `Master` / `Clip <clipId>`; built-in — displayName, external — `vendor / name`); chain — `chainChoiceLabel` (`<scope> (<n> plugins)`), **только непустые scope**; default — первый; пустой список → ComboBox disabled, Apply disabled |
+| Список целей | `juce::ToggleButton` row 24 | Только регионы со сценой; исходный исключён; регионы без сцены не показываются; строки = имена регионов (label) |
+| Предвыбор | — | `Apply … to same group`: отмечены все цели (`initialTargetSelection(targets, 0, false)`); `Apply chain to selected regions`: если в Markup есть выделение (`selectedId`) — отмечена только совпадающая цель, иначе все (`initialTargetSelection(targets, selectedId, true)`) |
+| `All` / `None` | `BrandButton::Secondary`, 64 px | отметить все / снять все |
+| Пусто | — | целей нет (`toggles.isEmpty()`): вместо списка painted `Marker_ApplyDialogEmpty` «No target regions with a scene.» / «Нет целевых регионов со сценой.» (`textSecondary`, по центру), `Apply` disabled |
+| `Apply` | `BrandButton::Primary`, 92×28, `MixFile_Apply` | enabled при выбранном источнике и ≥1 отмеченной цели; `Enter` = Apply |
+| `Cancel` | `BrandButton::Secondary`, 84×28, `Common_Cancel` | `Esc` = закрыть без изменений |
+
+- Capture-предупреждения (snapshot текущего микса) показываются сразу в статусе Markup (первое
+  текстом, полный список — tooltip) и затем добавляются к `warnings` результата.
+- Применение после Apply: `Session::applyPluginSettingsToScenes(sourceMarkerId,
+  targets, selector)` / `applyChainToScenes(...)` (источник `-1`/текущий микс; сцены меняются
+  одним батчем `setMixScenes` — **одна undo-транзакция** + один save; ошибка — без мутаций).
+  Диалог закрывается по Apply; ошибка/предупреждения выводятся в **статус Markup**.
+- После успешного батча при активном scene-режиме вызывается `onSceneActionDone` →
+  `sceneController.noteExternalStateChange()`, чтобы автосейв активного региона не перетёр
+  применённое и не создал лишний undo.
+
+#### 8.2.3 Статусы/отчёт (Markup)
+
+`transferui::sceneApplyStatus`:
+
+| Событие | Ключ | EN / RU | Цвет |
+|---|---|---|---|
+| Применено настроек | `Marker_ApplySettingsDone` | «Applied plugin settings to {n} scene(s)» / «Настройки применены к сценам: {n}» | `textSecondary` |
+| Применена цепь | `Marker_ApplyChainDone` | «Applied chain to {n} scene(s)» / «Цепь применена к сценам: {n}» | `textSecondary` |
+| Пропущено/несовместимо | `Marker_ApplySkipped` (суффикс через ` · `) | «skipped/incompatible: {n}» / «пропущено/несовместимо: {n}» | `textSecondary` |
+| Предупреждения | первое предупреждение — ещё один суффикс ` · ` к строке; полный список — tooltip | текст движка EN (P0.5b) | `textSecondary` (`reportWithWarnings`, `onNotice(msg,false)`) |
+| Ошибка | `Marker_ApplyFailed` | «Apply failed: {error}» / «Ошибка применения: {error}» | `brand::errorText` + `onNotice(true)` |
+| Нет группы | `Marker_NoGroupKey` | сущ. строка | `brand::errorText` |
+| Нет целей | `Marker_ApplyDialogEmpty` | в диалоге | `textSecondary` |
+
+- Caller-ошибки snapshot (capture/parse) показываются как `Marker_ApplyFailed` с текстом ошибки.
+- Тексты предупреждений — EN движка до P0.5b; без спама: показ на действие/переход.
+
+### 8.3 P3-4: бейджи сцены в цепи FX
+
+**Опорная сцена.** Бейджи показываются только при включённом `Scenes follow regions` и
+активном регионе (`RegionSceneController::getActiveRegionId()`) с сохранённой сценой; иначе
+бейджей нет (строка цепи/header как в C3/P1). Активные/другие сцены читаются один раз
+(`Session::getMixSceneRecipes()`), base-снимок — `baseRecipeProvider` (`getBaseRecipeJson`).
+
+**Флаги присутствия (контракт `SceneBadgeModel` — `scenebadge::presenceFor`/`badgeFor`):**
+- `inCurrentScene` = плагин живой цепи (built-in `typeId` / external `vendor`+`name`) есть в
+  рецепте активной сцены в том же scope (`Track n`, `Clip(track, clipId)`, `Master`, `Bus`);
+- `inAnotherScene` = есть в сцене любого другого региона в том же scope;
+- `addedWhileSceneActive` = в активной сцене **и** (приоритет) `sceneDirtyProvider()` →
+  `RegionSceneController::hasUnsavedSceneEdits()` (dirty контроллера); если провайдер не задан —
+  fallback-сравнение с base-миксом (`inActive && !inBase`); без base-снимка — `inActive`
+  (консервативно, никогда не скрывает);
+- `Kind = scenebadge::decide(presence)`; label — `scenebadge::label(kind)`; **tooltip =
+  короткий label** (`scenebadge::tooltip(kind)` — отдельных Tip-ключей нет).
+
+| Kind | EN / RU | Где | Фон / текст | Тултип | Смысл |
+|---|---|---|---|---|---|
+| `addedByThisScene` | `this scene` / `эта сцена` (`Fx_SceneBadgeAdded`) | строка цепи + header правой зоны | фон `brand::accentMuted`, текст `brand::accent` (в выбранной строке — `textPrimary`) | тот же label | плагин добавлен/изменён в этой сцене (есть несохранённые правки сцены); точное переключение сцены его снимет |
+| `onlyInAnotherScene` | `other scene` / `другая сцена` (`Fx_SceneBadgeOther`) | то же | фон `brand::bgElevated`, текст `brand::textSecondary` | тот же label | плагин есть в сцене другого региона |
+| `missingInScene` | `missing in scene` / `нет в сцене` (`Fx_SceneBadgeMissing`) | то же | фон `brand::warning` @22 %, текст `brand::warning` | тот же label | плагин не числится в активной сцене (будет снят при точном применении сцены) |
+| `none` | — | — | бейдж не рисуется | — | — |
+
+**Геометрия/отрисовка.**
+- Бейдж: `brand::uiMedium(10)`, высота 14, радиус 3, ширина = текст + 12 (в header — +14), gap 6;
+  в строке цепи 24 px — **справа налево**: `[тип] [BYP если выкл] [scene]` (сцена левее `BYP` и
+  бейджа типа, gap 6), label обрезается (`drawFittedText`); в header правой зоны 32 px — после
+  имени плагина и бейджа типа: `name [тип][scene]` (сцена справа от типа), имя сжимается по
+  ширине. Цвета строки (missing — `warning`, bypass — `textTertiary`, selected — `accentMuted`)
+  не меняются; `Missing`/`BYP`/`Built-in`/`VST` без изменений. Новых токенов/иконок/ассетов нет.
+- Тултип строки цепи и бейджа в header — короткий label сцены; бейдж не перехватывает мышь.
+- Pure-логика — `src/ui/SceneBadgeModel.h` (`decide`, `label`, `tooltip`, `recipeHasBuiltin/
+  recipeHasExternal/recipeHasIdentity`, `presenceFor`, `badgeFor`), unit-тесты в
+  `tests/test_studio.cpp`; GUI-компоненты в тест-бинарь не входят.
+
+### 8.4 P3-4: предупреждения apply и индикатор режима
+
+**Предупреждения apply/capture в статусе.**
+- Источники: `MixRecipeApply` (`applyMixSceneToSession`, `RegionSceneController` apply/capture),
+  `applyPluginSettingsToScenes`/`applyChainToScenes`/`apply*RecipeTo*`/`apply*ToTrack` —
+  возвращают `warnings` (`StringArray`): пропуск capacity (лимит 5 clip / 16 master), missing
+  clip/plugin, невалидная/пропущенная сцена, ошибки capture.
+- Markup: первое предупреждение выводится текстом в строке статуса Markup (`textSecondary`,
+  **не** ошибка) и дублируется в `onNotice(msg, false)` (статус хоста); полный список — tooltip
+  строки статуса (`warnings.joinToString("\n")`). Для apply-to-scenes дополнительно счётчик
+  `Marker_ApplySkipped {n}` в основной строке (§8.2.3). Ошибки (не предупреждения) — как раньше
+  (`brand::errorText` + `onNotice(true)`).
+- FX: предупреждения copy/paste/apply-to-track выводятся в статус FX по §8.1.3/§8.1.4 и
+  дублируются в `onNotice(msg, false)` (для paste/apply; для copy — нет).
+- Тексты предупреждений — EN движка до P0.5b; новых Tip-ключей не вводим. Без спама: показ на
+  действие/переход, не на каждый `tick()`.
+
+**Индикатор восстановленного `Scenes follow regions`.**
+- Markup: существующий тумблер (`scenesToggle`) отражает **фактическое** состояние контроллера
+  (`isSceneModeEnabled()`), не сохранённое `ui.scenesFollowRegions`; акцентная полоса слева на
+  строке активного региона (`activeRegionId`); бейдж `scene` (`Marker_SceneBadge`, `accent`
+  @22 % / `accent`, `uiSemiBold(10)`) на регионах со сценой; **отдельный restored-бейдж** —
+  painted-чип `scenes restored` (`Marker_ScenesRestoredBadge`, `accentMuted` / `accent`,
+  `uiMedium(10)`, высота 16, радиус 3, ширина `jlimit(80, max(80, title/2), text+14)`) в
+  заголовке панели справа, только при `modeActive && sceneRestoredProvider()`. После перезапуска
+  при `ui.scenesFollowRegions=1`: успешное восстановление — тумблер ON + полоса + сцена
+  применена + restored-бейдж; неудача — контроллер сбрасывает режим OFF + `onNotice(error,
+  true)`, restored-бейджа нет.
+- FX: при `sceneMode` ON в заголовке окна (справа в `titleArea`) — painted-чип **`scene`**
+  (`Marker_SceneBadge`, `bgElevated`/`textSecondary`, `uiMedium(10)`, h 16, padding ~8; tooltip
+  `Marker_SwitchScenesTooltip`, не кликабелен); при `sceneRestoredProvider()` рядом **отдельный**
+  restored-бейдж (`Marker_ScenesRestoredBadge`, `accentMuted`/`accent`, h 16, gap 6);
+  при OFF чипов нет.
+- Отдельного баннера/новых Tip-ключей нет.
+
+### 8.5 Контракт реализации (факт кода `0f4b37d`)
+
+- **Ключи/строки:** 8 новых EN/RU ключей (кумулятивно к `77d15e5`): `Fx_TrackTransferMenu`,
+  `Transfer_ScopeTrack`, `Transfer_ScopeBus`, `Transfer_ScopeMaster`, `Transfer_ScopeClip`,
+  `Transfer_ChainCount`, `Transfer_NoTargetTrack`, `Marker_ScenesRestoredBadge`.
+  **Удалены/не используются:** `Transfer_OriginScene`, `Transfer_OriginCurrentMix`,
+  `Transfer_PickTrackHint`, `Fx_SceneBadgeAddedTip`, `Fx_SceneBadgeOtherTip`,
+  `Fx_SceneBadgeMissingTip` (убраны из каталога); `Marker_ApplySettingsPickTrack` /
+  `Marker_ApplyChainPickTrack` остаются в каталоге, но в коде не используются (заголовки
+  пикера — `Fx_ApplySettingsTrack` / `Fx_ApplyChainTrack` / `Fx_PasteToTrack` /
+  `Fx_PasteChainToTrack`). RU-бюджеты (кнопки 168, статус 22, чипы 68) —
+  существующий unit + `tools/check_ui_ascii.py src --i18n`.
+- **Pure-файлы:** `src/ui/PluginTransferUiModel.h` (клипборд, source/target choices, отчётные
+  строки, `initialTargetSelection`), `src/ui/PluginTransferDialogs.h` (`TrackPickDialog`,
+  `RegionApplyDialog` — top-level `DialogWindow`), `src/ui/SceneBadgeModel.h`.
+- **Движок:** `Session::applyPluginSettingsRecipeToScope` / `applyChainRecipeToScope` /
+  `applyPluginSettingsRecipeToTrack` / `applyChainRecipeToTrack` / `applyPluginSettingsToTrack`
+  / `applyChainToTrack` / `applyPluginSettingsToScenes` / `applyChainToScenes` /
+  `getMixSceneRecipes`; одна undo-транзакция + один save (`persist=true`), ошибка — без
+  частичных мутаций; `optional` цели сохраняется; Clip 5, Master 16, системные вставки
+  защищены. Клипборд хранит snapshot recipe-JSON и снимается через
+  `captureMixStateAsRecipeJson` с `fullChains=true` (copy из полного снапшота).
+- **Отклонения от исходного проекта (зафиксированы):** нижняя зона 124 px (не 128); кнопка
+  `To track…` + меню вместо шеврона `▾` у Paste; модальные диалоги — top-level
+  `juce::DialogWindow` (не child+scrim); пустая цепь как «очистка» не реализована (M-A).
+
+### 8.6 Открытые UX-вопросы (оставшиеся)
+
+1. **M-A (Major, follow-up): пустая цепь как очистка.** `extractChain` на пустой цепи возвращает
+   ошибку, `collectChainChoices` не показывает пустые scope — вставить пустую цепь (снять все
+   плагины цели одним paste/apply) нельзя. Требуется решение: поддержать пустую цепь в
+   `extractChain`/`collectChainChoices`/`applyChain*` (и в диалоге chain-choices) либо явно
+   оставить вне scope и документировать обходной путь (`mix.json`/сцена с пустой цепью).
+2. **Dirty-визуал бейджа:** `addedWhileSceneActive` опирается на грубое `hasUnsavedSceneEdits()`
+   контроллера (любая несохранённая правка сцены помечает все плагины сцены `this scene`);
+   тонкая семантика «изменён именно этот плагин» — при появлении dirty-провайдера по плагину;
+   e2e-тест `hasUnsavedSceneEdits` → бейдж не покрыт.
+3. **Внешний плагин / P5:** стерео-спред/ширина (Haas/doubler/widener) остаётся в backlog **P5**
+   (FR-MM-17 / D34, `PLAN_STUDIO_LEVEL.md` §5.5) — отдельных UX-вопросов для P3-3/P3-4 нет.
+
+**Закрыты решениями `0f4b37d`:** источник apply-диалога = текущий микс (не сцена исходного
+региона); кросс-трек вход = отдельная кнопка `To track...` + меню (не шеврон у Paste); tooltip
+бейджей = короткий label (без новых Tip-ключей); формат предупреждений — суффикс
+`Marker_ApplySkipped {n}` + первое/список в tooltip; приоритет `SceneBadgeModel` — при
+`!inCurrentScene` всегда `other scene`/`missing in scene`, `this scene` — только при
+`inCurrentScene && addedWhileSceneActive`.

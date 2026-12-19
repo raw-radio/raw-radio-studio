@@ -5,8 +5,22 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.17.0
-> **Last updated:** 2026-12-19 (Epic 9 — **delivery note, no requirement change**: **P3**
+> **Document version:** 1.18.0
+> **Last updated:** 2026-12-19 (Epic 9 — **planned contract additions + owner decision 2026-12-19**;
+> no code delivered by this docs package; **P3-3/P3-4 UI** is **delivered** in `main` — merge
+> `76cbf02` (branch `feat/p3-3-p3-4-ui`, commits `14d4f7c` + fix `0f4b37d`; delta review
+> **`approve with comments` on `0f4b37d`**; gate 2 on `0f4b37d`: Release 12/12 `334.23 s`,
+> ASan 12/12 `384.92 s`), **P3 is fully closed**; **concert-prep** (in progress, **planned**):
+> **FR-CAP-28** — Open (prepare a
+> concert session without starting a take), **FR-MX-9** — fader wheel / fine drag at 0.1 dB;
+> **FR-MET-1** — implementation defect recorded (a mono strip draws two bars; fixed in
+> concert-prep); **stereo spread / width (Haas / doubler / widener)** — **FR-MM-17**, package **P5**
+> (owner decision 2026-12-19: **both external and own plugins**); **NG9 / FR-MM-2** clarified — the
+> studio core still contains no DSP, own plugins are developed as separate plugin projects
+> (separate repository / licence), hosted the same way as third-party plugins and **never bundled**
+> (NFR-L-5); **FR-MM-15** curated set gains a stereo widener / Haas / doubler category; ADR 0006
+> is **planned** with the P5 package. Previously, 1.17.0 (Epic 9 — **delivery note, no requirement
+> change**: **P3**
 > (`130fc1c`…`edfc364`, merge `4bc00dc`) — **mixer buses/sends/returns**: send rows
 > (chip/bar/dB, drag/double-click), return strip listen/FX, Buses panel create/remove
 > (undoable), transient **bus-listen** (return → default output, other tracks → NONE, never a
@@ -249,12 +263,20 @@ The engineer needs a dependable capture tool, not a beat-making environment.
 - **NG7 — No music-production feature creep.** Beat sequencing/pattern workflows are not a
   first-class goal; tracking is.
 - **NG8 — No mobile (Android/iOS) target.** Desktop only (macOS + Linux).
-- **NG9 — No bespoke DSP for mixing/mastering.** The studio does **not** implement its own EQ,
-  compressor, gate, reverb, saturation or limiter algorithms. Processing comes from third-party
-  **VST3/LV2/AU** plugins in the existing host (FR-MM-2). Two deliberate exceptions, both *library*
-  features rather than project DSP: the *render-time* LUFS normalisation / true-peak ceiling is the
-  engine's own `Renderer` feature (FR-MM-10), and the master limiter is a library/engine component —
-  `juce::dsp::Limiter` or the engine's limiter — never an algorithm written here (FR-LIM-2).
+- **NG9 — No bespoke DSP for mixing/mastering.** The studio core does **not** implement its own EQ,
+  compressor, gate, reverb, saturation or limiter algorithms. Processing comes from built-in
+  Tracktion effects or third-party **VST3/LV2/AU** plugins in the existing host through public APIs
+  (FR-MM-2). Two deliberate exceptions, both *library* features rather than project DSP: the
+  *render-time* LUFS normalisation / true-peak ceiling is the engine's own `Renderer` feature
+  (FR-MM-10), and the master limiter is a library/engine component — `juce::dsp::Limiter` or the
+  engine's limiter — never an algorithm written here (FR-LIM-2). **Clarified by owner decision
+  2026-12-19:** **own plugins** (e.g. a Haas / doubler / stereo widener) are **allowed** as
+  **separate plugin projects** — their own repository and licence, built as VST3/AU/LV2 with their
+  own DSP outside this repository — hosted by the studio through the **same** plugin-host path as
+  third-party plugins and **never bundled** with the application (NFR-L-5, FR-MM-15). Such DSP is
+  therefore not "studio core DSP"; hosting it stays in-process (D23) like any other plugin. The
+  wording of NG9/FR-MM-2 and the licence inventory (NOTICE/third-party inventory) are revisited in
+  **ADR 0006** (planned, written when package P5 starts — FR-MM-17).
 - **NG10 — No bit-exact mix reproducibility contract.** Mixes are "data, best effort"
   (`.tracktionedit` + plugin states + sidecar JSON); sample-identical null-test reproduction across
   plugin versions or CPUs is **not** promised (FR-MM-3). This is a deliberate departure from
@@ -588,7 +610,7 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
 | FR-MM-1 | This application is the studio's **only** mixing/mastering host; no "export to an external DAW" step exists in the workflow. | [hard] | planned (M2) |
-| FR-MM-2 | **No bespoke DSP.** EQ/compressor/gate/reverb/etc. are third-party **VST3 / LV2 (opt-in) / AU (macOS)** plugins in the existing host (§5.5); the project implements no processors of its own. | [hard] | planned M2 |
+| FR-MM-2 | **No bespoke DSP in the studio core.** EQ/compressor/gate/reverb/etc. are Tracktion built-in effects or third-party **VST3 / LV2 (opt-in) / AU (macOS)** plugins in the existing host (§5.5) through public APIs; the studio core implements no processors of its own. **Clarified 2026-12-19 (owner decision, NG9):** **own plugins** are developed as **separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the same public host path as third-party plugins and **never bundled** (NFR-L-5) — they are not studio-core DSP. ADR 0006 is planned with package P5 (`FR-MM-17`). | [hard] | planned M2 |
 | FR-MM-3 | **"Mix as data", best effort.** Mix state round-trips via `.tracktionedit` (including plugin states) + the sidecar JSON. Bit-exact / null-test reproducibility across plugin versions or CPUs is **not** guaranteed and is not a requirement (NG10). | [hard] | planned M2 |
 | FR-MM-4 | **Region = scope.** A named region is the unit of **focus/solo, metering, A/B and render**: a region can be focused (others dimmed), soloed, and rendered; metering and the A/B reference evaluate over the region. Navigation is marker-based (next/prev marker, zoom to region). | [hard] | planned M2 |
 | FR-MM-5 | Track model: **mono**, **stereo** (first-class, for board feeds and mastering), and **linked mono pair** (two mono tracks driven by one control set: fader, pan, mute, solo, automation). | [hard] | planned M2 |
@@ -601,8 +623,9 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 | FR-MM-12 | **Export scope** — full session, named region, or **selected tracks only** (stems) via `Renderer::Parameters::tracksToDo`; the export UI shows **progress** (`Handle::getProgress()`) and a working **Cancel** (`Handle::cancel()`). Neither is surfaced today. | [hard] | planned M2 |
 | FR-MM-13 | **Delivery format**: **24-bit WAV at the session rate (48 kHz)** only — session mix, region mix, per-track stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the existing `cm`/ffmpeg CLI; no encoder or distribution path ships in the app (NG11). | [hard] | planned M2 |
 | FR-MM-14 | **Horizontal time zoom** on the arrangement (pixels-per-second), independent of the auto-fit window, plus zoom-to-region / zoom-to-selection. | [hard] | **partial (R3, 2026-12-08)** — user zoom/pan/fit and follow are delivered and persisted (`src/ui/TimelineViewState.h`, `zoomToRange` exists); the window is expressed as `originSeconds` + `spanSeconds` rather than pixels-per-second, zoom-to-region is not wired to a UI action, and snap/grid (`EPIC8_GAPS.md` phase 4) remains open |
-| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). | [target] | planned M3 |
+| FR-MM-15 | A **curated free plugin set** (starting recommendation: **Calf, LSP, x42, TDR Nova**) with an install guide and a scan check. Plugin binaries are **never bundled** (NFR-L-5). **Extended 2026-12-19 (owner decision, FR-MM-17):** the curated set also covers a **stereo widener / Haas / doubler** category — candidates are verified for licence, arm64 build, plugin format, state size (≤ 2 MiB, the recipe cap) and mono compatibility before being recommended. | [target] | planned M3 |
 | FR-MM-16 | The **mentor** is an out-of-app opencode agent + skill: it reads `session.json`, studio notes and metrics and walks the engineer through the mix step by step. Nothing mentor-related is embedded in the application (NG12). | [target] | planned M4 |
+| FR-MM-17 | **Stereo spread / width (Haas / doubler / widener) — universal, not tied to one instrument.** Any studio source can be widened: a single track or instrument, a group/bus, a bus-return or the master. The tool is a stereo width / Haas-style delay / doubler / widener with explicit parameters — **amount (width), delay, decay/feedback and mono compatibility** — and is realized only as Tracktion built-in effects or plugins (third-party VST3/AU/LV2 **or own plugins built as separate plugin projects**, FR-MM-2 / NG9; never bundled, NFR-L-5; never studio-core DSP). A mono source stays mono-safe: a mono check (mono sum) is part of acceptance — a widening effect that collapses or comb-filters the mono sum is not accepted. **Per-section application** (e.g. only a solo inside a song) is **not** a goal of this requirement: it is derived later from P2-2 plugin-parameter automation / clip editing. Examples (solo guitar, drums, keys, backing vocals, reverb bus) are usage examples only — the requirement and acceptance are common. Package **P5** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)), owner decision **2026-12-19**; ADR 0006 planned. | [target] | planned (P5) |
 
 > **Relationship to previously deferred targets.** FR-MM-6 delivers the **fader/pan slice** of the
 > Epic 4 `[target]` **FR-MIX-9** (plugin-parameter automation stays out of scope); FR-CM-2 / FR-MM-4
@@ -611,8 +634,9 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 
 #### 3.9.4 Boundaries of this role
 
-- **No own DSP** (FR-MM-2 / NG9) — the only normalization built into the render path is the
-  engine's LUFS / true-peak stage (FR-MM-10).
+- **No own DSP in the core** (FR-MM-2 / NG9) — the only normalization built into the render path is the
+  engine's LUFS / true-peak stage (FR-MM-10). Own plugins (if any — e.g. a stereo widener,
+  FR-MM-17) are **separate plugin projects** hosted like third-party plugins and never bundled.
 - **No strict determinism** (FR-MM-3 / NG10) — `concert-master` keeps the frozen reference render;
   the studio's mixes are reproducible "well enough to reopen and continue", not sample-identical.
 - **No MP3 / ID3 / distribution** (FR-MM-13 / NG11).
@@ -727,6 +751,7 @@ after FR-CAP-22 so no existing requirement is renumbered.
 | FR-CAP-25 | **Digital input trim before the record tap.** A per-input trim (**−24 … +6 dB**, default 0) is applied as the device input gain *before* the record tap and the monitor bus, so it changes the recorded file, the monitor and the (post-trim) meters identically; the console shows a `CLIP` indicator when the trimmed signal reaches 0 dBFS. A trim above 0 dB requires an explicit confirmation naming headphones, and the model clamps at +6 dB. | [hard] | **delivered** (R2b-3/P0) |
 | FR-CAP-26 | **Monitoring is never auto-enabled; loop guards are mandatory.** A persisted «studio monitoring» state is ignored on open; no code path enables soft monitoring on record, on device change or in a self-test without an explicit flag. Enabling monitoring is refused while any trim is above 0 dB, and an in = out device shows an explicit «use headphones, speakers will feed back» warning. Self-tests default to monitoring off (`--allow-monitor` opts in). | [hard] | **delivered** (P0, 2026-12-08 incident) |
 | FR-CAP-27 | **Studio output protection lives in the master plugin — the device callback does not clamp.** **Revised 2026-12-10** after the old contract was found physically unworkable: Tracktion renders into its own real output buffer while our `AudioIODeviceCallback`s receive a **temporary** one, so a callback-level clamp could never sit on the real output path (the previous «unconditional −1 dBFS clamp» is **withdrawn**). The protection is a **master plugin inside the Edit graph**, where the real output exists. With the limiter **on**, the ceiling is the user value (default **−1.0 dBFS**, range **0.0 … −6.0 dBFS**, FR-LIM-1); with the limiter **off**, a **hard limit at 0 dBFS is always active** — an overload stays audible but the output never exceeds full scale. The limiter is a monitoring/mix-path component: it is **bypassed in every offline render** (session / region / stems), where the delivered level is set by the R6 normalisation (FR-LIM-5, FR-MST-2). | [hard] | **revised 2026-12-10 — planned (R4-8)**; the old callback clamp is superseded |
+| FR-CAP-28 | **Prepare a concert session without starting the take ("Open").** The *Record a concert session* dialog gains an **Open** button next to Record/Cancel (`Concert_OpenButton`: EN `Open`, RU `Открыть`; tooltip `Concert_OpenTip` — "prepare the session and channels without starting the recording"). It is enabled under the same validity and free-space conditions as Record. Open performs the **same preparation** as Record — `Session::beginConcertRecording(request)`: `<destination>/<slug>/`, `record.json` v3 (`ConcertRecorder::begin()`), `audiofiles/`, `journal.jsonl`, `studio/session.tracktionedit`, `studio/notes.json`, channel tracks with their roles (mono, input mapping, arm, console monitoring, 24-bit / 48 kHz, recorder namer, output safety) — then waits for `isConcertRecordingReady()` as today, but **does not call `session.record()`**. The status line reports that the session is ready and that Record starts the take (`Main_ConcertSessionOpened`, designed key: `Concert session ready: {n} channel(s). Press Record to start.` / RU); the Inputs/Tracks panel and the HUD refresh. The take starts **only** on an explicit command: the transport **Record** button (`session.record()`, the existing concert path), which must not disturb the prepared session. The duration limit (`durationLimitSeconds` / `concertTakeStartedMs`) and the status line must work the same when the take starts from the transport. **Record in the dialog keeps its current behaviour** (prepare + immediately start the take). **Cancel/close without recording:** the session directory exists, no take was made — this is the existing `endConcertRecording()` → `ConcertRecorder::finalize()` path with zero frames, which today classifies the session as `status: failed`, `degradedReason: channel-error` (verified in `ConcertRecording.cpp`); no new `record.json` status is invented here — whether concert-prep treats this case differently is an **open question** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §4.5). | [hard] | **planned (concert-prep, in progress)** |
 
 > **Incident that produced FR-CAP-25…27 (2026-12-08).** `--selftest-inputs` on a Mac with a live XR18
 > enabled soft monitoring, the studio output fed the microphones and the PA howled. The rules above —
@@ -735,6 +760,14 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > The bound itself is the master-plugin limiter of FR-CAP-27 (**revised 2026-12-10**: the original
 > device-callback clamp could not sit on the real output path and is withdrawn). Details:
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §3.6.
+
+> **Concert-prep package (2026-12-19, in progress — not delivered).** **FR-CAP-28** (Open: prepare the
+> concert session without starting the take), the fader gesture contract **FR-MX-9** (§3.11.1) and
+> the **FR-MET-1** mono-meter defect fix (§3.11.2) are implemented together as the package
+> **concert-prep** ([`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §4.5), developed on a branch from
+> `main` after the P3 remainder merges. Status: **planned / in progress** until its review and
+> gate 2 are recorded. The new EN/RU keys (`Concert_OpenButton`, `Concert_OpenTip`,
+> `Main_ConcertSessionOpened`) are **designed keys**, not yet in the catalogue.
 
 ### 3.11 Mixer — strips, metering and the master limiter (stage R4, planned)
 
@@ -772,6 +805,7 @@ after FR-CAP-22 so no existing requirement is renumbered.
 | FR-MX-6 | **«Mute in monitor» ≠ «mute in the mix».** A control that silences a track **for monitoring only** (the record-monitor path — `monitorGateEnabled`, FR-CAP-24) is separate, labelled as monitoring, and **never** persisted into the mix state; conversely a **mix mute never gates the record monitor** and never changes a recorded take. R4 must not implement a monitor-only mute by reusing the mix mute (the existing `monitorGateEnabled` is the precedent: a monitoring-path parameter, not a mix parameter). | [hard] | planned (R4) |
 | FR-MX-7 | **Region as scope** (contract for FR-MM-4, closes the UI half of FR-CM-2). The active region can be **focused** (the rest dimmed), **soloed by region**, navigated to (next/prev marker) and **zoomed to** (`TimelineViewState::zoomToRange` already exists; R4 wires the action). Focus and region-solo are **transient view state**: they are never persisted as mutes, never mute clips, and leaving the region restores the mix exactly. Metering and the A/B reference (FR-AB-2) evaluate over the region. | [hard] | planned (R4) |
 | FR-MX-8 | **Export scope + progress + cancel** (contract for FR-MM-12). Export covers the full session, the active region, or **only the selected tracks** (`Renderer::Parameters::tracksToDo`), through the one render path (`WavExport`). The UI shows progress from `Handle::getProgress()` and a working **Cancel** (`Handle::cancel()`); a cancelled or failed render leaves **no partial file** and no `.part` in `<cm-project>/studio/Renders/` (render to a temp name, then rename). | [hard] | planned (R4) |
+| FR-MX-9 | **Fader gesture resolution — wheel and fine drag at 0.1 dB.** A mouse wheel / trackpad gesture over a fader changes its value in **0.1 dB** steps, accumulating for smooth trackpad scrolling; **one gesture = one undo step = one save**. Dragging is finer than today and quantised to **0.1 dB**. The rule applies to the mixer **track gain**, **master gain** and **record trim** faders and to the horizontal **volume** slider of the Inputs/Tracks panel; the fader law (FR-MX-1), ranges and the trim S-curve (FR-CAP-25) do not change. Current drag sensitivity (observed: ≈ 0.4–0.6 dB/px in the mixer, ≈ 0.36 dB/px on the Inputs volume slider) is a fact to replace, not a contract. | [hard] | **planned (concert-prep, in progress)** |
 
 > **Scheduling note (documentation drift).** FR-MM-15 (curated free-plugin set + install/scan guide) is
 > scheduled in **stage R5** by the stage table in [§9](#9-roadmap-epics-09), while
@@ -782,7 +816,7 @@ after FR-CAP-22 so no existing requirement is renumbered.
 
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
-| FR-MET-1 | **Per-track and master stereo meters (L/R).** A **stereo** track draws **two bars** (L and R) with independent peak hold and **per-channel** clip indication; a **mono** track draws one bar; the master draws L/R. Today every surface collapses the reading to a single `max(L,R)` bar even though the engine already returns both channels (`Session::MeterReading::peakDb[2]`, `setNumChannelsUsed(2)`). R4 is a **reading/drawing contract**, not a metering rewrite: FR-MM-7. | [hard] | planned (R4) |
+| FR-MET-1 | **Per-track and master stereo meters (L/R).** A **stereo** track draws **two bars** (L and R) with independent peak hold and **per-channel** clip indication; a **mono** track draws one bar; the master draws L/R. Today every surface collapses the reading to a single `max(L,R)` bar even though the engine already returns both channels (`Session::MeterReading::peakDb[2]`, `setNumChannelsUsed(2)`). R4 is a **reading/drawing contract**, not a metering rewrite: FR-MM-7. **Implementation defect (recorded 2026-12-19, in progress — concert-prep):** `MixerPanel::drawMeter` draws **two columns (L/R) for every strip**, and for a mono input `mixer_meter::readStrip` duplicates the single reading into `peakDb[1] = peakDb[0]`; a mono input track (`InputLayout::Mono`) and a concert session's mono channels must draw **one bar across the full meter width**, while stereo/multi tracks and the master draw two. `CompactMeters` (mono → one bar) and `InputsTracksPanel` (one bar per row) already conform; the fix is tracked in [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4w and [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §4.5. | [hard] | planned (R4) — **defect open (concert-prep)** |
 | FR-MET-2 | **One source of truth.** Exactly **one** consumer reads the engine's read-and-clear meter per frame. Track meters: the 30 Hz pump (`MainComponent::pumpMeters` → `Session::readTrackMeter(i)`). Master: **`Session::timerCallback`** (the session's own always-on 10 Hz tick → `Session::readMasterMeter()`), so the master bus meter can never depend on a GUI component being visible or on its timer running; a failed master-client attach is retried on that tick. Both store the **full stereo reading** in `rrs::MeterCache`; the mixer strips, the lane mini-meters, the compact top meters and the right-hand **`IN`/`MASTER`** panel (`MeterPanel`) **peek** it without clearing. Consequences that are part of the requirement: a collapsed/hidden mixer never freezes a meter; metering works while nothing is visible; two surfaces can never show different values for the same bus in the same frame. | [hard] | delivered (pump/cache + stereo drawing), master publisher moved off the UI tick |
 | FR-MET-3 | **Refresh and ballistics.** Meter refresh is **20–30 Hz** (today 30 Hz), falling at a fixed dB/s independent of the frame rate (`MeterBallistics`), with peak hold and a clip hold of ~2 s. The tick performs **no allocation** per frame and never touches the audio thread (NFR-MX-2, NFR-P-5). | [hard] | planned (R4) |
 | FR-MET-4 | **The master meter is a pinned insert.** The master reading comes from the engine `LevelMeterPlugin` on the master chain — reused if the project already has one, otherwise inserted **once** — and the chain UI keeps it **last** (FR-MX-5). Removing it (or reordering a user plugin past it) would silently change what «master level» means, so it is not a user-removable insert. | [hard] | planned (R4; insert logic delivered) |
@@ -2349,10 +2383,11 @@ decision and the rationale.
 | D31 | Recorder switch gate | **Live concerts stay on `cm-record` until soak parity passes**: 2 h × 18 ch and 3 h × 32 ch with 0 xruns, 0 lost frames, equal channel lengths, `verify`/`repair` green, plus a `kill -9` recovery drill | A lost concert is unrecoverable; the gate makes the new path earn the job instead of inheriting it (ADR [0005](adr/0005-recorder-switch-gate.md)). |
 | D32 | Routing (studio side) | **Studio routing with three receivers (`REC` / `MON` / `MAIN`), typed sources (`IN 1..N` = device channels, `TRK 1..N`) and three tap points (`post-trim`, `pre-fader`, `post-fader`); lists are the primary UI and the «Routing» tab is the overview matrix with presets; duplicate sends are refused by the model.** It mirrors the console's In/Out vocabulary but **never writes to the console** (no OSC/MIDI/network), and `trim`/`input fader`/`track fader`/`master fader` keep fixed meanings. Stage **R4b** ([§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned)) | Owner decision after the XR18 In/Out review: the console matrix decides what reaches the Mac and the studio cannot change it; the studio needs an explicit, checkable answer to «where does what arrived go next?» — without becoming a console emulator or a second mixer. |
 | D33 | Routing state storage | **The routing sends live in the Edit state (a custom ValueTree property inside `session.tracktionedit`) and are the single source of truth; `<cm-project>/studio/notes.json` is only a human-readable audit copy** — if they disagree, the Edit wins and the audit copy is rewritten. `Board L/R` is two mono tracks + a link pair, never a stereo track; presets set sends only, pairs stay a separate entity. | The engine project is what reopens; a sidecar that can silently disagree with it would be a second truth (and a support case). Presets must not re-shape the track model — the cm contract is one file per channel (D27/D30). |
+| D34 | Stereo spread / width (Haas, doubler, widener) and own plugins | **Use both third-party and own plugins; own plugins are separate plugin projects** (own repository and licence, VST3/AU/LV2), hosted through the public plugin path and **not bundled** with the studio (NFR-L-5). Stereo width is a **universal** tool for any source — track/instrument, group/bus, bus-return, master — with parameters **amount, delay, decay, mono compatibility** and a mandatory **mono check**; no binding to one instrument. Per-section use (a solo inside a song) is derived later from P2-2 automation / clip editing, not a goal of the tool. | Owner decision **2026-12-19**: the stock Tracktion effects offer no Haas/widener (chorus has fixed parameters, delay is L=R, reverb has only a width control) and no suitable third-party Haas/widener plugin is installed on the studio Mac; a universal width tool must work on any source and stay mono-safe. Separate plugin projects keep the studio core free of DSP (NG9/FR-MM-2); ADR 0006 planned with package P5 (FR-MM-17). |
 
 ### 12.1 Settled vs derived
 
-- **Settled (owner):** D1–D33 above, the epic order (D18), the MVP (D17), and the non-goals (NG1–NG15).
+- **Settled (owner):** D1–D34 above, the epic order (D18), the MVP (D17), and the non-goals (NG1–NG15).
   D21–D25 resolve OQ-1/4/5/6/8 (see [§10.9.1](#1091-resolved-decisions-owner)); D26–D28 define the
   mixing & mastering role ([§3.9](#39-mixing--mastering-the-studio-as-the-mixmaster-host)) and are
   spelled out as ADRs [0001](adr/0001-mixing-mastering-in-studio.md)/[0002](adr/0002-cm-session-import.md);
@@ -2360,7 +2395,9 @@ decision and the rationale.
   switch gate ([§4.9](#49-recording-soak-parity--gate)) — ADRs
   [0003](adr/0003-native-recorder.md)/[0004](adr/0004-cm-compatible-recording-format.md)/[0005](adr/0005-recorder-switch-gate.md);
   **D32** fixes the studio-side routing matrix and its three destinations ([§3.15](#315-routing-matrix--destinations--sources--tap-points-stage-r4b-planned));
-  **D33** makes the Edit state the single source of truth for the sends (the `notes.json` copy is an audit trail only).
+  **D33** makes the Edit state the single source of truth for the sends (the `notes.json` copy is an audit trail only);
+  **D34** settles stereo spread / width and own plugins (2026-12-19) — separate plugin projects,
+  hosted like third-party plugins, never bundled; ADR 0006 is **planned** with package P5.
 - **Derived (engineering):** module layout ([§5.7](#57-module-layout-proposed)), proposed UI screens
   ([§6.2](#62-screen-inventory)), and suggested CI jobs ([§8.2](#82-ci--github-actions)) — these are
   implementation proposals, not owner decisions, and may be revised by PR. The R4/R5/R6 contract
@@ -2385,6 +2422,59 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.18.0] — 2026-12-19 — Epic 9: planned contract additions (concert-prep FR-CAP-28 / FR-MX-9, FR-MET-1 defect, FR-MM-17 stereo spread + own plugins, D34) and P3-3/P3-4 UI status (in review)
+
+- **Contract additions — planned, no code delivered by this entry.**
+  - **FR-CAP-28 — Open (concert-prep, in progress):** the *Record a concert session* dialog gains an
+    **Open** button (`Concert_OpenButton` EN `Open` / RU `Открыть`, tooltip `Concert_OpenTip`) that
+    performs the same `Session::beginConcertRecording(request)` preparation as Record but waits for
+    `isConcertRecordingReady()` **without** calling `session.record()`; the take starts only from the
+    transport Record (`session.record()`), with the duration limit and status line working there
+    too; dialog-Record keeps prepare + immediate start. Cancel/close without a take is the existing
+    `endConcertRecording()` → `ConcertRecorder::finalize()` zero-frame path (`status: failed`,
+    `degradedReason: channel-error`) — no new status invented, open question in
+    [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §4.5.
+  - **FR-MX-9 — fader gesture resolution (concert-prep, in progress):** mouse wheel / trackpad over
+    a fader changes it in **0.1 dB** steps (accumulated for smooth trackpads; one gesture = one
+    undo = one save); drag is finer and quantised to 0.1 dB — for track gain, master gain, record
+    trim in the mixer and the horizontal volume slider in Inputs/Tracks. Fader law (FR-MX-1),
+    ranges and the trim curve unchanged.
+  - **FR-MET-1 — implementation defect recorded (concert-prep, in progress):**
+    `MixerPanel::drawMeter` draws two L/R columns for every strip and `mixer_meter::readStrip`
+    duplicates a mono input reading into `peakDb[1]`; mono input tracks (`InputLayout::Mono`) and a
+    concert session's mono channels must draw **one** full-width bar; stereo/multi tracks and the
+    master draw two. `CompactMeters` and `InputsTracksPanel` already conform.
+  - **FR-MM-17 — stereo spread / width (Haas / doubler / widener), universal, P5 (owner decision
+    2026-12-19):** applies to any source — track/instrument, group/bus, bus-return or master — with
+    parameters amount, delay, decay, mono compatibility and a mandatory mono check; per-section use
+    is a derivative of P2-2 automation/clip editing, not a goal of the tool. **NG9 / FR-MM-2
+    clarified:** the studio core stays DSP-free; **own plugins** are separate plugin projects (own
+    repository/licence, VST3/AU/LV2), hosted through the public plugin path and never bundled
+    (NFR-L-5). **FR-MM-15** curated set extended with a stereo widener / Haas / doubler category
+    (candidates unverified until P5).
+  - **D34** added to the decisions baseline (§12); **ADR 0006** is planned with package P5.
+- **Delivery note (no requirement change; no FR ID added by P3-3/P3-4 UI).** **P3-3/P3-4 UI** —
+  branch `feat/p3-3-p3-4-ui` (`14d4f7c` + fix `0f4b37d`), **merged `76cbf02`** (`merge: P3
+  remainder — FX copy/paste settings and chains, apply to group/regions, scene badges and
+  warnings`, `--no-ff --signoff`): FX `Copy/Paste settings`/`chain` (second row, lower zone
+  **124 px**; in-process recipe-JSON snapshot clipboard; `To track...` menu + `TrackPickDialog`
+  and `RegionApplyDialog` as modal top-level `juce::DialogWindow`); region menu apply to same
+  group / selected regions from the **current mix**; FX scene badges via `SceneBadgeModel`
+  (`addedWhileSceneActive` = `hasUnsavedSceneEdits()`, fallback base comparison); apply warnings
+  in the status line; restored badge `Marker_ScenesRestoredBadge`; **8 new EN/RU keys**, 6 removed.
+  Review: round 1 `changes requested` (B1 wrong-scope Clip/Master paste, M1–M8) → fix `0f4b37d` →
+  delta **`approve with comments`** on `0f4b37d`; open follow-ups (M-A empty-chain cleanup is
+  Major, etc.) — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4v, [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md)
+  §7.13. Gate 2: on `14d4f7c` Release 12/12 (`331.46 s`) + ASan 12/12 (`380.09 s`); on **`0f4b37d`**
+  Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`). Local: author fast-set 3/3, unit
+  **216 / 82 768**, targeted integration **28/28 (1053)** on the Mac, `check_ui_ascii.py src
+  --i18n` OK, `add_test = 12`; reviewer unit 216 / 82 768, 8 new keys, 6 removed. UX spec
+  [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) §8 synchronised with the code; manual checklist —
+  [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md) §3a. **P3 is now fully closed** (base `4bc00dc` + this
+  merge); P3 dmg/install — after devops (pending). Details —
+  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4v, §5.4w.
+- Bumped document version to **1.18.0**.
 
 ### [1.17.0] — 2026-12-19 — Epic 9: P3 mixer buses/sends/return, master section + live LUFS/TP, mix.json GUI, pure scene badges (delivery note; no requirement change)
 

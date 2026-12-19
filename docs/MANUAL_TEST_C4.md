@@ -6,12 +6,18 @@
 P3-3 `mix.json` Save/Load в GUI; P3-4 pure `SceneBadgeModel` + EN/RU-ключи; регресс merged-сцен.
 Основа: `src/ui/BusModel.h`, `MasterMeterModel.h`, `MixFileModel.h`, `SceneBadgeModel.h`,
 `MixerPanel.cpp`, `RoutingPanel.cpp`, `FxPanel.cpp`, `MainComponent.cpp`, `src/studio/Session.h`,
-`LoudnessMeterPlugin.h`, `AudioEngine.h`, `EPIC9_GAPS.md` §5.4u.
+`LoudnessMeterPlugin.h`, `AudioEngine.h`, `EPIC9_GAPS.md` §5.4u. **Секция 3a** — ручная приёмка
+**P3-3/P3-4 UI** (merge `76cbf02`: `14d4f7c` + фикс `0f4b37d`, дельта-ревью `approve with
+comments` на `0f4b37d`, гейт 2 на `0f4b37d` Release 12/12 `334.23 s` + ASan 12/12 `384.92 s`;
+`EPIC9_GAPS.md` §5.4v; P3 полностью закрыт).
 
 **Сборка P3:** на момент записи P3-сборка/установка — **после devops** (ещё не выполнялась;
 установленное приложение — P1+FX-фикс `833cf2f`). После установки P3 впишите dmg/размер/mtime/
 sha256/бинарь/rollback в `HANDOFF_MIX_MASTERING.md` §1 и проверьте здесь. Проверка: `--version`
 (0.1.3) и наличие символов `MixFileModel`/`LoudnessMeterPlugin`/`getMasterLoudness` в бинаре.
+**Секция 3a (P3-3/P3-4 UI)** — уже в `main` (merge `76cbf02`); в сборке P3/после установки:
+символы `PluginTransferUiModel`/`TrackPickDialog`/`RegionApplyDialog`/`Marker_ScenesRestoredBadge`
+в бинаре; dmg/sha — после devops (не выдумывать).
 
 **Безопасность:** работу с `mix.json`, шинами и мастером — на **копии** сессии/концерта в
 `$TMPDIR/raw-radio-p3/`; оригинал `~/concerts/concert-2026-12-12/studio/` не трогать.
@@ -97,10 +103,169 @@ cp -R ~/concerts/concert-2026-12-12/studio "$W/studio-copy"
       после скана файл перечитывается безопасно, плагины находятся; таймаут скана → предупреждение
       `warning: the plugin scan did not finish; plugin lookups may miss`.
 - [ ] **Без сессии:** без открытой сессии Save/Load → `Open a session first.`
-- [ ] **Ограничения (не баг приёмки):** UI-команд `Copy settings`/`Paste settings`/`Copy chain`/
-      `Paste chain`, меню `Apply plugin settings to same group…`/`Apply chain to selected
-      regions…`, кросс-трек live-paste **пока нет**; бейджи сцены в цепи (`this scene`/`other
-      scene`/`missing in scene`) **не отрисованы**; reorder треков/clip drag — позже.
+- [ ] **Ограничения (не баг приёмки):** в сборке `4bc00dc` UI P3-3/P3-4 отсутствовал — теперь
+      **доставлен** merge `76cbf02` (ветка `feat/p3-3-p3-4-ui`: `14d4f7c` + фикс `0f4b37d`,
+      дельта-ревью **`approve with comments` на `0f4b37d`**, гейт 2 на `0f4b37d` Release 12/12
+      `334.23 s` + ASan 12/12 `384.92 s`) — проверять по секции **3a** на сборке с этим мержем;
+      вне P3 остаются только **reorder треков / clip drag** и **M-A** (пустая цепь как
+      «очистка» — follow-up). UX-спека — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) §8; статусы —
+      `EPIC9_GAPS.md` §5.4v; отдельный чек-лист concert-prep —
+      [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md).
+
+## 3a. P3-3/P3-4 UI: Copy/Paste settings/chain, `To track...`, Apply to regions, бейджи сцены (delivered, merge `76cbf02`)
+
+> **Статус:** **delivered** — ветка `feat/p3-3-p3-4-ui` (`14d4f7c` + фикс `0f4b37d`) смержена в
+> `main` как **`76cbf02`** (`merge: P3 remainder — FX copy/paste settings and chains, apply to
+> group/regions, scene badges and warnings`). Ревью: 1-й раунд `changes requested` (B1/M1–M8) →
+> дельта `approve with comments` на `0f4b37d`. Гейт 2 на `0f4b37d`: Release **12/12**
+> (`334.23 s`), ASan **12/12** (`384.92 s`). Чек-лист — по фактическому коду (`0f4b37d`):
+> `src/ui/FxPanel.cpp`, `PluginTransferUiModel.h`, `PluginTransferDialogs.h`,
+> `MarkerListPanel.cpp`, `SceneBadgeModel.h`, `MainComponent.cpp`, `Session.cpp`. Dmg/install P3 —
+> после devops (pending).
+
+**Подготовка:** копия сессии с шиной **Reverb** (return), мастер-цепью (built-in + external),
+треками (≥2 аудио), клипом с 1+ плагином; **два региона одной группы** (`Song A - Intro`,
+`Song A - Verse`) со сценами и один регион другой группы/без группы; 2–3 региона со сценами
+для chain-целей.
+
+### 3a.1. Окно FX: вторая строка, Copy/Paste settings и chain (Track/Clip/Master/Bus-return)
+
+- [ ] **Вёрстка:** нижняя зона **124 px**; вторая строка 28 px: `Copy settings` /
+      `Paste settings` / `Copy chain` / `Paste chain` / **`To track...`** (RU: `Скопировать
+      настройки` / `Вставить настройки` / `Скопировать цепь` / `Вставить цепь` / `В трек...` —
+      по каталогу); **шевронов `▾` у Paste нет**; кнопки disabled при `busy` (scrim) и без
+      источника.
+- [ ] **Copy/Paste settings (Track):** открыть FX трека, выбрать плагин, `Copy settings` →
+      статус `Copied plugin settings: <name>` (`Fx_CopiedSettings`); выбрать другой плагин того
+      же типа (built-in — тот же `typeId`; external — тот же `vendor`+`name`), `Paste settings`
+      → параметры/state/`enabled` применены, **одна undo** (`Cmd+Z` возвращает одним шагом) и
+      одно сохранение; `optional` цели не меняется; слайдеры/редактор обновились.
+- [ ] **Несовпадение/ошибка:** вставить settings в плагин другого типа → статус-ошибка
+      `Could not paste: <error>` (`Fx_PasteFailed`) + уведомление хоста, мутаций нет; пустой
+      клипборд → `Paste settings` disabled, тултип `Nothing copied yet.` (`Fx_NoClipboard`),
+      при клике (если доступно) — ошибка без мутаций.
+- [ ] **Copy/Paste chain (Track/Clip/Master/Bus-return):** `Copy chain` на треке/клипе/мастере/
+      return-шине → статус `Copied chain: <scope>` (scope-подпись: `TRK n <name>` / `Clip
+      "<имя>"` / `Master`; для return — `Bus <name>` — проверить); `Paste chain` в **другой**
+      scope (например, трек → другой трек, трек → клип, трек → мастер, трек → return шины) →
+      цепь цели **заменена** точной цепью источника (лишние удалены, недостающие вставлены,
+      совпадающие обновлены); **одна undo**; `optional`/state/`enabled` как в сценах.
+- [ ] **Лимиты и защита:** вставка цепи из >5 плагинов в **Clip** → отказ `Fx_PasteFailed`,
+      без частичных мутаций; >16 плагинов в **Master** (или достигнутый лимит 16) → отказ;
+      системные вставки мастера (монитор-лимитер, level meter, live loudness meter) **не**
+      удаляются/не заменяются. Для Clip — старый `clipId`/клип не теряется, цепь клипа
+      применяется именно к выбранному клипу (`source == Clip`).
+- [ ] **Clip/Master paste settings:** settings в выбранный плагин клипа и мастера — меняется
+      именно target-scope (не трек под ним); B1-регресс: при `source == Clip` paste не уходит в
+      трек, при `source == Master` — не в трек; для Clip без разрешённого клипа кнопки
+      disabled/ошибка.
+- [ ] **Предупреждения:** если paste частично неприменим (missing/несовместимость/capacity) —
+      статус ` <base> · skipped/incompatible: {n}`, полный список — в tooltip строки статуса,
+      уведомление хоста (`onNotice`) **не** как ошибка; при успешном copy предупреждения capture
+      — суффикс + tooltip, без `onNotice`.
+- [ ] **Capture warnings copy:** copy при проблемах снапшота (например, oversized state) —
+      статус с ` · skipped/incompatible: {n}` и tooltip; клипборд при этом — по фактическому
+      поведению (зафиксировать, если отличается от ожиданий).
+- [ ] **Клипборд in-process:** после закрытия/повторного открытия окна FX клипборд жив;
+      после `New`/`Open`/закрытия сессии (`closeSession`) и выхода — очищен (Paste disabled,
+      tooltip `Nothing copied yet.`); проект не помечается dirty от copy; copy не создаёт undo.
+
+### 3a.2. Кросс-трек: кнопка `To track...` и пикер
+
+- [ ] **Меню `To track...`:** `Apply settings to track` / `Apply chain to track` (enabled по
+      наличию выбранного плагина / непустой цепи) + разделитель + `Paste settings to track` /
+      `Paste chain to track` (enabled по клипборду).
+- [ ] **Пикер `TrackPickDialog`:** модальное top-level окно (нативная рамка, как
+      `ConcertRecordDialog`), заголовок = текст пункта; список радио-кнопок `TRK n <name>`
+      (только аудиотреки; MIDI-треки отсутствуют); **текущий трек-источник disabled** при
+      источнике `Track`; `OK` disabled без выбора; `Esc` — закрыть без изменений, `Enter` — OK.
+- [ ] **Paste … to track:** вставка в целевой трек из snapshot клипборда (settings/chain), одна
+      undo, статус `Pasted …: <label источника>` (+ предупреждения); целевой трек — `TRK n`.
+- [ ] **Apply … to track:** применяет **текущий** выбранный плагин / текущую цепь scope FX к
+      выбранному треку (клипборд не нужен), одна undo, статус `Pasted …` (по факту кода —
+      `Fx_PastedSettings`/`Fx_PastedChain` с label источника); при ошибке — `Fx_PasteFailed` +
+      `onNotice(true)` (диалог уже закрыт после OK).
+- [ ] **Нет аудиотреков:** пункт меню/выбор → статус `Fx_PasteFailed` с текстом
+      `No target track.` (`Transfer_NoTargetTrack`), пикер не открывается.
+
+### 3a.3. Меню региона: Apply to same group / selected regions
+
+- [ ] **Пункты меню** региона (`showExportMenu`, после `Paste scene to same group`): `Apply
+      plugin settings to same group...` и `Apply chain to selected regions...`; видны/включены
+      только для региона и при открытой сессии без busy/рендера.
+- [ ] **Пустой group key:** регион с label без `" - "`/`" — "` → клик `Apply plugin settings to
+      same group...` → статус-ошибка `Marker_NoGroupKey`, диалог не открывается.
+- [ ] **Диалог `Apply to regions`** (top-level `juce::DialogWindow`; заголовок `Apply to
+      regions` / «Применить к регионам», подсказка «Выберите целевые регионы»):
+  - [ ] **Источник — текущий микс** (не сцена исходного региона): ComboBox содержит плагины
+        текущего микса с scope-подписью (`Track n - <плагин>`, `Bus <name> - …`, `Master - …`,
+        `Clip <clipId> - …`); для chain — только **непустые** scope (`Track n (N plugins)` и
+        т.п.); пустой микс → список пуст, Apply disabled.
+  - [ ] **Цели:** только другие регионы со сценой (исходный исключён; без сцены не показаны);
+        для `same group` — только регионы той же группы; чекбоксы; `All`/`None` работают;
+        предвыбор: same group — все; chain — пересечение с выделением Markup, иначе все.
+  - [ ] **Пусто:** если целей нет — текст `No target regions with a scene.` / «Нет целевых
+        регионов со сценой.» (`Marker_ApplyDialogEmpty`), `Apply` disabled.
+  - [ ] **`Esc`/`Cancel`** закрывают диалог без изменений; **`Enter`/`Apply`** применяет при
+        выбранном источнике и ≥1 цели; ошибка/предупреждения — в статус Markup (не в footer).
+- [ ] **Применение к сценам:** после Apply сцены целевых регионов обновлены; в статусе Markup —
+      `Applied plugin settings to {n} scene(s)` / `Applied chain to {n} scene(s)` (RU по
+      каталогу), при skipped/incompatible — ` · skipped/incompatible: {n}`; **одна undo** на
+      весь батч; при ошибке — без мутаций; предупреждения — текст + tooltip статуса (не ошибка),
+      `onNotice(msg,false)`; при активном `Scenes follow regions` автосейв не перетирает
+      применённое (проверить переключение региона после apply).
+- [ ] **Ошибка snapshot/parse** (если удалось воспроизвести) → статус `Apply failed: <error>`
+      (`Marker_ApplyFailed`, `brand::errorText`) + `onNotice(true)`.
+
+### 3a.4. Бейджи сцены (P3-4) и индикатор восстановленного режима
+
+- [ ] **Нет опорной сцены:** `Scenes follow regions` OFF или у активного региона нет сцены →
+      бейджей сцены в цепи/header нет (как раньше).
+- [ ] **Бейджи в цепи FX:** при `Scenes follow regions` ON и активном регионе со сценой —
+      у плагинов, добавленных сценой/изменённых (dirty контроллера после правки —
+      `hasUnsavedSceneEdits()`), бейдж `this scene` / `эта сцена` (`accentMuted`/`accent`,
+      в выбранной строке — `textPrimary`); плагин живой цепи, отсутствующий в активной сцене,
+      но присутствующий в сцене другого региона — `other scene` / `другая сцена`
+      (`bgElevated`/`textSecondary`); отсутствующий везде — `missing in scene` / `нет в сцене`
+      (`warning` @22 % / `warning`). Бейдж стоит **левее `BYP` и бейджа типа** (`Built-in`/`VST`/
+      `Missing`); label обрезается по ширине; `BYP`/цвета строк не сломаны; tooltip = короткий
+      label (отдельных Tip-строк нет).
+- [ ] **Бейдж в header правой зоны:** после имени/бейджа типа выбранного плагина — тот же
+      бейдж сцены; при `none` — отсутствует.
+- [ ] **Dirty-правка:** изменить параметр/добавить плагин при активной сцене (не сохранено) →
+      бейдж `this scene` появляется у плагинов сцены; после точного переключения сцены/сохранения
+      сцены — обновляется (fallback-сравнение с base, если dirty-провайдер не даёт значения).
+      (Тонкая семантика «изменён именно этот плагин» — follow-up, см. §6.)
+- [ ] **Чип `scene` + restored-бейдж в FX:** при `Scenes follow regions` ON в заголовке окна —
+      чип `scene` (`bgElevated`/`textSecondary`, тултип `Marker_SwitchScenesTooltip`, не
+      кликабелен); после перезапуска при `ui.scenesFollowRegions=1` и успешном восстановлении —
+      **отдельный** бейдж `scenes restored` / `сцены восстановлены`
+      (`Marker_ScenesRestoredBadge`, `accentMuted`/`accent`) рядом; при OFF — ни чипа, ни
+      бейджа.
+- [ ] **Markup:** тумблер = фактическое состояние контроллера; полоса у активного региона;
+      бейдж `scene` на регионах со сценой; restored-бейдж `Marker_ScenesRestoredBadge` в
+      заголовке панели при восстановлении; при неудачном восстановлении — тумблер OFF + notice
+      ошибки, бейджа restored нет.
+
+### 3a.5. Пустая цепь как очистка — **НЕ работает (follow-up M-A)**
+
+- [ ] **Зафиксировать как известное ограничение:** `Copy chain` на пустой цепи → ошибка
+      `Could not copy: The source chain is empty.` (или аналогично); в диалоге `Apply to
+      regions` (chain) пустые scope **не перечисляются**; очистить цепь цели одним paste/apply
+      нельзя — обход: `Remove`/`Load mix.json`/сцена с пустой цепью. Не считать дефектом
+      приёмки; follow-up M-A — `EPIC9_GAPS.md` §5.4v.
+
+### 3a.6. Автотесты P3-3/P3-4 UI (справочно)
+
+- [ ] `scripts/local-macos-build.sh --test` → fast-set **3/3**; unit **216 / 82 768**
+      (+2 кейса P3-3/P3-4 UI: `plugin transfer ui: clipboard snapshots, choices, targets and
+      report strings (P3-3)`, `scene badge model: live presence against active, base and other
+      scenes (P3-4)` — остальные новые кейсы в integration); targeted integration **28/28
+      (1053)** на Mac (новые: FX clipboard cross-track settings/chain paste одна undo;
+      region apply dialog model + panel report; clip/master/bus-return scope paste; recipe scope
+      invalid/missing/persist=false; scene badges в FX-панели); `add_test` = **12**;
+      `python3 tools/check_ui_ascii.py src --i18n` OK (+8 ключей EN/RU, −6).
+- [ ] Гейт 2 на `0f4b37d` — Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`).
 
 ## 4. Регресс merged-сцен и P0/P0.5/P1/FX
 
@@ -132,11 +297,26 @@ Unit (P3, новые): `bus model: send levels, labels and strip send-row geomet
 82 434 assertions); integration — 9 новых кейсов (`bus UI: …`, `master chain: …`,
 `master loudness: …`, `mix file: …`; targeted integration 88/88, 3724 assertions).
 
+**P3-3/P3-4 UI (merge `76cbf02`, `14d4f7c` + `0f4b37d`; локальные числа; гейт 2 на `0f4b37d`
+Release 12/12 `334.23 s` + ASan 12/12 `384.92 s`):** автор — fast-set 3/3, unit **216 / 82 768**, targeted integration
+**28/28 (1053)** на Mac, `check_ui_ascii.py --i18n` OK, `add_test`=12 (+4 integration, 3
+обновлены); ревьюер — unit 216 / 82 768, **8 новых ключей EN/RU**, **6 удалено**. Новые unit:
+`plugin transfer ui: clipboard snapshots, choices, targets and report strings (P3-3)`,
+`scene badge model: live presence against active, base and other scenes (P3-4)`; новые
+integration: FX clipboard cross-track settings/chain paste (одна undo, предупреждения), region
+apply dialog model + panel report (одна undo), clip/master/bus-return scope paste (лимиты 5/16,
+системные вставки), recipe scope invalid/missing/`persist=false`, scene badges в FX-панели.
+
 ## 6. Известные ограничения/миноры P3 (ожидаемое, не баг приёмки)
 
-- P3-3 остаток: UI copy/paste/apply-to-scenes/кросс-трек live-paste (ключи и Session API есть).
-- P3-4 остаток: отрисовка бейджей сцены в цепи FX и предупреждений apply в статус.
-- reorder треков/clip drag — позже.
+- **P3-3/P3-4 UI:** доставлено merge `76cbf02` (P3 полностью закрыт). Остаётся:
+  - **M-A (Major, follow-up):** пустая цепь как «очистка» не реализована (`extractChain`/
+    `collectChainChoices`/`applyChain*`; chain-choices только непустые) — см. §3a.5;
+  - **reorder треков / clip drag** — вне пакета, позже.
+  - Прочие открытые follow-up'ы ревью (poll `sceneDirtyProvider`, instrument-фильтр, copy-warnings,
+    дубли capture-warnings, clipboard-clear тест, mid-step rollback, external bus/clip,
+    `hasUnsavedSceneEdits` e2e, дубли settings-core/chain-planner, nit'ы) — не блокеры, список в
+    `EPIC9_GAPS.md` §5.4v / `HANDOFF_MIX_MASTERING.md` §7.13.
 - Мастер built-in и external — два отдельных списка; Up/Down не смешивает их.
 - Миноры ревью P3: double-click send gesture, лишний dirty, return gain keyboard save, 17-й
   loudness при 16 legacy, reload recipe scan, Bus N нейтрально и др. (`HANDOFF_MIX_MASTERING.md`

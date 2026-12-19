@@ -37,6 +37,24 @@ service (finished recordings are uploaded by hand, outside the app).
 > (recording) and [§3.9](docs/STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host)
 > (mixing/mastering), plus [ADR 0001](docs/adr/0001-mixing-mastering-in-studio.md) …
 > [ADR 0005](docs/adr/0005-recorder-switch-gate.md).
+>
+> **Current work (2026-12-19, evening):** **P3 is fully closed** — the **P3 remainder
+> (P3-3/P3-4 UI)** is **delivered** in `main` as merge **`76cbf02`** (branch
+> **`feat/p3-3-p3-4-ui`**: `14d4f7c` + fix `0f4b37d`; delta review **`approve with comments` on
+> `0f4b37d`**; gate 2 on `0f4b37d`: Release 12/12 `334.23 s`, ASan 12/12 `384.92 s`): FX
+> `Copy/Paste settings`/`chain`, dedicated `To track...` menu + track picker, region-menu apply
+> dialogs from the current mix, scene badges in the FX chain, apply warnings in the status line,
+> restored-scene badge — UX spec [`docs/UX_FX_WINDOW.md`](docs/UX_FX_WINDOW.md) §8 is synchronised
+> with the code; open follow-ups (M-A empty-chain cleanup is Major, etc.) — `EPIC9_GAPS.md`
+> §5.4v / `HANDOFF_MIX_MASTERING.md` §7.13. **P3 dmg/install — after devops (pending; the
+> installed build is still P1+FX-fix).** Next priority — **concert-prep** (planned, in progress —
+> branch from `main` `76cbf02`): the **Open** button (prepare a concert session without starting
+> the take, FR-CAP-28), fader wheel / fine drag at 0.1 dB (FR-MX-9) and the **mono-VU** fix
+> (FR-MET-1 defect) — see [`docs/PLAN_STUDIO_LEVEL.md`](docs/PLAN_STUDIO_LEVEL.md) §4.5; then P2
+> → P4 → **P5** (backlog): stereo spread / width (Haas / doubler / widener) for any source —
+> track/instrument, group/bus, bus-return, master — plus **own plugins developed as separate
+> plugin projects** (hosted like third-party plugins, never bundled; owner decision 2026-12-19,
+> FR-MM-17 / D34, NG9 clarified, ADR 0006 planned) → P0.5b → package R → agent.
 
 > **Status: pre-alpha (v0.1.3).** Epics 0–5 are **delivered**: capture/monitor/export,
 > multitrack device-agnostic I/O with software cue mixes, a mixer with routing and
@@ -82,10 +100,14 @@ service (finished recordings are uploaded by hand, outside the app).
 - **One audio device at a time.** The engine opens a single input device and a
   single output device (no multi-interface aggregation); all I/O therefore shares
   one clock, with no cross-device drift compensation or resampling.
-- **Track/master metering is stereo L/R** — every strip draws two bars (per-channel peak hold and
-  clip, `MixerPanel.cpp`, `a0e89e8`; FR-MET-1/2); a mono track reads one channel. The **recording
-  input meters** (up to 32 physical channels, Epic 9 R2/R2b) are a separate subsystem and are also
-  per-channel.
+- **Track/master metering is stereo L/R** — stereo/multi tracks and the master draw two bars (per-channel
+  peak hold and clip, `MixerPanel.cpp`, `a0e89e8`; FR-MET-1/2); a mono track must draw one bar
+  (FR-MET-1). **Known defect (in progress — concert-prep):** `MixerPanel::drawMeter` still draws two
+  L/R columns for every strip (a mono input's single reading is duplicated into both columns); the
+  fix is one full-width bar for an input track with `InputLayout::Mono` and for a concert session's
+  mono channels, two bars for stereo/multi and master — `CompactMeters` and `InputsTracksPanel`
+  already conform (`EPIC9_GAPS.md` §5.4w). The **recording input meters** (up to 32 physical channels,
+  Epic 9 R2/R2b) are a separate subsystem and are also per-channel.
 - **Output protection is the master plugin, not a device-callback clamp.** The former
   «unconditional −1 dBFS clamp in the last device callback» could not work (Tracktion writes the real
   output buffer; our callbacks receive a temporary one) and is **withdrawn** (FR-CAP-27, revised
@@ -95,9 +117,13 @@ service (finished recordings are uploaded by hand, outside the app).
   **Implemented** as a real master plugin (`b18653b`, `2e05e6c`, `07d6bcf`); still open: the
   «heavily limited» warning (GR > 6 dB for 2 s) and keeping the state in `notes.json` as
   FR-LIM-6 words it (it lives in the Edit state today).
-- **The master bus has no plugin-chain UI for user plugins** — `PluginBrowser` inserts effects on
-  tracks only; the master chain currently holds the studio's own limiter plugin
-  (FR-MM-8/FR-MX-5, [§3.11.1](docs/STUDIO_SPEC.md#3111-channel-strips-fr-mx-18), R4-3 open).
+- **The master bus has a plugin-chain UI for built-in and external user plugins** (P3-2, merged
+  `4bc00dc`: `Master` source in the FX window, insert/remove/move Up-Down/editor/bypass, budget 16,
+  protected system inserts, live LUFS-I/S/TP/LRA + limiter GR; FR-MM-8/FR-MX-5) and the P3-3/P3-4
+  UI is delivered (`76cbf02`: FX copy/paste settings/chain, `To track...` picker, region apply
+  dialogs, scene badges, apply warnings; `EPIC9_GAPS.md` §5.4v). Still open: region-as-scope
+  (FR-MM-4/FR-MX-7), link-pair strips (FR-MX-4), track reorder/clip drag, and the P3-3/P3-4 UI
+  follow-ups (M-A empty-chain cleanup is Major, etc. — HANDOFF §7.13).
 - **The monitor is silent in builds before the R4b routing lists, except with `Overdub 1 mic`.** With
   the input device monitor off, the `MON` bus is the only monitor path, and this build's UI cannot
   create `MON` cells yet: the `Monitor` button is audible only with the `Overdub 1 mic` preset (which
@@ -124,10 +150,17 @@ service (finished recordings are uploaded by hand, outside the app).
   Still open: region as **scope** (focus/solo/zoom-to-region/render, FR-MM-4 / FR-MX-7) and fader/pan
   **automation** (`AutomatableParameter` exists upstream but is not wired, FR-ED-7 / FR-MM-6, Epic 9
   R4/R5).
-- **No loudness meter or mastering render yet** — there is no LUFS meter and no LUFS/true-peak
-  render: mixes are today's WAV exports, not normalised masters (FR-MM-9/10 → FR-MST-1/2,
-  [§3.13](docs/STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned), planned R6; see
+- **The mastering render, live master loudness and reference A/B** — the mastering render (LUFS
+  normalisation / true-peak hold-back, `.report.json`, `--measure`) and the live master meter
+  (LUFS-I/S/TP/LRA + limiter GR, P3-2) are in the tree; **reference A/B** against the `cm` master
+  (FR-AB-1…5) is still open
+  ([§3.13](docs/STUDIO_SPEC.md#313-mastering-delivery-and-reference-ab-stage-r6-planned); see
   [`docs/EPIC9_GAPS.md`](docs/EPIC9_GAPS.md)).
+- **No stereo spread / width (Haas / doubler / widener) yet, no own DSP in the core.** Stock
+  Tracktion effects have no Haas/widener (`reverb` has a width control, `chorus` is fixed-parameter,
+  `delay` is L=R); buses/sends/return can carry a stereo wet path. The universal stereo-width tool
+  for any source and **own plugins as separate plugin projects** (not bundled) are the **backlog
+  P5** package (owner decision 2026-12-19, FR-MM-17 / D34; mono-safe acceptance).
 - **The concert recorder has no runtime recovery from its journal.** R2-A writes and flushes
   `journal.jsonl` (≤ 2 s) and keeps every growing take readable, but re-opening a crashed session does
   **not** finalise channels from the last valid line, and there is no in-app `cm-record verify|repair`
@@ -139,6 +172,12 @@ service (finished recordings are uploaded by hand, outside the app).
   headers instead of reporting them `consistent` unexamined.
 - **No `xrun` counter in the UI** — dropouts are journalled as `xrun` events and counted in the
   headless report only.
+- **No Open (prepare the concert session without starting the take) yet** — planned, in progress
+  as **concert-prep** (FR-CAP-28, `PLAN_STUDIO_LEVEL.md` §4.5): today the dialog's Record both
+  prepares and starts a take; the planned **Open** button prepares and waits for the transport
+  Record; cancel/close without a take is the existing zero-frame finalisation (`status: failed`,
+  `degradedReason: channel-error` — open question whether to keep it). Fader wheel / fine drag at
+  0.1 dB (FR-MX-9) is part of the same package.
 - **A duplicate take is a copy of the primary take.** Two armed tracks on one input are allowed, but
   the engine records an input once, so the second track receives a byte copy of the first take.
 - **Record channel presets are built in** (`band-18`, `band-8`, `board-2`; roles → channel N); there

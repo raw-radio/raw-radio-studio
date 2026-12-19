@@ -390,10 +390,12 @@ merge `4bc00dc`): P3-1 шины/посылы/return + transient bus-listen, P3-2
 live LUFS-I/S/TP/LRA + GR (`LoudnessMeterPlugin`), P3-3 `mix.json` Save/Load в GUI, P3-4 pure
 `SceneBadgeModel` + EN/RU-ключи; ревью `approve with comments` на `edfc364`; гейт 2
 Release/ASan 12/12 на 105; локально unit 214 / 82 434, targeted integration 88/88 (3724);
-`EPIC9_GAPS.md` §5.4u, `MANUAL_TEST_C4.md`; спека 1.17.0. **Следующий шаг — остаток P3** (P3-3 UI
-copy/paste/apply-to-scenes, P3-4 отрисовка бейджей и статус-предупреждения, reorder/clip drag),
-затем P2–P4 и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
-`HANDOFF_NEXT_SESSION.md`.
+`EPIC9_GAPS.md` §5.4u, `MANUAL_TEST_C4.md`; спека 1.18.0. **Остаток P3 (P3-3/P3-4 UI)** —
+ветка `feat/p3-3-p3-4-ui` (`14d4f7c` + фикс `0f4b37d`), дельта-ревью `approve with comments` на
+`0f4b37d`, **доставлено merge `76cbf02`** (P3 полностью закрыт; `EPIC9_GAPS.md` §5.4v); следующий приоритет — **concert-prep** (Open FR-CAP-28, фейдеры 0.1 дБ
+FR-MX-9, моно-VU FR-MET-1; `PLAN_STUDIO_LEVEL.md` §4.5), затем P2–P4, **P5** (стерео-спред/ширина
++ внешние/свои плагины, backlog; §5.5) и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md);
+компактный handoff — `HANDOFF_NEXT_SESSION.md`.
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
   закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
@@ -440,7 +442,10 @@ copy/paste/apply-to-scenes, P3-4 отрисовка бейджей и стату
 - **(h) Известные follow-up'ы** — сцены: сироты и структурный откат/точные сцены и `paste-to-group`
   закрыты в P1 (`e12d9f2`, `EPIC9_GAPS.md` §5.4s; миноры §7.10 HANDOFF); P3 закрыл шины/посылы/
   return, мастер + live LUFS/TP, `mix.json` Save/Load, pure-бейджи (`4bc00dc`, §5.4u; миноры §7.12
-  HANDOFF); остаток P3 — P3-3 UI copy/paste/apply, P3-4 отрисовка бейджей, reorder/clip drag.
+  HANDOFF); остаток P3 (P3-3/P3-4 UI) — **доставлено** merge `76cbf02` (`14d4f7c` + `0f4b37d`),
+  `approve with comments` на `0f4b37d`, гейт 2 12/12 (P3 полностью закрыт; `EPIC9_GAPS.md`
+  §5.4v; открытые follow-up'ы — §7.13 / §5.4v); следующий приоритет — concert-prep (§5.4w);
+  backlog — P5 (стерео-спред/ширина + внешние/свои плагины).
   Остаются — автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back усиления,
   а не лимитер (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
   `concert-2026-12-12` цель −13.5 LUFS / TP −1.0 **достигнута** (2026-12-18, все 30 песен:

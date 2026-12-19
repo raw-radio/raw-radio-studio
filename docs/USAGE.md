@@ -308,6 +308,16 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 > session is finalised `degraded` / `device-lost` and the journal gets `device.lost`. There is no
 > auto-resume; the warning appears in the status line.
 
+> **Planned (concert-prep, in progress — not delivered):** the dialog will get an **Open** button
+> (`Concert_OpenButton`, tooltip `Concert_OpenTip`) that prepares the session and channels ahead of
+> time (`<destination>/<slug>/`, `record.json` v3, `audiofiles/`, `journal.jsonl`, `studio/`,
+> channel tracks) **without starting the recording**; the status line reads
+> `Concert session ready: {n} channel(s). Press Record to start.` / RU, and the take starts from the
+> transport **Record** button. Cancel/close without recording creates the session with no take
+> (existing zero-frame finalisation path — `status: failed`, `degradedReason: channel-error`); the
+> keys/strings are designed. Manual checklist after delivery —
+> [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md).
+
 ---
 
 ## 11. Record a duplicate take from the same input (R2b)
@@ -386,6 +396,20 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
+- **Faders: wheel and fine drag (FR-MX-9, planned — concert-prep, in progress).** Planned: a mouse
+  wheel / trackpad gesture over a fader changes the value in **0.1 dB** steps (accumulated for smooth
+  trackpads; one gesture = one undo = one save); dragging is finer and quantised to 0.1 dB. Applies
+  to track gain, master gain and record trim in the mixer and the horizontal volume slider in the
+  Inputs/Tracks panel. Today the wheel does not move faders; drag sensitivity is observed at
+  ≈ 0.4–0.6 dB/px in the mixer and ≈ 0.36 dB/px in Inputs. The fader law, ranges and the trim S-curve
+  stay unchanged.
+- **Strip meters: mono VU (FR-MET-1 defect, planned — concert-prep, in progress).** The contract is
+  one bar for a mono track, two for stereo, L/R for the master; today `MixerPanel::drawMeter` draws
+  two L/R columns for every strip (a mono input reading is duplicated into both columns) — a known
+  implementation defect. Fix: an input track with a mono input (`InputLayout::Mono`) and a concert
+  session's mono channels draw **one** bar across the full meter width; stereo/multi tracks and the
+  master draw two. `CompactMeters` (mono → one bar) and `InputsTracksPanel` (one bar per row)
+  already conform.
 
 ### Inputs row: `Rec` and `Mon`; the input choice lives on the track row (S1)
 
@@ -485,6 +509,17 @@ The concert is recorded and imported **in `concert-master`**; the studio only mi
    reference master (measured −13.6 LUFS / −1.9 dBTP on the reference session).
 7. **Deliver.** The studio produces **24-bit WAV at 48 kHz**: session, region, selected-track
    stems. MP3 320 + ID3 + checksums are produced **outside** the studio by the `cm`/ffmpeg CLI.
+
+> **Stereo spread / width (Haas / doubler / widener) — planned, backlog P5 (owner decision
+> 2026-12-19).** A **universal** tool for **any** source (a single track/instrument, a group/bus, a
+> bus-return, the master), not only a solo guitar: parameters **amount / delay / decay / mono
+> compatibility** with a mandatory **mono check**. The studio has no Haas/widener of its own yet
+> (stock `chorus`/`delay`/`reverb` — see [`MIXING_GUIDE.md`](MIXING_GUIDE.md) §6.1); it will be an
+> **external** plugin from the curated set plus an **own** plugin as a separate plugin project
+> (hosted like a third-party plugin, **not bundled**, FR-MM-17 / D34). Per-section use (e.g. only a
+> solo inside a song) comes later from plugin-parameter automation (P2-2) / clip editing, not a
+> separate mechanism. Until then: pan, `reverb` with `width`, `chorus` (fixed parameters), a bus
+> return as a stereo wet path.
 
 ### Region mix scenes, external VST state, and the headless CLI (C1 delivered 2026-12-16)
 
@@ -675,7 +710,8 @@ a combo, an Inputs row); a text field keeps its own keys.
 - **A vertical swipe** over the lanes still **scrolls the tracks**; over the ruler it does nothing.
 
 Outside the time axis (the mixer, the panels, the scrollbar) the gesture is **not intercepted** — those
-areas handle the wheel themselves. Panning takes the view **off the playhead**: the follow is switched
+areas handle the wheel themselves (in the mixer a wheel over a fader is planned — FR-MX-9 /
+concert-prep: 0.1 dB step, one gesture = one undo/save; see §12). Panning takes the view **off the playhead**: the follow is switched
 OFF with a status line reminder, shown once — "Timeline follow: OFF (manual pan) - press F to
 re-enable." — and not during a take (`F` turns it back on), so the view stays where you put it. The
 swipe direction follows the system scrolling setting (natural scrolling); the sign is still being
@@ -896,14 +932,21 @@ and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
   transaction); status `Mix loaded: {tracks} tracks, {buses} buses, {sends} sends, {plugins}
   plugins`; a scan timeout shows the `MixFile_ScanTimeout` warning. `MixFile_OpenFirst` when no
   session is open.
-- **P3 limitations (remainder):** the **Copy settings / Paste settings / Copy chain / Paste
-  chain** UI commands and the **Apply plugin settings to same group… / Apply chain to selected
-  regions…** menus/dialog, and cross-track live paste are **not wired yet** (EN/RU keys and the P1-5
-  Session API are ready — P3-3 remainder); the scene badges in the FX chain (`SceneBadgeModel`:
-  `this scene`/`other scene`/`missing in scene`) and apply warnings in the status line are **not
-  painted yet** (P3-4 remainder); track reorder/clip drag — later. Built-in and external master
-  plugins live in two separate lists (Up/Down never mixes them — status `Fx_MoveBlocked`:
-  `Built-in and external plugins keep separate chains in the master list.`).
+- **P3 remainder (P3-3/P3-4 UI) — delivered in `main` (merge `76cbf02`; P3 fully closed):** the
+  **Copy settings / Paste settings / Copy chain / Paste chain** commands, the **`To track...`**
+  button with its menu and track picker (no `▾` chevron), the **Apply plugin settings to same
+  group… / Apply chain to selected regions…** region menus/dialog (source = current mix), the
+  FX-chain scene badges (`this scene`/`other scene`/`missing in scene`), apply warnings in the
+  status line and the restored badge `Marker_ScenesRestoredBadge` were implemented on branch
+  **`feat/p3-3-p3-4-ui`** (`14d4f7c` + fix `0f4b37d`; delta review `approve with comments` on
+  `0f4b37d`) and merged as **`76cbf02`**; gate 2 on `0f4b37d`: Release 12/12 (`334.23 s`) + ASan
+  12/12 (`384.92 s`). **Install:** the P3 dmg/build is after devops (pending; the installed app is
+  still P1+FX-fix, so it does not have these commands yet). Dialogs/pickers are modal top-level
+  `juce::DialogWindow`s; the FX lower zone is 124 px. **Known limits of P3-3/P3-4 UI:** pasting/
+  applying an empty chain as "clear" does **not** work (follow-up M-A); track reorder/clip drag —
+  later. UX spec — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) §8 (synced with the code). Built-in and
+  external master plugins live in two separate lists (Up/Down never mixes them — status
+  `Fx_MoveBlocked`: `Built-in and external plugins keep separate chains in the master list.`).
 - **P3 acceptance checklist:** [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md).
 
 ---

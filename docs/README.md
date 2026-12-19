@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.17.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.18.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -77,11 +77,17 @@ licensing/corresponding-source section).
   delivery) and an in-app assistant agent with an external OpenAI-compatible LLM — packages,
   dependencies, acceptance criteria. **No requirement IDs yet** (a separate spec package).
 - [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного уровня
-  (P0, P0.5, P1–P4, 2026-12-19): **P0 доставлен**; **P0.5 i18n EN/RU доставлен** (`c8c35b7`);
-  **P1 доставлен** (`e12d9f2`); **FX-фикс** (`833cf2f`); **P3 частично** (`4bc00dc`: шины/посылы/
-  return, мастер + live LUFS/TP, `mix.json` GUI, pure `SceneBadgeModel`); остаток P3 — P3-3 UI
-  copy/paste/apply, P3-4 бейджи; далее P2–P4; P0.5b после P1-2 разблокирован; новые требования
-  владельца; новых FR-ID пока нет.
+  (P0, P0.5, P1–P5, включая новые требования владельца): **P0 доставлен**; **P0.5 i18n EN/RU
+  доставлен** (`c8c35b7`); **P1 доставлен** (`e12d9f2`); **FX-фикс** (`833cf2f`); **P3 частично**
+  (`4bc00dc`: шины/посылы/return, мастер + live LUFS/TP, `mix.json` GUI, pure `SceneBadgeModel`);
+  **остаток P3 (P3-3/P3-4 UI) — доставлен** merge `76cbf02` (`14d4f7c` + фикс `0f4b37d`),
+  дельта-ревью `approve with comments` на `0f4b37d`, гейт 2 на `0f4b37d` 12/12 (P3 полностью
+  закрыт); открытые follow-up'ы (M-A и др.) — `EPIC9_GAPS.md` §5.4v; **concert-prep**
+  (§4.5 — Open FR-CAP-28, фейдеры
+  0.1 дБ FR-MX-9, моно-VU дефект FR-MET-1) — **в работе/planned**; **P5** (§5.5 — стерео-спред/
+  ширина Haas/doubler/widener + внешние/свои плагины) — **backlog** (решение владельца
+  2026-12-19, FR-MM-17/D34/ADR 0006 planned); далее P2–P4; P0.5b после P1-2 разблокирован.
+  Спека 1.18.0 содержит планируемые требования (FR-CAP-28, FR-MX-9, FR-MM-17, D34).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).
@@ -104,6 +110,9 @@ licensing/corresponding-source section).
   relativeSources, WavExport replace, P1-5 API);
   [`MANUAL_TEST_C4.md`](MANUAL_TEST_C4.md) — P3 manual checklist (buses/sends/return/listen,
   master chain + live LUFS/TP/GR, limit 16, mix.json Save/Load, merged-scenes regression);
+  [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) — concert-prep manual checklist
+  (planned/in progress: Open without starting the take, faders 0.1 dB wheel/fine drag, mono VU
+  bars, stereo-width via an external plugin once P5 lands);
   [`HANDOFF_NEXT_SESSION.md`](HANDOFF_NEXT_SESSION.md) — compact handoff + orchestrator starter
   prompt for a new session; C1/C2 checklist —
   [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).

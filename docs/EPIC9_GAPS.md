@@ -2043,6 +2043,132 @@ duplicated logic in `planPlugin`; all documented here.
   бейджи и статус-предупреждения, reorder треков/clip drag. Следующие пакеты — P2 (автоматизация),
   P4 (R6/A-B/VST-набор), P0.5b (ошибки `src/studio`), recorder prealloc-tail (пакет R), агент.
 
+### 5.4v P3 remainder (P3-3 / P3-4 UI) — **delivered (merge `76cbf02`, 2026-12-19; P3 fully closed)**
+
+> **Status (2026-12-19):** **delivered** — branch **`feat/p3-3-p3-4-ui`** based on `main`
+> **`77d15e5`** (P3 docs commit; P3 base merge `4bc00dc`), commits **`14d4f7c`** (`feat(ui):
+> P3-3/P3-4 plugin settings/chain transfer, region apply dialogs, FX scene badges and warnings`)
+> + fix **`0f4b37d`** (`fix(ui): B1 scope-targeted paste, warning statuses, Markup dialog scope and
+> scene indicators (P3 review)`), **merged to `main` as `76cbf02`** (`merge: P3 remainder — FX
+> copy/paste settings and chains, apply to group/regions, scene badges and warnings`; `--no-ff
+> --signoff`). **Review:** round 1 `changes requested` — **B1** wrong-scope Clip/Master paste,
+> **M1–M8** → fix `0f4b37d` → delta review **`approve with comments`** on `0f4b37d` (follow-ups
+> below stay open). **Gate 2:** on `14d4f7c` — Release **12/12** (`331.46 s`), ASan **12/12**
+> (`380.09 s`); on **`0f4b37d`** — Release **12/12** (`334.23 s`), ASan **12/12** (`384.92 s`) on
+> the 105 box. **Local numbers:** author's run — fast-set **3/3**, unit **216 / 82 768**, targeted
+> integration **28/28 (1053)** on the Mac, `check_ui_ascii.py src --i18n` OK, `add_test = 12` (+4
+> integration tests, 3 updated); reviewer's run — unit **216 / 82 768**, **8 new EN/RU keys**,
+> **6 removed** (per delta). UX spec [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) **§8** is synchronised
+> with the code (`0f4b37d`); §8.6 holds the remaining open UX questions. `MANUAL_TEST_C4.md` has
+> the P3-3/P3-4 UI manual section (section 3a). **P3 is now fully closed** (base `4bc00dc` + this
+> merge); next package — **concert-prep** (§5.4w). **Dmg/install of P3 — after devops** (pending;
+> installed build is still P1+FX-fix).
+>
+> **What the package ships (in `14d4f7c` + `0f4b37d`):** **P3-3 UI** — `Copy settings` / `Paste
+> settings` / `Copy chain` / `Paste chain` in the FX window (second row, lower zone **124 px**;
+> clipboard is an in-process recipe-JSON snapshot owned by `MainComponent`, cleared in
+> `~MainComponent` / `onSessionOpened` / `closeSession`; one undo + one save on paste; Clip limit 5,
+> master limit 16, protected system inserts); cross-track via a dedicated **`To track...`** button
+> (`Fx_TrackTransferMenu`; **no `▾` chevron on Paste**) with a popup menu
+> `Apply settings/chain to track` / `Paste settings/chain to track` and `TrackPickDialog` (modal
+> top-level `juce::DialogWindow`; `TRK n <name>`, source track disabled, Enter/Esc); region menu
+> `Apply plugin settings to same group...` / `Apply chain to selected regions...` with
+> `RegionApplyDialog` (modal top-level `juce::DialogWindow`; source choices from the **current
+> mix**, not the source region's scene; target checkbox list with `All`/`None`; empty state
+> `Marker_ApplyDialogEmpty` + disabled Apply; `Marker_NoGroupKey` for an empty group key; one undo
+> + report `Applied … to {n} scene(s)` · `Marker_ApplySkipped {n}`; warnings non-error +
+> `onNotice(msg,false)` + status tooltip). **P3-4 UI** — scene badges in the FX chain/header via
+> `SceneBadgeModel` (`this scene` / `other scene` / `missing in scene`; `addedWhileSceneActive` =
+> `RegionSceneController::hasUnsavedSceneEdits()` with the base-mix comparison as fallback;
+> tooltip = short label); apply/capture warnings in the status line; restored-mode indicator =
+> Markup toggle (actual controller state) + active-region bar + scene badge on regions + separate
+> restored badge `Marker_ScenesRestoredBadge` in Markup, and a `scene` chip
+> (`Marker_SceneBadge`) + separate restored badge in the FX header. **8 new keys** cumulative to
+> `77d15e5`: `Fx_TrackTransferMenu`, `Transfer_ScopeTrack`, `Transfer_ScopeBus`,
+> `Transfer_ScopeMaster`, `Transfer_ScopeClip`, `Transfer_ChainCount`, `Transfer_NoTargetTrack`,
+> `Marker_ScenesRestoredBadge`; removed/unused: `Transfer_OriginScene`,
+> `Transfer_OriginCurrentMix`, `Transfer_PickTrackHint`, `Fx_SceneBadgeAddedTip/OtherTip/MissingTip`
+> (removed); `Marker_ApplySettingsPickTrack`/`Marker_ApplyChainPickTrack` stay in the catalogue but
+> are unused. Pure files: `src/ui/PluginTransferUiModel.h`, `src/ui/PluginTransferDialogs.h`,
+> `src/ui/SceneBadgeModel.h` (not `FxClipboardModel.h`). **Deviations from the original UX project:**
+> modal dialogs are top-level `juce::DialogWindow` (not child+scrim); `To track...` button + menu
+> (not a chevron); lower zone 124 px (not 128); apply-dialog source = current mix; dirty via the
+> controller. **Still out of P3:** track reorder / clip drag.
+>
+> **Follow-ups (P3-3/P3-4 UI, from review `approve with comments` on `0f4b37d`):**
+> - **M-A (Major):** empty chain as "clear target chain" is **not implemented** — `extractChain`
+>   errors on an empty chain, `collectChainChoices` lists only non-empty scopes; support empty
+>   chain in `extractChain` / `collectChainChoices` / `applyChain*` (and the dialog chain choices)
+>   or document it out of scope (UX §8.2.2 / §8.6);
+> - poll on `sceneDirtyProvider` (badge refresh without a full rebuild);
+> - instrument filter in `collectSettingsChoices` and `isInstrument` in `getMasterPlugins`;
+> - copy-warnings wording / `onNotice` decision for copy capture warnings;
+> - duplicated capture warnings (snapshot warnings added twice in the region-apply path);
+> - clipboard-clear test on `MainComponent` (clear on New/Open/close);
+> - mid-step rollback tests for clip/master apply (error mid-chain leaves no partial state);
+> - external plugin copy/paste on bus/clip scope coverage;
+> - `hasUnsavedSceneEdits` end-to-end test (dirty → `this scene` badge);
+> - duplication of the three settings-core / chain-planner paths (consolidation);
+> - nits: `trackIndex <= 0` overflow guard, stale comments, `notifyChanged` asymmetry.
+>
+> **Delivery / acceptance:** merged `76cbf02`; gate 2 green on `0f4b37d` (Release 12/12 `334.23 s`,
+> ASan 12/12 `384.92 s`); acceptance per `MANUAL_TEST_C4.md` §3a; P3 dmg build/install — after
+> devops (pending). Open follow-ups above are **not** blockers of delivery (review `approve with
+> comments` on `0f4b37d`; HANDOFF §7.13).
+
+### 5.4w Concert-prep (Open + faders + mono VU) — **in progress (planned)**; stereo spread/width + plugins — backlog (owner decision 2026-12-19)
+
+> **Status (2026-12-19, evening):** owner decision — a new concert is on the evening of 2026-12-19;
+> priority is the **Open** button. The package **concert-prep** is **in progress / planned** (not
+> delivered), branched from `main` **after the P3 remainder merges**, implemented by
+> `cpp-audio-dev`. Requirements assigned in `STUDIO_SPEC.md` 1.18.0: **FR-CAP-28** (Open),
+> **FR-MX-9** (fader wheel/fine drag at 0.1 dB), **FR-MET-1** implementation defect (mono VU).
+> Manual checklist — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). The concert
+> `~/concerts/concert-2026-12-12` and its `studio/` are not touched.
+
+- **P3.6-1 — Open (FR-CAP-28), planned.** In *Record a concert session* dialog — button **Open**
+  (`Concert_OpenButton` EN `Open` / RU `Открыть`, tooltip `Concert_OpenTip`; designed keys), enabled
+  by the same validity/disk conditions as Record. Open runs the same
+  `Session::beginConcertRecording(request)` preparation (directory `<destination>/<slug>/`,
+  `record.json` v3, `audiofiles/`, `journal.jsonl`, `studio/session.tracktionedit`,
+  `studio/notes.json`, channel tracks with roles — mono, input mapping, arm, console monitoring,
+  24-bit/48 kHz, namer, output safety), waits `isConcertRecordingReady()` **without** calling
+  `session.record()`; status `Concert session ready: {n} channel(s). Press Record to start.` / RU
+  (`Main_ConcertSessionOpened`, designed key); panels/HUD refresh. The take starts only from the
+  transport Record (`session.record()`, existing concert path) with the duration limit and status
+  line working there; dialog-Record keeps prepare + immediate start. Cancel/close without a take —
+  the existing `endConcertRecording()` → `ConcertRecorder::finalize()` zero-frame path gives
+  `status: failed`, `degradedReason: channel-error` (verified in `ConcertRecording.cpp`
+  `classifyForFinalize`, `maxFrames <= 0`); no new `record.json` status is invented — whether
+  concert-prep wants different handling is an **open question** (`PLAN_STUDIO_LEVEL.md` §9 п. 13).
+- **P3.6-2 — faders (FR-MX-9), planned.** Mouse wheel / trackpad over a fader changes it in
+  **0.1 dB** steps (accumulated for smooth trackpads; one gesture = one undo = one save); drag is
+  finer and quantised to 0.1 dB — mixer track gain, master gain, record trim, and the Inputs/Tracks
+  horizontal volume slider. Current observed drag sensitivity ≈ 0.4–0.6 dB/px (mixer), ≈ 0.36 dB/px
+  (Inputs volume) is to be replaced; the fader law (FR-MX-1), ranges and trim S-curve stay.
+- **P3.6-3 — mono VU (FR-MET-1 defect), planned.** `MixerPanel::drawMeter` draws two L/R columns
+  for **all** strips, and for a mono input `mixer_meter::readStrip` duplicates
+  `peakDb[1] = peakDb[0]` — a defect against FR-MET-1 («mono track draws one bar; master L/R;
+  stereo two bars»). Fix: an input track with `InputLayout::Mono` (and a concert session's mono
+  channels) draws **one bar across the full meter width**; stereo/multi tracks and the master draw
+  two. `CompactMeters` (mono → 1 bar) and `InputsTracksPanel` (one bar per row) already conform.
+- **Stereo spread / width (Haas / doubler / widener) + own plugins — backlog, P5 (owner decision
+  2026-12-19).** Universal for **any** source — track/instrument, group/bus, bus-return, master —
+  parameters **amount / delay / decay / mono compatibility**, mandatory **mono check**; per-section
+  application is a derivative of P2-2 plugin-parameter automation / clip editing, not a goal of
+  the tool (solo guitar / drums / keys / backing vocals / reverb bus are only usage examples).
+  Owner decision: use **both external and own plugins** — own plugins are **separate plugin
+  projects** (own repository/licence, VST3/AU/LV2), hosted via the public plugin path and **not
+  bundled** (NFR-L-5). `STUDIO_SPEC.md` 1.18.0: **FR-MM-17**, **D34**, clarification of **NG9 /
+  FR-MM-2** (studio core stays DSP-free), **FR-MM-15** extended with a stereo widener/Haas/doubler
+  category (specific candidates unverified: licence, arm64, format, state ≤ 2 MiB, mono
+  compatibility). **ADR 0006 planned** with package P5. Facts: no built-in Haas/widener (Tracktion
+  `chorus` fixed params, `delay` L=R, `reverb` has `width`); buses/sends/return allow a stereo wet
+  via a bus; external plugins on the machine: Apple stock AU + Dragonfly Hall Reverb VST3, no
+  Haas/widener; split+clip plugins broke `--verify`/`remap` before (P1-1 multi-clip partly closed
+  it, but a concert session is one clip per channel, tracks = channels — do not promise). Plan —
+  [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §5.5; guide — [`MIXING_GUIDE.md`](MIXING_GUIDE.md).
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)

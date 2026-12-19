@@ -17,6 +17,10 @@ alternatives and the consequences we accept.
 | [0004](0004-cm-compatible-recording-format.md) | cm-compatible recording format; RF64 from JUCE; verify/repair delegated | D30 | Accepted (owner) |
 | [0005](0005-recorder-switch-gate.md) | Recorder switch gate: soak parity before live concerts | D31 | Accepted (owner) |
 
+**Planned ADR 0006** (not written yet, to be created when package **P5** starts): stereo spread /
+width (Haas / doubler / widener) and own plugins as separate plugin projects — the clarification of
+NG9 / FR-MM-2 under **D34** ([`STUDIO_SPEC.md`](../STUDIO_SPEC.md) §12, [`PLAN_STUDIO_LEVEL.md`](../PLAN_STUDIO_LEVEL.md) §5.5).
+
 Requirement IDs introduced alongside these decisions live in
 [§3.9](../STUDIO_SPEC.md#39-mixing--mastering-the-studio-as-the-mixmaster-host) (`FR-CM-*`,
 `FR-MM-*`), [§3.10](../STUDIO_SPEC.md#310-concert-recording--native-recorder-r2-a-delivered-soak-gate-open) (`FR-CAP-*`),
