@@ -88,19 +88,32 @@ service (finished recordings are uploaded by hand, outside the app).
 > — awaiting owner acceptance**; rollback:
 > `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/` — prior
 > P3+concert-prep binary `1538df7d…`). The installed build has P3-3/P3-4 UI, concert-prep and
-> retake/collapse. **Recorder reliability hotfix — OPEN, priority #1 (before P2; from the
-> 2026-12-19 concert `concert-19-12-2026` incident):** **FR-CAP-30** — preallocation growth
-> reserves only the delta (macOS `F_PREALLOCATE`/`F_PEOFPOSMODE` added `grown` over the already
-> reserved blocks: ~170 GiB of tail for ~13 GB of data; disk fell to 330–390 MiB free; `finalize`
-> released the tail at Stop, 172 GiB free; Linux behaviour to verify) and **FR-CAP-31** — stopping
-> an individual channel in a concert take must not silently trim the active channels (4 of 13
-> channels stopped → 13 WAV trimmed to 1:42:15, 1:36:32 cut from the 9 active channels; a rescue
-> clone and a full 10-channel session `~/concerts/concert-19-12-2026-full/` 3:18:43.94 were built,
-> `--verify` ok true). Statuses — `EPIC9_GAPS.md` §5.4y, plan — `PLAN_STUDIO_LEVEL.md` §2b, spec —
-> `STUDIO_SPEC.md` `[Unreleased]` (open, not delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`.
-> Then: owner acceptance (`MANUAL_TEST_CONCERT_PREP.md` §3a + base + hotfix, `MANUAL_TEST_C4.md`
-> §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`,
-> `MANUAL_TEST_FX_WINDOWS.md`); after acceptance: P2 → P4 → **P5** (backlog): stereo spread /
+> retake/collapse. **Recorder reliability hotfix — delivered in `main` (merge `5bec73a`, 2026-12-20;
+> branch `feat/recorder-hotfix`: `d1a2588` + fix `6de3bc3`, from `main` `2fa9068`; delta review
+> `approve with comments` on `6de3bc3`, no blockers/majors — Nit/Info + follow-up
+> `setRoutingModel`/submix under lock; gate 2 on `6de3bc3`: Release 12/12 `352.61 s`, ASan 12/12
+> `401.86 s`; the first ASan run failed on a stale `test_studio.cpp.o` built against the removed
+> enum — not a code defect):** **FR-CAP-30** —
+> preallocation growth reserves only the delta (macOS `F_PREALLOCATE`+`F_PEOFPOSMODE`
+> `fst_length = delta`, `F_ALLOCATEALL`; Linux `fallocate(FALLOC_FL_KEEP_SIZE, 0, reservedBefore
+> + delta)` idempotent total; low-water `step/4` + top-up to `written + step` (5 min); measured
+> max tail 15 min/channel, 13 channels ≈ 1.569 GiB; `reclaimFilePrealloc()` at finalisation —
+> `ftruncate(size+1)`→`ftruncate(size)`, SHA unchanged; best-effort — a failure only warns, the
+> channel stays completed) and **FR-CAP-31** — a channel lock for the active concert recorder
+> (`begin`/Open → finalize): stopping/remapping channels is refused with localised status
+> (`Concert_ChannelLockedStatus`; Stop, trim, mute/solo, pan/gain, markers, MON/MAIN, rename
+> allowed); `Session::undo()/redo()` are refused under the lock and `beginConcertRecording`
+> clears the undo history (the plan is not undoable). Local/105: Mac fast-set 3/3, unit
+> prealloc/guard 5/183, channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921,
+> `--i18n` OK, `add_test=12`. **Dmg/install of the new build — pending devops** (installed build is
+> still `061a89e`, binary `4ce12769…`, dmg `134cceae…`, installed — awaiting owner acceptance).
+> Incident + full session `~/concerts/concert-19-12-2026-full/` (10 channels, 3:18:43.94,
+> `--verify` ok true) — `EPIC9_GAPS.md` §5.4y, plan — `PLAN_STUDIO_LEVEL.md` §2b, spec —
+> `STUDIO_SPEC.md` `[Unreleased]` (not delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
+> §6.5, hotfix regression — `MANUAL_TEST_CONCERT_PREP.md` §6. Then: owner acceptance
+> (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
+> `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`);
+> after acceptance: P2 → P4 → **P5** (backlog): stereo spread /
 > width (Haas / doubler / widener) for any source — track/instrument, group/bus, bus-return,
 > master — plus **own plugins developed as separate plugin projects** (hosted like third-party
 > plugins, never bundled; owner decision 2026-12-19, FR-MM-17 / D34, NG9 clarified, ADR 0006
@@ -234,13 +247,16 @@ service (finished recordings are uploaded by hand, outside the app).
   not changed — open follow-up) and the mono-VU fix (FR-MET-1) are delivered too and in the
   installed build (dmg `da877660…`, binary `1538df7d…`, installed — awaiting owner acceptance).
   Open follow-ups — `EPIC9_GAPS.md` §5.4w.
-- **Recorder known defect (open — next hotfix, FR-CAP-30/FR-CAP-31):** on macOS the prealloc
-  growth path reserves `grown` on top of the already allocated blocks (~170 GiB of tail for
-  ~13 GB of data on the 2026-12-19 concert), and stopping an individual channel in a concert take
-  makes finalisation trim every channel to the shortest (13 WAV → 1:42:15; the active 9 channels
-  lost 1:36:32). A rescue clone and a full 10-channel session `~/concerts/concert-19-12-2026-full/`
-  (3:18:43.94, `--verify` ok true) were built from it; see `EPIC9_GAPS.md` §5.4y and the runbook
-  lessons in `docs/RECORDING_CONCERT_RUNBOOK.md`.
+- **Recorder defect fixed and delivered (`5bec73a`: FR-CAP-30/FR-CAP-31; not in the installed
+  build yet — dmg/install pending devops):** on macOS the prealloc growth path
+  reserved `grown` on top of the already allocated blocks (~170 GiB of tail for ~13 GB of data on
+  the 2026-12-19 concert), and stopping an individual channel in a concert take made
+  finalisation trim every channel to the shortest (13 WAV → 1:42:15; the active 9 channels lost
+  1:36:32). The hotfix reserves only the delta, releases the tail at finalisation (best-effort)
+  and locks the channels for the active concert recorder. A rescue clone and a full 10-channel session
+  `~/concerts/concert-19-12-2026-full/` (3:18:43.94, `--verify` ok true) were built from the
+  incident; see `EPIC9_GAPS.md` §5.4y and the runbook lessons in
+  `docs/RECORDING_CONCERT_RUNBOOK.md`.
 - **A duplicate take is a copy of the primary take.** Two armed tracks on one input are allowed, but
   the engine records an input once, so the second track receives a byte copy of the first take.
 - **Record channel presets are built in** (`band-18`, `band-8`, `board-2`; roles → channel N); there

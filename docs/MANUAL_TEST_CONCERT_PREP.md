@@ -304,28 +304,70 @@ volume-кривой для проверки.
       `makeup` слайдер без wheel/шаг 0.5; `concertTakeStartedMs`/`concertLimitMinutes` фактически
       не читаются (nit); `InputsTracksPanel` destructor flush `save()` на закрытой сессии (nit).
 
-## 6. Регресс recorder hotfix (FR-CAP-30 prealloc delta + FR-CAP-31 stopped-channel guard) — **OPEN, проверять после реализации**
+## 6. Регресс recorder hotfix (FR-CAP-30 prealloc delta + FR-CAP-31 channel lock) — **доставлено merge `5bec73a`; приёмка после установки новой сборки (dmg pending devops)**
 
-> **Статус:** hotfix **open** (не реализовано, не доставлено; `EPIC9_GAPS.md` §5.4y,
-> `PLAN_STUDIO_LEVEL.md` §2b, `STUDIO_SPEC.md` `[Unreleased]`). Чек-пункты — для приёмки после
-> реализации; до тех пор фиксировать как открытый риск (инцидент `concert-19-12-2026`).
+> **Статус:** доставлено merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + фикс `6de3bc3`, от
+> `main` `2fa9068`; дельта-ревью `approve with comments` на `6de3bc3`, блокеров/мажоров нет;
+> гейт 2 на `6de3bc3` Release **12/12** `352.61 s` + ASan **12/12** `401.86 s`); **dmg/установка
+> новой сборки — pending devops**; установленная сборка
+> (`061a89e`/`4ce12769…`) не менялась. Факты/замеры — `EPIC9_GAPS.md` §5.4y,
+> `PLAN_STUDIO_LEVEL.md` §2b, `STUDIO_SPEC.md` `[Unreleased]` (FR-CAP-30/31).
 
-- [ ] **Prealloc delta (FR-CAP-30):** длинная headless-запись (≥ нескольких минут, 2+ канала) →
-      во время роста и после финализации `st_blocks × 512 ≈ logical size` для каждого WAV
-      (`audiofiles/*.wav`), а не десятки/сотни GiB; `du -sh audiofiles` ≈ `record.json` размерам;
-      проверить на macOS и Linux (Linux `fallocate(0, KEEP_SIZE, …)` не накапливает — покрыто
-      тестом/замером).
-- [ ] **Финализация/реклайм:** после Stop/финализации хвост освобождён (`st_blocks` ≈ размер;
-      `du ≈ size`), обе ветки (single-segment и multi-segment assembly); ручной реклайм
-      существующих сессий — только по явной команде владельца.
-- [ ] **Stopped-channel guard (FR-CAP-31):** остановка отдельного канала в концертном тейке
-      после fix — либо **запрещена/требует явного подтверждения** с пояснением, что это может
-      обрезать остальные, либо канал **явно исключается** с предупреждением и равными длинами
-      остальных; активные каналы **не обрезаются молча** (проверить `durationSec`/длины, `cm`
-      `verify` ok).
-- [ ] **Регресс:** обычная запись, `Open`/retake, `planned`, device-loss — без изменений;
-      `MANUAL_TEST_CONCERT_PREP` §1–§3a зелёные.
-- [ ] **После доставки hotfix:** обновить статусы в `STUDIO_SPEC.md` (FR-CAP-30/31 — delivery
-      note, bump версии), `EPIC9_GAPS.md` §5.4y, `HANDOFF*`, `PLAN_STUDIO_LEVEL.md` (§2b/§7),
-      `README.md`; приёмка — на новой dmg от devops (факты не выдумывать).
+**Prealloc delta и освобождение хвоста (FR-CAP-30):**
+- [ ] **Длинная запись (headless ≥ 2–10 мин, 2+ канала; и на реальном длинном тейке):** во
+      время роста `st_blocks × 512` держится в пределах резерва (хвост ≤ ~один шаг 5–15 мин на
+      канал), а не растёт сотнями GiB; замер автора: mac 2×60 s до finalize
+      `size=14 504`, `allocated=8 658 944` → после `16 384`; Linux после `16 384`; симуляция
+      2 ч — max хвост 15 мин/канал (`129 600 000 B`), 13 каналов ≈ `1.569 GiB`.
+- [ ] **После Stop/finalize:** для каждого `audiofiles/*.wav` `st_blocks × 512 ≈ logical size`
+      (у автора `16 384` байт), `du` ≈ `record.json` размерам; SHA-256 логических байтов не
+      изменился (reclaim `ftruncate(size+1)`→`ftruncate(size)`; Windows — no-op). Проверить обе
+      ветки финализации: single-segment и multi-segment assembly.
+- [ ] **Reclaim best-effort (`6de3bc3`):** read-only файл тейка (reclaim не может открыть/обрезать)
+      → `finalize` оставляет канал `completed`, SHA-совпадает, в warnings — `Could not open … left
+      intact`; fail-closed только если размер остался `size + 1`.
+- [ ] **Рост на Linux:** `fallocate(FALLOC_FL_KEEP_SIZE, 0, reservedBefore + delta)` идемпотентен,
+      не накапливает (замер автора Linux `75 603 968`); на macOS `F_PREALLOCATE`+`F_PEOFPOSMODE`
+      получает `fst_length = delta` (`F_ALLOCATEALL`).
 
+**Channel lock (FR-CAP-31):**
+- [ ] **Во время записи/Open (lock активен от `begin`/Open до `finalize`):** клики по `Rec`/`On`/
+      `Arm`/`Input ▾`/remove/remove unused в Inputs/Tracks отклоняются; контролы
+      возвращаются в исходное состояние, в статусе — локализованное сообщение
+      `Concert_ChannelLockedStatus` (RU: «Во время концертной записи все каналы пишутся до Stop;
+      остановить отдельный канал нельзя - это обрежет остальные.», EN: `During a concert take
+      every channel records until Stop; stopping one channel would trim the others.»).
+- [ ] **Разрешено во время записи:** transport **Stop**, trim, mute/solo, pan/gain, маркеры,
+      MON/MAIN routing, переименование трека, model volume/pan — работают как раньше.
+- [ ] **Undo/Redo под lock (`6de3bc3`):** `Cmd+Z`/кнопка **Undo** (и Redo) во время Open/записи →
+      отклоняются с локализованным `Concert_ChannelLockedStatus`, стек не меняется, треки/запись
+      не ломаются; `canUndo == false` после `begin` (план не undoable); после Stop/finalize undo
+      правки маркера не удаляет треки/маппинг.
+- [ ] **После Stop/finalize:** lock снят — правки состава/ролей/входов/вооружения (и retake/новая
+      сессия) снова работают; остановка канала больше не нужна (канал не остановить в тейке).
+- [ ] **Состав до старта:** изменение набора/ролей/входов доступно до `begin` (диалог/Open) и
+      после окончания тейка; в концертном тейке все запланированные каналы пишутся до Stop.
+
+**Автотесты и числа (`d1a2588`, автор, `[прогон]`):**
+- [ ] Unit: `concert prealloc planning reserves only the delta and keeps a bounded tail
+      (FR-CAP-30)`, `concert finalize releases the preallocated tail on every channel (FR-CAP-30 /
+      FR-FILE-08)`, `concert finalize releases preallocated tails on the multi-segment path
+      (FR-CAP-30)`, `concert prealloc growth reserves only the delta on a real file (FR-CAP-30)`,
+      `concert guards: lock lifetime and channel-affecting model diffs (FR-CAP-31)`.
+- [ ] Integration: `concert recording: the channel lock refuses stopping or remapping channels
+      until finalize (FR-CAP-31)` (88 assertions); UI integration `Inputs/Tracks panel: a concert
+      lock refusal restores the controls and reports the locked status` (29 assertions).
+- [ ] На `d1a2588`: Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK, `add_test = 12`; Linux
+      105 Release — unit **226 / 83 969**, полный `ctest -C Release` **12/12 (353.89 s)**. На
+      **`6de3bc3`**: Mac fast-set 3/3; unit prealloc/guard 5 кейсов / 183 assertions; targeted
+      integration channel-lock **108/108**, panel **29/29**; Linux Release — unit **227 / 83 921**,
+      channel-lock 108/108, panel 29/29, `--i18n` OK, `add_test = 12`; полный гейт 2 / ASan на
+      `6de3bc3` — будет (числа после прогона).
+- [ ] **Follow-up (не блокеры):** `setRoutingModel` (пресет матрицы) не блокируется (REC-ячейки
+      матрицы — аудит; diff-guard при функциональном REC); `reclaimFilePrealloc` меняет размер
+      `size → size + 1 → size` (APFS/Linux ок, SHA не страдает; Windows no-op); полный integration
+      на Mac невозможен (CoreAudio headless) — новые тесты прошли на Linux 105.
+- [ ] **После установки новой сборки (dmg от devops):** обновить статусы в `HANDOFF*`/`README.md`
+      (фактические dmg/sha — не выдумывать) и провести приёмку на ней; статусы FR-CAP-30/31 уже
+      обновлены (`STUDIO_SPEC.md` 1.20.0 delivery note, `EPIC9_GAPS.md` §5.4y,
+      `PLAN_STUDIO_LEVEL.md` §2b/§7).

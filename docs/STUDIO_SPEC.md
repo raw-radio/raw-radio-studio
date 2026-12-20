@@ -5,8 +5,16 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.19.0
-> **Last updated:** 2026-12-19 (Epic 9 — **delivery note + planned contract additions + owner
+> **Document version:** 1.20.0
+> **Last updated:** 2026-12-20 (Epic 9 — **delivery note: FR-CAP-30** recorder prealloc delta /
+> tail reclaim and **FR-CAP-31** concert channel lock are **delivered** in `main` — merge
+> `5bec73a` (branch `feat/recorder-hotfix`: `d1a2588` + fix `6de3bc3`; delta review `approve with
+> comments` on `6de3bc3`, no blockers/majors — Nit/Info + follow-up `setRoutingModel`/submix
+> under lock; gate 2 on `6de3bc3`: Release 12/12 `352.61 s`, ASan 12/12 `401.86 s`; first ASan
+> run failed on a stale `test_studio.cpp.o` built against the removed `Concert_ChannelLocked`
+> enum — not a code defect, after rebuild 12/12); dmg/install of the new build — pending devops
+> (installed build is still `061a89e`, binary `4ce12769…` / dmg `134cceae…`, installed — awaiting
+> owner acceptance); no code delivered by the earlier docs package;
 > decision 2026-12-19**; **FR-CAP-29** concert retake and **FR-MX-10** collapsible Inputs/Tracks
 > panel are **delivered** in `main` — merge `061a89e` (branch `feat/concert-retake-collapse`,
 > `be13c87`; review `approve with comments` on `be13c87`, no blockers; gate 2 on `be13c87`:
@@ -765,8 +773,8 @@ after FR-CAP-22 so no existing requirement is renumbered.
 | FR-CAP-28 | **Prepare a concert session without starting the take ("Open").** The *Record a concert session* dialog shows three buttons — `[Open] [Record] [Cancel]` (`ConcertDialogAction { openOnly, recordNow }`); `Open` (`Concert_OpenButton`: EN `Open`, RU `Открыть`, tooltip `Concert_OpenTip` — `Prepare the session, channels and files without starting the recording; press Record to start` / RU) is enabled under the same validity and free-space conditions as Record. `Enter` = Record, `Esc` = Cancel (noted: inside a `TextEditor` these keys may be consumed first — verified by the manual check). Open performs the **same preparation** as Record — `Session::beginConcertRecording(request)`: `<destination>/<slug>/`, `record.json` v3 (`ConcertRecorder::begin()`), `audiofiles/`, `journal.jsonl`, `studio/session.tracktionedit`, `studio/notes.json`, channel tracks with their roles (mono, input mapping, arm, console monitoring, 24-bit / 48 kHz, recorder namer, output safety) — then waits for `isConcertRecordingReady()` (150 × 200 ms), but **does not call `session.record()`**. The status line reads `Main_ConcertSessionOpened`: `Concert session ready: {n} channel(s). Press Record to start.` / `Концертная сессия готова: каналов - {n}. Нажмите Record для старта.`; Inputs/Tracks panel and the HUD refresh. The take starts **only** on the transport **Record** button (`session.record()`, the existing concert path): the transport handler sets `concertTakeStartedMs` and the status `Main_RecordingConcert` (`Recording concert session: {n} channels`) for a concert session; the prepared session must not be disturbed. **Record in the dialog keeps its current behaviour** (prepare + immediately start the take). **Cancel/close without recording:** a session whose take **never started** (`takeAttempted=false`, `takeFilesStarted=false`, `deviceLost=false`, `interrupted=false`, `segmentIndex<=1`, `getTakeFrames()==0`, no take files) finalises through `ConcertRecorder::finalize()` as **`record.json` `status: "planned"`** — a valid cm schema enum value (DATA-04, "recording was never started; nothing to import"); `degradedReason` is empty, `repair.required=false`, `files[]`/`clips[]` are empty, the journal gets `stop` with `status: planned`. `cm import` rejects `planned` as `recording-planned` (nothing to import). A take that **did** start but produced 0 frames remains `failed` / `channel-error`. | [hard] | **delivered (2026-12-19)** — merge `4f71621` (`d390741` + fix `2caa5d0`, `approve` on `2caa5d0`; gate 2 on `2caa5d0`: Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; local unit `219 / 83 231`, integration `concert Open*,concert recording*` `8/172`; reviewer `concert Open*` `4/4 (76)`); open follow-ups (`EPIC9_GAPS.md` §5.4w) |
 | FR-CAP-29 | **Concert retake — replace a finalized take in the same folder (retake).** When a **finalized** concert take is present (`isConcertRecordingSession()` + `hasConcertTake()` i.e. `concertTakeFinalized`), pressing transport **Record** (button or `R` hotkey) asks for explicit confirmation (`juce::AlertWindow::showOkCancelBox`, `SafePointer`): `Concert_RetakeTitle` — `Start recording again?` / `Начать запись заново?`, `Concert_RetakeBody` — `Old clips will be overwritten.` / `Старые клипы будут перезаписаны.`, buttons `Common_Ok` / `Common_Cancel`. **Cancel** changes nothing. **OK** calls `Session::retakeConcertRecording(error)`: all **preflights run before any old file is touched** (active input device with ≥1 channel, the stored normalized `concertRequest` → `ConcertSessionPlan::fromRequest`, `checkFreeSpace`, device channel count for the plan, `root.hasWriteAccess()`) — a refusal leaves the finished take intact; then transport stop + `endConcertRecording()`, removes **only the take's own artifacts** (`record.json`, `journal.jsonl`, the planned `audiofiles/NN_<role>.wav`, `audiofiles/.take/`) — foreign/unknown files in the folder are preserved; rebuilds the session through `beginConcertRecording(storedRequest)` (new Edit with **no clips**, cursor at 0, tracks/roles/arming/console monitoring, fresh `record.json`/`journal.jsonl`, `concertTakeFinalized=false`). `MainComponent` starts the new take through the shared `startConcertTakeWhenReady(false)` (poll 150 × 200 ms → `session.record()` → `Main_RecordingConcert`; timeout `Main_TakeNotStarted` + error), the same helper used by the Record/Open dialog flow (`requestRecord()` serves the Record button and `R`). A prepared-but-not-finalized (`Open`) session and ordinary studio sessions keep their behaviour (Record just records; studio sessions create new takes from the cursor — the confirmation is concert-only). The background hash pass in `ConcertRecording.cpp` checks the `sessionId` of the current `record.json` before overwriting so a stale pass cannot clobber a retaken take. While recording, Stop behaves as before. | [hard] | **delivered (2026-12-19)** — merge `061a89e` (`be13c87`; review `approve with comments`, no blockers; gate 2 on `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`); local fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`, integration `concert retake*` `2/89`; open follow-ups (`EPIC9_GAPS.md` §5.4x); dmg/install — DONE (devops, 2026-12-19): dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance; rollback `…20261219T124659Z/` (binary `1538df7d…`) |
 
-| FR-CAP-30 | **Preallocation growth reserves the DELTA, never accumulates a tail (open — next hotfix).** `ConcertRecorder::reserveFileSpace` (`src/studio/ConcertRecording.cpp:305-340`) with the growth path (`grown = reservedBytes + 300 s`, `:1207-1234`) must reserve only the additional bytes; on macOS `fcntl(F_PREALLOCATE)` with `F_PEOFPOSMODE` adds `grown` **on top of** the already allocated space (found on the 2026-12-19 concert: 13 channels accumulated ~170 GiB of tail over ~2 h for ~13 GB of data and filled the disk to 330–390 MiB free, HUD `LOW DISK`); Linux `fallocate(0, KEEP_SIZE, bytes)` does not accumulate (to verify/cover by a test). Contract: a growing channel file's allocated size (`st_blocks × 512`) stays within the reserve head-room of its logical size; finalisation/reclaim releases the tail so that `st_blocks × 512 ≈ size` (`du ≈ size`); both finalisation paths (single-segment rename and the multi-segment assembly) and the hash pass must not be fooled by a reserved tail. Tests: unit/integration on the delta arithmetic + a headless record/finalise `st_blocks` check on macOS and Linux, plus a real tail measurement; the optional one-off reclaim for existing sessions stays manual per the owner's say-so. See `EPIC9_GAPS.md` §5.4y / §4.2 п. 20, `PLAN_STUDIO_LEVEL.md` §2b. | [hard] | **open — next hotfix (record reliability, before P2)** |
-| FR-CAP-31 | **Stopping an individual channel in a concert take must never silently lose other channels' audio (open — next hotfix).** The 2026-12-19 incident: the operator stopped 4 of 13 channels mid-take; on finalisation `ConcertRecorder::finalize()` trims **every** channel to the shortest one (`minTotal`, `trimWavInPlace` in-place truncate, `ConcertRecording.cpp:2062-2100, 2240+`), so the active channels lost the audio after the stopped channel's end (13 WAVs equalised to 1:42:15, `take.trimmed` 278 008 832 frames = 1:36:32 cut from the active channels). The contract with `concert-master` still requires equal channel lengths; the design (to agree): either **forbid / require explicit confirmation** for stopping an individual channel in a concert take, or **explicitly exclude** the stopped channel from the session with a recorded warning while keeping the other channels' full lengths — never a silent truncation of active channels. The design and the `cm` contract alignment are open; the fix goes together with FR-CAP-30 as the recorder reliability hotfix. Manual regression — `MANUAL_TEST_CONCERT_PREP.md` (hotfix section). | [hard] | **open — next hotfix (record reliability, before P2)** |
+| FR-CAP-30 | **Preallocation growth reserves the DELTA, never accumulates a tail (delivered `5bec73a`).** `ConcertRecorder::reserveFileSpace` (`src/studio/ConcertRecording.cpp:305-340`) with the growth path (`grown = reservedBytes + 300 s`, `:1207-1234`) must reserve only the additional bytes; on macOS `fcntl(F_PREALLOCATE)` with `F_PEOFPOSMODE` adds `grown` **on top of** the already allocated space (found on the 2026-12-19 concert: 13 channels accumulated ~170 GiB of tail over ~2 h for ~13 GB of data and filled the disk to 330–390 MiB free, HUD `LOW DISK`); Linux `fallocate(0, KEEP_SIZE, bytes)` does not accumulate (to verify/cover by a test). Contract: a growing channel file's allocated size (`st_blocks × 512`) stays within the reserve head-room of its logical size; finalisation/reclaim releases the tail so that `st_blocks × 512 ≈ size` (`du ≈ size`); both finalisation paths (single-segment rename and the multi-segment assembly) and the hash pass must not be fooled by a reserved tail. Tests: unit/integration on the delta arithmetic + a headless record/finalise `st_blocks` check on macOS and Linux, plus a real tail measurement; the optional one-off reclaim for existing sessions stays manual per the owner's say-so. See `EPIC9_GAPS.md` §5.4y / §4.2 п. 20, `PLAN_STUDIO_LEVEL.md` §2b. | [hard] | **delivered (2026-12-20)** — merge `5bec73a` (branch `feat/recorder-hotfix`, `d1a2588` + fix `6de3bc3`; delta review `approve with comments` on `6de3bc3`, no blockers/majors — Nit/Info + follow-up `setRoutingModel`/submix under lock; gate 2 on `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; local unit 227 / 83 921, channel-lock 108/108, panel 29/29, Mac fast-set 3/3, `--i18n` OK, `add_test = 12`); dmg/install of the new build — pending devops. `reserveFileSpace(file, reservedBefore, deltaBytes)` reserves the **delta** only (macOS `F_PREALLOCATE`+`F_PEOFPOSMODE` with `fst_length = delta`, `F_ALLOCATEALL` instead of `F_ALLOCATECONTIG`; Linux `fallocate(FALLOC_FL_KEEP_SIZE, 0, reservedBefore + delta)` idempotent total); `segment.reservedBytes` grows only on success; the growth planner keeps a low-water `step/4` and tops up to `written + step` (5 min) — no `reserved += step` at 75 % (4/3 overshoot); `reclaimFilePrealloc()` best-effort on every channel in `assembleChannel` (single rename/trim + multi-segment): plain `ftruncate(size)` does not free the tail, `ftruncate(size+1)`→`ftruncate(size)` does (SHA unchanged; APFS/Linux; Windows no-op); a failure to open/stat/first-truncate only adds a warning (channel stays completed, bytes intact), fail-closed only if the size is left at `size + 1`; pure `concertguard::planPreallocStep` in `src/studio/ConcertGuards.h`. |
+| FR-CAP-31 | **Stopping an individual channel in a concert take must never silently lose other channels' audio (delivered `5bec73a`).** The 2026-12-19 incident: the operator stopped 4 of 13 channels mid-take; on finalisation `ConcertRecorder::finalize()` trims **every** channel to the shortest one (`minTotal`, `trimWavInPlace` in-place truncate, `ConcertRecording.cpp:2062-2100, 2240+`), so the active channels lost the audio after the stopped channel's end (13 WAVs equalised to 1:42:15, `take.trimmed` 278 008 832 frames = 1:36:32 cut from the active channels). The contract with `concert-master` still requires equal channel lengths; the design (to agree): either **forbid / require explicit confirmation** for stopping an individual channel in a concert take, or **explicitly exclude** the stopped channel from the session with a recorded warning while keeping the other channels' full lengths — never a silent truncation of active channels. The design and the `cm` contract alignment are open; the fix goes together with FR-CAP-30 as the recorder reliability hotfix. Manual regression — `MANUAL_TEST_CONCERT_PREP.md` (hotfix section). | [hard] | **delivered (2026-12-20)** — merge `5bec73a` (`d1a2588` + fix `6de3bc3`; delta review `approve with comments` on `6de3bc3`; gate 2 on `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; local unit 227 / 83 921, channel-lock 108/108, panel 29/29); dmg/install of the new build — pending devops. The lock is active for the whole lifetime of an active `concertRecorder` (`beginConcertRecording`/Open → finalize) and lifted after finalize; `Session::isConcertChannelLocked()` / `concertChannelLockedMessage()` (`src/studio/ConcertGuards.h`); guards refuse channel-affecting changes (`setInputTrackModel` diff on enabled/armed/role/hardwareInput, add/remove input/track, `track.inputHardware`/`armed`, `setTrackArmed(index,false)` [re-arm true is the internal setup path], `setTrackInputMapping`, `removeInput`, `removeUnusedInputs`, `removeAudioTrack`, `addAudioTrack`, `createTrackFromInput`, `convertTrackToMidi`, `updateRoutingSend(REC)`); `adoptConcertInputModel` in `begin` is the internal bypass; allowed: transport Stop, trim, mute/solo, pan/gain, markers, MON/MAIN routing, track rename, model volume/pan, take history. **Undo/redo under the lock:** `Session::undo()/redo()` return false with the locked error while locked (the undo stack is not touched); `beginConcertRecording` after setup calls `clearUndoHistory()` + `beginNewTransaction()` (the concert plan is not undoable, so after finalize an undo of a marker edit cannot remove tracks/mapping); `MainComponent::undoEdit()/redoEdit()` show the localised `Concert_ChannelLockedStatus`. UI: `InputsTracksPanel` reloads/rebuilds the model and shows the localised status, `MixerPanel`/`MainComponent` use `src/ui/SessionStatusText.h`; the only new key is `Concert_ChannelLockedStatus` (`During a concert take every channel records until Stop; stopping one channel would trim the others.` / «Во время концертной записи все каналы пишутся до Stop; остановить отдельный канал нельзя - это обрежет остальные.»). Open follow-up: `setRoutingModel` (matrix preset) is not blocked (REC cells audit only; add diff-guard if REC becomes functional). |
 
 > **Incident that produced FR-CAP-25…27 (2026-12-08).** `--selftest-inputs` on a Mac with a live XR18
 > enabled soft monitoring, the studio output fed the microphones and the PA howled. The rules above —
@@ -823,8 +831,10 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > frames); a rescue clone captured the 9 active channels up to Stop (572 349 264 frames =
 > 3:18:43.94) and a **full 10-channel session** `~/concerts/concert-19-12-2026-full/` was built
 > (3:18:43.94, `record.json` v3 `completed`, `--verify` ok true). Requirements **FR-CAP-30**
-> (prealloc delta + tail release) and **FR-CAP-31** (stopped-channel guard) are **open — next
-> hotfix before P2**; facts — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4y / §4.2 п. 20,
+> (prealloc delta + tail release) and **FR-CAP-31** (stopped-channel guard) are **delivered**
+> — merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + fix `6de3bc3`; review `approve with
+> comments` on `6de3bc3`; gate 2 on `6de3bc3`: Release 12/12 `352.61 s`, ASan 12/12 `401.86 s`);
+> dmg/install of the new build — pending devops; facts — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4y / §4.2 п. 20,
 > [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.16, plan —
 > [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §2b.
 
@@ -2481,15 +2491,69 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 
 ### [Unreleased]
 
-- **2026-12-20 — open (next hotfix; not delivered):** new requirements **FR-CAP-30** (recorder
-  preallocation growth reserves only the delta — no accumulating tail past EOF; finalisation /
-  reclaim releases the tail) and **FR-CAP-31** (stopping an individual channel in a concert take
-  must not silently trim the active channels — forbid/confirm or explicitly exclude the channel
-  with recorded warning, `cm` contract aligned). Trigger: the 2026-12-19 concert
-  `concert-19-12-2026` incident (~170 GiB tail on macOS from `F_PREALLOCATE`/`F_PEOFPOSMODE`,
-  and a 1:36:32 silent trim of 9 active channels after 4 channels were stopped). Statuses —
-  [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4y, plan — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)
-  §2b; no version bump until the hotfix is delivered.
+- (nothing yet)
+
+### [1.20.0] — 2026-12-20 — Epic 9: recorder reliability hotfix — prealloc delta + tail reclaim (FR-CAP-30) and concert channel lock (FR-CAP-31) — delivery note (new IDs)
+
+- **Contract additions (new FR IDs, delivered).** **FR-CAP-30 — prealloc delta + tail reclaim:**
+  `reserveFileSpace(file, reservedBefore, deltaBytes)` reserves only the **delta** (macOS
+  `F_PREALLOCATE`+`F_PEOFPOSMODE` with `fst_length = delta`, `F_ALLOCATEALL` instead of
+  `F_ALLOCATECONTIG`; Linux `fallocate(FALLOC_FL_KEEP_SIZE, 0, reservedBefore + delta)` idempotent
+  total; Windows no-op); `segment.reservedBytes` grows only on success; growth planner
+  (`concertguard::planPreallocStep`, `src/studio/ConcertGuards.h`) keeps a low-water `step/4` and
+  tops up to `written + step` (5 min); `reclaimFilePrealloc()` is **best-effort** on every channel
+  in `assembleChannel` (single rename/trim + multi-segment assembly): `ftruncate(size + 1)` →
+  `ftruncate(size)` releases the tail past EOF (plain `ftruncate(size)` does not; SHA-256
+  unchanged; APFS/Linux; Windows no-op), and a failure of `open()`/`fstat()`/first `ftruncate`
+  only adds a warning (channel stays `completed`, bytes intact) — fail-closed only if the size is
+  left at `size + 1`. **FR-CAP-31 — concert channel lock:** a lock is active for the whole
+  lifetime of an active `concertRecorder` (`beginConcertRecording`/Open → finalize); it refuses
+  channel-affecting edits (`setInputTrackModel` diff on enabled/armed/role/hardwareInput,
+  add/remove input/track, `setTrackArmed(index, false)`, `setTrackInputMapping`, `removeInput`,
+  `removeUnusedInputs`, `removeAudioTrack`, `addAudioTrack`, `createTrackFromInput`,
+  `convertTrackToMidi`, `updateRoutingSend(REC)`), and `Session::undo()/redo()` return false with
+  the locked error while the undo stack stays untouched; `beginConcertRecording` after setup
+  calls `clearUndoHistory()` + `beginNewTransaction()` (the plan is not undoable — an undo of a
+  marker edit after finalize cannot remove tracks/mapping); `MainComponent::undoEdit()/redoEdit()`
+  show the localised `Concert_ChannelLockedStatus`. Allowed during the lock: transport Stop,
+  trim, mute/solo, pan/gain, markers, MON/MAIN routing, track rename, model volume/pan, take
+  history. UI: `InputsTracksPanel` reloads/rebuilds the model and reports the localised status;
+  `src/ui/SessionStatusText.h`; **one new EN/RU key** — `Concert_ChannelLockedStatus` (`During a
+  concert take every channel records until Stop; stopping one channel would trim the others.` /
+  «Во время концертной записи все каналы пишутся до Stop; остановить отдельный канал нельзя -
+  это обрежет остальные.»).
+- **Delivery note (no requirement amended).** Branch `feat/recorder-hotfix` from `main`
+  `2fa9068`: `d1a2588` (`recorder: reserve prealloc delta, release tail, lock concert channels
+  (FR-CAP-30/31)`) + fix `6de3bc3` (`recorder: lock undo/redo under concert lock, best-effort
+  tail reclaim`) → **merged `5bec73a`** (`merge: recorder hotfix — prealloc delta, tail reclaim,
+  concert channel lock (FR-CAP-30/31)`; `--no-ff --signoff`). **Review:** delta review
+  **`approve with comments`** on `6de3bc3` (no blockers/majors; Nit/Info + follow-up
+  `setRoutingModel`/submix under lock). **Gate 2 on `6de3bc3`:** Release **12/12** (`352.61 s`),
+  ASan **12/12** (`401.86 s`) on the 105 box (the first ASan run failed on a stale
+  `test_studio.cpp.o` compiled against the removed `Concert_ChannelLocked` enum — not a code
+  defect; after touch/rebuild 12/12). Local/105 Release: unit **227 / 83 921**, channel-lock
+  **108/108**, panel **29/29**, Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK,
+  `add_test = 12`. Measurements: mac 2×60 s before finalize `size =14 504`, `allocated =8 658 944`
+  → after `16 384`; Linux after `16 384`; growth mac `written =32 400 301`, `reserved =75 600 301`,
+  `allocated =75 612 160` (Linux `75 603 968`); 2 h simulation max tail **15 min/channel**
+  (`129 600 000 B`), 13 channels ≈ **1.569 GiB**. Tests: unit `concert prealloc planning reserves
+  only the delta and keeps a bounded tail (FR-CAP-30)`, `concert finalize releases the
+  preallocated tail on every channel (FR-CAP-30 / FR-FILE-08)`, `concert finalize releases
+  preallocated tails on the multi-segment path (FR-CAP-30)`, `concert prealloc growth reserves
+  only the delta on a real file (FR-CAP-30)`, `concert guards: lock lifetime and
+  channel-affecting model diffs (FR-CAP-31)`, `concert finalize keeps the channel when the
+  prealloc tail cannot be reclaimed (best effort)`; integration `concert recording: the channel
+  lock refuses stopping or remapping channels until finalize (FR-CAP-31)` (108 assertions), UI
+  integration `Inputs/Tracks panel: a concert lock refusal restores the controls and reports the
+  locked status` (29 assertions). **Open follow-ups (not blockers):** `setRoutingModel` /
+  `RoutingPanel` sub-mix are not blocked under the lock (REC cells audit-only — add diff-guard if
+  REC becomes functional); `reclaimFilePrealloc` changes the size `size → size + 1 → size`
+  (APFS/Linux ok, SHA unaffected; Windows no-op); full integration cannot run on a Mac (CoreAudio
+  headless) — new tests ran on the Linux 105 box. **Dmg/install of the new build — pending
+  devops** (installed build is still `061a89e`, dmg `134cceae…`, binary `4ce12769…`, installed —
+  awaiting owner acceptance). Manual checklist — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md)
+  §6. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4y.
+- Bumped document version to **1.20.0**.
 
 ### [1.19.0] — 2026-12-19 — Epic 9: concert retake (FR-CAP-29) and collapsible Inputs/Tracks panel (FR-MX-10) — delivery note (new IDs)
 
