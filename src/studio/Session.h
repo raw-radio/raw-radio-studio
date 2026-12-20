@@ -715,7 +715,10 @@ namespace rrs
         // `validate()` failures (one input into two armed tracks).
         InputTrackModel& getInputTrackModel() noexcept                  { return inputTrackModel; }
         const InputTrackModel& getInputTrackModel() const noexcept      { return inputTrackModel; }
-        void setInputTrackModel (const InputTrackModel&);
+        /** Replaces the model. Returns false and leaves the model untouched when
+            it would stop or remap a channel during an active concert recording
+            (FR-CAP-31); `getLastError()` carries `concertChannelLockedMessage()`. */
+        bool setInputTrackModel (const InputTrackModel&);
 
         //==============================================================================
         // R4b routing matrix (spec §3.15). The Edit is the source of truth.
@@ -948,6 +951,18 @@ namespace rrs
         /** True while a concert recording session owns the current Edit (from
             `beginConcertRecording` until the session is closed/another opens). */
         bool isConcertRecordingSession() const noexcept   { return concertSessionRoot != juce::File(); }
+
+        /** FR-CAP-31: true while the concert recorder is active (from
+            `beginConcertRecording`/Open until the take is finalized or the session
+            closes). During this window any edit that would stop or remap a
+            channel's recording is refused: every channel writes to Stop, because
+            `finalize()` equalises all channels to the shortest one and a stopped
+            channel would silently trim the active ones. */
+        bool isConcertChannelLocked() const noexcept;
+
+        /** Canonical English message of the concert channel-lock refusal (the UI
+            maps it to the localised `Concert_ChannelLockedStatus` key). */
+        static const char* concertChannelLockedMessage() noexcept;
 
         /** True while the concert tracks still need arming (the engine had not
             bound its input devices yet at `beginConcertRecording`). */
@@ -3262,6 +3277,9 @@ namespace rrs
         void backupAuditSidecar (const juce::File&);
         /** Arming is retried until the engine has bound the input devices. */
         bool concertArmPending = false;
+        /** True only while `beginConcertRecording` installs the concert model and
+            pair routing (internal setup is allowed under the FR-CAP-31 lock). */
+        bool concertChannelSetupInProgress = false;
         /** Device/MIDI-list signature of the last timer tick and when it last
             changed. A concert take only starts after the signature stayed stable
             for a while: Tracktion's async MIDI scan re-inits the device list (and

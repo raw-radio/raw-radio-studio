@@ -5,6 +5,7 @@
 #include "studio/AppPaths.h"
 #include "studio/MixRecipeApply.h"
 #include "ui/MixFileModel.h"
+#include "ui/SessionStatusText.h"
 #include "ui/PluginTransferUiModel.h"
 #include "studio/ConcertRecordSetup.h"
 #include "ui/ConcertRecordDialog.h"
@@ -734,7 +735,7 @@ namespace rrs
 
             if (index < 0)
             {
-                showStatus (session.getLastError(), true);
+                showStatus (sessionRefusalText (session), true);
             }
             else
             {
@@ -884,7 +885,7 @@ namespace rrs
             const int target = armTargetTrack();
 
             if (! session.setTrackArmed (target, armButton.getToggleState()))
-                showStatus (session.getLastError(), true);
+                showStatus (sessionRefusalText (session), true);
 
             // Re-derive the chip from the session immediately: if the session
             // rejected the change, the button must not keep a stale on-state.
@@ -5419,7 +5420,7 @@ namespace rrs
                 showStatus (tr (nowArmed ? TextKey::Main_ArmedStatus : TextKey::Main_DisarmedStatus,
                                 { { "name", session.getTrackName (index) } }));
             else
-                showStatus (session.getLastError(), true);
+                showStatus (sessionRefusalText (session), true);
 
             refreshTransportUi();
             return;
@@ -5939,7 +5940,7 @@ namespace rrs
             showStatus (tr (nowArmed ? TextKey::Main_ArmedStatus : TextKey::Main_DisarmedStatus,
                             { { "name", session.getTrackName (index) } }));
         else
-            showStatus (session.getLastError(), true);
+            showStatus (sessionRefusalText (session), true);
 
         refreshTransportUi();
     }
@@ -5992,7 +5993,7 @@ namespace rrs
                                                                       : TextKey::Main_DisarmedStatus,
                                     { { "name", session.getTrackName (trackIndex) } }));
                 else
-                    showStatus (session.getLastError(), true);
+                    showStatus (sessionRefusalText (session), true);
 
                 refreshTransportUi();
                 return;
@@ -6065,7 +6066,7 @@ namespace rrs
         else
         {
             // RT-6: a refusal (channel/pair taken by another track) must be visible.
-            showStatus (session.getLastError(), true);
+            showStatus (sessionRefusalText (session), true);
         }
     }
 
@@ -6116,7 +6117,7 @@ namespace rrs
 
         if (! session.removeAudioTrack (index))
         {
-            showStatus (session.getLastError(), true);
+            showStatus (sessionRefusalText (session), true);
             return;
         }
 
@@ -6802,7 +6803,12 @@ namespace rrs
             return false;
 
         if (! session.undo())
+        {
+            if (isConcertChannelLockRefusal (session))
+                showStatus (sessionRefusalText (session), true);
+
             return false;
+        }
 
         showStatus (tr (TextKey::Main_UndoDone));
         selectClip (-1, -1);
@@ -6819,7 +6825,12 @@ namespace rrs
             return false;
 
         if (! session.redo())
+        {
+            if (isConcertChannelLockRefusal (session))
+                showStatus (sessionRefusalText (session), true);
+
             return false;
+        }
 
         showStatus (tr (TextKey::Main_RedoDone));
         selectClip (-1, -1);

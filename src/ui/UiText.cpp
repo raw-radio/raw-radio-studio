@@ -331,6 +331,7 @@ namespace rrs::detail
             case TextKey::Concert_MinLimitSuffix: return "   ({n} min limit)";
             case TextKey::Concert_RetakeTitle: return "Start recording again?";
             case TextKey::Concert_RetakeBody: return "Old clips will be overwritten.";
+            case TextKey::Concert_ChannelLockedStatus: return "During a concert take every channel records until Stop; stopping one channel would trim the others.";
             case TextKey::Plugin_BrowserTitle: return "Plugins";
             case TextKey::Plugin_AvailablePlugins: return "Available plugins";
             case TextKey::Plugin_AvailableInstruments: return "Available instruments";

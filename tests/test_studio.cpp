@@ -35,6 +35,7 @@
 #include "studio/MonitorLimiter.h"
 #include "studio/InputTrackModel.h"
 #include "studio/ConcertRecording.h"
+#include "studio/ConcertGuards.h"
 #include "studio/InputMapping.h"
 #include "studio/LastDirectoryStore.h"
 #include "studio/PluginPresets.h"
@@ -88,6 +89,11 @@
 #include <climits>
 #include <limits>
 #include <cstdlib>
+
+#if JUCE_MAC || JUCE_LINUX
+ #include <sys/stat.h>
+ #include <unistd.h>
+#endif
 #include <cstring>
 #include <memory>
 
@@ -5418,6 +5424,31 @@ namespace
         return file;
     }
 
+    /** Allocated bytes on disk (`st_blocks * 512` on POSIX). */
+    juce::int64 allocatedBytesOnDisk (const juce::File& file)
+    {
+       #if JUCE_MAC || JUCE_LINUX
+        struct stat info = {};
+
+        if (::stat (file.getFullPathName().toRawUTF8(), &info) != 0)
+            return -1;
+
+        return (juce::int64) info.st_blocks * 512;
+       #else
+        return file.getSize();
+       #endif
+    }
+
+    /** Sparse-extends (or shrinks) a file without writing payload bytes. */
+    bool resizeFileOnDisk (const juce::File& file, juce::int64 newSize)
+    {
+       #if JUCE_MAC || JUCE_LINUX
+        return ::truncate (file.getFullPathName().toRawUTF8(), (off_t) newSize) == 0;
+       #else
+        return false;
+       #endif
+    }
+
     /** A RIFF/WAVE file with a `JUNK` chunk before `fmt`, so `data` does NOT sit
         at the canonical offset 44 (mirrors the `bext`/`iXML` chunks the engine
         writes). `declaredDataBytes` < 0 writes the real payload size. */
@@ -6623,6 +6654,462 @@ TEST_CASE ("ConcertRecorder trims a single long segment in place (equal lengths)
         CHECK (info.frames == (juce::int64) entry.getProperty ("frames", juce::var()));
         CHECK (file.getSize() == info.dataOffset + info.dataBytes);   // trimmed in place, no tail
     }
+}
+
+//==============================================================================
+// FR-CAP-30 / FR-CAP-31: recorder reliability hotfix guards + preallocation math.
+TEST_CASE ("concert guards: lock lifetime and channel-affecting model diffs (FR-CAP-31)")
+{
+    using namespace rrs::concertguard;
+
+    CHECK_FALSE (channelLockActive (false, false));
+    CHECK_FALSE (channelLockActive (false, true));
+    CHECK_FALSE (channelLockActive (true, false));
+    CHECK (channelLockActive (true, true));
+
+    const auto before = rrs::InputTrackModel::concertPreset (2, juce::StringArray { "kick", "snare" });
+
+    // A no-op and the explicitly allowed live edits (volume/pan/name/trim) are safe.
+    CHECK_FALSE (modelChangeAffectsChannelRecording (before, before));
+
+    {
+        auto after = before;
+        after.setTrackVolumeDb (1, -3.0f);
+        after.setTrackPan (2, 0.5f);
+        after.setTrackName (1, "Lead");
+        after.setInputTrimDb (1, -4.0f);
+        CHECK_FALSE (modelChangeAffectsChannelRecording (before, after));
+    }
+
+    // Inputs: enable/arm/role/hardware changes stop or remap the channel.
+    {
+        auto after = before;
+        after.setInputEnabled (2, false);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+    {
+        auto after = before;
+        after.setInputArmed (1, true);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+    {
+        auto after = before;
+        after.setInputRole (1, "kick2");
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+    {
+        auto after = before;
+        after.setTrackInput (1, 2);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+    {
+        auto after = before;
+        after.removeInput (2);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+
+    // Tracks: disarm, add or remove remap/stop a channel.
+    {
+        auto after = before;
+        after.setTrackArmed (1, true);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+    {
+        auto after = before;
+        after.addTrack (1);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+    {
+        auto after = before;
+        after.removeTrack (2);
+        CHECK (modelChangeAffectsChannelRecording (before, after));
+    }
+
+    // The canonical Session refusal and the EN UI key are the same text.
+    CHECK (juce::String (rrs::uiText (rrs::TextKey::Concert_ChannelLockedStatus,
+                                      rrs::UiLanguage::En))
+           == juce::String (channelLockedMessage));
+}
+
+TEST_CASE ("concert prealloc planning reserves only the delta and keeps a bounded tail (FR-CAP-30)")
+{
+    using namespace rrs::concertguard;
+
+    const auto want = rrs::ConcertSessionPlan::bytesForSeconds (1, rrs::ConcertSessionPlan::defaultReservationSeconds);
+    const auto step = rrs::ConcertSessionPlan::bytesForSeconds (1, 300.0);
+    const auto low = step / lowWaterDivisor;
+
+    // First reservation: the full initial target, delta = total.
+    {
+        const auto plan = planPreallocStep (0, 1000, want, step);
+        CHECK (plan.reserve);
+        CHECK (plan.newReserved == want);
+        CHECK (plan.delta == want);
+    }
+
+    // Still above the low-water mark: no growth, no reservation call.
+    {
+        const auto plan = planPreallocStep (want, want - step, want, step);
+        CHECK_FALSE (plan.reserve);
+        CHECK (plan.delta == 0);
+    }
+
+    // Headroom dropped to/below the low-water mark: top up to written + step,
+    // passing ONLY the delta (never the running total).
+    {
+        const auto written = want - low + 1;
+        const auto plan = planPreallocStep (want, written, want, step);
+        CHECK (plan.reserve);
+        CHECK (plan.newReserved == written + step);
+        CHECK (plan.delta == plan.newReserved - want);
+        CHECK (plan.delta > 0);
+        CHECK (plan.delta <= step);
+    }
+
+    // A small initial target (a short duration limit) still reserves that target;
+    // the next tick tops it up by the delta.
+    {
+        const auto small = rrs::ConcertSessionPlan::bytesForSeconds (1, 1.0);
+        const auto first = planPreallocStep (0, 344, small, step);
+        CHECK (first.reserve);
+        CHECK (first.newReserved == small);
+        CHECK (first.delta == small);
+
+        const auto second = planPreallocStep (small, 300, small, step);
+        CHECK (second.reserve);
+        CHECK (second.newReserved == 300 + step);
+        CHECK (second.delta == second.newReserved - small);
+        CHECK (second.delta <= step);
+    }
+
+    // Degenerate inputs: nothing to reserve / no step.
+    {
+        CHECK_FALSE (planPreallocStep (0, 0, 0, step).reserve);
+        CHECK_FALSE (planPreallocStep (want, want, want, 0).reserve);
+    }
+
+    // 2-hour simulation (48 kHz / 24-bit mono = 144000 B/s, tick every 10 s):
+    // the tail never exceeds the initial 15-minute reserve and ends within one
+    // 5-minute growth step. (The old `reserved += step` trigger at 75 % of reserved
+    // advanced the reservation 4/3 faster than the writer and grew without bound.)
+    {
+        const juce::int64 rate = 48000 * 3;
+        juce::int64 reserved = 0;
+        juce::int64 maxTail = 0;
+        int growths = 0;
+
+        for (int sec = 0; sec <= 7200; sec += 10)
+        {
+            const auto written = (juce::int64) sec * rate;
+            const auto plan = planPreallocStep (reserved, written, want, step);
+
+            if (plan.reserve)
+            {
+                CHECK (plan.delta > 0);
+
+                if (growths == 0)
+                    CHECK (plan.delta == want);       // the initial 15-minute reserve
+                else
+                    CHECK (plan.delta <= step + rate * 10);
+
+                CHECK (plan.newReserved > reserved);
+                reserved = plan.newReserved;
+                ++growths;
+            }
+
+            maxTail = juce::jmax (maxTail, reserved - written);
+        }
+
+        const auto totalWritten = (juce::int64) 7200 * rate;
+        const auto fifteenMinutesPerChannel = (juce::int64) 900 * rate;
+        CHECK (maxTail == want);
+        CHECK (maxTail <= fifteenMinutesPerChannel);
+        CHECK (reserved - totalWritten <= step);
+        CHECK (reserved < totalWritten + want);
+        CHECK (growths > 10);
+        CHECK (maxTail * 13 <= rrs::ConcertSessionPlan::bytesForSeconds (13, 900.0));
+    }
+}
+
+TEST_CASE ("concert finalize releases the preallocated tail on every channel (FR-CAP-30 / FR-FILE-08)")
+{
+    auto parent = studioUnitScratchDir ("concert-prealloc-release");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Prealloc Release";
+    request.roles = { "kick", "snare" };
+    request.durationLimitSeconds = 60.0;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    INFO (error);
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    const juce::int64 frames = 4800;
+    const auto file1 = writeTakeWav (recorder.segmentFileFor (1, 1), frames);
+    const auto file2 = writeTakeWav (recorder.segmentFileFor (2, 1), frames);
+    // Reference payload digests BEFORE preallocation/finalize: the final file must
+    // carry exactly the same bytes (prealloc and reclaim never touch the payload).
+    const auto shaBefore1 = rrs::ConcertRecorder::sha256OfFile (file1);
+    const auto shaBefore2 = rrs::ConcertRecorder::sha256OfFile (file2);
+    recorder.noteTakeFile (1, file1);
+    recorder.noteTakeFile (2, file2);
+    recorder.tick();
+
+    const auto wanted = rrs::ConcertSessionPlan::bytesForSeconds (1, 60.0);
+    const auto before1 = allocatedBytesOnDisk (file1);
+    const auto before2 = allocatedBytesOnDisk (file2);
+    std::cout << "[prealloc] before finalize: size=" << file1.getSize()
+              << " allocated=" << before1
+              << " reservedTotal=" << recorder.getPreallocatedBytes() << "\n";
+
+    const bool preallocHappened = recorder.getPreallocatedBytes() > 0;
+    if (preallocHappened)
+    {
+        CHECK (recorder.getPreallocatedBytes() == wanted * 2);
+        CHECK (before1 > file1.getSize() + 64 * 1024);
+        CHECK (before2 > file2.getSize() + 64 * 1024);
+    }
+    else
+    {
+        MESSAGE ("preallocation not supported on this filesystem; checking release only");
+    }
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.frames == frames);
+        CHECK (file.getSize() == info.dataOffset + info.dataBytes);
+
+        const auto allocated = allocatedBytesOnDisk (file);
+        std::cout << "[prealloc] after finalize: " << file.getFileName() << " size=" << file.getSize()
+                  << " allocated=" << allocated << "\n";
+
+        CHECK (allocated >= file.getSize());
+        CHECK (allocated <= file.getSize() + 64 * 1024);
+
+        const auto channelIndex = (int) entry.getProperty ("channelIndex", juce::var());
+        const auto expectedSha = channelIndex == 1 ? shaBefore1
+                                : channelIndex == 2 ? shaBefore2
+                                                    : juce::String();
+        CHECK (expectedSha.length() == 64);
+        CHECK (entry.getProperty ("sha256", juce::var()).toString() == expectedSha);
+        CHECK (rrs::ConcertRecorder::sha256OfFile (file) == expectedSha);
+    }
+}
+
+TEST_CASE ("concert finalize releases preallocated tails on the multi-segment path (FR-CAP-30)")
+{
+    auto parent = studioUnitScratchDir ("concert-prealloc-multiseg");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Prealloc Multi";
+    request.roles = { "kick", "snare" };
+    request.durationLimitSeconds = 60.0;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    const auto s1a = writeTakeWav (recorder.segmentFileFor (1, 1), 2400);
+    const auto s1b = writeTakeWav (recorder.segmentFileFor (2, 1), 2400);
+    recorder.noteTakeFile (1, s1a);
+    recorder.noteTakeFile (2, s1b);
+    recorder.tick();
+
+    recorder.beginSegment (2);
+    const auto s2a = writeTakeWav (recorder.segmentFileFor (1, 2), 2400);
+    const auto s2b = writeTakeWav (recorder.segmentFileFor (2, 2), 2400);
+    recorder.noteTakeFile (1, s2a);
+    recorder.noteTakeFile (2, s2b);
+    recorder.tick();
+
+    REQUIRE (recorder.finalize (true));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    for (auto& entry : *files)
+    {
+        const auto file = plan.getRoot().getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.frames == 4800);
+        CHECK (file.getSize() == info.dataOffset + info.dataBytes);
+
+        const auto allocated = allocatedBytesOnDisk (file);
+        CHECK (allocated >= file.getSize());
+        CHECK (allocated <= file.getSize() + 64 * 1024);
+    }
+}
+
+TEST_CASE ("concert prealloc growth reserves only the delta on a real file (FR-CAP-30)")
+{
+   #if JUCE_MAC || JUCE_LINUX
+    auto parent = studioUnitScratchDir ("concert-prealloc-growth");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Prealloc Growth";
+    request.roles = { "kick" };
+    request.durationLimitSeconds = 1.0;     // 144000 bytes initial target
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    const auto file = writeTakeWav (recorder.segmentFileFor (1, 1), 100);
+    recorder.noteTakeFile (1, file);
+    recorder.tick();
+
+    const auto small = rrs::ConcertSessionPlan::bytesForSeconds (1, 1.0);
+    const auto step = rrs::ConcertSessionPlan::bytesForSeconds (1, 300.0);
+
+    if (recorder.getPreallocatedBytes() == 0)
+    {
+        MESSAGE ("preallocation not supported on this filesystem; growth delta check skipped");
+        recorder.finalize (true);
+        return;
+    }
+
+    REQUIRE (recorder.getPreallocatedBytes() == small);
+
+    const auto info = rrs::ConcertRecorder::readWavInfo (file);
+    REQUIRE (info.valid);
+
+    // Tick 2: the tiny 1 s target is below the 1.25 min low-water mark, so the
+    // planner tops up to written + 5 min.
+    recorder.tick();
+    const auto reservedAfterFirstGrow = recorder.getPreallocatedBytes();
+    CHECK (reservedAfterFirstGrow == (juce::int64) (file.getSize() - info.dataOffset) + step);
+
+    // Jump the logical size close to the reservation (sparse): headroom drops
+    // below the low-water mark and the next tick grows again.
+    const auto logicalTarget = info.dataOffset + (reservedAfterFirstGrow - step / 4) + 1;
+    REQUIRE (resizeFileOnDisk (file, logicalTarget));
+    recorder.tick();
+
+    const auto reservedAfterSecondGrow = recorder.getPreallocatedBytes();
+    const auto writtenNow = logicalTarget - info.dataOffset;
+    CHECK (reservedAfterSecondGrow == writtenNow + step);
+
+    const auto allocated = allocatedBytesOnDisk (file);
+    std::cout << "[prealloc] growth: written=" << writtenNow
+              << " reserved=" << reservedAfterSecondGrow
+              << " allocated=" << allocated << "\n";
+
+    // The delta calls must keep total allocation within the reservation (plus the
+    // small initial header/data); a total-based F_PREALLOCATE accumulates ~43 MB
+    // extra here (the 2026-12-19 incident scaled up).
+    CHECK (allocated >= reservedAfterSecondGrow);
+    CHECK (allocated <= reservedAfterSecondGrow + 64 * 1024);
+
+    // Finalization trims the sparse tail away and reclaims the prealloc extent.
+    REQUIRE (recorder.finalize (true));
+    const auto finalFile = plan.fileForChannel (1);
+    REQUIRE (finalFile.existsAsFile());
+    const auto finalInfo = rrs::ConcertRecorder::readWavInfo (finalFile);
+    REQUIRE (finalInfo.valid);
+    CHECK (finalInfo.frames == 100);
+    CHECK (finalFile.getSize() == finalInfo.dataOffset + finalInfo.dataBytes);
+    const auto finalAllocated = allocatedBytesOnDisk (finalFile);
+    CHECK (finalAllocated <= finalFile.getSize() + 64 * 1024);
+   #else
+    MESSAGE ("POSIX st_blocks/truncate not available on this platform");
+   #endif
+}
+
+TEST_CASE ("concert finalize keeps the channel when the prealloc tail cannot be reclaimed (best effort)")
+{
+   #if JUCE_MAC || JUCE_LINUX
+    auto parent = studioUnitScratchDir ("concert-prealloc-readonly");
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = parent;
+    request.concert = "Prealloc ReadOnly";
+    request.roles = { "kick" };
+    request.durationLimitSeconds = 60.0;
+
+    rrs::ConcertSessionPlan plan;
+    juce::String error;
+    juce::StringArray warnings;
+    REQUIRE (rrs::ConcertSessionPlan::fromRequest (request, plan, error, warnings));
+
+    rrs::ConcertRecorder recorder (plan);
+    REQUIRE (recorder.begin (error));
+
+    const auto file = writeTakeWav (recorder.segmentFileFor (1, 1), 100);
+    const auto shaBefore = rrs::ConcertRecorder::sha256OfFile (file);
+    recorder.noteTakeFile (1, file);
+    recorder.tick();
+
+    // Make the take file read-only after the prealloc: open(O_RDWR) for the reclaim
+    // now fails for a non-root operator, while the audio bytes are intact.
+    if (! file.setReadOnly (true))
+    {
+        MESSAGE ("cannot make the take file read-only; best-effort warning path skipped");
+        REQUIRE (recorder.finalize (true));
+        return;
+    }
+
+    REQUIRE (recorder.finalize (/*synchronousHashes=*/true));
+
+    const auto record = recorder.readRecordJson();
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    const auto finalFile = plan.fileForChannel (1);
+    REQUIRE (finalFile.existsAsFile());
+    const auto info = rrs::ConcertRecorder::readWavInfo (finalFile);
+    REQUIRE (info.valid);
+    CHECK (info.frames == 100);
+    CHECK (finalFile.getSize() == info.dataOffset + info.dataBytes);
+    CHECK (rrs::ConcertRecorder::sha256OfFile (finalFile) == shaBefore);
+
+    if (::geteuid() != 0)
+    {
+        const auto joinedWarnings = recorder.getWarnings().joinIntoString ("\n");
+        INFO (joinedWarnings);
+        CHECK (joinedWarnings.containsIgnoreCase ("Could not open"));
+        CHECK (joinedWarnings.containsIgnoreCase ("left intact"));
+    }
+    else
+    {
+        MESSAGE ("running as root: open(O_RDWR) on a read-only file still succeeds");
+    }
+
+    finalFile.setReadOnly (false);
+   #else
+    MESSAGE ("POSIX permissions not available on this platform");
+   #endif
 }
 
 //==============================================================================
@@ -11948,6 +12435,10 @@ TEST_CASE ("ui text: concert retake and inputs collapse strings")
         CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Concert_RetakeBody)) <= 360);
         CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Inputs_CollapseTip)) <= 360);
         CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Inputs_ExpandTip)) <= 360);
+
+        // FR-CAP-31 guard text: fits two lines (720 px at 12 px UI font).
+        CHECK (containsCyrillic (tr (TextKey::Concert_ChannelLockedStatus)));
+        CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Concert_ChannelLockedStatus)) <= 720);
     }
 }
 
@@ -11971,6 +12462,7 @@ TEST_CASE ("ui text: RU validation and notices are Cyrillic")
         TextKey::Main_NoInputAssignedStatus, TextKey::Main_CannotRemoveRecording,
         TextKey::Recovery_RestoreFailed,
         TextKey::Concert_RetakeTitle, TextKey::Concert_RetakeBody,
+        TextKey::Concert_ChannelLockedStatus,
         TextKey::Inputs_CollapseTip, TextKey::Inputs_ExpandTip,
     };
 

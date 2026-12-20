@@ -9,6 +9,7 @@
 #include "MixerLayout.h"
 #include "MixerMeterModel.h"
 #include "MixerStripMeter.h"
+#include "SessionStatusText.h"
 #include "ui/MasterMeterModel.h"
 #include "ui/UiText.h"
 
@@ -1211,7 +1212,15 @@ namespace rrs
                     return;
                 }
 
-                session.setTrackArmed (strip.trackIndex, ! session.isTrackArmed (strip.trackIndex));
+                if (! session.setTrackArmed (strip.trackIndex,
+                                             ! session.isTrackArmed (strip.trackIndex)))
+                {
+                    if (onStatus != nullptr)
+                        onStatus (sessionRefusalText (session), true);
+                }
+
+                rebuildStrips();
+                repaint();
                 return;
             }
 
@@ -1647,7 +1656,7 @@ namespace rrs
                                     // RT-6: surface the refusal (a channel taken by
                                     // another track) on the shared status line.
                                     if (self->onStatus)
-                                        self->onStatus (self->session.getLastError(), true);
+                                        self->onStatus (sessionRefusalText (self->session), true);
 
                                     self->rebuildStrips();
                                     self->repaint();
