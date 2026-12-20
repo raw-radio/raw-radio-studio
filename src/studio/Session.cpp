@@ -4,6 +4,7 @@
 #include "MonitorLimiterPlugin.h"
 #include "PluginSettingsTransfer.h"
 #include "Session.h"
+#include "ConcertGuards.h"
 
 #include "BuiltinEffects.h"
 #include "MixRecipe.h"
@@ -1257,6 +1258,12 @@ namespace rrs
             return false;
         }
 
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
+
         // Detaching snapshots the input mapping into the restore marker, so this
         // conversion is reversible: removing the hosted instrument returns the
         // track to its input state (monitoring included) rather than killing it.
@@ -1381,6 +1388,17 @@ namespace rrs
         if (! isInputTrack (*track))
         {
             lastError = "Only input tracks can be assigned a hardware input.";
+            return false;
+        }
+
+        // FR-CAP-31: remapping/layout change of a channel during an active
+        // concert recording would stop or redirect its take file.
+        if (isConcertChannelLocked())
+        {
+            if (readTrackMapping (trackIndex) == mapping)
+                return true;
+
+            lastError = concertguard::channelLockedMessage;
             return false;
         }
 
@@ -1991,6 +2009,14 @@ namespace rrs
             return -1;
         }
 
+        // FR-CAP-31: the concert namer maps audio-track order to channel index;
+        // adding a track during the take would shift/overflow that mapping.
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return -1;
+        }
+
         const auto ordinals = inputTrackIndices();
 
         // Going multitrack: a lone Epic 1 record track maps the whole device
@@ -2106,6 +2132,14 @@ namespace rrs
     {
         if (edit == nullptr)
             return false;
+
+        // FR-CAP-31: removing a channel during the concert take would stop its
+        // take file and make finalize() trim every other channel to the shortest.
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
 
         auto* track = getTrack (index);
 
@@ -7543,6 +7577,15 @@ namespace rrs
             return false;
         }
 
+        // FR-CAP-31: disarming a channel during an active concert recording stops
+        // its take file while the other channels keep growing. Re-arming (the
+        // recorder's own restart path) stays allowed.
+        if (isConcertChannelLocked() && ! shouldBeArmed)
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
+
         // Epic 5: a MIDI/instrument track arms its MIDI input instead of a wave
         // input.
         if (isMidiTrack (*track))
@@ -7896,6 +7939,19 @@ namespace rrs
         concertDeviceBitDepths.clear();
     }
 
+    bool Session::isConcertChannelLocked() const noexcept
+    {
+        return ! concertChannelSetupInProgress
+            && concertguard::channelLockActive (concertRecorder != nullptr,
+                                                concertRecorder != nullptr
+                                                    && concertRecorder->isActive());
+    }
+
+    const char* Session::concertChannelLockedMessage() noexcept
+    {
+        return concertguard::channelLockedMessage;
+    }
+
     bool Session::beginConcertRecording (const ConcertSessionRequest& requestIn)
     {
         lastError.clear();
@@ -8095,6 +8151,16 @@ namespace rrs
         setMonitoringMode (MonitoringMode::console);
 
         {
+            // Internal setup under the FR-CAP-31 channel lock: the concert model
+            // replaces the previous session's model and its tracks are built from
+            // the plan here, before any operator edit is possible.
+            struct SetupGuard
+            {
+                explicit SetupGuard (bool& flagRef) : flag (flagRef) { flag = true; }
+                ~SetupGuard() { flag = false; }
+                bool& flag;
+            } setupGuard (concertChannelSetupInProgress);
+
             juce::StringArray roles;
             std::vector<int> hardwareInputs;
 
@@ -8106,10 +8172,10 @@ namespace rrs
             }
 
             adoptConcertInputModel (hardwareInputs, roles);
-        }
 
-        if (! concertPairs.empty())
-            applyConcertPairFolders();
+            if (! concertPairs.empty())
+                applyConcertPairFolders();
+        }
 
         // The audit copy (channels + pairs + routing) is written for a LIVE session too:
         // `studio/notes.json` must not be the one place with no routing record
@@ -16052,8 +16118,19 @@ namespace rrs
             (void) wavrepair::repairTruncatedHeader (file);
     }
 
-    void Session::setInputTrackModel (const InputTrackModel& model)
+    bool Session::setInputTrackModel (const InputTrackModel& model)
     {
+        // FR-CAP-31: during a concert recording all channels stay on the plan's
+        // tracks/mapping until Stop; editing enabled/armed/Input/mapping or the
+        // track list would stop one take file and make finalize() trim the others
+        // to the shortest. Volume/pan/name/trim edits stay allowed.
+        if (isConcertChannelLocked()
+            && concertguard::modelChangeAffectsChannelRecording (inputTrackModel, model))
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
+
         dbg (modelSummary (model));
 
         // FR-RTM-16: a NEWLY enabled input brings its default `IN -> REC` cell, and a
@@ -16156,6 +16233,7 @@ namespace rrs
         // action end (`InputsTracksPanel::applyModel`), and `setTrackInputMapping`
         // saves on its own when the engine mapping changes.
         notifyChanged();
+        return true;
     }
 
     void Session::adoptConcertInputModel (int channels, const juce::StringArray& roles)
@@ -16397,6 +16475,15 @@ namespace rrs
         {
             clearLastError();
             return true;
+        }
+
+        // FR-CAP-31: switching a channel's REC cell off during an active concert
+        // recording is one of the ways the operator can stop a channel; refuse.
+        // MON/MAIN edits stay allowed (monitor/playback only).
+        if (isConcertChannelLocked() && send.receiver == routing::Receiver::REC)
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
         }
 
         if (send.receiver == routing::Receiver::MON)
@@ -16798,6 +16885,14 @@ namespace rrs
 
     bool Session::removeInput (int hardwareInput)
     {
+        // FR-CAP-31: during an active concert recording every channel is part of
+        // the plan; removing an input would stop its channel and trim the rest.
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
+
         // M4: removing an input mid-take would disarm the track being written and
         // cut the take. Refuse; the UI surfaces lastError.
         if (isRecording() || modelTakeActive)
@@ -16826,6 +16921,12 @@ namespace rrs
 
     int Session::removeUnusedInputs()
     {
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return 0;
+        }
+
         if (isRecording() || modelTakeActive)
         {
             lastError = "Cannot remove inputs while a take is recording. Stop it first.";
@@ -18348,6 +18449,12 @@ namespace rrs
         if (edit == nullptr)
         {
             lastError = "Open a session first.";
+            return -1;
+        }
+
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
             return -1;
         }
 

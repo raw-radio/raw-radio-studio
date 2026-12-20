@@ -14434,6 +14434,324 @@ namespace
     }
 }
 
+//==============================================================================
+// FR-CAP-31: while a concert recording session is active (from Open/prepared
+// until Stop settles and finalize), stopping or remapping ANY channel is refused
+// at the Session level: a shorter channel would make finalize() trim the active
+// ones to the shortest (the 2026-12-19 incident cut 1:36:32 from 9 channels).
+TEST_CASE ("concert recording: the channel lock refuses stopping or remapping channels until finalize (FR-CAP-31)")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("concert-channel-lock");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Channel Lock";
+    request.roles = { "kick", "snare" };
+    request.synchronousHashes = true;
+
+    REQUIRE (session.beginConcertRecording (request));
+    const auto root = session.getConcertSessionRoot();
+    REQUIRE (root != juce::File());
+    REQUIRE (session.getConcertRecorder() != nullptr);
+    CHECK (session.isConcertChannelLocked());
+
+    const auto lockedMessage = juce::String (Session::concertChannelLockedMessage());
+    auto expectLocked = [&]
+    {
+        INFO ("lastError: " << session.getLastError());
+        CHECK (session.getLastError() == lockedMessage);
+    };
+
+    const auto initialModel = session.getInputTrackModel();
+    REQUIRE (initialModel.getInputs().size() == 2);
+    REQUIRE (initialModel.getTracks().size() == 2);
+
+    // --- prepared (Open) phase: the plan's channels are frozen already --------
+    {
+        auto model = initialModel;
+        model.setInputEnabled (1, false);
+        CHECK_FALSE (session.setInputTrackModel (model));
+        expectLocked();
+        CHECK (session.getInputTrackModel().findInput (1)->enabled);
+    }
+    {
+        auto model = initialModel;
+        model.setInputArmed (1, true);
+        CHECK_FALSE (session.setInputTrackModel (model));
+        expectLocked();
+        CHECK_FALSE (session.getInputTrackModel().findInput (1)->armed);
+    }
+    {
+        auto model = initialModel;
+        model.setTrackArmed (1, true);
+        CHECK_FALSE (session.setInputTrackModel (model));
+        expectLocked();
+        CHECK_FALSE (session.getInputTrackModel().findTrack (1)->armed);
+    }
+    {
+        auto model = initialModel;
+        CHECK (model.setTrackInput (1, 2));
+        CHECK_FALSE (session.setInputTrackModel (model));
+        expectLocked();
+        CHECK (session.getInputTrackModel().findTrack (1)->inputHardware == 1);
+    }
+    CHECK_FALSE (session.setTrackArmed (0, false));
+    expectLocked();
+    {
+        InputMapping changed { 1, 1, InputLayout::Mono };
+        CHECK_FALSE (session.setTrackInputMapping (0, changed));
+        expectLocked();
+    }
+    CHECK_FALSE (session.removeAudioTrack (0));
+    expectLocked();
+    CHECK (session.getNumAudioTracks() == 2);
+    CHECK_FALSE (session.removeInput (1));
+    expectLocked();
+    CHECK (session.getInputTrackModel().findInput (1) != nullptr);
+    CHECK (session.removeUnusedInputs() == 0);
+    expectLocked();
+    CHECK (session.createTrackFromInput (1, 2) == -1);
+    expectLocked();
+    CHECK (session.getInputTrackModel().getTracks().size() == 2);
+    CHECK (session.addAudioTrack() == -1);
+    expectLocked();
+    CHECK (session.getNumAudioTracks() == 2);
+    CHECK_FALSE (session.convertTrackToMidi (0));
+    expectLocked();
+
+    // REC off (Inputs panel's Rec cell) is refused; the cell stays enabled.
+    {
+        rrs::routing::Send rec;
+        rec.receiver = rrs::routing::Receiver::REC;
+        rec.source = { rrs::routing::SourceKind::Input, 1 };
+        rec.tap = rrs::routing::Tap::PostTrim;
+        rec.enabled = false;
+        CHECK_FALSE (session.updateRoutingSend (rec, /*persist*/ false));
+        expectLocked();
+        const auto* cell = session.getRoutingModel().findSend (rrs::routing::Receiver::REC,
+                                                               { rrs::routing::SourceKind::Input, 1 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->enabled);
+    }
+
+    // Allowed during a concert take: track name, mute, gain, pan, input trim,
+    // markers, MON routing and model volume (they never stop a channel).
+    CHECK (session.renameInputTrack (1, "Lead"));
+    CHECK (session.getInputTrackModel().findTrack (1)->name == "Lead");
+    CHECK (session.setTrackMute (0, true));
+    CHECK (session.setTrackMute (0, false));
+    CHECK (session.setTrackGainDb (0, -3.0f));
+    CHECK (session.setTrackPan (0, 0.25f));
+    CHECK (session.setInputTrimDb (1, -2.0f, false, false));
+    CHECK (session.addMarker (0.5));
+    {
+        rrs::routing::Send mon;
+        mon.receiver = rrs::routing::Receiver::MON;
+        mon.source = { rrs::routing::SourceKind::Input, 1 };
+        mon.tap = rrs::routing::Tap::PostTrim;
+        mon.gainDb = -6.0f;
+        mon.enabled = true;
+        CHECK (session.updateRoutingSend (mon, /*persist*/ false));
+    }
+    {
+        auto model = session.getInputTrackModel();
+        model.setTrackVolumeDb (1, -1.5f);
+        model.setTrackPan (2, 0.5f);
+        CHECK (session.setInputTrackModel (model));
+        CHECK (session.getInputTrackModel().findTrack (1)->volumeDb == doctest::Approx (-1.5f));
+    }
+
+    // --- rolling take: the lock still holds, and Stop is the way out ----------
+    REQUIRE (waitForConcertReadyForTest (session, audio));
+    REQUIRE (session.record());
+    CHECK (session.isRecording());
+
+    feedConcertTakeForTest (*player, audio, 0.25f, 40);
+
+    for (int i = 0; i < 30; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+
+    REQUIRE (session.getConcertRecorder() != nullptr);
+
+    {
+        auto model = session.getInputTrackModel();
+        model.setInputEnabled (2, false);
+        CHECK_FALSE (session.setInputTrackModel (model));
+        expectLocked();
+        CHECK (session.getInputTrackModel().findInput (2)->enabled);
+    }
+    CHECK_FALSE (session.setTrackArmed (0, false));
+    expectLocked();
+    {
+        InputMapping changed { 1, 1, InputLayout::Mono };
+        CHECK_FALSE (session.setTrackInputMapping (0, changed));
+        expectLocked();
+    }
+    CHECK_FALSE (session.removeAudioTrack (0));
+    expectLocked();
+    CHECK (session.isRecording());
+    CHECK (session.getNumAudioTracks() == 2);
+
+    feedConcertTakeForTest (*player, audio, 0.25f, 40);
+    session.stop();                         // the transport Stop is allowed
+    REQUIRE (waitForConcertFinalizedForTest (session, audio));
+    CHECK (session.hasConcertTake());
+    CHECK_FALSE (session.isConcertChannelLocked());
+
+    const auto record = juce::JSON::parse (root.getChildFile ("record.json").loadFileAsString());
+    CHECK (record.getProperty ("status", juce::var()).toString() == "completed");
+    auto* files = record.getProperty ("files", juce::var()).getArray();
+    REQUIRE (files != nullptr);
+    REQUIRE (files->size() == 2);
+
+    juce::int64 firstFrames = -1;
+
+    for (auto& entry : *files)
+    {
+        const auto file = root.getChildFile (entry.getProperty ("path", juce::var()).toString());
+        REQUIRE (file.existsAsFile());
+        const auto info = rrs::ConcertRecorder::readWavInfo (file);
+        REQUIRE (info.valid);
+        CHECK (info.frames > 0);
+
+        if (firstFrames < 0)
+            firstFrames = info.frames;
+
+        CHECK (info.frames == firstFrames);
+    }
+
+    // --- after finalize the lock is released: the channel edits work again ----
+    {
+        auto model = session.getInputTrackModel();
+        model.setInputEnabled (2, false);
+        CHECK (session.setInputTrackModel (model));
+        CHECK_FALSE (session.getInputTrackModel().findInput (2)->enabled);
+    }
+    CHECK (session.removeInput (2));
+    CHECK (session.getInputTrackModel().findInput (2) == nullptr);
+
+    session.close();
+}
+
+//==============================================================================
+TEST_CASE ("Inputs/Tracks panel: a concert lock refusal restores the controls and reports the locked status")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    auto dir = scratchDirectory ("concert-channel-lock-panel");
+
+    AudioEngine audio (false);
+    Session session (audio);
+
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+    REQUIRE (player != nullptr);
+    audio.deviceManager().dispatchPendingUpdates();
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+    rrs::ConcertSessionRequest request;
+    request.parentDirectory = dir;
+    request.concert = "Channel Lock Panel";
+    request.roles = { "kick", "snare" };
+    REQUIRE (session.beginConcertRecording (request));
+
+    InputsTracksPanel panel (session);
+    panel.setSize (900, 500);
+    panel.refreshStructure();
+
+    juce::String lastNotice;
+    bool lastIsError = false;
+    panel.setNoticeCallback ([&] (const juce::String& message, bool isError)
+                             {
+                                 lastNotice = message;
+                                 lastIsError = isError;
+                             });
+
+    const auto lockedText = juce::String (rrs::uiText (rrs::TextKey::Concert_ChannelLockedStatus,
+                                                      rrs::UiLanguage::En));
+    auto expectLockedNotice = [&]
+    {
+        INFO ("notice: " << lastNotice);
+        CHECK (lastIsError);
+        CHECK (lastNotice == lockedText);
+    };
+
+    // `On` off: refused, the model keeps the input enabled and the notice is shown.
+    panel.onInputEnabled (1, false);
+    expectLockedNotice();
+    CHECK (session.getInputTrackModel().findInput (1)->enabled);
+
+    // Input arm: refused.
+    panel.onInputArmed (1, true);
+    expectLockedNotice();
+    CHECK_FALSE (session.getInputTrackModel().findInput (1)->armed);
+
+    // Track arm: refused.
+    panel.onTrackArmed (1, true);
+    expectLockedNotice();
+    CHECK_FALSE (session.getInputTrackModel().findTrack (1)->armed);
+
+    // Track Input selector: refused; the binding stays on input 1.
+    panel.onTrackInput (1, 2);
+    expectLockedNotice();
+    CHECK (session.getInputTrackModel().findTrack (1)->inputHardware == 1);
+
+    // Rec cell off: refused; the REC cell stays enabled.
+    panel.onInputRec (1, false);
+    expectLockedNotice();
+    {
+        const auto* cell = session.getRoutingModel().findSend (rrs::routing::Receiver::REC,
+                                                               { rrs::routing::SourceKind::Input, 1 });
+        REQUIRE (cell != nullptr);
+        CHECK (cell->enabled);
+    }
+
+    // Remove input / Remove unused / New track from input: refused.
+    panel.onInputRemove (1);
+    expectLockedNotice();
+    CHECK (session.getInputTrackModel().findInput (1) != nullptr);
+
+    panel.onRemoveUnusedInputs();
+    expectLockedNotice();
+    CHECK (session.getInputTrackModel().getInputs().size() == 2);
+
+    panel.onNewTrackFromInput (1);
+    expectLockedNotice();
+    CHECK (session.getInputTrackModel().getTracks().size() == 2);
+
+    // Volume/pan remain allowed (no refusal).
+    lastNotice.clear();
+    lastIsError = false;
+    panel.onTrackVolume (1, -2.0f);
+    panel.onTrackModelEditEnd();
+    CHECK (session.getInputTrackModel().findTrack (1)->volumeDb == doctest::Approx (-2.0f));
+    CHECK (lastNotice.isEmpty());
+
+    session.close();
+}
+
 TEST_CASE ("Inputs/Tracks panel: manual collapse hides the lists and notifies")
 {
     AudioEngine audio (false);

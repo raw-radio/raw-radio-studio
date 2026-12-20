@@ -2,6 +2,7 @@
 // See ConcertRecording.h for the contract and the on-disk layout.
 
 #include "studio/ConcertRecording.h"
+#include "studio/ConcertGuards.h"
 
 #include <juce_cryptography/juce_cryptography.h>
 
@@ -302,14 +303,26 @@ namespace rrs
            #endif
         }
 
-        /** Reserves `bytes` of disk space for `file` WITHOUT changing its size, so
-            the recorder's frame accounting (file size while the engine writes) is
-            unaffected. Best effort: a filesystem that cannot preallocate returns
-            false and the take simply relies on the preflight. */
-        bool reserveFileSpace (const juce::File& file, juce::int64 bytes)
+        /** Reserves `deltaBytes` MORE disk space for `file` on top of the
+            `reservedBefore` bytes already reserved, WITHOUT changing the file
+            size (the recorder's frame accounting reads the logical size).
+
+            FR-CAP-30: macOS `fcntl(F_PREALLOCATE)` with `F_PEOFPOSMODE` adds
+            `fst_length` on top of the blocks already allocated. Passing the new
+            TOTAL there was the 2026-12-19 incident (~170 GiB tail for ~13 GB of
+            audio), so macOS gets only the DELTA. Linux `fallocate(KEEP_SIZE)` is
+            specified as a range, so the idempotent total (`reservedBefore +
+            deltaBytes` from offset 0) yields the same total allocation without
+            accumulating.
+
+            Best effort: a filesystem that cannot preallocate returns false and
+            the caller keeps `reservedBytes` unchanged (the take relies on the
+            preflight). */
+        bool reserveFileSpace (const juce::File& file, juce::int64 reservedBefore,
+                               juce::int64 deltaBytes)
         {
            #if RRS_POSIX_FALLOCATE
-            if (bytes <= 0 || ! file.existsAsFile())
+            if (deltaBytes <= 0 || ! file.existsAsFile())
                 return false;
 
             const auto fd = ::open (file.getFullPathName().toRawUTF8(), O_RDWR);
@@ -320,30 +333,35 @@ namespace rrs
             bool ok = false;
 
            #if JUCE_LINUX || JUCE_ANDROID
-            // FALLOC_FL_KEEP_SIZE: allocate blocks, keep the file length.
-            ok = ::fallocate (fd, 0x01 /* FALLOC_FL_KEEP_SIZE */, 0, (off_t) bytes) == 0;
+            // FALLOC_FL_KEEP_SIZE: allocate blocks, keep the file length. The
+            // total form is idempotent: re-running it for the same total does
+            // not add blocks, and `reservedBefore + deltaBytes` is exactly the
+            // new total this caller wants.
+            const auto total = reservedBefore + deltaBytes;
+            ok = total > 0
+                 && ::fallocate (fd, 0x01 /* FALLOC_FL_KEEP_SIZE */, 0, (off_t) total) == 0;
            #elif JUCE_MAC
+            juce::ignoreUnused (reservedBefore);
             fstore_t store = {};
-            store.fst_flags = F_ALLOCATECONTIG;
+            // F_ALLOCATEALL (not F_ALLOCATECONTIG): on APFS the contiguous attempt
+            // can return success with a PARTIAL `fst_bytesalloc`, which would make
+            // `reservedBytes` promise more than the disk holds; F_ALLOCATEALL
+            // allocates the whole delta or fails.
+            store.fst_flags = F_ALLOCATEALL;
             store.fst_posmode = F_PEOFPOSMODE;
             store.fst_offset = 0;
-            store.fst_length = (off_t) bytes;
-
-            if (::fcntl (fd, F_PREALLOCATE, &store) == -1)
-            {
-                store.fst_flags = F_ALLOCATEALL;
-                ok = ::fcntl (fd, F_PREALLOCATE, &store) != -1;
-            }
-            else
-            {
-                ok = true;
-            }
+            // DELTA only: F_PEOFPOSMODE extends the physical allocation by
+            // `fst_length` beyond the blocks that are already allocated.
+            store.fst_length = (off_t) deltaBytes;
+            ok = ::fcntl (fd, F_PREALLOCATE, &store) != -1;
+           #else
+            juce::ignoreUnused (reservedBefore);
            #endif
 
             ::close (fd);
             return ok;
            #else
-            juce::ignoreUnused (file, bytes);
+            juce::ignoreUnused (file, reservedBefore, deltaBytes);
             return false;
            #endif
         }
@@ -1203,11 +1221,12 @@ namespace rrs
                 if (! segment.measured)
                     protectSegment (c, segment);
 
-                // FR-CAP-9/22: reserve the take's extents up front (blocks only:
-                // the file length is untouched, so the size-derived frame count in
-                // our journal stays honest). Grows in steps when the writer fills
-                // 75 % of the reservation; a filesystem without preallocation is
-                // tolerated (the preflight already checked free space).
+                // FR-CAP-9/22 + FR-CAP-30: reserve the take's extents up front
+                // (blocks only: the file length is untouched, so the size-derived
+                // frame count in our journal stays honest). Growth reserves ONLY the
+                // delta needed to keep a bounded head-room (one 5-minute step) and
+                // never adds the running total; a filesystem without preallocation
+                // is tolerated (the preflight already checked free space).
                 const auto reservationStep = ConcertSessionPlan::bytesForSeconds (1, 300.0); // 5 min
 
                 const auto wanted = plan.getDurationLimitSeconds() > 0.0
@@ -1215,23 +1234,15 @@ namespace rrs
                                         : ConcertSessionPlan::bytesForSeconds (1, ConcertSessionPlan::defaultReservationSeconds);
 
                 const auto written = juce::jmax ((juce::int64) 0, segment.file.getSize() - segment.dataOffset);
+                const auto step = concertguard::planPreallocStep (segment.reservedBytes, written,
+                                                                 wanted, reservationStep);
 
-                if (segment.reservedBytes == 0)
+                if (step.reserve)
                 {
-                    if (reserveFileSpace (segment.file, wanted))
+                    if (reserveFileSpace (segment.file, segment.reservedBytes, step.delta))
                     {
-                        segment.reservedBytes = wanted;
-                        preallocatedBytes += wanted;
-                    }
-                }
-                else if (written > segment.reservedBytes * 3 / 4)
-                {
-                    const auto grown = segment.reservedBytes + reservationStep;
-
-                    if (reserveFileSpace (segment.file, grown))
-                    {
-                        preallocatedBytes += grown - segment.reservedBytes;
-                        segment.reservedBytes = grown;
+                        preallocatedBytes += step.delta;
+                        segment.reservedBytes = step.newReserved;
                     }
                 }
 
@@ -1879,6 +1890,60 @@ namespace rrs
             return out.getPosition() == 44;
         }
 
+        /** Releases the preallocated tail of a finished WAV without changing its
+            logical bytes (FR-CAP-30 / FR-FILE-08). A plain `ftruncate(size)` does
+            NOT drop blocks allocated beyond EOF on APFS; growing by one byte and
+            truncating back to the original size makes the second truncate free
+            every block past EOF. The +1 byte is immediately truncated away and the
+            original payload is untouched (verified on APFS: st_blocks returns to
+            logical size, SHA-256 unchanged). On Linux the same grow/shrink drops
+            extents left by `fallocate(KEEP_SIZE)`. Best effort on platforms
+            without POSIX truncate. */
+        bool reclaimFilePrealloc (const juce::File& file, juce::String& error)
+        {
+           #if RRS_POSIX_FALLOCATE
+            if (! file.existsAsFile())
+                return true;    // nothing to reclaim (a missing file is handled by the caller)
+
+            const auto fd = ::open (file.getFullPathName().toRawUTF8(), O_RDWR);
+
+            if (fd < 0)
+            {
+                error = "Cannot open " + file.getFullPathName()
+                      + " to release the preallocated tail";
+                return false;
+            }
+
+            struct stat info = {};
+
+            if (::fstat (fd, &info) != 0)
+            {
+                ::close (fd);
+                error = "Cannot measure " + file.getFullPathName()
+                      + " to release the preallocated tail";
+                return false;
+            }
+
+            const auto size = (juce::int64) info.st_size;
+            bool ok = true;
+
+            if (size > 0)
+                ok = ::ftruncate (fd, (off_t) (size + 1)) == 0
+                  && ::ftruncate (fd, (off_t) size) == 0;
+            else
+                ok = ::ftruncate (fd, 0) == 0;
+
+            if (! ok)
+                error = "Cannot release the preallocated tail of " + file.getFullPathName();
+
+            ::close (fd);
+            return ok;
+           #else
+            juce::ignoreUnused (file, error);
+            return true;
+           #endif
+        }
+
         /** Trims a WAV to `frames` IN PLACE (no copy): truncates the payload and
             rewrites the RIFF/`data` sizes. Used when a single segment is a little
             longer than the shortest channel — copying gigabytes to drop one block
@@ -2088,6 +2153,14 @@ namespace rrs
                     return false;
             }
 
+            // FR-CAP-30 / FR-FILE-08: even a channel whose logical size already
+            // equals its payload (the shortest one, or every channel when lengths
+            // match) may carry a preallocated tail. Release it unconditionally so
+            // `st_blocks * 512 ≈ size` for every final `audiofiles/*.wav` and the
+            // hash pass sees only the payload.
+            if (! reclaimFilePrealloc (finalFile, error))
+                return false;
+
             info = readWavInfo (finalFile);
 
             if (! info.valid || info.frames != juce::jmin (source.frames, limitFrames))
@@ -2187,6 +2260,11 @@ namespace rrs
             temp.deleteFile();
             return false;
         }
+
+        // The freshly written file has no preallocated tail, but reclaim anyway:
+        // the contract is identical for both finalisation paths (FR-CAP-30).
+        if (! reclaimFilePrealloc (finalFile, error))
+            return false;
 
         const auto info = readWavInfo (finalFile);
 

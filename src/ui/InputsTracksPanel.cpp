@@ -12,6 +12,7 @@
 
 #include "RenameModel.h"
 #include "RoutingListModel.h"
+#include "SessionStatusText.h"
 #include "ui/UiText.h"
 
 #include <algorithm>
@@ -1094,13 +1095,21 @@ namespace rrs
         if (rebuilding)
             return true;
 
-        session.setInputTrackModel (model);
+        // FR-CAP-31: the session itself refuses a model edit that would stop or
+        // remap a channel during an active concert take; the toggle is rebuilt
+        // from the untouched model below so the UI never lies about the state.
+        if (! session.setInputTrackModel (model))
+        {
+            report (sessionRefusalText (session), true);
+            refreshStructure();
+            return false;
+        }
 
         // Item 5: a deferred/refused apply (mid-take) must be visible, not swallowed.
         bool applied = session.applyInputTrackModelToEngine();
 
         if (! applied && session.getLastError().isNotEmpty())
-            report (session.getLastError(), true);
+            report (sessionRefusalText (session), true);
 
         // Discrete action end: exactly ONE session write here (the model setter itself
         // no longer saves — `setInputTrackModel` runs per slider step).
@@ -1121,7 +1130,11 @@ namespace rrs
                     ++disarmed;
 
         model.setInputEnabled (hardwareInput, shouldEnable);
-        applyModel (model);
+
+        // A refusal (e.g. the FR-CAP-31 concert lock) was already reported by
+        // `applyModel`; never announce a state change that did not land.
+        if (! applyModel (model))
+            return;
 
         report (tr (shouldEnable ? TextKey::Inputs_EnabledStatus : TextKey::Inputs_DisabledStatus,
                     { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }),
@@ -1317,9 +1330,12 @@ namespace rrs
         // switches it back on instead of re-adding it as a duplicate).
         if (! session.updateRoutingSend (send, /*persist*/ true))
         {
-            report (tr (shouldRecord ? TextKey::Inputs_RecCannotTake : TextKey::Inputs_RecCannotClear,
-                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) }, { "error", session.getLastError() } }),
-                    true);
+            if (isConcertChannelLockRefusal (session))
+                report (sessionRefusalText (session), true);
+            else
+                report (tr (shouldRecord ? TextKey::Inputs_RecCannotTake : TextKey::Inputs_RecCannotClear,
+                            { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) }, { "error", session.getLastError() } }),
+                        true);
             return;
         }
 
@@ -1397,8 +1413,11 @@ namespace rrs
     {
         if (! session.removeInput (hardwareInput))
         {
-            report (tr (TextKey::Inputs_RemoveFailed,
-                        { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), true);
+            if (isConcertChannelLockRefusal (session))
+                report (sessionRefusalText (session), true);
+            else
+                report (tr (TextKey::Inputs_RemoveFailed,
+                            { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), true);
             return;
         }
 
@@ -1414,7 +1433,10 @@ namespace rrs
 
         if (removed <= 0)
         {
-            report (tr (TextKey::Inputs_NoUnused), false);
+            if (isConcertChannelLockRefusal (session))
+                report (sessionRefusalText (session), true);
+            else
+                report (tr (TextKey::Inputs_NoUnused), false);
             return;
         }
 
@@ -1440,7 +1462,7 @@ namespace rrs
         }
 
         model.setTrackInput (trackIndex, hardwareInput);
-        applyModel (model);
+        applyModel (model);     // reports a refusal (FR-CAP-31 lock) and rebuilds
     }
 
     void InputsTracksPanel::onTrackVolume (int trackIndex, float db)
@@ -1545,9 +1567,11 @@ namespace rrs
 
         if (created < 0)
         {
-            report (session.getLastError().isNotEmpty() ? session.getLastError()
-                                                        : tr (TextKey::Inputs_AddTrackFailed),
+            report (sessionRefusalText (session).isNotEmpty()
+                        ? sessionRefusalText (session)
+                        : tr (TextKey::Inputs_AddTrackFailed),
                     true);
+            refreshStructure();
             return;
         }
 
@@ -1749,7 +1773,9 @@ namespace rrs
         if (model.ensureInputEnabled (hardwareInput) == nullptr)
             return false;
 
-        applyModel (model);
+        if (! applyModel (model))
+            return false;
+
         report (tr (TextKey::Inputs_EnabledStatus,
                     { { "n", juce::String (hardwareInput).paddedLeft ('0', 2) } }), false);
         return true;
@@ -1780,7 +1806,9 @@ namespace rrs
             return -1;
         }
 
-        applyModel (model);
+        if (! applyModel (model))
+            return -1;
+
         report (tr (TextKey::Inputs_TrackCreated, { { "n", juce::String (index) } })
                     + (hardwareInput > 0
                            ? tr (TextKey::Inputs_TrackCreatedFromInput,
