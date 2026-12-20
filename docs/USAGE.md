@@ -291,8 +291,8 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
    **Record** stays disabled while the setup is invalid or the disk cannot hold the session. The last
    setup is remembered for next time.
 > **Retake of a finalized concert take (FR-CAP-29 — delivered merge `061a89e`, gate 2 on
-> `be13c87` 12/12; in the installed build `4ce12769…` / dmg `134cceae…` — installed — awaiting
-> owner acceptance):** in a concert
+> `be13c87` 12/12; in the installed build `5bec73a` — binary `f1a69853…` / dmg `76a148de…`,
+> 2026-12-20, installed — awaiting owner acceptance):** in a concert
 > session that already has a **finalized** take, pressing transport **Record** (or the **`R`**
 > hotkey) asks for confirmation: `Start recording again?` with `Old clips will be overwritten.`
 > and `OK` / `Cancel`. **Cancel** changes nothing. **OK** first runs every preflight (active
@@ -325,10 +325,10 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 
 > **Prepare the session first and start from the transport Record (concert-prep, FR-CAP-28) —
 > delivered in `main` merge `4f71621` (`d390741` + fix `2caa5d0`, `approve` on `2caa5d0`, gate 2 on
-> `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; **installed by devops 2026-12-19**:
-> dmg `134cceae…` (14 932 721 B, mtime 15:46:47 MSK), binary `4ce12769…` (30.7M, `--version`
-> 0.1.3), `installed — awaiting owner acceptance`; rollback `…20261219T124659Z/`):** the installed
-> build has the `Open` button. The dialog
+> `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; **installed by devops 2026-12-19**,
+> later included in build **`5bec73a`** (installed by devops 2026-12-20: dmg `76a148de…`
+> 14 936 030 B, binary `f1a69853…` 32 225 024 B, `--version` 0.1.3, installed — awaiting owner
+> acceptance): **the installed build has the `Open` button.** The dialog
 > shows `[Open] [Record] [Cancel]` (`Open`, tooltip — prepare the session without starting the
 > recording); `Open` performs the same preparation (`<destination>/<slug>/`, `record.json` v3,
 > `audiofiles/`, `journal.jsonl`, `studio/`, channel tracks), waits for the device to settle and
@@ -343,6 +343,37 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 > [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md).
 
 ---
+
+### Concert recorder reliability: prealloc delta and channel lock (FR-CAP-30/31 — delivered `5bec73a`, installed 2026-12-20)
+
+- **Bounded prealloc tail (FR-CAP-30).** Growing a take file reserves only the **delta** (macOS
+  `F_PREALLOCATE` + `F_PEOFPOSMODE` with `fst_length = delta`, `F_ALLOCATEALL`; Linux
+  `fallocate(FALLOC_FL_KEEP_SIZE, 0, reservedBefore + delta)` idempotent total; Windows no-op):
+  low-water `step/4`, top-up to `written + step` (5 min), so the tail per channel is bounded to
+  ~15 min (13 channels ≈ 1.569 GiB) instead of accumulating hundreds of GiB. At finalisation the
+  tail is released (`reclaimFilePrealloc`: `ftruncate(size + 1)` → `ftruncate(size)`, SHA-256
+  unchanged); open/truncate failure is **best-effort**: the channel stays `completed` with the
+  warning `Could not open … left intact`; fail-closed only if the size is left at `size + 1`.
+- **Channels are locked during an active concert take (FR-CAP-31).** While the concert recorder
+  is active (`begin`/Open → finalize) you cannot stop an individual channel, change the input/
+  track model, role, arming, input mapping, remove/add an input or track, create a track from an
+  input, convert a track to MIDI or change the `REC` send: the edit is refused with the localised
+  key `Concert_ChannelLockedStatus` (`During a concert take every channel records until Stop;
+  stopping one channel would trim the others.` / RU «Во время концертной записи все каналы
+  пишутся до Stop; остановить отдельный канал нельзя - это обрежет остальные.»). **Allowed:**
+  transport Stop, trim, mute/solo, pan/gain, markers, MON/MAIN routing, track rename, model
+  volume/pan. **Undo/Redo under the lock:** `Cmd+Z`/Undo/Redo during Open/recording are refused
+  with the same status (stack untouched); `beginConcertRecording` clears the undo history and
+  begins a new transaction — the concert session plan is not undoable (an undo of a marker edit
+  after Stop cannot remove tracks/mapping).
+- **Build:** delivered merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + fix `6de3bc3`; delta
+  review `approve with comments` on `6de3bc3`; gate 2 on `6de3bc3`: Release 12/12 `352.61 s` +
+  ASan 12/12 `401.86 s`); installed by devops 2026-12-20 — dmg `76a148de…` (14 936 030 B, mtime
+  2026-12-20 21:52:15 MSK, verify VALID), binary `f1a69853…` (32 225 024 B, `--version` 0.1.3) —
+  **installed — awaiting owner acceptance**; rollback `…20261220T185225Z/` = prior `061a89e`
+  (`4ce12769…`). Open follow-ups: `setRoutingModel`/submix under lock; reclaim
+  `size→size+1→size` (APFS/Linux, Windows no-op); full integration cannot run on a Mac.
+- Manual checklist — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md) §6.
 
 ## 11. Record a duplicate take from the same input (R2b)
 
@@ -420,8 +451,9 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
 - **Build limitation.** The input monitor is the routing `MON` bus only — the Tracktion device monitor is
   off for inputs. A `MON` cell is heard only when it is **enabled and monitoring is on**; with no cell at
   all the **Monitor** button is silent except for the `Overdub 1 mic` preset (it creates `IN 1 → MON`).
-- **Faders: wheel and fine drag at 0.1 dB (FR-MX-9 — delivered merge `4f71621`, installed
-  2026-12-19: dmg `134cceae…`, binary `4ce12769…`, `installed — awaiting owner acceptance`).**
+- **Faders: wheel and fine drag at 0.1 dB (FR-MX-9 — delivered merge `4f71621`; in the installed
+  build `5bec73a`, 2026-12-20: dmg `76a148de…`, binary `f1a69853…`, `installed — awaiting owner
+  acceptance`).**
   A mouse wheel notch over a fader is
   **0.1 dB**; a smooth trackpad delta accumulates (×8 scale, remainder kept); one wheel burst
   saves once (debounce ~400 ms), a drag saves once on mouse-up; dragging is relative at
@@ -433,7 +465,8 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
   point). Fader law, ranges and the trim S-curve are unchanged. **Limitation:** the dialog's
   `makeup` trim is not changed (0.5 dB step, no wheel).
 - **Collapsible Inputs/Tracks panel (FR-MX-10 — delivered merge `061a89e`, gate 2 on `be13c87`
-  12/12; in the installed build `4ce12769…` — installed — awaiting owner acceptance):** a chevron
+  12/12; in the installed build `5bec73a` — binary `f1a69853…`/dmg `76a148de…`, 2026-12-20,
+  installed — awaiting owner acceptance):** a chevron
   in the panel header collapses /
   expands it (tooltips `Collapse the Inputs/Tracks panel` / `Expand the Inputs/Tracks panel`).
   Collapsed shows only the **30 px** header strip (controls and both lists hidden; the
@@ -753,8 +786,8 @@ swipe direction follows the system scrolling setting (natural scrolling); the si
 verified on hardware — [`EPIC8_GAPS.md`](EPIC8_GAPS.md), phase 1a.
 
 **Tabs.** The **Inputs/Tracks** panel collapses via the chevron in its header to a 30 px strip and
-expands back (FR-MX-10 — delivered `061a89e`, installed 2026-12-19: dmg `134cceae…`, binary
-`4ce12769…`, awaiting owner acceptance; state — `ui.inputsCollapsed`). The active `Mixer` /
+expands back (FR-MX-10 — delivered `061a89e`; in the installed build `5bec73a`, 2026-12-20: dmg
+`76a148de…`, binary `f1a69853…`, awaiting owner acceptance; state — `ui.inputsCollapsed`). The active `Mixer` /
 `Inputs` tab is **white** on the brand background (it used to be orange
 on orange).
 
@@ -979,9 +1012,9 @@ and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
   **`feat/p3-3-p3-4-ui`** (`14d4f7c` + fix `0f4b37d`; delta review `approve with comments` on
   `0f4b37d`) and merged as **`76cbf02`**; gate 2 on `0f4b37d`: Release 12/12 (`334.23 s`) + ASan
   12/12 (`384.92 s`). **Install:** done by devops 2026-12-19 — `061a89e` (P3 `76cbf02` +
-  concert-prep `4f71621` + retake/collapse) installed (dmg `134cceae…`, 14 932 721 B, mtime
-  15:46:47 MSK; binary `4ce12769…`, 30.7M, `--version` 0.1.3, installed — awaiting owner
-  acceptance); the installed build has these commands. Dialogs/pickers are modal top-level
+  concert-prep `4f71621` + retake/collapse) installed, later included in build `5bec73a` (devops
+  2026-12-20: dmg `76a148de…`, 14 936 030 B; binary `f1a69853…`, 32 225 024 B, `--version` 0.1.3,
+  installed — awaiting owner acceptance); the installed build has these commands. Dialogs/pickers are modal top-level
   `juce::DialogWindow`s; the FX lower zone is 124 px. **Known limits of P3-3/P3-4 UI:** pasting/
   applying an empty chain as "clear" does **not** work (follow-up M-A); track reorder/clip drag —
   later. UX spec — [`UX_FX_WINDOW.md`](UX_FX_WINDOW.md) §8 (synced with the code). Built-in and

@@ -79,7 +79,7 @@ service (finished recordings are uploaded by hand, outside the app).
 > gate 2 on `be13c87`: Release 12/12 `350.12 s`, ASan 12/12 `397.84 s`; merged **`061a89e`**.
 > Local author facts — fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; targeted
 > integration on 105: `concert retake*` 2 passed / 89 assertions, `Inputs/Tracks panel: manual
-> collapse*` 1 passed / 13 assertions. **The installed build is now `061a89e`** (incremental mac
+> collapse*` 1 passed / 13 assertions. **The installed build was then `061a89e`** (incremental mac
 > build, 48 steps, configure 7 s, build 11 s, total 19 s; **dmg**
 > `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 932 721 B**, mtime **2026-12-19 15:46:47
 > MSK**, sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a`, `hdiutil
@@ -87,8 +87,19 @@ service (finished recordings are uploaded by hand, outside the app).
 > 30.7M, `--version` 0.1.3, quarantine removed, volume unmounted, GUI not launched — **installed
 > — awaiting owner acceptance**; rollback:
 > `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/` — prior
-> P3+concert-prep binary `1538df7d…`). The installed build has P3-3/P3-4 UI, concert-prep and
-> retake/collapse. **Recorder reliability hotfix — delivered in `main` (merge `5bec73a`, 2026-12-20;
+> P3+concert-prep binary `1538df7d…`). **The installed build is now `5bec73a`** (devops, 2026-12-20: P3 `76cbf02` + concert-prep
+> `4f71621` + retake/collapse `061a89e` + recorder hotfix `5bec73a` — incremental mac build,
+> `scripts/local-macos-build.sh --jobs 4`, configure 7 s, build 7 s, 48 steps, tests skipped,
+> ccache 509/1003 = 50.75 %, cache 0.7/5.0 GB; **dmg**
+> `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 936 030 B**, mtime **2026-12-20 21:52:15
+> MSK**, sha256 `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3`, `hdiutil
+> verify` VALID; **binary** `32 225 024 B`, mtime 2026-12-20 21:52:08, sha256
+> `f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e` (= build = inside dmg),
+> `--version` 0.1.3, Info.plist 0.1.3, quarantine removed, volume unmounted, GUI not launched —
+> **installed — awaiting owner acceptance**; rollback:
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/` — prior
+> `061a89e` binary `4ce12769…`, 32 224 704 B, mtime 2026-12-19 15:47:02; 12 backups total, older
+> untouched). **Recorder reliability hotfix — delivered in `main` (merge `5bec73a`, 2026-12-20;
 > branch `feat/recorder-hotfix`: `d1a2588` + fix `6de3bc3`, from `main` `2fa9068`; delta review
 > `approve with comments` on `6de3bc3`, no blockers/majors — Nit/Info + follow-up
 > `setRoutingModel`/submix under lock; gate 2 on `6de3bc3`: Release 12/12 `352.61 s`, ASan 12/12
@@ -105,11 +116,13 @@ service (finished recordings are uploaded by hand, outside the app).
 > allowed); `Session::undo()/redo()` are refused under the lock and `beginConcertRecording`
 > clears the undo history (the plan is not undoable). Local/105: Mac fast-set 3/3, unit
 > prealloc/guard 5/183, channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921,
-> `--i18n` OK, `add_test=12`. **Dmg/install of the new build — pending devops** (installed build is
-> still `061a89e`, binary `4ce12769…`, dmg `134cceae…`, installed — awaiting owner acceptance).
+> `--i18n` OK, `add_test=12`. **Dmg/install — DONE (devops, 2026-12-20):** dmg `76a148de…`
+> (14 936 030 B), binary `f1a69853…` (32 225 024 B, `--version` 0.1.3) — installed — awaiting
+> owner acceptance; rollback `…20261220T185225Z/` = prior `061a89e` (`4ce12769…`). The installed
+> build has P3-3/P3-4 UI, concert-prep, retake/collapse and the recorder hotfix.
 > Incident + full session `~/concerts/concert-19-12-2026-full/` (10 channels, 3:18:43.94,
 > `--verify` ok true) — `EPIC9_GAPS.md` §5.4y, plan — `PLAN_STUDIO_LEVEL.md` §2b, spec —
-> `STUDIO_SPEC.md` `[Unreleased]` (not delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
+> `STUDIO_SPEC.md` 1.20.0 (delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
 > §6.5, hotfix regression — `MANUAL_TEST_CONCERT_PREP.md` §6. Then: owner acceptance
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`);
@@ -247,8 +260,8 @@ service (finished recordings are uploaded by hand, outside the app).
   not changed — open follow-up) and the mono-VU fix (FR-MET-1) are delivered too and in the
   installed build (dmg `da877660…`, binary `1538df7d…`, installed — awaiting owner acceptance).
   Open follow-ups — `EPIC9_GAPS.md` §5.4w.
-- **Recorder defect fixed and delivered (`5bec73a`: FR-CAP-30/FR-CAP-31; not in the installed
-  build yet — dmg/install pending devops):** on macOS the prealloc growth path
+- **Recorder defect fixed and delivered (`5bec73a`: FR-CAP-30/FR-CAP-31; in the installed build
+  `5bec73a`, awaiting owner acceptance):** on macOS the prealloc growth path
   reserved `grown` on top of the already allocated blocks (~170 GiB of tail for ~13 GB of data on
   the 2026-12-19 concert), and stopping an individual channel in a concert take made
   finalisation trim every channel to the shortest (13 WAV → 1:42:15; the active 9 channels lost

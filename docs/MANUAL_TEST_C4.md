@@ -11,15 +11,17 @@ P3-3 `mix.json` Save/Load в GUI; P3-4 pure `SceneBadgeModel` + EN/RU-ключи
 comments` на `0f4b37d`, гейт 2 на `0f4b37d` Release 12/12 `334.23 s` + ASan 12/12 `384.92 s`;
 `EPIC9_GAPS.md` §5.4v; P3 полностью закрыт).
 
-**Сборка/установка (devops, 2026-12-19, последняя):** установлено **`061a89e`** — P3 (`76cbf02`)
-+ concert-prep (`4f71621`) + retake/collapse (`061a89e`) — dmg
-`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 932 721 B**, mtime 2026-12-19 15:46:47 MSK,
-sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a`, `hdiutil verify` VALID);
-бинарь `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio` — **30.7M**, sha256
-`4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15`, `--version` 0.1.3, quarantine
+**Сборка/установка (devops, 2026-12-20, последняя):** установлено **`5bec73a`** — P3 (`76cbf02`)
++ concert-prep (`4f71621`) + retake/collapse (`061a89e`) + recorder hotfix (`5bec73a`) — dmg
+`dist/raw-radio-studio-0.1.3-macos-arm64.dmg` (**14 936 030 B**, mtime 2026-12-20 21:52:15 MSK,
+sha256 `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3`, `hdiutil verify` VALID);
+бинарь `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio` — **32 225 024 B**,
+mtime 2026-12-20 21:52:08, sha256
+`f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e`, `--version` 0.1.3, quarantine
 снят, том отмонтирован, GUI не запускался — **installed — awaiting owner acceptance** (владелец
-ещё не принимал). Rollback — `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/`
-(прежняя установленная P3+concert-prep, бинарь `1538df7d…`). Проверка установленного:
+ещё не принимал). Rollback — `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/`
+(прежняя установленная `061a89e`, бинарь `4ce12769…`, 32 224 704 B; всего 12 бэкапов, старые не
+тронуты). Проверка установленного:
 `--version` 0.1.3 и наличие символов `MixFileModel`/`LoudnessMeterPlugin`/`getMasterLoudness`/
 `PluginTransferUiModel`/`TrackPickDialog`/`RegionApplyDialog`/`Marker_ScenesRestoredBadge` в
 бинаре. **Секция 3a (P3-3/P3-4 UI)** — в `main` (`76cbf02`) и в установленной сборке.
@@ -126,8 +128,9 @@ cp -R ~/concerts/concert-2026-12-12/studio "$W/studio-copy"
 > (`334.23 s`), ASan **12/12** (`384.92 s`). Чек-лист — по фактическому коду (`0f4b37d`):
 > `src/ui/FxPanel.cpp`, `PluginTransferUiModel.h`, `PluginTransferDialogs.h`,
 > `MarkerListPanel.cpp`, `SceneBadgeModel.h`, `MainComponent.cpp`, `Session.cpp`. Установленная
-> сборка (devops, 2026-12-19): `061a89e` (P3 `76cbf02` + concert-prep `4f71621` + retake/
-> collapse), dmg `134cceae…`, бинарь `4ce12769…`, `installed — awaiting owner acceptance`.
+> сборка (devops, 2026-12-20): `5bec73a` (P3 `76cbf02` + concert-prep `4f71621` + retake/
+> collapse `061a89e` + recorder hotfix `5bec73a`), dmg `76a148de…`, бинарь `f1a69853…`,
+> `installed — awaiting owner acceptance`; ранее `061a89e` (`4ce12769…`) — в rollback.
 
 **Подготовка:** копия сессии с шиной **Reverb** (return), мастер-цепью (built-in + external),
 треками (≥2 аудио), клипом с 1+ плагином; **два региона одной группы** (`Song A - Intro`,

@@ -402,8 +402,10 @@ FR-MX-10 сворачивание Inputs/Tracks (`PLAN_STUDIO_LEVEL.md` §4.6; �
 гейт 2 на `be13c87` 12/12; **установлено devops 2026-12-19**: dmg `134cceae…`, бинарь `4ce12769…`,
 `installed — awaiting owner acceptance`); **2026-12-20 — recorder reliability hotfix доставлен
 (merge `5bec73a`; `feat/recorder-hotfix`: `d1a2588` + фикс `6de3bc3`; дельта-ревью `approve with
-comments` на `6de3bc3`, гейт 2 на `6de3bc3` Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; dmg/
-установка новой сборки — pending devops):** FR-CAP-30 prealloc delta + FR-CAP-31 channel lock
+comments` на `6de3bc3`, гейт 2 на `6de3bc3` Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`) и
+установлен devops 2026-12-20 (dmg `76a148de…` 14 936 030 B, бинарь `f1a69853…` 32 225 024 B,
+`installed — awaiting owner acceptance`; rollback `…20261220T185225Z/` = прежняя `061a89e`):**
+FR-CAP-30 prealloc delta + FR-CAP-31 channel lock
 (инцидент `concert-19-12-2026`; `PLAN_STUDIO_LEVEL.md` §2b, `EPIC9_GAPS.md` §5.4y; полная сессия
 `concert-19-12-2026-full` 10 ch 3:18:44 verify ok); затем P2–P4, **P5** (стерео-спред/ширина
 + внешние/свои плагины, backlog; §5.5) и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md);
@@ -461,7 +463,10 @@ comments` на `6de3bc3`, гейт 2 на `6de3bc3` Release 12/12 `352.61 s` + A
   follow-up'ы — §7.14 / §5.4w; **установлено devops 2026-12-19** (dmg `da877660…`, бинарь `1538df7d…`; затем `061a89e`));
   **доставлено `061a89e`:** `feat/concert-retake-collapse` @ `be13c87` — FR-CAP-29 retake +
   FR-MX-10 сворачивание Inputs/Tracks (§4.6; установлено 2026-12-19: dmg `134cceae…`, бинарь
-  `4ce12769…`, awaiting owner acceptance); backlog — P5 (стерео-спред/ширина + внешние/свои плагины).
+  `4ce12769…`, awaiting owner acceptance); **hotfix доставлен и установлен (2026-12-20)**: merge
+  `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + фикс `6de3bc3`), гейт 2 на `6de3bc3` Release 12/12
+  `352.61 s` + ASan 12/12 `401.86 s`, установлено — dmg `76a148de…`, бинарь `f1a69853…`,
+  `installed — awaiting owner acceptance`; backlog — P5 (стерео-спред/ширина + внешние/свои плагины).
   Остаются — автоматизация выше +6 дБ звучит как +6 дБ; true-peak limit — это hold-back усиления,
   а не лимитер (`EPIC9_GAPS.md` §5.4l). **Путь к −13.5 LUFS:** для концерта
   `concert-2026-12-12` цель −13.5 LUFS / TP −1.0 **достигнута** (2026-12-18, все 30 песен:

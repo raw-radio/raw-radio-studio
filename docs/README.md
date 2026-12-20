@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.18.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.20.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -87,20 +87,27 @@ licensing/corresponding-source section).
   0.1 дБ FR-MX-9, моно-VU FR-MET-1) — **доставлено** merge `4f71621` (`d390741` + фикс
   `2caa5d0`, `approve` на `2caa5d0`, гейт 2 на `2caa5d0` Release 12/12 `341.26 s` + ASan 12/12
   `390.72 s`; локально unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172);
-  открытые follow-up'ы — `EPIC9_GAPS.md` §5.4w; **установлено devops 2026-12-19** (последняя сборка `061a89e`: dmg `134cceae…`, бинарь `4ce12769…`, `installed — awaiting owner acceptance`; rollback `…20261219T124659Z/`, бинарь `1538df7d…`; ранее `…20261219T111459Z/`, бинарь `6d22210f…` — расхождение с ранее задокументированной `9ba8bdde…`); **P5** (§5.5 — стерео-спред/
+  открытые follow-up'ы — `EPIC9_GAPS.md` §5.4w; установлено devops 2026-12-19 и вошло в сборку
+  **`5bec73a`** — установлено devops 2026-12-20 (dmg `76a148de…`, 14 936 030 B, бинарь `f1a69853…`,
+  32 225 024 B, `installed — awaiting owner acceptance`; rollback `…20261220T185225Z/` = прежняя
+  `061a89e` (`134cceae…`/`4ce12769…`), ранее `…20261219T124659Z/`, бинарь `1538df7d…`; ранее
+  `…20261219T111459Z/`, бинарь `6d22210f…` — расхождение с ранее задокументированной `9ba8bdde…`); **P5** (§5.5 — стерео-спред/
   ширина Haas/doubler/widener + внешние/свои плагины) — **backlog** (решение владельца
   2026-12-19, FR-MM-17/D34/ADR 0006 planned); **доставлено merge `061a89e`** (`be13c87`, от `f616862`; ревью `approve with comments` на
   `be13c87`, блокеров нет; гейт 2 на `be13c87` Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`) —
   FR-CAP-29 retake финализированного концертного тейка + FR-MX-10 сворачивание Inputs/Tracks
-  (`§4.6`); **установлено devops 2026-12-19** (dmg `134cceae…`, бинарь `4ce12769…`, awaiting
-  owner acceptance); далее после приёмки P2–P4; P0.5b после P1-2 разблокирован. Спека **1.19.0**:
+  (`§4.6`); установлено devops 2026-12-19, позже вошло в сборку `5bec73a` (2026-12-20: dmg
+  `76a148de…`, бинарь `f1a69853…`, `installed — awaiting owner acceptance`); далее после приёмки
+  P2–P4; P0.5b после P1-2 разблокирован. Спека **1.20.0**:
   FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-CAP-29, FR-MX-10 — delivered (`061a89e`);
   FR-MM-17, D34 — backlog P5; ****1.20.0** — FR-CAP-30 (prealloc delta + tail reclaim) + FR-CAP-31
   (concert channel lock) **доставлены** merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + фикс
   `6de3bc3`; дельта-ревью `approve with comments`, блокеров/мажоров нет; гейт 2 на `6de3bc3`
-  Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; dmg/установка новой сборки — pending devops;
-  инцидент 2026-12-19 `concert-19-12-2026` — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b;
-  полная сессия `~/concerts/concert-19-12-2026-full/` 10 ch 3:18:44 verify ok).
+  Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`) и **установлены devops 2026-12-20** (dmg
+  `76a148de…` 14 936 030 B, бинарь `f1a69853…` 32 225 024 B, `installed — awaiting owner
+  acceptance`; rollback `…20261220T185225Z/` = прежняя `061a89e`); инцидент 2026-12-19
+  `concert-19-12-2026` — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b; полная сессия
+  `~/concerts/concert-19-12-2026-full/` 10 ch 3:18:44 verify ok).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

@@ -681,7 +681,7 @@ Task IDs are the plan's (`PLAN_MIX_MASTERING.md` §3); requirement IDs point at 
 | R2-9 (remainder) — presets as JSON, importable/exportable | FR-CAP-18 | **partial** — three built-in role presets |
 | R2-15 — Soak A (2 h × 18) + Soak B (3 h × 32) + `kill -9` drill | NFR-CAP-1, NFR-CAP-2, NFR-CAP-5 | **not run** ([`RECORDING_SOAK.md`](RECORDING_SOAK.md)) |
 | R2-16 — RF64 ≥ 9 h drill (outside the gate) | FR-CAP-7/8 | **not run** |
-| **Recorder prealloc tail release / delta fix** (plan 2026-12-15; incident 2026-12-19) | **FR-CAP-30** | **delivered** — merge `5bec73a` (`d1a2588` + fix `6de3bc3`; review `approve with comments` on `6de3bc3`; gate 2 on `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; local unit 227 / 83 921): growth path reserved `grown` over the existing blocks on macOS (`F_PREALLOCATE`/`F_PEOFPOSMODE`) → ~170 GiB tail for ~13 GB on `concert-19-12-2026`; fixed: delta-only reservation, bounded tail (15 min/channel, 13 ch ≈ 1.569 GiB), reclaim at finalise (§4.2 п. 20, §5.4y); dmg/install — pending devops |
+| **Recorder prealloc tail release / delta fix** (plan 2026-12-15; incident 2026-12-19) | **FR-CAP-30** | **delivered** — merge `5bec73a` (`d1a2588` + fix `6de3bc3`; review `approve with comments` on `6de3bc3`; gate 2 on `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; local unit 227 / 83 921): growth path reserved `grown` over the existing blocks on macOS (`F_PREALLOCATE`/`F_PEOFPOSMODE`) → ~170 GiB tail for ~13 GB on `concert-19-12-2026`; fixed: delta-only reservation, bounded tail (15 min/channel, 13 ch ≈ 1.569 GiB), reclaim at finalise (§4.2 п. 20, §5.4y); dmg/install — DONE (devops, 2026-12-20: dmg `76a148de…`, binary `f1a69853…`, installed — awaiting owner acceptance) |
 | **Stopped-channel guard** (incident 2026-12-19) | **FR-CAP-31** | **delivered** — merge `5bec73a` (`d1a2588` + fix `6de3bc3`; gate 2 on `6de3bc3` 12/12): 13-channel concert take where 4 channels were stopped mid-take made `finalize()` trim the 9 active channels to the shortest (1:36:32 cut); either forbid/confirm or explicitly exclude the channel with a warning, `cm` contract aligned (§5.4y; `PLAN_STUDIO_LEVEL.md` §2b) |
 | R2-17 — switch gate + dual-path runbook + sign-off (D31) | NFR-CAP-1…5, ADR 0005 | open — gate **not passed**, live concerts stay on `cm-record` |
 | R2-18/R2-19 — full journal parity, crash-injection matrix (R2-B) | FR-CAP-12 | open, **conditional** — needs an owner decision on journal volume |
@@ -2157,7 +2157,10 @@ duplicated logic in `planPlugin`; all documented here.
 > concert-prep (`4f71621`) are in `main`. Manual checklist —
 > [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md). The concert
 > `~/concerts/concert-2026-12-12` and its `studio/` are not touched. **Later installed in a newer
-> build (`061a89e`: dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance).**
+> build (`061a89e`: dmg `134cceae…`, binary `4ce12769…`), finally in the installed build
+> `5bec73a` (devops 2026-12-20: dmg `76a148de…` 14 936 030 B, binary `f1a69853…` 32 225 024 B,
+> `--version` 0.1.3, installed — awaiting owner acceptance; rollback `…20261220T185225Z/` =
+> `061a89e` `4ce12769…`).**
 > **Dmg/install (devops, 2026-12-19) — DONE:** Release build `scripts/local-macos-build.sh --jobs 4` (configure 9 s, build
 > 241 s, ccache 411/784 = 52.42 %), `--version` `raw-radio-studio 0.1.3 (JUCE 9.0.3, Tracktion
 > Engine 3.5.0)`, Info.plist 0.1.3; **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` —
@@ -2331,9 +2334,11 @@ duplicated logic in `planPlugin`; all documented here.
     (disk / write access are pre-checked);
   - the real `AlertWindow` is not automated in headless — manual check (incl. Enter/Esc);
   - `ui.inputsCollapsed` must stay out of the project/Edit.
-- **Next:** **dmg/install of the new build `5bec73a` — pending devops** (installed build is still
-  `061a89e`; dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance); then
-  **owner acceptance** of the installed build (`MANUAL_TEST_CONCERT_PREP.md` §3a + base,
+- **Next:** **owner acceptance** of the installed build `5bec73a` (dmg `76a148de…`, 14 936 030 B,
+  mtime 2026-12-20 21:52:15 MSK, verify VALID; binary `f1a69853…`, 32 225 024 B, `--version` 0.1.3,
+  installed — awaiting owner acceptance, GUI not launched; rollback `…20261220T185225Z/` = prior
+  `061a89e` binary `4ce12769…`); dmg/install — **DONE (devops, 2026-12-20)**; acceptance per
+  `MANUAL_TEST_CONCERT_PREP.md` §3a + base,
   `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`,
   (`MANUAL_TEST_FX_WINDOWS.md`) → **P2** → **P4** → **P5** → **P0.5b** → пакет **R** → **агент**;
   **фикс macOS-раннера — после концерта отдельной строкой**; open follow-ups above — отдельной
@@ -2353,8 +2358,19 @@ duplicated logic in `planPlugin`; all documented here.
 > `Concert_ChannelLocked` enum — not a code defect; after touch/rebuild 12/12). Requirements
 > **FR-CAP-30** (prealloc delta + tail release) and **FR-CAP-31** (channel lock) are **delivered**;
 > `STUDIO_SPEC.md` **1.20.0** (delivery note in changelog). **Dmg/install of the new build —
-> pending devops** (installed build is still `061a89e`, dmg `134cceae…`, binary `4ce12769…`,
-> installed — awaiting owner acceptance). Plan — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)
+> DONE (devops, 2026-12-20):** dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 936 030 B**,
+> mtime **2026-12-20 21:52:15 MSK**, sha256
+> `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3` (`hdiutil verify` exit 0
+> VALID); binary `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio` —
+> **32 225 024 B**, mtime 2026-12-20 21:52:08, sha256
+> `f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e` (= build = inside dmg =
+> installed), `--version` 0.1.3, Info.plist 0.1.3, quarantine removed, volume unmounted, **GUI not
+> launched** — **installed — awaiting owner acceptance**; build `scripts/local-macos-build.sh
+> --jobs 4`: configure 7 s, build 7 s (48 steps, incremental), tests skipped, ccache 509/1003
+> (50.75 %), cache 0.7/5.0 GB; rollback
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/` — prior
+> `061a89e` (binary `4ce12769…`, 32 224 704 B, mtime 2026-12-19 15:47:02; 12 backups total, older
+> untouched). Plan — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md)
 > §2b; runbook lessons — [`RECORDING_CONCERT_RUNBOOK.md`](RECORDING_CONCERT_RUNBOOK.md) §6.5.
 
 **Facts of the recording (2026-12-19, `concert-19-12-2026`):**

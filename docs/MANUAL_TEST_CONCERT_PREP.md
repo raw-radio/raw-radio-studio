@@ -11,10 +11,20 @@
 > **Доставлено (`061a89e`) и установлено (devops 2026-12-19):** пакет **concert-retake-collapse**
 > (`be13c87`: FR-CAP-29 retake, FR-MX-10 сворачивание Inputs/Tracks) — см. **§3a**; в
 > установленной сборке `4ce12769…` (dmg `134cceae…`, 14 932 721 B, mtime 2026-12-19 15:46:47 MSK) —
-> **installed — awaiting owner acceptance**. **Последняя установленная сборка — `061a89e`**
-> (инкрементальная мак-сборка: 48 шагов, configure 7 s, build 11 s, total 19 s; dmg `134cceae…`,
-> бинарь `4ce12769…`, 30.7M, `--version` 0.1.3; rollback `…20261219T124659Z/` = бинарь
-> `1538df7d…`); блок «Установлено devops 2026-12-19 (P3+concert-prep)» ниже — история.
+> **installed — awaiting owner acceptance**. **Последняя установленная сборка — `5bec73a`**
+> (devops, 2026-12-20: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e` +
+> recorder hotfix `5bec73a`; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 936 030 B**,
+> mtime **2026-12-20 21:52:15 MSK**, sha256
+> `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3`, `hdiutil verify` VALID;
+> бинарь — **32 225 024 B**, mtime 2026-12-20 21:52:08, sha256
+> `f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e` (= сборка = внутри dmg),
+> `--version` 0.1.3, quarantine снят, том отмонтирован, **GUI не запускался — installed —
+> awaiting owner acceptance**; сборка `scripts/local-macos-build.sh --jobs 4`: configure 7 s, build
+> 7 s (48 шагов), tests skipped, ccache 509/1003 = 50.75 %, cache 0.7/5.0 GB; rollback
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/` —
+> прежняя `061a89e`, бинарь `4ce12769…`, 32 224 704 B, mtime 2026-12-19 15:47:02; всего 12
+> бэкапов, старые не тронуты); блок «Установлено devops 2026-12-19 (P3+concert-prep)» ниже —
+> история.
 >
 > **Статус base-пакета: доставлено в `main` — merge `4f71621`** (`merge: concert-prep — concert session
 > Open, 0.1 dB faders, mono input meters`; `--no-ff --signoff`), ветка `feat/concert-prep` от
@@ -149,7 +159,9 @@ volume-кривой для проверки.
 > `main` `f616862`; ревью `approve with comments` на `be13c87`, блокеров нет; гейт 2 на
 > `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`). **Установлено devops 2026-12-19**
 > (dmg `134cceae…`, 14 932 721 B, mtime 15:46:47 MSK; бинарь `4ce12769…`, 30.7M, `--version`
-> 0.1.3; `installed — awaiting owner acceptance`) — изменения есть в установленной сборке.
+> 0.1.3; `installed — awaiting owner acceptance`, позже вошло в сборку `5bec73a` 2026-12-20:
+> бинарь `f1a69853…`, dmg `76a148de…`, `installed — awaiting owner acceptance`) — изменения есть
+> в установленной сборке.
 > **FR-CAP-29** (retake), **FR-MX-10** (сворачивание панели); новые ключи
 > EN/RU: `Concert_RetakeTitle` (`Start recording again?` / `Начать запись заново?`),
 > `Concert_RetakeBody` (`Old clips will be overwritten.` / `Старые клипы будут перезаписаны.`),
@@ -304,14 +316,19 @@ volume-кривой для проверки.
       `makeup` слайдер без wheel/шаг 0.5; `concertTakeStartedMs`/`concertLimitMinutes` фактически
       не читаются (nit); `InputsTracksPanel` destructor flush `save()` на закрытой сессии (nit).
 
-## 6. Регресс recorder hotfix (FR-CAP-30 prealloc delta + FR-CAP-31 channel lock) — **доставлено merge `5bec73a`; приёмка после установки новой сборки (dmg pending devops)**
+## 6. Регресс recorder hotfix (FR-CAP-30 prealloc delta + FR-CAP-31 channel lock) — **доставлено merge `5bec73a`, установлено devops 2026-12-20; приёмка на установленной сборке**
 
 > **Статус:** доставлено merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + фикс `6de3bc3`, от
 > `main` `2fa9068`; дельта-ревью `approve with comments` на `6de3bc3`, блокеров/мажоров нет;
-> гейт 2 на `6de3bc3` Release **12/12** `352.61 s` + ASan **12/12** `401.86 s`); **dmg/установка
-> новой сборки — pending devops**; установленная сборка
-> (`061a89e`/`4ce12769…`) не менялась. Факты/замеры — `EPIC9_GAPS.md` §5.4y,
-> `PLAN_STUDIO_LEVEL.md` §2b, `STUDIO_SPEC.md` `[Unreleased]` (FR-CAP-30/31).
+> гейт 2 на `6de3bc3` Release **12/12** `352.61 s` + ASan **12/12** `401.86 s`); **dmg/установка —
+> DONE (devops, 2026-12-20):** сборка `5bec73a` — dmg `76a148de…` (14 936 030 B, mtime 2026-12-20
+> 21:52:15 MSK, sha256 `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3`, verify
+> VALID), бинарь `f1a69853…` (32 225 024 B, mtime 2026-12-20 21:52:08, sha256
+> `f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e`, `--version` 0.1.3,
+> quarantine снят, GUI не запускался) — **installed — awaiting owner acceptance**; rollback —
+> `…20261220T185225Z/` = прежняя `061a89e` (`4ce12769…`). Hotfix есть в установленной сборке.
+> Факты/замеры — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b, `STUDIO_SPEC.md` 1.20.0
+> (FR-CAP-30/31). Приёмка — на этой сборке (владелец ещё не принимал).
 
 **Prealloc delta и освобождение хвоста (FR-CAP-30):**
 - [ ] **Длинная запись (headless ≥ 2–10 мин, 2+ канала; и на реальном длинном тейке):** во
@@ -361,13 +378,13 @@ volume-кривой для проверки.
       105 Release — unit **226 / 83 969**, полный `ctest -C Release` **12/12 (353.89 s)**. На
       **`6de3bc3`**: Mac fast-set 3/3; unit prealloc/guard 5 кейсов / 183 assertions; targeted
       integration channel-lock **108/108**, panel **29/29**; Linux Release — unit **227 / 83 921**,
-      channel-lock 108/108, panel 29/29, `--i18n` OK, `add_test = 12`; полный гейт 2 / ASan на
-      `6de3bc3` — будет (числа после прогона).
+      channel-lock 108/108, panel 29/29, `--i18n` OK, `add_test = 12`; **гейт 2 на `6de3bc3`**:
+      Release **12/12 (`352.61 s`) + ASan 12/12 (`401.86 s`)** (первый ASan упал на stale
+      `test_studio.cpp.o` со старым enum — не код; после пересборки 12/12).
 - [ ] **Follow-up (не блокеры):** `setRoutingModel` (пресет матрицы) не блокируется (REC-ячейки
       матрицы — аудит; diff-guard при функциональном REC); `reclaimFilePrealloc` меняет размер
       `size → size + 1 → size` (APFS/Linux ок, SHA не страдает; Windows no-op); полный integration
       на Mac невозможен (CoreAudio headless) — новые тесты прошли на Linux 105.
-- [ ] **После установки новой сборки (dmg от devops):** обновить статусы в `HANDOFF*`/`README.md`
-      (фактические dmg/sha — не выдумывать) и провести приёмку на ней; статусы FR-CAP-30/31 уже
-      обновлены (`STUDIO_SPEC.md` 1.20.0 delivery note, `EPIC9_GAPS.md` §5.4y,
-      `PLAN_STUDIO_LEVEL.md` §2b/§7).
+- [ ] **На установленной сборке `5bec73a`:** приёмка владельцем этого чек-листа (dmg
+      `76a148de…`, бинарь `f1a69853…`; статусы FR-CAP-30/31 — `STUDIO_SPEC.md` 1.20.0 delivery
+      note, `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b/§7); владелец ещё не принимал.

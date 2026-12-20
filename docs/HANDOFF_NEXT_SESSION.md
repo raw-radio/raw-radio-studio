@@ -4,13 +4,13 @@
 оперативный снимок — [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) (§1, §6.6, §7.7–§7.16,
 §11); статусы пакетов — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) (`§5.4q`–`§5.4y`); план — 
 [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) (§1, §1.5, §2, §2b, §4, §3, §5); канон требований —
-[`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.19.0; `[Unreleased]` — FR-CAP-30/31 open).
+[`STUDIO_SPEC.md`](STUDIO_SPEC.md) (1.20.0; FR-CAP-30/31 delivered `5bec73a`).
 
 ## 1. Где мы сейчас
 
 | Что | Значение |
 |---|---|
-| Ветка / HEAD | **`main` HEAD `5bec73a`** — `merge: recorder hotfix — prealloc delta, tail reclaim, concert channel lock (FR-CAP-30/31)` (`--no-ff --signoff`; ветка `feat/recorder-hotfix` @ `d1a2588` + фикс `6de3bc3`, от `2fa9068`); + текущий docs-коммит (локальный, не запушен). Всё в `main`: P3 (`76cbf02`), concert-prep (`4f71621`), retake/collapse (`061a89e`), recorder hotfix (`5bec73a`). Ранее: `2fa9068`, `3a4f261`, `061a89e`, `be13c87`, `f616862`, `4f71621`, `be80300`, `1a1a0df`, `4bc00dc`. Push не делался |
+| Ветка / HEAD | **`main` HEAD `6aa933a`** (`docs: record recorder hotfix delivery (FR-CAP-30/31)`; код-HEAD **`5bec73a`** — merge recorder hotfix) + текущий docs-коммит об установке. Всё в `main`: P3 (`76cbf02`), concert-prep (`4f71621`), retake/collapse (`061a89e`), recorder hotfix (`5bec73a`). Ранее: `5bec73a`, `2fa9068`, `3a4f261`, `061a89e`, `be13c87`, `f616862`, `4f71621`, `be80300`, `1a1a0df`, `4bc00dc` |
 | Гейт 2 | **recorder hotfix (`6de3bc3`, merge `5bec73a`):** Release **12/12** (`352.61 s`) + ASan **12/12** (`401.86 s`) на 105 (первый ASan — stale `test_studio.cpp.o` со старым enum `Concert_ChannelLocked`, не код; после пересборки 12/12); **concert-retake-collapse (`be13c87`, merge `061a89e`):** Release 12/12 (`350.12 s`) + ASan 12/12 (`397.84 s`); **concert-prep (`2caa5d0`, merge `4f71621`):** Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); **P3-3/P3-4 UI (`0f4b37d`, merge `76cbf02`):** Release 12/12 (`334.23 s`) + ASan 12/12 (`384.92 s`); P3 база: Release 12/12 (`331.69 s`) + ASan 12/12 (`380.10 s`) |
 | Локальные числа concert-prep (`2caa5d0`) | автор: fast-set **3/3**, unit **219 / 83 231**, integration `concert Open*,concert recording*` **8/172**, `check_ui_ascii.py src --i18n` OK, `add_test`=12 (на `d390741`: unit 219 / 83 191, `concert Open*` 2/46); ревьюер: integration `concert Open*` **4/4 (76 assertions)** |
 | Локальные числа P3-3/P3-4 UI (`0f4b37d`) | автор: fast-set **3/3**, unit **216 / 82 768**, targeted integration **28/28 (1053)** на Mac, `check_ui_ascii.py src --i18n` OK, `add_test`=12 (+4 integration, 3 обновлены); ревьюер: unit **216 / 82 768**, **8 новых ключей EN/RU**, **6 удалено** |
@@ -20,11 +20,11 @@
 | Ревью P3-остатка | **дельта `approve with comments` на `0f4b37d`** (`14d4f7c` + фикс `0f4b37d`; 1-й раунд `changes requested` — B1 wrong-scope Clip/Master paste, M1–M8); **смержен `76cbf02` — delivered**; открытые follow-up'ы (M-A пустая цепь-очистка — Major и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; `docs/UX_FX_WINDOW.md` §8 синхронизирован |
 | Ревью concert-prep | **`approve` на `2caa5d0`** (`d390741` + фикс `2caa5d0`, merge `4f71621`; на `d390741` — `approve with comments`: Major `deviceLost` на idle-подготовленной сессии + 2 minor); **delivered** — FR-CAP-28 (Open), FR-MX-9 (фейдеры 0.1 дБ), FR-MET-1 (моно-VU); открытые follow-up'ы (§5.4w / §7.14): Enter/Esc в TextEditor, ранний транспортный Record до ready, makeup без wheel, concertTakeStartedMs/concertLimitMinutes nit, destructor flush InputsTracksPanel nit |
 | Пакет retake/collapse (delivered) | **`feat/concert-retake-collapse` @ `be13c87` (от `f616862`) → merge `061a89e` — delivered:** FR-CAP-29 retake и FR-MX-10 сворачивание Inputs/Tracks | **ревью `approve with comments` на `be13c87`** (блокеров нет); гейт 2 на `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`; локально fast-set 3/3, `--i18n` OK, `add_test=12`, integration на 105: `concert retake*` 2/89, `Inputs/Tracks panel: manual collapse*` 1/13; **установлено devops 2026-12-19** — dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; open follow-up'ы — §7.15 / `EPIC9_GAPS.md` §5.4x; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §3a |
-| Следующий шаг | **1. Devops: dmg из `main` (`5bec73a`: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e` + recorder hotfix `5bec73a`) и установка** (pending; фактические dmg/sha — отдельным docs-коммитом, не выдумывать; установленная пока `061a89e`, dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance). **2. Приёмка владельцем установленной сборки** по `MANUAL_TEST_CONCERT_PREP.md` (base + §3a + §6 hotfix), `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md` — владелец ещё не принимал. **3.** P2 → P4 → P5 → P0.5b → R → агент; **фикс macOS-раннера — после концерта отдельной строкой**; open follow-up'ы — отдельной строкой |
-| Установленная сборка | **`061a89e` (P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e`) — `installed — awaiting owner acceptance`** (devops, 2026-12-19): инкрементальная мак-сборка `scripts/local-macos-build.sh --jobs 4` (`build-macos`) — 48 шагов, configure 7 s, build 11 s, total 19 s (ctest не запускался — гейт 2 на `be13c87` уже зелёный); `--version` 0.1.3, Info.plist 0.1.3; **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 932 721 B**, mtime **2026-12-19 15:46:47 MSK**, sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a` (`hdiutil verify` VALID, exit 0); **бинарь** `/Applications/raw-radio-studio.app/Contents/MacOS/raw-radio-studio` — **30.7M**, sha256 `4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15` (= сборка = внутри dmg), `--version` 0.1.3, Info.plist 0.1.3, quarantine снят, том отмонтирован, **GUI не запускался**. В сборке: P3-3/P3-4 UI, concert-prep (Open, фейдеры ±0.1 дБ, моно-VU), retake-подтверждение, сворачивание Inputs/Tracks. **Rollback:** `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/raw-radio-studio.app` — прежняя установленная сборка (P3+concert-prep; бинарь sha256 `1538df7d525bd26e2eab4cfbe564fe7724aecb4f1ea1d1bc0e1420eed4759e91`, подтверждён); старые бэкапы не тронуты; ранее зафиксированное расхождение `6d22210f…` vs `9ba8bdde…` — см. §4 п. 10 |
+| Следующий шаг | **Приёмка владельцем установленной сборки `5bec73a`** (dmg `76a148de…`, 14 936 030 B, mtime 2026-12-20 21:52:15 MSK; бинарь `f1a69853…`, 32 225 024 B, `--version` 0.1.3; installed — awaiting owner acceptance, GUI не запускался; rollback `…20261220T185225Z/` = `4ce12769…`) по `MANUAL_TEST_CONCERT_PREP.md` (base + §3a + §6 hotfix), `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md` (владелец ещё не принимал). Затем P2 → P4 → P5 → P0.5b → R → агент; фикс macOS-раннера — после концерта отдельной строкой; open follow-up'ы — отдельной строкой |
+| Установленная сборка | **`5bec73a` (P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e` + recorder hotfix `5bec73a`) — `installed — awaiting owner acceptance`** (devops, 2026-12-20): `scripts/local-macos-build.sh --jobs 4` — configure 7 s, build 7 s (48 шагов), tests skipped, ccache 509/1003 (50.75 %), cache 0.7/5.0 GB; `--version` 0.1.3, Info.plist 0.1.3; **dmg** `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 936 030 B**, mtime **2026-12-20 21:52:15 MSK**, sha256 `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3` (`hdiutil verify` exit 0 VALID); **бинарь** `32 225 024 B`, mtime 2026-12-20 21:52:08, sha256 `f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e` (= сборка = внутри dmg), `--version` 0.1.3, quarantine снят (`xattr` пуст), том отмонтирован, **GUI не запускался**. В сборке: P3-3/P3-4 UI, concert-prep, retake/collapse, recorder hotfix. **Rollback:** `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/raw-radio-studio.app` — прежняя `061a89e` (бинарь `4ce12769…`, 32 224 704 B, mtime 2026-12-19 15:47:02, подтверждён); всего 12 бэкапов, старые не тронуты |
 | Инцидент 2026-12-19 / `concert-19-12-2026` | запись 19:00:??–22:19:25 (13 каналов); 20:42–20:48 остановлены 4 канала (`04_tom2` 1:45:38 + неиспользованные `06_mic`/`07_git`/`08_bass`) → `finalize()` обрезал все по короткому (13 WAV × 1:42:15, `take.trimmed` 278 008 832 кадра = 1:36:32); **prealloc-баг** (`F_PREALLOCATE`+`F_PEOFPOSMODE` добавляет `grown` поверх ~170 GiB хвоста на macOS; диск 330–390 MiB free; temp `chmod 400`; после Stop хвост освобождён — 172 GiB free). **Rescue-клоны APFS** (9 активных 572 349 264 кадра = 3:18:43.94) → **полная сессия `~/concerts/concert-19-12-2026-full/`**: 10 каналов (`04_tom2` 304 254 800 + 268 094 464 нуля; `efir_mic` оставлен), WAV mono/48k/24-bit 572 349 264 кадра, `record.json` v3 completed, `--verify` exit 0 / ok true / tracks 10 / clips 10/10 (1 warning bare recording root); оригиналы не менялись. **Очистка 2026-12-20:** rescue/temp/`$TMPDIR` probes удалены; `~/concerts` 96G→49G, **free 172 GiB**; осталось `concert-19-12-2026-full` 16G, `concert-19-12-2026` 11G (кандидат), `concert-2026-12-12` 19G (не трогать), `lissa-day-041226` 1.8G, `rap-061226-*` ~1.2G (кандидаты) |
-| Recorder hotfix (delivered) | `feat/recorder-hotfix` @ `d1a2588` + фикс `6de3bc3` (от `2fa9068`) → **merge `5bec73a` — delivered:** FR-CAP-30 prealloc delta + tail release (reclaim best-effort); FR-CAP-31 channel lock + undo/redo под lock + `clearUndoHistory()`/`beginNewTransaction()`; ключ `Concert_ChannelLockedStatus` | **дельта-ревью `approve with comments` на `6de3bc3`** (блокеров/мажоров нет; Nit/Info + follow-up `setRoutingModel`/submix под lock); гейт 2 на `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; локально Mac fast-set 3/3, unit prealloc/guard 5/183, channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921, `--i18n` OK, `add_test=12`; **dmg/установка новой сборки — pending devops**; §5.4y; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §6 |
-| Спека | `STUDIO_SPEC.md` **1.19.0** (FR-CAP-29 retake + FR-MX-10 сворачивание Inputs/Tracks — **delivered** merge `061a89e`, гейт 2 на `be13c87` 12/12; ранее 1.18.0: FR-CAP-28/FR-MX-9/FR-MET-1 delivered `4f71621`, FR-MM-17/D34 backlog, P3-3/P3-4 UI delivered `76cbf02`) |
+| Recorder hotfix (delivered) | `feat/recorder-hotfix` @ `d1a2588` + фикс `6de3bc3` (от `2fa9068`) → **merge `5bec73a` — delivered:** FR-CAP-30 prealloc delta + tail release (reclaim best-effort); FR-CAP-31 channel lock + undo/redo под lock + `clearUndoHistory()`/`beginNewTransaction()`; ключ `Concert_ChannelLockedStatus` | **дельта-ревью `approve with comments` на `6de3bc3`** (блокеров/мажоров нет; Nit/Info + follow-up `setRoutingModel`/submix под lock); гейт 2 на `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; локально Mac fast-set 3/3, unit prealloc/guard 5/183, channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921, `--i18n` OK, `add_test=12`; **установлено devops 2026-12-20** (dmg `76a148de…`, бинарь `f1a69853…`, installed — awaiting owner acceptance; rollback `…20261220T185225Z/` = `061a89e`); §5.4y; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §6 |
+| Спека | `STUDIO_SPEC.md` **1.20.0** (FR-CAP-30 prealloc delta/tail reclaim + FR-CAP-31 concert channel lock — **delivered** merge `5bec73a`, гейт 2 на `6de3bc3` 12/12; ранее 1.19.0: FR-CAP-29 retake + FR-MX-10 сворачивание Inputs/Tracks — delivered merge `061a89e`; 1.18.0: FR-CAP-28/FR-MX-9/FR-MET-1 delivered `4f71621`, FR-MM-17/D34 backlog, P3-3/P3-4 UI delivered `76cbf02`) |
 | Старые откатные сборки | `$TMPDIR/raw-radio-studio-rollback/`: `…20261218T194343Z/` (P1), `…20261218T182325Z/` (P0.5), `…20261218T141128Z/` (P0), `…20261218T113710Z/` (C3), `…20261216T164449Z/` (C2), `…20261216T122905Z/` (C1), `…20261216T080322Z/`, `app-installed-bd916697/` |
 
 ## 2. Что доставлено
@@ -39,9 +39,9 @@
 | **P3-3/P3-4 UI** | `14d4f7c` + фикс `0f4b37d`, merge **`76cbf02`** (ветка `feat/p3-3-p3-4-ui`) | Copy/Paste settings/chain в FX (2-я строка, зона 124 px, кнопка `To track...` + меню), пикер `TrackPickDialog`/диалог `RegionApplyDialog` (top-level `DialogWindow`), меню региона Apply to same group/selected regions (источник — текущий микс), бейджи сцены через `SceneBadgeModel` (dirty через `hasUnsavedSceneEdits()`), предупреждения apply в статус, restored-бейдж `Marker_ScenesRestoredBadge`; +8 ключей EN/RU, −6 | **delivered** (P3 полностью закрыт; §5.4v); ревью: 1-й раунд `changes requested` (B1, M1–M8) → дельта `approve with comments` на `0f4b37d`; гейт 2 на `0f4b37d`: Release 12/12 `334.23 s` + ASan 12/12 `384.92 s`; локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; open follow-up'ы — §7.13 (M-A и др.); UX §8 синхронизирован; приёмка — `MANUAL_TEST_C4.md` §3a; **в установленной сборке** (P3 `76cbf02` + concert-prep `4f71621`; dmg `da877660…`, бинарь `1538df7d…`, installed — awaiting owner acceptance) |
 | **concert-prep** (delivered) | `d390741` + фикс `2caa5d0`, merge **`4f71621`** (ветка `feat/concert-prep` от `76cbf02`) | **Open** (FR-CAP-28: `[Open][Record][Cancel]`, подготовка без `session.record()`, статус `Main_ConcertSessionOpened`, старт транспортным Record; закрытие без записи → `status: planned`, cm DATA-04; `cm import` → `recording-planned`; тейк с 0 кадров → `failed`/`channel-error`), **фейдеры 0.1 дБ** (FR-MX-9: `FaderDragMath.h`, колесо 0.1 дБ / тачпад ×8 accumulate, тонкий drag 0.1 дБ/px, debounced save 400 мс на burst, `WheelSlider` в Inputs без jump-to-click, `makeup` не тронут), **моно-VU** (FR-MET-1: `MixerMeterModel::meterIsMono`, дефект закрыт) | **delivered** (merge `4f71621`; §5.4w); ревью `approve with comments` на `d390741` (Major deviceLost-idle + 2 minor) → **`approve` на `2caa5d0`**; гейт 2 на `2caa5d0`: Release 12/12 `341.26 s` + ASan 12/12 `390.72 s`; локально автор fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); открытые follow-up'ы — §7.14; **в установленной сборке** (dmg `da877660…`, бинарь `1538df7d…`, installed — awaiting owner acceptance); чек-лист `MANUAL_TEST_CONCERT_PREP.md` |
 | **concert-retake-collapse** | `be13c87`, merge **`061a89e`** (ветка `feat/concert-retake-collapse` от `f616862`) | Retake финализированного концертного тейка (FR-CAP-29: подтверждение `Start recording again?`/«Начать запись заново?», перезапись в той же папке, чужие файлы целы, предпроверки до удаления) + сворачивание Inputs/Tracks (FR-MX-10: шеврон, 30 px `collapsedPanelHeight`, `inputsPanelHeight()`, `ui.inputsCollapsed`, оба режима) | **delivered** (merge `061a89e`; §5.4x); ревью `approve with comments` на `be13c87` (блокеров нет); гейт 2 на `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`; локально fast-set 3/3, `--i18n` OK, `add_test=12`, integration на 105: `concert retake*` 2/89 + `Inputs/Tracks panel: manual collapse*` 1/13; **установлено devops 2026-12-19** — dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; open follow-up'ы — §7.15 / §5.4x |
-| **recorder-hotfix** (delivered) | `d1a2588` + фикс `6de3bc3`, **merge `5bec73a`** (ветка `feat/recorder-hotfix` от `2fa9068`) | FR-CAP-30 prealloc delta + tail release (reclaim best-effort); FR-CAP-31 channel lock + undo/redo под lock + `clearUndoHistory()`/`beginNewTransaction()`; ключ `Concert_ChannelLockedStatus` | **delivered** (merge `5bec73a`; §5.4y); дельта-ревью `approve with comments` на `6de3bc3` (блокеров/мажоров нет); гейт 2 на `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; Mac fast-set 3/3, unit prealloc/guard 5/183, channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921, `--i18n` OK, `add_test=12`; **dmg/установка новой сборки — pending devops**; open follow-up'ы — §7.16 / §5.4y |
+| **recorder-hotfix** (delivered) | `d1a2588` + фикс `6de3bc3`, **merge `5bec73a`** (ветка `feat/recorder-hotfix` от `2fa9068`) | FR-CAP-30 prealloc delta + tail release (reclaim best-effort); FR-CAP-31 channel lock + undo/redo под lock + `clearUndoHistory()`/`beginNewTransaction()`; ключ `Concert_ChannelLockedStatus` | **delivered** (merge `5bec73a`; §5.4y); дельта-ревью `approve with comments` на `6de3bc3` (блокеров/мажоров нет); гейт 2 на `6de3bc3`: Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`; Mac fast-set 3/3, unit prealloc/guard 5/183, channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921, `--i18n` OK, `add_test=12`; **установлено devops 2026-12-20** (dmg `76a148de…`, бинарь `f1a69853…`, installed — awaiting owner acceptance); open follow-up'ы — §7.16 / §5.4y |
 
-| **Установка P3 + concert-prep** (devops) | main `be80300` (код `4f71621`: P3 `76cbf02` + concert-prep `4f71621`) | dmg `da877660…` (14 921 825 B, mtime 2026-12-19 14:14:51 MSK, verify VALID), бинарь `1538df7d…` (32 201 984 B), `--version` 0.1.3, quarantine снят, GUI не запускался | **installed — awaiting owner acceptance**; rollback `…20261219T111459Z/` (бинарь `6d22210f…`, расхождение с ранее задокументированной `9ba8bdde…`); детали — `HANDOFF_MIX_MASTERING.md` §1 |
+| **Установка `5bec73a`** (devops, 2026-12-20) | main `5bec73a` (P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e` + recorder hotfix `5bec73a`) | dmg `76a148de…` (14 936 030 B, mtime 2026-12-20 21:52:15 MSK, verify VALID), бинарь `f1a69853…` (32 225 024 B, `--version` 0.1.3, quarantine снят), GUI не запускался | **installed — awaiting owner acceptance**; rollback `…20261220T185225Z/` (прежняя `061a89e`, `4ce12769…`); P3, concert-prep, retake/collapse и recorder hotfix dmg/install — DONE; детали — `HANDOFF_MIX_MASTERING.md` §1 |
 
 ## 3. Концерт-итог и очистка (2026-12-19)
 
@@ -74,29 +74,24 @@
 
 ## 4. Что осталось (очередь)
 
-1. **Devops: dmg из `main` (`5bec73a`: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse
-   `061a89e` + recorder hotfix `5bec73a`) и установка** (pending; фактические dmg/размер/mtime/
-   sha256/бинарь/rollback вписать отдельным docs-коммитом — не выдумывать; установленная пока
-   `061a89e`, dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance).
-   Hotfix доставлен: FR-CAP-30/31 (merge `5bec73a`; `d1a2588` + фикс `6de3bc3`, дельта-ревью
-   `approve with comments` на `6de3bc3`, блокеров/мажоров нет; гейт 2 на `6de3bc3` Release 12/12
-   `352.61 s` + ASan 12/12 `401.86 s`; open follow-up'ы: `setRoutingModel`/submix под lock,
-   reclaim `size→size+1→size` (APFS/Linux, Windows no-op), Mac integration limit).
-2. **Приёмка владельцем установленной сборки** (после devops — новая сборка `5bec73a`; пока
-   установленная `061a89e`: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e`;
-   dmg sha256 `134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a`, бинарь
-   `4ce12769…`, **installed — awaiting owner acceptance**, GUI не запускался):
+1. **Приёмка владельцем установленной сборки `5bec73a`** (P3 `76cbf02` + concert-prep `4f71621` +
+   retake/collapse `061a89e` + recorder hotfix `5bec73a`; dmg `76a148de…`, 14 936 030 B, mtime
+   2026-12-20 21:52:15 MSK; бинарь `f1a69853…`, 32 225 024 B, `--version` 0.1.3; **installed —
+   awaiting owner acceptance**, GUI не запускался; rollback `…20261220T185225Z/` = `4ce12769…`):
    `MANUAL_TEST_CONCERT_PREP.md` (base + §3a + §6 hotfix), `MANUAL_TEST_C4.md` (§3a P3-3/P3-4 UI),
    `MANUAL_TEST_P1.md` / `MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`.
-   Владелец ещё не принимал — не выдавать за принятое.
-3. **После приёмки — P2 автоматизация** (`PLAN_STUDIO_LEVEL.md` §3): pan-кривая треков,
+   Владелец ещё не принимал — не выдавать за принятое. dmg/install всех пакетов (P3, concert-prep,
+   retake/collapse, recorder hotfix) — DONE (devops 2026-12-20). Open follow-up'ы: hotfix
+   (`setRoutingModel`/submix под lock, reclaim `size→size+1→size`, Mac integration limit),
+   retake/collapse, concert-prep, P3-3/P3-4 UI — отдельной строкой ниже.
+2. **После приёмки — P2 автоматизация** (`PLAN_STUDIO_LEVEL.md` §3): pan-кривая треков,
    volume/pan мастера, linked-pair одна кривая, `read/touch/latch/write`, write-on-move,
    GUI-лейн (добавить/сдвинуть точку, Bézier, zoom/snap), поля рецепта v3 (согласовать схему
    при реализации), P2-2 — автоматизация параметров плагинов.
-4. **P4 — R6/A-B/живые метры + VST-набор** (`PLAN_STUDIO_LEVEL.md` §5): R6 follow-ups (`version`
+3. **P4 — R6/A-B/живые метры + VST-набор** (`PLAN_STUDIO_LEVEL.md` §5): R6 follow-ups (`version`
    в `masterChain`, фоновый замер, A/B, мастер-секция — часть уже в P3), declip/HPF/gate, VST-набор,
    brickwall-лимитер как отдельный пакет/решение.
-5. **P5 — backlog (решение владельца 2026-12-19): стерео-спред/ширина (Haas / doubler / widener)
+4. **P5 — backlog (решение владельца 2026-12-19): стерео-спред/ширина (Haas / doubler / widener)
    + внешние/свои плагины** (`PLAN_STUDIO_LEVEL.md` §5.5; FR-MM-17, D34, NG9/FR-MM-2 уточнены,
    FR-MM-15 расширена, ADR 0006 planned): универсально для любого источника — трек/инструмент,
    группа/шина, return, мастер; параметры amount/delay/decay/mono compatibility + моно-проверка;
@@ -104,15 +99,15 @@
    курируемого набора (кандидаты не утверждены без проверки лицензии/arm64/формата/state ≤ 2 MiB/
    моно-совместимости) + **свой** плагин отдельным плагин-проектом (свой репозиторий/лицензия),
    хостится как сторонний, **не бандлится** (NFR-L-5).
-6. **P0.5b** — перевод ошибок/сообщений движка `src/studio` (разблокирован после P1-2; в v1 EN).
-7. **Пакет R** — recorder prealloc-tail (`PLAN_STUDIO_LEVEL.md` §2a / `EPIC9_GAPS.md` §4.2 п. 20) —
+5. **P0.5b** — перевод ошибок/сообщений движка `src/studio` (разблокирован после P1-2; в v1 EN).
+6. **Пакет R** — recorder prealloc-tail (`PLAN_STUDIO_LEVEL.md` §2a / `EPIC9_GAPS.md` §4.2 п. 20) —
    перекрыт hotfix-пакетом (`5bec73a`); остаток — только ручной reclaim существующих сессий по
    решению владельца.
-8. **Агент** — Ollama/105, tool-calling модель (`MIXING_GUIDE.md` §4; очередь (g) в
+7. **Агент** — Ollama/105, tool-calling модель (`MIXING_GUIDE.md` §4; очередь (g) в
    `PLAN_MIX_GUI_AGENT.md` §5b).
-9. **Фикс macOS-раннера — после концерта отдельной строкой** (self-hosted CI/LaunchAgent; детали
+8. **Фикс macOS-раннера — после концерта отдельной строкой** (self-hosted CI/LaunchAgent; детали
    у оркестратора, не выдумывать).
-10. **Open follow-up'ы — отдельной строкой (не блокеры):**
+9. **Open follow-up'ы — отдельной строкой (не блокеры):**
     - **recorder hotfix** (`EPIC9_GAPS.md` §5.4y / `HANDOFF_MIX_MASTERING.md` §7.16):
       `setRoutingModel`/`RoutingPanel` submix под lock (REC-ячейки — аудит; diff-guard при
       функциональном REC); `reclaim` `size→size+1→size` (APFS/Linux ок, Windows no-op); полный
@@ -130,10 +125,10 @@
       settings-core/chain-planner, nit'ы; reorder треков / clip drag;
     - follow-up-миноры прошлых ревью: P1 — §7.10; FX-фикс — §7.11; P3 база — §7.12; P0/P0.5 —
       §7.8/§7.9; C1–C3 — `EPIC9_GAPS.md` §5.4m–§5.4o.
-11. **Зафиксировать расхождение rollback-бинаря:** прежняя установленная сборка (перед постановкой
+10. **Зафиксировать расхождение rollback-бинаря:** прежняя установленная сборка (перед постановкой
     P3+concert-prep) фактически имела бинарь `6d22210f…`, а не задокументированный `9ba8bdde…`
     (P1+FX-фикс, 2026-12-18); причина не разбиралась (не блокер).
-12. **Концерт `concert-2026-12-12`** (19G) и **`concert-19-12-2026-full`** — не трогать без
+11. **Концерт `concert-2026-12-12`** (19G) и **`concert-19-12-2026-full`** — не трогать без
     просьбы; `concert-19-12-2026` (11G), `lissa-day-041226` (1.8G), `rap-061226-*` (~1.2G) —
     кандидаты на доп. очистку только по решению владельца.
 
@@ -142,7 +137,7 @@
 - **Доки:** `docs/HANDOFF_MIX_MASTERING.md` (оперативный снимок + §11 стартовый промпт),
   `docs/EPIC9_GAPS.md` (статусы §5.4q–§5.4w + задачи R5/R6), `docs/PLAN_STUDIO_LEVEL.md` (план
   P0/P0.5/P1/P3/P2/P4/P5 + concert-prep §4.5), `docs/PLAN_MIX_GUI_AGENT.md` (§5a/§5b очередь),
-  `docs/STUDIO_SPEC.md` (1.18.0), `docs/USAGE_RU.md`/`USAGE.md` (§10/§12/§13/§17),
+  `docs/STUDIO_SPEC.md` (1.20.0), `docs/USAGE_RU.md`/`USAGE.md` (§10/§12/§13/§17),
   `docs/UX_FX_WINDOW.md` (§8 синхронизирован с кодом `0f4b37d`), `docs/MIXING_GUIDE.md` §11.1 (и §6.1 — стерео-ширина,
   planned), чек-листы `MANUAL_TEST_{C1_C2,C3,C4,FX_WINDOWS,I18N,P1,CONCERT_PREP}.md`,
   `docs/README.md`, этот файл.
@@ -168,7 +163,8 @@ frontend-dev / designer / docs-writer / code-reviewer / devops), гонять г
 статусы в доках и отдавать владельцу отчёт с фактами; сам не выдумывай числа и не трогай код
 вне выданных пакетов без решения владельца.
 
-Состояние на 2026-12-20: main HEAD 5bec73a (merge: recorder hotfix — prealloc delta, tail reclaim,
+Состояние на 2026-12-20: main HEAD 6aa933a (docs: record recorder hotfix delivery FR-CAP-30/31) +
+docs-коммит об установке (локальные, не запушены); код-HEAD 5bec73a (merge: recorder hotfix — prealloc delta, tail reclaim,
 concert channel lock (FR-CAP-30/31); ветка feat/recorder-hotfix @ d1a2588 + фикс 6de3bc3 от
 2fa9068; дельта-ревью approve with comments на 6de3bc3 — блокеров/мажоров нет, Nit/Info +
 follow-up setRoutingModel/submix под lock; гейт 2 на 6de3bc3: Release 12/12 352.61 s + ASan
@@ -178,11 +174,17 @@ retake/collapse (061a89e), recorder hotfix (5bec73a, FR-CAP-30/31 DELIVERED). С
 (delivery note в changelog). Локально/105: Mac fast-set 3/3, unit prealloc/guard 5/183,
 channel-lock 108/108, panel 29/29; Linux Release unit 227 / 83 921, `--i18n` OK, `add_test=12`;
 ранее concert-prep unit 219 / 83 231, integration concert Open*,concert recording* 8/172; P3-3/
-P3-4 UI unit 216 / 82 768, targeted 28/28 (1053). **Dmg/установка новой сборки `5bec73a` —
-pending devops** (установленная пока `061a89e`: P3 + concert-prep + retake/collapse; dmg
-134cceae…, бинарь 4ce12769…, 30.7M, installed — awaiting owner acceptance, GUI не запускался;
-rollback ...20261219T124659Z/ = бинарь 1538df7d...; инкрементальная мак-сборка 48 шагов,
-configure 7 s, build 11 s, total 19 s; dmg 14 932 721 B, mtime 2026-12-19 15:46:47 MSK).
+P3-4 UI unit 216 / 82 768, targeted 28/28 (1053). **Dmg/установка сборки `5bec73a` — DONE
+(devops, 2026-12-20):** dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — 14 936 030 B, mtime
+2026-12-20 21:52:15 MSK, sha256 76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3
+(`hdiutil verify` exit 0 VALID); бинарь 32 225 024 B, mtime 2026-12-20 21:52:08, sha256
+f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e (= сборка = внутри dmg =
+установленный), `--version` 0.1.3, quarantine снят, том отмонтирован, **GUI не запускался** —
+installed — awaiting owner acceptance. Сборка: scripts/local-macos-build.sh --jobs 4, configure 7 s,
+build 7 s (48 шагов, инкрементально), tests skipped, ccache 509/1003 (50.75 %), cache 0.7/5.0 GB.
+Rollback: $TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/
+(прежняя 061a89e, бинарь 4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15,
+32 224 704 B, mtime 2026-12-19 15:47:02; всего 12 бэкапов, старые не тронуты).
 
 **ИНЦИДЕНТ 2026-12-19 / 20 (`concert-19-12-2026`) — hotfix доставлен.** Запись 19:00:??–22:19:25
 (13 каналов); 20:42–20:48 остановлены 4 канала (`04_tom2` 1:45:38 + неиспользованные `06_mic`/
@@ -228,22 +230,22 @@ prealloc-хвоста проверен — хвоста нет (mix-work/reclaim
 Прочитай сначала: docs/HANDOFF_NEXT_SESSION.md (этот файл), docs/HANDOFF_MIX_MASTERING.md §1,
 §6.6, §7.7-§7.13, §11; docs/PLAN_STUDIO_LEVEL.md §4 (P3 статус и остаток), §4.5 (concert-prep),
 §5.5 (P5), §3 (P2), §5 (P4), §1.5 (P0.5b); docs/EPIC9_GAPS.md §5.4s-§5.4w и §5.5-§5.7;
-docs/STUDIO_SPEC.md (1.18.0) §3.9-3.13, §12; docs/DEVELOPMENT.md §1; docs/MANUAL_TEST_C4.md;
+docs/STUDIO_SPEC.md (1.20.0) §3.9-3.13, §12; docs/DEVELOPMENT.md §1; docs/MANUAL_TEST_C4.md;
 docs/USAGE_RU.md §10/§12/§17; docs/UX_FX_WINDOW.md §8.
 
-Первая команда: дождаться devops — dmg из main (`5bec73a`: P3 `76cbf02` + concert-prep `4f71621`
-+ retake/collapse `061a89e` + recorder hotfix `5bec73a`) и установка; вписать фактические
-dmg/размер/mtime/sha256/бинарь/rollback отдельным docs-коммитом (не выдумывать; установленная
-пока `061a89e`, dmg `134cceae...`, бинарь `4ce12769...`, installed — awaiting owner acceptance,
-GUI не запускался; rollback ...20261219T124659Z/ = бинарь `1538df7d...`). Затем приёмка
-владельцем установленной сборки по MANUAL_TEST_CONCERT_PREP.md (base + §3a + §6 hotfix),
-MANUAL_TEST_C4.md (§3a), MANUAL_TEST_P1.md / MANUAL_TEST_C3.md, MANUAL_TEST_I18N.md,
-MANUAL_TEST_FX_WINDOWS.md (владелец ещё не принимал — не выдавать за принятое). После приёмки:
-P2 → P4 → P5 → P0.5b → R → агент; фикс macOS-раннера — после концерта отдельной строкой;
-открытые follow-up'ы (setRoutingModel/submix под lock, reclaim size→size+1→size, Mac integration
-limit; retake/collapse, concert-prep, P3-3/P3-4 UI) — отдельной строкой; кандидаты на доп.
-очистку (concert-19-12-2026 11G, lissa-day-041226 1.8G, rap-061226-* ~1.2G) — только по
-решению владельца; concert-2026-12-12 и concert-19-12-2026-full не трогать.
+Первая команда: приёмка владельцем установленной сборки `5bec73a` (P3 `76cbf02` + concert-prep
+`4f71621` + retake/collapse `061a89e` + recorder hotfix `5bec73a`; dmg `76a148de...` 14 936 030 B,
+mtime 2026-12-20 21:52:15 MSK, hdiutil verify VALID; бинарь `f1a69853...` 32 225 024 B, `--version`
+0.1.3, quarantine снят, GUI не запускался — installed — awaiting owner acceptance; rollback
+`$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/` = прежняя
+`061a89e`, бинарь `4ce12769...`; dmg/install — DONE devops 2026-12-20) по MANUAL_TEST_CONCERT_PREP.md
+(base + §3a + §6 hotfix), MANUAL_TEST_C4.md (§3a), MANUAL_TEST_P1.md / MANUAL_TEST_C3.md,
+MANUAL_TEST_I18N.md, MANUAL_TEST_FX_WINDOWS.md (владелец ещё не принимал — не выдавать за
+принятое). После приёмки: P2 → P4 → P5 → P0.5b → R → агент; фикс macOS-раннера — после концерта
+отдельной строкой; открытые follow-up'ы (setRoutingModel/submix под lock, reclaim
+size→size+1→size, Mac integration limit; retake/collapse, concert-prep, P3-3/P3-4 UI) — отдельной
+строкой; кандидаты на доп. очистку (concert-19-12-2026 11G, lissa-day-041226 1.8G, rap-061226-*
+~1.2G) — только по решению владельца; concert-2026-12-12 и concert-19-12-2026-full не трогать.
 
 Процесс и гейты: П0/P0.5/P1/P3 — прецедент: план → реализация профильными агентами → ревью
 code-reviewer отдельным агентом (approve обязателен) → гейт 2 на Linux-105 (Release + ASan
