@@ -332,7 +332,6 @@ namespace rrs::detail
             case TextKey::Concert_MinLimitSuffix: return "   (лимит {n} мин)";
             case TextKey::Concert_RetakeTitle: return "Начать запись заново?";
             case TextKey::Concert_RetakeBody: return "Старые клипы будут перезаписаны.";
-            case TextKey::Concert_ChannelLocked: return "Каналы заблокированы на время концертной записи.";
             case TextKey::Concert_ChannelLockedStatus: return "Во время концертной записи все каналы пишутся до Stop; остановить отдельный канал нельзя - это обрежет остальные.";
             case TextKey::Plugin_BrowserTitle: return "Плагины";
             case TextKey::Plugin_AvailablePlugins: return "Доступные плагины";

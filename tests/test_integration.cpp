@@ -14470,6 +14470,11 @@ TEST_CASE ("concert recording: the channel lock refuses stopping or remapping ch
     REQUIRE (session.getConcertRecorder() != nullptr);
     CHECK (session.isConcertChannelLocked());
 
+    // FR-CAP-31: the plan's track setup was sealed/cleared — the deletion of the
+    // old tracks and creation of the concert rails is NOT an undoable user step.
+    CHECK_FALSE (session.canUndo());
+    CHECK_FALSE (session.canRedo());
+
     const auto lockedMessage = juce::String (Session::concertChannelLockedMessage());
     auto expectLocked = [&]
     {
@@ -14559,6 +14564,26 @@ TEST_CASE ("concert recording: the channel lock refuses stopping or remapping ch
     CHECK (session.setTrackPan (0, 0.25f));
     CHECK (session.setInputTrimDb (1, -2.0f, false, false));
     CHECK (session.addMarker (0.5));
+
+    // Undo/redo under the lock: refused without touching the stack (a real user
+    // step — the marker — is on it), the plan and the marker set stay intact.
+    {
+        CHECK (session.canUndo());
+        const auto modelBeforeUndo = session.getInputTrackModel();
+        const auto tracksBeforeUndo = session.getNumAudioTracks();
+        const auto markersBeforeUndo = session.getMarkers().size();
+        session.clearLastError();
+
+        CHECK_FALSE (session.undo());
+        expectLocked();
+        CHECK_FALSE (session.redo());
+        expectLocked();
+
+        CHECK (session.getInputTrackModel() == modelBeforeUndo);
+        CHECK (session.getNumAudioTracks() == tracksBeforeUndo);
+        CHECK (session.getMarkers().size() == markersBeforeUndo);
+    }
+
     {
         rrs::routing::Send mon;
         mon.receiver = rrs::routing::Receiver::MON;
@@ -14579,6 +14604,13 @@ TEST_CASE ("concert recording: the channel lock refuses stopping or remapping ch
     // --- rolling take: the lock still holds, and Stop is the way out ----------
     REQUIRE (waitForConcertReadyForTest (session, audio));
     REQUIRE (session.record());
+    CHECK (session.isRecording());
+
+    // Undo/redo while the take rolls: refused, the transport keeps recording.
+    CHECK_FALSE (session.undo());
+    expectLocked();
+    CHECK_FALSE (session.redo());
+    expectLocked();
     CHECK (session.isRecording());
 
     feedConcertTakeForTest (*player, audio, 0.25f, 40);
@@ -14615,6 +14647,31 @@ TEST_CASE ("concert recording: the channel lock refuses stopping or remapping ch
     REQUIRE (waitForConcertFinalizedForTest (session, audio));
     CHECK (session.hasConcertTake());
     CHECK_FALSE (session.isConcertChannelLocked());
+
+    // After finalize the lock is gone, but the setup deletion is not on the undo
+    // stack: undoing any remaining user step (the marker) never removes a plan
+    // track or changes the channel mapping.
+    {
+        const auto tracksBeforeUndo = session.getNumAudioTracks();
+        const auto modelBeforeUndo = session.getInputTrackModel();
+
+        if (session.canUndo())
+        {
+            REQUIRE (session.undo());
+            CHECK (session.getNumAudioTracks() == tracksBeforeUndo);
+
+            const auto& after = session.getInputTrackModel();
+            REQUIRE (after.getTracks().size() == modelBeforeUndo.getTracks().size());
+
+            for (size_t i = 0; i < after.getTracks().size(); ++i)
+                CHECK (after.getTracks()[i].inputHardware
+                       == modelBeforeUndo.getTracks()[i].inputHardware);
+        }
+        else
+        {
+            MESSAGE ("no user undo step remained after finalize");
+        }
+    }
 
     const auto record = juce::JSON::parse (root.getChildFile ("record.json").loadFileAsString());
     CHECK (record.getProperty ("status", juce::var()).toString() == "completed");

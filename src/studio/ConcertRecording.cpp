@@ -1897,21 +1897,31 @@ namespace rrs
             every block past EOF. The +1 byte is immediately truncated away and the
             original payload is untouched (verified on APFS: st_blocks returns to
             logical size, SHA-256 unchanged). On Linux the same grow/shrink drops
-            extents left by `fallocate(KEEP_SIZE)`. Best effort on platforms
-            without POSIX truncate. */
-        bool reclaimFilePrealloc (const juce::File& file, juce::String& error)
+            extents left by `fallocate(KEEP_SIZE)`.
+
+            Policy: BEST-EFFORT, fail-closed only on corruption risk. If the file
+            cannot be opened/measured or the first grow fails, its bytes are still
+            intact at the original logical size: return true and put a warning in
+            `message` (the channel is NOT failed). The only fatal case is when the
+            grow succeeded and the shrink-back failed on both attempts (the logical
+            size would stay `size + 1`): then message holds the error and false is
+            returned. Platforms without POSIX truncate are a silent no-op. */
+        bool reclaimFilePrealloc (const juce::File& file, juce::String& message)
         {
+            message.clear();
+
            #if RRS_POSIX_FALLOCATE
             if (! file.existsAsFile())
                 return true;    // nothing to reclaim (a missing file is handled by the caller)
 
-            const auto fd = ::open (file.getFullPathName().toRawUTF8(), O_RDWR);
+            const auto path = file.getFullPathName();
+            const auto fd = ::open (path.toRawUTF8(), O_RDWR);
 
             if (fd < 0)
             {
-                error = "Cannot open " + file.getFullPathName()
-                      + " to release the preallocated tail";
-                return false;
+                message = "Could not open " + path
+                        + " to release the preallocated tail; the file was left intact.";
+                return true;
             }
 
             struct stat info = {};
@@ -1919,27 +1929,50 @@ namespace rrs
             if (::fstat (fd, &info) != 0)
             {
                 ::close (fd);
-                error = "Cannot measure " + file.getFullPathName()
-                      + " to release the preallocated tail";
-                return false;
+                message = "Could not measure " + path
+                        + " to release the preallocated tail; the file was left intact.";
+                return true;
             }
 
             const auto size = (juce::int64) info.st_size;
-            bool ok = true;
 
-            if (size > 0)
-                ok = ::ftruncate (fd, (off_t) (size + 1)) == 0
-                  && ::ftruncate (fd, (off_t) size) == 0;
-            else
-                ok = ::ftruncate (fd, 0) == 0;
+            if (size <= 0)
+            {
+                ::ftruncate (fd, 0);
+                ::close (fd);
+                return true;
+            }
 
-            if (! ok)
-                error = "Cannot release the preallocated tail of " + file.getFullPathName();
+            if (::ftruncate (fd, (off_t) (size + 1)) != 0)
+            {
+                // The grow failed: logical size is untouched, keep the channel.
+                message = "Could not release the preallocated tail of " + path
+                        + "; the file was left at its logical size.";
+                ::close (fd);
+                return true;
+            }
+
+            if (::ftruncate (fd, (off_t) size) != 0)
+                ::ftruncate (fd, (off_t) size);     // second attempt
+
+            struct stat after = {};
+            const auto restored = (::fstat (fd, &after) == 0)
+                                      ? ((juce::int64) after.st_size == size)
+                                      : (file.getSize() == size);
 
             ::close (fd);
-            return ok;
+
+            if (! restored)
+            {
+                message = "Could not restore " + path
+                        + " after releasing the preallocated tail (logical size left at "
+                        + juce::String (size + 1) + " bytes).";
+                return false;
+            }
+
+            return true;
            #else
-            juce::ignoreUnused (file, error);
+            juce::ignoreUnused (file, message);
             return true;
            #endif
         }
@@ -2157,9 +2190,20 @@ namespace rrs
             // equals its payload (the shortest one, or every channel when lengths
             // match) may carry a preallocated tail. Release it unconditionally so
             // `st_blocks * 512 ≈ size` for every final `audiofiles/*.wav` and the
-            // hash pass sees only the payload.
-            if (! reclaimFilePrealloc (finalFile, error))
-                return false;
+            // hash pass sees only the payload. Best effort: a skipped reclaim is a
+            // session warning, never a failed channel.
+            {
+                juce::String reclaimMessage;
+
+                if (! reclaimFilePrealloc (finalFile, reclaimMessage))
+                {
+                    error = reclaimMessage;
+                    return false;
+                }
+
+                if (reclaimMessage.isNotEmpty())
+                    sessionWarnings.add (reclaimMessage);
+            }
 
             info = readWavInfo (finalFile);
 
@@ -2262,9 +2306,20 @@ namespace rrs
         }
 
         // The freshly written file has no preallocated tail, but reclaim anyway:
-        // the contract is identical for both finalisation paths (FR-CAP-30).
-        if (! reclaimFilePrealloc (finalFile, error))
-            return false;
+        // the contract is identical for both finalisation paths (FR-CAP-30). Same
+        // best-effort policy as above.
+        {
+            juce::String reclaimMessage;
+
+            if (! reclaimFilePrealloc (finalFile, reclaimMessage))
+            {
+                error = reclaimMessage;
+                return false;
+            }
+
+            if (reclaimMessage.isNotEmpty())
+                sessionWarnings.add (reclaimMessage);
+        }
 
         const auto info = readWavInfo (finalFile);
 

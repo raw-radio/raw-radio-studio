@@ -328,7 +328,6 @@
     X(Concert_MinLimitSuffix) \
     X(Concert_RetakeTitle) \
     X(Concert_RetakeBody) \
-    X(Concert_ChannelLocked) \
     X(Concert_ChannelLockedStatus) \
     X(Plugin_BrowserTitle) \
     X(Plugin_AvailablePlugins) \

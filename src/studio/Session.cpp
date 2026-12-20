@@ -8182,6 +8182,13 @@ namespace rrs
         // (FR-RTM-14). Runs after `adoptConcertInputModel`, so the model is in it.
         writeConcertRecordingNotes();
 
+        // FR-CAP-31: the plan's track setup is not a user edit. Seal and clear the
+        // setup transactions so Cmd+Z / Undo — even after finalize, when the channel
+        // lock is released — can never remove a concert rail (track index IS channel
+        // index) or break the plan's mapping. User edits made afterwards stay undoable.
+        edit->getUndoManager().clearUndoHistory();
+        edit->getUndoManager().beginNewTransaction();
+
         save();
         notifyChanged();
         return true;
@@ -10122,7 +10129,19 @@ namespace rrs
     //==============================================================================
     bool Session::undo()
     {
-        if (edit == nullptr || ! edit->getUndoManager().canUndo())
+        if (edit == nullptr)
+            return false;
+
+        // FR-CAP-31: undo/redo may remove a concert track (breaking track ->
+        // channel) or stop the transport mid-take (`undoOrRedo` stops playback).
+        // Refuse without touching the undo stack while the channel lock is active.
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
+
+        if (! edit->getUndoManager().canUndo())
             return false;
 
         // An undo under an open drag would pop a step the drag did not write: drop
@@ -10159,7 +10178,18 @@ namespace rrs
 
     bool Session::redo()
     {
-        if (edit == nullptr || ! edit->getUndoManager().canRedo())
+        if (edit == nullptr)
+            return false;
+
+        // FR-CAP-31: see undo(): never mutate the concert plan or the transport
+        // through the undo stack while the channel lock is active.
+        if (isConcertChannelLocked())
+        {
+            lastError = concertguard::channelLockedMessage;
+            return false;
+        }
+
+        if (! edit->getUndoManager().canRedo())
             return false;
 
         // See undo(): a redo under an open drag must not leave the gesture armed.

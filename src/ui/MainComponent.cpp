@@ -6803,7 +6803,12 @@ namespace rrs
             return false;
 
         if (! session.undo())
+        {
+            if (isConcertChannelLockRefusal (session))
+                showStatus (sessionRefusalText (session), true);
+
             return false;
+        }
 
         showStatus (tr (TextKey::Main_UndoDone));
         selectClip (-1, -1);
@@ -6820,7 +6825,12 @@ namespace rrs
             return false;
 
         if (! session.redo())
+        {
+            if (isConcertChannelLockRefusal (session))
+                showStatus (sessionRefusalText (session), true);
+
             return false;
+        }
 
         showStatus (tr (TextKey::Main_RedoDone));
         selectClip (-1, -1);

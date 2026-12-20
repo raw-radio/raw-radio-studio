@@ -96,7 +96,8 @@ namespace rrs::concertguard
         `writtenBytes` and that already has `reservedBytes` reserved.
 
         * The first call reserves `initialTargetBytes` (the take's known duration
-          or the 15-minute default), never more than `written + step`.
+          or the 15-minute default); only if the writer is already past that
+          target does it reserve `written + step` instead.
         * A growth top-up happens once the remaining headroom falls to
           `growthStepBytes / lowWaterDivisor` and tops the reservation up to
           `written + growthStepBytes`, so the tail stays bounded by one step
