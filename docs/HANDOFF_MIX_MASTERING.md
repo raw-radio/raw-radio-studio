@@ -1,6 +1,6 @@
 # HANDOFF — эпик 9: разметка концерта → сведение и мастеринг
 
-> Снимок на **2026-12-19 (вечер)** (после C1+C2+C3 «внешние плагины как встроенные», финального релиза
+> Снимок на **2026-12-20** (инцидент записи `concert-19-12-2026` 2026-12-19: prealloc-tail ~170 GiB на macOS + остановка 4/13 каналов → обрезка активных до 1:42:15; rescue-клоны и полная сессия `concert-19-12-2026-full` 10 ch 3:18:44 verify ok; очистка 96G→49G, 172 GiB free; **open hotfix рекордера — приоритет №1 до P2**; установленная сборка `061a89e`/`4ce12769…` без изменений; после C1+C2+C3 «внешние плагины как встроенные», финального релиза
 > 30 песен и его **итога** — релиз откопирован владельцем и удалён из `studio/Renders/`, очистка
 > ~65.5 GiB; **P0** — fit-or-hide FX/окна/persist сцен, **P0.5** — локализация EN/RU, **P1** —
 > MixRecipe v3/точные сцены/bypass/multi-clip/перенос, **FX-фикс** `0d6f930` — живые значения
@@ -37,11 +37,11 @@
 
 | Что | Значение |
 |-----|----------|
-| Ветка / HEAD кода | **`main` HEAD `061a89e`** (код; + docs-коммит о delivery+dmg/установке — локальный, не запушен) — `merge: concert retake confirmation and collapsible Inputs/Tracks panel` (`--no-ff --signoff`; ветка `feat/concert-retake-collapse` @ `be13c87`, от `f616862`; предшествующий код-HEAD `4f71621` — merge concert-prep; `f616862` — docs P3+concert-prep install). Ранее: `be80300`, `1a1a0df`, `76cbf02`, `77d15e5`, `4bc00dc`, `833cf2f`, `e12d9f2`, `c8c35b7`, `c877ab9`, `160867c`, `b6ed2b8`, `4a82e98`, `e354ccc`, `4969faf` [git] |
+| Ветка / HEAD кода | **`main` HEAD `3a4f261`** (`docs: record retake/collapse delivery, dmg and installation`; код-HEAD `main` **`061a89e`**; + текущий docs-коммит об инциденте — локальный, не запушен) — `merge: concert retake confirmation and collapsible Inputs/Tracks panel` (`--no-ff --signoff`; ветка `feat/concert-retake-collapse` @ `be13c87`, от `f616862`; предшествующий код-HEAD `4f71621` — merge concert-prep; `f616862` — docs P3+concert-prep install). Ранее: `be80300`, `1a1a0df`, `76cbf02`, `77d15e5`, `4bc00dc`, `833cf2f`, `e12d9f2`, `c8c35b7`, `c877ab9`, `160867c`, `b6ed2b8`, `4a82e98`, `e354ccc`, `4969faf` [git] |
 | P3.6a/b (delivered) | `feat/concert-retake-collapse` @ `be13c87` (от `f616862`) → **merge `061a89e`** в `main`: **retake** (FR-CAP-29 — Record/`R` после финализированного тейка → `Start recording again?`/«Начать запись заново?», `Old clips will be overwritten.`/«Старые клипы будут перезаписаны.»; OK → предпроверки до удаления (устройство/каналы, план, `checkFreeSpace`, `hasWriteAccess`), удаляются только `record.json`/`journal.jsonl`/плановые `audiofiles/NN_<role>.wav`/`audiofiles/.take/` (чужие файлы целы), `beginConcertRecording(storedRequest)` → Edit без клипов/курсор 0, общий `startConcertTakeWhenReady(false)`; `Open`/студийные — без диалога; hash-pass guard по `sessionId`) и **сворачивание Inputs/Tracks** (FR-MX-10 — шеврон, 30 px `collapsedPanelHeight`, `inputsPanelHeight()` в `InputTrackLayout.h`, `ui.inputsCollapsed`, оба режима). **Ревью `approve with comments` на `be13c87` (блокеров нет); гейт 2 на `be13c87`: Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`. DELIVERED**; open follow-up'ы — §7.15; локально: fast-set 3/3, `--i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2 passed/89 assertions, `Inputs/Tracks panel: manual collapse*` 1 passed/13 assertions. `EPIC9_GAPS.md` §5.4x [git + отчёт] |.
 
 | P3-3/P3-4 UI (delivered) | `feat/p3-3-p3-4-ui` (`14d4f7c` + фикс `0f4b37d`) → **merge `76cbf02`** в `main`: Copy/Paste settings/chain в FX (2-я строка, нижняя зона 124 px, отдельная кнопка `To track...` + меню, без шеврона `▾`), пикер `TrackPickDialog` и диалог `RegionApplyDialog` — модальные top-level `juce::DialogWindow`; меню региона Apply to same group / selected regions (источник — текущий микс, диалог/отчёт/одна undo); бейджи сцены через `SceneBadgeModel` (dirty через `hasUnsavedSceneEdits()` + fallback base-сравнение), предупреждения apply в статус, restored-бейдж `Marker_ScenesRestoredBadge`; +8 ключей EN/RU, −6. **Ревью:** 1-й раунд `changes requested` (B1 wrong-scope Clip/Master paste, M1–M8) → фикс `0f4b37d` → дельта **`approve with comments`** на `0f4b37d`. **Гейт 2 на `0f4b37d`:** Release **12/12** (`334.23 s`), ASan **12/12** (`384.92 s`). Follow-up'ы (M-A пустая цепь-очистка и др.) — **open** (§7.13); `docs/UX_FX_WINDOW.md` §8 синхронизирован с кодом; ручная приёмка — `MANUAL_TEST_C4.md` §3a. `EPIC9_GAPS.md` §5.4v [git + отчёт] |
-| Следующий шаг / очередь (2026-12-19) | **Приёмка владельцем установленной сборки** (`061a89e`: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e`; dmg `134cceae…`, бинарь `4ce12769…`, **installed — awaiting owner acceptance**, GUI не запускался) по `MANUAL_TEST_CONCERT_PREP.md` (§3a + base), `MANUAL_TEST_C4.md` (§3a), `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`. После приёмки: **P2** → **P4** → **P5** (стерео-спред/ширина + внешние/свои плагины; D34/FR-MM-17/ADR 0006 planned) → **P0.5b** → пакет **R** → **агент**; **фикс macOS-раннера — после концерта отдельной строкой**; open follow-up'ы: P3-3/P3-4 UI (§7.13), concert-prep (§7.14), retake/collapse (§7.15) — отдельной строкой [git + отчёт] |
+| Следующий шаг / очередь (2026-12-20) | **1. Recorder reliability hotfix — prealloc delta (FR-CAP-30) + stopped-channel guard (FR-CAP-31), OPEN, приоритет №1 до P2** (`EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b; факты инцидента 2026-12-19). **2. Приёмка владельцем установленной сборки** (`061a89e`: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e`; dmg `134cceae…`, бинарь `4ce12769…`, **installed — awaiting owner acceptance**, GUI не запускался) по `MANUAL_TEST_CONCERT_PREP.md` (§3a + base + hotfix-регресс), `MANUAL_TEST_C4.md` §3a, `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`. **3.** P2 → P4 → P5 → P0.5b → пакет R → агент; **фикс macOS-раннера — после концерта отдельной строкой**; open follow-up'ы: P3-3/P3-4 UI (§7.13), concert-prep (§7.14), retake/collapse (§7.15), hotfix (§7.16) — отдельной строкой. **Кандидаты на доп. очистку** (по решению владельца): `concert-19-12-2026` (11G, обрезанная), `lissa-day-041226` (1.8G), `rap-*` (~1.2G) [git + отчёт] |
 | Пакеты 2026-12-15 | R6-рендер: `adb74ea`, `8ea9a25`; экспорт: `b06c660`, `f3ea9fb`; сцены: `be29fa0`, `b22a2af`; FX-панель: `dca0e55`, `3fd93f3` — §6.6, `EPIC9_GAPS.md` §5.4k. **Позже в тот же день:** live-сцены `58f0a49`, `ea6a72a` (merge `e354ccc`); fader trim `e368593`, `bec17cf` (merge `5ef016a`) — `EPIC9_GAPS.md` §5.4l [git] |
 | Пакет 2026-12-16 | **C1 пакета (a) «Внешние плагины как встроенные», часть 1/3** — `403a195` (feat), `a0f95d0`, `2ad48e3` (ревью-фиксы), merge `4a82e98`: MixRecipe v2 (`ordinal`/`state`), capture warnings, Session API external state трека/шин/мастера, `MixRecipeApply` фазы 1/2, pre-scan в CLI — §6.6, `EPIC9_GAPS.md` §5.4m [git] |
 | C2 пакета (a) (2026-12-16) | **C2 «Внешние плагины как встроенные», часть 2/3 — клип-плагины** — `4cad291` (feat), `189fded`, `5f0e029` (ревью-фиксы), `a70936e` (GCC-фикс тестового helper), `f413652` (UAF-фикс теста), merge `b6ed2b8`: Session API клип-плагинов (`AudioClipBase::pluginList`, лимит 5, адресация `clipId`), `clipPlugins[]` в MixRecipe v2, capture с `optional: true` и warnings, `MixRecipeApply` фазы 1/2 (точная симуляция capacity, `capacitySkip`), сцены/рендеры и pre-scan `main.cpp` — §6.6, `EPIC9_GAPS.md` §5.4n [git] |
@@ -1188,6 +1188,52 @@ apply-предупреждений в статус; reorder треков/clip dr
   владельцем → P2 → P4 → P5 → P0.5b → R → агент; фикс macOS-раннера — после концерта отдельной
   строкой; open follow-up'ы — отдельной строкой.
 
+### 7.16 2026-12-19 incident `concert-19-12-2026` — prealloc-tail, stopped-channel trim, rescue/full session, cleanup; **hotfix OPEN**
+
+- **Инструмент/сборка:** установленная сборка не менялась — `061a89e` (`4ce12769…`, dmg
+  `134cceae…`, installed — awaiting owner acceptance).
+- **Запись:** 19:00:??–22:19:25 (3:18:40–3:18:44), 13 каналов; в 20:42–20:48 владелец остановил
+  4 канала: `04_tom2` (1:45:38) и неиспользованные `06_mic`/`07_git`/`08_bass` (файлы ~−110/−110/
+  −92 dBFS, шумовой пол); 9 каналов (`01_bd,02_dro,03_tom1,05_tom3,09_aux_l,10_aux_r,11_hat_l,
+  12_hat_r,13_efir_mic`) писались до Stop.
+- **Баг prealloc (FR-CAP-30, open):** `ConcertRecorder::reserveFileSpace` (`ConcertRecording.cpp:305-340`)
+  + рост (`grown = reservedBytes + 300 s`, `:1207-1234`): macOS `fcntl(F_PREALLOCATE)` +
+  `F_PEOFPOSMODE` **добавляет `grown` поверх уже выделенного** → 13 каналов за ~2 ч накопили
+  ~**170 GiB** хвоста при ~13 GB данных; диск 330–390 MiB free, HUD `LOW DISK`. Временное
+  сдерживание оператора: `chmod 400` на `.take/*.wav` (блокирует `reserveFileSpace` open O_RDWR;
+  движок пишет через открытые fd) + удаление APFS-клонов/guarded space; после Stop `finalize`
+  освободил хвост (172 GiB free). Linux `fallocate(0, KEEP_SIZE, bytes)` не накапливает —
+  проверить/покрыть тестом.
+- **Остановка каналов (FR-CAP-31, open):** `finalize` выравнивает все каналы по самому короткому
+  (`minTotal`, `trimWavInPlace` in-place truncate; `ConcertRecording.cpp:2062-2100, 2240+`) →
+  официальная сессия `concert-19-12-2026` финализирована `status: completed`, 13 WAV ×
+  **1:42:15** (294 478 672 кадра, 883 436 016 B; `take.trimmed` 278 008 832 кадра = **1:36:32**
+  срезано с активных), `durationSec 6134.972`; `record.json`/`journal.jsonl`/`studio` сохранены
+  (Edit при закрытии сохранён).
+- **Rescue (APFS-клоны до Stop):** 9 активных каналов — 572 349 264 кадра = 11923.94 s =
+  **3:18:43.94** (~2.9 с короче max raw 572 487 504); `04_tom2` 304 254 800 (6338.64 s),
+  `06_mic` 294 541 136, `07_git` 294 478 672, `08_bass` 294 587 216.
+- **Полная сессия `~/concerts/concert-19-12-2026-full/`** (собрана `python-audio-dev`): 10 каналов
+  (`01_bd,02_dro,03_tom1,04_tom2` [304 254 800 + 268 094 464 нуля тишины до 572 349 264; до
+  границы байт-в-байт], `05_tom3,06_aux_l,07_aux_r,08_hat_l,09_hat_r,10_efir_mic`), все WAV
+  mono/48k/24-bit 572 349 264 кадра (1 717 048 576 B, dataOffset 784); `record.json` v3
+  `completed` (новый sessionId, slug `concert-19-12-2026-full`, `files[]` sha256, `clips[]` 10,
+  `durationSec 11923.943`), `degradedReason: null`; headless `--open-project
+  ~/concerts/concert-19-12-2026-full --verify` → exit 0, `ok: true`, tracks 10, clips 10/10
+  resolved, 1 warning (bare recording root). Оригиналы `concert-19-12-2026` и
+  `concert-2026-12-12` не менялись (sha/mtime). `efir_mic` оставлен как канал (почти тишина;
+  решение владельца — оставлен).
+- **Очистка (2026-12-20):** удалены `_rescue_concert-19-12-2026-{2056,final-221922,live,live.new}`,
+  `.DS_Store` в `concerts`, temp guard/watcher-скрипты, старые `$TMPDIR` probe-out/`r5-stem*`/
+  `r6-pg-stems`/`raw-radio-studio`; освобождено ~4 GiB фактически (APFS-клоны делили экстенты);
+  `~/concerts` **96G → 49G**, free **172 GiB**. Осталось: `concert-19-12-2026-full` 16G,
+  `concert-19-12-2026` 11G (кандидат на удаление после решения владельца),
+  `concert-2026-12-12` 19G (**не трогать**), `lissa-day-041226` 1.8G, `rap-061226-*` ~1.2G
+  (старые тесты, кандидаты), `_acceptance` 80K, `projects`, `.record-studio`, `studio`, `_trash`.
+- **Hotfix (open, приоритет №1 до P2):** `EPIC9_GAPS.md` §5.4y / §4.2 п. 20, `PLAN_STUDIO_LEVEL.md`
+  §2b, `STUDIO_SPEC.md` FR-CAP-30/FR-CAP-31 (open), `RECORDING_CONCERT_RUNBOOK.md` (уроки),
+  `MANUAL_TEST_CONCERT_PREP.md` (hotfix-регресс). НЕ выдавать за доставленное.
+
 ## 8. Сборка, гейты, установка
 
 ```bash
@@ -1347,41 +1393,33 @@ hdiutil detach /Volumes/raw-radio-studio && xattr -dr com.apple.quarantine /Appl
 ## 11. Стартовый промпт для следующей сессии (сведение/мастеринг)
 
 ```text
-Repo: raw-radio-studio, main HEAD 061a89e (merge concert retake confirmation and collapsible Inputs/Tracks panel; branch feat/concert-retake-collapse = be13c87 from f616862, review approve with comments on be13c87, gate 2 on be13c87 Release 12/12 350.12 s + ASan 12/12 397.84 s; code-HEAD before was 4f71621 merge concert-prep — concert session Open, 0.1 dB
-faders, mono input meters; branch feat/concert-prep = d390741 + fix 2caa5d0, review approve on
-2caa5d0, gate 2 on 2caa5d0 Release 12/12 341.26 s + ASan 12/12 390.72 s; local author fast-set
-3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, add_test=12,
-check_ui_ascii.py --i18n OK; reviewer integration `concert Open*` 4/4 (76 assertions). BOTH P3
-and concert-prep are in main: P3 base 4bc00dc + P3-3/P3-4 UI merge 76cbf02 (14d4f7c + 0f4b37d,
-approve with comments on 0f4b37d, gate 2 12/12 334.23 s / 384.92 s, author unit 216 / 82 768),
-concert-prep merge 4f71621 (d390741 + 2caa5d0). Spec 1.18.0 (FR-CAP-28 Open, FR-MX-9 faders
-0.1 dB, FR-MET-1 mono VU delivered 4f71621; FR-MM-17 stereo spread/width + own plugins backlog
-P5, D34, ADR 0006 planned). Dmg/install DONE (devops 2026-12-19): installed P3 76cbf02 +
-concert-prep 4f71621 — dmg sha256 da877660..., 14 921 825 B, mtime 2026-12-19 14:14:51 MSK;
-binary 1538df7d... 32 201 984 B, --version 0.1.3; installed — awaiting owner acceptance; rollback
-= prior installed build (actual binary 6d22210f..., not the documented 9ba8bdde...) at
-$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T111459Z/.
-DELIVERED (merge 061a89e): FR-CAP-29 concert retake (Record/R after a finalized take -> confirm
-Start recording again? / Old clips will be overwritten.; OK runs all preflights before deleting,
-removes only record.json, journal.jsonl, planned audiofiles/NN_<role>.wav, audiofiles/.take/
-keeping foreign files, rebuilds the session from the stored request, starts via shared
-startConcertTakeWhenReady(false); Open/studio unchanged; hash-pass guard by sessionId) and
-FR-MX-10 collapsible Inputs/Tracks panel (header chevron, 30 px header strip,
-inputsPanelHeight() in InputTrackLayout.h, ui.inputsCollapsed; studio+concert). Local: fast-set
-3/3, check_ui_ascii --i18n OK, add_test=12; targeted integration on 105: concert retake* 2 passed/
-89 assertions, Inputs/Tracks panel: manual collapse* 1 passed/13 assertions. Spec 1.19.0 (FR-CAP-29
-+ FR-MX-10 delivery note). Open follow-ups (review approve with comments on be13c87) in EPIC9_GAPS
-§5.4x / HANDOFF §7.15: startConcertTakeWhenReady lacks isRecording() guard, hash-pass sessionId
-TOCTOU, Session.h comment wording, addInputButton/addTrackButton explicit hide, test gaps
-(hash-pass guard, AlertWindow/requestRecord), nit Concert_RetakeBody, old-take markers in
-notes.json; disk-guard not integration-simulated, rare delete failure, real AlertWindow manual. Open follow-ups: P3-3/P3-4 UI
-(EPIC9_GAPS §5.4v / HANDOFF §7.13, M-A empty chain cleanup is Major) and concert-prep
-(EPIC9_GAPS §5.4w / HANDOFF §7.14: Enter/Esc in TextEditor, early transport Record before
-isConcertRecordingReady, makeup without wheel, concertTakeStartedMs/concertLimitMinutes nit,
-InputsTracksPanel destructor flush save) — separate line, not blockers. After devops dmg/install:
-P2 automation, P4 R6-A/B/live meters/VST set, P5 backlog (stereo spread/width Haas/doubler/
-widener universal for track/bus/master mono-safe + external/own plugins, D34, ADR 0006 planned),
-P0.5b, package R, agent.
+Repo: raw-radio-studio, main HEAD 3a4f261 (docs: record retake/collapse delivery, dmg and
+installation; code-HEAD main 061a89e merge concert retake confirmation and collapsible
+Inputs/Tracks panel; branch feat/concert-retake-collapse = be13c87, review approve with comments,
+gate 2 12/12 350.12 s / 397.84 s) + current docs commit (incident/hotfix plan). Installed build:
+061a89e — P3 (76cbf02) + concert-prep (4f71621) + retake/collapse (061a89e): dmg
+134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a (14 932 721 B, mtime 2026-12-19
+15:46:47 MSK), binary 4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15 (30.7M,
+--version 0.1.3), installed — awaiting owner acceptance (GUI not launched); rollback
+$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/ (prior
+P3+concert-prep binary 1538df7d...). Spec 1.19.0 (FR-CAP-29 + FR-MX-10 delivered; [Unreleased]
+adds FR-CAP-30 prealloc delta + FR-CAP-31 stopped-channel guard — OPEN next hotfix, not delivered).
+OPEN INCIDENT (2026-12-19/20, concert-19-12-2026, EPIC9_GAPS §5.4y / HANDOFF §7.16): prealloc
+growth on macOS (F_PREALLOCATE + F_PEOFPOSMODE adds grown over existing blocks) accumulated ~170 GiB
+tail for ~13 GB data (disk 330-390 MiB free; temp operator chmod 400 workaround; finalize released
+tail, 172 GiB free); stopping 4 of 13 channels at 20:42-20:48 made finalize() trim all channels to
+the shortest (13 WAV x 1:42:15, take.trimmed 278 008 832 frames = 1:36:32 cut from 9 active
+channels); rescue APFS clones preserved the 9 active channels (572 349 264 frames = 3:18:43.94);
+FULL SESSION built: ~/concerts/concert-19-12-2026-full/ — 10 channels (04_tom2 304 254 800 frames
++ 268 094 464 zeros; efir_mic kept), all WAV mono/48k/24-bit 572 349 264 frames, record.json v3
+completed, files[] sha256, clips[] 10, durationSec 11923.943; --open-project --verify exit 0,
+ok true, tracks 10, clips 10/10 resolved, 1 warning (bare recording root); originals unchanged.
+Cleanup 2026-12-20: rescue dirs/temp scripts/$TMPDIR probes deleted; ~/concerts 96G -> 49G, free
+172 GiB; remain concert-19-12-2026-full 16G, concert-19-12-2026 11G (candidate), concert-2026-12-12
+19G (DO NOT TOUCH), lissa-day-041226 1.8G, rap-061226-* ~1.2G (candidates), _acceptance 80K,
+projects, .record-studio, studio, _trash. Open hotfix (priority #1, before P2): FR-CAP-30 prealloc
+delta + st_blocks≈size tests (macOS + Linux verify) and FR-CAP-31 stopped-channel guard (forbid/
+confirm or explicit exclusion with equal lengths, cm contract). Plan: PLAN_STUDIO_LEVEL.md §2b.
 Where things are: ~/concerts/concert-2026-12-12 — 11 channels, 3:30:49; live studio =
 merged Edit (30 v3 exact scenes: Doob 1-8 + ВОЛЕРУМ/BLOOD 9-30; NB sends disabled; --verify ok,
 38 markers; session sha 4773caac..., notes sha 82246dc4...; studio 215M, audiofiles 19G,
@@ -1401,25 +1439,30 @@ P5 §5.5; then P2, P4, P0.5b); docs/PLAN_MIX_GUI_AGENT.md §5a/§5b; docs/MIXING
 (D26-D34); docs/DEVELOPMENT.md §1; docs/MANUAL_TEST_C4.md; docs/MANUAL_TEST_CONCERT_PREP.md;
 docs/MANUAL_TEST_FX_WINDOWS.md; docs/MANUAL_TEST_I18N.md; docs/MANUAL_TEST_P1.md;
 docs/MANUAL_TEST_C3.md.
-Queue: (1) OWNER ACCEPTANCE of the installed build (061a89e: P3 76cbf02 + concert-prep 4f71621
-+ retake/collapse 061a89e; dmg 134cceaebee7e52ce51127e9cef2589ec85eb8fa015c2bd6b2ff92d627f8ed9a,
-14 932 721 B, mtime 2026-12-19 15:46:47 MSK, hdiutil verify VALID; binary
-4ce127696a8cc159eef9c44df38624207122d74dd62e84d11422407386d0bb15, 30.7M, --version 0.1.3, GUI not
-launched — installed — awaiting owner acceptance; rollback
-$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261219T124659Z/ = prior
-installed P3+concert-prep binary 1538df7d...) per MANUAL_TEST_CONCERT_PREP.md (§3a retake/collapse
-+ base), MANUAL_TEST_C4.md (§3a P3-3/P3-4 UI), MANUAL_TEST_P1.md / MANUAL_TEST_C3.md,
-MANUAL_TEST_I18N.md, MANUAL_TEST_FX_WINDOWS.md; (2) after acceptance: P2 automation, P4
-R6-A/B/live meters/VST set, P5 backlog (stereo spread/width + external/own plugins, ADR 0006
-planned), P0.5b (translate engine messages, unblocked after P1-2), package R (recorder
-prealloc-tail), agent (MIXING_GUIDE §4, PLAN_MIX_GUI_AGENT §5b (g)); the macOS runner fix — after
-the concert as a separate line; (3) open follow-ups as a separate line: retake/collapse (§7.15 /
-EPIC9_GAPS §5.4x: startConcertTakeWhenReady isRecording() guard, hash-pass sessionId TOCTOU,
-Session.h comment wording, addInputButton/addTrackButton hide, test gaps, nit Concert_RetakeBody,
-old-take markers in notes.json; disk-guard not simulated, rare delete failure, real AlertWindow
-manual), concert-prep (§7.14 / §5.4w), P3-3/P3-4 UI (§7.13 / §5.4v, incl. M-A empty chain);
-residual minors §7.8-§7.12; C1-C3 minors (EPIC9_GAPS §5.4m-§5.4o). Do NOT touch the old
-concert/final session unless owner asks; do not re-open the CI question.
+Queue: (1) PRIORITY #1 — recorder reliability hotfix (OPEN): FR-CAP-30 prealloc delta
+(fcntl F_PREALLOCATE/F_PEOFPOSMODE on macOS must reserve only the delta; verify Linux fallocate
+KEEP_SIZE does not accumulate; unit/integration on delta arithmetic + headless record/finalise
+st_blocks check on both platforms + real tail measurement; reclaim manual per owner) and
+FR-CAP-31 stopped-channel guard (stopping a channel in a concert take must not silently trim
+active channels — forbid/confirm or explicit exclusion with warning, cm contract equal lengths;
+design to agree); process per DEVELOPMENT.md (review approve, gate 2 12/12, DCO merge), update
+STUDIO_SPEC statuses/changelog (delivery note + version bump only when delivered), EPIC9_GAPS
+§5.4y, HANDOFF §7.16, PLAN_STUDIO §2b/§7, README, MANUAL_TEST_CONCERT_PREP hotfix regression;
+(2) OWNER ACCEPTANCE of the installed build (061a89e: dmg 134cceae..., 14 932 721 B, mtime
+2026-12-19 15:46:47 MSK, hdiutil verify VALID; binary 4ce12769..., 30.7M, --version 0.1.3, GUI not
+launched — installed — awaiting owner acceptance; rollback ...20261219T124659Z/ = binary
+1538df7d...) per MANUAL_TEST_CONCERT_PREP.md (§3a retake/collapse + base + hotfix), MANUAL_TEST_C4.md
+(§3a P3-3/P3-4 UI), MANUAL_TEST_P1.md / MANUAL_TEST_C3.md, MANUAL_TEST_I18N.md,
+MANUAL_TEST_FX_WINDOWS.md; (3) after hotfix + acceptance: P2 automation, P4 R6-A/B/live meters/VST
+set, P5 backlog (stereo spread/width + external/own plugins, ADR 0006 planned), P0.5b (translate
+engine messages, unblocked after P1-2), package R (recorder prealloc-tail — now overlaps the
+hotfix), agent (MIXING_GUIDE §4, PLAN_MIX_GUI_AGENT §5b (g)); the macOS runner fix — after the
+concert as a separate line; optional cleanup candidates concert-19-12-2026 (11G), lissa-day-041226
+(1.8G), rap-061226-* (~1.2G) — only on the owner's decision; (4) open follow-ups as a separate
+line: retake/collapse (§7.15 / EPIC9_GAPS §5.4x), concert-prep (§7.14 / §5.4w), P3-3/P3-4 UI
+(§7.13 / §5.4v, incl. M-A empty chain); residual minors §7.8-§7.12; C1-C3 minors (EPIC9_GAPS
+§5.4m-§5.4o). Do NOT touch concert-2026-12-12 or rewrite concert-19-12-2026 without the owner;
+do not re-open the CI question.
 Note: the -13.5 LUFS / TP -1.0 target was reached for this concert with external AUPeakLimiter
 Pre-Gain in scenes + master compressor (engine true-peak hold-back alone was not enough). A
 standalone brickwall limiter remains a separate package/decision. Aftershock 04-08 dynamics were

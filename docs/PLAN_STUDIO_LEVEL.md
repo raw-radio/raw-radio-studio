@@ -6,7 +6,9 @@
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
 > FR-MM-17 / D34 — backlog P5.
-> **Дата:** 2026-12-19 (обновлено: **P3 полностью доставлен** — base `4bc00dc` + остаток P3-3/P3-4
+> **Дата:** 2026-12-20 (обновлено: инцидент `concert-19-12-2026` — **open hotfix рекордера
+> (prealloc delta + stopped-channel guard) — приоритет №1 до P2** (§2b); `concert-19-12-2026-full`
+> 10 ch 3:18:44 verify ok; остальное — как 2026-12-19: **P3 полностью доставлен** — base `4bc00dc` + остаток P3-3/P3-4
 > UI `76cbf02`; **concert-prep** доставлен `4f71621` (гейт 2 на `2caa5d0` 12/12) и установлен
 > devops — dmg `da877660…` / бинарь `1538df7d…`, `installed — awaiting owner acceptance`;
 > **concert-retake-collapse** — **доставлено** merge `061a89e` (`be13c87`; ревью `approve with
@@ -494,6 +496,65 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ---
 
+## 2b. Пакет Recorder reliability hotfix — prealloc delta + stopped-channel guard (**open; приоритет №1 после концерта, до P2**)
+
+> **Статус (2026-12-20): OPEN — не реализовано, не доставлено.** Триггер — инцидент записи
+> концерта `concert-19-12-2026` (2026-12-19): подробные факты — `EPIC9_GAPS.md` §5.4y,
+> `HANDOFF_MIX_MASTERING.md` §7.16, уроки — `RECORDING_CONCERT_RUNBOOK.md`. Требования
+> `STUDIO_SPEC.md` (open, без бампа версии до доставки): **FR-CAP-30** (prealloc-рост выделяет
+> только **дельту**; хвост освобождается при финализации/реклайме) и **FR-CAP-31** (остановка
+> отдельного канала в концертном тейке не должна молча обрезать остальные: запрет/подтверждение
+> либо явное исключение канала с предупреждением и равными длинами; контракт `cm` согласовать).
+> Установленная сборка не меняется (`061a89e`, dmg `134cceae…`, бинарь `4ce12769…`, awaiting
+> owner acceptance). **Приоритет:** после очистки/инцидента — **hotfix №1 до P2**.
+
+### Проблема/фикс 1 — prealloc delta (FR-CAP-30)
+
+- **Факт (root cause):** `ConcertRecorder::reserveFileSpace` (`src/studio/ConcertRecording.cpp:305-340`)
+  + growth path (`grown = reservedBytes + 300 s`, `:1207-1234`): на macOS `fcntl(F_PREALLOCATE)`
+  + `F_PEOFPOSMODE` **добавляет `grown` поверх уже выделенного** (а не дельту) → 13 каналов за
+  ~2 ч накопили ~**170 GiB** хвоста при ~13 GB данных; диск 330–390 MiB free (`LOW DISK`). Временный
+  обход оператора: `chmod 400` на `.take/*.wav` (блокирует `reserveFileSpace` open O_RDWR; движок
+  пишет через открытые fd) + удаление APFS-клонов; после Stop `finalize` освободил хвост (172 GiB).
+  На Linux `fallocate(0, KEEP_SIZE, bytes)` не накапливает — **проверить и покрыть тестом**.
+- **Фикс:** `reserveFileSpace` при росте выделяет только дельту (`grown − reserved`), не добавляя
+  `grown` повторно; проверить поведение `F_PREALLOCATE` на macOS и `fallocate` на Linux; хвост
+  освобождается при финализации (обновить условие/релиз: `st_blocks × 512 ≈ size`, `du ≈ size`),
+  обе ветки финализации (single-segment rename, multi-segment assembly); заодно актуализировать
+  комментарий `FR-FILE-08`.
+- **Тесты/замеры:** unit — арифметика дельты (`reserved`/`grown`); integration — headless
+  record/finalise + проверка `st_blocks × 512 ≈ size` (macOS и Linux; пометка `[прогон]`);
+  реальный замер хвоста на длинной сессии; опциональный ручной reclaim существующих сессий —
+  только по явному указанию владельца (не автоматика).
+
+### Проблема/фикс 2 — stopped-channel guard (FR-CAP-31)
+
+- **Факт:** `finalize()` выравнивает все каналы по самому короткому (`minTotal`,
+  `trimWavInPlace` in-place truncate; `ConcertRecording.cpp:2062-2100, 2240+`). Остановили 4 из 13
+  каналов в 20:42–20:48 → официальная сессия `concert-19-12-2026` стала 13 WAV × 1:42:15 (срез
+  `take.trimmed` 278 008 832 кадра = 1:36:32 с активных 9 каналов); полные активные каналы
+  сохранены rescue-клонами APFS (3:18:43.94) и собраны в новую сессию `concert-19-12-2026-full`
+  (10 каналов, verify ok).
+- **Фикс (дизайн согласовать):** остановка канала в концертном тейке — либо **запрет/явное
+  подтверждение** (с пояснением последствий для общего контракта равных длин), либо **явное
+  исключение** остановленного канала из сессии (с записью warning) при сохранении полных длин
+  остальных; молчаливая обрезка активных каналов запрещена. Согласовать с `cm` (равные длины,
+  `record.json`/`status`).
+- **Тесты:** unit/integration — остановка/исключение канала не урезает остальные; `cm`-контракт
+  (`verify`) на результате; ручной чек-лист регресса — `MANUAL_TEST_CONCERT_PREP.md` (hotfix).
+
+### Приёмка и гейты
+
+- Процесс общий: ревью `code-reviewer` (`approve` обязателен) → гейт 2 на Linux-боксе (Release
+  + ASan `ctest` 12/12) → локальный fast-set → опциональный CI → мерж DCO → docs-обновление
+  (`EPIC9_GAPS.md` §5.4y, `HANDOFF*`, `STUDIO_SPEC.md` delivery note/bump, `USAGE*`, `README.md`).
+- **Очередь:** очистка/инцидент (2026-12-20) → **hotfix рекордера (prealloc delta +
+  stopped-channel guard)** → приёмка установленной сборки владельцем → P2 → P4 → P5 → P0.5b →
+  пакет R → агент; фикс macOS-раннера — после концерта отдельной строкой; кандидаты на
+  доп. очистку (`concert-19-12-2026`, `lissa-day-041226`, `rap-*`) — по решению владельца.
+
+---
+
 ## 3. Пакет P2 — автоматизация (базовый план)
 
 - **P2-1 (FR-AUT-1/3/4/5/6/7):** pan-кривая треков, volume/pan мастер-а, linked-pair одна кривая;
@@ -899,6 +960,8 @@ mono-safe).
 | Стерео-спред/ширина: универсальный Haas/doubler/widener (трек/шина/мастер, mono-safe); внешний плагин + свой отдельный плагин-проект; FR-MM-17, D34 | **P5** (backlog, внешние + свои плагины) |
 | Retake финализированного концертного тейка («Начать запись заново?», та же папка, чужие файлы целы) | **concert-retake-collapse** (доставлено `061a89e`; FR-CAP-29) |
 | Сворачивание панели Inputs/Tracks (шеврон, 30 px, `ui.inputsCollapsed`) | **concert-retake-collapse** (доставлено `061a89e`; FR-MX-10) |
+| Recorder prealloc delta (хвост не накапливается, выделяется дельта) | **Recorder reliability hotfix** (§2b, open; FR-CAP-30) |
+| Stopped-channel guard в концертном тейке (не обрезать активные каналы) | **Recorder reliability hotfix** (§2b, open; FR-CAP-31) |
 
 ## 7. Дорожная карта, зависимости, приоритеты
 
@@ -919,6 +982,7 @@ mono-safe).
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |
 | 8.5 | **concert-prep**: Open (FR-CAP-28), фейдеры 0.1 дБ (FR-MX-9), моно-VU (FR-MET-1) | **P1** (вечер 2026-12-19 — новый концерт) | `main` `76cbf02` (P3 полностью закрыт) | M | **доставлено merge `4f71621`** (`d390741` + фикс `2caa5d0`, `approve` на `2caa5d0`); гейт 2 на `2caa5d0`: Release 12/12 (`341.26 s`) + ASan 12/12 (`390.72 s`); локально fast-set 3/3, unit 219 / 83 231, integration `concert Open*,concert recording*` 8/172, `add_test`=12; ревьюер `concert Open*` 4/4 (76); **установлено devops (2026-12-19):** dmg `da877660…` (14 921 825 B), бинарь `1538df7d…` (32 201 984 B), `installed — awaiting owner acceptance` (GUI не запускался); rollback `…20261219T111459Z/` (бинарь `6d22210f…`, расхождение с ранее задокументированной `9ba8bdde…`); чек-лист `MANUAL_TEST_CONCERT_PREP.md`; open follow-up'ы — `EPIC9_GAPS.md` §5.4w |
 | 8.6 | **concert-retake-collapse**: retake финализированного тейка (FR-CAP-29), сворачивание Inputs/Tracks (FR-MX-10) | **P1** (концерт 2026-12-19 вечера) | `main` `061a89e` (ветка `be13c87` от `f616862`) | M | **доставлено merge `061a89e`** (ревью `approve with comments` на `be13c87`, блокеров нет); гейт 2 на `be13c87`: Release 12/12 (`350.12 s`) + ASan 12/12 (`397.84 s`); локально fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test=12`; integration на 105: `concert retake*` 2/89, `Inputs/Tracks panel: manual collapse*` 1/13; **dmg/установка — DONE (devops 2026-12-19):** dmg `134cceae…`, бинарь `4ce12769…`, installed — awaiting owner acceptance; чек-лист `MANUAL_TEST_CONCERT_PREP.md` §3a; open follow-ups — `EPIC9_GAPS.md` §5.4x |
+| 1 | **Recorder reliability hotfix**: prealloc delta (FR-CAP-30) + stopped-channel guard (FR-CAP-31) | **P0** (после концерта 19–20.12.2026, **до P2**) | main `3a4f261` (инцидент 2026-12-19) | M | **open / next hotfix** — не начато; факты — `EPIC9_GAPS.md` §5.4y, план — §2b; приёмка — `MANUAL_TEST_CONCERT_PREP.md` (hotfix) |
 | 9 | **P5** стерео-спред/ширина (Haas/doubler/widener) + внешние/свои плагины | backlog | P3-1/P3-2 (есть), P2-2 (пер-секционно — позже), FR-MM-15 | L/XL | **backlog**, решение владельца 2026-12-19 (D34, FR-MM-17, NG9 уточнён, ADR 0006 planned) — после основных работ |
 
 **Релизная нарезка (предложение):** 0.1.4 — P0-1 (+P0-2/P0-3); P0.5 (EN/RU) — отдельный малый

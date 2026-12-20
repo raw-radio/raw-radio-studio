@@ -400,7 +400,10 @@ recording*` 8/172; follow-up'ы — `EPIC9_GAPS.md` §5.4w; **установле
 **доставлено merge `061a89e`**: `feat/concert-retake-collapse` @ `be13c87` — FR-CAP-29 retake +
 FR-MX-10 сворачивание Inputs/Tracks (`PLAN_STUDIO_LEVEL.md` §4.6; ревью `approve with comments`,
 гейт 2 на `be13c87` 12/12; **установлено devops 2026-12-19**: dmg `134cceae…`, бинарь `4ce12769…`,
-`installed — awaiting owner acceptance`); затем P2–P4, **P5** (стерео-спред/ширина
+`installed — awaiting owner acceptance`); **2026-12-20 — OPEN recorder reliability hotfix
+(приоритет №1 до P2):** FR-CAP-30 prealloc delta + FR-CAP-31 stopped-channel guard (инцидент
+`concert-19-12-2026`; `PLAN_STUDIO_LEVEL.md` §2b, `EPIC9_GAPS.md` §5.4y; полная сессия
+`concert-19-12-2026-full` 10 ch 3:18:44 verify ok); затем P2–P4, **P5** (стерео-спред/ширина
 + внешние/свои плагины, backlog; §5.5) и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md);
 компактный handoff — `HANDOFF_NEXT_SESSION.md`.
 

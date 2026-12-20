@@ -95,7 +95,10 @@ licensing/corresponding-source section).
   (`§4.6`); **установлено devops 2026-12-19** (dmg `134cceae…`, бинарь `4ce12769…`, awaiting
   owner acceptance); далее после приёмки P2–P4; P0.5b после P1-2 разблокирован. Спека **1.19.0**:
   FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-CAP-29, FR-MX-10 — delivered (`061a89e`);
-  FR-MM-17, D34 — backlog P5.
+  FR-MM-17, D34 — backlog P5; **`[Unreleased]` — FR-CAP-30 (prealloc delta) + FR-CAP-31
+  (stopped-channel guard) — OPEN, next hotfix (приоритет №1 до P2; инцидент 2026-12-19
+  `concert-19-12-2026` — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b; полная сессия
+  `~/concerts/concert-19-12-2026-full/` 10 ch 3:18:44 verify ok).**
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

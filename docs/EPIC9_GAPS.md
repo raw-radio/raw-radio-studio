@@ -648,6 +648,18 @@ These are deliberate/deferred, not defects to be re-discovered.
       logical bytes** before and after, replace atomically (temp → rename), run `cm-record verify`
       before and after; `audiofiles/` stays read-only for the studio and the mix — the reclaim is a
       manual operator action.
+    - **2026-12-19 incident update (`concert-19-12-2026`, §5.4y):** the prealloc tail was seen
+      live — the **growth path** (`grown = reservedBytes + 300 s`, `ConcertRecording.cpp:1207-1234`)
+      calls macOS `fcntl(F_PREALLOCATE)` + `F_PEOFPOSMODE`, which **adds `grown` on top of the
+      already allocated blocks** rather than reserving only the delta → 13 channels accumulated
+      ~**170 GiB** of tail over ~2 h for ~13 GB of data and filled the disk to 330–390 MiB free
+      (`LOW DISK`). A temporary operator workaround (`chmod 400` on `.take/*.wav`, so
+      `reserveFileSpace` could not re-open them while the engine kept writing through open fds)
+      got the take to Stop; `finalize` then released the tail (172 GiB free). On Linux
+      `fallocate(0, KEEP_SIZE, bytes)` does not accumulate (to verify). **The hotfix must reserve
+      the delta** (`reserveFileSpace` growth) and release the tail at finalisation; it is now the
+      **next priority (recorder reliability, before P2)** — requirements **FR-CAP-30** (prealloc
+      delta) and **FR-CAP-31** (stopped-channel guard, see §5.4y) — `PLAN_STUDIO_LEVEL.md` §2b.
     - **Until the fix:** plan disk space by `du` / allocated blocks, not by `record.json` sizes
       (`HANDOFF_MIX_MASTERING.md` §3, §7.4).
 
@@ -667,7 +679,8 @@ Task IDs are the plan's (`PLAN_MIX_MASTERING.md` §3); requirement IDs point at 
 | R2-9 (remainder) — presets as JSON, importable/exportable | FR-CAP-18 | **partial** — three built-in role presets |
 | R2-15 — Soak A (2 h × 18) + Soak B (3 h × 32) + `kill -9` drill | NFR-CAP-1, NFR-CAP-2, NFR-CAP-5 | **not run** ([`RECORDING_SOAK.md`](RECORDING_SOAK.md)) |
 | R2-16 — RF64 ≥ 9 h drill (outside the gate) | FR-CAP-7/8 | **not run** |
-| **Recorder prealloc tail release** (plan, 2026-12-15) — finalisation must leave allocated blocks ≈ logical size (no reserved tail past EOF) | — (**ID not assigned** — assign with the spec text) | **open — plan only** (§4.2 п. 20; `PLAN_MIX_GUI_AGENT.md` §2a); repro on `concert-2026-12-12`: **97.51 GB allocated / 20.04 GB logical**, five files ≈ 9.4–9.8× |
+| **Recorder prealloc tail release / delta fix** (plan 2026-12-15; incident 2026-12-19) | **FR-CAP-30** | **open — next hotfix (before P2)**: growth path reserved `grown` over the existing blocks on macOS (`F_PREALLOCATE`/`F_PEOFPOSMODE`) → ~170 GiB tail for ~13 GB on `concert-19-12-2026`; Linux non-accumulation to verify; fix + tests + reclaim (§4.2 п. 20, §5.4y) |
+| **Stopped-channel guard** (incident 2026-12-19) | **FR-CAP-31** | **open — next hotfix (before P2)**: stopping 4 of 13 channels mid-take made `finalize()` trim the 9 active channels to the shortest (1:36:32 cut); either forbid/confirm or explicitly exclude the channel with a warning, `cm` contract aligned (§5.4y; `PLAN_STUDIO_LEVEL.md` §2b) |
 | R2-17 — switch gate + dual-path runbook + sign-off (D31) | NFR-CAP-1…5, ADR 0005 | open — gate **not passed**, live concerts stay on `cm-record` |
 | R2-18/R2-19 — full journal parity, crash-injection matrix (R2-B) | FR-CAP-12 | open, **conditional** — needs an owner decision on journal volume |
 
@@ -2322,6 +2335,76 @@ duplicated logic in `planPlugin`; all documented here.
   (`MANUAL_TEST_FX_WINDOWS.md`) → **P2** → **P4** → **P5** → **P0.5b** → пакет **R** → **агент**;
   **фикс macOS-раннера — после концерта отдельной строкой**; open follow-ups above — отдельной
   строкой.
+
+### 5.4y 2026-12-19 `concert-19-12-2026` incident — prealloc-tail over-reservation, stopped-channel trim, rescue & full session, cleanup — **open (next hotfix before P2)**
+
+> **Status (2026-12-20): incident recorded; the recorder hotfix is OPEN (next priority — record
+> reliability, before P2; not delivered).** Requirements **FR-CAP-30** (prealloc growth reserves
+> the delta, tail released) and **FR-CAP-31** (stopped-channel guard) added to `STUDIO_SPEC.md`
+> (open). Plan — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §2b; runbook lessons —
+> [`RECORDING_CONCERT_RUNBOOK.md`](RECORDING_CONCERT_RUNBOOK.md). Installed build unchanged
+> (`061a89e`, dmg `134cceae…`, binary `4ce12769…`, installed — awaiting owner acceptance).
+
+**Facts of the recording (2026-12-19, `concert-19-12-2026`):**
+- Recording ran **19:00:?? – 22:19:25** (wall ~3:18:40–3:18:44), **13 channels**.
+- At **20:42–20:48** the owner stopped 4 channels: `04_tom2` was in use (1:45:38); `06_mic`,
+  `07_git`, `08_bass` were planned but unused (files ≈ −110 / −110 / −92 dBFS — noise floor).
+  The other 9 channels (`01_bd, 02_dro, 03_tom1, 05_tom3, 09_aux_l, 10_aux_r, 11_hat_l,
+  12_hat_r, 13_efir_mic`) kept writing until Stop.
+- **Prealloc bug:** `ConcertRecorder::reserveFileSpace` (`ConcertRecording.cpp:305-340`) with the
+  growth path (`grown = reservedBytes + 300 s`, `:1207-1234`) on macOS uses
+  `fcntl(F_PREALLOCATE)` + `F_PEOFPOSMODE`, which **adds `grown` on top of the already allocated
+  space** instead of the delta → with 13 channels over ~2 h ~**170 GiB** of tail accumulated for
+  ~**13 GB** of data; the disk filled to **330–390 MiB free**, HUD `LOW DISK`. Operator mitigation:
+  `chmod 400` on `.take/*.wav` (blocks `reserveFileSpace` re-open O_RDWR; the engine keeps writing
+  through its already-open fd) + deleting APFS clones / guarded space. After Stop `finalize()`
+  released the tail (**172 GiB free**). On Linux `fallocate(0, KEEP_SIZE, bytes)` does not
+  accumulate (to verify/cover by a test).
+- **Stopped channels in a concert take:** `finalize()` equalises every channel to the shortest
+  (`minTotal`, `trimWavInPlace` in-place truncate; `ConcertRecording.cpp:2062-2100, 2240+`). The
+  official session `concert-19-12-2026` finalised **`status: completed`**, 13 WAV × **1:42:15**
+  (294 478 672 frames, 883 436 016 B; `take.trimmed` 278 008 832 frames = **1:36:32** cut from the
+  active channels), `durationSec 6134.972`; `record.json` / `journal.jsonl` / `studio` kept (Edit
+  saved at close).
+- **Rescue (APFS clones)** taken before Stop preserved the 9 active channels in full:
+  572 349 264 frames = 11923.94 s = **3:18:43.94** (~2.9 s shorter than max raw 572 487 504);
+  `04_tom2` 304 254 800 (6338.64 s), `06_mic` 294 541 136, `07_git` 294 478 672, `08_bass`
+  294 587 216.
+- **Full session built** `~/concerts/concert-19-12-2026-full/` (`python-audio-dev`): 10 channels
+  (`01_bd, 02_dro, 03_tom1, 04_tom2` [304 254 800 frames + 268 094 464 zeros to 572 349 264, byte
+  exact to the boundary], `05_tom3, 06_aux_l, 07_aux_r, 08_hat_l, 09_hat_r, 10_efir_mic`), every
+  WAV mono / 48 kHz / 24-bit, **572 349 264 frames** (1 717 048 576 B, dataOffset 784);
+  `record.json` v3 `completed` (new sessionId, slug `concert-19-12-2026-full`, `files[]` sha256,
+  `clips[]` 10, `durationSec 11923.943`, `degradedReason: null`); headless
+  `--open-project ~/concerts/concert-19-12-2026-full --verify` → exit 0, `ok: true`, tracks 10,
+  clips 10/10 resolved, 1 warning (bare recording root). The originals `concert-19-12-2026` and
+  `concert-2026-12-12` were not modified (sha/mtime). Note: `efir_mic` is kept as a channel
+  (near-silence in samples; owner decision — kept).
+- **Cleanup (2026-12-20):** deleted `_rescue_concert-19-12-2026-{2056,final-221922,live,live.new}`,
+  `.DS_Store` in `concerts`, temp guard/watcher scripts, old `$TMPDIR` probe-out / `r5-stem*` /
+  `r6-pg-stems` / `raw-radio-studio`; ~4 GiB freed in fact (APFS clones shared extents);
+  `~/concerts` **96G → 49G**, free **172 GiB**. Remaining: `concert-19-12-2026-full` **16G**,
+  `concert-19-12-2026` **11G** (official trimmed, candidate for deletion after the owner's
+  decision), `concert-2026-12-12` **19G** (do not touch), `lissa-day-041226` 1.8G,
+  `rap-061226-*` ~1.2G (old tests, deletion candidates), `_acceptance` 80K, `projects`,
+  `.record-studio`, `studio`, `_trash`.
+- Manual checklist for the hotfix regression — [`MANUAL_TEST_CONCERT_PREP.md`](MANUAL_TEST_CONCERT_PREP.md)
+  (hotfix section).
+
+**Hotfix items (open, next priority):**
+- **Prealloc delta fix (FR-CAP-30):** macOS `F_PREALLOCATE`/`F_PEOFPOSMODE` reserves only the
+  delta; verify Linux `fallocate(0, KEEP_SIZE, …)` does not accumulate and cover it with a test;
+  unit/integration on the delta arithmetic + a headless record/finalise `st_blocks` check on both
+  platforms + a real tail measurement; reclaim of existing tails stays manual per owner.
+- **Stopped-channel guard (FR-CAP-31):** stopping an individual channel in a concert take must not
+  silently truncate the active channels — either forbid stopping a channel / require explicit
+  confirmation, or explicitly exclude the stopped channel (recorded warning) while keeping the
+  other channels' full lengths; align with the `cm` contract (equal lengths); design to agree.
+- **Test gaps:** no test on the tail after growth/finalisation; Linux non-accumulation unproven;
+  no regression test for stopping a channel mid-take; the rescue/full-session path is operator
+  tooling, not code.
+- **Priority:** hotfix before P2; then owner acceptance of the installed build; then P2 → P4 →
+  P5 → P0.5b → package R → agent; macOS runner fix after the concert as a separate line.
 
 ### 5.5 R5 — automation (fader + pan)
 

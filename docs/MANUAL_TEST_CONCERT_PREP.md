@@ -303,3 +303,29 @@ volume-кривой для проверки.
       `isConcertRecordingReady()` даёт «still initialising» (может понадобиться второе нажатие);
       `makeup` слайдер без wheel/шаг 0.5; `concertTakeStartedMs`/`concertLimitMinutes` фактически
       не читаются (nit); `InputsTracksPanel` destructor flush `save()` на закрытой сессии (nit).
+
+## 6. Регресс recorder hotfix (FR-CAP-30 prealloc delta + FR-CAP-31 stopped-channel guard) — **OPEN, проверять после реализации**
+
+> **Статус:** hotfix **open** (не реализовано, не доставлено; `EPIC9_GAPS.md` §5.4y,
+> `PLAN_STUDIO_LEVEL.md` §2b, `STUDIO_SPEC.md` `[Unreleased]`). Чек-пункты — для приёмки после
+> реализации; до тех пор фиксировать как открытый риск (инцидент `concert-19-12-2026`).
+
+- [ ] **Prealloc delta (FR-CAP-30):** длинная headless-запись (≥ нескольких минут, 2+ канала) →
+      во время роста и после финализации `st_blocks × 512 ≈ logical size` для каждого WAV
+      (`audiofiles/*.wav`), а не десятки/сотни GiB; `du -sh audiofiles` ≈ `record.json` размерам;
+      проверить на macOS и Linux (Linux `fallocate(0, KEEP_SIZE, …)` не накапливает — покрыто
+      тестом/замером).
+- [ ] **Финализация/реклайм:** после Stop/финализации хвост освобождён (`st_blocks` ≈ размер;
+      `du ≈ size`), обе ветки (single-segment и multi-segment assembly); ручной реклайм
+      существующих сессий — только по явной команде владельца.
+- [ ] **Stopped-channel guard (FR-CAP-31):** остановка отдельного канала в концертном тейке
+      после fix — либо **запрещена/требует явного подтверждения** с пояснением, что это может
+      обрезать остальные, либо канал **явно исключается** с предупреждением и равными длинами
+      остальных; активные каналы **не обрезаются молча** (проверить `durationSec`/длины, `cm`
+      `verify` ok).
+- [ ] **Регресс:** обычная запись, `Open`/retake, `planned`, device-loss — без изменений;
+      `MANUAL_TEST_CONCERT_PREP` §1–§3a зелёные.
+- [ ] **После доставки hotfix:** обновить статусы в `STUDIO_SPEC.md` (FR-CAP-30/31 — delivery
+      note, bump версии), `EPIC9_GAPS.md` §5.4y, `HANDOFF*`, `PLAN_STUDIO_LEVEL.md` (§2b/§7),
+      `README.md`; приёмка — на новой dmg от devops (факты не выдумывать).
+
