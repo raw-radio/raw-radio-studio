@@ -3,7 +3,13 @@
 > **Статус:** **проектная спека (документация пакета P2).** **P2-1a automation core — ядро
 > доставлено в `main` (merge `f95bbd2`, 2026-12-21; ветка `feat/p2-1a-automation-core` от `main`
 > `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`;
-> гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`)**: Session API для
+> гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). **P2-1c recipe v4 —
+> доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью
+> `approve with comments`; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12
+> `415.24 s`): `MixRecipe` v4 — `panAutomation[]`, `masterAutomation`, `pairAutomation[]` по
+> `pairId`; v4-поля в `<4` отвергаются; дубли запрещены; захват пары — один раз в
+> `pairAutomation[]` (`optional:true`); конфликты участника пары — ошибка; `--apply-mix`/
+> `MixFileModel.h` v1..v4; старые сцены остаются v3. Session API для
 > track volume/pan, master volume/pan и linked-pair, конвертер `AutomationMap.h`, master mute
 > wins, orphan-предупреждение при open, static setter guards, undo/redo fix —
 > [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z. **UI (лейн и ключи `Auto_*`), режимы/write-on-move и
@@ -650,7 +656,7 @@ hit-тест не меняется до `mouseUp`/`Esc`.
 | Пакет | Содержание | Статус |
 |---|---|---|
 | **P2-1a** — ядро: модель и Session API | track volume/pan, master volume/pan, одна кривая linked-pair (generic API, legacy-обёртки); конвертер `AutomationMap.h` + unit-тесты; master mute wins (limiter zeroing; FR-LIM-5 note); static setter guards + `MixRecipeApply` pre-pass; orphan-скан и предупреждение при open; undo/redo fix | **доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`, блокеров/мажоров нет; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; unit 230 / 84 016). Режимы и write-on-move в 1a **не входят** (1b); точечный CRUD API («add/move/delete point») — 1b/1d; `MixRecipe` v4 — 1c. В установленную сборку `5bec73a` пока не входит (install нового билда — pending decision / после 1d). Детали — `EPIC9_GAPS.md` §5.4z |
-| **P2-1c** — рецепт v4 | `panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`; v1/v2 не ломаются; конфликт legacy-volume пары и дубли `automation[]` закрываются здесь (решение в 1c) | после 1a |
+| **P2-1c** — рецепт v4 | `panAutomation[]` `{trackIndex, points[{time,pan,curve}]}`, `masterAutomation {volume,pan}` (пустой `{}` отвергается; отсутствующий подобъект — не трогать), `pairAutomation[]` `{pairId, optional?, volume?, pan?}`; v4-поля в `<4` отвергаются; минимальный writer (v1–v3 байт-в-байт); дубли `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены (`automation[]` — ужесточение и для v1–v3); capture — пара один раз в `pairAutomation[]` (`optional:true`); apply — `panAutomation` участника пары и member `automation[]` + pair `volume` — ошибка; unknown `pairId`: optional → warning/skip; cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472) | **доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`); в установленную `5bec73a` не входит (install нового — pending decision / после 1d) |
 | **P2-1b** — режимы + write-on-move | режимы `read/touch/latch/write` на цель (`Track::automationMode`; volume и pan трека делят один; у мастера свой; persist в Edit); запись громкости/панорамы трека, мастера, пары из микшера (drag + колесо); `WR` на стрипе/лейне, live-область пасса; пасс = одна транзакция; punch-out правила touch/latch/write (+ `write → latch` движка), `Auto_NotPlayingHint`; обобщение read-trim (`Offset automation curve`); ошибки `Auto_WriteFailed` | после 1c |
 | **P2-1d** — лейн и точки (UI) | `AutomationLaneLayout.h` (+ unit-регрессия), paint/hit-test/скролл, заголовок (параметр, режим, snap, `×`), иконки/курсоры, действия над точками и ручкой Безье, snap `ui.automationSnap`, `EditActionLock` (`"automation"`), бейдж `AUTO` (armed) на стрипах, статусы, i18n-ключи §5.1 (сейчас проектируемые — в коде нет), unit-тест бюджетов RU | после 1b |
 | **P2-1e** — верификация и приёмка | integration: рендер с автоматизацией ≥ 1 дБ RMS, reopen/relocation, orphan curve, undo пасса, master mute при master-volume кривой (часть уже в 1a-тестах); синхронизация доков (`USAGE_RU`/`USAGE`, `STUDIO_SPEC` §3.12 статусы, `EPIC9_GAPS` §5.5); прохождение [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md); ревью `code-reviewer` | после 1b/1d |

@@ -17,8 +17,8 @@
 | Пакет | Содержание | Статус |
 |---|---|---|
 | **P2-1a** | ядро/Session API: track volume + pan, master volume/pan, одна кривая linked-pair, конвертер, master mute wins, orphan-скан, static setter guards, undo/redo fix | **доставлено merge `f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). Режимы, write-on-move и точечный CRUD в 1a **не входят**; в установленную сборку `5bec73a` 1a пока не входит — install нового билда pending decision / после P2-1d UI |
-| **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`) | **pending** (после 1a) |
-| **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция, punch-out, read-trim | **pending** (после 1c) |
+| **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); в установленную `5bec73a` не входит — install нового pending decision / после P2-1d UI |
+| **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция, punch-out, read-trim | **pending** (после 1c/мержа) |
 | **P2-1d** | лейн UI (заголовок, точки, Безье, snap, zoom, бейдж `AUTO`, i18n-ключи `Auto_*` — сейчас проектируемые, в коде нет) | **pending** (после 1b) |
 | **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (после 1b/1d; 1a-часть проверяется на ветке/после мержа) |
 
@@ -95,7 +95,7 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
       закроет v4 в 1c); pan пары — shift/balance с round-trip s∈[−1,1].
 - [ ] `[1a]` **Рецепт `mix.json` v1/v2 не сломан:** старый рецепт с `automation[]` для volume
       трека применяется как раньше (регресс); новые поля (`panAutomation[]`, `masterAutomation`,
-      `pairAutomation[]`) — рецепт **v4, P2-1c**, в 1a их нет.
+      `pairAutomation[]`) — рецепт **v4, P2-1c (доставлено `08f37c4`; см. §4a)**, в 1a их нет.
 
 ## 1. P2-1b: лейн автоматизации — открыть/закрыть, геометрия, заголовок
 
@@ -273,6 +273,54 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
       (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`) — рецепт v4,
       **P2-1c**.
 
+## 4a. P2-1c: рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`) — **доставлено merge `08f37c4`**
+
+**Статус:** **доставлено merge `08f37c4`** (`merge: P2-1c recipe v4 — pan, master and pair
+automation`; ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with
+comments`; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`). В установленной
+сборке `5bec73a` рецепта v4 пока нет (v1–v3; install нового — pending decision / после P2-1d UI).
+Проверки — на копии в `$TMPDIR/raw-radio-p2/`, через
+`raw-radio-studio --apply-mix <file.json>` и сцены/`Mix file` (без порчи оригиналов).
+
+- [ ] `[1c]` **v4-поля в файле с версией `<4` отвергаются:** JSON `schemaVersion: 3` с любым из
+      `panAutomation[]`/`masterAutomation`/`pairAutomation[]` → ошибка парсера `requires version 4`
+      (ожидание `expected 1 .. 4` — в сообщении), без мутаций проекта.
+- [ ] `[1c]` **v1/v2/v3 не сломаны:** старые `mix.json`/сцены без новых кривых применяются как
+      раньше; writer минимальный — файл без новых полей остаётся v3 (v1/v2/v3 байт-в-байт).
+- [ ] `[1c]` **`panAutomation[]`:** трек (не участник пары) с панорамной кривой применяется
+      (`--apply-mix`), звук панорамируется; пустой `points: []` снимает pan-кривую; повтор —
+      идемпотентен (same-curve no-op).
+- [ ] `[1c]` **`masterAutomation`:** `volume` и/или `pan` мастера применяются; пустой `{}` —
+      ошибка парсинга; отсутствующий подобъект — существующая кривая мастера не трогается;
+      `points: []` — снимает кривую; `master mute` глушит и при активной `Master Vol`-кривой.
+- [ ] `[1c]` **`pairAutomation[]`:** `pairId` — id linked-pair (`optional: true`); заблокированные
+      кривые применяются к паре один раз (оба участника следуют); неизвестный `pairId`: с
+      `optional: true` — предупреждение и пропуск, без `optional` — ошибка; `pairId` с пустой
+      строкой/одним из `volume`/`pan` без кривой — ошибка валидации.
+- [ ] `[1c]` **Конфликты участника пары (FR-AUT-1):** `panAutomation[]` для участника
+      link-group — **всегда ошибка**; `automation[]` участника + `pairAutomation[].volume` его
+      пары — ошибка; легаси `automation[]` участника **без** pair-volume разрешён (v3-совместимость).
+- [ ] `[1c]` **Дубли запрещены:** два `automation[]` с одним `trackIndex`, два `panAutomation[]`
+      с одним `trackIndex`, два `pairAutomation[]` с одним `pairId` — ошибка (для `automation[]`
+      это ужесточение и для v1–v3: раньше побеждала последняя запись).
+- [ ] `[1c]` **Захват (`capture`/Save):** сессия с кривыми пары — в рецепте пара пишется один раз
+      в `pairAutomation[]` (`pairId`, `optional: true`), участники **не** дублируются в
+      `automation[]`/`panAutomation[]`; непарный трек: volume → `automation[]`, pan →
+      `panAutomation[]`; мастер → `masterAutomation` (только непустые кривые); пары без кривых не
+      пишутся; старые сцены/`mix.json` без новых кривых остаются v3.
+- [ ] `[1c]` **Сцены:** region-сцена с v4-полями применяется (`--region`/apply сцены), счётчики
+      `Outcome` (`panAutomation`/`masterAutomation`/`pairAutomation`) растут; в строке
+      `mix applied:`/тосте этих счётчиков пока нет (follow-up); `--apply-mix`/`MixFileModel.h`
+      принимают v1..v4.
+- [ ] `[1c]` **Cheap P2-1a fixes:** `offsetPairAutomation` при зажатом shift — no-op (нет
+      undo/save/notify); reopen с `masterMuted == true` без mute-node (лимитер не создан) —
+      `masterMuted` сбрасывается + studio warning (не fail-open); дубли `automation[]` — ошибка.
+- [ ] `[1c]` **Follow-ups (не блокеры):** capture пары канон с lead — при расхождении легаси
+      per-member volume/non-lead pan теряется без warning; допуски `sameAutomationPoints` 1e-4 vs
+      `MixRecipeApply` 1e-6; `Outcome` счётчики не в `mix applied:`/тосте; sparse optional
+      unknown pair всё равно save; `pairAutomation` до фильтрации cue-return; стиль
+      `MixRecipeApply.h`; устаревшие комментарии «v1/v2 recipe» в `MixRecipe.h`.
+
 ## 5. P2-1d: рендер с автоматизацией
 
 - [ ] `[1d]` **Рендер ≥ 1 дБ RMS:** на копии сессии с треком (например, `mic`) создайте
@@ -334,7 +382,16 @@ and master curves change the render (measured >= 1 dB RMS)`; Mac fast-set 3/3, `
 on 105 (gate on `8e5cad0` before the fix: Release 12/12 `359.71 s` + ASan 12/12 `410.05 s` — not
 canonical).
 
-Планируемые к 1b/1c/1d/1e (ещё не в коде): `AutomationLaneLayout` — регрессия против
+**Факт P2-1c (`85f0e63`, ветка `feat/p2-1c-recipe-v4`, доставлено `08f37c4`; автор `[прогон]`):** unit
+**231 / 84 201** (новый `mix recipe v4` unit — **185 assertions**: parse/write/reject в `<4`/
+minimal version/NaN/`MixFileModel` v4); integration 4 новых — `mix recipe v4:*` **2/2 (196)**,
+`automation:*` **12/12 (472)**, регресс recipe v1–v3/scenes/`clipEdits`/plugin transfer passed;
+Mac fast-set 3/3, `--i18n` OK, `add_test = 12`. Предсуществующее Mac-падение `bypass: autosave
+lifts and restores the monitoring bypass` (`test_integration.cpp:27295`) — не регресс (падает и
+на базе/старом 105). **Гейт 2 на `85f0e63`:** Release **12/12** (`363.30 s`), ASan **12/12**
+(`415.24 s`) на 105.
+
+Планируемые к 1b/1d/1e (ещё не в коде): `AutomationLaneLayout` — регрессия против
 `computeLaneRects`/`laneIndexAtY` без флагов, вставка строки 64 px, `maxScrollOffset`,
 `rowAtY`, `minGap`, snap-формат, форматеры readout (`-6.2 dB`/`-inf`/`L 35`/`C`/`R 40`),
 `EditActionLock::lockedPanels` содержит `"automation"`, бюджеты RU новых ключей `Auto_*`;

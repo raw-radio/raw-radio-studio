@@ -757,6 +757,30 @@ applies after the take stops»). **Маршрутизация канала пр�
 > `read/touch/latch/write` и write-on-move — P2-1b; лейн и ключи `Auto_*` — P2-1d. Детали —
 > `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z, `MANUAL_TEST_P2.md` §0.
 
+> **Рецепт микса v4 — доставлено в `main` (merge `08f37c4`, 2026-12-21; ветка
+> `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на
+> `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; в установленную сборку `5bec73a`
+> пока не входит — install нового — pending decision / после 1d UI).** `MixRecipe` `schemaVersion = 4`
+> добавляет кривые автоматизации в JSON/сцены (v1–v3 читаются как раньше; v4-поля в файле с
+> версией `<4` отвергаются — `requires version 4`): `panAutomation[]` `{trackIndex,
+> points[{time, pan −1..+1, curve}]}` (пустой `points` = снять кривую панорамы трека);
+> `masterAutomation { volume: {points[{time, db, curve}]}, pan: {points[{time, pan, curve}]} }`
+> (пустой `{}` отвергается; отсутствующий подобъект — не трогать; `points: []` = снять);
+> `pairAutomation[]` `{pairId, optional?, volume?, pan?}` — кривые linked-pair по `pairId`
+> (`optional: true` — неизвестная пара пропускается с предупреждением, иначе ошибка).
+> **Дубли запрещены:** повтор `trackIndex` в `automation[]`/`panAutomation[]` и `pairId` в
+> `pairAutomation[]` — ошибка (для `automation[]` это ужесточение и для v1–v3: раньше побеждала
+> последняя запись). **Захват (`capture`)**: кривые пары пишутся один раз в `pairAutomation[]`
+> (`optional: true`), участники не дублируются; непарные треки — volume в `automation[]`, pan в
+> `panAutomation[]`; мастер — только непустые кривые; старые сцены/`mix.json` без новых кривых
+> остаются v3. **Применение (`--apply-mix`/сцены)**: `panAutomation` участника пары и конфликт
+> «участник `automation[]` + `pairAutomation[].volume` его пары» — ошибка (FR-AUT-1); без
+> pair-volume легаси volume участника разрешён; файлы пишутся минимальной версией (v1–v3
+> байт-в-байт, v4 — только при новых полях). В установленной сборке `5bec73a` рецепта v4 ещё
+> нет (там v1–v3; он появится после установки новой сборки — pending decision / после 1d UI).
+> Подробности — `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2,
+> `MANUAL_TEST_P2.md` `[1c]`.
+
 > **Правило read-only (жёсткое).** Студия **никогда** не пишет в `record.json`,
 > `audiofiles/`, `raw/`, `session.json`, `mix/`, `master/`, `delivery/` и `report/` —
 > сессия записи и проект `cm` остаются нетронутыми. Всё состояние сведения живёт только в
@@ -766,8 +790,9 @@ applies after the take stops»). **Маршрутизация канала пр�
 
 ## 14. Строка статуса, вкладки, `+`, маркеры, скролл при записи
 
-**Автоматизация (P2-1a доставлено merge `f95bbd2`; в установленную сборку `5bec73a` пока не
-входит; UI — P2-1d):** при открытии проекта с кривой для отсутствующего параметра (orphan)
+**Автоматизация (P2-1a доставлено `f95bbd2`; рецепт v4 — доставлено `08f37c4`; в установленную
+сборку `5bec73a` пока не входит; UI — P2-1d):** при открытии проекта с кривой для
+отсутствующего параметра (orphan)
 сессия открывается, а проблема попадает в studio warnings строкой `warning: ignored orphan
 automation curve for missing parameter '<paramID>'` (кривая не удаляется и сохраняется). UI-ключ
 `Auto_OrphanIgnored`, лейн автоматизации, бейдж `AUTO` и строки статуса `Auto_*` — в следующих
@@ -1030,6 +1055,11 @@ external: вставка/удаление, перемещение **Up**/**Down*
 - **Save:** пишет `MixRecipe` **v3** (`pluginsExact:true`, полная цепь built-in+external, `enabled:
   false`, `clipEdits`, сцены `scenes[]` из текущего Edit); статус `Mix saved: <путь>` +
   предупреждения capture.
+- **Рецепт v4 (доставлено merge `08f37c4`; `feat/p2-1c-recipe-v4`: `85f0e63`; ревью `approve with
+  comments`; гейт 2 на `85f0e63` 12/12; в установленной `5bec73a` пока нет):** Save/Load и `--apply-mix` принимают
+  **v1..v4**; v4 добавляет `panAutomation[]`, `masterAutomation`, `pairAutomation[]` по `pairId`
+  (v4-поля в `<4` отвергаются, дубли запрещены, захват пары — один раз в `pairAutomation[]`);
+  старые файлы/сцены без новых кривых остаются v3 (writer минимальный); см. §13.
 - **Load:** строгий парсер тот же, что `--apply-mix` (v1/v2/v3; ошибки — без мутаций, статус
   `Mix file error: <файл>: <ошибка>`), подтверждение `Load mix.json?` (заменяет текущий микс и
   одноимённые сцены), скан плагинов, безопасный повторный parse после скана, сцены применяются

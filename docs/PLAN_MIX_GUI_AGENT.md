@@ -415,8 +415,14 @@ FR-CAP-30 prealloc delta + FR-CAP-31 channel lock
 linked-pair curves (Session API), `AutomationMap.h`, master mute wins, orphan warning, static
 setter guards, undo/redo fix — `EPIC9_GAPS.md` §5.4z, `HANDOFF_MIX_MASTERING.md` §7.17,
 `STUDIO_SPEC.md` §3.12 (partial); UX-спека `UX_AUTOMATION.md`, чек-лист `MANUAL_TEST_P2.md` (1a).
-Далее P2: **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI (`Auto_*` — проектируемые)
-→ **1e** приёмка → P2-2; install новой сборки — pending decision / после P2-1d UI (`5bec73a` не
+**2026-12-21 — P2-1c recipe v4 доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от
+`main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12
+`363.30 s` + ASan 12/12 `415.24 s`): `MixRecipe` v4
+(`panAutomation[]`, `masterAutomation`, `pairAutomation[]` по `pairId`; v4-поля отвергаются в `<4`;
+дубли `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены; capture пары — один раз;
+конфликты apply; cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2, `automation:*`
+12/12). Далее P2: **1b** режимы/write-on-move → **1d** lane UI (`Auto_*` — проектируемые) →
+**1e** приёмка → P2-2; install новой сборки — pending decision / после P2-1d UI (`5bec73a` не
 менялась); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
 R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
 `HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `5bec73a` — всё ещё pending.
@@ -492,8 +498,8 @@ R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компа�
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
 уровня (P0, P0.5, P1, FX-фикс, P3, concert-prep, retake/collapse, recorder hotfix, P2-1a core
-доставлены; далее P2-1c/1b/1d/1e, P4; P0.5b после P1-2 разблокирован, новые требования владельца,
-2026-12-19).
+доставлены, P2-1c recipe v4 доставлено `08f37c4`; далее P2-1b/1d/1e, P4; P0.5b после P1-2
+разблокирован, новые требования владельца, 2026-12-19).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

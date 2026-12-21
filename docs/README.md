@@ -4,7 +4,7 @@ This directory holds the project documentation for `raw-radio-studio`.
 
 ## Specification
 
-The canonical specification is **`STUDIO_SPEC.md`** (document version 1.21.0). It
+The canonical specification is **`STUDIO_SPEC.md`** (document version 1.22.0). It
 defines the product vision, functional and non-functional requirements,
 architecture, licensing, build/CI/release plan, and the Epic 0–9 roadmap with
 acceptance criteria.
@@ -100,12 +100,17 @@ licensing/corresponding-source section).
   `76a148de…`, бинарь `f1a69853…`, `installed — awaiting owner acceptance`); **P2-1a automation core —
   доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
   `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12
-  `413.34 s`; unit 230 / 84 016, integration `automation:*` 10/10 (422)); далее **1c** рецепт v4 →
-  1b режимы/write-on-move → 1d lane UI → 1e; install новой сборки — pending decision / после 1d
-  (`5bec73a` не менялась); приёмка `5bec73a` владельцем pending; P4 → P5 → P0.5b после P2; спека
-  **1.21.0**:
+  `413.34 s`; unit 230 / 84 016, integration `automation:*` 10/10 (422)); **P2-1c recipe v4 — доставлено
+  merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; ревью `approve with comments`; гейт 2 на
+  `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`): `MixRecipe` v4 (`panAutomation[]`,
+  `masterAutomation`, `pairAutomation[]` по `pairId`; дубли запрещены; capture пары — один раз;
+  cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472));
+  далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install новой сборки —
+  pending decision / после 1d (`5bec73a` не менялась); приёмка `5bec73a` владельцем pending; P4 →
+  P5 → P0.5b после P2; спека **1.22.0**:
   FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-CAP-29, FR-MX-10 — delivered (`061a89e`);
-  FR-MM-17, D34 — backlog P5; **1.21.0** — P2-1a automation core **доставлено** merge `f95bbd2`
+  FR-MM-17, D34 — backlog P5; **1.22.0** — P2-1c recipe v4 **доставлено** merge `08f37c4` (`85f0e63`; дубли `automation[]`
+  запрещены и для v1–v3; unit 231 / 84 201); **1.21.0** — P2-1a automation core **доставлено** merge `f95bbd2`
   (FR-AUT-1/2/5/7 partial; FR-AUT-2 correction, FR-AUT-3 per-track; unit 230 / 84 016; integration
   `automation:*` 10/10 (422)); **1.20.0** — FR-CAP-30 (prealloc delta + tail reclaim) + FR-CAP-31
   (concert channel lock) **доставлены** merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + фикс
@@ -116,13 +121,14 @@ licensing/corresponding-source section).
   `concert-19-12-2026` — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b; полная сессия
   `~/concerts/concert-19-12-2026-full/` 10 ch 3:18:44 verify ok).
 - [`UX_AUTOMATION.md`](UX_AUTOMATION.md) — P2 automation UX spec (lane 64 px, modes, write-on-move,
-  snap; status: P2-1a core delivered in `main` (merge `f95bbd2`: `8e5cad0` + fix `b8fd611`;
-  review `approve with comments`; gate 2 on `b8fd611` 12/12); UI/modes/recipe — next sub-packages
-  (1c/1b/1d/1e); install нового билда — pending decision / после 1d; `Auto_*` keys are projected,
-  not in code yet).
+  snap; status: P2-1a core delivered in `main` (merge `f95bbd2`); P2-1c recipe v4 delivered in
+  `main` (merge `08f37c4`; `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12);
+  UI/modes — next sub-packages (1b/1d/1e); install нового билда — pending decision / после 1d;
+  `Auto_*` keys are projected, not in code yet).
 - [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) — manual acceptance checklist for P2 automation
-  (1a core — delivered merge `f95bbd2`; 1b/1c/1d/1e pending; installed build `5bec73a` does not
-  have P2 yet; install нового билда — pending decision / после 1d).
+  (1a core — delivered merge `f95bbd2`; 1c recipe v4 — delivered merge `08f37c4`; 1b/1d/1e
+  pending; installed build `5bec73a` does not have P2 yet; install нового билда — pending decision /
+  после 1d).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

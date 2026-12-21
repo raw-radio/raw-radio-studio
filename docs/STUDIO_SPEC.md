@@ -5,8 +5,22 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.21.0
-> **Last updated:** 2026-12-21 (Epic 9 — **delivery note: P2-1a automation core is delivered** in
+> **Document version:** 1.22.0
+> **Last updated:** 2026-12-21 (Epic 9 — **delivery note: P2-1c recipe v4 is delivered** in
+> `main` — merge `08f37c4` (`merge: P2-1c recipe v4 — pan, master and pair automation`;
+> `--no-ff --signoff`; branch `feat/p2-1c-recipe-v4` from `main` `f7e73a7`: `85f0e63`). Review
+> `approve with comments` (no blockers/majors — minor follow-ups); gate 2 on `85f0e63`: Release
+> **12/12** `363.30 s`, ASan **12/12** `415.24 s`; local unit **231 / 84 201** (`mix recipe v4`
+> unit 185 assertions), `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472), regression
+> recipe v1–v3/scenes/`clipEdits`/plugin transfer passed, Mac fast-set 3/3, `--i18n` OK,
+> `add_test = 12`. `MixRecipe` **v4** (`panAutomation[]`, `masterAutomation`, `pairAutomation[]` by
+> `pairId`; capture writes a pair's curves once in `pairAutomation[]`), v4 fields rejected in
+> `<4`, **duplicates of `automation[]` now rejected for all versions** (was last-wins —
+> tightening), cheap P2-1a fixes (pair offset no-op, reopen master-mute fail-closed) —
+> §3.9/§3.12, `EPIC9_GAPS.md` §5.4z2, §7.18. Next P2 sub-packages: **1b** modes/write-on-move →
+> **1d** lane UI → **1e** verification; P2-2 plugin parameters later. Install of a new build —
+> pending decision / after P2-1d UI (the installed build `5bec73a` is unchanged; owner
+> acceptance pending). Previously, 2026-12-21 — **P2-1a automation core is delivered** in
 > `main` — merge `f95bbd2` (`merge: P2-1a automation core — track pan, master volume/pan,
 > linked-pair curves, master mute, orphan warning`; `--no-ff --signoff`; branch
 > `feat/p2-1a-automation-core` from `main` `2c21da3`: `8e5cad0` + fix `b8fd611`). Delta review
@@ -683,6 +697,43 @@ Source of truth for the import is a **concert-master project** (`<cm-project>/`)
 - **No embedded model** (FR-MM-16 / NG12) and **no plugin bundling** (FR-MM-15 / NFR-L-5).
 - **No external DAW** is part of the workflow (FR-MM-1); the A/B target is the `cm` reference master.
 
+> **MixRecipe v4 — delivered (merge `08f37c4`, 2026-12-21; branch `feat/p2-1c-recipe-v4` from
+> `main` `f7e73a7`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63`: Release 12/12
+> `363.30 s`, ASan 12/12 `415.24 s`).** `schemaVersion = 4`; parser accepts
+> 1..4, v4-only fields in `<4` are rejected (`requires version 4`, `expected 1 .. 4`); the writer
+> stays minimal (v1/v2/v3 byte-identical; v4 written only when a v4 field is present —
+> `needsVersion4`/`effectiveVersion`). New fields: `panAutomation[]`
+> `{trackIndex, points[{time, pan −1..+1, curve −1..+1}]}` (empty points = clear);
+> `masterAutomation { volume: {points[{time, db, curve}]}, pan: {points[{time, pan, curve}]} }`
+> (empty `{}` rejected; an absent sub-object = leave untouched; `points: []` = clear);
+> `pairAutomation[]` `{pairId, optional?, volume?: {points db}, pan?: {points pan}}` (`pairId`
+> non-empty trimmed, duplicates rejected, `optional` strictly bool, at least one of
+> `volume`/`pan`; common point validation — finite, `time >= 0`, non-decreasing, ranges; strict
+> unknown keys). **Duplicates of `automation[]` (trackIndex), `panAutomation[]` (trackIndex) and
+> `pairAutomation[]` (pairId) are rejected** — for `automation[]` this is a tightening for
+> v1–v3 too (previously last-wins; no fixtures had duplicates). **Capture**
+> (`Session::captureMixStateAsRecipeJson`): a linked pair writes its curves once in
+> `pairAutomation[]` (`pairId`, `optional: true`), members are not duplicated in
+> `automation[]`/`panAutomation[]`; legacy per-member volume stays in `automation[]` when the
+> pair has no volume curve; non-pair tracks: volume → `automation[]`, pan → `panAutomation[]`;
+> master → `masterAutomation` (only non-empty curves); pairs without curves are not written;
+> old scenes / `mix.json` without new curves stay v3 (not rewritten). **Apply**
+> (`MixRecipeApply`): phase 1 before any mutation — `panAutomation[]` for a linked-pair member is
+> always an error; `automation[]` of a member plus `pairAutomation[].volume` of its pair is a
+> conflict (FR-AUT-1; legacy volume without pair volume allowed for v3 compatibility); unknown
+> `pairId`: `optional: true` → warning + skip, otherwise error; duplicates → error; phase 2
+> after volume automation through the P2-1a API (`setTrackAutomation`, `setMasterAutomation`,
+> `setPairAutomation`, `persist=false`), one save at the end when changed; exact same-curve
+> no-op; `automationChanged`/`anythingChanged`/`exactFormChanged`/`onlyExternalRecipe` account
+> for the new fields; `Outcome` counters `panAutomation`/`masterAutomation`/`pairAutomation` (not
+> printed in `mix applied:`/toast — optional follow-up); re-apply idempotent; `--apply-mix`/
+> `MixFileModel.h` accept v1..v4; scenes work. Cheap P2-1a fixes in the same branch:
+> `offsetPairAutomation` no-op at clamped shift (no undo/save/notify); duplicate `automation[]`
+> rejected (parser + apply); reopen/`loadMonitorLimiterState` fail-closed when
+> `masterMuted == true` without the mute node (`masterMuted` reset + studio warning — no
+> fail-open); `Session.h:3024` comment. Details — [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z2,
+> [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) §7.18.
+
 ### 3.10 Concert recording — native recorder (R2-A delivered; soak gate open)
 
 > **Status: R2-A delivered, the switch gate is not passed.** Epic 9 stage **R2**
@@ -939,7 +990,11 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > branch `feat/p2-1a-automation-core` from `main` `2c21da3`: `8e5cad0` core + fix `b8fd611`; delta
 > review **`approve with comments`** on `b8fd611`, no blockers/majors — minor follow-ups; gate 2 on
 > `b8fd611`: Release 12/12 `361.49 s`, ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration
-> `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`). What is delivered:
+> `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`). **P2-1c recipe v4
+> is delivered** (merge `08f37c4`; branch `feat/p2-1c-recipe-v4` from `main` `f7e73a7`:
+> `85f0e63`; review `approve with comments`, no blockers/majors; gate 2 on `85f0e63`: Release
+> 12/12 `363.30 s`, ASan 12/12 `415.24 s`: unit 231 / 84 201, `mix recipe v4:*` 2/2 (196),
+> `automation:*` 12/12 (472), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`). What is delivered:
 > track **volume** and **pan**, **master** volume and pan, and **linked-pair** curves (one curve per
 > pair: volume is the same dB curve on every member, pan is a shift/balance expanded per member);
 > the generic Session API (`setTrackAutomation` / `clearTrackAutomation` /
@@ -949,7 +1004,7 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > over a master-volume curve (the master-chain mute node zeroes the bus in monitoring and offline
 > render); orphan-curve scan on open (warning, never fatal); static setters keep a live curve
 > untouched; undo/redo stack fix. Still open: `read/touch/latch/write` and write-on-move
-> (**P2-1b**), recipe v4 fields (**P2-1c**), the lane UI and `Auto_*` keys (**P2-1d**),
+> (**P2-1b**; recipe v4 — delivered `08f37c4`), the lane UI and `Auto_*` keys (**P2-1d**),
 > verification/acceptance (**P2-1e**), plugin-parameter automation (**P2-2**). Contract of stage
 > **R5** ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R5»), implementing the
 > fader/pan slice of **FR-MM-6**. The engine API is present upstream in the pinned Tracktion
@@ -960,13 +1015,13 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 
 | ID | Requirement | Priority | Phase |
 |----|-------------|----------|-------|
-| FR-AUT-1 | **Scope.** Automation exists for exactly two parameters: **volume** and **pan**, on every track and on the **master**. A **linked pair** (FR-MX-4) has **one** curve set applied once to both members — never two curves that can drift apart. No other parameter is automatable in this release (FR-AUT-8). | [hard] | **partial — delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI):** volume and pan curves on a track, master volume and pan (parameters `Edit::getMasterSliderPosParameter()` / `getMasterPanParameter()`), linked pair via `setPairAutomation` / `clearPairAutomation` / `offsetPairAutomation` / `getPairAutomation` (volume — one dB curve on every member; pan — shift/balance `clamp(base_i + shift)`, base −1 first member / +1 the rest / 0 single, collapse reads a non-saturated member, lead `LinkedTrackGroup::leadTrackIndex`); the generic track API refuses a pair member (`Track belongs to a linked pair; use the pair automation API.`); legacy `*TrackVolumeAutomation` wrappers stay for compatibility (the per-member recipe conflict is closed by recipe v4, P2-1c). Modes/write-on-move/lane remain open (FR-AUT-3/4/6). Earlier: track volume only (2026-12-15). |
-| FR-AUT-2 | **Model = the engine's.** Curves are the engine's `AutomationCurve`s on the parameter's `AutomatableParameter` (points of `{time, value, curve}`), obtained through `AutomatableParameter::getCurve()` — **one curve per parameter** (**correction 2026-12-21**: the earlier wording named `AutomationCurveList::addCurve`, which is the clip-modifier list, not this model); the studio does not keep a parallel automation model. One **single converter** maps parameter units (pan `−1…+1`, gain dB) to the value the curve stores, with unit tests at the extremes (FR-MX-2). | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI):** one converter `src/studio/AutomationMap.h` — `decibelsToFaderPosition` / `faderPositionToDecibels` (bit-exact with `AudioUtilities`, `volScaleFactor = 20`), `valueToCurveValue` / `curveValueToValue`, `valueToNormalised` / `normalisedToValue` (pan −1..+1 ↔ 0..1; volume fader position), `clampValue` / `clampCurve`, `validatePoints`, `pairPanBase` / `expandPairPan` / `collapsePairPan`; unit tests at extremes and round-trips. No `AutomationCurveList::addCurve` surface (correction). |
+| FR-AUT-1 | **Scope.** Automation exists for exactly two parameters: **volume** and **pan**, on every track and on the **master**. A **linked pair** (FR-MX-4) has **one** curve set applied once to both members — never two curves that can drift apart. No other parameter is automatable in this release (FR-AUT-8). | [hard] | **partial — delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI):** volume and pan curves on a track, master volume and pan (parameters `Edit::getMasterSliderPosParameter()` / `getMasterPanParameter()`), linked pair via `setPairAutomation` / `clearPairAutomation` / `offsetPairAutomation` / `getPairAutomation` (volume — one dB curve on every member; pan — shift/balance `clamp(base_i + shift)`, base −1 first member / +1 the rest / 0 single, collapse reads a non-saturated member, lead `LinkedTrackGroup::leadTrackIndex`); the generic track API refuses a pair member (`Track belongs to a linked pair; use the pair automation API.`); legacy `*TrackVolumeAutomation` wrappers stay for compatibility (the per-member recipe conflict is closed by recipe v4, P2-1c). Modes/write-on-move/lane remain open (FR-AUT-3/4/6). Earlier: track volume only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** `panAutomation[]`, `masterAutomation`, `pairAutomation[]` by `pairId`; capture writes a pair's curves once; `panAutomation[]` of a pair member is an error, member `automation[]` + pair `volume` is a conflict — §3.9/§3.12. |
+| FR-AUT-2 | **Model = the engine's.** Curves are the engine's `AutomationCurve`s on the parameter's `AutomatableParameter` (points of `{time, value, curve}`), obtained through `AutomatableParameter::getCurve()` — **one curve per parameter** (**correction 2026-12-21**: the earlier wording named `AutomationCurveList::addCurve`, which is the clip-modifier list, not this model); the studio does not keep a parallel automation model. One **single converter** maps parameter units (pan `−1…+1`, gain dB) to the value the curve stores, with unit tests at the extremes (FR-MX-2). | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI):** one converter `src/studio/AutomationMap.h` — `decibelsToFaderPosition` / `faderPositionToDecibels` (bit-exact with `AudioUtilities`, `volScaleFactor = 20`), `valueToCurveValue` / `curveValueToValue`, `valueToNormalised` / `normalisedToValue` (pan −1..+1 ↔ 0..1; volume fader position), `clampValue` / `clampCurve`, `validatePoints`, `pairPanBase` / `expandPairPan` / `collapsePairPan`; unit tests at extremes and round-trips. No `AutomationCurveList::addCurve` surface (correction). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** `MixRecipe` v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`) uses the same converter/validation (pan −1..+1, dB −60..+12; duplicates rejected; v4 fields rejected in `<4`) — §3.9. |
 | FR-AUT-3 | **Modes.** Per **target** (**decision 2026-12-21** — the engine stores the mode on the track, `Track::automationMode`, persisted in the Edit: a track's volume and pan share one mode; the master has its own on the master track; a pair has its own; the earlier «per parameter» wording is superseded): **read**, **touch**, **latch**, **write**, i.e. the engine's `AutomationMode`; default **read**. Mode changes are session state and are persisted with the Edit. `read` never writes while playing back; `touch` punches out at gesture end; `latch` punches out at transport stop; `write` starts at play start and punches out at gesture end. Changing a mode never destroys recorded points. | [hard] | planned (**P2-1b** — modes and write-on-move; not in P2-1a) — but see **delivered (2026-12-21)** correction above: the mode storage is per target (track/master track/pair) in the Edit |
 | FR-AUT-4 | **Write-on-move.** Moving a fader/pan while the transport rolls in a writing mode records points through `AutomationRecordManager`; the audio callback only publishes the parameter value (no allocation, no lock, no I/O — NFR-P-5), and points are committed on the message thread in batches. A **pass** (press → release / stop) is **one undo transaction**, never one per point. | [hard] | planned (**P2-1b**) |
 | FR-AUT-5 | **Undo/redo.** Writing a pass, adding a point, moving a point and deleting a point are each **one** `UndoManager` transaction; undo restores the previous curve state for the affected parameter only. A written pass is removable as a whole. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI) — **partial:** every `set`/`clear`/`offset` on track volume/pan, master volume/pan and pair is one undo transaction (`Track pan automation`, `Clear track pan automation`, `Offset track pan automation`, `Master volume automation`, `Master pan automation`, `Pair volume automation`, `Pair pan automation`; legacy `Track volume automation` / `Clear track volume automation` / `Offset track volume automation` kept), validation before mutation, one `save()` when `persist=true`, `persist=false` writes nothing; `refreshAutomationAfterUndoRedo()` on undo/redo refreshes parameters and pre-syncs the `parameters` property without UM so Tracktion's flush does not record a stray explicit-value transaction and wipe redo (test `automation: undo and redo keep the full stack when the explicit value differs`). Pass/point undo — P2-1b/1d. |
 | FR-AUT-6 | **Lane UI.** The active parameter's curve is drawn in a lane under its track (per-lane, not a modal editor): add / move / delete points with the mouse, snapping from R3 (off by default; 0.1 / 0.25 / 1 s), correct at every zoom level (`TimelineViewState`), and it must not break vertical scrolling or the lane-height presets. Editing a point = one transaction (FR-AUT-5). | [hard] | planned (**P2-1d** — lane UI; decisions recorded in `UX_AUTOMATION.md`: fixed 64 px lane, master lane, app-setting `ui.automationSnap` off/0.1/0.25/1 s; keys `Auto_*` projected, not in code yet). **P2-1a delivered (2026-12-21):** no lane UI yet |
-| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d; no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). |
+| FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d; no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. |
 | FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | planned (**P2-2**; P2-1 covers fader/pan only) |
 
 > **Delivery note (2026-12-21 — P2-1a automation core DELIVERED; branch
@@ -1045,6 +1100,24 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 >   errors — P2-1c); reopening `idMasterMuted=true` without the limiter is fail-open (reset /
 >   warning); `Session.h:3024` wording; pan-collapse by member index without time comparison;
 >   orphan aggregate/`Auto_OrphanIgnored` (P2-1d); `MixRecipeApply` pre-pass duplicates.
+>
+> **Delivery note (2026-12-21 — P2-1c recipe v4 DELIVERED; branch `feat/p2-1c-recipe-v4` from
+> `main` `f7e73a7`: `85f0e63` → merge `08f37c4`; review `approve with comments`; gate 2 on
+> `85f0e63`: Release 12/12 `363.30 s`, ASan 12/12 `415.24 s`).** `MixRecipe` v4 fields/semantics/
+> capture/apply see §3.9 above. Tests/numbers (author, `[прогон]`): unit **231 / 84 201** (new
+> `mix recipe v4` unit: 185 assertions — parse/write/reject in `<4`/minimal version/NaN/
+> `MixFileModel` v4); integration `mix recipe v4:*` **2/2 (196)**, `automation:*` **12/12
+> (472)**, regression recipe v1–v3/scenes/`clipEdits`/plugin transfer passed; Mac fast-set 3/3,
+> `--i18n` OK, `add_test = 12`. Pre-existing Mac failure `bypass: autosave lifts and restores the
+> monitoring bypass` (`test_integration.cpp:27295`) is not a regression (failed on the base and
+> old 105 too). **Open follow-ups (review, not blockers):** pair capture canonical with the lead —
+> when legacy per-member volume / non-lead pan differs from the curve it is silently dropped
+> without a warning (legacy fader-trim on a pair member still moves only its curve; guard/warning —
+> 1b/next); tolerance mismatch `sameAutomationPoints` 1e-4 vs `MixRecipeApply` 1e-6; `Outcome`
+> counters not in `mix applied:`/toast; sparse optional unknown pair still saves (like clip
+> fields — ok); `pairAutomation` before the cue-return filter (exotic); `MixRecipeApply.h` style;
+> stale «v1/v2 recipe» comments in `MixRecipe.h`. **Install of a new build — pending decision /
+> after P2-1d UI** (`5bec73a` unchanged; owner acceptance pending).
 >
 > **Delivery note (2026-12-15, delivery only — no wording changed).** Track **volume** automation is
 > in the tree as a `Session` API and a recipe field — `setTrackVolumeAutomation` /
@@ -2608,6 +2681,51 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.22.0] — 2026-12-21 — Epic 9: P2-1c recipe v4 delivered (pan, master and pair automation; duplicates tightening)
+
+- **Delivered (no new requirement IDs).** Branch `feat/p2-1c-recipe-v4` from `main` `f7e73a7`:
+  `85f0e63` (`feat(studio): recipe v4 — pan, master and pair automation (P2-1c, FR-AUT-1/7)`) →
+  **merged `08f37c4`** (`merge: P2-1c recipe v4 — pan, master and pair automation`; `--no-ff
+  --signoff`). **Review:** `approve with comments` (no blockers/majors; open minor follow-ups
+  below). **Gate 2 on `85f0e63`:** Release **12/12** (`363.30 s`), ASan **12/12** (`415.24 s`).
+  **Local facts:** unit **231 / 84 201** (`mix recipe v4` unit 185 assertions); integration
+  `mix recipe v4:*` **2/2 (196)**, `automation:*` **12/12 (472)**, regression recipe v1–v3/
+  scenes/`clipEdits`/plugin transfer passed; Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK,
+  `add_test = 12`. Pre-existing Mac failure `bypass: autosave lifts and restores the monitoring
+  bypass` (`test_integration.cpp:27295`) is not a regression (fails on the base/old 105 too).
+- **What landed (FR-AUT-1/2/7 extended; `MixRecipe` v4):** see §3.9 — `panAutomation[]`,
+  `masterAutomation` (volume/pan), `pairAutomation[]` by `pairId`; parser 1..4, v4 fields
+  rejected in `<4` (`requires version 4`, `expected 1 .. 4`); minimal writer (v1–v3 byte-identical;
+  `needsVersion4`/`effectiveVersion`); **duplicates of `automation[]` (trackIndex),
+  `panAutomation[]` (trackIndex) and `pairAutomation[]` (pairId) rejected** — a **tightening for
+  `automation[]` in v1–v3 too** (was last-wins; no fixtures had duplicates); capture writes a
+  pair's curves once in `pairAutomation[]` (`pairId`, `optional: true`), members not duplicated;
+  apply phase 1 conflicts (`panAutomation` of a link-group member always an error; member
+  `automation[]` + pair `volume` is an error, FR-AUT-1; legacy member volume without pair volume
+  allowed), unknown `pairId` (`optional: true` → warning + skip, else error); phase 2 via the
+  P2-1a API (`persist = false`), one save at the end, same-curve no-op, idempotent;
+  `automationChanged`/`anythingChanged`/`exactFormChanged`/`onlyExternalRecipe` account for the
+  new fields; `Outcome` counters `panAutomation`/`masterAutomation`/`pairAutomation` (not printed
+  in `mix applied:`/toast — optional follow-up); `--apply-mix`/`MixFileModel.h` accept v1..v4;
+  scenes work. Cheap P2-1a fixes: `offsetPairAutomation` no-op at a clamped shift (no undo/save/
+  notify); duplicate `automation[]` rejected (parser + apply); reopen/`loadMonitorLimiterState`
+  fail-closed when `masterMuted == true` without the mute node (`masterMuted` reset + studio
+  warning); `Session.h:3024` comment fixed.
+- **Open follow-ups (review, not blockers):** pair capture canonical with the lead — when legacy
+  per-member volume / non-lead pan differs from the curve it is silently dropped without a
+  warning (legacy fader-trim on a pair member still moves only its curve; guard/warning —
+  1b/next); tolerance `sameAutomationPoints` 1e-4 vs `MixRecipeApply` 1e-6; `Outcome` counters
+  not in `mix applied:`/toast; sparse optional unknown pair still saves (like clip fields — ok);
+  `pairAutomation` before the cue-return filter (exotic); `MixRecipeApply.h` style; stale
+  «v1/v2 recipe» comments in `MixRecipe.h`.
+- **Next P2 sub-packages:** **1b** modes `read/touch/latch/write` + write-on-move (per-track
+  `Track::automationMode`; FR-AUT-3/4) → **1d** lane UI (`Auto_*` keys; FR-AUT-6) → **1e**
+  verification/acceptance; **P2-2** plugin-parameter automation later. **Install:** a new dmg is
+  not required for 1c — pending decision / after P2-1d UI; the installed build `5bec73a`
+  (`f1a69853…`, dmg `76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.
+- **Docs:** `MANUAL_TEST_P2.md` §4a; details — `EPIC9_GAPS.md` §5.4z2 / §5.5.
+- Bumped document version to **1.22.0**.
 
 ### [1.21.0] — 2026-12-21 — Epic 9: P2-1a automation core delivered (FR-AUT-1/2/5/7 partial; FR-AUT-2 correction, FR-AUT-3 per-track decision)
 

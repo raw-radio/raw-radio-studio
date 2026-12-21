@@ -2606,9 +2606,82 @@ duplicated logic in `planPlugin`; all documented here.
   wording; pan-collapse by index without time comparison; orphan aggregate/`Auto_OrphanIgnored`
   (1b/1d); `setTrackGainDb`/`setTrackPan` guard changes trim behaviour under a curve (trim only
   through offset) — documented in `USAGE`/`MIXING_GUIDE`; `MixRecipeApply` pre-pass duplicates.
+- **Part of these follow-ups is closed in P2-1c (delivered `08f37c4`, §5.4z2):**
+  `offsetPairAutomation` no-op at a clamped shift (no undo/save), duplicate `automation[]`
+  rejected (parser + apply), reopen `idMasterMuted=true` without the limiter fail-closed (reset +
+  warning), `Session.h:3024` comment fixed.
 - **Manual checklist** — [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) (1a part); UX spec —
   [`UX_AUTOMATION.md`](UX_AUTOMATION.md) (statuses synced: 1a core delivered; UI/modes/recipe —
   following sub-packages).
+
+### 5.4z2 P2-1c recipe v4 — **delivered (FR-AUT-1/2/7 partial; merge `08f37c4`, 2026-12-21)**
+
+> **Status (2026-12-21): delivered in `main`.** Branch `feat/p2-1c-recipe-v4` from `main`
+> `f7e73a7` — commit `85f0e63` (`feat(studio): recipe v4 — pan, master and pair automation
+> (P2-1c, FR-AUT-1/7)`) → **merged `08f37c4`** (`merge: P2-1c recipe v4 — pan, master and pair
+> automation`; `--no-ff --signoff`). Review `approve with comments` (no blockers/majors; open
+> minor follow-ups below). **Gate 2 on `85f0e63`:** Release **12/12** `363.30 s`, ASan **12/12**
+> `415.24 s`. **Local facts:** unit **231 / 84 201** (`mix recipe v4` unit 185 assertions);
+> integration `mix recipe v4:*` **2/2 (196)**, `automation:*` **12/12 (472)**, regression recipe
+> v1–v3/scenes/`clipEdits`/plugin transfer passed; Mac fast-set 3/3, `check_ui_ascii --i18n` OK,
+> `add_test = 12`. Pre-existing Mac failure `bypass: autosave lifts and restores the monitoring
+> bypass` (`test_integration.cpp:27295`) is not a regression (fails on the base/old 105 too).
+> **Install:** no new dmg for 1c — pending decision / after P2-1d UI; installed build `5bec73a`
+> (`f1a69853…`/`76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.**
+> **Next P2 sub-packages:** **1b** modes `read/touch/latch/write` + write-on-move → **1d** lane
+> UI (`Auto_*` keys) → **1e** verification/acceptance; **P2-2** plugin parameters later.
+
+- **Schema (`MixRecipe.h`):** `schemaVersion = 4`; parser accepts `1..4`; v4-only fields are
+  rejected in `<4` (`requires version 4`, `expected 1 .. 4`); the writer stays minimal
+  (v1/v2/v3 byte-identical; v4 written only when a v4 field is present — `needsVersion4`/
+  `effectiveVersion`). New fields: `panAutomation[]` `{trackIndex, points[{time, pan −1..+1,
+  curve −1..+1}]}` (empty `points` = clear); `masterAutomation { volume: {points[{time, db,
+  curve}]}, pan: {points[{time, pan, curve}]} }` (empty `{}` rejected; absent sub-object = leave
+  untouched; `points: []` = clear); `pairAutomation[]` `{pairId, optional?: bool, volume?:
+  {points db}, pan?: {points pan}}` (`pairId` non-empty trimmed, duplicates rejected, `optional`
+  strictly bool, at least one of `volume`/`pan`; point validation shared with volume/pan helpers —
+  finite, `time >= 0`, non-decreasing, ranges/NaN/Inf; strict unknown keys). **Duplicates of
+  `automation[]` (trackIndex), `panAutomation[]` (trackIndex) and `pairAutomation[]` (pairId) are
+  rejected** — for `automation[]` this is a tightening for v1–v3 as well (was last-wins; no
+  fixtures had duplicates).
+- **Capture (`Session::captureMixStateAsRecipeJson`):** a linked pair writes its volume/pan once
+  in `pairAutomation[]` (`pairId`, `optional: true`); members are NOT duplicated in
+  `automation[]`/`panAutomation[]`; legacy per-member volume in `automation[]` only when the pair
+  has no volume curve; non-pair tracks: volume → `automation[]`, pan → `panAutomation[]`; master
+  → `masterAutomation` (only non-empty curves); pairs without curves are not written; old scenes
+  / `mix.json` without new curves stay v3 (not rewritten).
+- **Apply (`MixRecipeApply`):** phase 1 before any mutation — `panAutomation` of a link-group
+  member is always an error; `automation[]` of a member plus `pairAutomation[].volume` of its
+  pair is an error (FR-AUT-1; legacy volume without pair volume is allowed for v3 compatibility);
+  unknown `pairId`: `optional: true` → warning + skip, else error; duplicates → error; phase 2
+  after volume automation through the P2-1a API (`setTrackAutomation` Pan / `setMasterAutomation`
+  / `setPairAutomation`, `persist = false`), one save at the end when anything changed; exact
+  same-curve no-op; `automationChanged`/`anythingChanged`/`exactFormChanged`/`onlyExternalRecipe`
+  account for the new fields; `Outcome` gains `panAutomation`/`masterAutomation`/`pairAutomation`
+  counters (not printed in `mix applied:`/toast — optional follow-up); repeat is idempotent;
+  `--apply-mix`/`MixFileModel.h` accept v1..v4; scenes work.
+- **Cheap P2-1a fixes included:** `offsetPairAutomation` no-op at a clamped shift (no undo/save/
+  notify); duplicates of `automation[]` rejected (parser + apply); `loadMonitorLimiterState`/open
+  fail-closed — if `masterMuted == true` and the mute node (limiter) was not created,
+  `masterMuted` is reset + studio warning (no fail-open); `Session.h:3024`/capture comment fixed.
+- **Tests/numbers (author, `[прогон]`):** unit **231 / 84 201** (new `mix recipe v4` unit:
+  **185 assertions** — parse/write/reject in `<4`/minimal version/NaN/`MixFileModel` v4);
+  integration: 4 new tests (v4 pan/master; pair+conflicts; offset no-op+duplicates; reopen mute
+  fail-closed) — `mix recipe v4:*` **2/2 (196)**, `automation:*` **12/12 (472)**, regression
+  recipe v1–v3/scenes/`clipEdits`/plugin transfer passed; Mac fast-set 3/3, `check_ui_ascii
+  --i18n` OK, `add_test = 12`. Pre-existing Mac failure `bypass: autosave lifts and restores the
+  monitoring bypass` (`test_integration.cpp:27295`) is not a regression (fails on the base and
+  old 105 too). **Gate 2 on `85f0e63`:** Release **12/12** (`363.30 s`), ASan **12/12**
+  (`415.24 s`) on 105.
+- **Open follow-ups (review, not blockers):** pair capture canonical with the lead — when legacy
+  per-member volume / non-lead pan differs from the curve it is silently dropped without a
+  warning (legacy fader-trim on a pair member still moves only its curve; guard/warning —
+  1b/next); tolerance `sameAutomationPoints` 1e-4 vs `MixRecipeApply` 1e-6 (tag as follow-up or
+  fix in 1b); `Outcome` counters not in `mix applied:`/toast; sparse optional unknown pair still
+  saves (like clip fields — ok); `pairAutomation` before the cue-return filter (exotic);
+  `MixRecipeApply.h` style; stale «v1/v2 recipe» comments in `MixRecipe.h`.
+- **UX/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) §8 (recipe v4 — 1c delivered);
+  [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[1c]` checks.
 
 ### 5.5 R5 — automation (fader + pan)
 
@@ -2621,10 +2694,12 @@ duplicated logic in `planPlugin`; all documented here.
 > plugin-parameter automation, no trim mode, no MIDI-learn. **Status: P2-1a automation core is
 > delivered (merge `f95bbd2`; `8e5cad0` + fix `b8fd611`; review `approve with comments` on
 > `b8fd611`; gate 2 on `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; unit 230 /
-> 84 016; integration `automation:*` 10/10 (422)) — see §5.4z.** Decomposition: **1a** core
-> API/model (delivered) → **1c** recipe v4 (`panAutomation[]`, `masterAutomation`,
-> `pairAutomation[]`, pair by `pairId`) → **1b** modes/write-on-move → **1d** lane UI + `Auto_*`
-> keys → **1e** verification/acceptance; **P2-2** plugin parameters — phase 2.
+> 84 016; integration `automation:*` 10/10 (422)) — see §5.4z; P2-1c recipe v4 is delivered
+> (merge `08f37c4`; `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12
+> `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201; `mix recipe v4:*` 2/2 (196), `automation:*`
+> 12/12 (472)) — see §5.4z2.** Decomposition: **1a** core API/model (delivered) → **1c** recipe v4
+> (delivered) → **1b** modes/write-on-move → **1d** lane UI + `Auto_*` keys → **1e**
+> verification/acceptance; **P2-2** plugin parameters — phase 2.
 >
 > **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /
@@ -2640,7 +2715,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | open — **P2-1b** (mode per target: `Track::automationMode`, volume+pan share; master track separately) |
 | R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | open — **P2-1d** (UX spec `UX_AUTOMATION.md`; keys `Auto_*` projected, not in code) |
 | R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered (partial) — merge `f95bbd2`** (1a): curves round-trip across save/open/relocation, orphan scan warns (`warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal); UI `Auto_OrphanIgnored` and final acceptance — **P2-1d/1e** |
-| R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | open — **P2-1c** (after 1a) |
+| R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); install new build — pending decision / after 1d |
 
 ### 5.6 R6 — mastering, A/B, delivery
 

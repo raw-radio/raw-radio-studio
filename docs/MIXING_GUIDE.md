@@ -368,9 +368,14 @@ Split+clip плагины ранее ломались в `--verify`/`remap` (P1-
 трека**, **volume/pan мастера** и **одна кривая linked-pair** (volume — одна dB-кривая для всех
 участников; pan — shift/balance, offset пары в shift-пространстве), один конвертер
 `src/studio/AutomationMap.h` (dB ↔ позиция фейдера движка; pan −1..+1). **Рецепт v4**
-(`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`) — **P2-1c**;
+(`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`) — **P2-1c доставлено
+merge `08f37c4`** (`85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63`
+Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; v4-поля в `<4` отвергаются, дубли
+`automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены — `automation[]` ужесточение и для
+v1–v3, захват пары — один раз в `pairAutomation[]`, конфликты участника пары — ошибка);
 режимы `read/touch/latch/write` (per-track: `Track::automationMode`, volume и pan делят один;
-у мастера свой) + write-on-move — **P2-1b**; GUI-лейн и ключи `Auto_*` — **P2-1d**. Автоматизация
+у мастера свой) + write-on-move — **P2-1b**; GUI-лейн и ключи `Auto_*` — **P2-1d**. В
+установленной сборке `5bec73a` P2-1a/1c пока нет (install нового — pending decision / после 1d). Автоматизация
 **параметров плагинов** по-прежнему **не входит** в v1 (FR-AUT-8 / P2-2, см. таблицу «чего нет»
 и §9 п. 13); панорама и мастер теперь есть (API), плагины — нет.
 

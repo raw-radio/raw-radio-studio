@@ -769,6 +769,29 @@ are an error; the writer emits version 3 only when v3 data exists):
 > lane and `Auto_*` keys — P2-1d. Details — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z,
 > `MANUAL_TEST_P2.md` §0.
 
+> **Mix recipe v4 is delivered in `main` (merge `08f37c4`, 2026-12-21; branch
+> `feat/p2-1c-recipe-v4` from `main` `f7e73a7`: `85f0e63`; review `approve with comments`; gate 2
+> on `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; NOT in the installed build
+> `5bec73a` yet — install of a new build pending decision / after 1d UI).** `MixRecipe` `schemaVersion = 4` adds
+> automation curves to the JSON/scenes (v1–v3 read as before; v4 fields in a file with version
+> `<4` are rejected — `requires version 4`): `panAutomation[]` `{trackIndex, points[{time, pan
+> −1..+1, curve}]}` (empty `points` = clear the track pan curve); `masterAutomation { volume:
+> {points[{time, db, curve}]}, pan: {points[{time, pan, curve}]} }` (empty `{}` rejected; absent
+> sub-object = leave untouched; `points: []` = clear); `pairAutomation[]` `{pairId, optional?,
+> volume?, pan?}` — linked-pair curves by `pairId` (`optional: true` — an unknown pair is skipped
+> with a warning, else an error). **Duplicates are rejected:** repeated `trackIndex` in
+> `automation[]`/`panAutomation[]` and `pairId` in `pairAutomation[]` are errors (for
+> `automation[]` this is a tightening for v1–v3 as well: last entry used to win). **Capture:** a
+> pair's curves are written once in `pairAutomation[]` (`optional: true`), members are not
+> duplicated; non-pair tracks: volume in `automation[]`, pan in `panAutomation[]`; master — only
+> non-empty curves; old scenes/`mix.json` without new curves stay v3. **Apply**
+> (`--apply-mix`/scenes): `panAutomation` of a pair member and the conflict «member `automation[]`
+> + `pairAutomation[].volume` of its pair» are errors (FR-AUT-1); legacy member volume without
+> pair volume is allowed; files are written with the minimal version (v1–v3 byte-identical, v4
+> only when new fields are present). The installed build `5bec73a` has no recipe v4 yet (v1–v3
+> only; it arrives after a new build is installed — pending decision / after 1d UI). Details —
+> `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2, `MANUAL_TEST_P2.md` `[1c]`.
+
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
 > and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
@@ -778,9 +801,9 @@ are an error; the writer emits version 3 only when v3 data exists):
 
 ## 14. Status line, tabs, `+`, markers, recording scroll
 
-**Automation (P2-1a delivered in `main`, merge `f95bbd2`; not in the installed build `5bec73a` yet;
-UI — P2-1d):** opening a project with a curve for a missing parameter (orphan) still opens the
-session and reports
+**Automation (P2-1a delivered in `main`, merge `f95bbd2`; recipe v4 delivered in `main`, merge
+`08f37c4`; not in the installed build `5bec73a` yet; UI — P2-1d):** opening a project with a curve
+for a missing parameter (orphan) still opens the session and reports
 `warning: ignored orphan automation curve for missing parameter '<paramID>'` in the studio
 warnings (the curve is not deleted and survives save). The UI key `Auto_OrphanIgnored`, the lane,
 the `AUTO` badge and `Auto_*` status strings are later sub-packages (1d); the installed build
@@ -1037,6 +1060,11 @@ and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
 - **Save:** writes a **v3** `MixRecipe` (`pluginsExact:true`, full built-in+external chain,
   `enabled:false`, `clipEdits`, `scenes[]` from the current Edit); status `Mix saved: <path>` +
   capture warnings.
+- **Recipe v4 (delivered merge `08f37c4`; `feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with
+  comments`; gate 2 on `85f0e63` 12/12; not in `5bec73a` yet):** Save/Load and `--apply-mix` accept **v1..v4**; v4
+  adds `panAutomation[]`, `masterAutomation`, `pairAutomation[]` by `pairId` (v4 fields rejected
+  in `<4`, duplicates rejected, pair capture once in `pairAutomation[]`); old files/scenes without
+  new curves stay v3 (minimal writer); see §13.
 - **Load:** same strict parser as `--apply-mix` (v1/v2/v3; errors — no mutation, status
   `Mix file error: <file>: <error>`), confirmation `Load mix.json?` (replaces the current mix and
   same-named scenes), plugin scan, safe reparse after the scan, scenes stored as a batch (one undo
