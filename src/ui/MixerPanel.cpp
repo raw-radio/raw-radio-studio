@@ -77,11 +77,108 @@ namespace rrs
             wheelCurveGesture = false;
         }
 
+        if (wheelOffsetGesture)
+        {
+            session.endAutomationOffsetGesture();
+            wheelOffsetGesture = false;
+        }
+
+        if (wheelWriteGesture)
+        {
+            juce::String error;
+            session.endAutomationWrite (wheelWriteScope, wheelWriteTrack,
+                                        Session::AutomationParameter::Volume, error);
+            wheelWriteGesture = false;
+        }
+
         if (faderDragTrimsCurve)
+        {
             session.endTrackVolumeAutomationGesture();
+            faderDragTrimsCurve = false;
+        }
+
+        endAutomationDragGesture (false);
 
         stopTimer();
         session.removeChangeListener (this);
+    }
+
+    //==============================================================================
+    // P2-1b: automation helpers (modes/write-on-move/read offset gesture).
+    void MixerPanel::reportAutomationWriteFailed()
+    {
+        if (onStatus != nullptr)
+            onStatus (tr (TextKey::Auto_WriteFailed), true);
+    }
+
+    void MixerPanel::reportNotPlayingHint()
+    {
+        if (onStatus == nullptr)
+            return;
+
+        const auto now = juce::Time::currentTimeMillis();
+
+        if (now - lastNotPlayingHintMs < 2000)
+            return;
+
+        lastNotPlayingHintMs = now;
+        onStatus (tr (TextKey::Auto_NotPlayingHint), false);
+    }
+
+    bool MixerPanel::hasStripAutomationCurve (const StripControls& strip,
+                                              Session::AutomationParameter param) const
+    {
+        if (strip.isMaster)
+            return ! session.getMasterAutomation (param).empty();
+
+        return ! session.getTrackAutomation (strip.trackIndex, param).empty();
+    }
+
+    Session::AutomationMode MixerPanel::stripAutomationMode (const StripControls& strip) const
+    {
+        return strip.isMaster ? session.getMasterAutomationMode()
+                              : session.getAutomationMode (strip.trackIndex);
+    }
+
+    float MixerPanel::panValueAtX (const StripControls& strip, int x) const
+    {
+        const auto left = (float) strip.pan.getX() + 6.0f;
+        const auto right = (float) strip.pan.getRight() - 6.0f;
+        const auto t = juce::jlimit (0.0f, 1.0f,
+                                     ((float) x - left) / juce::jmax (1.0f, right - left));
+        return -1.0f + 2.0f * t;
+    }
+
+    void MixerPanel::endAutomationDragGesture (bool successStatus)
+    {
+        if (automationDragMode == AutomationDragMode::none)
+            return;
+
+        const auto mode = automationDragMode;
+        const auto scope = automationDragScope;
+        const auto track = automationDragTrack;
+        const auto param = automationDragParam;
+        automationDragMode = AutomationDragMode::none;
+
+        if (mode == AutomationDragMode::write)
+        {
+            juce::String error;
+            const bool wasActive = session.isAutomationWriteActive();
+
+            if (! session.endAutomationWrite (scope, track, param, error))
+            {
+                reportAutomationWriteFailed();
+                return;
+            }
+
+            if (successStatus && wasActive && ! session.isAutomationWriteActive()
+                && onStatus != nullptr)
+                onStatus (tr (TextKey::Auto_PassRecorded), false);
+        }
+        else if (mode == AutomationDragMode::offset)
+        {
+            session.endAutomationOffsetGesture();
+        }
     }
 
     //==============================================================================
@@ -639,11 +736,29 @@ namespace rrs
         g.setColour (strip.isMaster ? brand::bgElevated : brand::bgTertiary);
         g.fillRoundedRectangle (strip.strip.toFloat().reduced (1.0f), 6.0f);
 
-        // Name.
+        // Name (with a minimal WR badge while automation is recording — P2-1b).
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiMedium (11.0f));
         auto stripName = strip.isMaster ? tr (TextKey::Mixer_Master)
                                         : session.getTrackName (strip.trackIndex);
+
+        const bool automationRecording = strip.isMaster
+                                             ? session.isMasterAutomationRecording()
+                                             : session.isAutomationRecording (strip.trackIndex);
+        auto stripNameArea = strip.name;
+
+        if (automationRecording && stripNameArea.getWidth() >= 22)
+        {
+            const auto badge = stripNameArea.removeFromRight (18).reduced (1, 2);
+            g.setColour (brand::record.withAlpha (0.22f));
+            g.fillRoundedRectangle (badge.toFloat(), 3.0f);
+            g.setColour (brand::record);
+            g.drawRoundedRectangle (badge.toFloat().reduced (0.5f), 3.0f, 1.0f);
+            g.setFont (brand::uiSemiBold (8.0f));
+            g.drawText (tr (TextKey::Auto_BadgeWrite), badge, juce::Justification::centred, true);
+            g.setFont (brand::uiMedium (11.0f));
+            g.setColour (brand::textPrimary);
+        }
 
         // P3-2: live master loudness block (LUFS-I / LUFS-S / TP / LRA).
         if (strip.isMaster && ! strip.masterMeterText.isEmpty())
@@ -685,7 +800,7 @@ namespace rrs
         if (strip.isReturn)
             stripName = tr (TextKey::Bus_ReturnPrefix) + " " + stripName;
 
-        g.drawText (stripName, strip.name, juce::Justification::centred, true);
+        g.drawText (stripName, stripNameArea, juce::Justification::centred, true);
 
         // A3: per-cue send rows in a track strip (chip = enabled, bar = level).
         for (int si = 0; si < (int) strip.sends.size(); ++si)
@@ -1015,47 +1130,156 @@ namespace rrs
         if (steps == 0)
             return;
 
-        const bool trimsCurve = ! strip.isMaster && session.isPlaying()
-                                && ! session.getTrackVolumeAutomation (strip.trackIndex).empty();
+        const auto scope = strip.isMaster ? Session::AutomationScope::master
+                                          : Session::AutomationScope::track;
+        const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+        const auto mode = stripAutomationMode (strip);
+        const bool playing = session.isPlaying();
+        const bool recording = session.isRecording();
+        const bool hasCurve = hasStripAutomationCurve (strip, Session::AutomationParameter::Volume);
 
-        if (trimsCurve)
+        // P2-1b: playing + writing mode -> write-on-move burst (one gesture per wheel
+        // burst; the debounce closes it and saves once, like the trim gesture).
+        if (automation::writesOnValueChange (playing, mode, recording))
         {
-            if (pendingWheel != PendingWheel::curveGesture && ! wheelCurveGesture)
+            juce::String error;
+            const bool continuing = wheelWriteGesture && wheelWriteScope == scope
+                                    && wheelWriteTrack == trackIndex;
+
+            if (! continuing)
             {
                 flushPendingWheel();
-                juce::String error;
-                wheelCurveGesture = session.beginTrackVolumeAutomationGesture (strip.trackIndex,
-                                                                               error);
 
-                if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
-                    onStatus (error, true);
+                if (! session.beginAutomationWrite (scope, trackIndex,
+                                                    Session::AutomationParameter::Volume, error))
+                {
+                    reportAutomationWriteFailed();
+                    return;
+                }
+
+                wheelWriteGesture = true;
+                wheelWriteScope = scope;
+                wheelWriteTrack = trackIndex;
+                pendingWheel = PendingWheel::writeGesture;
+                pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
             }
 
-            if (wheelCurveGesture)
-            {
-                juce::String error;
-                const auto deltaDb = (float) steps * faderdrag::stepDb;
+            const auto currentDb = session.getAutomationValue (scope, trackIndex,
+                                                               Session::AutomationParameter::Volume);
+            const auto targetDb = faderdrag::applyWheelDb (fader::level, currentDb, steps);
 
-                if (session.offsetTrackVolumeAutomation (strip.trackIndex, deltaDb, error,
-                                                         /*persist*/ false))
+            if (! faderdrag::dbEqual (currentDb, targetDb))
+            {
+                const float valueForWrite = faderdrag::isMuteDb (targetDb) ? -100.0f : targetDb;
+
+                if (session.updateAutomationWrite (scope, trackIndex,
+                                                   Session::AutomationParameter::Volume,
+                                                   valueForWrite, error))
                 {
-                    pendingWheel = PendingWheel::curveGesture;
                     pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
                     repaint();
                 }
-                else
+                else if (onStatus != nullptr)
                 {
-                    wheelCurveGesture = false;
-                    session.endTrackVolumeAutomationGesture();
+                    onStatus (tr (TextKey::Auto_WriteFailed), true);
+                }
+            }
 
-                    if (onStatus != nullptr && error.isNotEmpty())
+            return;
+        }
+
+        // Read + playing + curve: trim/offset the curve (track volume keeps the
+        // legacy gesture path; master volume uses the generalized offset gesture).
+        if (playing && ! recording && mode == Session::AutomationMode::read && hasCurve)
+        {
+            juce::String error;
+
+            if (! strip.isMaster)
+            {
+                if (pendingWheel != PendingWheel::curveGesture && ! wheelCurveGesture)
+                {
+                    flushPendingWheel();
+                    wheelCurveGesture = session.beginTrackVolumeAutomationGesture (strip.trackIndex,
+                                                                                   error);
+
+                    if (! wheelCurveGesture && onStatus != nullptr && error.isNotEmpty())
                         onStatus (error, true);
                 }
 
-                return;
+                if (wheelCurveGesture)
+                {
+                    const auto deltaDb = (float) steps * faderdrag::stepDb;
+
+                    if (session.offsetTrackVolumeAutomation (strip.trackIndex, deltaDb, error,
+                                                             /*persist*/ false))
+                    {
+                        pendingWheel = PendingWheel::curveGesture;
+                        pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
+                        repaint();
+                    }
+                    else
+                    {
+                        wheelCurveGesture = false;
+                        session.endTrackVolumeAutomationGesture();
+
+                        if (onStatus != nullptr && error.isNotEmpty())
+                            onStatus (error, true);
+                    }
+
+                    return;
+                }
+                // Gesture could not start: fall through to the plain fader path.
             }
-            // Gesture could not start: fall through to the plain fader path.
+            else
+            {
+                if (! wheelOffsetGesture)
+                {
+                    flushPendingWheel();
+
+                    if (session.beginAutomationOffsetGesture (scope, -1,
+                                                              Session::AutomationParameter::Volume,
+                                                              error))
+                    {
+                        wheelOffsetGesture = true;
+                        wheelOffsetScope = scope;
+                        wheelOffsetTrack = -1;
+                    }
+                    else if (onStatus != nullptr && error.isNotEmpty())
+                    {
+                        onStatus (error, true);
+                    }
+                }
+
+                if (wheelOffsetGesture)
+                {
+                    const auto deltaDb = (float) steps * faderdrag::stepDb;
+
+                    if (session.offsetAutomation (wheelOffsetScope, wheelOffsetTrack,
+                                                  Session::AutomationParameter::Volume,
+                                                  deltaDb, error, /*persist*/ false))
+                    {
+                        pendingWheel = PendingWheel::curveGesture;
+                        pendingWheelDeadlineMs = juce::Time::currentTimeMillis() + wheelFlushDelayMs;
+                        repaint();
+                    }
+                    else
+                    {
+                        wheelOffsetGesture = false;
+                        session.endAutomationOffsetGesture();
+
+                        if (onStatus != nullptr && error.isNotEmpty())
+                            onStatus (error, true);
+                    }
+
+                    return;
+                }
+            }
         }
+
+        // Stopped (or Read without a curve): static fader value as before; in a
+        // writing mode the hint explains why nothing is recorded.
+        if (! playing && ! recording && mode != Session::AutomationMode::read)
+            reportNotPlayingHint();
 
         const float current = strip.isMaster ? session.getMasterGainDb()
                                              : session.getTrackGainDb (strip.trackIndex);
@@ -1120,6 +1344,29 @@ namespace rrs
             {
                 session.endTrackVolumeAutomationGesture();
                 wheelCurveGesture = false;
+            }
+
+            if (wheelOffsetGesture)
+            {
+                session.endAutomationOffsetGesture();
+                wheelOffsetGesture = false;
+            }
+        }
+        else if (action == PendingWheel::writeGesture)
+        {
+            if (wheelWriteGesture)
+            {
+                juce::String error;
+                const bool wasActive = session.isAutomationWriteActive();
+                const bool ok = session.endAutomationWrite (wheelWriteScope, wheelWriteTrack,
+                                                            Session::AutomationParameter::Volume,
+                                                            error);
+                wheelWriteGesture = false;
+
+                if (! ok)
+                    reportAutomationWriteFailed();
+                else if (wasActive && ! session.isAutomationWriteActive() && onStatus != nullptr)
+                    onStatus (tr (TextKey::Auto_PassRecorded), false);
             }
         }
         else if (action == PendingWheel::trimSave || action == PendingWheel::gainSave)
@@ -1378,33 +1625,23 @@ namespace rrs
                 dragTarget = DragTarget::Fader;
                 dragIndex = (int) i;
 
-                // A track with a volume automation curve that is PLAYING back: the
-                // fader trims the curve (the engine re-reads it every block, so a plain
-                // gain change would snap back). Paused / no curve / master: unchanged.
-                faderDragTrimsCurve = ! strip.isMaster && session.isPlaying()
-                                      && ! session.getTrackVolumeAutomation (strip.trackIndex).empty();
-                const float currentDb = strip.isMaster ? session.getMasterGainDb()
-                                                       : session.getTrackGainDb (strip.trackIndex);
-                faderDragBaseDb = currentDb;
+                automationDragMode = AutomationDragMode::none;
+                automationDragErrorReported = false;
+                faderDragTrimsCurve = false;
                 faderDragAppliedDeltaDb = 0.0f;
                 faderDragErrorReported = false;
                 faderDragDirty = false;
 
-                if (faderDragTrimsCurve)
-                {
-                    juce::String gestureError;
-
-                    if (! session.beginTrackVolumeAutomationGesture (strip.trackIndex,
-                                                                     gestureError))
-                    {
-                        // No gesture -> no trim: fall back to the plain fader path and
-                        // say why (never a silent no-op).
-                        faderDragTrimsCurve = false;
-
-                        if (onStatus != nullptr && gestureError.isNotEmpty())
-                            onStatus (gestureError, true);
-                    }
-                }
+                const auto scope = strip.isMaster ? Session::AutomationScope::master
+                                                  : Session::AutomationScope::track;
+                const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+                const auto mode = stripAutomationMode (strip);
+                const bool playing = session.isPlaying();
+                const bool recording = session.isRecording();
+                const bool hasCurve = hasStripAutomationCurve (strip,
+                                                               Session::AutomationParameter::Volume);
+                const float currentDb = strip.isMaster ? session.getMasterGainDb()
+                                                       : session.getTrackGainDb (strip.trackIndex);
 
                 // Jump-to-click on press (kept from the absolute drag), quantized to
                 // 0.1 dB. The drag after the press is RELATIVE from this anchor:
@@ -1419,30 +1656,129 @@ namespace rrs
                 faderDragAnchor = e.getPosition();
                 faderDragAnchorDb = clickDb;
 
-                if (faderDragTrimsCurve)
+                // P2-1b: playing + writing mode -> write-on-move gesture (engine
+                // records the points into the pass transaction; no static setter).
+                if (automation::writesOnValueChange (playing, mode, recording))
                 {
-                    const auto targetForCurve = faderdrag::isMuteDb (clickDb)
-                                                    ? fader::level.floorDb
-                                                    : clickDb;
-                    const auto step = targetForCurve - faderDragBaseDb;
+                    juce::String error;
 
-                    if (std::abs (step) > 0.001f)
+                    if (session.beginAutomationWrite (scope, trackIndex,
+                                                      Session::AutomationParameter::Volume, error))
+                    {
+                        automationDragMode = AutomationDragMode::write;
+                        automationDragScope = scope;
+                        automationDragTrack = trackIndex;
+                        automationDragParam = Session::AutomationParameter::Volume;
+                        automationDragAnchor = e.getPosition();
+                        automationDragAnchorDb = clickDb;
+
+                        const float valueForWrite = faderdrag::isMuteDb (clickDb) ? -100.0f
+                                                                                    : clickDb;
+
+                        if (! session.updateAutomationWrite (scope, trackIndex,
+                                                             Session::AutomationParameter::Volume,
+                                                             valueForWrite, error))
+                            reportAutomationWriteFailed();
+                    }
+                    else
+                    {
+                        reportAutomationWriteFailed();
+                    }
+
+                    faderDragBaseDb = currentDb;
+                    repaint();
+                    return;
+                }
+
+                // Read + playing + curve: master volume uses the generalized offset
+                // gesture (relative pointer delta); a track keeps the legacy trim path.
+                if (playing && ! recording && mode == Session::AutomationMode::read && hasCurve)
+                {
+                    if (strip.isMaster)
                     {
                         juce::String error;
 
-                        if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
-                                                                 /*persist*/ false))
-                            faderDragAppliedDeltaDb += step;
-                        else if (! faderDragErrorReported)
+                        if (session.beginAutomationOffsetGesture (scope, -1,
+                                                                  Session::AutomationParameter::Volume,
+                                                                  error))
                         {
-                            faderDragErrorReported = true;
-
-                            if (onStatus != nullptr && error.isNotEmpty())
-                                onStatus (error, true);
+                            automationDragMode = AutomationDragMode::offset;
+                            automationDragScope = scope;
+                            automationDragTrack = -1;
+                            automationDragParam = Session::AutomationParameter::Volume;
+                            automationDragAnchor = e.getPosition();
+                            automationDragAppliedDelta = 0.0f;
                         }
+                        else if (onStatus != nullptr && error.isNotEmpty())
+                        {
+                            onStatus (error, true);
+                        }
+
+                        repaint();
+                        return;
                     }
+
+                    faderDragTrimsCurve = true;
+                    faderDragBaseDb = currentDb;
+                    juce::String gestureError;
+
+                    if (! session.beginTrackVolumeAutomationGesture (strip.trackIndex,
+                                                                     gestureError))
+                    {
+                        // No gesture -> no trim: fall back to the plain fader path and
+                        // say why (never a silent no-op).
+                        faderDragTrimsCurve = false;
+
+                        if (onStatus != nullptr && gestureError.isNotEmpty())
+                            onStatus (gestureError, true);
+                    }
+
+                    if (faderDragTrimsCurve)
+                    {
+                        const auto targetForCurve = faderdrag::isMuteDb (clickDb)
+                                                        ? fader::level.floorDb
+                                                        : clickDb;
+                        const auto step = targetForCurve - faderDragBaseDb;
+
+                        if (std::abs (step) > 0.001f)
+                        {
+                            juce::String error;
+
+                            if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
+                                                                     /*persist*/ false))
+                                faderDragAppliedDeltaDb += step;
+                            else if (! faderDragErrorReported)
+                            {
+                                faderDragErrorReported = true;
+
+                                if (onStatus != nullptr && error.isNotEmpty())
+                                    onStatus (error, true);
+                            }
+                        }
+
+                        repaint();
+                        return;
+                    }
+
+                    // Gesture could not start: plain static path below.
+                    if (! faderdrag::dbEqual (currentDb, clickDb))
+                    {
+                        session.setTrackGainDb (strip.trackIndex, clickDb);
+                        faderDragDirty = true;
+                    }
+
+                    repaint();
+                    return;
                 }
-                else if (! faderdrag::dbEqual (currentDb, clickDb))
+
+                // Stopped: static setter (with the 1a curve guard) + the not-playing
+                // hint in a writing mode.
+                if (! playing && ! recording && mode != Session::AutomationMode::read)
+                    reportNotPlayingHint();
+
+                faderDragBaseDb = currentDb;
+
+                if (! faderdrag::dbEqual (currentDb, clickDb))
                 {
                     if (strip.isMaster)
                         session.setMasterGainDb (clickDb);
@@ -1460,6 +1796,76 @@ namespace rrs
             {
                 dragTarget = DragTarget::Pan;
                 dragIndex = (int) i;
+
+                automationDragMode = AutomationDragMode::none;
+                automationDragErrorReported = false;
+
+                const auto scope = strip.isMaster ? Session::AutomationScope::master
+                                                  : Session::AutomationScope::track;
+                const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+                const auto mode = stripAutomationMode (strip);
+                const bool playing = session.isPlaying();
+                const bool recording = session.isRecording();
+                const bool hasCurve = hasStripAutomationCurve (strip,
+                                                               Session::AutomationParameter::Pan);
+
+                if (automation::writesOnValueChange (playing, mode, recording))
+                {
+                    juce::String error;
+
+                    if (session.beginAutomationWrite (scope, trackIndex,
+                                                      Session::AutomationParameter::Pan, error))
+                    {
+                        automationDragMode = AutomationDragMode::write;
+                        automationDragScope = scope;
+                        automationDragTrack = trackIndex;
+                        automationDragParam = Session::AutomationParameter::Pan;
+                        automationDragAnchor = e.getPosition();
+
+                        const float pan = panValueAtX (strip, e.getPosition().x);
+
+                        if (! session.updateAutomationWrite (scope, trackIndex,
+                                                             Session::AutomationParameter::Pan,
+                                                             pan, error))
+                            reportAutomationWriteFailed();
+                    }
+                    else
+                    {
+                        reportAutomationWriteFailed();
+                    }
+
+                    repaint();
+                    return;
+                }
+
+                // Read + playing + curve: generalized offset gesture (relative delta).
+                if (playing && ! recording && mode == Session::AutomationMode::read && hasCurve)
+                {
+                    juce::String error;
+
+                    if (session.beginAutomationOffsetGesture (scope, trackIndex,
+                                                              Session::AutomationParameter::Pan,
+                                                              error))
+                    {
+                        automationDragMode = AutomationDragMode::offset;
+                        automationDragScope = scope;
+                        automationDragTrack = trackIndex;
+                        automationDragParam = Session::AutomationParameter::Pan;
+                        automationDragAnchor = e.getPosition();
+                        automationDragAppliedDelta = 0.0f;
+                    }
+                    else if (onStatus != nullptr && error.isNotEmpty())
+                    {
+                        onStatus (error, true);
+                    }
+
+                    repaint();
+                    return;
+                }
+
+                if (! playing && ! recording && mode != Session::AutomationMode::read)
+                    reportNotPlayingHint();
+
                 mouseDrag (e);
                 return;
             }
@@ -1476,68 +1882,163 @@ namespace rrs
 
         if (dragTarget == DragTarget::Fader)
         {
-            // FR-MX-9: RELATIVE fine drag from the press point: 0.1 dB/px, quantized
-            // to 0.1 dB, clamped by the shared level taper.
-            const auto deltaPx = (float) (faderDragAnchor.y - pos.y);
-            const auto db = faderdrag::applyDragDb (fader::level, faderDragAnchorDb, deltaPx);
-
-            if (faderDragTrimsCurve)
+            if (automationDragMode == AutomationDragMode::write)
             {
-                const auto targetForCurve = faderdrag::isMuteDb (db)
-                                                ? fader::level.floorDb
-                                                : db;
-                // INCREMENTAL: the desired total offset is (pointer dB - value at drag
-                // start); only the part not applied yet is sent, so the curve is never
-                // shifted twice.
-                const auto wanted = targetForCurve - faderDragBaseDb;
-                const auto step = wanted - faderDragAppliedDeltaDb;
+                // P2-1b: write-on-move fader — relative from the click anchor;
+                // the engine records the points into the pass transaction.
+                const auto deltaPx = (float) (automationDragAnchor.y - pos.y);
+                const auto db = faderdrag::applyDragDb (fader::level, automationDragAnchorDb,
+                                                       deltaPx);
+                const float valueForWrite = faderdrag::isMuteDb (db) ? -100.0f : db;
+                juce::String error;
 
-                if (std::abs (step) > 0.001f)
+                if (! session.updateAutomationWrite (automationDragScope,
+                                                     automationDragTrack,
+                                                     automationDragParam, valueForWrite, error))
+                {
+                    if (! automationDragErrorReported)
+                    {
+                        automationDragErrorReported = true;
+                        reportAutomationWriteFailed();
+                    }
+                }
+            }
+            else if (automationDragMode == AutomationDragMode::offset)
+            {
+                // Generalized Read offset gesture (master volume): pointer delta in
+                // dB, applied incrementally to the whole curve.
+                const auto wanted = (float) (automationDragAnchor.y - pos.y)
+                                    * faderdrag::dragDbPerPixel;
+                const auto step = wanted - automationDragAppliedDelta;
+
+                if (std::abs (step) > 0.0001f)
                 {
                     juce::String error;
 
-                    if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
-                                                             /*persist*/ false))
+                    if (session.offsetAutomation (automationDragScope, automationDragTrack,
+                                                  automationDragParam, step, error,
+                                                  /*persist*/ false))
                     {
-                        faderDragAppliedDeltaDb += step;
+                        automationDragAppliedDelta = wanted;
                     }
-                    else if (! faderDragErrorReported)
+                    else if (! automationDragErrorReported)
                     {
-                        // One message per drag (every mouse-move would spam the line).
-                        faderDragErrorReported = true;
+                        automationDragErrorReported = true;
 
                         if (onStatus != nullptr && error.isNotEmpty())
                             onStatus (error, true);
                     }
                 }
             }
-            else if (strip.isMaster)
-            {
-                if (! faderdrag::dbEqual (session.getMasterGainDb(), db))
-                {
-                    session.setMasterGainDb (db);
-                    faderDragDirty = true;
-                }
-            }
             else
             {
-                if (! faderdrag::dbEqual (session.getTrackGainDb (strip.trackIndex), db))
+                // FR-MX-9: RELATIVE fine drag from the press point: 0.1 dB/px, quantized
+                // to 0.1 dB, clamped by the shared level taper.
+                const auto deltaPx = (float) (faderDragAnchor.y - pos.y);
+                const auto db = faderdrag::applyDragDb (fader::level, faderDragAnchorDb, deltaPx);
+
+                if (faderDragTrimsCurve)
                 {
-                    session.setTrackGainDb (strip.trackIndex, db);
-                    faderDragDirty = true;
+                    const auto targetForCurve = faderdrag::isMuteDb (db)
+                                                    ? fader::level.floorDb
+                                                    : db;
+                    // INCREMENTAL: the desired total offset is (pointer dB - value at drag
+                    // start); only the part not applied yet is sent, so the curve is never
+                    // shifted twice.
+                    const auto wanted = targetForCurve - faderDragBaseDb;
+                    const auto step = wanted - faderDragAppliedDeltaDb;
+
+                    if (std::abs (step) > 0.001f)
+                    {
+                        juce::String error;
+
+                        if (session.offsetTrackVolumeAutomation (strip.trackIndex, step, error,
+                                                                 /*persist*/ false))
+                        {
+                            faderDragAppliedDeltaDb += step;
+                        }
+                        else if (! faderDragErrorReported)
+                        {
+                            // One message per drag (every mouse-move would spam the line).
+                            faderDragErrorReported = true;
+
+                            if (onStatus != nullptr && error.isNotEmpty())
+                                onStatus (error, true);
+                        }
+                    }
+                }
+                else if (strip.isMaster)
+                {
+                    if (! faderdrag::dbEqual (session.getMasterGainDb(), db))
+                    {
+                        session.setMasterGainDb (db);
+                        faderDragDirty = true;
+                    }
+                }
+                else
+                {
+                    if (! faderdrag::dbEqual (session.getTrackGainDb (strip.trackIndex), db))
+                    {
+                        session.setTrackGainDb (strip.trackIndex, db);
+                        faderDragDirty = true;
+                    }
                 }
             }
         }
         else if (dragTarget == DragTarget::Pan)
         {
-            const auto left = (float) strip.pan.getX() + 6.0f;
-            const auto right = (float) strip.pan.getRight() - 6.0f;
-            const auto t = juce::jlimit (0.0f, 1.0f, ((float) pos.x - left) / juce::jmax (1.0f, right - left));
+            if (automationDragMode == AutomationDragMode::write)
+            {
+                const float pan = panValueAtX (strip, pos.x);
+                juce::String error;
 
-            if (strip.isMaster)
-                session.setMasterPan (-1.0f + 2.0f * t);
+                if (! session.updateAutomationWrite (automationDragScope,
+                                                     automationDragTrack,
+                                                     automationDragParam, pan, error))
+                {
+                    if (! automationDragErrorReported)
+                    {
+                        automationDragErrorReported = true;
+                        reportAutomationWriteFailed();
+                    }
+                }
+            }
+            else if (automationDragMode == AutomationDragMode::offset)
+            {
+                const auto left = (float) strip.pan.getX() + 6.0f;
+                const auto right = (float) strip.pan.getRight() - 6.0f;
+                const auto wanted = (float) (pos.x - automationDragAnchor.x)
+                                    * (2.0f / juce::jmax (1.0f, right - left));
+                const auto step = wanted - automationDragAppliedDelta;
+
+                if (std::abs (step) > 1.0e-6f)
+                {
+                    juce::String error;
+
+                    if (session.offsetAutomation (automationDragScope, automationDragTrack,
+                                                  automationDragParam, step, error,
+                                                  /*persist*/ false))
+                    {
+                        automationDragAppliedDelta = wanted;
+                    }
+                    else if (! automationDragErrorReported)
+                    {
+                        automationDragErrorReported = true;
+
+                        if (onStatus != nullptr && error.isNotEmpty())
+                            onStatus (error, true);
+                    }
+                }
+            }
             else
-                session.setTrackPan (strip.trackIndex, -1.0f + 2.0f * t);
+            {
+                const float pan = panValueAtX (strip, pos.x);
+
+                if (strip.isMaster)
+                    session.setMasterPan (pan);
+                else
+                    session.setTrackPan (strip.trackIndex, pan);
+            }
         }
         else if (dragTarget == DragTarget::Send && ! strip.isReturn
                  && juce::isPositiveAndBelow (dragSendCue, (int) strip.sends.size()))
@@ -1583,16 +2084,21 @@ namespace rrs
             sendDragDirty = false;
         }
 
-        // A fader drag that trimmed a volume automation curve closes its Session
-        // gesture here: ONE save + change message for the whole drag (an empty drag
-        // writes nothing - the gesture knows).
-        if (dragTarget == DragTarget::Fader && faderDragTrimsCurve)
+        // A fader/pan drag that owned an automation gesture closes it here: ONE save
+        // + change message for the whole drag (an empty drag writes nothing — the
+        // gesture knows). The legacy track-volume trim keeps its own path.
+        if ((dragTarget == DragTarget::Fader || dragTarget == DragTarget::Pan)
+            && automationDragMode != AutomationDragMode::none)
+            endAutomationDragGesture (true);
+        else if (dragTarget == DragTarget::Fader && faderDragTrimsCurve)
             session.endTrackVolumeAutomationGesture();
         else if (dragTarget == DragTarget::Fader && faderDragDirty)
             session.save(); // one write per drag (FR-MX-9)
 
         faderDragDirty = false;
         faderDragTrimsCurve = false;
+        automationDragMode = AutomationDragMode::none;
+        automationDragErrorReported = false;
         dragTarget = DragTarget::None;
         dragIndex = -1;
         dragSendCue = -1;
@@ -1688,6 +2194,37 @@ namespace rrs
 
             if (strip.fader.contains (e.getPosition()))
             {
+                const auto scope = strip.isMaster ? Session::AutomationScope::master
+                                                  : Session::AutomationScope::track;
+                const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+
+                if (automation::writesOnValueChange (session.isPlaying(),
+                                                     stripAutomationMode (strip),
+                                                     session.isRecording()))
+                {
+                    juce::String error;
+
+                    if (session.beginAutomationWrite (scope, trackIndex,
+                                                      Session::AutomationParameter::Volume, error))
+                    {
+                        const bool ok = session.updateAutomationWrite (scope, trackIndex,
+                                                                       Session::AutomationParameter::Volume,
+                                                                       0.0f, error);
+                        session.endAutomationWrite (scope, trackIndex,
+                                                    Session::AutomationParameter::Volume, error);
+
+                        if (! ok)
+                            reportAutomationWriteFailed();
+                    }
+                    else
+                    {
+                        reportAutomationWriteFailed();
+                    }
+
+                    repaint();
+                    return;
+                }
+
                 if (strip.isMaster)
                     session.setMasterGainDb (0.0f);
                 else
@@ -1698,6 +2235,37 @@ namespace rrs
 
             if (strip.pan.contains (e.getPosition()))
             {
+                const auto scope = strip.isMaster ? Session::AutomationScope::master
+                                                  : Session::AutomationScope::track;
+                const int trackIndex = strip.isMaster ? -1 : strip.trackIndex;
+
+                if (automation::writesOnValueChange (session.isPlaying(),
+                                                     stripAutomationMode (strip),
+                                                     session.isRecording()))
+                {
+                    juce::String error;
+
+                    if (session.beginAutomationWrite (scope, trackIndex,
+                                                      Session::AutomationParameter::Pan, error))
+                    {
+                        const bool ok = session.updateAutomationWrite (scope, trackIndex,
+                                                                       Session::AutomationParameter::Pan,
+                                                                       0.0f, error);
+                        session.endAutomationWrite (scope, trackIndex,
+                                                    Session::AutomationParameter::Pan, error);
+
+                        if (! ok)
+                            reportAutomationWriteFailed();
+                    }
+                    else
+                    {
+                        reportAutomationWriteFailed();
+                    }
+
+                    repaint();
+                    return;
+                }
+
                 if (strip.isMaster)
                     session.setMasterPan (0.0f);
                 else

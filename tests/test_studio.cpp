@@ -46,6 +46,7 @@
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
 #include "studio/AutomationMap.h"
+#include "studio/AutomationModes.h"
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
@@ -13477,4 +13478,66 @@ TEST_CASE ("automation map: validation and linked-pair pan expansion (FR-AUT-1/2
         const float out[2] { -5.0f, 5.0f };
         CHECK (collapsePairPan (out, 2) == doctest::Approx (0.0f));
     }
+}
+
+// P2-1b (FR-AUT-3/4/5): pure automation-mode helpers — engine id mapping,
+// write-on-move applicability (play + non-Read + not recording) and punch-out rules.
+TEST_CASE ("automation modes: engine ids, write-on-move rules and punch-out mapping (P2-1b)")
+{
+    using namespace rrs::automation;
+
+    for (auto mode : { Mode::read, Mode::touch, Mode::latch, Mode::write })
+    {
+        CHECK (isValidMode (mode));
+        const auto parsed = modeFromString (modeName (mode));
+        REQUIRE (parsed.has_value());
+        CHECK (*parsed == mode);
+    }
+
+    CHECK (juce::String (modeName (Mode::read)) == "read");
+    CHECK (juce::String (modeName (Mode::touch)) == "touch");
+    CHECK (juce::String (modeName (Mode::latch)) == "latch");
+    CHECK (juce::String (modeName (Mode::write)) == "write");
+    CHECK_FALSE (modeFromString ("Read").has_value());
+    CHECK_FALSE (modeFromString ("off").has_value());
+    CHECK_FALSE (modeFromString ("").has_value());
+    CHECK_FALSE (isValidMode (static_cast<Mode> (99)));
+
+    // Write-on-move only while playing, not recording, and never in Read.
+    for (auto mode : { Mode::read, Mode::touch, Mode::latch, Mode::write })
+    {
+        const bool writing = mode != Mode::read;
+        CHECK (writesOnValueChange (true, mode, false) == writing);
+        CHECK_FALSE (writesOnValueChange (false, mode, false));
+        CHECK_FALSE (writesOnValueChange (true, mode, true));
+        CHECK_FALSE (writesOnValueChange (false, mode, true));
+    }
+
+    // Punch-out rules mirror AutomationRecordManager: touch/write punch out on
+    // gesture end; write -> latch on punch-out; read/touch/latch stay unchanged.
+    CHECK_FALSE (punchesOutOnGestureEnd (Mode::read));
+    CHECK (punchesOutOnGestureEnd (Mode::touch));
+    CHECK_FALSE (punchesOutOnGestureEnd (Mode::latch));
+    CHECK (punchesOutOnGestureEnd (Mode::write));
+    CHECK (modeAfterGesturePunchOut (Mode::read) == Mode::read);
+    CHECK (modeAfterGesturePunchOut (Mode::touch) == Mode::touch);
+    CHECK (modeAfterGesturePunchOut (Mode::latch) == Mode::latch);
+    CHECK (modeAfterGesturePunchOut (Mode::write) == Mode::latch);
+}
+
+// P2-1b: the four UI keys this sub-package adds (WR badge + write/not-playing
+// statuses) — RU fits the badge slot and the status/tooltip widths.
+TEST_CASE ("ui text: automation write badge and statuses fit their slots (P2-1b)")
+{
+    using namespace rrs;
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    CHECK (tr (TextKey::Auto_BadgeWrite) == "ЗАП");
+    CHECK (containsCyrillic (tr (TextKey::Auto_BadgeWrite)));
+    CHECK (containsCyrillic (tr (TextKey::Auto_WriteFailed)));
+    CHECK (textWidth (brand::uiSemiBold (8.0f), tr (TextKey::Auto_BadgeWrite)) + 8 <= 34);
+    CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_NotPlayingHint)) <= 360);
+    CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_WriteFailed)) <= 360);
+    CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_PassRecorded)) <= 360);
 }

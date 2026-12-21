@@ -127,6 +127,14 @@ namespace rrs
                               const juce::MouseWheelDetails&);
         void flushPendingWheel();
 
+        /** P2-1b: automation helpers shared by the fader/pan drag and the wheel. */
+        void reportAutomationWriteFailed();
+        void reportNotPlayingHint();
+        bool hasStripAutomationCurve (const StripControls&, Session::AutomationParameter) const;
+        Session::AutomationMode stripAutomationMode (const StripControls&) const;
+        float panValueAtX (const StripControls&, int x) const;
+        void endAutomationDragGesture (bool successStatus);
+
         /** The full-width header strip at the top of the panel (always the same
             rectangle whether collapsed or expanded; clicking it toggles). */
         juce::Rectangle<int> headerBounds() const;
@@ -180,6 +188,19 @@ namespace rrs
         float faderDragAnchorDb = 0.0f;        ///< value applied at the press point
         bool faderDragDirty = false;           ///< a plain fader drag changed the value
 
+        /** P2-1b: automation gesture owned by the current fader/pan drag
+            (write-on-move or the generalized Read offset gesture). The legacy
+            track-volume trim still uses `faderDragTrimsCurve` above. */
+        enum class AutomationDragMode { none, write, offset };
+        AutomationDragMode automationDragMode = AutomationDragMode::none;
+        Session::AutomationScope automationDragScope = Session::AutomationScope::track;
+        int automationDragTrack = -1;
+        Session::AutomationParameter automationDragParam = Session::AutomationParameter::Volume;
+        float automationDragAnchorDb = 0.0f;       ///< fader write: click dB anchor
+        juce::Point<int> automationDragAnchor;     ///< press point (offset delta / pan)
+        float automationDragAppliedDelta = 0.0f;   ///< offset delta already applied
+        bool automationDragErrorReported = false;
+
         /** FR-MX-9: relative trim drag anchor (0.1 dB/px from the press point). */
         juce::Point<int> trimDragAnchor;
         float trimDragAnchorDb = 0.0f;
@@ -188,10 +209,17 @@ namespace rrs
         faderdrag::WheelAccumulator wheelAccumulator;
         int wheelTargetStrip = -1;
         int wheelTargetPart = 0;               ///< 0 none, 1 fader, 2 trim
-        enum class PendingWheel { none, gainSave, trimSave, curveGesture };
+        enum class PendingWheel { none, gainSave, trimSave, curveGesture, writeGesture };
         PendingWheel pendingWheel = PendingWheel::none;
         juce::int64 pendingWheelDeadlineMs = 0;
-        bool wheelCurveGesture = false;
+        bool wheelCurveGesture = false;        ///< legacy track-volume Read trim burst
+        bool wheelWriteGesture = false;        ///< P2-1b write-on-move wheel burst
+        Session::AutomationScope wheelWriteScope = Session::AutomationScope::track;
+        int wheelWriteTrack = -1;
+        bool wheelOffsetGesture = false;       ///< P2-1b generalized Read offset burst
+        Session::AutomationScope wheelOffsetScope = Session::AutomationScope::track;
+        int wheelOffsetTrack = -1;
+        juce::int64 lastNotPlayingHintMs = 0;
 
         /** Timestamp of the previous meter update, for dt-based ballistics. */
         double lastMeterMs = 0.0;
