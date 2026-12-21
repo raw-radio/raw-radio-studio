@@ -47,6 +47,7 @@
 #include "studio/MixRecipe.h"
 #include "studio/AutomationMap.h"
 #include "studio/AutomationModes.h"
+#include "studio/PluginParameterMap.h"
 #include "ui/AutomationLaneLayout.h"
 #include "ui/AutomationLaneModel.h"
 #include "ui/AutomationSnap.h"
@@ -13482,6 +13483,130 @@ TEST_CASE ("automation map: validation and linked-pair pan expansion (FR-AUT-1/2
         const float out[2] { -5.0f, 5.0f };
         CHECK (collapsePairPan (out, 2) == doctest::Approx (0.0f));
     }
+}
+
+// P2-2a (FR-AUT-8): plugin parameter automation units. Callers talk NORMALISED
+// 0..1; the engine's NormalisableRange (min/max/skew, the parameter's own range)
+// maps to the native value stored in the AutomationCurve and back.
+TEST_CASE ("plugin parameter map: normalised and native conversion with skew, range, default and non-finite values (P2-2a)")
+{
+    using namespace rrs::pluginparam;
+
+    const juce::NormalisableRange<float> unit (0.0f, 1.0f);
+    CHECK (normalisedToNative (unit, 0.0f) == doctest::Approx (0.0f));
+    CHECK (normalisedToNative (unit, 0.25f) == doctest::Approx (0.25f));
+    CHECK (normalisedToNative (unit, 1.0f) == doctest::Approx (1.0f));
+    CHECK (nativeToNormalised (unit, 0.0f) == doctest::Approx (0.0f));
+    CHECK (nativeToNormalised (unit, 0.25f) == doctest::Approx (0.25f));
+    CHECK (nativeToNormalised (unit, 1.0f) == doctest::Approx (1.0f));
+
+    // Out-of-range saturates through the range.
+    CHECK (normalisedToNative (unit, -0.5f) == doctest::Approx (0.0f));
+    CHECK (normalisedToNative (unit, 1.5f) == doctest::Approx (1.0f));
+    CHECK (nativeToNormalised (unit, -3.0f) == doctest::Approx (0.0f));
+    CHECK (nativeToNormalised (unit, 3.0f) == doctest::Approx (1.0f));
+
+    // NaN -> range start / 0; +/-Inf saturate.
+    const auto quietNaN = std::numeric_limits<float>::quiet_NaN();
+    const auto posInf = std::numeric_limits<float>::infinity();
+    const auto negInf = -std::numeric_limits<float>::infinity();
+    CHECK (normalisedToNative (unit, quietNaN) == doctest::Approx (0.0f));
+    CHECK (normalisedToNative (unit, posInf) == doctest::Approx (1.0f));
+    CHECK (normalisedToNative (unit, negInf) == doctest::Approx (0.0f));
+    CHECK (nativeToNormalised (unit, quietNaN) == doctest::Approx (0.0f));
+    CHECK (nativeToNormalised (unit, posInf) == doctest::Approx (1.0f));
+    CHECK (nativeToNormalised (unit, negInf) == doctest::Approx (0.0f));
+
+    // A non-unit native range (e.g. a low-pass frequency 10..22000 Hz, default 4000).
+    const juce::NormalisableRange<float> frequency (10.0f, 22000.0f);
+    CHECK (normalisedToNative (frequency, 0.0f) == doctest::Approx (10.0f));
+    CHECK (normalisedToNative (frequency, 0.5f) == doctest::Approx (11005.0f));
+    CHECK (normalisedToNative (frequency, 1.0f) == doctest::Approx (22000.0f));
+    CHECK (nativeToNormalised (frequency, 10.0f) == doctest::Approx (0.0f));
+    CHECK (nativeToNormalised (frequency, 22000.0f) == doctest::Approx (1.0f));
+    CHECK (nativeToNormalised (frequency, 11005.0f) == doctest::Approx (0.5f).epsilon (1e-6));
+
+    // Default value maps through the same converter and round-trips.
+    const auto defaultNormalised = nativeToNormalised (frequency, 4000.0f);
+    CHECK (defaultNormalised == doctest::Approx (frequency.convertTo0to1 (4000.0f)));
+    CHECK (defaultNormalised > 0.0f);
+    CHECK (defaultNormalised < 1.0f);
+    CHECK (normalisedToNative (frequency, defaultNormalised)
+           == doctest::Approx (4000.0f).epsilon (1e-2));
+
+    // Skew is honoured (a skewed range is non-linear; the round-trip stays exact).
+    const juce::NormalisableRange<float> skewed (0.0f, 1.0f, 0.0f, 0.5f);
+    CHECK (skewed.convertFrom0to1 (0.25f) == doctest::Approx (0.0625f).epsilon (1e-5));
+    CHECK (normalisedToNative (skewed, 0.25f) == doctest::Approx (0.0625f).epsilon (1e-5));
+    CHECK (nativeToNormalised (skewed, 0.0625f) == doctest::Approx (0.25f).epsilon (1e-4));
+    CHECK (normalisedToNative (skewed, 0.5f) != doctest::Approx (0.5f));
+
+    for (const float n : { 0.0f, 0.1f, 0.25f, 0.5f, 0.75f, 1.0f })
+    {
+        const auto native = normalisedToNative (skewed, n);
+        CHECK (nativeToNormalised (skewed, native) == doctest::Approx (n).epsilon (1e-4));
+        const auto nativeFreq = normalisedToNative (frequency, n);
+        CHECK (nativeToNormalised (frequency, nativeFreq) == doctest::Approx (n).epsilon (1e-5));
+    }
+
+    // Degenerate range: no division by zero.
+    const juce::NormalisableRange<float> degenerate (5.0f, 5.0f);
+    CHECK (normalisedToNative (degenerate, 0.5f) == doctest::Approx (5.0f));
+    CHECK (nativeToNormalised (degenerate, 5.0f) == doctest::Approx (0.0f));
+
+    CHECK (clampNormalised (-1.0f) == 0.0f);
+    CHECK (clampNormalised (2.0f) == 1.0f);
+    CHECK (clampNormalised (quietNaN) == 0.0f);
+    CHECK (clampCurve (-2.0f) == -1.0f);
+    CHECK (clampCurve (2.0f) == 1.0f);
+    CHECK (clampCurve (quietNaN) == 0.0f);
+}
+
+TEST_CASE ("plugin parameter map: validation rejects non-finite, out-of-range, backwards points and enforces the point limit (P2-2a)")
+{
+    using namespace rrs::pluginparam;
+
+    // Empty list is valid: it means "clear the curve".
+    CHECK (validatePoints ({}).isEmpty());
+
+    // Straight + curved + duplicate times are valid (engine allows equal times).
+    CHECK (validatePoints ({ { 0.0, 0.0f, 0.0f },
+                             { 1.0, 1.0f, 1.0f },
+                             { 1.0, 0.5f, -1.0f } }).isEmpty());
+    CHECK (validatePoints ({ { 0.0, 0.5f, 0.0f } }).isEmpty());
+
+    // Non-finite fields.
+    CHECK (validatePoints ({ { std::numeric_limits<double>::quiet_NaN(), 0.5f, 0.0f } })
+               .contains ("finite"));
+    CHECK (validatePoints ({ { 0.0, std::numeric_limits<float>::infinity(), 0.0f } })
+               .contains ("finite"));
+    CHECK (validatePoints ({ { 0.0, 0.5f, std::numeric_limits<float>::quiet_NaN() } })
+               .contains ("finite"));
+
+    // Time constraints + index in the message.
+    CHECK (validatePoints ({ { -1.0, 0.5f, 0.0f } }).contains (">= 0"));
+    CHECK (validatePoints ({ { 0.0, 0.5f, 0.0f }, { 2.0, 0.5f, 0.0f }, { 1.0, 0.5f, 0.0f } })
+               .contains ("backwards"));
+    CHECK (validatePoints ({ { 0.0, 0.5f, 0.0f }, { 2.0, 0.5f, 0.0f }, { 1.0, 0.5f, 0.0f } })
+               .contains ("points[2]"));
+
+    // Normalised value range 0..1.
+    CHECK (validatePoints ({ { 0.0, -0.01f, 0.0f } }).contains ("value"));
+    CHECK (validatePoints ({ { 0.0, -0.01f, 0.0f } }).contains ("outside 0 .. 1"));
+    CHECK (validatePoints ({ { 0.0, 1.01f, 0.0f } }).contains ("outside 0 .. 1"));
+    CHECK (validatePoints ({ { 0.0, 0.0f, 0.0f } }).isEmpty());
+    CHECK (validatePoints ({ { 0.0, 1.0f, 0.0f } }).isEmpty());
+
+    // Curve range -1..+1.
+    CHECK (validatePoints ({ { 0.0, 0.5f, 1.5f } }).contains ("curve"));
+    CHECK (validatePoints ({ { 0.0, 0.5f, -1.5f } }).contains ("outside -1 .. 1"));
+
+    // Point limit: 10 000 OK, 10 001 refused with the limit named.
+    std::vector<pluginparam::Point> atLimit ((size_t) maxPoints, { 0.0, 0.5f, 0.0f });
+    CHECK (validatePoints (atLimit).isEmpty());
+    std::vector<pluginparam::Point> overLimit ((size_t) maxPoints + 1, { 0.0, 0.5f, 0.0f });
+    CHECK (validatePoints (overLimit).contains ("too many"));
+    CHECK (validatePoints (overLimit).contains ("10000"));
 }
 
 // P2-1b (FR-AUT-3/4/5): pure automation-mode helpers — engine id mapping,

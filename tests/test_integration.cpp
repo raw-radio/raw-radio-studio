@@ -32969,3 +32969,1247 @@ TEST_CASE ("automation: lane curve math matches the engine bezier for every curv
     session.close();
     dir.deleteRecursively();
 }
+
+//==============================================================================
+// P2-2a (FR-AUT-8 phase 2): plugin parameter automation core — built-in and
+// hosted external EFFECTS on tracks (including return/bus tracks) and the master
+// chain, addressed in NORMALISED 0..1 units; clip plugins, instruments and the
+// protected engine nodes are out of scope. No write-on-move / recipe v5 / UI here
+// (those are P2-2b/c/d).
+namespace
+{
+    juce::PluginDescription automationGainDescription();
+
+    /** Deterministic hosted effect with ONE automatable parameter (`gain`,
+        paramID "gain", 0..1). Output gain = value * 2 (0.5 -> unity). */
+    class TestAutomationGainPlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        class GainParameter final : public juce::AudioProcessorParameterWithID
+        {
+        public:
+            explicit GainParameter (TestAutomationGainPlugin& ownerToUse)
+                : juce::AudioProcessorParameterWithID (
+                      juce::ParameterID ("gain", 0), "Gain",
+                      juce::AudioProcessorParameterWithIDAttributes().withLabel ("Gain")),
+                  owner (ownerToUse)
+            {
+            }
+
+            float getValue() const override         { return owner.parameterValue; }
+            void setValue (float newValue) override
+            {
+                owner.parameterValue = juce::jlimit (0.0f, 1.0f, newValue);
+            }
+            float getDefaultValue() const override  { return 0.5f; }
+            juce::String getText (float value, int) const override
+            {
+                return juce::String (juce::roundToInt (value * 100.0f)) + "%";
+            }
+            float getValueForText (const juce::String& text) const override
+            {
+                return juce::jlimit (0.0f, 1.0f, text.getFloatValue() / 100.0f);
+            }
+
+        private:
+            TestAutomationGainPlugin& owner;
+        };
+
+        TestAutomationGainPlugin()
+            : juce::AudioPluginInstance (BusesProperties()
+                                             .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                                             .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+        {
+            auto group = std::make_unique<juce::AudioProcessorParameterGroup> ("root", "Root", "|");
+            group->addChild (std::make_unique<GainParameter> (*this));
+            addHostedParameterGroup (std::move (group));
+        }
+
+        void fillInPluginDescription (juce::PluginDescription& d) const override
+        {
+            d = automationGainDescription();
+        }
+
+        const juce::String getName() const override             { return "RRS Test Auto Gain"; }
+        void prepareToPlay (double, int) override               {}
+        void releaseResources() override                        {}
+        using juce::AudioProcessor::processBlock;
+
+        void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+        {
+            buffer.applyGain (getOutputGain());
+        }
+
+        double getTailLengthSeconds() const override            { return 0.0; }
+        bool acceptsMidi() const override                       { return false; }
+        bool producesMidi() const override                      { return false; }
+        juce::AudioProcessorEditor* createEditor() override     { return nullptr; }
+        bool hasEditor() const override                         { return false; }
+        int getNumPrograms() override                           { return 1; }
+        int getCurrentProgram() override                        { return 0; }
+        void setCurrentProgram (int) override                   {}
+        const juce::String getProgramName (int) override        { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+
+        void getStateInformation (juce::MemoryBlock& dest) override
+        {
+            dest.setSize (sizeof (float));
+            std::memcpy (dest.getData(), &parameterValue, sizeof (float));
+        }
+
+        void setStateInformation (const void* data, int size) override
+        {
+            if (data != nullptr && size >= (int) sizeof (float))
+                std::memcpy (&parameterValue, data, sizeof (float));
+        }
+
+        float getOutputGain() const noexcept    { return parameterValue * 2.0f; }
+
+        float parameterValue = 0.5f;
+    };
+
+    juce::PluginDescription automationGainDescription()
+    {
+        juce::PluginDescription desc;
+        desc.name = "RRS Test Auto Gain";
+        desc.pluginFormatName = "VST3";
+        desc.fileOrIdentifier = "rrs_test_auto_gain";
+        desc.manufacturerName = "RAW Radio";
+        desc.descriptiveName = "Deterministic parameterised gain for automation tests";
+        desc.numInputChannels = 2;
+        desc.numOutputChannels = 2;
+        desc.isInstrument = false;
+        return desc;
+    }
+
+    bool findPluginParamInfo (const std::vector<Session::PluginParameterInfo>& params,
+                              const juce::String& paramID, Session::PluginParameterInfo& out)
+    {
+        for (auto& info : params)
+            if (info.paramID == paramID)
+            {
+                out = info;
+                return true;
+            }
+
+        return false;
+    }
+
+    te::Plugin* findBuiltinPluginByTypeForTest (Session& session, int trackIndex, bool master,
+                                                const juce::String& typeName)
+    {
+        auto* edit = session.getEdit();
+
+        if (edit == nullptr)
+            return nullptr;
+
+        if (master)
+        {
+            for (auto* plugin : edit->getMasterPluginList())
+                if (plugin != nullptr && plugin->getPluginType() == typeName)
+                    return plugin;
+
+            return nullptr;
+        }
+
+        auto* track = session.getTrack (trackIndex);
+
+        if (track == nullptr)
+            return nullptr;
+
+        for (auto* plugin : track->pluginList)
+            if (plugin != nullptr && plugin->getPluginType() == typeName)
+                return plugin;
+
+        return nullptr;
+    }
+
+    te::ExternalPlugin* findExternalPluginForTest (Session& session, int trackIndex, bool master,
+                                                   int pluginIndex)
+    {
+        auto* edit = session.getEdit();
+
+        if (edit == nullptr || pluginIndex < 0)
+            return nullptr;
+
+        te::ExternalPlugin* found = nullptr;
+        int seen = 0;
+
+        if (master)
+        {
+            for (auto* plugin : edit->getMasterPluginList())
+                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                    if (seen++ == pluginIndex)
+                    {
+                        found = external;
+                        break;
+                    }
+        }
+        else if (auto* track = session.getTrack (trackIndex))
+        {
+            for (auto* plugin : track->pluginList)
+                if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+                    if (seen++ == pluginIndex)
+                    {
+                        found = external;
+                        break;
+                    }
+        }
+
+        if (found != nullptr)
+            found->initialiseFully();
+
+        return found;
+    }
+}
+
+TEST_CASE ("automation: builtin plugin parameters list, edit, undo, persist and modes (P2-2a)")
+{
+    auto dir = scratchDirectory ("automation-plugin-builtin");
+    const auto editFile = dir.getChildFile ("PluginBuiltin.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (audioTrack, "delay", error));
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+
+    // --- listing: track builtin; parameters in their native ranges ---------------
+    const auto delayParams = session.getTrackPluginAutomatableParameters (audioTrack, true, 0);
+    REQUIRE (delayParams.size() >= 2);
+
+    Session::PluginParameterInfo mixInfo;
+    REQUIRE (findPluginParamInfo (delayParams, "mix proportion", mixInfo));
+    CHECK (mixInfo.name == "Mix proportion");
+    CHECK (mixInfo.minValue == doctest::Approx (0.0f));
+    CHECK (mixInfo.maxValue == doctest::Approx (1.0f));
+    CHECK (mixInfo.defaultValue == doctest::Approx (0.3f).epsilon (0.01));
+    CHECK (mixInfo.currentValue == doctest::Approx (0.3f).epsilon (0.01));
+    CHECK (mixInfo.normalizedValue == doctest::Approx (0.3f).epsilon (0.01));
+    CHECK_FALSE (mixInfo.hasCurve);
+    CHECK (mixInfo.active);
+
+    Session::PluginParameterInfo feedbackInfo;
+    REQUIRE (findPluginParamInfo (delayParams, "feedback", feedbackInfo));
+    CHECK (feedbackInfo.minValue == doctest::Approx (-30.0f));
+    CHECK (feedbackInfo.maxValue == doctest::Approx (0.0f));
+    CHECK (feedbackInfo.defaultValue == doctest::Approx (-6.0f).epsilon (0.01));
+
+    // Missing track/plugin lists nothing; the engine's protected nodes never appear.
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, true, 5).empty());
+    CHECK (session.getTrackPluginAutomatableParameters (999, true, 0).empty());
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, false, 0).empty());
+
+    // Master listing (compressor native ranges: output gain -10..+24 dB).
+    const auto masterParams = session.getMasterPluginAutomatableParameters (true, 0);
+    Session::PluginParameterInfo outputInfo;
+    REQUIRE (findPluginParamInfo (masterParams, "output gain", outputInfo));
+    CHECK (outputInfo.minValue == doctest::Approx (-10.0f));
+    CHECK (outputInfo.maxValue == doctest::Approx (24.0f));
+    CHECK (outputInfo.defaultValue == doctest::Approx (0.0f));
+    CHECK (session.getMasterPluginAutomatableParameters (true, 4).empty());
+    CHECK (session.getMasterPluginAutomatableParameters (false, 0).empty());
+
+    // --- target addressing + identity checks -------------------------------------
+    Session::PluginParameterTarget delayMix;
+    delayMix.master = false;
+    delayMix.trackIndex = audioTrack;
+    delayMix.builtin = true;
+    delayMix.typeId = "delay";
+    delayMix.pluginIndex = 0;
+    delayMix.paramID = "mix proportion";
+
+    CHECK (session.hasPluginParameterTarget (delayMix));
+    {
+        auto t = delayMix; t.paramID = "nope";
+        CHECK_FALSE (session.hasPluginParameterTarget (t));
+        t = delayMix; t.typeId = "lowpass";
+        CHECK_FALSE (session.hasPluginParameterTarget (t));
+        t = delayMix; t.pluginIndex = 1;
+        CHECK_FALSE (session.hasPluginParameterTarget (t));
+        t = delayMix; t.trackIndex = 99;
+        CHECK_FALSE (session.hasPluginParameterTarget (t));
+        t = delayMix; t.clipIndex = 0;
+        CHECK_FALSE (session.hasPluginParameterTarget (t));
+    }
+
+    CHECK (session.getPluginParameterAutomation (delayMix).empty());
+
+    // --- set/get normalized curve, one undo transaction, engine holds native ----
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setPluginParameterAutomation (delayMix,
+                                                   { { 0.0, 0.25f, 0.0f },
+                                                     { 1.0, 0.75f, -0.25f } },
+                                                   error));
+    CHECK (error.isEmpty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Plugin parameter automation");
+
+    auto stored = session.getPluginParameterAutomation (delayMix);
+    REQUIRE (stored.size() == 2);
+    CHECK (stored[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (stored[0].value == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (stored[1].timeSeconds == doctest::Approx (1.0));
+    CHECK (stored[1].value == doctest::Approx (0.75f).epsilon (0.001));
+    CHECK (stored[1].curve == doctest::Approx (-0.25f).epsilon (0.001));
+
+    auto* engineDelay = findBuiltinPluginByTypeForTest (session, audioTrack, false, "delay");
+    REQUIRE (engineDelay != nullptr);
+    auto engineMixParam = engineDelay->getAutomatableParameterByID ("mix proportion");
+    REQUIRE (engineMixParam != nullptr);
+    auto& engineCurve = engineMixParam->getCurve();
+    REQUIRE (engineCurve.getNumPoints() == 2);
+    CHECK (engineCurve.bypass.get() == false);
+    CHECK (engineCurve.getPoint (0).value == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (engineCurve.getPoint (1).value == doctest::Approx (0.75f).epsilon (0.001));
+
+    // Listing reflects the curve and the followed value at the playhead (0).
+    {
+        const auto params = session.getTrackPluginAutomatableParameters (audioTrack, true, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "mix proportion", info));
+        CHECK (info.hasCurve);
+        CHECK (info.normalizedValue == doctest::Approx (0.25f).epsilon (0.01));
+    }
+
+    // --- validation before mutation (NaN, backwards, ranges, point limit) --------
+    const auto savesAtValidation = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (session.setPluginParameterAutomation (delayMix, { { 1.0, 0.0f, 0.0f }, { 0.5, 0.0f, 0.0f } }, error));
+    CHECK (error.contains ("backwards"));
+    CHECK (session.getLastError() == error);
+    CHECK_FALSE (session.setPluginParameterAutomation (delayMix, { { 0.0, 1.5f, 0.0f } }, error));
+    CHECK (error.contains ("value"));
+    CHECK (error.contains ("outside"));
+    CHECK_FALSE (session.setPluginParameterAutomation (delayMix, { { 0.0, 0.0f, 2.0f } }, error));
+    CHECK (error.contains ("curve"));
+    CHECK_FALSE (session.setPluginParameterAutomation (delayMix, { { -1.0, 0.0f, 0.0f } }, error));
+    CHECK (error.contains (">= 0"));
+    CHECK_FALSE (session.setPluginParameterAutomation (delayMix,
+                                                       { { std::numeric_limits<double>::quiet_NaN(), 0.0f, 0.0f } },
+                                                       error));
+    CHECK (error.contains ("finite"));
+
+    std::vector<Session::PluginAutomationPoint> tooMany (10001, { 0.0, 0.5f, 0.0f });
+    CHECK_FALSE (session.setPluginParameterAutomation (delayMix, tooMany, error));
+    CHECK (error.contains ("too many"));
+    CHECK (error.contains ("10000"));
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+    CHECK (session.getSaveInvocationCountForTest() == savesAtValidation);
+
+    // Error paths: no track / plugin / parameter / clip not supported.
+    {
+        auto bad = delayMix; bad.trackIndex = 99;
+        CHECK_FALSE (session.setPluginParameterAutomation (bad, { { 0.0, 0.0f, 0.0f } }, error));
+        CHECK (error.contains ("No such track"));
+        bad = delayMix; bad.pluginIndex = 7;
+        CHECK_FALSE (session.setPluginParameterAutomation (bad, { { 0.0, 0.0f, 0.0f } }, error));
+        CHECK (error.contains ("No such plugin"));
+        bad = delayMix; bad.paramID = "nope";
+        CHECK_FALSE (session.setPluginParameterAutomation (bad, { { 0.0, 0.0f, 0.0f } }, error));
+        CHECK (error.contains ("No such plugin parameter"));
+        bad = delayMix; bad.clipIndex = 0;
+        CHECK_FALSE (session.setPluginParameterAutomation (bad, { { 0.0, 0.0f, 0.0f } }, error));
+        CHECK (error.contains ("not supported"));
+    }
+
+    // --- empty list clears; undo/redo; persist=false -----------------------------
+    REQUIRE (session.setPluginParameterAutomation (delayMix, {}, error));
+    CHECK (session.getPluginParameterAutomation (delayMix).empty());
+    CHECK (session.getUndoDescription() == "Plugin parameter automation");
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+    REQUIRE (session.redo());
+    CHECK (session.getPluginParameterAutomation (delayMix).empty());
+
+    const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setPluginParameterAutomation (delayMix,
+                                                   { { 0.0, 0.1f, 0.0f }, { 2.0, 0.9f, 0.0f } },
+                                                   error, /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+
+    REQUIRE (session.setPluginParameterAutomation (delayMix, { { 0.5, 0.5f, 0.0f } }, error));
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 1);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+    REQUIRE (session.redo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 1);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+
+    // --- point CRUD through AutomationCurveTarget (plugin kind, same undo names) -
+    Session::AutomationCurveTarget pluginTarget;
+    pluginTarget.kind = Session::AutomationTargetKind::plugin;
+    pluginTarget.plugin = delayMix;
+    CHECK (session.hasAutomationTarget (pluginTarget));
+    CHECK (session.getAutomationPoints (pluginTarget).size() == 2);
+    CHECK (session.getAutomationPoints (pluginTarget)[0].value == doctest::Approx (0.1f).epsilon (0.001));
+
+    int newIndex = -1;
+    const auto savesBeforeAdd = session.getSaveInvocationCountForTest();
+    REQUIRE (session.addAutomationPoint (pluginTarget, 1.0, 0.4f, 0.25f, newIndex, error));
+    CHECK (newIndex == 1);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeAdd + 1);
+    CHECK (session.getUndoDescription() == "Add automation point");
+    auto crud = session.getPluginParameterAutomation (delayMix);
+    REQUIRE (crud.size() == 3);
+    CHECK (crud[0].value == doctest::Approx (0.1f).epsilon (0.001));
+    CHECK (crud[1].timeSeconds == doctest::Approx (1.0));
+    CHECK (crud[1].value == doctest::Approx (0.4f).epsilon (0.001));
+    CHECK (crud[1].curve == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (crud[2].value == doctest::Approx (0.9f).epsilon (0.001));
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+    REQUIRE (session.redo());
+
+    const auto savesAtCrudValidation = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (session.addAutomationPoint (pluginTarget, 3.0, 1.5f, 0.0f, newIndex, error));
+    CHECK (error.contains ("outside"));
+    CHECK (session.getSaveInvocationCountForTest() == savesAtCrudValidation);
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 3);
+
+    REQUIRE (session.moveAutomationPoint (pluginTarget, 1, 1.25, 0.6f, error));
+    CHECK (session.getUndoDescription() == "Move automation point");
+    crud = session.getPluginParameterAutomation (delayMix);
+    CHECK (crud[1].timeSeconds == doctest::Approx (1.25));
+    CHECK (crud[1].value == doctest::Approx (0.6f).epsilon (0.001));
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix)[1].timeSeconds == doctest::Approx (1.0));
+    REQUIRE (session.redo());
+
+    REQUIRE (session.setAutomationPointCurve (pluginTarget, 1, -0.5f, error));
+    CHECK (session.getUndoDescription() == "Curve shape");
+    CHECK (session.getPluginParameterAutomation (delayMix)[1].curve == doctest::Approx (-0.5f).epsilon (0.001));
+    REQUIRE (session.undo());
+
+    const auto savesAtDelete = session.getSaveInvocationCountForTest();
+    REQUIRE (session.deleteAutomationPoint (pluginTarget, 1, error, /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == savesAtDelete);
+    CHECK (session.getUndoDescription() == "Delete automation point");
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 3);
+    REQUIRE (session.redo());
+
+    REQUIRE (session.clearAutomationCurve (pluginTarget, error));
+    CHECK (session.getUndoDescription() == "Clear automation curve");
+    CHECK (session.getPluginParameterAutomation (delayMix).empty());
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+
+    const auto savesBeforeClear = session.getSaveInvocationCountForTest();
+    REQUIRE (session.clearPluginParameterAutomation (delayMix, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeClear + 1);
+    CHECK (session.getUndoDescription() == "Clear plugin parameter automation");
+    CHECK (session.getPluginParameterAutomation (delayMix).empty());
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+    {
+        auto bad = delayMix; bad.paramID = "nope";
+        CHECK_FALSE (session.clearPluginParameterAutomation (bad, error));
+        CHECK (error.contains ("No such plugin parameter"));
+    }
+
+    // --- master plugin target: normalized<->native, set/clear/undo ---------------
+    Session::PluginParameterTarget masterGain;
+    masterGain.master = true;
+    masterGain.trackIndex = -1;
+    masterGain.builtin = true;
+    masterGain.typeId = "compressor";
+    masterGain.pluginIndex = 0;
+    masterGain.paramID = "output gain";
+
+    CHECK (session.hasPluginParameterTarget (masterGain));
+    REQUIRE (session.setPluginParameterAutomation (masterGain,
+                                                   { { 0.0, 0.25f, 0.0f }, { 1.0, 0.75f, 0.0f } },
+                                                   error));
+    CHECK (session.getUndoDescription() == "Plugin parameter automation");
+    const auto masterStored = session.getPluginParameterAutomation (masterGain);
+    REQUIRE (masterStored.size() == 2);
+    CHECK (masterStored[0].value == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (masterStored[1].value == doctest::Approx (0.75f).epsilon (0.001));
+
+    auto* engineCompressor = findBuiltinPluginByTypeForTest (session, -1, true, "compressor");
+    REQUIRE (engineCompressor != nullptr);
+    auto engineOutputGain = engineCompressor->getAutomatableParameterByID ("output gain");
+    REQUIRE (engineOutputGain != nullptr);
+    auto& masterEngineCurve = engineOutputGain->getCurve();
+    REQUIRE (masterEngineCurve.getNumPoints() == 2);
+    // Native: -10 + 0.25 * 34 = -1.5 dB; -10 + 0.75 * 34 = +15.5 dB.
+    CHECK (masterEngineCurve.getPoint (0).value == doctest::Approx (-1.5f).epsilon (0.01));
+    CHECK (masterEngineCurve.getPoint (1).value == doctest::Approx (15.5f).epsilon (0.01));
+
+    REQUIRE (session.clearPluginParameterAutomation (masterGain, error));
+    CHECK (session.getUndoDescription() == "Clear plugin parameter automation");
+    CHECK (session.getPluginParameterAutomation (masterGain).empty());
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (masterGain).size() == 2);
+    REQUIRE (session.undo());
+    CHECK (session.getPluginParameterAutomation (masterGain).empty());
+    REQUIRE (session.redo());
+    CHECK (session.getPluginParameterAutomation (masterGain).size() == 2);
+
+    // --- modes: plugin curves never change them; a track's plugin shares Track mode
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::read);
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+    REQUIRE (session.setAutomationMode (audioTrack, Session::AutomationMode::touch, error));
+    REQUIRE (session.setPluginParameterAutomation (delayMix, { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::touch);
+    // Engine fact (documented in Session.h): a track plugin parameter shares
+    // Track::automationMode with the track's volume/pan — no per-plugin mode.
+    CHECK (static_cast<int> (te::getAutomationMode (*engineMixParam))
+           == static_cast<int> (te::AutomationMode::touch));
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+
+    // --- static setters: builtin + generic preserve the curve (1 point & multi) --
+    // delayMix has a 1-point curve at 0.5 (native 0.5, range 0..1).
+    {
+        const auto savesGuard = session.getSaveInvocationCountForTest();
+        const auto undoGuard = session.getUndoDescription();
+
+        REQUIRE (session.setBuiltinPluginParameter (audioTrack, 0, "mix proportion", 0.9f, error));
+        CHECK (error.isEmpty());
+        CHECK (session.getSaveInvocationCountForTest() == savesGuard);
+        CHECK (session.getUndoDescription() == undoGuard);
+        CHECK (session.getPluginParameterAutomation (delayMix).size() == 1);
+        CHECK (session.getPluginParameterAutomation (delayMix)[0].value == doctest::Approx (0.5f).epsilon (0.001));
+        CHECK (engineMixParam->getCurrentValue() == doctest::Approx (0.5f).epsilon (0.01));
+
+        REQUIRE (session.setPluginParameterValue (delayMix, 0.1f, error));
+        CHECK (error.isEmpty());
+        CHECK (session.getSaveInvocationCountForTest() == savesGuard);
+        CHECK (session.getUndoDescription() == undoGuard);
+        CHECK (session.getPluginParameterAutomation (delayMix)[0].value == doctest::Approx (0.5f).epsilon (0.001));
+        CHECK (engineMixParam->getCurrentValue() == doctest::Approx (0.5f).epsilon (0.01));
+
+        // Multi-point curve: also preserved; the parameter follows the curve (point 0).
+        REQUIRE (session.setPluginParameterAutomation (delayMix,
+                                                       { { 0.0, 0.2f, 0.0f }, { 1.0, 0.8f, 0.0f } },
+                                                       error));
+        const auto savesGuardMulti = session.getSaveInvocationCountForTest();
+        REQUIRE (session.setBuiltinPluginParameter (audioTrack, 0, "mix proportion", 0.9f, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesGuardMulti);
+        CHECK (session.getPluginParameterAutomation (delayMix).size() == 2);
+        CHECK (session.getPluginParameterAutomation (delayMix)[0].value == doctest::Approx (0.2f).epsilon (0.001));
+        CHECK (session.getPluginParameterAutomation (delayMix)[1].value == doctest::Approx (0.8f).epsilon (0.001));
+        CHECK (engineMixParam->getCurrentValue() == doctest::Approx (0.2f).epsilon (0.01));
+    }
+
+    // Without a curve the builtin static setter works as before (one undo + save).
+    REQUIRE (session.clearPluginParameterAutomation (delayMix, error));
+    {
+        const auto savesBeforeStatic = session.getSaveInvocationCountForTest();
+        REQUIRE (session.setBuiltinPluginParameter (audioTrack, 0, "mix proportion", 0.9f, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeStatic + 1);
+        CHECK (session.getUndoDescription() == "Set built-in effect parameter");
+        CHECK (engineMixParam->getCurrentValue() == doctest::Approx (0.9f).epsilon (0.001));
+
+        // Generic setter delegates to the builtin path (normalised == native here).
+        REQUIRE (session.setPluginParameterValue (delayMix, 0.35f, error));
+        CHECK (error.isEmpty());
+        CHECK (session.getUndoDescription() == "Set built-in effect parameter");
+        CHECK (engineMixParam->getCurrentValue() == doctest::Approx (0.35f).epsilon (0.001));
+        REQUIRE (session.undo());
+        CHECK (engineMixParam->getCurrentValue() == doctest::Approx (0.9f).epsilon (0.001));
+
+        CHECK_FALSE (session.setPluginParameterValue (delayMix, std::numeric_limits<float>::quiet_NaN(), error));
+        CHECK (error.contains ("finite"));
+    }
+
+    // --- return/bus track: the same API works on a cue return track --------------
+    const int busIndex = session.createCueMix ("BusA");
+    REQUIRE (busIndex >= 0);
+    const auto cue = session.getCueMix (busIndex);
+    const int returnTrack = cue.returnTrackIndex;
+    REQUIRE (returnTrack >= 0);
+    REQUIRE (session.insertBuiltinPlugin (returnTrack, "lowpass", error));
+
+    const auto returnParams = session.getTrackPluginAutomatableParameters (returnTrack, true, 0);
+    Session::PluginParameterInfo freqInfo;
+    REQUIRE (findPluginParamInfo (returnParams, "frequency", freqInfo));
+    CHECK (freqInfo.minValue == doctest::Approx (10.0f));
+    CHECK (freqInfo.maxValue == doctest::Approx (22000.0f));
+
+    Session::PluginParameterTarget returnFreq;
+    returnFreq.trackIndex = returnTrack;
+    returnFreq.builtin = true;
+    returnFreq.typeId = "lowpass";
+    returnFreq.pluginIndex = 0;
+    returnFreq.paramID = "frequency";
+    CHECK (session.hasPluginParameterTarget (returnFreq));
+    REQUIRE (session.setPluginParameterAutomation (returnFreq,
+                                                   { { 0.0, 0.5f, 0.0f }, { 1.0, 0.25f, 0.0f } },
+                                                   error));
+    const auto returnStored = session.getPluginParameterAutomation (returnFreq);
+    REQUIRE (returnStored.size() == 2);
+    CHECK (returnStored[0].value == doctest::Approx (0.5f).epsilon (0.001));
+    CHECK (returnStored[1].value == doctest::Approx (0.25f).epsilon (0.001));
+    auto* engineLowpass = findBuiltinPluginByTypeForTest (session, returnTrack, false, "lowpass");
+    REQUIRE (engineLowpass != nullptr);
+    auto returnParam = engineLowpass->getAutomatableParameterByID ("frequency");
+    REQUIRE (returnParam != nullptr);
+    REQUIRE (returnParam->getCurve().getNumPoints() == 2);
+    // Native frequency at normalized 0.5 / 0.25 of 10..22000.
+    CHECK (returnParam->getCurve().getPoint (0).value == doctest::Approx (11005.0f).epsilon (0.5f));
+    CHECK (returnParam->getCurve().getPoint (1).value == doctest::Approx (5007.5f).epsilon (0.5f));
+    CHECK (session.getAutomationMode (returnTrack) == Session::AutomationMode::read);
+
+    // --- save, reopen and relocation ---------------------------------------------
+    REQUIRE (session.setPluginParameterAutomation (delayMix,
+                                                   { { 0.0, 0.25f, 0.0f }, { 1.5, 0.75f, -0.25f } },
+                                                   error));
+    REQUIRE (session.setPluginParameterAutomation (masterGain,
+                                                   { { 0.0, 0.4f, 0.0f }, { 2.0, 0.6f, 0.25f } },
+                                                   error));
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (reopened.getIgnoredOrphanAutomationCount() == 0);
+
+    {
+        const auto params = reopened.getTrackPluginAutomatableParameters (audioTrack, true, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "mix proportion", info));
+        CHECK (info.hasCurve);
+    }
+
+    auto reopenedCurve = reopened.getPluginParameterAutomation (delayMix);
+    REQUIRE (reopenedCurve.size() == 2);
+    CHECK (reopenedCurve[0].value == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (reopenedCurve[1].value == doctest::Approx (0.75f).epsilon (0.001));
+    CHECK (reopenedCurve[1].curve == doctest::Approx (-0.25f).epsilon (0.001));
+
+    const auto reopenedMasterCurve = reopened.getPluginParameterAutomation (masterGain);
+    REQUIRE (reopenedMasterCurve.size() == 2);
+    CHECK (reopenedMasterCurve[0].value == doctest::Approx (0.4f).epsilon (0.001));
+    CHECK (reopenedMasterCurve[1].value == doctest::Approx (0.6f).epsilon (0.001));
+    CHECK (reopenedMasterCurve[1].curve == doctest::Approx (0.25f).epsilon (0.001));
+    reopened.close();
+
+    // Relocation: copy the whole project directory elsewhere and open there.
+    const auto relocated = scratchDirectory ("automation-plugin-builtin-relocated");
+    dir.copyDirectoryTo (relocated);
+    const auto relocatedFile = relocated.getChildFile (editFile.getFileName());
+
+    Session relocatedSession (audio);
+    REQUIRE (relocatedSession.open (relocatedFile));
+    {
+        const auto params = relocatedSession.getTrackPluginAutomatableParameters (audioTrack, true, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "mix proportion", info));
+        CHECK (info.hasCurve);
+    }
+    CHECK (relocatedSession.getPluginParameterAutomation (delayMix).size() == 2);
+    CHECK (relocatedSession.getPluginParameterAutomation (masterGain).size() == 2);
+    relocatedSession.close();
+    relocated.deleteRecursively();
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("automation: external plugin parameters list, edit, state, guard and reopen (P2-2a)")
+{
+    auto dir = scratchDirectory ("automation-plugin-external");
+    const auto editFile = dir.getChildFile ("PluginExternal.tracktionedit");
+
+    AudioEngine audio (false);
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    pm.knownPluginList.addType (automationGainDescription());
+
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertPlugin (audioTrack, automationGainDescription(), -1));
+    REQUIRE (session.getNumPlugins (audioTrack) == 1);
+
+    auto* external = findExternalPluginForTest (session, audioTrack, false, 0);
+    REQUIRE (external != nullptr);
+    auto* instance = dynamic_cast<TestAutomationGainPlugin*> (external->getAudioPluginInstance());
+    REQUIRE (instance != nullptr);
+
+    // --- listing: external effect parameter (native == normalized 0..1) ----------
+    {
+        const auto params = session.getTrackPluginAutomatableParameters (audioTrack, false, 0);
+        Session::PluginParameterInfo gainInfo;
+        REQUIRE (findPluginParamInfo (params, "gain", gainInfo));
+        CHECK (gainInfo.name == "Gain");
+        CHECK (gainInfo.minValue == doctest::Approx (0.0f));
+        CHECK (gainInfo.maxValue == doctest::Approx (1.0f));
+        CHECK (gainInfo.defaultValue == doctest::Approx (0.5f));
+        CHECK (gainInfo.currentValue == doctest::Approx (0.5f));
+        CHECK (gainInfo.normalizedValue == doctest::Approx (0.5f));
+        CHECK_FALSE (gainInfo.hasCurve);
+        CHECK (gainInfo.active);
+    }
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, false, 5).empty());
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, true, 0).empty());
+
+    Session::PluginParameterTarget target;
+    target.master = false;
+    target.trackIndex = audioTrack;
+    target.builtin = false;
+    target.vendor = "RAW Radio";
+    target.name = "RRS Test Auto Gain";
+    target.pluginIndex = 0;
+    target.paramID = "gain";
+
+    CHECK (session.hasPluginParameterTarget (target));
+    {
+        auto bad = target; bad.vendor = "Someone";
+        CHECK_FALSE (session.hasPluginParameterTarget (bad));
+        CHECK_FALSE (session.setPluginParameterAutomation (bad, { { 0.0, 0.5f, 0.0f } }, error));
+        CHECK (error.contains ("No such plugin"));
+        bad = target; bad.name = "Other";
+        CHECK_FALSE (session.hasPluginParameterTarget (bad));
+    }
+
+    // --- static setter without a curve: one undo "Set plugin parameter" ----------
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.setPluginParameterValue (target, 0.25f, error));
+        CHECK (error.isEmpty());
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Set plugin parameter");
+        CHECK (instance->parameterValue == doctest::Approx (0.25f).epsilon (0.001));
+        CHECK (instance->getOutputGain() == doctest::Approx (0.5f).epsilon (0.001));
+
+        REQUIRE (session.undo());
+        CHECK (instance->parameterValue == doctest::Approx (0.5f).epsilon (0.01));
+        REQUIRE (session.redo());
+        CHECK (instance->parameterValue == doctest::Approx (0.25f).epsilon (0.01));
+
+        const auto savesTransient = session.getSaveInvocationCountForTest();
+        REQUIRE (session.setPluginParameterValue (target, 0.3f, error, /*persist*/ false));
+        CHECK (session.getSaveInvocationCountForTest() == savesTransient);
+        const auto undoNoop = session.getUndoDescription();
+        REQUIRE (session.setPluginParameterValue (target, 0.3f, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesTransient);
+        CHECK (session.getUndoDescription() == undoNoop);
+        CHECK (instance->parameterValue == doctest::Approx (0.3f).epsilon (0.001));
+
+        CHECK_FALSE (session.setPluginParameterValue (target, std::numeric_limits<float>::quiet_NaN(), error));
+        CHECK (error.contains ("finite"));
+    }
+
+    // --- curve: set/get, listing follows, value follows curve at playhead --------
+    const auto savesBeforeCurve = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setPluginParameterAutomation (target,
+                                                   { { 0.0, 0.75f, 0.0f }, { 1.0, 0.6f, -0.25f } },
+                                                   error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeCurve + 1);
+    CHECK (session.getUndoDescription() == "Plugin parameter automation");
+    auto stored = session.getPluginParameterAutomation (target);
+    REQUIRE (stored.size() == 2);
+    CHECK (stored[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (stored[0].value == doctest::Approx (0.75f).epsilon (0.001));
+    CHECK (stored[1].timeSeconds == doctest::Approx (1.0));
+    CHECK (stored[1].value == doctest::Approx (0.6f).epsilon (0.001));
+    CHECK (stored[1].curve == doctest::Approx (-0.25f).epsilon (0.001));
+    CHECK (instance->parameterValue == doctest::Approx (0.75f).epsilon (0.01));
+    CHECK (instance->getOutputGain() == doctest::Approx (1.5f).epsilon (0.02));
+
+    {
+        const auto params = session.getTrackPluginAutomatableParameters (audioTrack, false, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "gain", info));
+        CHECK (info.hasCurve);
+        CHECK (info.normalizedValue == doctest::Approx (0.75f).epsilon (0.01));
+    }
+
+    // --- generic static setter guard (external): curve preserved, no undo/save ---
+    {
+        const auto savesGuard = session.getSaveInvocationCountForTest();
+        const auto undoGuard = session.getUndoDescription();
+        REQUIRE (session.setPluginParameterValue (target, 0.1f, error));
+        CHECK (error.isEmpty());
+        CHECK (session.getSaveInvocationCountForTest() == savesGuard);
+        CHECK (session.getUndoDescription() == undoGuard);
+        const auto afterGuard = session.getPluginParameterAutomation (target);
+        REQUIRE (afterGuard.size() == 2);
+        CHECK (afterGuard[0].value == doctest::Approx (0.75f).epsilon (0.001));
+        CHECK (afterGuard[1].value == doctest::Approx (0.6f).epsilon (0.001));
+        CHECK (instance->parameterValue == doctest::Approx (0.75f).epsilon (0.01));
+    }
+
+    // --- setExternalPluginState must NOT erase the AUTOMATIONCURVE child ---------
+    {
+        juce::MemoryBlock modifiedState;
+        constexpr float storedValue = 0.4f;
+        modifiedState.replaceAll (&storedValue, sizeof (storedValue));
+        REQUIRE (session.setExternalPluginState (audioTrack, 0, modifiedState, error));
+        CHECK(error.isEmpty());
+        CHECK (instance->parameterValue == doctest::Approx (0.4f).epsilon (0.01));
+        CHECK (session.getPluginParameterAutomation (target).size() == 2);
+        const auto params = session.getTrackPluginAutomatableParameters (audioTrack, false, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "gain", info));
+        CHECK (info.hasCurve);
+    }
+
+    // --- point CRUD through the generic target on the external parameter ---------
+    Session::AutomationCurveTarget curveTarget;
+    curveTarget.kind = Session::AutomationTargetKind::plugin;
+    curveTarget.plugin = target;
+    CHECK (session.hasAutomationTarget (curveTarget));
+
+    int newIndex = -1;
+    REQUIRE (session.addAutomationPoint (curveTarget, 0.5, 0.5f, 0.0f, newIndex, error));
+    CHECK (newIndex == 1);
+    CHECK (session.getUndoDescription() == "Add automation point");
+    CHECK (session.getPluginParameterAutomation (target).size() == 3);
+
+    REQUIRE (session.setAutomationPointCurve (curveTarget, 1, 0.5f, error));
+    CHECK (session.getUndoDescription() == "Curve shape");
+    REQUIRE (session.moveAutomationPoint (curveTarget, 1, 0.75, 0.55f, error));
+    CHECK (session.getUndoDescription() == "Move automation point");
+    REQUIRE (session.deleteAutomationPoint (curveTarget, 1, error));
+    CHECK (session.getUndoDescription() == "Delete automation point");
+    CHECK (session.getPluginParameterAutomation (target).size() == 2);
+    REQUIRE (session.clearAutomationCurve (curveTarget, error));
+    CHECK (session.getUndoDescription() == "Clear automation curve");
+
+    // --- state + curve round-trip through save/reopen (same factory) -------------
+    REQUIRE (session.setPluginParameterAutomation (target,
+                                                   { { 0.0, 0.75f, 0.0f }, { 1.0, 0.6f, -0.25f } },
+                                                   error));
+    REQUIRE (session.save());
+    session.close();
+
+    Session reopened (audio);
+    REQUIRE (reopened.open (editFile));
+    CHECK (reopened.getIgnoredOrphanAutomationCount() == 0);
+
+    {
+        const auto params = reopened.getTrackPluginAutomatableParameters (audioTrack, false, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "gain", info));
+        CHECK (info.hasCurve);
+        CHECK (info.minValue == doctest::Approx (0.0f));
+        CHECK (info.maxValue == doctest::Approx (1.0f));
+    }
+
+    const auto reopenedCurve = reopened.getPluginParameterAutomation (target);
+    REQUIRE (reopenedCurve.size() == 2);
+    CHECK (reopenedCurve[0].value == doctest::Approx (0.75f).epsilon (0.001));
+    CHECK (reopenedCurve[1].value == doctest::Approx (0.6f).epsilon (0.001));
+    CHECK (reopenedCurve[1].curve == doctest::Approx (-0.25f).epsilon (0.001));
+
+    auto* reopenedExternal = findExternalPluginForTest (reopened, audioTrack, false, 0);
+    REQUIRE (reopenedExternal != nullptr);
+    CHECK (reopenedExternal->getAudioPluginInstance() != nullptr);
+    reopened.close();
+
+    pm.createPluginInstance = previousFactory;
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("automation: plugin parameter scope refuses protected nodes, instruments and clip plugins (P2-2a)")
+{
+    auto dir = scratchDirectory ("automation-plugin-scope");
+    const auto editFile = dir.getChildFile ("PluginScope.tracktionedit");
+
+    AudioEngine audio (false);
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Inst")
+            return std::make_unique<TestGainPlugin>();
+
+        return nullptr;
+    };
+
+    juce::PluginDescription instDesc;
+    instDesc.name = "RRS Test Inst";
+    instDesc.pluginFormatName = "VST3";
+    instDesc.fileOrIdentifier = "rrs_test_inst";
+    instDesc.manufacturerName = "RAW Radio";
+    instDesc.category = "Synth";
+    instDesc.isInstrument = true;
+    instDesc.numInputChannels = 0;
+    instDesc.numOutputChannels = 2;
+    pm.knownPluginList.addType (instDesc);
+
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    // The engine's protected nodes exist on every track/master but are never listed.
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, true, 0).empty());
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, false, 0).empty());
+
+    Session::PluginParameterTarget volumeTarget;
+    volumeTarget.trackIndex = audioTrack;
+    volumeTarget.builtin = true;
+    volumeTarget.pluginIndex = 0;
+    volumeTarget.paramID = "volume";
+    CHECK_FALSE (session.hasPluginParameterTarget (volumeTarget));
+    CHECK_FALSE (session.setPluginParameterAutomation (volumeTarget, { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK (error.contains ("No such plugin"));
+    CHECK (session.getPluginParameterAutomation (volumeTarget).empty());
+    // No curve was written onto the protected volume parameter.
+    auto* track = session.getTrack (audioTrack);
+    REQUIRE (track != nullptr);
+    auto* volume = track->getVolumePlugin();
+    REQUIRE (volume != nullptr);
+    CHECK_FALSE (volume->volParam->hasAutomationPoints());
+
+    // Master protected nodes (rrsMonitorLimiter, level meter, rrsLoudnessMeter).
+    CHECK (session.getMasterPluginAutomatableParameters (true, 0).empty());
+    Session::PluginParameterTarget masterProtected;
+    masterProtected.master = true;
+    masterProtected.builtin = true;
+    masterProtected.pluginIndex = 0;
+    masterProtected.paramID = "frequency";
+    CHECK_FALSE (session.hasPluginParameterTarget (masterProtected));
+    CHECK_FALSE (session.setPluginParameterAutomation (masterProtected, { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK_FALSE (error.isEmpty());
+
+    // Clip plugins: never listed on the track; a clipIndex target is refused.
+    REQUIRE (session.insertClipBuiltinPlugin (audioTrack, 0, "lowpass", error));
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, true, 0).empty());
+
+    Session::PluginParameterTarget clipTarget;
+    clipTarget.trackIndex = audioTrack;
+    clipTarget.builtin = true;
+    clipTarget.pluginIndex = 0;
+    clipTarget.paramID = "frequency";
+    clipTarget.clipIndex = 0;
+    CHECK_FALSE (session.hasPluginParameterTarget (clipTarget));
+    CHECK_FALSE (session.setPluginParameterAutomation (clipTarget, { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK (error.contains ("not supported"));
+    CHECK (session.getPluginParameterAutomation (clipTarget).empty());
+
+    // Instruments (external, instrument slot) are not listed/addressable.
+    REQUIRE (session.insertInstrumentPlugin (audioTrack, instDesc));
+    const int instTrack = session.getLastInstrumentInsertTrack();
+    REQUIRE (instTrack >= 0);
+    CHECK (session.trackHasInstrument (instTrack));
+    CHECK (session.getTrackPluginAutomatableParameters (instTrack, false, 0).empty());
+
+    Session::PluginParameterTarget instTarget;
+    instTarget.trackIndex = instTrack;
+    instTarget.builtin = false;
+    instTarget.vendor = "RAW Radio";
+    instTarget.name = "RRS Test Inst";
+    instTarget.pluginIndex = 0;
+    instTarget.paramID = "dry";
+    CHECK_FALSE (session.hasPluginParameterTarget (instTarget));
+    CHECK_FALSE (session.setPluginParameterAutomation (instTarget, { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK (error.contains ("not supported"));
+    CHECK (session.getPluginParameterAutomation (instTarget).empty());
+
+    pm.createPluginInstance = previousFactory;
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("automation: plugin parameter orphan curves warn, survive save and vanish with their plugin (FR-AUT-7, P2-2a)")
+{
+    auto dir = scratchDirectory ("automation-plugin-orphan");
+    const auto editFile = dir.getChildFile ("PluginOrphan.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.insertBuiltinPlugin (audioTrack, "delay", error));
+
+    Session::PluginParameterTarget mix;
+    mix.master = false;
+    mix.trackIndex = audioTrack;
+    mix.builtin = true;
+    mix.typeId = "delay";
+    mix.pluginIndex = 0;
+    mix.paramID = "mix proportion";
+    REQUIRE (session.setPluginParameterAutomation (mix,
+                                                   { { 0.0, 0.25f, 0.0f }, { 1.0, 0.75f, 0.0f } },
+                                                   error));
+
+    // Simulate a plugin update/rename: the saved curve's paramID no longer matches.
+    auto* delayPlugin = findBuiltinPluginByTypeForTest (session, audioTrack, false, "delay");
+    REQUIRE (delayPlugin != nullptr);
+    bool renamed = false;
+
+    for (int i = 0; i < delayPlugin->state.getNumChildren(); ++i)
+    {
+        auto child = delayPlugin->state.getChild (i);
+
+        if (child.hasType (te::IDs::AUTOMATIONCURVE)
+            && child.getProperty (te::IDs::paramID).toString() == "mix proportion")
+        {
+            child.setProperty (te::IDs::paramID, "renamed param", nullptr);
+            renamed = true;
+        }
+    }
+
+    REQUIRE (renamed);
+    REQUIRE (session.save());
+    session.close();
+
+    // Reopen: the project opens, the orphan is warned + counted and ignored.
+    REQUIRE (session.open (editFile));
+    CHECK (session.getIgnoredOrphanAutomationCount() == 1);
+
+    const auto warnings = session.getStudioWarnings();
+    INFO (warnings.joinIntoString (" | ").toStdString());
+    bool foundWarning = false;
+
+    for (auto& warning : warnings)
+        if (warning == "warning: ignored orphan automation curve for missing parameter 'renamed param'")
+            foundWarning = true;
+
+    CHECK (foundWarning);
+    CHECK (session.getPluginParameterAutomation (mix).empty());
+
+    {
+        const auto params = session.getTrackPluginAutomatableParameters (audioTrack, true, 0);
+        Session::PluginParameterInfo info;
+        REQUIRE (findPluginParamInfo (params, "mix proportion", info));
+        CHECK_FALSE (info.hasCurve);
+    }
+
+    // The ghost curve survives save (never deleted).
+    REQUIRE (session.save());
+
+    {
+        auto* reopenedDelay = findBuiltinPluginByTypeForTest (session, audioTrack, false, "delay");
+        REQUIRE (reopenedDelay != nullptr);
+        bool ghostStillPresent = false;
+
+        for (int i = 0; i < reopenedDelay->state.getNumChildren(); ++i)
+        {
+            auto child = reopenedDelay->state.getChild (i);
+
+            if (child.hasType (te::IDs::AUTOMATIONCURVE)
+                && child.getProperty (te::IDs::paramID).toString() == "renamed param")
+                ghostStillPresent = true;
+        }
+
+        CHECK (ghostStillPresent);
+    }
+
+    // Removing the plugin removes its state with the ghost curve: no orphan on reopen.
+    REQUIRE (session.removeBuiltinPlugin (audioTrack, 0, error));
+    REQUIRE (session.save());
+    session.close();
+
+    REQUIRE (session.open (editFile));
+    CHECK (session.getIgnoredOrphanAutomationCount() == 0);
+    CHECK_FALSE (session.getStudioWarnings().joinIntoString ("\n").contains ("orphan"));
+    CHECK (session.getTrackBuiltinPlugins (audioTrack).empty());
+    CHECK (session.getTrackPluginAutomatableParameters (audioTrack, true, 0).empty());
+
+    // Clip plugins: the scan collects clip-plugin parameters, so a live curve there
+    // is NOT an orphan while a ghost under the same clip plugin IS reported.
+    REQUIRE (session.insertClipBuiltinPlugin (audioTrack, 0, "lowpass", error));
+
+    te::Plugin* clipPlugin = nullptr;
+
+    if (auto* track = session.getTrack (audioTrack))
+        for (auto* clip : track->getClips())
+            if (auto* audioClip = dynamic_cast<te::AudioClipBase*> (clip))
+                if (auto* list = audioClip->getPluginList())
+                    for (auto* plugin : *list)
+                        if (plugin != nullptr && plugin->getPluginType() == "lowpass")
+                            clipPlugin = plugin;
+
+    REQUIRE (clipPlugin != nullptr);
+
+    juce::ValueTree liveCurve (te::IDs::AUTOMATIONCURVE);
+    liveCurve.setProperty (te::IDs::paramID, "frequency", nullptr);
+    juce::ValueTree point (te::IDs::POINT);
+    point.setProperty (te::IDs::t, 0.0, nullptr);
+    point.setProperty (te::IDs::v, 0.5, nullptr);
+    point.setProperty (te::IDs::c, 0.0, nullptr);
+    liveCurve.addChild (point, -1, nullptr);
+    clipPlugin->state.addChild (liveCurve, -1, nullptr);
+
+    juce::ValueTree ghostCurve (te::IDs::AUTOMATIONCURVE);
+    ghostCurve.setProperty (te::IDs::paramID, "ghost-clip", nullptr);
+    ghostCurve.addChild (point.createCopy(), -1, nullptr);
+    clipPlugin->state.addChild (ghostCurve, -1, nullptr);
+
+    REQUIRE (session.save());
+    session.close();
+
+    REQUIRE (session.open (editFile));
+    CHECK (session.getIgnoredOrphanAutomationCount() == 1);
+
+    const auto clippedWarnings = session.getStudioWarnings().joinIntoString ("\n");
+    INFO (clippedWarnings.toStdString());
+    CHECK (clippedWarnings.contains ("missing parameter 'ghost-clip'"));
+    CHECK_FALSE (clippedWarnings.contains ("missing parameter 'frequency'"));
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("automation: plugin parameter curves change the render (measured >= 1 dB RMS, P2-2a)")
+{
+    auto dir = scratchDirectory ("automation-plugin-render");
+
+    AudioEngine audio (false);
+    auto& pm = audio.engine().getPluginManager();
+    auto previousFactory = pm.createPluginInstance;
+    pm.createPluginInstance = [] (const juce::PluginDescription& d, double, int, juce::String&)
+        -> std::unique_ptr<juce::AudioPluginInstance>
+    {
+        if (d.name == "RRS Test Auto Gain")
+            return std::make_unique<TestAutomationGainPlugin>();
+
+        return nullptr;
+    };
+    pm.knownPluginList.addType (automationGainDescription());
+
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("PluginRender.tracktionedit")));
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    auto renderRms = [&] (const juce::String& name)
+    {
+        auto dest = dir.getChildFile (name);
+        dest.deleteFile();
+        std::atomic<bool> finished { false };
+        bool succeeded = false;
+        juce::String renderError;
+
+        auto handle = WavExport::start (*session.getEdit(), dest,
+                                        [&] (bool success, juce::File, juce::String message)
+                                        {
+                                            succeeded = success;
+                                            renderError = message;
+                                            finished = true;
+                                        });
+        REQUIRE (handle != nullptr);
+
+        for (int i = 0; i < 400 && ! finished.load(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+        REQUIRE (finished.load());
+        INFO ("render error: " << renderError);
+        REQUIRE (succeeded);
+        return readWavRms (dest);
+    };
+
+    auto deltaDb = [] (double loud, double quiet)
+    {
+        REQUIRE (loud > 0.0);
+        REQUIRE (quiet > 0.0);
+        return 20.0 * std::log10 (loud / quiet);
+    };
+
+    juce::String error;
+
+    // --- builtin track compressor output gain: 0.1 (-6.6 dB) vs curve 0.35 (+1.9 dB)
+    REQUIRE (session.insertBuiltinPlugin (audioTrack, "compressor", error));
+    Session::PluginParameterTarget trackGain;
+    trackGain.master = false;
+    trackGain.trackIndex = audioTrack;
+    trackGain.builtin = true;
+    trackGain.typeId = "compressor";
+    trackGain.pluginIndex = 0;
+    trackGain.paramID = "output gain";
+
+    REQUIRE (session.setPluginParameterValue (trackGain, 0.1f, error));
+    const auto rmsBuiltinStatic = renderRms ("builtin-static.wav");
+    REQUIRE (session.setPluginParameterAutomation (trackGain,
+                                                   { { 0.0, 0.35f, 0.0f }, { 1.0, 0.35f, 0.0f } },
+                                                   error));
+    const auto rmsBuiltinAuto = renderRms ("builtin-auto.wav");
+    const auto builtinDelta = deltaDb (rmsBuiltinAuto, rmsBuiltinStatic);
+    INFO ("builtin compressor RMS static " << rmsBuiltinStatic << " auto " << rmsBuiltinAuto
+                                           << " delta " << builtinDelta);
+    CHECK (builtinDelta > 1.0);
+    CHECK (builtinDelta == doctest::Approx (8.5).epsilon (0.1));
+
+    REQUIRE (session.clearPluginParameterAutomation (trackGain, error));
+    REQUIRE (session.removeBuiltinPlugin (audioTrack, 0, error));
+
+    // --- master builtin compressor: same parameter on the master chain ------------
+    REQUIRE (session.insertMasterBuiltinPlugin ("compressor", error));
+    Session::PluginParameterTarget masterGain;
+    masterGain.master = true;
+    masterGain.trackIndex = -1;
+    masterGain.builtin = true;
+    masterGain.typeId = "compressor";
+    masterGain.pluginIndex = 0;
+    masterGain.paramID = "output gain";
+
+    REQUIRE (session.setPluginParameterValue (masterGain, 0.1f, error));
+    const auto rmsMasterStatic = renderRms ("master-static.wav");
+    REQUIRE (session.setPluginParameterAutomation (masterGain,
+                                                   { { 0.0, 0.35f, 0.0f }, { 1.0, 0.35f, 0.0f } },
+                                                   error));
+    const auto rmsMasterAuto = renderRms ("master-auto.wav");
+    const auto masterDelta = deltaDb (rmsMasterAuto, rmsMasterStatic);
+    INFO ("master compressor RMS static " << rmsMasterStatic << " auto " << rmsMasterAuto
+                                          << " delta " << masterDelta);
+    CHECK (masterDelta > 1.0);
+    CHECK (masterDelta == doctest::Approx (8.5).epsilon (0.1));
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+
+    REQUIRE (session.clearPluginParameterAutomation (masterGain, error));
+    REQUIRE (session.removeMasterBuiltinPlugin (0, error));
+
+    // --- external plugin: gain 0.25 (0.5x) vs curve 0.75 (1.5x) -> +9.54 dB ------
+    REQUIRE (session.insertPlugin (audioTrack, automationGainDescription(), -1));
+    Session::PluginParameterTarget extGain;
+    extGain.master = false;
+    extGain.trackIndex = audioTrack;
+    extGain.builtin = false;
+    extGain.vendor = "RAW Radio";
+    extGain.name = "RRS Test Auto Gain";
+    extGain.pluginIndex = 0;
+    extGain.paramID = "gain";
+
+    REQUIRE (session.setPluginParameterValue (extGain, 0.25f, error));
+    const auto rmsExtStatic = renderRms ("external-static.wav");
+    REQUIRE (session.setPluginParameterAutomation (extGain,
+                                                   { { 0.0, 0.75f, 0.0f }, { 1.0, 0.75f, 0.0f } },
+                                                   error));
+    const auto rmsExtAuto = renderRms ("external-auto.wav");
+    const auto extDelta = deltaDb (rmsExtAuto, rmsExtStatic);
+    INFO ("external plugin RMS static " << rmsExtStatic << " auto " << rmsExtAuto
+                                        << " delta " << extDelta);
+    CHECK (extDelta > 1.0);
+    CHECK (extDelta == doctest::Approx (20.0 * std::log10 (3.0)).epsilon (0.1));
+
+    pm.createPluginInstance = previousFactory;
+    session.close();
+    dir.deleteRecursively();
+}
