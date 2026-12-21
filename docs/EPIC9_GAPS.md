@@ -2515,7 +2515,7 @@ duplicated logic in `planPlugin`; all documented here.
 > `413.34 s` on 105 (gate on `8e5cad0` before the fix: `359.71 s` / `410.05 s` — not canonical).
 > **Local facts:** unit **230 / 84 016**; integration `automation:*` **10/10 (422 assertions)**,
 > regression 59/59 (2 088) / 67/67 (2 421); Mac fast-set 3/3, `check_ui_ascii --i18n` OK,
-> `add_test = 12`. **Install:** no new dmg for 1a (core API) — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit);
+> `add_test = 12`. **Install:** no separate dmg for 1a (core API); P2 dmg/install — **DONE (devops, 2026-12-21):** build `f52f156` — dmg `3335bcd6…` (15 024 934 B, mtime 2026-12-21 18:37:34 MSK, verify VALID), бинарь `51fd6e04…` (32 420 704 B, `--version` 0.1.3, GUI не запускался) — installed — awaiting owner acceptance; rollback `…20261221T151534Z/` = прежняя `5bec73a`;
 > the installed build `5bec73a` (`f1a69853…`/`76a148de…`) is unchanged, owner acceptance of
 > `5bec73a` still pending. Docs `UX_AUTOMATION.md` and `MANUAL_TEST_P2.md` added in `main`
 > (delivery commit).**
@@ -2626,7 +2626,7 @@ duplicated logic in `planPlugin`; all documented here.
 > v1–v3/scenes/`clipEdits`/plugin transfer passed; Mac fast-set 3/3, `check_ui_ascii --i18n` OK,
 > `add_test = 12`. Pre-existing Mac failure `bypass: autosave lifts and restores the monitoring
 > bypass` (`test_integration.cpp:27295`) is not a regression (fails on the base/old 105 too).
-> **Install:** no new dmg for 1c — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); installed build `5bec73a`
+> **Install:** no separate dmg for 1c; P2 dmg/install — **DONE (devops, 2026-12-21):** build `f52f156` — dmg `3335bcd6…` (15 024 934 B, mtime 2026-12-21 18:37:34 MSK, verify VALID), бинарь `51fd6e04…` (32 420 704 B, `--version` 0.1.3, GUI не запускался) — installed — awaiting owner acceptance; rollback `…20261221T151534Z/` = прежняя `5bec73a`; ранее `5bec73a`
 > (`f1a69853…`/`76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.**
 > **Next P2 sub-packages:** **1b** modes `read/touch/latch/write` + write-on-move → **1d** lane
 > UI (`Auto_*` keys) → **1e** verification/acceptance; **P2-2** plugin parameters later.
@@ -2694,7 +2694,7 @@ duplicated logic in `planPlugin`; all documented here.
 > ASan **12/12** `421.95 s` (gate on `110f773` before the fix: `366.91 s`/`421.01 s` — not
 > canonical). **Local facts:** unit **233 / 84 450**; integration `automation:*` **20/20 (737)**,
 > regression 47/47 (2 454)/13/13 (553); Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test =
-> 12`. **Install:** no new dmg for 1b — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); installed build
+> 12`. **Install:** no new dmg for 1b — dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) (facts in a separate docs commit); installed build
 > `5bec73a` (`f1a69853…`/`76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.**
 > **Next P2 sub-package:** **1d** lane UI (`Auto_*` keys, mode selectors, live pass area, pair
 > strip FR-MX-4; FR-AUT-6) → **1e** verification/acceptance; **P2-2** plugin parameters later.
@@ -2771,10 +2771,11 @@ duplicated logic in `planPlugin`; all documented here.
 > `playback_selftest` flake, passed on `553e40c` — not canonical). **Local facts:** unit **241 /
 > 183 835**, integration `automation:*` **24/24 (1006)** (incl. engine-parity 75 assertions),
 > regression **75/75 (2 702)**, Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`.
-> **P2-1 (1a+1b+1c+1d) is in `main`.** **Install:** new dmg with P2 (1a–1d) — devops started, facts
-> recorded in a separate docs commit (do not invent); installed build `5bec73a` (`f1a69853…`/
-> `76a148de…`) is unchanged; owner acceptance of `5bec73a` pending (will be replaced by the new
-> build).** **Next:** **P2-1e** (extra tests / verification / acceptance of P2, manual checklist
+> **P2-1 (1a+1b+1c+1d) is in `main`.** **Dmg/install — DONE (devops, 2026-12-21):** build `f52f156` (P2 1a–1d + всё ранее) —
+> dmg `3335bcd6…` (15 024 934 B, mtime 2026-12-21 18:37:34 MSK, hdiutil verify VALID), бинарь
+> `51fd6e04…` (32 420 704 B, `--version` 0.1.3, quarantine снят, GUI не запускался) —
+> **installed — awaiting owner acceptance**; rollback `…20261221T151534Z/` = прежняя `5bec73a`
+> (`f1a69853…`).** **Next:** **P2-1e** (extra tests / verification / acceptance of P2, manual checklist
 > `MANUAL_TEST_P2.md`) → **P2-2** plugin parameters later.
 
 - **Pure headers:** `src/ui/AutomationLaneLayout.h` — stack rows: lane **64 px** (header 22 +
@@ -2887,12 +2888,12 @@ duplicated logic in `planPlugin`; all documented here.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | **delivered (partial) — merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; review `approve with comments` on `b8fd611`; gate 2 on `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §5.4z: track volume + pan, master volume/pan, linked-pair curves, converter `AutomationMap.h`, master mute wins, static setter guards, orphan warning, undo/redo fix; modes/write-on-move — **P2-1b**; recipe v4 — **P2-1c**; install new build — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit) |
-| R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | **delivered — merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §5.4z3: per-track modes persist in Edit, write-on-move pass = one undo `Automation pass` (dirty by open actions), touch/write punch-out, latch to stop, `write→latch` (master only when recorded), offline render resume, `isRecording` guard, pair refusal, offset gestures, WR badge; unit 233 / 84 450, `automation:*` 20/20 (737); new dmg with P2 (1a–1d) — devops started |
-| R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; review `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §5.4z4: `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, lane in `MainComponent` (64 px, master lane, points/Bézier, modes, snap, live pass area, orphan hint, EditActionLock `"automation"`, pair lane via pair API), point API, `AUTO`/`WR` badges, all 39 `Auto_*` keys; unit 241 / 183 835, `automation:*` 24/24 (1006); new dmg with P2 (1a–1d) — devops started |
+| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | **delivered (partial) — merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; review `approve with comments` on `b8fd611`; gate 2 on `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §5.4z: track volume + pan, master volume/pan, linked-pair curves, converter `AutomationMap.h`, master mute wins, static setter guards, orphan warning, undo/redo fix; modes/write-on-move — **P2-1b**; recipe v4 — **P2-1c**; install new build — dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) (facts in a separate docs commit) |
+| R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | **delivered — merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §5.4z3: per-track modes persist in Edit, write-on-move pass = one undo `Automation pass` (dirty by open actions), touch/write punch-out, latch to stop, `write→latch` (master only when recorded), offline render resume, `isRecording` guard, pair refusal, offset gestures, WR badge; unit 233 / 84 450, `automation:*` 20/20 (737); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
+| R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; review `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §5.4z4: `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, lane in `MainComponent` (64 px, master lane, points/Bézier, modes, snap, live pass area, orphan hint, EditActionLock `"automation"`, pair lane via pair API), point API, `AUTO`/`WR` badges, all 39 `Auto_*` keys; unit 241 / 183 835, `automation:*` 24/24 (1006); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered (partial) — merge `f95bbd2`** (1a): curves round-trip across save/open/relocation, orphan scan warns (`warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal); UI `Auto_OrphanIgnored` and final acceptance — **P2-1d/1e** |
-| R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); new dmg with P2 (1a–1d) — devops started |
-| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; new dmg with P2 (1a–1d) — devops started |
+| R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
+| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 
 ### 5.6 R6 — mastering, A/B, delivery
 

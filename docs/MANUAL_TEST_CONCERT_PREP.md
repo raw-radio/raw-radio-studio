@@ -11,20 +11,20 @@
 > **Доставлено (`061a89e`) и установлено (devops 2026-12-19):** пакет **concert-retake-collapse**
 > (`be13c87`: FR-CAP-29 retake, FR-MX-10 сворачивание Inputs/Tracks) — см. **§3a**; в
 > установленной сборке `4ce12769…` (dmg `134cceae…`, 14 932 721 B, mtime 2026-12-19 15:46:47 MSK) —
-> **installed — awaiting owner acceptance**. **Последняя установленная сборка — `5bec73a`**
-> (devops, 2026-12-20: P3 `76cbf02` + concert-prep `4f71621` + retake/collapse `061a89e` +
-> recorder hotfix `5bec73a`; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg` — **14 936 030 B**,
-> mtime **2026-12-20 21:52:15 MSK**, sha256
-> `76a148dea11c65d4b5f7a8507d0388e5891178635c68c170d58bd477486686f3`, `hdiutil verify` VALID;
-> бинарь — **32 225 024 B**, mtime 2026-12-20 21:52:08, sha256
-> `f1a698533bd114c16cc541a7b6516df92ea68172b73774ce98fd415fc918d05e` (= сборка = внутри dmg),
-> `--version` 0.1.3, quarantine снят, том отмонтирован, **GUI не запускался — installed —
-> awaiting owner acceptance**; сборка `scripts/local-macos-build.sh --jobs 4`: configure 7 s, build
-> 7 s (48 шагов), tests skipped, ccache 509/1003 = 50.75 %, cache 0.7/5.0 GB; rollback
-> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261220T185225Z/` —
-> прежняя `061a89e`, бинарь `4ce12769…`, 32 224 704 B, mtime 2026-12-19 15:47:02; всего 12
-> бэкапов, старые не тронуты); блок «Установлено devops 2026-12-19 (P3+concert-prep)» ниже —
-> история.
+> **installed — awaiting owner acceptance**. **Последняя установленная сборка — `f52f156`**
+> (devops, 2026-12-21: P2 1a–1d (automation core/recipe v4/modes+write-on-move/lane UI) + P3 `76cbf02`
+> + concert-prep `4f71621` + retake/collapse `061a89e` + recorder hotfix `5bec73a`; build
+> `scripts/local-macos-build.sh --jobs 4` — `build ok in 2206s` (configure 10 s, всего 36:57),
+> ccache 527/865 hits (37.86 %), cache 0.8/5.0 GB; dmg `dist/raw-radio-studio-0.1.3-macos-arm64.dmg`
+> — **15 024 934 B**, mtime **2026-12-21 18:37:34 MSK**, sha256
+> `3335bcd6418876c426e315aa3bb492e9a072204f6ac0fd7650c8a5c8011c54f6`, `hdiutil verify` exit 0
+> VALID; бинарь — **32 420 704 B**, mtime Dec 21 18:34:40 2026, sha256
+> `51fd6e04e8def4b1ef32be800396a2b62133e93f8d1b0e9f2a99ad0339aa984b` (= сборка = внутри dmg),
+> `--version` 0.1.3, Info.plist 0.1.3/0.1.3, quarantine снят, том отмонтирован, **GUI не
+> запускался — installed — awaiting owner acceptance**; rollback
+> `$TMPDIR/raw-radio-studio-rollback/Applications-raw-radio-studio.app.20261221T151534Z/` —
+> прежняя `5bec73a`, бинарь `f1a69853…`, 32 225 024 B, 0.1.3; старые 12 бэкапов не тронуты);
+> блок «Установлено devops 2026-12-19 (P3+concert-prep)» ниже — история.
 >
 > **Статус base-пакета: доставлено в `main` — merge `4f71621`** (`merge: concert-prep — concert session
 > Open, 0.1 dB faders, mono input meters`; `--no-ff --signoff`), ветка `feat/concert-prep` от

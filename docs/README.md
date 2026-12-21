@@ -118,8 +118,8 @@ licensing/corresponding-source section).
   `EditActionLock` `"automation"`, guard `isRecording()`, pair-лейн через pair API), `AUTO`/`WR`
   бейджи, 39 ключей `Auto_*`, fix `553e40c` M1/M2 (engine-parity 75 assertions, `layoutTrackFxRow`);
   **P2-1 (1a–1d) в `main`**; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702);
-  далее **1e** → P2-2; новая dmg с P2 (1a–1d) — devops запущен; install новой сборки —
-  новая dmg с P2 (1a–1d) — devops запущен (`5bec73a` не менялась); приёмка `5bec73a` владельцем pending; P4 →
+  далее **1e** → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance; install новой сборки —
+  dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance (`5bec73a` не менялась); приёмка `5bec73a` владельцем pending; P4 →
   P5 → P0.5b после P2; спека **1.23.0**:
   FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-CAP-29, FR-MX-10 — delivered (`061a89e`);
   FR-MM-17, D34 — backlog P5; **1.23.0** — P2-1b modes/write-on-move **доставлено** merge `1fdc21e` (`110f773` + фикс
@@ -141,12 +141,14 @@ licensing/corresponding-source section).
   `110f773` + fix `5e77759`; review `approve with comments`; gate 2 on `5e77759` 12/12); 4 keys
   `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` landed in 1b; P2-1d
   lane UI delivered in `main` (merge `f52f156`; `ef80e71` + fix `553e40c`; review `approve with
-  comments` on `553e40c`; gate 2 on `553e40c` 12/12) with all 39 `Auto_*` keys; install нового
-  билда — devops started, facts in a separate docs commit).
+  comments` on `553e40c`; gate 2 on `553e40c` 12/12) with all 39 `Auto_*` keys; dmg/install
+  `f52f156` DONE (devops 2026-12-21: dmg `3335bcd6…`, binary `51fd6e04…`) — installed — awaiting
+  owner acceptance).
 - [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) — manual acceptance checklist for P2 automation
   (1a core — delivered merge `f95bbd2`; 1c recipe v4 — delivered merge `08f37c4`; 1b
   modes/write-on-move — delivered merge `1fdc21e`; 1d lane UI — delivered merge `f52f156`;
-  1e pending; installed build `5bec73a` does not have P2 yet; new dmg with P2 — devops started).
+  1e pending; dmg/install DONE (devops, 2026-12-21): build `f52f156` (P2 1a–1d installed) — dmg
+  `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

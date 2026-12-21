@@ -452,7 +452,7 @@ in**).
   диапазоны и S-кривая trim не меняются. **Ограничение (open follow-up):** `makeup` в диалоге записи не трогался
   (шаг 0.5 дБ, без колеса).
 - **Сворачивание панели Inputs/Tracks (FR-MX-10 — доставлено merge `061a89e`, гейт 2 на
-  `be13c87` 12/12; в установленной сборке `5bec73a` есть — бинарь `f1a69853…`/dmg `76a148de…`,
+  `be13c87` 12/12; в установленной сборке `f52f156` есть — бинарь `51fd6e04…`/dmg `3335bcd6…`,
   2026-12-20, `installed — awaiting owner acceptance`):** в заголовке панели — шеврон (свёрнуто/развёрнуто:
   тултипы «Свернуть панель входов/треков» / «Развернуть панель входов/треков»). Свёрнутая панель —
   только шапка **30 px** (контролы и списки скрыты, аранжировка получает освободившееся место;
@@ -740,8 +740,9 @@ applies after the take stops»). **Маршрутизация канала пр�
 > **Автоматизация громкости/панорамы — ядро P2-1a доставлено в `main` (merge `f95bbd2`,
 > 2026-12-21; ветка `feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
 > `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12
-> `413.34 s`; в установленную сборку `5bec73a` пока НЕ входит — install нового билда pending
-> новая dmg с P2 (1a–1d) — devops запущен; UI-лейн — доставлено `f52f156`).** В `main` через Session
+> `413.34 s`; **входит в установленную сборку `f52f156`** — dmg `3335bcd6…` 15 024 934 B, бинарь
+> `51fd6e04…` 32 420 704 B, `--version` 0.1.3, devops 2026-12-21, installed — awaiting owner
+> acceptance; прежняя `5bec73a` — rollback; UI-лейн — доставлено `f52f156`).** В `main` через Session
 > API (`set/clear/offset/get Track`/`Master`/`PairAutomation`) доступны: кривые **громкости и
 > панорамы трека**, **volume/pan мастера**, **одна кривая linked-pair** (volume — одна dB-кривая
 > у всех участников; pan — shift/balance; offset пары — в shift-пространстве). Один конвертер
@@ -759,8 +760,9 @@ applies after the take stops»). **Маршрутизация канала пр�
 
 > **Рецепт микса v4 — доставлено в `main` (merge `08f37c4`, 2026-12-21; ветка
 > `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на
-> `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; в установленную сборку `5bec73a`
-> пока не входит — install нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)).** `MixRecipe` `schemaVersion = 4`
+> `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; **входит в установленную сборку
+> `f52f156`** — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3,
+> devops 2026-12-21, installed — awaiting owner acceptance).** `MixRecipe` `schemaVersion = 4`
 > добавляет кривые автоматизации в JSON/сцены (v1–v3 читаются как раньше; v4-поля в файле с
 > версией `<4` отвергаются — `requires version 4`): `panAutomation[]` `{trackIndex,
 > points[{time, pan −1..+1, curve}]}` (пустой `points` = снять кривую панорамы трека);
@@ -776,16 +778,17 @@ applies after the take stops»). **Маршрутизация канала пр�
 > остаются v3. **Применение (`--apply-mix`/сцены)**: `panAutomation` участника пары и конфликт
 > «участник `automation[]` + `pairAutomation[].volume` его пары» — ошибка (FR-AUT-1); без
 > pair-volume легаси volume участника разрешён; файлы пишутся минимальной версией (v1–v3
-> байт-в-байт, v4 — только при новых полях). В установленной сборке `5bec73a` рецепта v4 ещё
-> нет (там v1–v3; он появится после установки новой сборки — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)).
+> байт-в-байт, v4 — только при новых полях). В установленной сборке `f52f156` рецепт v4 есть
+> (в прежней `5bec73a` был только v1–v3).
 > Подробности — `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2,
 > `MANUAL_TEST_P2.md` `[1c]`.
 
 > **Режимы автоматизации и запись движением (write-on-move) — доставлено в `main` (merge
 > `1fdc21e`, 2026-12-21; ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс
 > `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759`: Release
-> 12/12 `371.60 s` + ASan 12/12 `421.95 s`; в установленную сборку `5bec73a` пока не входит —
-> install нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом); UI-лейна и селекторов режимов нет — 1d).** Режим — **на цель (per-track)**: у трека volume и pan делят один режим
+> 12/12 `371.60 s` + ASan 12/12 `421.95 s`; **входит в установленную сборку `f52f156`** — dmg
+> `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, devops 2026-12-21,
+> installed — awaiting owner acceptance; UI-лейн/селекторы режимов нет — 1d).** Режим — **на цель (per-track)**: у трека volume и pan делят один режим
 > (сессионное состояние, сохраняется в `.tracktionedit`; default `read`), у мастера свой;
 > значения: `read` (не пишет), `touch` (punch-out на отпускании), `latch` (пишет до Stop),
 > `write` (пишет со старта при наличии кривой, punch-out на отпускании; движок переводит трек в
@@ -801,7 +804,7 @@ applies after the take stops»). **Маршрутизация канала пр�
 > pair automation API.`; legacy `offsetTrackVolumeAutomation` не тронут) — пара пишется/тримится
 > через pair API; pair-стрип — FR-MX-4 (1d/позже). **Микшер:** бейдж **`WR`** (`Auto_BadgeWrite`,
 > RU `ЗАП`) во время записи; Stop во время drag — уже закрытый пасс считается успехом (без
-> ложного `Auto_WriteFailed`); ключи `Auto_WriteFailed`/`Auto_PassRecorded` — в ветке. Master
+> ложного `Auto_WriteFailed`); ключи `Auto_WriteFailed`/`Auto_PassRecorded` — доставлено `1fdc21e`. Master
 > mute/limiter/ceiling/send/trim/pan не задеты. Офлайн-рендер: пасс открывается до `transport.play`
 > (resume после рендера). На open Session включает чтение/запись автоматизации
 > (`setReadingAutomation(true)`/`setWritingAutomation(true)`). Подробности — `STUDIO_SPEC.md`
@@ -810,8 +813,9 @@ applies after the take stops»). **Маршрутизация канала пр�
 > **Лейн автоматизации (P2-1d) — доставлено в `main` (merge `f52f156`, 2026-12-21; ветка
 > `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью
 > `approve with comments` на `553e40c`; гейт 2 на `553e40c`: Release 12/12 `370.91 s` + ASan
-> 12/12 `427.92 s`; в установленную сборку `5bec73a` пока не входит — новая dmg с P2 (1a–1d)
-> собирается devops).** Как пользоваться (когда установлена новая сборка):
+> 12/12 `427.92 s`; **установлено в сборке `f52f156`** — dmg `3335bcd6…` 15 024 934 B, бинарь
+> `51fd6e04…` 32 420 704 B, `--version` 0.1.3, devops 2026-12-21, installed — awaiting owner
+> acceptance; прежняя `5bec73a` — rollback).** Как пользоваться (в установленной сборке):
 > - **Открыть/закрыть:** клик по бейджу **`AUTO`** на стрипе трека (или мастера) в микшере
 >   (`Auto_Badge`, тултип `Auto_BadgeTip`) открывает **лейн 64 px** под выбранным треком;
 >   master-лейн — внизу стека дорожек (`AUTO` на мастер-стрипе); закрытие — `×` в заголовке
@@ -863,15 +867,15 @@ applies after the take stops»). **Маршрутизация канала пр�
 ## 14. Строка статуса, вкладки, `+`, маркеры, скролл при записи
 
 **Автоматизация (P2-1a доставлено `f95bbd2`; рецепт v4 — доставлено `08f37c4`; режимы/write-on-move
-— доставлено `1fdc21e`; лейн/селекторы — доставлено `f52f156`; в установленную сборку
-`5bec73a` пока не входит — новая dmg собирается devops):** при открытии проекта с кривой для отсутствующего параметра (orphan)
+— доставлено `1fdc21e`; лейн/селекторы — доставлено `f52f156`; всё в установленной сборке
+`f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance)):** при открытии проекта с кривой для отсутствующего параметра (orphan)
 сессия открывается, а проблема попадает в studio warnings строкой `warning: ignored orphan
 automation curve for missing parameter '<paramID>'` (кривая не удаляется и сохраняется). UI-ключ
 `Auto_OrphanIgnored`, лейн автоматизации, бейдж `AUTO`/`WR`, селекторы режимов, live-область
 пасса и остальные строки статуса `Auto_*` — в следующих подпакетах (1d; 4 ключа
 `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — доставлено
-`1fdc21e`; остальные 35 `Auto_*` — доставлено `f52f156`, см. §13); в установленной сборке
-`5bec73a` их нет.
+`1fdc21e`; остальные 35 `Auto_*` — доставлено `f52f156`, см. §13); все есть в установленной
+сборке `f52f156`.
 
 **Строка статуса.** Это **read-only однострочный редактор** на том же месте и в том же виде: выделение
 мышью или клавиатурой, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, правый клик → **Copy**. Транспорт и зум
@@ -1114,7 +1118,7 @@ external: вставка/удаление, перемещение **Up**/**Down*
   временный monitoring bypass — чипы `B`/`FX BYP` и баннер `MONITOR BYPASS - not in render`
   (см. §13/§15).
 - **Master mute и автоматизация мастера (P2-1a доставлено merge `f95bbd2`; в установленную
-  сборку `5bec73a` пока не входит; UI-лейна нет — P2-1d):** **master mute wins** — при непустой кривой `Master Vol`
+  сборку `f52f156` (`51fd6e04…`, devops 2026-12-21, installed — awaiting owner acceptance); UI-лейн — P2-1d):** **master mute wins** — при непустой кривой `Master Vol`
   mute мастера глушит выход (zeroing master-буфера в master-chain `MonitorLimiterPlugin` до
   render bypass — работает в мониторинге и в offline render; без mute лимитер/0 dBFS clamp
   по-прежнему bypass в рендере — FR-LIM-5 не изменён). Снятие mute возвращает кривую. Fader gain
@@ -1131,7 +1135,7 @@ external: вставка/удаление, перемещение **Up**/**Down*
   false`, `clipEdits`, сцены `scenes[]` из текущего Edit); статус `Mix saved: <путь>` +
   предупреждения capture.
 - **Рецепт v4 (доставлено merge `08f37c4`; `feat/p2-1c-recipe-v4`: `85f0e63`; ревью `approve with
-  comments`; гейт 2 на `85f0e63` 12/12; в установленной `5bec73a` пока нет):** Save/Load и `--apply-mix` принимают
+  comments`; гейт 2 на `85f0e63` 12/12; в установленной `f52f156` есть, в `5bec73a` не было):** Save/Load и `--apply-mix` принимают
   **v1..v4**; v4 добавляет `panAutomation[]`, `masterAutomation`, `pairAutomation[]` по `pairId`
   (v4-поля в `<4` отвергаются, дубли запрещены, захват пары — один раз в `pairAutomation[]`);
   старые файлы/сцены без новых кривых остаются v3 (writer минимальный); см. §13.

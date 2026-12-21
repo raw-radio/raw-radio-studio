@@ -291,7 +291,7 @@ plays. The visible range is four octaves, C1..B4 (MIDI notes 36–83).
    **Record** stays disabled while the setup is invalid or the disk cannot hold the session. The last
    setup is remembered for next time.
 > **Retake of a finalized concert take (FR-CAP-29 — delivered merge `061a89e`, gate 2 on
-> `be13c87` 12/12; in the installed build `5bec73a` — binary `f1a69853…` / dmg `76a148de…`,
+> `be13c87` 12/12; in the installed build `f52f156` — binary `51fd6e04…` / dmg `3335bcd6…`,
 > 2026-12-20, installed — awaiting owner acceptance):** in a concert
 > session that already has a **finalized** take, pressing transport **Record** (or the **`R`**
 > hotkey) asks for confirmation: `Start recording again?` with `Old clips will be overwritten.`
@@ -750,9 +750,9 @@ are an error; the writer emits version 3 only when v3 data exists):
 
 > **Volume/pan automation core P2-1a is delivered in `main` (merge `f95bbd2`, 2026-12-21; branch
 > `feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on
-> `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; NOT in the
-> installed build `5bec73a` yet — install of a new build new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); no lane
-> UI yet — P2-1d).** In `main`, through the Session API
+> `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; in the installed build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B,
+> `--version` 0.1.3, devops 2026-12-21, installed — awaiting owner acceptance; lane UI — delivered
+> `f52f156`).** In `main`, through the Session API
 > (`set/clear/offset/get Track`/`Master`/`PairAutomation`): **track volume and pan** curves,
 > **master volume/pan** curves, and **one linked-pair curve** (volume — one dB curve on every
 > member; pan — shift/balance; pair offset in shift space). One converter
@@ -771,8 +771,8 @@ are an error; the writer emits version 3 only when v3 data exists):
 
 > **Mix recipe v4 is delivered in `main` (merge `08f37c4`, 2026-12-21; branch
 > `feat/p2-1c-recipe-v4` from `main` `f7e73a7`: `85f0e63`; review `approve with comments`; gate 2
-> on `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; NOT in the installed build
-> `5bec73a` yet — install of a new build new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit)).** `MixRecipe` `schemaVersion = 4` adds
+> on `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; in the installed build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B,
+> `--version` 0.1.3, devops 2026-12-21, installed — awaiting owner acceptance).** `MixRecipe` `schemaVersion = 4` adds
 > automation curves to the JSON/scenes (v1–v3 read as before; v4 fields in a file with version
 > `<4` are rejected — `requires version 4`): `panAutomation[]` `{trackIndex, points[{time, pan
 > −1..+1, curve}]}` (empty `points` = clear the track pan curve); `masterAutomation { volume:
@@ -788,14 +788,16 @@ are an error; the writer emits version 3 only when v3 data exists):
 > (`--apply-mix`/scenes): `panAutomation` of a pair member and the conflict «member `automation[]`
 > + `pairAutomation[].volume` of its pair» are errors (FR-AUT-1); legacy member volume without
 > pair volume is allowed; files are written with the minimal version (v1–v3 byte-identical, v4
-> only when new fields are present). The installed build `5bec73a` has no recipe v4 yet (v1–v3
-> only; it arrives after a new build is installed — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit)). Details —
+> only when new fields are present). The installed build `f52f156` has recipe v4 (the previous `5bec73a` had v1–v3 only).
+> Details —
 > `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2, `MANUAL_TEST_P2.md` `[1c]`.
 
 > **Automation modes and write-on-move are delivered in `main` (merge `1fdc21e`, 2026-12-21;
 > branch `feat/p2-1b-modes-write` from `main` `03f9712`: `110f773` + fix `5e77759`; delta review
 > `approve with comments` on `5e77759`; gate 2 on `5e77759`: Release 12/12 `371.60 s` + ASan 12/12
-> `421.95 s`; NOT in the installed build `5bec73a` yet — install of a new build new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); no lane/mode selectors yet — 1d).** The
+> `421.95 s`; in the installed build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B,
+> `--version` 0.1.3, devops 2026-12-21, installed — awaiting owner acceptance; lane/mode selectors —
+> delivered `f52f156`).** The
 > mode is **per target**: a track's volume and pan share one mode (session state persisted in
 > `.tracktionedit`; default `read`), the master has its own; values: `read` (never writes),
 > `touch` (punch-out at release), `latch` (writes until Stop), `write` (writes from play start
@@ -821,8 +823,9 @@ are an error; the writer emits version 3 only when v3 data exists):
 > **Automation lane (P2-1d) is delivered in `main` (merge `f52f156`, 2026-12-21; branch
 > `feat/p2-1d-lane-ui` from `main` `689e42c`: `ef80e71` + fix `553e40c`; delta review `approve
 > with comments` on `553e40c`; gate 2 on `553e40c`: Release 12/12 `370.91 s` + ASan 12/12
-> `427.92 s`; NOT in the installed build `5bec73a` yet — a new dmg with P2 (1a–1d) is being built
-> by devops).** How to use it (once the new build is installed):
+> `427.92 s`; installed in build `f52f156` — dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…`
+> 32 420 704 B, `--version` 0.1.3, devops 2026-12-21, installed — awaiting owner acceptance; prior
+> `5bec73a` — rollback).** How to use it (in the installed build):
 > - **Open/close:** click the **`AUTO`** badge on a track (or master) strip in the mixer
 >   (`Auto_Badge`, tooltip `Auto_BadgeTip`) — a **64 px lane** opens under the selected track; the
 >   master lane sits at the bottom of the stack (`AUTO` on the master strip); close with `×` in the
@@ -874,15 +877,16 @@ are an error; the writer emits version 3 only when v3 data exists):
 ## 14. Status line, tabs, `+`, markers, recording scroll
 
 **Automation (P2-1a delivered in `main`, merge `f95bbd2`; recipe v4 delivered in `main`, merge
-`08f37c4`; modes/write-on-move delivered in `main`, merge `1fdc21e`; lane/mode selectors — branch
-P2-1d delivered `f52f156`; not in the installed build `5bec73a` yet — new dmg being built by devops):** opening a project with a curve for a missing
+`08f37c4`; modes/write-on-move delivered in `main`, merge `1fdc21e`; lane/mode selectors — P2-1d
+delivered `f52f156`; all in the installed build `f52f156` — binary `51fd6e04…`, dmg `3335bcd6…`,
+devops 2026-12-21, installed — awaiting owner acceptance):** opening a project with a curve for a missing
 parameter (orphan) still opens the session and reports `warning: ignored orphan automation curve
 for missing parameter '<paramID>'` in the studio warnings (the curve is not deleted and survives
 save). The UI key `Auto_OrphanIgnored`, the lane, the `AUTO`/`WR` badges, mode selectors, live
 pass area and the remaining `Auto_*` status strings are later sub-packages (1d; 4 keys
 `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — delivered
-`1fdc21e`; the other 35 `Auto_*` — delivered `f52f156`, see §13); the installed build `5bec73a`
-does not have them.
+`1fdc21e`; the other 35 `Auto_*` — delivered `f52f156`, see §13); all are in the installed build
+`f52f156`.
 
 **Status line.** It is a **read-only single-line editor** in the same place and look: select with the
 mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom
@@ -1118,7 +1122,8 @@ level meter, live loudness meter) are protected from removal/bypass.
 - **Bypass:** per-plugin `enabled` in mix data (`Bypass`/`Enable` button, `BYP` badge); transient
   monitoring bypass — `B`/`FX BYP` chips and `MONITOR BYPASS - not in render` banner (see §13/§15).
 - **Master mute and master automation (P2-1a delivered in `main`, merge `f95bbd2`; not in the
-  installed build `5bec73a` yet; no lane UI yet — P2-1d):** **master mute wins** — with a `Master Vol` curve active
+  installed build `f52f156` — binary `51fd6e04…`, dmg `3335bcd6…`, devops 2026-12-21, installed —
+  awaiting owner acceptance; lane UI — P2-1d):** **master mute wins** — with a `Master Vol` curve active
   the master mute silences the output (zeroing the master buffer in the master-chain
   `MonitorLimiterPlugin` before the render bypass — works in monitoring and in the offline
   render; without mute the limiter / 0 dBFS clamp is bypassed in every render as before —
@@ -1136,7 +1141,7 @@ and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).
   `enabled:false`, `clipEdits`, `scenes[]` from the current Edit); status `Mix saved: <path>` +
   capture warnings.
 - **Recipe v4 (delivered merge `08f37c4`; `feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with
-  comments`; gate 2 on `85f0e63` 12/12; not in `5bec73a` yet):** Save/Load and `--apply-mix` accept **v1..v4**; v4
+  comments`; gate 2 on `85f0e63` 12/12; in the installed `f52f156`, not in the previous `5bec73a`):** Save/Load and `--apply-mix` accept **v1..v4**; v4
   adds `panAutomation[]`, `masterAutomation`, `pairAutomation[]` by `pairId` (v4 fields rejected
   in `<4`, duplicates rejected, pair capture once in `pairAutomation[]`); old files/scenes without
   new curves stay v3 (minimal writer); see §13.

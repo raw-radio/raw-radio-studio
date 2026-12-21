@@ -1,26 +1,34 @@
 # P2 — автоматизация громкости и панорамы (стадия R5): лейн, режимы, write-on-move. UX-спека
 
-> **Статус:** **проектная спека (документация пакета P2).** **P2-1a automation core — ядро
-> доставлено в `main` (merge `f95bbd2`, 2026-12-21; ветка `feat/p2-1a-automation-core` от `main`
-> `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`;
-> гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). **P2-1d lane UI — доставлено merge `f52f156`** (ветка `feat/p2-1d-lane-ui` от `main`
-> `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью `approve with comments` на `553e40c`;
-> гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`; гейт на `ef80e71` до
-> фикса: ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — не канон): `AutomationLaneLayout.h` (64 px лейн = header 22 + curveBand 38 +
-> 4 под выбранным треком, master-лейн внизу, gutter 112 px, hit 9 px, Bézier-ручка 8 px,
-> engine-совместимый Bézier, регресс геометрии без лейнов), `AutomationSnap.h` (`off/0.1/0.25/1 s`,
-> сетка от 0, Alt), `AutomationLaneModel.h` (настройки `ui.automation*`), Session point API,
-> лейн в `MainComponent` (открытие/закрытие `AUTO`/`×`, подъезд под выбранный трек, точки/Bézier/
-> Linear/Clear, Vol/Pan/режимы, snap, live-пасс `WR`, orphan hint, `EditActionLock` `"automation"`
-> 6→7, busy scrim, `isRecording()` guard, pair-лейн через pair API — селектор режима disabled,
-> live-пары нет), `MixerPanel` `AUTO`/`WR`-бейджи, все **39 ключей `Auto_*`** в коде (4 — 1b
-> delivered, 35 — ветка 1d). Ручная приёмка (визуал/драг/скролл/меню/live/busy/RU) —
-> `MANUAL_TEST_P2.md` `[1d]`; P2-1 (1a–1d) в `main`; новая dmg с P2 — devops запущен (факты
-> отдельным docs-коммитом). Фикс `553e40c` (ревью): M1 — engine Bézier parity (`curve*2` в
-> `bezierPoint`, parity-тест 75 assertions), M2 — `layoutTrackFxRow` (резерв B/FX, `AUTO` скрыт при
-> <16 px, unit), minors (кэш `AutomationCacheKey`, `pointAt`/без копии вектора, один `AUTO→WR`
-> бейдж и др.). pair-лейн (mode disabled/live pair нет) + pair-стрип FR-MX-4; `paint` всё ещё
-> строит `juce::Path` (как существующий); GUI-визуал/статус после drag/undo — ручная проверка.
+> **Статус:** **P2-1 (1a+1b+1c+1d) доставлено в `main`; установлено в сборке `f52f156` (devops,
+> 2026-12-21; dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3,
+> GUI не запускался — installed — awaiting owner acceptance; rollback `…20261221T151534Z/` =
+> прежняя `5bec73a`).** **P2-1a automation core** — доставлено merge `f95bbd2` (`feat/p2-1a-
+> automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2
+> на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`); **P2-1c recipe v4** — доставлено
+> merge `08f37c4` (`85f0e63`; ревью `approve with comments`; гейт 2 Release 12/12 `363.30 s` +
+> ASan 12/12 `415.24 s`); **P2-1b modes/write-on-move** — доставлено merge `1fdc21e` (`110f773` +
+> фикс `5e77759`; ревью `approve with comments` на `5e77759`; гейт 2 Release 12/12 `371.60 s` +
+> ASan 12/12 `421.95 s`); **P2-1d lane UI** — доставлено merge `f52f156` (ветка
+> `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; ревью `approve with
+> comments` на `553e40c` — M1/M2 закрыты, engine-parity 75 assertions; гейт 2 на `553e40c`
+> Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`; гейт на `ef80e71` до фикса: ASan 11/12 —
+> флейк `playback_selftest`, на `553e40c` прошёл — не канон): `AutomationLaneLayout.h` (64 px лейн
+> = header 22 + curveBand 38 + 4 под выбранным треком, master-лейн внизу, gutter 112 px, hit
+> 9 px, Bézier-ручка 8 px, engine-совместимый Bézier, регресс геометрии без лейнов),
+> `AutomationSnap.h` (`off/0.1/0.25/1 s`, сетка от 0, Alt), `AutomationLaneModel.h` (настройки
+> `ui.automation*`), Session point API, лейн в `MainComponent` (открытие/закрытие `AUTO`/`×`,
+> подъезд под выбранный трек, точки/Bézier/Linear/Clear, Vol/Pan/режимы, snap, live-пасс `WR`,
+> orphan hint, `EditActionLock` `"automation"` 6→7, busy scrim, `isRecording()` guard, pair-лейн
+> через pair API — селектор режима disabled, live-пары нет), `MixerPanel` `AUTO`/`WR`-бейджи, все
+> **39 ключей `Auto_*`** в коде (4 — 1b, 35 — 1d). **Приёмка** (визуал/драг/скролл/меню/live/busy/
+> RU) — на установленной сборке `f52f156` по `MANUAL_TEST_P2.md` `[1d]` / §3c (владелец ещё не
+> принимал). Фикс `553e40c` (ревью): M1 — engine Bézier parity (`curve*2` в `bezierPoint`,
+> parity-тест 75 assertions), M2 — `layoutTrackFxRow` (резерв B/FX, `AUTO` скрыт при <16 px,
+> unit), minors (кэш `AutomationCacheKey`, `pointAt`/без копии вектора, один `AUTO→WR` бейдж и
+> др.). Follow-ups: pair-лейн (mode disabled/live pair нет) + pair-стрип FR-MX-4; порог `AUTO`
+> 16–23 px/стрипы <54 px; `paint` всё ещё строит `juce::Path` (как существующий); GUI-визуал/
+> статус после drag/undo — ручная проверка.
 > **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` +
 > фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на
 > `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`): per-track режимы
@@ -28,8 +36,8 @@
 > `Automation pass`, dirty по открытым действиям, punch-out, latch до Stop, `write→latch` мастера
 > только если писал, offline render resume, `isRecording()` guard), обобщённые offset-жесты
 > pan/мастера, отказ участнику linked-pair, WR-бейдж; ключи `Auto_BadgeWrite`/
-> `Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — в коде (остальные `Auto_*` —
-> проектируемые для 1d); lane/селекторы/live-область и pair-стрип — 1d/FR-MX-4. **P2-1c recipe v4 —
+> `Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — в коде в 1b; остальные 35 `Auto_*` —
+> в коде в 1d; lane/селекторы/live-область — доставлено `f52f156`, pair-стрип — FR-MX-4. **P2-1c recipe v4 —
 > доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью
 > `approve with comments`; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12
 > `415.24 s`): `MixRecipe` v4 — `panAutomation[]`, `masterAutomation`, `pairAutomation[]` по
@@ -38,9 +46,9 @@
 > `MixFileModel.h` v1..v4; старые сцены остаются v3. Session API для
 > track volume/pan, master volume/pan и linked-pair, конвертер `AutomationMap.h`, master mute
 > wins, orphan-предупреждение при open, static setter guards, undo/redo fix —
-> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z. **UI (лейн и ключи `Auto_*`), режимы/write-on-move и
-> рецепт v4 — следующие подпакеты (1c/1b/1d); ключи §5 пока проектируемые — в коде их ещё нет.
-> В установленную сборку `5bec73a` P2-1a пока не входит (install нового билда — новая dmg с P2 (1a–1d) — devops запущен).** Вход для `cpp-audio-dev` / `frontend-dev`; документ
+> [`EPIC9_GAPS.md`](EPIC9_GAPS.md) §5.4z. **Все подпакеты 1a–1d доставлены; все 39 ключей §5 в
+> коде.** P2-1 (1a–1d) входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`,
+> devops 2026-12-21, installed — awaiting owner acceptance; прежняя `5bec73a` — rollback).
 > не меняет требования — контракт стадии в [`STUDIO_SPEC.md`](STUDIO_SPEC.md) §3.12 (FR-AUT-1…8)
 > и план — в [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) §3 (P2-1/P2-2). Ручная приёмка —
 > [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md).
@@ -682,8 +690,8 @@ hit-тест не меняется до `mouseUp`/`Esc`.
 
 | Пакет | Содержание | Статус |
 |---|---|---|
-| **P2-1a** — ядро: модель и Session API | track volume/pan, master volume/pan, одна кривая linked-pair (generic API, legacy-обёртки); конвертер `AutomationMap.h` + unit-тесты; master mute wins (limiter zeroing; FR-LIM-5 note); static setter guards + `MixRecipeApply` pre-pass; orphan-скан и предупреждение при open; undo/redo fix | **доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`, блокеров/мажоров нет; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; unit 230 / 84 016). Режимы и write-on-move в 1a **не входят** (1b); точечный CRUD API («add/move/delete point») — 1b/1d; `MixRecipe` v4 — 1c. В установленную сборку `5bec73a` пока не входит (install нового билда — новая dmg с P2 (1a–1d) — devops запущен). Детали — `EPIC9_GAPS.md` §5.4z |
-| **P2-1c** — рецепт v4 | `panAutomation[]` `{trackIndex, points[{time,pan,curve}]}`, `masterAutomation {volume,pan}` (пустой `{}` отвергается; отсутствующий подобъект — не трогать), `pairAutomation[]` `{pairId, optional?, volume?, pan?}`; v4-поля в `<4` отвергаются; минимальный writer (v1–v3 байт-в-байт); дубли `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены (`automation[]` — ужесточение и для v1–v3); capture — пара один раз в `pairAutomation[]` (`optional:true`); apply — `panAutomation` участника пары и member `automation[]` + pair `volume` — ошибка; unknown `pairId`: optional → warning/skip; cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472) | **доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`); в установленную `5bec73a` не входит (install нового — новая dmg с P2 (1a–1d) — devops запущен) |
-| **P2-1b** — режимы + write-on-move | режимы `read/touch/latch/write` на цель (`Track::automationMode`; volume и pan трека делят один; у мастера свой; persist в Edit); запись громкости/панорамы трека, мастера (пары — 1d/FR-MX-4) из микшера (drag + колесо); пасс = одна undo `Automation pass`; punch-out touch/latch/write (`write → latch`: трек — движок, мастер — только если реально писал); read+play+кривая — trim (volume трека) / обобщённый offset-жест (pan трека, master volume/pan, от точки нажатия); `isRecording()` guard; pair refusal; WR-бейдж `Auto_BadgeWrite`; ключи `Auto_NotPlayingHint`, `Auto_WriteFailed`, `Auto_PassRecorded`; offline render resume; `persist=false`; одна undo `Automation mode`. **Live-область пасса и селектор режима в лейне — 1d** | **доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`); unit 233 / 84 450, `automation:*` 20/20 (737); в установленную `5bec73a` не входит |
-| **P2-1d** — лейн и точки (UI) | `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, Session point API (`AutomationCurveTarget`, add/move/setCurve/delete/clear/get, `getIgnoredOrphanAutomationCount()`, `getAutomationPassStartSeconds()`), лейн в `MainComponent` (64 px + master-лейн, точки/Bézier/Linear/Clear, Vol/Pan/режимы, snap/Alt, live-пасс `WR`, orphan hint, `EditActionLock` `"automation"` 6→7, busy scrim, `isRecording()` guard, pair-лейн через pair API без режима/live), `MixerPanel` `AUTO`/`WR`-бейджи, все 39 ключей `Auto_*`, RU-бюджеты unit; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702); fix `553e40c` — M1/M2 (engine-parity 75 assertions, `layoutTrackFxRow`), minors | **доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; новая dmg с P2 — devops запущен; в установленную `5bec73a` не входит |
+| **P2-1a** — ядро: модель и Session API | track volume/pan, master volume/pan, одна кривая linked-pair (generic API, legacy-обёртки); конвертер `AutomationMap.h` + unit-тесты; master mute wins (limiter zeroing; FR-LIM-5 note); static setter guards + `MixRecipeApply` pre-pass; orphan-скан и предупреждение при open; undo/redo fix | **доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`, блокеров/мажоров нет; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; unit 230 / 84 016). Режимы и write-on-move в 1a **не входят** (1b); точечный CRUD API («add/move/delete point») — 1b/1d; `MixRecipe` v4 — 1c. В установленную сборку `5bec73a` пока не входит (install нового билда — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance). Детали — `EPIC9_GAPS.md` §5.4z |
+| **P2-1c** — рецепт v4 | `panAutomation[]` `{trackIndex, points[{time,pan,curve}]}`, `masterAutomation {volume,pan}` (пустой `{}` отвергается; отсутствующий подобъект — не трогать), `pairAutomation[]` `{pairId, optional?, volume?, pan?}`; v4-поля в `<4` отвергаются; минимальный writer (v1–v3 байт-в-байт); дубли `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены (`automation[]` — ужесточение и для v1–v3); capture — пара один раз в `pairAutomation[]` (`optional:true`); apply — `panAutomation` участника пары и member `automation[]` + pair `volume` — ошибка; unknown `pairId`: optional → warning/skip; cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472) | **доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`); входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) (install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance) |
+| **P2-1b** — режимы + write-on-move | режимы `read/touch/latch/write` на цель (`Track::automationMode`; volume и pan трека делят один; у мастера свой; persist в Edit); запись громкости/панорамы трека, мастера (пары — 1d/FR-MX-4) из микшера (drag + колесо); пасс = одна undo `Automation pass`; punch-out touch/latch/write (`write → latch`: трек — движок, мастер — только если реально писал); read+play+кривая — trim (volume трека) / обобщённый offset-жест (pan трека, master volume/pan, от точки нажатия); `isRecording()` guard; pair refusal; WR-бейдж `Auto_BadgeWrite`; ключи `Auto_NotPlayingHint`, `Auto_WriteFailed`, `Auto_PassRecorded`; offline render resume; `persist=false`; одна undo `Automation mode`. **Live-область пасса и селектор режима в лейне — 1d** | **доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`); unit 233 / 84 450, `automation:*` 20/20 (737); входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) |
+| **P2-1d** — лейн и точки (UI) | `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, Session point API (`AutomationCurveTarget`, add/move/setCurve/delete/clear/get, `getIgnoredOrphanAutomationCount()`, `getAutomationPassStartSeconds()`), лейн в `MainComponent` (64 px + master-лейн, точки/Bézier/Linear/Clear, Vol/Pan/режимы, snap/Alt, live-пасс `WR`, orphan hint, `EditActionLock` `"automation"` 6→7, busy scrim, `isRecording()` guard, pair-лейн через pair API без режима/live), `MixerPanel` `AUTO`/`WR`-бейджи, все 39 ключей `Auto_*`, RU-бюджеты unit; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702); fix `553e40c` — M1/M2 (engine-parity 75 assertions, `layoutTrackFxRow`), minors | **доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance; входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) |
 | **P2-1e** — верификация и приёмка | integration: рендер с автоматизацией ≥ 1 дБ RMS, reopen/relocation, orphan curve, undo пасса, master mute при master-volume кривой (часть уже в 1a-тестах); синхронизация доков (`USAGE_RU`/`USAGE`, `STUDIO_SPEC` §3.12 статусы, `EPIC9_GAPS` §5.5); прохождение [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md); ревью `code-reviewer` | после 1b/1d |

@@ -434,7 +434,7 @@ ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — �
 master-лейн, точки/Bézier, режимы, snap, live-пасс `WR`, orphan, `EditActionLock` `"automation"`,
 guard `isRecording()`, pair-лейн через pair API без режима/live), `AUTO`/`WR` бейджи, 39 ключей
 `Auto_*`; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702). **P2-1 (1a–1d) в `main`**. Далее P2: **1e**
-приёмка (`MANUAL_TEST_P2.md`) → P2-2; новая dmg с P2 (1a–1d) — devops запущен (факты отдельным
+приёмка (`MANUAL_TEST_P2.md`) → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance (факты отдельным
 docs-коммитом; `5bec73a` не менялась, приёмка pending); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
 R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
 `HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `5bec73a` — всё ещё pending.
@@ -512,8 +512,9 @@ R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компа�
 уровня (P0, P0.5, P1, FX-фикс, P3, concert-prep, retake/collapse, recorder hotfix, P2-1a core
 доставлены, P2-1c recipe v4 доставлено `08f37c4`, P2-1b modes/write-on-move доставлено
 `1fdc21e`, P2-1d lane UI доставлено `f52f156` (P2-1 1a–1d в main); далее P2-1e, P4; P0.5b после P1-2
-разблокирован, новые требования владельца, 2026-12-19; P2-1 (1a–1d) в `main`; новая dmg с P2 —
-devops запущен).
+разблокирован, новые требования владельца, 2026-12-19; P2-1 (1a–1d) в `main`; dmg/install
+`f52f156` — DONE (devops 2026-12-21: dmg `3335bcd6…`, бинарь `51fd6e04…`), installed — awaiting
+owner acceptance).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

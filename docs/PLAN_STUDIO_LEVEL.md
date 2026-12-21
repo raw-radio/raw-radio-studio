@@ -23,9 +23,11 @@
 > `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
 > `approve with comments` на `b8fd611` — блокеров/мажоров нет, minor follow-ups; гейт 2 на
 > `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; локально unit 230 / 84 016,
-> integration `automation:*` 10/10 (422)); §3. **P2-1 (1a–1d) в `main`; новая dmg с P2 (1a–1d) —
-> devops запущен** (`5bec73a` не менялась; приёмка `5bec73a` владельцем pending, будет заменена
-> новой сборкой). Ранее: 2026-12-20 —
+> integration `automation:*` 10/10 (422)); §3. **P2-1 (1a–1d) в `main`; dmg/install из `main`
+> `f52f156` (P2 1a–1d) — DONE (devops, 2026-12-21)**: dmg `3335bcd6…` 15 024 934 B (mtime
+> 2026-12-21 18:37:34 MSK, verify VALID), бинарь `51fd6e04…` 32 420 704 B (`--version` 0.1.3,
+> quarantine снят, GUI не запускался) — **installed — awaiting owner acceptance**; rollback
+> `…20261221T151534Z/` = прежняя `5bec73a` (`f1a69853…`). Ранее: 2026-12-20 —
 > hotfix рекордера `FR-CAP-30/31` — **доставлено merge
 > `5bec73a`** (`d1a2588` + фикс `6de3bc3`; гейт 2 на `6de3bc3` Release 12/12 `352.61 s` + ASan
 > 12/12 `401.86 s`, §2b) и **установлено devops 2026-12-20** — dmg `76a148de…` (14 936 030 B),
@@ -642,8 +644,8 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 - **Очередь (2026-12-21):** ~~P2-1a automation core~~ (доставлено `f95bbd2`) → ~~P2-1c рецепт v4~~
   (доставлено `08f37c4`) → ~~P2-1b режимы/write-on-move~~ (доставлено `1fdc21e`) → 1d lane UI
   (доставлено `f52f156`; P2-1 1a–1d в `main`) → 1e приёмка (`MANUAL_TEST_P2.md`) → P2-2; приёмка
-  установленной сборки `5bec73a` (будет заменена новой dmg с P2)
-  владельцем — pending → P4 → P5 → P0.5b → пакет R →
+  владельцем установленной сборки `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21) —
+  pending → P4 → P5 → P0.5b → пакет R →
   агент; фикс macOS-раннера — после концерта отдельной строкой; кандидаты на доп. очистку
   (`concert-19-12-2026`, `lissa-day-041226`, `rap-*`) — по решению владельца.
 
@@ -705,18 +707,21 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 > master volume/pan, linked-pair одна кривая, конвертер `src/studio/AutomationMap.h`, master mute
 > wins (master-chain `MonitorLimiterPlugin` zeroing; FR-LIM-5 note), orphan-curve warning, static
 > setter guards, undo/redo fix; тесты — unit 230 / 84 016, integration `automation:*` 10/10 (422),
-> регресс 59/59 / 67/67. **Установка новой сборки — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)** (`5bec73a`
-> не менялась; приёмка `5bec73a` владельцем pending). **1c — рецепт v4** (`panAutomation[]`, `masterAutomation`,
+> регресс 59/59 / 67/67. **Dmg/install — DONE (devops, 2026-12-21), installed — awaiting owner acceptance:** установлена сборка `f52f156` (P2 1a–1d + всё ранее) — dmg
+> `3335bcd6…` 15 024 934 B (mtime 2026-12-21 18:37:34 MSK, verify VALID), бинарь `51fd6e04…`
+> 32 420 704 B (`--version` 0.1.3, GUI не запускался) — installed — awaiting owner acceptance;
+> rollback `…20261221T151534Z/` = прежняя `5bec73a`. ****1c — рецепт v4** (`panAutomation[]`, `masterAutomation`,
 > `pairAutomation[]`, pair по `pairId`; конфликт legacy-пары и дубли — 1c); **1b — режимы +
 > write-on-move** (решение: режим **per-track** — `Track::automationMode`, volume и pan трека
 > делят один, у мастера свой; FR-AUT-3 уточнён в спеке); **1d — lane UI** (лейн 64 px, master-лейн,
-> snap `ui.automationSnap` off/0.1/0.25/1 s, ключи `Auto_*` — проектируемые, в коде до 1b/1d их
-> нет; UX-спека `UX_AUTOMATION.md`, чек-лист `MANUAL_TEST_P2.md`); **1e** — верификация/приёмка.
+> snap `ui.automationSnap` off/0.1/0.25/1 s, все 39 ключей `Auto_*` в коде (4 — 1b, 35 — 1d);
+> UX-спека `UX_AUTOMATION.md`, чек-лист `MANUAL_TEST_P2.md`); **1e** — верификация/приёмка.
 > **P2-2** (plugin-параметры) — вне P2-1. Очередь: ~~1a~~ (`f95bbd2`) → ~~1c~~ (`08f37c4`) →
 > ~~1b~~ (`1fdc21e`) → ~~1d~~ (`f52f156`) — **P2-1 (1a–1d) в `main`** → **1e** (добор тестов/
-> верификация/приёмка P2, `MANUAL_TEST_P2.md`) → **P2-2** → P4 → P5 → P0.5b → R → агент; **новая
-> dmg с P2 (1a–1d) — devops запущен** (факты — отдельным docs-коммитом, не выдумывать). Факты/
-> ревью/тесты/follow-up'ы — `EPIC9_GAPS.md` §5.4z–§5.4z4, `STUDIO_SPEC.md` §3.9/§3.12.
+> верификация/приёмка P2, `MANUAL_TEST_P2.md`) → **P2-2** → P4 → P5 → P0.5b → R → агент. **Dmg/install
+> из `main` `f52f156` (P2 1a–1d) — DONE (devops, 2026-12-21), installed — awaiting owner
+> acceptance.** Факты/ревью/тесты/follow-up'ы — `EPIC9_GAPS.md` §5.4z–§5.4z4, `STUDIO_SPEC.md`
+> §3.9/§3.12.
 
 - **P2-1 (FR-AUT-1/3/4/5/6/7):** pan-кривая треков, volume/pan мастер-а, linked-pair одна кривая;
   режимы `read/touch/latch/write` (`AutomationMode` движка; **решение 2026-12-21 — per-track**:
@@ -1142,7 +1147,7 @@ mono-safe).
 | 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | **доставлено `e12d9f2`**; ядро «плагины посценно»; резать на a/b |
 | 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | **доставлено `e12d9f2`** (API + UI FxPanel/MixerPanel); миноры — HANDOFF §7.10 |
 | 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | **доставлено `e12d9f2`**; UI-команды/пикер — P3-3 |
-| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-1d lane UI — доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §3: лейн 64 px + master-лейн, snap, точки/Bézier, point API, live-пасс, `AUTO`/`WR`-бейджи, 39 ключей `Auto_*`; **P2-1 (1a–1d) в `main`**; далее **1e** верификация/приёмка → P2-2; новая dmg с P2 (1a–1d) — devops запущен. **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §3: per-track режимы, write-on-move (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`; далее **1d** lane UI → **1e** → P2-2; install нового — новая dmg с P2 (1a–1d) — devops запущен. **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — новая dmg с P2 (1a–1d) — devops запущен. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — новая dmg с P2 (1a–1d) — devops запущен |
+| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-1d lane UI — доставлено merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §3: лейн 64 px + master-лейн, snap, точки/Bézier, point API, live-пасс, `AUTO`/`WR`-бейджи, 39 ключей `Auto_*`; **P2-1 (1a–1d) в `main`**; далее **1e** верификация/приёмка → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §3: per-track режимы, write-on-move (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`; далее **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3+concert-prep — выполнено devops (2026-12-19), installed — awaiting owner acceptance |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |

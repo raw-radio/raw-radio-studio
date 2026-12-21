@@ -181,16 +181,17 @@ service (finished recordings are uploaded by hand, outside the app).
 > `getAutomationPassStartSeconds()`), lane in `MainComponent` (open/close via `AUTO`/`×`, points/
 > Bézier, Vol/Pan/modes, snap, live pass `WR`, orphan hint, `EditActionLock` `"automation"`
 > 6→7, busy scrim, `isRecording()` guard, pair lane via pair API — no mode selector/live),
-> `AUTO`/`WR` badges, **39 `Auto_*` keys** (4 from 1b + 35 new). Facts: unit 241 / 183 835 (+7),
+> `AUTO`/`WR` badges, **39 `Auto_*` keys** (4 from 1b + 35 new). Facts: unit 241 / 183 835 (+8),
 > `automation:*` 24/24 (1006) (+4), regression 75/75 (2 702), Mac fast-set 3/3, `--i18n` OK,
-> `add_test=12`. **P2-1 (1a+1b+1c+1d) is in `main`.** **New dmg with P2 (1a–1d) — devops
-> started** (facts recorded in a separate docs commit — do not invent; the installed build is
-> still `5bec73a`, owner acceptance pending, will be replaced by the new build). Next: **P2-1e**
+> `add_test=12`. **P2-1 (1a+1b+1c+1d) is in `main`.** **Dmg/install DONE (devops, 2026-12-21):** build `f52f156` — dmg `3335bcd6…`
+> (15 024 934 B, mtime 2026-12-21 18:37:34 MSK, verify VALID), binary `51fd6e04…` (32 420 704 B,
+> `--version` 0.1.3, GUI not launched) — **installed — awaiting owner acceptance**; rollback
+> `…20261221T151534Z/` = prior `5bec73a`. Next: **P2-1e**
 > (extra tests / verification / acceptance of P2 — manual checklist `MANUAL_TEST_P2.md`) →
 > **P2-2** plugin parameters later. Spec 1.24.0 (delivery note), `EPIC9_GAPS.md` §5.4z–§5.4z4,
 > `HANDOFF_MIX_MASTERING.md` §7.17–§7.20; UX spec `docs/UX_AUTOMATION.md`, checklist
 > `docs/MANUAL_TEST_P2.md` (1a–1d delivered; acceptance after the new build is installed).
-> Owner acceptance of the installed build `5bec73a` is still pending
+> Owner acceptance of the installed build `f52f156` is still pending
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`).
 > Then: P4 → **P5** (backlog): stereo spread /
@@ -345,20 +346,13 @@ service (finished recordings are uploaded by hand, outside the app).
   soak parity (2 h × 18 ch, 3 h × 32 ch, `cm-record verify` green, `kill -9` drill) — **neither soak
   has been run**, so the studio records training sessions only; see
   [`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md).
-- **Automation is only partially in the tree.** `main` has the **P2-1a automation core** (merge
-  `f95bbd2`: track volume and pan, master volume/pan and linked-pair curves through the Session
-  API, converter `AutomationMap.h`, master mute over the curve, orphan warning, static setter
-  guards) — but the **installed build `5bec73a` does not include it yet** (install of a new build —
-  new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit)). **P2-1c recipe v4** (`panAutomation[]`, `masterAutomation`,
-  `pairAutomation[]` by `pairId`; duplicates rejected) is **delivered in `main`** (merge
-  `08f37c4`) but is **not in the installed build `5bec73a` either**. **P2-1b modes/write-on-move**
-  (`read/touch/latch/write` per track, write-on-move pass = one undo, offset gestures for pan/master,
-  `WR` badge) is **delivered in `main`** (merge `1fdc21e`) but is **not in the installed build
-  `5bec73a` either**. **P2-1d lane UI** (64 px lane + master lane,
-  points/Bézier, snap, modes selector, live pass area, `AUTO`/`WR` badges, 39 `Auto_*` keys) is
-  **delivered in `main`** (merge `f52f156`) but is **not in the installed build `5bec73a` either**
-  (new dmg with P2 — devops started). **Plugin parameters are not automatable** (FR-AUT-8 /
-  P2-2).
+- **P2-1 (automation core, recipe v4, modes/write-on-move, lane UI) is delivered in `main` and
+  installed in `f52f156` (devops 2026-12-21; dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…`
+  32 420 704 B, `--version` 0.1.3; installed — awaiting owner acceptance; rollback `5bec73a`).
+  **Still open:** slide automation covers fader/pan only — **plugin parameters are not automatable**
+  (FR-AUT-8 / P2-2); linked-pair live write/pair mode and the pair strip are follow-ups (FR-MX-4);
+  `AUTO` threshold 16–23 px may clip text / strips < 54 px hide the badge; GUI visuals/status after
+  drag/undo are manual-check items.
 - **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
   never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
   shows an acoustic-loop warning, and the studio output is protected by the master-plugin limiter

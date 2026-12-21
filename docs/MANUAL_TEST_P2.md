@@ -16,11 +16,11 @@
 
 | Пакет | Содержание | Статус |
 |---|---|---|
-| **P2-1a** | ядро/Session API: track volume + pan, master volume/pan, одна кривая linked-pair, конвертер, master mute wins, orphan-скан, static setter guards, undo/redo fix | **доставлено merge `f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). Режимы, write-on-move и точечный CRUD в 1a **не входят**; в установленную сборку `5bec73a` 1a пока не входит — install нового билда новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом) |
-| **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); в установленную `5bec73a` не входит — install нового новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом) |
-| **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция `Automation pass`, punch-out, read-trim/offset-жесты, `isRecording` guard, pair refusal, 4 ключа `Auto_*` | **доставлено merge `1fdc21e`** (ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*` 20/20 (737)); live-область/селекторы в лейне — 1d; в установленную `5bec73a` не входит |
-| **P2-1d** | лейн UI: 64 px + master-лейн, заголовок (Vol/Pan, режимы, snap, `×`), точки/Bézier/Linear/Clear, live-пасс `WR`, orphan hint, `AUTO`/`WR`-бейджи, `EditActionLock` `"automation"` 6→7, 39 ключей `Auto_*`, point API, pair-лейн (без режима/live — FR-MX-4); fix `553e40c` M1/M2 | **доставлено merge `f52f156`** (ветка `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; в установленную `5bec73a` не входит — новая dmg с P2 — devops запущен; **приёмка — после установки новой сборки** |
-| **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (после 1b/1d; 1a-часть проверяется на ветке/после мержа) |
+| **P2-1a** | ядро/Session API: track volume + pan, master volume/pan, одна кривая linked-pair, конвертер, master mute wins, orphan-скан, static setter guards, undo/redo fix | **доставлено merge `f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). Режимы, write-on-move и точечный CRUD в 1a **не входят**; в установленную сборку `5bec73a` 1a пока не входит — install нового билда dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
+| **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) — install нового dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
+| **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция `Automation pass`, punch-out, read-trim/offset-жесты, `isRecording` guard, pair refusal, 4 ключа `Auto_*` | **доставлено merge `1fdc21e`** (ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*` 20/20 (737)); live-область/селекторы в лейне — 1d; входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) |
+| **P2-1d** | лейн UI: 64 px + master-лейн, заголовок (Vol/Pan, режимы, snap, `×`), точки/Bézier/Linear/Clear, live-пасс `WR`, orphan hint, `AUTO`/`WR`-бейджи, `EditActionLock` `"automation"` 6→7, 39 ключей `Auto_*`, point API, pair-лейн (без режима/live — FR-MX-4); fix `553e40c` M1/M2 | **доставлено merge `f52f156`** (ветка `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance; **приёмка — после установки новой сборки** |
+| **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (добор тестов/верификация; **приёмка — на установленной сборке `f52f156`** — бинарь `51fd6e04…`, dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance; владелец ещё не принимал) |
 
 Пункты чек-листа помечены пакетом `[1a]`/`[1b]`/`[1c]`/`[1d]` **по исходной разбивке UX-спеки**
 (`1b` — лейн, `1c` — write-on-move, `1d` — верификация/рендер). В актуальной нумерации
@@ -28,14 +28,13 @@
 **1e** (верификация); рецепт v4 — **1c**. Пока пакет не реализован, его пункты **не выполняются**
 и не считаются проваленными (отметить «ожидает пакет»).
 
-**Сборка:** в установленной сборке `5bec73a` (2026-12-20, awaiting owner acceptance) P2 нет —
-лейна автоматизации, бейджа `AUTO` и UI-режимов нет. P2-1a — **доставлено merge `f95bbd2`**
-(2026-12-21; `feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`); в установленную сборку
-пока не входит — новая dmg для 1a не требовалась (core API), install нового билда — pending
-новая dmg с P2 (1a–1d) — devops запущен (факты — впишите по файлу в `HANDOFF_MIX_MASTERING.md` §1). Проверка версии/символов после установки P2-кандидата:
-`raw-radio-studio --version`; в бинаре должны быть символы `AutomationLaneLayout` /
-`clearAutomation` (P2-1a/1b) и `beginAutomationWriteGesture` (P2-1b). **Не выдумывать sha —
-заполнять по файлу.**
+**Сборка:** **установлена сборка `f52f156` (devops, 2026-12-21)** — P2-1a–1d (lane UI, режимы,
+рецепт v4) + всё ранее; бинарь **`51fd6e04…`** (32 420 704 B, `--version` 0.1.3, quarantine снят,
+GUI не запускался), dmg `3335bcd6…` (15 024 934 B, mtime 2026-12-21 18:37:34 MSK, `hdiutil verify`
+VALID) — **installed — awaiting owner acceptance**; rollback `…20261221T151534Z/` = прежняя
+`5bec73a`. Факты — `HANDOFF_MIX_MASTERING.md` §1; **приёмка — на этой сборке** (владелец ещё не
+принимал). Проверка установленного: `raw-radio-studio --version`; в бинаре должны быть символы
+`AutomationLaneLayout` / `clearAutomation` (P2-1a/1b/1d) и `beginAutomationWrite` (P2-1b).
 
 **Безопасность:** всё делать на **копиях** в `$TMPDIR/raw-radio-p2/`; оригиналы
 `~/concerts/*` и релиз не трогать.
@@ -61,7 +60,7 @@ cp "$SETTINGS" "$W/settings.backup.xml"
 volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p2-1a-automation-core`
 от `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`;
 гейт 2 на `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). В установленной сборке
-`5bec73a` P2-1a пока нет (install нового билда — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)); эти пункты
+`5bec73a` P2-1a пока нет (install нового билда — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance); эти пункты
 проверяются в `main`/на сборке из `main`. UI-лейна для 1a-кривых ещё нет (1d) — кривые создаются
 через Session API/тесты (`automation:*`), а не лейном.
 
@@ -252,7 +251,7 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
 ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью
 `approve with comments` на `5e77759` — M1/M2 закрыты; гейт 2 на `5e77759`: Release 12/12
 `371.60 s` + ASan 12/12 `421.95 s`). В установленной сборке `5bec73a` P2-1b пока нет (install
-нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)); UI-лейна
+нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance); UI-лейна
 и селекторов режимов ещё нет (1d) — режимы/write-on-move проверяются автотестами ветки и, после
 мержа/сборки, микшером (drag/колесо в не-`read` режиме; режим меняется через Session API/тесты, не
 из лейна). Пометки `[1c]` в §3 выше относятся к write-on-move по исходной разбивке UX-спеки —
@@ -310,9 +309,12 @@ editing, snap, Auto_* keys`; ветка `feat/p2-1d-lane-ui` от `main` `689e42
 `553e40c`; дельта-ревью `approve with comments` на `553e40c` — M1/M2 закрыты; гейт 2 на
 `553e40c`: Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`; гейт на `ef80e71` до фикса:
 Release 12/12 `370.24 s`, ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — не
-канон). **P2-1 (1a–1d) в `main`.** В установленной сборке `5bec73a` P2-1d пока нет (новая dmg с
-P2 1a–1d — devops запущен, факты отдельным docs-коммитом); **приёмка — после установки новой
-сборки**. Ручное (не покрыто автотестами): визуал лейнов/бейджей, перетаскивание,
+канон). **P2-1 (1a–1d) в `main`.** **Установлено (devops, 2026-12-21):** сборка `f52f156` —
+бинарь **`51fd6e04e8def4b1ef32be800396a2b62133e93f8d1b0e9f2a99ad0339aa984b`** (32 420 704 B,
+`--version` 0.1.3, quarantine снят, GUI не запускался), dmg `3335bcd6…` (15 024 934 B, mtime
+2026-12-21 18:37:34 MSK, verify VALID) — **installed — awaiting owner acceptance**; rollback
+`…20261221T151534Z/` = прежняя `5bec73a`. **Приёмка — на установленной сборке `51fd6e04…`
+(владелец ещё не принимал).** Ручное (не покрыто автотестами): визуал лейнов/бейджей, перетаскивание,
 скролл/пресеты, контекстное меню, live-область, busy-scrim, RU-строки. Основа:
 `src/ui/AutomationLaneLayout.h`, `AutomationSnap.h`, `AutomationLaneModel.h`,
 `MainComponent.{h,cpp}`, `MixerPanel.{h,cpp}`, `Session.h` (point API), `EditActionLock.h`.
@@ -415,7 +417,7 @@ P2 1a–1d — devops запущен, факты отдельным docs-ком�
 **Статус:** **доставлено merge `08f37c4`** (`merge: P2-1c recipe v4 — pan, master and pair
 automation`; ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with
 comments`; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`). В установленной
-сборке `5bec73a` рецепта v4 пока нет (v1–v3; install нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)).
+сборке `5bec73a` рецепта v4 пока нет (v1–v3; install нового — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance).
 Проверки — на копии в `$TMPDIR/raw-radio-p2/`, через
 `raw-radio-studio --apply-mix <file.json>` и сцены/`Mix file` (без порчи оригиналов).
 
