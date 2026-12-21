@@ -2704,7 +2704,7 @@ TEST_CASE ("mix recipe: the v1 parser is strict about versions, ranges and typos
     rejects ("{ ", "must be a JSON object");
     rejects ("[]", "must be a JSON object");
     rejects (R"({ "masterGainDb": 0.0 })", "version");
-    rejects (R"({ "version": 4 })", "unsupported");
+    rejects (R"({ "version": 5 })", "unsupported");
     rejects (R"({ "version": "1" })", "not an integer");
     rejects (R"({ "version": 1.5 })", "not an integer");
 
@@ -3028,7 +3028,7 @@ TEST_CASE ("mix recipe: v2 parses external state and refuses it in v1")
     rejects (R"({ "version": 1, "plugins": [ { "trackIndex": 1, "vendor": "V", "name": "N",
                                               "params": { "x": 1 } } ] })",
              "only a built-in");
-    rejects (R"({ "version": 4 })", "unsupported");
+    rejects (R"({ "version": 5 })", "unsupported");
 
     // --- v1 keeps the old sequential semantics: two DIFFERENT external plugins in
     // one scope are allowed even though neither names an ordinal; identical
@@ -11147,6 +11147,293 @@ TEST_CASE ("mix recipe v3: writer stays v1/v2 unless v3 data exists")
         recipe.pluginsExact = true;
         CHECK (toJson (recipe).contains ("\"version\": 3"));
     }
+}
+
+// P2-1c (FR-AUT-1/7): recipe v4 adds panAutomation[], masterAutomation and
+// pairAutomation[]; the writer stays minimal (v4 only when v4 data exists, v1/v2/v3
+// documents stay byte-identical) and the parser refuses v4 fields in a version < 4.
+TEST_CASE ("mix recipe v4: pan, master and pair automation parse, round-trip and stay v4")
+{
+    using namespace rrs::mixrecipe;
+
+    constexpr int numTracks = 3;
+    Recipe recipe;
+    juce::String error;
+
+    // --- a valid v4 document with all three new fields -------------------------
+    {
+        const auto json = R"({
+            "version": 4,
+            "panAutomation": [
+                { "trackIndex": 2, "points": [
+                    { "time": 0.0, "pan": -0.5 },
+                    { "time": 1.5, "pan": 0.75, "curve": -0.25 } ] },
+                { "trackIndex": 3, "points": [] }
+            ],
+            "masterAutomation": {
+                "volume": { "points": [ { "time": 0.0, "db": -6.0 },
+                                        { "time": 1.0, "db": 3.0, "curve": 0.5 } ] },
+                "pan": { "points": [ { "time": 0.25, "pan": 0.5 } ] }
+            },
+            "pairAutomation": [
+                { "pairId": "pair-1", "volume": { "points": [ { "time": 0.0, "db": -3.0 } ] },
+                  "pan": { "points": [ { "time": 0.0, "pan": 0.25, "curve": 0.1 } ] } },
+                { "pairId": "pair-2", "optional": true, "pan": { "points": [] } }
+            ]
+        })";
+
+        REQUIRE (parse (json, numTracks, recipe, error));
+        INFO (error.toStdString());
+        CHECK (recipe.version == 4);
+        REQUIRE (recipe.panAutomation.size() == 2);
+        CHECK (recipe.panAutomation[0].trackIndex == 2);
+        REQUIRE (recipe.panAutomation[0].points.size() == 2);
+        CHECK (recipe.panAutomation[0].points[0].timeSeconds == doctest::Approx (0.0));
+        CHECK (recipe.panAutomation[0].points[0].pan == doctest::Approx (-0.5));
+        CHECK (recipe.panAutomation[0].points[0].curve == doctest::Approx (0.0));
+        CHECK (recipe.panAutomation[0].points[1].timeSeconds == doctest::Approx (1.5));
+        CHECK (recipe.panAutomation[0].points[1].pan == doctest::Approx (0.75));
+        CHECK (recipe.panAutomation[0].points[1].curve == doctest::Approx (-0.25));
+        CHECK (recipe.panAutomation[1].points.empty());
+        CHECK (panAutomationEntryError (recipe.panAutomation[0], numTracks).isEmpty());
+        CHECK (panAutomationEntryError (recipe.panAutomation[0], 1).contains ("outside 1 .. 1"));
+
+        REQUIRE (recipe.masterAutomation.volume.has_value());
+        REQUIRE (recipe.masterAutomation.volume->size() == 2);
+        CHECK ((*recipe.masterAutomation.volume)[0].gainDb == doctest::Approx (-6.0));
+        CHECK ((*recipe.masterAutomation.volume)[1].gainDb == doctest::Approx (3.0));
+        CHECK ((*recipe.masterAutomation.volume)[1].curve == doctest::Approx (0.5));
+        REQUIRE (recipe.masterAutomation.pan.has_value());
+        REQUIRE (recipe.masterAutomation.pan->size() == 1);
+        CHECK ((*recipe.masterAutomation.pan)[0].timeSeconds == doctest::Approx (0.25));
+        CHECK ((*recipe.masterAutomation.pan)[0].pan == doctest::Approx (0.5));
+
+        REQUIRE (recipe.pairAutomation.size() == 2);
+        CHECK (recipe.pairAutomation[0].pairId == "pair-1");
+        CHECK_FALSE (recipe.pairAutomation[0].optional);
+        REQUIRE (recipe.pairAutomation[0].volume.has_value());
+        CHECK ((*recipe.pairAutomation[0].volume)[0].gainDb == doctest::Approx (-3.0));
+        REQUIRE (recipe.pairAutomation[0].pan.has_value());
+        CHECK ((*recipe.pairAutomation[0].pan)[0].curve == doctest::Approx (0.1));
+        CHECK (recipe.pairAutomation[1].optional);
+        CHECK_FALSE (recipe.pairAutomation[1].volume.has_value());
+        REQUIRE (recipe.pairAutomation[1].pan.has_value());
+        CHECK (recipe.pairAutomation[1].pan->empty());
+        CHECK (pairAutomationEntryError (recipe.pairAutomation[0]).isEmpty());
+        CHECK (pairAutomationEntryError (recipe.pairAutomation[1]).isEmpty());
+        CHECK (masterAutomationError (recipe.masterAutomation).isEmpty());
+        CHECK (needsVersion4 (recipe));
+        CHECK (effectiveVersion (recipe) == 4);
+
+        // Writer: version 4 + the new fields; round-trips through the strict parser.
+        const auto written = toJson (recipe);
+        CHECK (written.contains ("\"version\": 4"));
+        CHECK (written.contains ("\"panAutomation\""));
+        CHECK (written.contains ("\"masterAutomation\""));
+        CHECK (written.contains ("\"pairAutomation\""));
+        CHECK (written.contains ("\"pairId\": \"pair-1\""));
+
+        Recipe reparsed;
+        REQUIRE (parseScene (written, numTracks, reparsed, error));
+        INFO (error.toStdString());
+        CHECK (reparsed.version == 4);
+        REQUIRE (reparsed.panAutomation.size() == 2);
+        CHECK (reparsed.panAutomation[0].points[1].pan == doctest::Approx (0.75));
+        REQUIRE (reparsed.masterAutomation.volume.has_value());
+        CHECK ((*reparsed.masterAutomation.volume)[1].gainDb == doctest::Approx (3.0));
+        REQUIRE (reparsed.masterAutomation.pan.has_value());
+        CHECK ((*reparsed.masterAutomation.pan)[0].timeSeconds == doctest::Approx (0.25));
+        REQUIRE (reparsed.pairAutomation.size() == 2);
+        CHECK (reparsed.pairAutomation[1].optional);
+        REQUIRE (reparsed.pairAutomation[1].pan.has_value());
+        CHECK (reparsed.pairAutomation[1].pan->empty());
+
+        // The GUI mix.json path uses the same strict parser and accepts v4.
+        Recipe viaMixFile;
+        juce::String mixFileError;
+        REQUIRE (rrs::mixfile::parseMixJson (json, numTracks, {}, viaMixFile, mixFileError));
+        INFO (mixFileError.toStdString());
+        CHECK (viaMixFile.version == 4);
+        CHECK (viaMixFile.pairAutomation.size() == 2);
+    }
+
+    // --- partial masterAutomation (only volume / only pan) round-trip ----------
+    {
+        Recipe volumeOnly;
+        REQUIRE (parse (R"({ "version": 4, "masterAutomation": { "volume": { "points": [] } } })",
+                        numTracks, volumeOnly, error));
+        CHECK (volumeOnly.masterAutomation.volume.has_value());
+        CHECK (volumeOnly.masterAutomation.volume->empty());
+        CHECK_FALSE (volumeOnly.masterAutomation.pan.has_value());
+        CHECK (masterAutomationError (volumeOnly.masterAutomation).isEmpty());
+        const auto written = toJson (volumeOnly);
+        CHECK (written.contains ("\"version\": 4"));
+        CHECK (written.contains ("\"volume\""));
+        CHECK_FALSE (written.contains ("\"pan\""));
+        Recipe reparsed;
+        REQUIRE (parseScene (written, numTracks, reparsed, error));
+        REQUIRE (reparsed.masterAutomation.volume.has_value());
+        CHECK_FALSE (reparsed.masterAutomation.pan.has_value());
+
+        Recipe panOnly;
+        REQUIRE (parse (R"({ "version": 4, "masterAutomation": { "pan": { "points": [] } } })",
+                        numTracks, panOnly, error));
+        CHECK_FALSE (panOnly.masterAutomation.volume.has_value());
+        CHECK (panOnly.masterAutomation.pan.has_value());
+        const auto panWritten = toJson (panOnly);
+        CHECK (panWritten.contains ("\"version\": 4"));
+        CHECK (panWritten.contains ("\"pan\""));
+        CHECK_FALSE (panWritten.contains ("\"volume\""));
+        MasterAutomation badVolume;
+        badVolume.volume = std::vector<AutomationPoint> { { 0.0, 12.5, 0.0 } };
+        CHECK (masterAutomationError (badVolume).contains ("outside"));
+        MasterAutomation badPan;
+        badPan.pan = std::vector<PanAutomationPoint> { { 0.0, -1.5, 0.0 } };
+        CHECK (masterAutomationError (badPan).contains ("outside"));
+    }
+
+    // --- writer stays minimal: v4 only when v4 data exists ----------------------
+    {
+        Recipe v1Only;
+        PluginRef eq;
+        eq.builtin = "eq";
+        v1Only.plugins.push_back ({ 1, eq });
+        CHECK_FALSE (needsVersion4 (v1Only));
+        CHECK (effectiveVersion (v1Only) == 1);
+        const auto v1Json = toJson (v1Only);
+        CHECK (v1Json.contains ("\"version\": 1"));
+        CHECK_FALSE (v1Json.contains ("panAutomation"));
+
+        Recipe v3Only = v1Only;
+        v3Only.plugins[0].plugin.enabled = false;
+        CHECK (effectiveVersion (v3Only) == 3);
+        const auto v3Json = toJson (v3Only);
+        CHECK (v3Json.contains ("\"version\": 3"));
+        CHECK_FALSE (v3Json.contains ("masterAutomation"));
+        CHECK_FALSE (v3Json.contains ("pairAutomation"));
+        CHECK_FALSE (v3Json.contains ("panAutomation"));
+
+        Recipe v4 = v3Only;
+        v4.panAutomation.push_back ({ 1, { { 0.0, 0.0, 0.0 } } });
+        CHECK (needsVersion4 (v4));
+        CHECK (effectiveVersion (v4) == 4);
+        const auto v4Json = toJson (v4);
+        CHECK (v4Json.contains ("\"version\": 4"));
+        CHECK (v4Json.contains ("\"enabled\": false"));
+        CHECK (v4Json.contains ("\"panAutomation\""));
+
+        // A version 4 document with only v1 data still writes version 1.
+        Recipe parsedV4 = v1Only;
+        parsedV4.version = 4;
+        CHECK (effectiveVersion (parsedV4) == 1);
+        CHECK (toJson (parsedV4).contains ("\"version\": 1"));
+    }
+
+    auto rejects = [&] (const juce::String& json, const juce::String& needle)
+    {
+        Recipe ignored;
+        juce::String message;
+        const auto accepted = parse (json, numTracks, ignored, message);
+        INFO (json.toStdString());
+        INFO (message.toStdString());
+        CHECK_FALSE (accepted);
+        CHECK (message.containsIgnoreCase (needle));
+    };
+
+    // v1/v2/v3 refuse the v4 fields outright.
+    rejects (R"({ "version": 3, "panAutomation": [] })", "version 4");
+    rejects (R"({ "version": 2, "masterAutomation": { "pan": { "points": [] } } })", "version 4");
+    rejects (R"({ "version": 1, "pairAutomation": [] })", "version 4");
+
+    // panAutomation strictness: addressing, duplicates, ranges, types, unknown keys.
+    rejects (R"({ "version": 4, "panAutomation": {} })", "must be an array");
+    rejects (R"({ "version": 4, "panAutomation": [ 5 ] })", "must be an object");
+    rejects (R"({ "version": 4, "panAutomation": [ { "points": [] } ] })", "trackIndex");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 0, "points": [] } ] })", "1-based");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 4, "points": [] } ] })", "outside 1 .. 3");
+    rejects (R"({ "version": 4, "panAutomation": [
+                 { "trackIndex": 1, "points": [] }, { "trackIndex": 1, "points": [] } ] })",
+             "duplicate");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1 } ] })", "missing");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1, "points": {} } ] })",
+             "must be an array");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1, "points": [ 5 ] } ] })",
+             "must be an object");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": 0.0 } ] } ] })", "not a number");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": -1.0, "pan": 0.0 } ] } ] })", "must be >= 0");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": 1.0, "pan": 0.0 }, { "time": 0.5, "pan": 0.0 } ] } ] })",
+             "must not go backwards");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": 0.0, "pan": 1.5 } ] } ] })", "outside");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": 0.0, "pan": 0.0, "curve": 2.0 } ] } ] })", "outside");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": 0.0, "pan": 0.0, "db": 1.0 } ] } ] })", "unknown key");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1,
+                 "points": [ { "time": 0.0, "pan": "0" } ] } ] })", "not a number");
+    rejects (R"({ "version": 4, "panAutomation": [ { "trackIndex": 1, "points": [],
+                 "param": "pan" } ] })", "unknown key");
+
+    // masterAutomation strictness.
+    rejects (R"({ "version": 4, "masterAutomation": [] })", "must be an object");
+    rejects (R"({ "version": 4, "masterAutomation": {} })", "needs at least one");
+    rejects (R"({ "version": 4, "masterAutomation": { "bogus": {} } })", "unknown key");
+    rejects (R"({ "version": 4, "masterAutomation": { "volume": [] } })", "must be an object");
+    rejects (R"({ "version": 4, "masterAutomation": { "volume": { "points": [], "x": 1 } } })",
+             "unknown key");
+    rejects (R"({ "version": 4, "masterAutomation": { "volume": {} } })", "missing");
+    rejects (R"({ "version": 4, "masterAutomation": { "volume": { "points": 7 } } })",
+             "must be an array");
+    rejects (R"({ "version": 4, "masterAutomation": { "volume": { "points": [ { "time": 0.0,
+                 "db": 13.0 } ] } } })", "outside");
+    rejects (R"({ "version": 4, "masterAutomation": { "pan": { "points": [ { "time": 0.0,
+                 "pan": -1.1 } ] } } })", "outside");
+    rejects (R"({ "version": 4, "masterAutomation": { "volume": { "points": [ { "time": 0.0,
+                 "db": true } ] } } })", "not a number");
+
+    // pairAutomation strictness.
+    rejects (R"({ "version": 4, "pairAutomation": {} })", "must be an array");
+    rejects (R"({ "version": 4, "pairAutomation": [ 5 ] })", "must be an object");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "volume": { "points": [] } } ] })", "pairId");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": 7,
+                 "volume": { "points": [] } } ] })", "string");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": "  ",
+                 "volume": { "points": [] } } ] })", "empty");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": "p" } ] })",
+             "needs at least one");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": "p", "optional": 1,
+                 "pan": { "points": [] } } ] })", "true or false");
+    rejects (R"({ "version": 4, "pairAutomation": [
+                 { "pairId": "p", "volume": { "points": [] } },
+                 { "pairId": "p", "pan": { "points": [] } } ] })", "duplicate");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": "p",
+                 "pan": { "points": [ { "time": 0.0, "pan": 3.0 } ] } } ] })", "outside");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": "p", "x": 1,
+                 "pan": { "points": [] } } ] })", "unknown key");
+    rejects (R"({ "version": 4, "pairAutomation": [ { "pairId": "p",
+                 "volume": { "points": [ { "time": 0.0, "db": -61.0 } ] } } ] })", "outside");
+
+    // Duplicate automation[] per track is now refused as well (one entry per track).
+    rejects (R"({ "version": 1, "automation": [ { "trackIndex": 1, "points": [] },
+                 { "trackIndex": 1, "points": [] } ] })", "duplicate");
+
+    // Pure entry check helpers agree with the parser (hand-built recipes).
+    CHECK (pairAutomationEntryError ({}) == "pairId: missing or empty");
+    CHECK (pairAutomationEntryError ({ "p", std::nullopt, std::nullopt, false })
+               .contains ("needs at least one"));
+    CHECK (panAutomationPointsError ({ { 0.0, 2.0, 0.0 } }).contains ("outside"));
+    CHECK (automationPointsError ({ { 0.0, 13.0, 0.0 } }).contains ("outside"));
+    CHECK (automationPointsError ({ { 0.0, std::numeric_limits<double>::quiet_NaN(), 0.0 } })
+               .contains ("not a number"));
+    CHECK (panAutomationPointsError (
+               { { std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0 } })
+               .contains ("not a number"));
+    CHECK (panAutomationPointsError (
+               { { 0.0, 0.0, std::numeric_limits<double>::quiet_NaN() } })
+               .contains ("not a number"));
 }
 
 TEST_CASE ("mix recipe v3: exact chain matching prefers exact identity and consumes duplicates")

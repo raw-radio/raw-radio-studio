@@ -1,4 +1,4 @@
-// raw-radio-studio — JSON mix recipe (v1/v2/v3): schema + STRICT parser (pure, header-only).
+// raw-radio-studio — JSON mix recipe (v1/v2/v3/v4): schema + STRICT parser (pure, header-only).
 //
 // Owner request 2026-12-14: a mix must apply and REPEAT headlessly, without the GUI,
 // so the whole "session tweaking" stage can be scripted. The recipe is a small JSON
@@ -51,8 +51,32 @@
 // only when v3 data exists (v1/v2 documents stay byte-identical). A scene body may
 // carry them too; nested `scenes` are still refused.
 //
+// Version 4 (P2-1c; FR-AUT-1/7) adds three additive automation fields:
+//   * `panAutomation[]`: per-track PAN curves (every linked-pair member is refused:
+//     a pair owns its curve through `pairAutomation[]`):
+//       { "trackIndex": 1, "points": [ { "time": 0.0, "pan": -0.5, "curve": 0.0 } ] }
+//     `pan` is -1..+1, `curve` -1..+1, `time` >= 0 and never going backwards; an
+//     EMPTY `points` list means "clear this track's pan automation". Duplicate
+//     trackIndex entries are refused.
+//   * `masterAutomation`: the master's curves, each sub-object optional (absent =
+//     untouched, `"points": []` = clear):
+//       { "volume": { "points": [ { "time": 0.0, "db": 0.0, "curve": 0.0 } ] },
+//         "pan":    { "points": [ { "time": 0.0, "pan": 0.0, "curve": 0.0 } ] } }
+//     An empty object (neither `volume` nor `pan`) is refused.
+//   * `pairAutomation[]`: linked-pair curves by `LinkedTrackGroup::id` (one curve set
+//     applied once to every member, FR-AUT-1):
+//       { "pairId": "pair-1", "optional": true,
+//         "volume": { "points": [ { "time": 0.0, "db": 0.0, "curve": 0.0 } ] },
+//         "pan":    { "points": [ { "time": 0.0, "pan": 0.0, "curve": 0.0 } ] } }
+//     `pairId` is required and non-empty; duplicates are refused; at least one of
+//     `volume`/`pan` is required (each optional; `"points": []` = clear). `optional`
+//     defaults to false: an unknown pair is then a hard failure, true = warning + skip
+//     (capture writes `optional: true`, exactly like clip target entries).
+// All three fields are refused in a version < 4 document; the writer emits version 4
+// only when v4 data exists (v1/v2/v3 documents stay byte-identical).
+//
 // Rules the parser enforces (a mix that silently misapplies is worse than a refusal):
-//   * every field except `version` is optional; `version` must be 1 or 2;
+//   * every field except `version` is optional; `version` must be 1, 2, 3 or 4;
 //   * track numbers (`index`, `trackIndex`) are 1-BASED, like the mixer's TRK 1.., and
 //     must fall in 1..<numAudioTracks> — the caller passes the count in;
 //   * `pan` is -1..+1, `gainDb`/`masterGainDb`/`returnGainDb` -60..+12 dB,
@@ -81,7 +105,7 @@
 
 namespace rrs::mixrecipe
 {
-    inline constexpr int schemaVersion = 3;
+    inline constexpr int schemaVersion = 4;
     inline constexpr int minSchemaVersion = 1;
     inline constexpr int maxPluginStateBytes = 2 * 1024 * 1024;
 
@@ -222,6 +246,54 @@ namespace rrs::mixrecipe
         std::vector<AutomationPoint> points;
     };
 
+    /** One point of a track's PAN automation curve (v4). `pan` is -1..+1. */
+    struct PanAutomationPoint
+    {
+        double timeSeconds = 0.0;
+        double pan = 0.0;
+        double curve = 0.0;   ///< Tracktion's segment shape, -1 .. +1 (0 = linear)
+    };
+
+    /** One `panAutomation[]` entry (v4): a track's whole pan curve. An EMPTY `points`
+        list means "clear this track's pan automation". */
+    struct PanAutomationEntry
+    {
+        int trackIndex = 0;
+        std::vector<PanAutomationPoint> points;
+    };
+
+    /** `masterAutomation` (v4): the master's volume and/or pan curves. An absent
+        optional sub-curve leaves that parameter untouched; a present EMPTY list clears
+        the curve. The parser refuses an object that sets neither. */
+    struct MasterAutomation
+    {
+        std::optional<std::vector<AutomationPoint>> volume;
+        std::optional<std::vector<PanAutomationPoint>> pan;
+
+        bool hasAnyCurve() const noexcept
+        {
+            return volume.has_value() || pan.has_value();
+        }
+    };
+
+    /** One `pairAutomation[]` entry (v4): a linked pair's curves, addressed by
+        `LinkedTrackGroup::id` (FR-AUT-1: one curve set applied once to every member).
+        `pairId` is required and non-empty; at least one of `volume` / `pan` must be
+        present (absent = untouched, empty list = clear). `optional`: an unknown pair
+        is a warning + skip when true, a hard failure (before mutations) when false. */
+    struct PairAutomationEntry
+    {
+        juce::String pairId;
+        std::optional<std::vector<AutomationPoint>> volume;
+        std::optional<std::vector<PanAutomationPoint>> pan;
+        bool optional = false;
+
+        bool hasAnyCurve() const noexcept
+        {
+            return volume.has_value() || pan.has_value();
+        }
+    };
+
     /** The parsed recipe. */
     struct Recipe;
 
@@ -255,6 +327,15 @@ namespace rrs::mixrecipe
         std::vector<ClipEditEntry> clipEdits;
         std::vector<AutomationEntry> automation;
 
+        // v4 (P2-1c; FR-AUT-1/7): per-track pan curves, master curves and linked-pair
+        // curves addressed by `LinkedTrackGroup::id`. Capture writes only non-empty
+        // curves; a pair's volume curve is written ONLY to `pairAutomation[].volume`,
+        // never duplicated per member in `automation[]` (per-member entries for a pair
+        // member stay the legacy volume path when the pair has no volume curve).
+        std::vector<PanAutomationEntry> panAutomation;
+        MasterAutomation masterAutomation;
+        std::vector<PairAutomationEntry> pairAutomation;
+
         /** v3: true = COMPLETE snapshot of every plugin chain (see the header note). */
         bool pluginsExact = false;
 
@@ -270,20 +351,17 @@ namespace rrs::mixrecipe
         std::vector<SceneEntry> scenes;
     };
 
-    /** Empty when `entry` is usable on a session with `numAudioTracks` tracks, else
-        "<where>: <what>". The parser refuses malformed JSON already; this re-checks a
-        hand-built Recipe BEFORE the first mutation (the same rule as a missing plugin). */
-    inline juce::String automationEntryError (const AutomationEntry& entry, int numAudioTracks)
+    /** Validates a VOLUME curve's points (`automation[]`, `masterAutomation.volume`,
+        `pairAutomation[].volume`): finite numbers, time >= 0 and non-decreasing,
+        dB inside -60 .. +12, curve inside -1 .. +1. Empty when usable (an empty list
+        is valid and means "clear the curve"). Returns "<where>: <what>" otherwise. */
+    inline juce::String automationPointsError (const std::vector<AutomationPoint>& points)
     {
-        if (entry.trackIndex < 1 || entry.trackIndex > numAudioTracks)
-            return "trackIndex " + juce::String (entry.trackIndex) + " is outside 1 .. "
-                   + juce::String (numAudioTracks);
-
         double previousTime = 0.0;
 
-        for (int i = 0; i < (int) entry.points.size(); ++i)
+        for (int i = 0; i < (int) points.size(); ++i)
         {
-            const auto& point = entry.points[(size_t) i];
+            const auto& point = points[(size_t) i];
             const auto where = "points[" + juce::String (i) + "]";
 
             if (! std::isfinite (point.timeSeconds) || ! std::isfinite (point.gainDb)
@@ -305,6 +383,116 @@ namespace rrs::mixrecipe
                 return where + ".curve: " + juce::String (point.curve, 4) + " is outside -1 .. 1";
 
             previousTime = point.timeSeconds;
+        }
+
+        return {};
+    }
+
+    /** Validates a PAN curve's points (`panAutomation[]`, `masterAutomation.pan`,
+        `pairAutomation[].pan`): the same rules with pan bounded to -1 .. +1. An empty
+        list is valid and means "clear the curve". */
+    inline juce::String panAutomationPointsError (const std::vector<PanAutomationPoint>& points)
+    {
+        double previousTime = 0.0;
+
+        for (int i = 0; i < (int) points.size(); ++i)
+        {
+            const auto& point = points[(size_t) i];
+            const auto where = "points[" + juce::String (i) + "]";
+
+            if (! std::isfinite (point.timeSeconds) || ! std::isfinite (point.pan)
+                || ! std::isfinite (point.curve))
+                return where + ": not a number";
+
+            if (point.timeSeconds < 0.0)
+                return where + ".time: must be >= 0";
+
+            if (i > 0 && point.timeSeconds < previousTime)
+                return where + ".time: must not go backwards";
+
+            if (point.pan < minPan || point.pan > maxPan)
+                return where + ".pan: " + juce::String (point.pan, 4) + " is outside "
+                       + juce::String (minPan, 4) + " .. " + juce::String (maxPan, 4);
+
+            if (point.curve < minAutomationCurve || point.curve > maxAutomationCurve)
+                return where + ".curve: " + juce::String (point.curve, 4) + " is outside -1 .. 1";
+
+            previousTime = point.timeSeconds;
+        }
+
+        return {};
+    }
+
+    /** Empty when `entry` is usable on a session with `numAudioTracks` tracks, else
+        "<where>: <what>". The parser refuses malformed JSON already; this re-checks a
+        hand-built Recipe BEFORE the first mutation (the same rule as a missing plugin). */
+    inline juce::String automationEntryError (const AutomationEntry& entry, int numAudioTracks)
+    {
+        if (entry.trackIndex < 1 || entry.trackIndex > numAudioTracks)
+            return "trackIndex " + juce::String (entry.trackIndex) + " is outside 1 .. "
+                   + juce::String (numAudioTracks);
+
+        return automationPointsError (entry.points);
+    }
+
+    /** v4: same check for a `panAutomation[]` entry. */
+    inline juce::String panAutomationEntryError (const PanAutomationEntry& entry,
+                                                 int numAudioTracks)
+    {
+        if (entry.trackIndex < 1 || entry.trackIndex > numAudioTracks)
+            return "trackIndex " + juce::String (entry.trackIndex) + " is outside 1 .. "
+                   + juce::String (numAudioTracks);
+
+        return panAutomationPointsError (entry.points);
+    }
+
+    /** v4: validates `masterAutomation` curves (absent sub-curves are skipped; a
+        present curve is validated like any other). Empty when usable. */
+    inline juce::String masterAutomationError (const MasterAutomation& master)
+    {
+        if (master.volume.has_value())
+        {
+            const auto problem = automationPointsError (*master.volume);
+
+            if (problem.isNotEmpty())
+                return "volume: " + problem;
+        }
+
+        if (master.pan.has_value())
+        {
+            const auto problem = panAutomationPointsError (*master.pan);
+
+            if (problem.isNotEmpty())
+                return "pan: " + problem;
+        }
+
+        return {};
+    }
+
+    /** v4: validates one `pairAutomation[]` entry's own fields and curves (pair
+        resolution and duplicates are the apply step's job). Empty when usable. */
+    inline juce::String pairAutomationEntryError (const PairAutomationEntry& entry)
+    {
+        if (entry.pairId.trim().isEmpty())
+            return "pairId: missing or empty";
+
+        if (! entry.hasAnyCurve())
+            return "needs at least one of \"volume\" or \"pan\"";
+
+        if (entry.volume.has_value())
+        {
+            const auto problem = automationPointsError (*entry.volume);
+
+            if (problem.isNotEmpty())
+                return "volume: " + problem;
+        }
+
+        if (entry.pan.has_value())
+        {
+            const auto problem = panAutomationPointsError (*entry.pan);
+
+            if (problem.isNotEmpty())
+                return "pan: " + problem;
         }
 
         return {};
@@ -597,10 +785,23 @@ namespace rrs::mixrecipe
         return false;
     }
 
-    /** The schema version `toJson` writes: 3 only when v3 data exists, else 2 when
-        v2 data exists, else 1 (minimal version; v1/v2 stay byte-identical). */
+    /** True when the recipe carries any v4-only field: `panAutomation[]`,
+        `masterAutomation` (any sub-curve) or `pairAutomation[]`. */
+    inline bool needsVersion4 (const Recipe& recipe) noexcept
+    {
+        return ! recipe.panAutomation.empty()
+               || recipe.masterAutomation.hasAnyCurve()
+               || ! recipe.pairAutomation.empty();
+    }
+
+    /** The schema version `toJson` writes: 4 only when v4 data exists, else 3 when v3
+        data exists, else 2 when v2 data exists, else 1 (minimal version; v1/v2/v3
+        documents stay byte-identical). */
     inline int effectiveVersion (const Recipe& recipe) noexcept
     {
+        if (needsVersion4 (recipe))
+            return 4;
+
         if (needsVersion3 (recipe))
             return 3;
 
@@ -844,6 +1045,109 @@ namespace rrs::mixrecipe
         {
             return juce::String (value, 4) + " is outside " + juce::String (low, 4) + " .. "
                    + juce::String (high, 4);
+        }
+
+        /** Reads an automation `points` ARRAY strictly (each point is an object with
+            `time`, the value field named `valueKey` and an optional `curve`): finite
+            numbers, time >= 0 and not going backwards, value inside `low .. high`,
+            curve inside -1 .. +1. The value lands in `PointType::*valueMember`. Shared
+            by every curve field (`automation[]`, `panAutomation[]`, `masterAutomation`,
+            `pairAutomation[]`) so the rules and wording cannot drift apart. */
+        template <typename PointType>
+        inline bool readAutomationPoints (const juce::var& pointsVar, const juce::String& where,
+                                          const char* valueKey, double low, double high,
+                                          std::vector<PointType>& out,
+                                          double PointType::* valueMember,
+                                          juce::String& error)
+        {
+            const auto* points = pointsVar.getArray();
+
+            if (points == nullptr)
+                return setError (error, where, "must be an array");
+
+            double previousTime = 0.0;
+
+            for (int p = 0; p < points->size(); ++p)
+            {
+                const auto pointWhere = where + "[" + juce::String (p) + "]";
+                auto* pointObject = points->getReference (p).getDynamicObject();
+
+                if (pointObject == nullptr)
+                    return setError (error, pointWhere, "must be an object");
+
+                if (auto unknown = firstUnknownKey (*pointObject, { "time", valueKey, "curve" });
+                    unknown.isNotEmpty())
+                    return setError (error, pointWhere, "unknown key \"" + unknown + "\"");
+
+                PointType point;
+
+                if (! readNumber (pointObject->getProperty ("time"), point.timeSeconds))
+                    return setError (error, pointWhere + ".time", "missing or not a number");
+
+                double value = 0.0;
+
+                if (! readNumber (pointObject->getProperty (valueKey), value))
+                    return setError (error, pointWhere + "." + valueKey,
+                                     "missing or not a number");
+
+                point.*valueMember = value;
+
+                if (pointObject->hasProperty ("curve")
+                    && ! readNumber (pointObject->getProperty ("curve"), point.curve))
+                    return setError (error, pointWhere + ".curve", "not a number");
+
+                if (point.timeSeconds < 0.0)
+                    return setError (error, pointWhere + ".time", "must be >= 0");
+
+                if (p > 0 && point.timeSeconds < previousTime)
+                    return setError (error, pointWhere + ".time", "must not go backwards");
+
+                const auto storedValue = point.*valueMember;
+
+                if (storedValue < low || storedValue > high)
+                    return setError (error, pointWhere + "." + valueKey,
+                                     outsideRange (storedValue, low, high));
+
+                if (point.curve < minAutomationCurve || point.curve > maxAutomationCurve)
+                    return setError (error, pointWhere + ".curve",
+                                     outsideRange (point.curve, minAutomationCurve,
+                                                   maxAutomationCurve));
+
+                previousTime = point.timeSeconds;
+                out.push_back (point);
+            }
+
+            return true;
+        }
+
+        /** Reads a `{ "points": [...] }` curve sub-object (master/pair automation):
+            unknown keys refused, `points` required (an empty list is valid = clear). */
+        template <typename PointType>
+        inline bool parseCurveObject (const juce::var& value, const juce::String& where,
+                                      const char* valueKey, double low, double high,
+                                      std::optional<std::vector<PointType>>& out,
+                                      double PointType::* valueMember, juce::String& error)
+        {
+            auto* object = value.getDynamicObject();
+
+            if (object == nullptr)
+                return setError (error, where, "must be an object");
+
+            if (auto unknown = firstUnknownKey (*object, { "points" }); unknown.isNotEmpty())
+                return setError (error, where, "unknown key \"" + unknown + "\"");
+
+            if (! object->hasProperty ("points"))
+                return setError (error, where + ".points",
+                                 "missing (an empty list clears the curve)");
+
+            std::vector<PointType> points;
+
+            if (! readAutomationPoints (object->getProperty ("points"), where + ".points",
+                                        valueKey, low, high, points, valueMember, error))
+                return false;
+
+            out = std::move (points);
+            return true;
         }
     }
 
@@ -1330,6 +1634,45 @@ namespace rrs::mixrecipe
             root->setProperty ("clipEdits", juce::var (clipEdits));
         }
 
+        auto volumePointsToVar = [] (const std::vector<AutomationPoint>& points)
+        {
+            juce::Array<juce::var> array;
+
+            for (auto& point : points)
+            {
+                juce::DynamicObject::Ptr pointObject (new juce::DynamicObject());
+                pointObject->setProperty ("time", point.timeSeconds);
+                pointObject->setProperty ("db", point.gainDb);
+                pointObject->setProperty ("curve", point.curve);
+                array.add (juce::var (pointObject.get()));
+            }
+
+            return juce::var (array);
+        };
+
+        auto panPointsToVar = [] (const std::vector<PanAutomationPoint>& points)
+        {
+            juce::Array<juce::var> array;
+
+            for (auto& point : points)
+            {
+                juce::DynamicObject::Ptr pointObject (new juce::DynamicObject());
+                pointObject->setProperty ("time", point.timeSeconds);
+                pointObject->setProperty ("pan", point.pan);
+                pointObject->setProperty ("curve", point.curve);
+                array.add (juce::var (pointObject.get()));
+            }
+
+            return juce::var (array);
+        };
+
+        auto curveToVar = [] (const juce::var& points)
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+            object->setProperty ("points", points);
+            return juce::var (object.get());
+        };
+
         if (! recipe.automation.empty())
         {
             juce::Array<juce::var> automation;
@@ -1338,23 +1681,67 @@ namespace rrs::mixrecipe
             {
                 juce::DynamicObject::Ptr object (new juce::DynamicObject());
                 object->setProperty ("trackIndex", entry.trackIndex);
-
-                juce::Array<juce::var> points;
-
-                for (auto& point : entry.points)
-                {
-                    juce::DynamicObject::Ptr pointObject (new juce::DynamicObject());
-                    pointObject->setProperty ("time", point.timeSeconds);
-                    pointObject->setProperty ("db", point.gainDb);
-                    pointObject->setProperty ("curve", point.curve);
-                    points.add (juce::var (pointObject.get()));
-                }
-
-                object->setProperty ("points", juce::var (points));
+                object->setProperty ("points", volumePointsToVar (entry.points));
                 automation.add (juce::var (object.get()));
             }
 
             root->setProperty ("automation", juce::var (automation));
+        }
+
+        // v4: only non-empty curves are written; the writer emits version 4 when any
+        // of these blocks is present (see effectiveVersion).
+        if (! recipe.panAutomation.empty())
+        {
+            juce::Array<juce::var> panAutomation;
+
+            for (auto& entry : recipe.panAutomation)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("trackIndex", entry.trackIndex);
+                object->setProperty ("points", panPointsToVar (entry.points));
+                panAutomation.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("panAutomation", juce::var (panAutomation));
+        }
+
+        if (recipe.masterAutomation.hasAnyCurve())
+        {
+            juce::DynamicObject::Ptr object (new juce::DynamicObject());
+
+            if (recipe.masterAutomation.volume.has_value())
+                object->setProperty ("volume",
+                                     curveToVar (volumePointsToVar (*recipe.masterAutomation.volume)));
+
+            if (recipe.masterAutomation.pan.has_value())
+                object->setProperty ("pan",
+                                     curveToVar (panPointsToVar (*recipe.masterAutomation.pan)));
+
+            root->setProperty ("masterAutomation", juce::var (object.get()));
+        }
+
+        if (! recipe.pairAutomation.empty())
+        {
+            juce::Array<juce::var> pairAutomation;
+
+            for (auto& entry : recipe.pairAutomation)
+            {
+                juce::DynamicObject::Ptr object (new juce::DynamicObject());
+                object->setProperty ("pairId", entry.pairId);
+
+                if (entry.optional)
+                    object->setProperty ("optional", true);
+
+                if (entry.volume.has_value())
+                    object->setProperty ("volume", curveToVar (volumePointsToVar (*entry.volume)));
+
+                if (entry.pan.has_value())
+                    object->setProperty ("pan", curveToVar (panPointsToVar (*entry.pan)));
+
+                pairAutomation.add (juce::var (object.get()));
+            }
+
+            root->setProperty ("pairAutomation", juce::var (pairAutomation));
         }
 
         if (! recipe.masterPlugins.empty())
@@ -1389,12 +1776,14 @@ namespace rrs::mixrecipe
             ? detail::firstUnknownKey (*root,
                                        { "version", "masterGainDb", "tracks", "buses",
                                          "sends", "plugins", "clipPlugins", "clipEdits",
-                                         "automation", "masterPlugins", "pluginsExact",
+                                         "automation", "panAutomation", "masterAutomation",
+                                         "pairAutomation", "masterPlugins", "pluginsExact",
                                          "scenes" })
             : detail::firstUnknownKey (*root,
                                        { "version", "masterGainDb", "tracks", "buses",
                                          "sends", "plugins", "clipPlugins", "clipEdits",
-                                         "automation", "masterPlugins", "pluginsExact" });
+                                         "automation", "panAutomation", "masterAutomation",
+                                         "pairAutomation", "masterPlugins", "pluginsExact" });
 
         if (unknown.isNotEmpty())
             return detail::setError (error, {}, "unknown key \"" + unknown + "\"");
@@ -1402,7 +1791,7 @@ namespace rrs::mixrecipe
         int version = 0;
 
         if (! root->hasProperty ("version"))
-            return detail::setError (error, "version", "missing (expected 1 .. 3)");
+            return detail::setError (error, "version", "missing (expected 1 .. 4)");
 
         if (! detail::readInteger (root->getProperty ("version"), version))
             return detail::setError (error, "version", "not an integer");
@@ -1410,7 +1799,7 @@ namespace rrs::mixrecipe
         if (version < minSchemaVersion || version > schemaVersion)
             return detail::setError (error, "version",
                                      juce::String (version) + " is unsupported (expected "
-                                         + juce::String (minSchemaVersion) + " or "
+                                         + juce::String (minSchemaVersion) + " .. "
                                          + juce::String (schemaVersion) + ")");
 
         out.version = version;
@@ -1423,6 +1812,15 @@ namespace rrs::mixrecipe
 
         if (root->hasProperty ("pluginsExact") && version < 3)
             return detail::setError (error, "pluginsExact", "requires version 3");
+
+        if (root->hasProperty ("panAutomation") && version < 4)
+            return detail::setError (error, "panAutomation", "requires version 4");
+
+        if (root->hasProperty ("masterAutomation") && version < 4)
+            return detail::setError (error, "masterAutomation", "requires version 4");
+
+        if (root->hasProperty ("pairAutomation") && version < 4)
+            return detail::setError (error, "pairAutomation", "requires version 4");
 
         if (root->hasProperty ("pluginsExact"))
         {
@@ -1894,13 +2292,15 @@ namespace rrs::mixrecipe
             }
         }
 
-        // --- automation (track volume curves) -------------------------------------
+        // --- automation (track volume curves; v1+) ---------------------------------
         if (root->hasProperty ("automation"))
         {
             const auto automation = root->getProperty ("automation");
 
             if (const auto* array = automation.getArray())
             {
+                std::set<int> seenTracks;
+
                 for (int i = 0; i < array->size(); ++i)
                 {
                     const auto where = detail::at ("automation", i);
@@ -1925,76 +2325,26 @@ namespace rrs::mixrecipe
                     if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
                         return false;
 
+                    // One entry per track: duplicates are refused (last-wins would
+                    // silently drop a curve).
+                    if (! seenTracks.insert (entry.trackIndex).second)
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "duplicate automation entry for track "
+                                                     + juce::String (entry.trackIndex));
+
                     if (! object->hasProperty ("points"))
                         return detail::setError (error, where + ".points",
                                                  "missing (an empty list clears the curve)");
 
-                    const auto* points = object->getProperty ("points").getArray();
-
-                    if (points == nullptr)
-                        return detail::setError (error, where + ".points", "must be an array");
-
                     // An EMPTY `points` list is valid and means "clear this track's
                     // volume automation" (a scene for a song without a curve must be
                     // able to remove one left by another song).
-
-                    double previousTime = 0.0;
-
-                    for (int p = 0; p < points->size(); ++p)
-                    {
-                        const auto pointWhere = where + ".points[" + juce::String (p) + "]";
-                        auto* pointObject = points->getReference (p).getDynamicObject();
-
-                        if (pointObject == nullptr)
-                            return detail::setError (error, pointWhere, "must be an object");
-
-                        if (auto unknown = detail::firstUnknownKey (*pointObject,
-                                                                    { "time", "db", "curve" });
-                            unknown.isNotEmpty())
-                            return detail::setError (error, pointWhere,
-                                                     "unknown key \"" + unknown + "\"");
-
-                        AutomationPoint point;
-
-                        if (! detail::readNumber (pointObject->getProperty ("time"),
-                                                  point.timeSeconds))
-                            return detail::setError (error, pointWhere + ".time",
-                                                     "missing or not a number");
-
-                        if (! detail::readNumber (pointObject->getProperty ("db"), point.gainDb))
-                            return detail::setError (error, pointWhere + ".db",
-                                                     "missing or not a number");
-
-                        if (pointObject->hasProperty ("curve")
-                            && ! detail::readNumber (pointObject->getProperty ("curve"),
-                                                     point.curve))
-                            return detail::setError (error, pointWhere + ".curve",
-                                                     "not a number");
-
-                        if (point.timeSeconds < 0.0)
-                            return detail::setError (error, pointWhere + ".time",
-                                                     "must be >= 0");
-
-                        if (p > 0 && point.timeSeconds < previousTime)
-                            return detail::setError (error, pointWhere + ".time",
-                                                     "must not go backwards");
-
-                        if (point.gainDb < minAutomationDb || point.gainDb > maxAutomationDb)
-                            return detail::setError (error, pointWhere + ".db",
-                                                     detail::outsideRange (point.gainDb,
-                                                                           minAutomationDb,
-                                                                           maxAutomationDb));
-
-                        if (point.curve < minAutomationCurve
-                            || point.curve > maxAutomationCurve)
-                            return detail::setError (error, pointWhere + ".curve",
-                                                     detail::outsideRange (point.curve,
-                                                                           minAutomationCurve,
-                                                                           maxAutomationCurve));
-
-                        previousTime = point.timeSeconds;
-                        entry.points.push_back (point);
-                    }
+                    if (! detail::readAutomationPoints (object->getProperty ("points"),
+                                                        where + ".points", "db",
+                                                        minAutomationDb, maxAutomationDb,
+                                                        entry.points,
+                                                        &AutomationPoint::gainDb, error))
+                        return false;
 
                     out.automation.push_back (std::move (entry));
                 }
@@ -2002,6 +2352,182 @@ namespace rrs::mixrecipe
             else
             {
                 return detail::setError (error, "automation", "must be an array");
+            }
+        }
+
+        // --- panAutomation (v4: track pan curves) ----------------------------------
+        if (root->hasProperty ("panAutomation"))
+        {
+            const auto panAutomation = root->getProperty ("panAutomation");
+
+            if (const auto* array = panAutomation.getArray())
+            {
+                std::set<int> seenTracks;
+
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("panAutomation", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object, { "trackIndex",
+                                                                          "points" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    PanAutomationEntry entry;
+
+                    if (! detail::readInteger (object->getProperty ("trackIndex"),
+                                               entry.trackIndex))
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "missing or not an integer");
+
+                    if (! checkTrackNumber (entry.trackIndex, where + ".trackIndex"))
+                        return false;
+
+                    if (! seenTracks.insert (entry.trackIndex).second)
+                        return detail::setError (error, where + ".trackIndex",
+                                                 "duplicate panAutomation entry for track "
+                                                     + juce::String (entry.trackIndex));
+
+                    if (! object->hasProperty ("points"))
+                        return detail::setError (error, where + ".points",
+                                                 "missing (an empty list clears the curve)");
+
+                    // An EMPTY list clears the track's pan automation.
+                    if (! detail::readAutomationPoints (object->getProperty ("points"),
+                                                        where + ".points", "pan", minPan,
+                                                        maxPan, entry.points,
+                                                        &PanAutomationPoint::pan, error))
+                        return false;
+
+                    out.panAutomation.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "panAutomation", "must be an array");
+            }
+        }
+
+        // --- masterAutomation (v4: master volume / pan curves) ---------------------
+        if (root->hasProperty ("masterAutomation"))
+        {
+            const auto masterAutomation = root->getProperty ("masterAutomation");
+            auto* object = masterAutomation.getDynamicObject();
+
+            if (object == nullptr)
+                return detail::setError (error, "masterAutomation", "must be an object");
+
+            if (auto unknown = detail::firstUnknownKey (*object, { "volume", "pan" });
+                unknown.isNotEmpty())
+                return detail::setError (error, "masterAutomation",
+                                         "unknown key \"" + unknown + "\"");
+
+            if (! object->hasProperty ("volume") && ! object->hasProperty ("pan"))
+                return detail::setError (error, "masterAutomation",
+                                         "needs at least one of \"volume\" or \"pan\"");
+
+            if (object->hasProperty ("volume")
+                && ! detail::parseCurveObject (object->getProperty ("volume"),
+                                               "masterAutomation.volume", "db",
+                                               minAutomationDb, maxAutomationDb,
+                                               out.masterAutomation.volume,
+                                               &AutomationPoint::gainDb, error))
+                return false;
+
+            if (object->hasProperty ("pan")
+                && ! detail::parseCurveObject (object->getProperty ("pan"),
+                                               "masterAutomation.pan", "pan", minPan, maxPan,
+                                               out.masterAutomation.pan,
+                                               &PanAutomationPoint::pan, error))
+                return false;
+        }
+
+        // --- pairAutomation (v4: linked-pair curves by LinkedTrackGroup::id) --------
+        if (root->hasProperty ("pairAutomation"))
+        {
+            const auto pairAutomation = root->getProperty ("pairAutomation");
+
+            if (const auto* array = pairAutomation.getArray())
+            {
+                std::set<juce::String> seenPairs;
+
+                for (int i = 0; i < array->size(); ++i)
+                {
+                    const auto where = detail::at ("pairAutomation", i);
+                    auto* object = array->getReference (i).getDynamicObject();
+
+                    if (object == nullptr)
+                        return detail::setError (error, where, "must be an object");
+
+                    if (auto unknown = detail::firstUnknownKey (*object,
+                                                                { "pairId", "optional",
+                                                                  "volume", "pan" });
+                        unknown.isNotEmpty())
+                        return detail::setError (error, where,
+                                                 "unknown key \"" + unknown + "\"");
+
+                    PairAutomationEntry entry;
+
+                    if (! object->hasProperty ("pairId"))
+                        return detail::setError (error, where + ".pairId",
+                                                 "missing (expected a pair id string)");
+
+                    if (! object->getProperty ("pairId").isString())
+                        return detail::setError (error, where + ".pairId",
+                                                 "must be a string");
+
+                    entry.pairId = object->getProperty ("pairId").toString().trim();
+
+                    if (entry.pairId.isEmpty())
+                        return detail::setError (error, where + ".pairId",
+                                                 "missing or empty");
+
+                    if (! seenPairs.insert (entry.pairId).second)
+                        return detail::setError (error, where + ".pairId",
+                                                 "duplicate pairAutomation entry for pair \""
+                                                     + entry.pairId + "\"");
+
+                    if (object->hasProperty ("optional"))
+                    {
+                        const auto flag = object->getProperty ("optional");
+
+                        if (! flag.isBool())
+                            return detail::setError (error, where + ".optional",
+                                                     "must be true or false");
+
+                        entry.optional = (bool) flag;
+                    }
+
+                    if (! object->hasProperty ("volume") && ! object->hasProperty ("pan"))
+                        return detail::setError (error, where,
+                                                 "needs at least one of \"volume\" or \"pan\"");
+
+                    if (object->hasProperty ("volume")
+                        && ! detail::parseCurveObject (object->getProperty ("volume"),
+                                                       where + ".volume", "db",
+                                                       minAutomationDb, maxAutomationDb,
+                                                       entry.volume,
+                                                       &AutomationPoint::gainDb, error))
+                        return false;
+
+                    if (object->hasProperty ("pan")
+                        && ! detail::parseCurveObject (object->getProperty ("pan"),
+                                                       where + ".pan", "pan", minPan, maxPan,
+                                                       entry.pan,
+                                                       &PanAutomationPoint::pan, error))
+                        return false;
+
+                    out.pairAutomation.push_back (std::move (entry));
+                }
+            }
+            else
+            {
+                return detail::setError (error, "pairAutomation", "must be an array");
             }
         }
 

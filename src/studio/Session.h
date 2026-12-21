@@ -44,7 +44,10 @@ namespace rrs
         a COMPLETE v3 snapshot for scenes — `pluginsExact: true`, full plugin chains
         (built-in + external + clip plugins) with `enabled: false` where bypassed,
         and `clipEdits[]` for clips whose gain/pan/offset/pitch differ from default.
-        The default (false) keeps the legacy sparse v1/v2 capture byte-identical. */
+        The default (false) keeps the legacy sparse capture byte-identical for the
+        old fields (v1/v2); the v4 automation curves (`pairAutomation[]`,
+        `panAutomation[]`, `masterAutomation`) are captured in BOTH modes when
+        present (P2-1c). */
     struct CaptureOptions
     {
         bool fullChains = false;
@@ -540,9 +543,17 @@ namespace rrs
             plugins with parameters/state, clip plugins on AUDIO clips (`clipPlugins[]`:
             built-in effects with live params and external plugins with ordinal + base64
             state, ALL `optional` — a vanished/moved/recreated clip is a warning in
-            apply, never a dead recipe) and track volume automation.
+            apply, never a dead recipe), track volume automation (`automation[]`) and
+            the v4 curves (P2-1c): per-track pan (`panAutomation[]`, never for a linked
+            pair member), master volume/pan (`masterAutomation`) and linked-pair curves
+            (`pairAutomation[]` by `LinkedTrackGroup::id`, `optional: true`). A pair's
+            volume curve is captured ONLY in `pairAutomation[].volume` (members are not
+            duplicated in `automation[]`); a member's legacy per-member volume curve is
+            kept in `automation[]` when its pair has no volume curve.
             A capture without external state/ordinal > 0 and without clip plugins stays
-            a v1 document; clip plugins and external state/ordinal > 0 are version 2. An
+            a v1 document; clip plugins and external state/ordinal > 0 are version 2;
+            clipEdits/`enabled`/`pluginsExact` are version 3; any v4 curve makes it
+            version 4. An
             external state over
             the 2 MiB recipe cap is omitted with a warning, and an external plugin with
             an empty vendor or name is skipped with a warning, so a capture always
@@ -3015,9 +3026,13 @@ namespace rrs
         double selectionEndSeconds = 0.0;
 
         /** Master fader value (dB) and app-level mute. Tracktion has no dedicated
-            master mute; P2-1a zeroes the master chain in the studio limiter plugin
-            (which also beats a master volume automation curve, FR-AUT-1/7) while
-            the master volume plugin keeps the real fader gain (FR-MIX-1).
+            master mute node: `MonitorLimiterPlugin` in the master chain zeroes the
+            master bus before the master volume plugin renders (monitoring AND offline
+            render), so neither the fader nor an active master volume automation curve
+            can override the mute; the master volume plugin keeps the real fader gain
+            (FR-MIX-1). `setMasterMute(true)` fails closed when that node cannot be
+            created, and a reopen whose mute node is missing resets the mute with a
+            warning (`loadMonitorLimiterState`).
 
             Both are persisted *independently* on the Edit's state tree as
             `idMasterGain` / `idMasterMuted` — the source of truth restored on open

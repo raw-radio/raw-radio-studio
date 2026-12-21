@@ -42,6 +42,18 @@
 // (and the exact path always does, so a persisted exact apply writes the project ONCE
 // at the end).
 //
+// Version 4 (P2-1c; FR-AUT-1/7): `panAutomation[]`, `masterAutomation` and
+// `pairAutomation[]` are validated BEFORE the first mutation (ranges, duplicates, pair
+// ids against `Session::getLinkGroups()` — an unknown pair is a warning + skip with
+// `optional: true`, else an error; a linked-pair member's `panAutomation[]` is always
+// refused and an `automation[]` volume entry for a member whose pair has a
+// `pairAutomation[].volume` curve is a conflict: one curve per pair, FR-AUT-1). They
+// are applied AFTER the volume automation block through `setTrackAutomation(.., Pan)`
+// / `setMasterAutomation` / `setPairAutomation` (and the matching `clear*` for an empty
+// `points` list), always with `persist = false` so `apply` owns the single save; an
+// exact (`pluginsExact`) apply whose curve already matches is a no-op. Sparse recipes
+// naming any v4 field are form fields (one save on success, never "external only").
+//
 // Message thread only. Nothing here touches the audio thread or the cm `raw/`.
 
 #pragma once
@@ -68,7 +80,10 @@ namespace rrs
             int pluginsRemoved = 0; ///< exact chains: extra plugins removed (P1-3).
             int clipEdits = 0; ///< v3 clipEdits applied (P1-1).
             int externalStates = 0; ///< external plugin state blobs applied.
-            int automation = 0;///< volume automation curves applied.
+            int automation = 0;///< track volume `automation[]` curves applied.
+            int panAutomation = 0;    ///< v4 `panAutomation[]` curves applied.
+            int masterAutomation = 0; ///< v4 `masterAutomation` sub-curves applied.
+            int pairAutomation = 0;   ///< v4 `pairAutomation[]` sub-curves applied.
             juce::StringArray warnings;
             juce::StringArray errors;
         };

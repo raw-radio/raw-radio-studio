@@ -31080,3 +31080,623 @@ TEST_CASE ("automation: pan and master curves change the render (measured >= 1 d
 }
 
 
+
+// P2-1c (FR-AUT-1/7): recipe v4 — panAutomation[] and masterAutomation apply through
+// the Session API, persist=false writes nothing, an exact snapshot of the same curves
+// is a no-op, an empty points list clears, and curves survive a reopen.
+TEST_CASE ("mix recipe v4: pan and master automation apply, persist=false, repeat, exact and reopen (P2-1c)")
+{
+    auto dir = scratchDirectory ("recipe-v4-pan-master");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("V4PanMaster.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0, 0.5f, 440.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    rrs::PluginHost host (audio.engine());
+
+    auto recipeJson = [audioTrack] (const juce::String& panPoints,
+                                    const juce::String& masterBody,
+                                    bool exact = false)
+    {
+        auto json = juce::String ("{ \"version\": 4")
+                    + (exact ? ", \"pluginsExact\": true" : juce::String())
+                    + ", \"panAutomation\": [ { \"trackIndex\": "
+                    + juce::String (audioTrack + 1) + ", \"points\": " + panPoints + " } ]";
+
+        if (masterBody.isNotEmpty())
+            json += ", \"masterAutomation\": " + masterBody;
+
+        return json + " }";
+    };
+
+    auto parseRecipe = [&] (const juce::String& json)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+        REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
+        INFO (parseError.toStdString());
+        return recipe;
+    };
+
+    const auto panPoints = juce::String (R"([ { "time": 0.0, "pan": -0.5 },
+                                              { "time": 1.0, "pan": 0.5, "curve": 0.2 } ])");
+    const auto masterBody = juce::String (R"({ "volume": { "points": [
+                                                 { "time": 0.0, "db": -6.0 },
+                                                 { "time": 1.0, "db": 3.0, "curve": 0.5 } ] },
+                                              "pan": { "points": [ { "time": 0.0, "pan": 0.25 } ] } })");
+
+    const auto fullRecipe = parseRecipe (recipeJson (panPoints, masterBody));
+
+    // --- apply: one save, all three curves, one undo step per curve ------------
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto outcome = rrs::mixrecipe::apply (session, fullRecipe, host);
+
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (outcome.ok);
+    CHECK (outcome.panAutomation == 1);
+    CHECK (outcome.masterAutomation == 2);
+    CHECK (outcome.automation == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Master pan automation");
+
+    auto trackPan = session.getTrackAutomation (audioTrack,
+                                                Session::AutomationParameter::Pan);
+    REQUIRE (trackPan.size() == 2);
+    CHECK (trackPan[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (trackPan[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (trackPan[1].timeSeconds == doctest::Approx (1.0));
+    CHECK (trackPan[1].value == doctest::Approx (0.5f).epsilon (0.001));
+    CHECK (trackPan[1].curve == doctest::Approx (0.2f).epsilon (0.001));
+
+    auto masterVolume = session.getMasterAutomation (Session::AutomationParameter::Volume);
+    REQUIRE (masterVolume.size() == 2);
+    CHECK (masterVolume[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+    CHECK (masterVolume[1].value == doctest::Approx (3.0f).epsilon (0.01));
+    CHECK (masterVolume[1].curve == doctest::Approx (0.5f));
+
+    auto masterPan = session.getMasterAutomation (Session::AutomationParameter::Pan);
+    REQUIRE (masterPan.size() == 1);
+    CHECK (masterPan[0].value == doctest::Approx (0.25f).epsilon (0.001));
+
+    // Undo/redo: the master pan curve is its own step.
+    REQUIRE (session.undo());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).empty());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 2);
+    REQUIRE (session.redo());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).size() == 1);
+
+    // --- sparse repeat: replaces (never appends), one save ---------------------
+    const auto savesBeforeRepeat = session.getSaveInvocationCountForTest();
+    const auto repeated = rrs::mixrecipe::apply (session, fullRecipe, host);
+    REQUIRE (repeated.ok);
+    CHECK (repeated.panAutomation == 1);
+    CHECK (repeated.masterAutomation == 2);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeRepeat + 1);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan).size() == 2);
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 2);
+
+    // --- exact repeat of the same curves: no transaction, no save, no counts ---
+    const auto exactSame = parseRecipe (recipeJson (panPoints, masterBody, true));
+    const auto savesBeforeExactSame = session.getSaveInvocationCountForTest();
+    const auto exactSameOutcome = rrs::mixrecipe::apply (session, exactSame, host);
+    REQUIRE (exactSameOutcome.ok);
+    CHECK (exactSameOutcome.panAutomation == 0);
+    CHECK (exactSameOutcome.masterAutomation == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeExactSame);
+
+    // ... a changed exact curve applies and writes ONCE, untouched ones are skipped.
+    const auto changedPan = juce::String (R"([ { "time": 0.0, "pan": 0.75 } ])");
+    const auto exactChanged = parseRecipe (recipeJson (changedPan, masterBody, true));
+    const auto savesBeforeExactChanged = session.getSaveInvocationCountForTest();
+    const auto exactChangedOutcome = rrs::mixrecipe::apply (session, exactChanged, host);
+    REQUIRE (exactChangedOutcome.ok);
+    CHECK (exactChangedOutcome.panAutomation == 1);
+    CHECK (exactChangedOutcome.masterAutomation == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeExactChanged + 1);
+    REQUIRE (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan).size() == 1);
+
+    // --- persist=false: live curves change, no save, file bytes untouched ------
+    REQUIRE (session.save());
+    const auto bytesBeforeTransient = editFile.loadFileAsString();
+    const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+    const auto transientRecipe = parseRecipe (recipeJson (
+        juce::String (R"([ { "time": 0.0, "pan": -0.75 } ])"),
+        juce::String (R"({ "volume": { "points": [ { "time": 0.0, "db": -12.0 } ] } })")));
+
+    rrs::mixrecipe::ApplyOptions transient;
+    transient.persist = false;
+    const auto transientOutcome = rrs::mixrecipe::apply (session, transientRecipe, host,
+                                                         transient);
+    REQUIRE (transientOutcome.ok);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-0.75f).epsilon (0.001));
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 1);
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    CHECK (editFile.loadFileAsString() == bytesBeforeTransient);
+
+    // --- empty points clear the curves; an exact repeat of the clear is a no-op -
+    const auto clearBody = juce::String (R"({ "volume": { "points": [] }, "pan": { "points": [] } })");
+    const auto clearRecipe = parseRecipe (recipeJson (juce::String ("[]"), clearBody));
+    const auto savesBeforeClear = session.getSaveInvocationCountForTest();
+    const auto clearOutcome = rrs::mixrecipe::apply (session, clearRecipe, host);
+    REQUIRE (clearOutcome.ok);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan).empty());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).empty());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).empty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeClear + 1);
+
+    const auto clearExact = parseRecipe (recipeJson (juce::String ("[]"), clearBody, true));
+    const auto savesBeforeClearExact = session.getSaveInvocationCountForTest();
+    const auto clearExactOutcome = rrs::mixrecipe::apply (session, clearExact, host);
+    REQUIRE (clearExactOutcome.ok);
+    CHECK (clearExactOutcome.panAutomation == 0);
+    CHECK (clearExactOutcome.masterAutomation == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeClearExact);
+
+    // --- capture: panAutomation[] + masterAutomation round-trip ----------------
+    REQUIRE (session.applyMixRecipeJsonToSession (recipeJson (panPoints, masterBody), error,
+                                                  /*persist*/ true));
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan).size() == 2);
+
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    INFO (error.toStdString());
+    CHECK (captured.contains ("\"version\": 4"));
+    CHECK (captured.contains ("\"panAutomation\""));
+    CHECK (captured.contains ("\"masterAutomation\""));
+    CHECK_FALSE (captured.contains ("\"pairAutomation\""));
+
+    rrs::mixrecipe::Recipe capturedRecipe;
+    juce::String capturedError;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(),
+                                         capturedRecipe, capturedError));
+    INFO (capturedError.toStdString());
+    CHECK (capturedRecipe.version == 4);
+    REQUIRE (capturedRecipe.panAutomation.size() == 1);
+    CHECK (capturedRecipe.panAutomation[0].trackIndex == audioTrack + 1);
+    REQUIRE (capturedRecipe.panAutomation[0].points.size() == 2);
+    CHECK (capturedRecipe.panAutomation[0].points[1].pan == doctest::Approx (0.5).epsilon (1e-4));
+    REQUIRE (capturedRecipe.masterAutomation.volume.has_value());
+    CHECK (capturedRecipe.masterAutomation.volume->size() == 2);
+    REQUIRE (capturedRecipe.masterAutomation.pan.has_value());
+    CHECK (capturedRecipe.masterAutomation.pan->size() == 1);
+    CHECK (capturedRecipe.automation.empty());
+
+    // Scramble all three curves; the captured snapshot restores them.
+    REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Pan,
+                                         { { 0.0, 0.75f, 0.0f } }, error));
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                          { { 0.0, -12.0f, 0.0f } }, error));
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                          { { 0.0, -0.5f, 0.0f } }, error));
+    REQUIRE (session.applyMixRecipeJsonToSession (captured, error, /*persist*/ true));
+    INFO (error.toStdString());
+
+    const auto capturedPan = session.getTrackAutomation (audioTrack,
+                                                         Session::AutomationParameter::Pan);
+    REQUIRE (capturedPan.size() == 2);
+    CHECK (capturedPan[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (capturedPan[1].value == doctest::Approx (0.5f).epsilon (0.001));
+
+    const auto capturedMasterVolume = session.getMasterAutomation (
+        Session::AutomationParameter::Volume);
+    REQUIRE (capturedMasterVolume.size() == 2);
+    CHECK (capturedMasterVolume[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+    CHECK (capturedMasterVolume[1].value == doctest::Approx (3.0f).epsilon (0.01));
+
+    const auto capturedMasterPan = session.getMasterAutomation (Session::AutomationParameter::Pan);
+    REQUIRE (capturedMasterPan.size() == 1);
+    CHECK (capturedMasterPan[0].value == doctest::Approx (0.25f).epsilon (0.001));
+
+    // --- reopen: curves live in the Edit ---------------------------------------
+    session.close();
+    REQUIRE (session.open (editFile));
+
+    const auto reopenedPan = session.getTrackAutomation (audioTrack,
+                                                         Session::AutomationParameter::Pan);
+    REQUIRE (reopenedPan.size() == 2);
+    CHECK (reopenedPan[1].value == doctest::Approx (0.5f).epsilon (0.001));
+    CHECK (reopenedPan[1].curve == doctest::Approx (0.2f).epsilon (0.001));
+
+    const auto reopenedMasterVolume = session.getMasterAutomation (
+        Session::AutomationParameter::Volume);
+    REQUIRE (reopenedMasterVolume.size() == 2);
+    CHECK (reopenedMasterVolume[1].value == doctest::Approx (3.0f).epsilon (0.01));
+
+    const auto reopenedMasterPan = session.getMasterAutomation (Session::AutomationParameter::Pan);
+    REQUIRE (reopenedMasterPan.size() == 1);
+    CHECK (reopenedMasterPan[0].value == doctest::Approx (0.25f).epsilon (0.001));
+
+    session.close();
+}
+
+// P2-1c (FR-AUT-1/7): pairAutomation[] addresses a linked pair by `pairId` (one
+// curve set applied to every member), capture writes it once (never per member),
+// conflicts with per-member curves are refused before any mutation, an unknown pair
+// is a warning + skip when optional and an error otherwise, and the legacy v3
+// `automation[]` per-member path keeps working.
+TEST_CASE ("mix recipe v4: pairAutomation applies, captures by pairId and conflicts with per-member curves (FR-AUT-1)")
+{
+    auto dir = scratchDirectory ("recipe-v4-pair");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 2);
+    REQUIRE (session.getLinkGroups().size() == 1);
+    const auto pairId = session.getLinkGroups()[0].id;
+    CHECK (pairId.isNotEmpty());
+
+    juce::String error;
+    rrs::PluginHost host (audio.engine());
+
+    auto parseRecipe = [&] (const juce::String& json)
+    {
+        rrs::mixrecipe::Recipe recipe;
+        juce::String parseError;
+        REQUIRE (rrs::mixrecipe::parse (json, session.getNumAudioTracks(), recipe, parseError));
+        INFO (parseError.toStdString());
+        return recipe;
+    };
+
+    auto pairRecipeJson = [&pairId] (const juce::String& volumePoints,
+                                     const juce::String& panPoints,
+                                     bool exact = false,
+                                     const juce::String& optional = {})
+    {
+        auto json = juce::String ("{ \"version\": 4")
+                    + (exact ? ", \"pluginsExact\": true" : juce::String())
+                    + ", \"pairAutomation\": [ { \"pairId\": \"" + pairId + "\"";
+
+        if (optional.isNotEmpty())
+            json += ", \"optional\": " + optional;
+
+        if (volumePoints.isNotEmpty())
+            json += ", \"volume\": { \"points\": " + volumePoints + " }";
+
+        if (panPoints.isNotEmpty())
+            json += ", \"pan\": { \"points\": " + panPoints + " }";
+
+        return json + " } ] }";
+    };
+
+    const auto volumePoints = juce::String (R"([ { "time": 0.0, "db": -6.0 },
+                                                  { "time": 1.0, "db": 0.0, "curve": 0.25 } ])");
+    const auto panPoints = juce::String (R"([ { "time": 0.0, "pan": 0.0 },
+                                               { "time": 1.0, "pan": 0.5 } ])");
+
+    // --- apply: one curve set on BOTH members, one save, one undo per curve ----
+    const auto recipe = parseRecipe (pairRecipeJson (volumePoints, panPoints));
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    const auto outcome = rrs::mixrecipe::apply (session, recipe, host);
+
+    for (auto& line : outcome.errors)
+        INFO (line.toStdString());
+
+    REQUIRE (outcome.ok);
+    CHECK (outcome.pairAutomation == 2);
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Pair pan automation");
+
+    for (const int track : { 0, 1 })
+    {
+        const auto volume = session.getTrackAutomation (track,
+                                                        Session::AutomationParameter::Volume);
+        REQUIRE (volume.size() == 2);
+        CHECK (volume[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+        CHECK (volume[1].value == doctest::Approx (0.0f).epsilon (0.01));
+        CHECK (volume[1].curve == doctest::Approx (0.25f));
+
+        const auto pan = session.getTrackAutomation (track, Session::AutomationParameter::Pan);
+        REQUIRE (pan.size() == 2);
+        CHECK (pan[0].value == doctest::Approx (track == 0 ? -1.0f : 1.0f).epsilon (0.001));
+        CHECK (pan[1].value == doctest::Approx (track == 0 ? -0.5f : 1.0f).epsilon (0.001));
+    }
+
+    // ONE undo removes the pair pan curve from both members (volume stays); redo back.
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Pan).empty());
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Pan).empty());
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size() == 2);
+    REQUIRE (session.redo());
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Pan).size() == 2);
+
+    // --- capture: the pair curve is written ONCE, never per member -------------
+    juce::String captured;
+    REQUIRE (session.captureMixStateAsRecipeJson (captured, error));
+    INFO (error.toStdString());
+    INFO (captured.toStdString());
+    CHECK (captured.contains ("\"version\": 4"));
+    CHECK (captured.contains ("\"pairAutomation\""));
+    CHECK (captured.contains ("\"pairId\": \"" + pairId + "\""));
+    CHECK_FALSE (captured.contains ("\"automation\""));
+    CHECK_FALSE (captured.contains ("\"panAutomation\""));
+    CHECK_FALSE (captured.contains ("\"masterAutomation\""));
+
+    rrs::mixrecipe::Recipe capturedRecipe;
+    juce::String capturedError;
+    REQUIRE (rrs::mixrecipe::parseScene (captured, session.getNumAudioTracks(),
+                                         capturedRecipe, capturedError));
+    INFO (capturedError.toStdString());
+    CHECK (capturedRecipe.version == 4);
+    REQUIRE (capturedRecipe.pairAutomation.size() == 1);
+    CHECK (capturedRecipe.pairAutomation[0].pairId == pairId);
+    CHECK (capturedRecipe.pairAutomation[0].optional);
+    REQUIRE (capturedRecipe.pairAutomation[0].volume.has_value());
+    CHECK (capturedRecipe.pairAutomation[0].volume->size() == 2);
+    REQUIRE (capturedRecipe.pairAutomation[0].pan.has_value());
+    CHECK (capturedRecipe.pairAutomation[0].pan->size() == 2);
+    CHECK (capturedRecipe.automation.empty());
+    CHECK (capturedRecipe.panAutomation.empty());
+    CHECK_FALSE (capturedRecipe.masterAutomation.hasAnyCurve());
+
+    // Scramble the pair curves; the captured snapshot restores them both.
+    REQUIRE (session.clearPairAutomation (0, Session::AutomationParameter::Volume, error));
+    REQUIRE (session.clearPairAutomation (0, Session::AutomationParameter::Pan, error));
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                        { { 0.0, -0.75f, 0.0f } }, error));
+    REQUIRE (session.applyMixRecipeJsonToSession (captured, error, /*persist*/ true));
+    INFO (error.toStdString());
+
+    for (const int track : { 0, 1 })
+        CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Volume).size()
+               == 2);
+
+    const auto restoredPairPan = session.getPairAutomation (0, Session::AutomationParameter::Pan);
+    REQUIRE (restoredPairPan.size() == 2);
+    CHECK (restoredPairPan[1].value == doctest::Approx (0.5f).epsilon (0.001));
+
+    // --- exact snapshot of the same pair curves: no transaction, no save --------
+    const auto exactRecipe = parseRecipe (pairRecipeJson (volumePoints, panPoints, true));
+    const auto savesBeforeExact = session.getSaveInvocationCountForTest();
+    const auto exactOutcome = rrs::mixrecipe::apply (session, exactRecipe, host);
+    REQUIRE (exactOutcome.ok);
+    CHECK (exactOutcome.pairAutomation == 0);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeExact);
+
+    // ... a changed exact pair curve applies and writes ONCE (unchanged volume skipped).
+    const auto changedPan = juce::String (R"([ { "time": 0.0, "pan": 0.25 } ])");
+    const auto exactChanged = parseRecipe (pairRecipeJson (volumePoints, changedPan, true));
+    const auto savesBeforeExactChanged = session.getSaveInvocationCountForTest();
+    const auto exactChangedOutcome = rrs::mixrecipe::apply (session, exactChanged, host);
+    REQUIRE (exactChangedOutcome.ok);
+    CHECK (exactChangedOutcome.pairAutomation == 1);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeExactChanged + 1);
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan).size() == 1);
+
+    // --- unknown pair: optional = warning + skip; required = error, no mutation -
+    {
+        const auto editFile = session.getEditFile();
+        const auto optionalRecipe = parseRecipe (R"({ "version": 4, "pairAutomation": [
+            { "pairId": "no-such-pair", "optional": true,
+              "volume": { "points": [ { "time": 0.0, "db": -3.0 } ] } } ] })");
+        const auto optionalOutcome = rrs::mixrecipe::apply (session, optionalRecipe, host);
+        INFO (optionalOutcome.errors.joinIntoString ("\n").toStdString());
+        INFO (optionalOutcome.warnings.joinIntoString ("\n").toStdString());
+        REQUIRE (optionalOutcome.ok);
+        CHECK (optionalOutcome.pairAutomation == 0);
+
+        bool warned = false;
+
+        for (auto& line : optionalOutcome.warnings)
+            if (line.contains ("unknown pair") && line.contains ("no-such-pair"))
+                warned = true;
+
+        CHECK (warned);
+        CHECK (session.getPairAutomation (0, Session::AutomationParameter::Volume).size() == 2);
+
+        const auto bytesBefore = editFile.loadFileAsString();
+        const auto savesBeforeRequired = session.getSaveInvocationCountForTest();
+        const auto requiredRecipe = parseRecipe (R"({ "version": 4, "masterGainDb": -3.0,
+            "pairAutomation": [
+            { "pairId": "no-such-pair",
+              "volume": { "points": [ { "time": 0.0, "db": -3.0 } ] } } ] })");
+        const auto requiredOutcome = rrs::mixrecipe::apply (session, requiredRecipe, host);
+        CHECK_FALSE (requiredOutcome.ok);
+        CHECK (requiredOutcome.errors.joinIntoString ("\n").contains ("unknown pair"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeRequired);
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+    }
+
+    // --- per-member curves on a pair: refused BEFORE any mutation ---------------
+    {
+        const auto editFile = session.getEditFile();
+        const auto bytesBefore = editFile.loadFileAsString();
+        const auto savesBeforeConflict = session.getSaveInvocationCountForTest();
+
+        // automation[] (volume) + pairAutomation[].volume for the pair: two curves.
+        const auto conflict = parseRecipe (
+            juce::String ("{ \"version\": 4, \"masterGainDb\": -2.0, \"automation\": [ "
+                          "{ \"trackIndex\": 1, \"points\": [ { \"time\": 0.0, \"db\": -9.0 } ] } ], "
+                          "\"pairAutomation\": [ { \"pairId\": \"")
+            + pairId + R"(", "volume": { "points": [ { "time": 0.0, "db": -3.0 } ] } } ] })");
+        const auto conflictOutcome = rrs::mixrecipe::apply (session, conflict, host);
+        CHECK_FALSE (conflictOutcome.ok);
+        const auto conflictErrors = conflictOutcome.errors.joinIntoString ("\n");
+        INFO (conflictErrors.toStdString());
+        CHECK (conflictErrors.contains ("automation[0]"));
+        CHECK (conflictErrors.contains ("linked pair"));
+        CHECK (conflictErrors.contains (pairId));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeConflict);
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+
+        // panAutomation[] on a member is refused even without pairAutomation.
+        const auto memberPan = parseRecipe (R"({ "version": 4, "masterGainDb": -2.0,
+            "panAutomation": [ { "trackIndex": 2, "points": [ { "time": 0.0, "pan": 0.25 } ] } ] })");
+        const auto memberPanOutcome = rrs::mixrecipe::apply (session, memberPan, host);
+        CHECK_FALSE (memberPanOutcome.ok);
+        const auto panErrors = memberPanOutcome.errors.joinIntoString ("\n");
+        INFO (panErrors.toStdString());
+        CHECK (panErrors.contains ("panAutomation[0]"));
+        CHECK (panErrors.contains ("linked pair"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeConflict);
+        CHECK (editFile.loadFileAsString() == bytesBefore);
+
+        // Legacy v3 `automation[]` on a member (no pair volume curve in the recipe)
+        // still applies through the legacy wrapper.
+        const auto legacy = parseRecipe (
+            juce::String ("{ \"version\": 3, \"automation\": [ { \"trackIndex\": 1, "
+                          "\"points\": [ { \"time\": 0.0, \"db\": -9.0 } ] } ] }"));
+        const auto legacyOutcome = rrs::mixrecipe::apply (session, legacy, host);
+        INFO (legacyOutcome.errors.joinIntoString ("\n").toStdString());
+        REQUIRE (legacyOutcome.ok);
+        CHECK (legacyOutcome.automation == 1);
+        const auto legacyCurve = session.getTrackAutomation (0,
+                                                             Session::AutomationParameter::Volume);
+        REQUIRE (legacyCurve.size() == 1);
+        CHECK (legacyCurve[0].value == doctest::Approx (-9.0f).epsilon (0.01));
+    }
+
+    session.close();
+}
+
+// P2-1c review fixes: (a) offsetPairAutomation that clamps to the same curve is a
+// no-op (no undo step, no save); (b) duplicate automation[] entries are refused by
+// apply validation before any mutation.
+TEST_CASE ("automation: pair offset clamp no-op and duplicate recipe automation (P2-1c review fixes)")
+{
+    auto dir = scratchDirectory ("automation-pair-noop");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+
+    juce::String error;
+
+    // --- (a) pair offset at the clamp edge: no undo step, no save --------------
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                        { { 0.0, 12.0f, 0.0f } }, error));
+    CHECK (session.getUndoDescription() == "Pair volume automation");
+    const auto savesBeforeNoop = session.getSaveInvocationCountForTest();
+
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Volume, 1.0f,
+                                           error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeNoop);
+    CHECK (session.getUndoDescription() == "Pair volume automation");
+    // Undo once must go back to NO curve: the no-op did not add a transaction.
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).empty());
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume).empty());
+    REQUIRE (session.redo());
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size() == 1);
+
+    // Same for a pan curve already saturated at the top shift (+1).
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                        { { 0.0, 1.0f, 0.0f } }, error));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (1.0f).epsilon (0.001));
+    const auto savesBeforePanNoop = session.getSaveInvocationCountForTest();
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Pan, 0.5f, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforePanNoop);
+    CHECK (session.getUndoDescription() == "Pair pan automation");
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Pan).empty());
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Pan).empty());
+    REQUIRE (session.redo());
+
+    // --- (b) duplicate automation[] entries: apply refuses before any mutation -
+    {
+        rrs::mixrecipe::Recipe duplicate;
+        duplicate.version = 1;
+        duplicate.masterGainDb = -3.0;   // must NOT land
+        rrs::mixrecipe::AutomationEntry one;
+        one.trackIndex = 1;
+        one.points = { { 0.0, -6.0, 0.0 } };
+        duplicate.automation.push_back (one);
+        duplicate.automation.push_back (one);
+
+        rrs::PluginHost host (audio.engine());
+        const auto savesBeforeDuplicate = session.getSaveInvocationCountForTest();
+        const auto outcome = rrs::mixrecipe::apply (session, duplicate, host);
+        CHECK_FALSE (outcome.ok);
+        const auto errors = outcome.errors.joinIntoString ("\n");
+        INFO (errors.toStdString());
+        CHECK (errors.contains ("automation[1]"));
+        CHECK (errors.contains ("duplicate"));
+        CHECK (session.getMasterGainDb() == doctest::Approx (0.0f));
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeDuplicate);
+    }
+
+    session.close();
+}
+
+// P2-1a review follow-up (P2-1c): reopening a session whose persisted `idMasterMuted`
+// is true while the master-chain mute node cannot be created must not stay "muted"
+// (fail-open: the audio would pass). The mute flag is dropped with a warning.
+TEST_CASE ("automation: reopening a master mute without the mute node fails closed (P2-1c review fix)")
+{
+    auto dir = scratchDirectory ("automation-mute-reopen-fail-closed");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    const auto editFile = dir.getChildFile ("MuteReopen.tracktionedit");
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    auto& list = edit->getMasterPluginList();
+
+    // A session without the mute node and a master chain at its cap (so the node
+    // cannot be created on reopen).
+    for (auto* plugin : list.getPlugins())
+        if (plugin != nullptr && plugin->getPluginType() == rrs::MonitorLimiterPlugin::xmlTypeName)
+        {
+            plugin->removeFromParent();
+            break;
+        }
+
+    const auto limit = edit->engine.getEngineBehaviour().getEditLimits().maxNumMasterPlugins;
+
+    while (list.size() < limit)
+    {
+        auto plugin = edit->getPluginCache().createNewPlugin (rrs::LoudnessMeterPlugin::create());
+        REQUIRE (plugin != nullptr);
+        plugin->removeFromParent();
+        list.state.addChild (plugin->state, list.state.getNumChildren(), nullptr);
+    }
+
+    REQUIRE (list.findFirstPluginOfType<rrs::MonitorLimiterPlugin>() == nullptr);
+    CHECK_FALSE (session.isMasterMuted());
+
+    // Persist "muted" the way an older/broken session would carry it.
+    edit->state.setProperty (juce::Identifier ("rrsMasterMuted"), true, nullptr);
+    edit->state.setProperty (juce::Identifier ("rrsMasterGainDb"), 0.0, nullptr);
+    REQUIRE (session.save());
+
+    session.close();
+    REQUIRE (session.open (editFile));
+
+    // Fail-closed: the mute flag is dropped (never claimed while audio passes) and
+    // reported as a studio warning.
+    CHECK_FALSE (session.isMasterMuted());
+    const auto warnings = session.getStudioWarnings().joinIntoString ("\n");
+    INFO (warnings.toStdString());
+    CHECK (warnings.contains ("master mute"));
+
+    session.close();
+}
