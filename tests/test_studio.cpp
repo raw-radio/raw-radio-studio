@@ -13901,11 +13901,15 @@ TEST_CASE ("automation lane: time/value mapping round-trip and zoom-independent 
     CHECK_FALSE (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 1, handleInt,
                                            windows[0], area, band));
 
+    // Curve shape: the engine's `getBezierPoint` uses jlimit(-1,1,curve*2), so
+    // curve 0.5 at the chord midpoint of 10..30 is x = 25 (not 20).
     const auto curved = autocurve::shapeHandleFor (automation::Parameter::Volume, 10.0, -6.0f,
                                                    30.0, 0.0f, 0.5f);
     REQUIRE (curved.valid);
+    CHECK (curved.timeSeconds == doctest::Approx (25.0).epsilon (0.001));
+    CHECK (curved.value > -6.0f);
+    CHECK (curved.value < 0.0f);
     CHECK_FALSE (curved.timeSeconds == doctest::Approx (20.0));
-    CHECK_FALSE (curved.value == doctest::Approx (-3.0f).epsilon (0.001));
 
     // Linear curve evaluation: flat before/after, midpoint average between points.
     CHECK (autocurve::valueAt (segment, automation::Parameter::Volume, 0.0, 0.0f)
@@ -13923,6 +13927,43 @@ TEST_CASE ("automation lane: time/value mapping round-trip and zoom-independent 
            == doctest::Approx (0.0f).epsilon (0.01));
     CHECK (autocurve::valueAt ({}, automation::Parameter::Volume, 20.0, -7.0f)
            == doctest::Approx (-7.0f));
+
+    // M1: engine parity pins for every curve family (-12 dB -> 0 dB over 0..2 s at
+    // t = 1.0): the control point uses curve * 2, the plateau ends the raw curve.
+    const std::vector<automation::Point> rampBase { { 0.0, -12.0f, 0.0f },
+                                                    { 2.0, 0.0f, 0.0f } };
+    struct CurveExpectation { float curve; float midDb; double handleTime; float handleDb; };
+    const CurveExpectation expectations[] = {
+        {  0.25f,  -8.0725f, 1.25,  -6.6255f },
+        { -0.25f,  -2.5358f, 0.75,  -3.7072f },
+        {  0.50f, -10.6370f, 1.50,  -8.2616f },
+        { -0.50f,  -0.7895f, 0.50,  -2.3936f },
+        {  0.75f, -12.0000f, 1.75, -10.0436f },
+        { -0.75f,   0.0000f, 0.25,  -1.1610f },
+        {  1.00f, -12.0000f, 2.00, -12.0000f },
+        { -1.00f,   0.0000f, 0.00,   0.0000f }
+    };
+
+    for (const auto& expected : expectations)
+    {
+        auto points = rampBase;
+        points[0].curve = expected.curve;
+        INFO ("curve " << expected.curve);
+        CHECK (autocurve::valueAt (points, automation::Parameter::Volume, 1.0, -12.0f)
+               == doctest::Approx (expected.midDb).epsilon (0.001));
+
+        const auto handle = autocurve::shapeHandle (points, automation::Parameter::Volume, 0);
+        REQUIRE (handle.valid);
+        CHECK (handle.timeSeconds == doctest::Approx (expected.handleTime).epsilon (0.001));
+        CHECK (std::abs (handle.value - expected.handleDb) <= 0.02f);
+    }
+
+    // M-8: equal-time points — the next index is the FIRST point with time >= t
+    // (TimePosition `nextIndexAfter`), so the first duplicate wins at t == time.
+    const std::vector<automation::Point> duplicatesAtFive {
+        { 5.0, -12.0f, 0.0f }, { 5.0, 0.0f, 0.0f }, { 6.0, -6.0f, 0.0f } };
+    CHECK (autocurve::valueAt (duplicatesAtFive, automation::Parameter::Volume, 5.0, 0.0f)
+           == doctest::Approx (-12.0f).epsilon (0.01));
 }
 
 TEST_CASE ("automation snap: off/0.1/0.25/1 s from zero, Alt temporarily disables")
@@ -14290,4 +14331,61 @@ TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
     CHECK (textWidth (tipFont, tr (TextKey::Auto_LaneHint)) <= 720);
     CHECK (textWidth (tipFont, tr (TextKey::Auto_LaneCloseTip)) <= 360);
     CHECK (textWidth (tipFont, tr (TextKey::Auto_ShapeHandleTip)) <= 360);
+}
+
+
+// P2-1d (M2): the AUTO badge respects the P3-2 B/FX minimum widths on narrow strips.
+TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P2-1d)")
+{
+    using namespace rrs::mixer_layout;
+
+    for (const int width : { 38, 46, 50, 60, 70 })
+    {
+        const juce::Rectangle<int> row { 0, 0, width, fxRowHeight };
+        const auto layout = layoutTrackFxRow (row);
+        INFO ("fxRow width " << width << " auto " << layout.autoWidth << " bypass "
+                             << layout.bypassWidth << " fx " << layout.fxWidth);
+
+        // B >= 12 px and FX >= 14 px allocated (visible/hit rects are reduced 1 px).
+        CHECK (layout.bypassWidth >= bypassMinWidth);
+        CHECK (layout.fxWidth >= fxMinWidth);
+        CHECK (layout.bypass.getWidth() == layout.bypassWidth - 2);
+        CHECK (layout.fx.getWidth() == layout.fxWidth - 2);
+
+        // The badge is omitted when < 16 px would fit (compact strip), otherwise
+        // 16..34 px allocated.
+        if (width == 38)
+            CHECK (layout.autoBadge.isEmpty());
+        else
+            CHECK_FALSE (layout.autoBadge.isEmpty());
+
+        if (layout.autoWidth > 0)
+        {
+            CHECK (layout.autoWidth >= autoBadgeMinWidth);
+            CHECK (layout.autoWidth <= autoBadgeMaxWidth);
+            CHECK (layout.autoBadge.getWidth() == layout.autoWidth - 2);
+            CHECK (layout.autoBadge.getRight() <= layout.fx.getX());
+        }
+        else
+        {
+            CHECK (layout.autoBadge.isEmpty());
+        }
+
+        // Click zones = drawn rects: inside the row and never overlapping.
+        CHECK (layout.fx.getX() >= row.getX());
+        CHECK (layout.bypass.getRight() <= row.getRight());
+        CHECK (layout.fx.getRight() <= layout.bypass.getX());
+        CHECK ((layout.autoWidth > 0 ? layout.autoWidth + fxRowGap : 0)
+                   + layout.bypassWidth + fxRowGap + layout.fxWidth
+               == width);
+    }
+
+    // A wide strip keeps the full 24..34 px badge and the 12..18 px B chip.
+    const auto wide = layoutTrackFxRow ({ 0, 0, 100, fxRowHeight });
+    CHECK (wide.autoWidth == 33);
+    CHECK (wide.bypassWidth == 18);
+    CHECK (wide.fxWidth == 45);
+    CHECK (wide.autoBadge.getWidth() == 31);
+    CHECK (wide.bypass.getWidth() == 16);
+    CHECK (wide.fx.getWidth() == 43);
 }

@@ -106,11 +106,6 @@ namespace rrs::autolane
         return laneControlsEnabled (state) && ! state.recording && ! state.writeActive;
     }
 
-    inline bool laneEmpty (const LaneState& state) noexcept
-    {
-        return state.parameterAvailable && ! state.hasPoints && ! state.busy;
-    }
-
     inline TextKey modeTextKey (automation::Mode mode) noexcept
     {
         switch (mode)

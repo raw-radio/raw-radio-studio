@@ -12040,6 +12040,17 @@ namespace rrs
         if (! std::isfinite (value))
             return setAutomationError (error, lastError, "The point is not a finite number.");
 
+        // Same values (within the curve tolerances) = NO-OP: no undo step, no save,
+        // no graph restart (like `sameAutomationPoints`/clear on an empty curve).
+        const auto& existingPoint = points[(size_t) pointIndex];
+
+        if (std::abs (existingPoint.timeSeconds - timeSeconds) <= 1.0e-9
+            && std::abs (existingPoint.value - value) <= 1.0e-6f)
+        {
+            lastError.clear();
+            return true;
+        }
+
         points[(size_t) pointIndex].timeSeconds = timeSeconds;
         points[(size_t) pointIndex].value = value;
 
@@ -12062,6 +12073,13 @@ namespace rrs
 
         if (! std::isfinite (curve))
             return setAutomationError (error, lastError, "The point is not a finite number.");
+
+        // Same shape = NO-OP (no undo step, no save).
+        if (std::abs (points[(size_t) pointIndex].curve - curve) <= 1.0e-6f)
+        {
+            lastError.clear();
+            return true;
+        }
 
         points[(size_t) pointIndex].curve = curve;
 

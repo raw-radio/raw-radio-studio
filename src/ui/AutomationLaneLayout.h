@@ -17,8 +17,9 @@
 //     for pan),
 //   * point / Bézier-handle hit zones in SCREEN pixels (independent of zoom),
 //   * the engine-compatible curve evaluation and Bézier handle position
-//     (`getValueAt` / `getBezierHandle` reproduced from Tracktion 3.5's
-//     `AutomationCurve` + `tracktion_Bezier.h`, so what is drawn matches the sound).
+//     (`getValueAt` / `getBezierHandle` mirroring Tracktion 3.5's `AutomationCurve` +
+//     `tracktion_Bezier.h`: the control point is the engine's `jlimit(-1,1,curve*2)`,
+//     the plateau ends use the raw `curve`, so what is drawn matches the sound).
 //
 // Never touched from the audio thread. Unit-tested in tests/test_studio.cpp.
 
@@ -40,11 +41,15 @@
 namespace rrs::autocurve
 {
     //==========================================================================
-    // Tracktion Engine 3.5 `tracktion_Bezier.h` reproduced bit-for-bit (pure).
-    // The engine curve stores the CURVE VALUE (volume: fader position 0..1; pan:
-    // native -1..+1) — every helper below converts parameter units to curve values
-    // through `automation::valueToCurveValue` before applying the bezier maths and
-    // back through `automation::curveValueToValue` on the way out.
+    // Tracktion Engine 3.5 `tracktion_Bezier.h` + `AutomationCurve` semantics
+    // (pure, mirrored exactly). The engine curve stores the CURVE VALUE (volume:
+    // fader position 0..1; pan: native -1..+1) — every helper below converts
+    // parameter units to curve values through `automation::valueToCurveValue`
+    // before applying the bezier maths and back through
+    // `automation::curveValueToValue` on the way out. NOTE the engine's
+    // `AutomationCurve::getBezierPoint(index)` passes `jlimit(-1, 1, curve * 2)` as
+    // the bezier control while `getBezierEnds(index)` uses the RAW curve — both are
+    // reproduced here (the factor 2 is what makes the bend match the engine).
 
     inline std::pair<double, double> bezierPoint (double x1, double y1, double x2, double y2,
                                                   double c) noexcept
@@ -142,34 +147,35 @@ namespace rrs::autocurve
     /** Engine time-base curve value at `timeSeconds` (curve-value domain), mirroring
         `AutomationCurve::getValueAt`: flat before the first and after the last point,
         linear for `curve == 0`, quadratic for `|curve| <= 0.5` and the ends+bezier
-        form for `|curve| > 0.5`. */
-    inline float curveValueAt (const std::vector<automation::Point>& points,
-                               automation::Parameter parameter, double timeSeconds,
-                               float fallbackCurveValue) noexcept
+        form for `|curve| > 0.5`. `pointAt (index)` supplies point `index` (a vector
+        or a drag-preview accessor — no vector copy needed). */
+    template <typename PointAt>
+    inline float curveValueAtCore (int count, automation::Parameter parameter,
+                                   double timeSeconds, float fallbackCurveValue,
+                                   PointAt pointAt) noexcept
     {
-        const auto count = (int) points.size();
-
         if (count <= 0)
             return fallbackCurveValue;
 
-        // `nextIndexAfter` of the time-based curve: first point STRICTLY after t.
+        // `nextIndexAfter` (time-based, `TimePosition` overload): first point with
+        // time >= t (equal times: the first one wins).
         int index = count;
 
         for (int i = 0; i < count; ++i)
-            if (points[(size_t) i].timeSeconds > timeSeconds)
+            if (pointAt (i).timeSeconds >= timeSeconds)
             {
                 index = i;
                 break;
             }
 
         if (index <= 0)
-            return automation::valueToCurveValue (parameter, points[0].value);
+            return automation::valueToCurveValue (parameter, pointAt (0).value);
 
         if (index >= count)
-            return automation::valueToCurveValue (parameter, points[(size_t) (count - 1)].value);
+            return automation::valueToCurveValue (parameter, pointAt (count - 1).value);
 
-        const auto& p1 = points[(size_t) (index - 1)];
-        const auto& p2 = points[(size_t) index];
+        const auto p1 = pointAt (index - 1);
+        const auto p2 = pointAt (index);
 
         const double time1 = p1.timeSeconds;
         const double time2 = p2.timeSeconds;
@@ -186,13 +192,17 @@ namespace rrs::autocurve
             return value1 + alpha * (value2 - value1);
         }
 
+        // Engine `AutomationCurve::getBezierPoint(index)`: control uses curve * 2.
+        const auto controlCurve = juce::jlimit (-1.0, 1.0, (double) curve1 * 2.0);
+
         if (curve1 >= -0.5f && curve1 <= 0.5f)
         {
-            auto bp = bezierPoint (time1, value1, time2, value2, curve1);
+            auto bp = bezierPoint (time1, value1, time2, value2, controlCurve);
             return (float) bezierYFromX (timeSeconds, time1, value1, bp.first, bp.second,
                                          time2, value2);
         }
 
+        // Engine `getBezierEnds(index)` uses the RAW curve.
         const auto ends = bezierEnds (time1, value1, time2, value2, curve1);
 
         if (timeSeconds >= time1 && timeSeconds <= ends.x1)
@@ -201,22 +211,43 @@ namespace rrs::autocurve
         if (timeSeconds >= ends.x2 && timeSeconds <= time2)
             return value2;
 
-        auto bp = bezierPoint (time1, value1, time2, value2, curve1);
+        auto bp = bezierPoint (time1, value1, time2, value2, controlCurve);
         return (float) bezierYFromX (timeSeconds, ends.x1, ends.y1, bp.first, bp.second,
                                      ends.x2, ends.y2);
     }
 
-    /** Curve value in PARAMETER units (dB for volume, -1..+1 for pan). */
-    inline float valueAt (const std::vector<automation::Point>& points,
-                          automation::Parameter parameter, double timeSeconds,
-                          float fallbackValue) noexcept
+    inline float curveValueAt (const std::vector<automation::Point>& points,
+                               automation::Parameter parameter, double timeSeconds,
+                               float fallbackCurveValue) noexcept
     {
-        if (points.empty())
+        return curveValueAtCore ((int) points.size(), parameter, timeSeconds,
+                                 fallbackCurveValue,
+                                 [&points] (int i) -> const automation::Point&
+                                 { return points[(size_t) i]; });
+    }
+
+    /** Curve value in PARAMETER units (dB for volume, -1..+1 for pan). The `Core`
+        overload takes a point accessor (used by the lane paint for the drag
+        preview — one preview point instead of copying the whole curve). */
+    template <typename PointAt>
+    inline float valueAtCore (int count, automation::Parameter parameter, double timeSeconds,
+                              float fallbackValue, PointAt pointAt) noexcept
+    {
+        if (count <= 0)
             return fallbackValue;
 
         const auto fallbackCurve = automation::valueToCurveValue (parameter, fallbackValue);
         return automation::curveValueToValue (
-            parameter, curveValueAt (points, parameter, timeSeconds, fallbackCurve));
+            parameter, curveValueAtCore (count, parameter, timeSeconds, fallbackCurve, pointAt));
+    }
+
+    inline float valueAt (const std::vector<automation::Point>& points,
+                          automation::Parameter parameter, double timeSeconds,
+                          float fallbackValue) noexcept
+    {
+        return valueAtCore ((int) points.size(), parameter, timeSeconds, fallbackValue,
+                            [&points] (int i) -> const automation::Point&
+                            { return points[(size_t) i]; });
     }
 
     struct HandlePosition
@@ -238,6 +269,9 @@ namespace rrs::autocurve
         const double y1 = automation::valueToCurveValue (parameter, value1);
         const double y2 = automation::valueToCurveValue (parameter, value2);
         const double c = automation::clampCurve (curve);
+        // Engine `AutomationCurve::getBezierPoint(index)`: control uses curve * 2;
+        // `getBezierEnds(index)` uses the raw curve.
+        const auto controlCurve = juce::jlimit (-1.0, 1.0, c * 2.0);
         std::pair<double, double> handle { (x1 + x2) / 2.0, (y1 + y2) / 2.0 };
 
         if (x1 == x2 || y1 == y2 || c == 0.0)
@@ -246,7 +280,7 @@ namespace rrs::autocurve
         }
         else if (c >= -0.5 && c <= 0.5)
         {
-            const auto bp = bezierPoint (x1, y1, x2, y2, c);
+            const auto bp = bezierPoint (x1, y1, x2, y2, controlCurve);
             const auto x = bezierXFromT (0.5, x1, bp.first, x2);
             const auto y = bezierYFromX (x, x1, y1, bp.first, bp.second, x2, y2);
             handle = { x, y };
@@ -254,7 +288,7 @@ namespace rrs::autocurve
         else if (c > -1.0 && c < 1.0)
         {
             const auto ends = bezierEnds (x1, y1, x2, y2, c);
-            const auto bp = bezierPoint (x1, y1, x2, y2, c);
+            const auto bp = bezierPoint (x1, y1, x2, y2, controlCurve);
             const auto x = bezierXFromT (0.5, ends.x1, bp.first, ends.x2);
             const auto y = bezierYFromX (x, ends.x1, ends.y1, bp.first, bp.second,
                                          ends.x2, ends.y2);

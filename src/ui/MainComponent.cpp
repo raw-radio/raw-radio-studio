@@ -3133,6 +3133,7 @@ namespace rrs
         selectClip (-1, -1);
         clearAutomationSelection();
         cancelAutomationDrag();
+        automationCacheDirty = true;
 
         // C3: the FX window describes the previous session's tracks/plugins.
         fxPanel.setVisible (false);
@@ -3372,6 +3373,11 @@ namespace rrs
     //==============================================================================
     void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     {
+        // M-3: any session change (edit, undo/redo, mode, recipe/scene...) invalidates
+        // the automation-lane cache; the 10 Hz refresh then rebuilds once and goes
+        // back to a near no-op while idle.
+        automationCacheDirty = true;
+
         // Live region scenes: an operator edit (a fader, a send, ...) schedules the
         // debounced auto-save into the active region's scene. Ignored while our own
         // scene apply / a render is in flight.
@@ -3857,6 +3863,31 @@ namespace rrs
                                       == (state.isMaster ? AutomationSelectionLane::master
                                                          : AutomationSelectionLane::track)
                                   && automationSelectedPoint >= 0;
+        const int pointCount = (int) lane.points.size();
+        const bool dragOnPoint = dragHere && automationDragPoint >= 0
+                                 && automationDragPoint < pointCount;
+
+        // Effective point accessor (one preview point while dragging this lane —
+        // the curve is never copied during paint).
+        const auto pointAt = [&] (int index) -> Session::AutomationPoint
+        {
+            auto point = lane.points[(size_t) index];
+
+            if (dragOnPoint && index == automationDragPoint)
+            {
+                if (automationDragKind == AutomationDragKind::point)
+                {
+                    point.timeSeconds = automationDragPreviewTime;
+                    point.value = automationDragPreviewValue;
+                }
+                else if (automationDragKind == AutomationDragKind::shape)
+                {
+                    point.curve = automationDragPreviewCurve;
+                }
+            }
+
+            return point;
+        };
 
         const auto header = autolane::laneHeader (rect);
         const auto layout = automationHeaderLayout (lane);
@@ -4052,31 +4083,6 @@ namespace rrs
             }
         }
 
-        // Effective (preview) point list: a local copy ONLY while dragging this lane.
-        std::vector<Session::AutomationPoint> previewPoints;
-        const std::vector<Session::AutomationPoint>* drawPoints = &lane.points;
-
-        if (dragHere && automationDragPoint >= 0
-            && automationDragPoint < (int) lane.points.size())
-        {
-            previewPoints = lane.points;
-
-            if (automationDragKind == AutomationDragKind::point)
-            {
-                previewPoints[(size_t) automationDragPoint].timeSeconds =
-                    automationDragPreviewTime;
-                previewPoints[(size_t) automationDragPoint].value = automationDragPreviewValue;
-            }
-            else if (automationDragKind == AutomationDragKind::shape)
-            {
-                previewPoints[(size_t) automationDragPoint].curve = automationDragPreviewCurve;
-            }
-
-            drawPoints = &previewPoints;
-        }
-
-        const auto& points = *drawPoints;
-
         // Live pass area (record @18%) from the pass start to the playhead.
         const bool livePass = state.recording && state.passStartSeconds >= 0.0
                               && state.playheadSeconds >= state.passStartSeconds;
@@ -4099,12 +4105,12 @@ namespace rrs
         }
 
         // Curve path (engine-compatible evaluation; flat before first / after last).
-        if (! points.empty())
+        if (pointCount > 0)
         {
             const auto yAt = [&] (double seconds)
             {
-                const auto value = autocurve::valueAt (points, parameter, seconds,
-                                                       points.front().value);
+                const auto value = autocurve::valueAtCore (pointCount, parameter, seconds,
+                                                           pointAt (0).value, pointAt);
                 return autolane::yForValue (parameter, value, band);
             };
 
@@ -4126,21 +4132,36 @@ namespace rrs
 
             const auto tLeft = autolane::timeForX (band.getX(), window, trackLaneArea);
             const auto tRight = autolane::timeForX (band.getRight(), window, trackLaneArea);
-            const auto yFirst = autolane::yForValue (parameter, points.front().value, band);
-            const auto yLast = autolane::yForValue (parameter, points.back().value, band);
-            const auto xFirst = (float) autolane::xForTime (points.front().timeSeconds, window,
+            const auto firstPoint = pointAt (0);
+            const auto lastPoint = pointAt (pointCount - 1);
+            const auto yFirst = autolane::yForValue (parameter, firstPoint.value, band);
+            const auto yLast = autolane::yForValue (parameter, lastPoint.value, band);
+            const auto xFirst = (float) autolane::xForTime (firstPoint.timeSeconds, window,
                                                            trackLaneArea);
-            const auto xLast = (float) autolane::xForTime (points.back().timeSeconds, window,
+            const auto xLast = (float) autolane::xForTime (lastPoint.timeSeconds, window,
                                                           trackLaneArea);
 
-            if (points.size() == 1)
+            if (pointCount == 1)
             {
                 lineTo ((float) band.getX(), yFirst);
                 lineTo ((float) band.getRight(), yFirst);
             }
+            else if (firstPoint.timeSeconds > tRight)
+            {
+                // All points are right of the window: the engine returns the first
+                // value before the first point -> one flat line across the band.
+                lineTo ((float) band.getX(), yFirst);
+                lineTo ((float) band.getRight(), yFirst);
+            }
+            else if (lastPoint.timeSeconds < tLeft)
+            {
+                // All points are left of the window: flat line at the last value.
+                lineTo ((float) band.getX(), yLast);
+                lineTo ((float) band.getRight(), yLast);
+            }
             else
             {
-                if (points.front().timeSeconds >= tLeft)
+                if (firstPoint.timeSeconds >= tLeft)
                 {
                     lineTo ((float) band.getX(), yFirst);
 
@@ -4152,10 +4173,10 @@ namespace rrs
                     lineTo ((float) band.getX(), yAt (tLeft));
                 }
 
-                for (size_t i = 0; i + 1 < points.size(); ++i)
+                for (int i = 0; i + 1 < pointCount; ++i)
                 {
-                    const auto t0 = points[i].timeSeconds;
-                    const auto t1 = points[i + 1].timeSeconds;
+                    const auto t0 = pointAt (i).timeSeconds;
+                    const auto t1 = pointAt (i + 1).timeSeconds;
 
                     if (t1 < tLeft || t0 > tRight)
                         continue;
@@ -4170,15 +4191,15 @@ namespace rrs
                                              - autolane::xForTime (a, window, trackLaneArea));
                     const int samples = juce::jlimit (1, 24, (px + 3) / 4);
 
-                    for (int s = 0; s <= samples; ++s)
+                    for (int sample = 0; sample <= samples; ++sample)
                     {
-                        const auto t = a + (b - a) * (double) s / (double) samples;
+                        const auto t = a + (b - a) * (double) sample / (double) samples;
                         lineTo ((float) autolane::xForTime (t, window, trackLaneArea),
                                 yAt (t));
                     }
                 }
 
-                if (points.back().timeSeconds <= tRight)
+                if (lastPoint.timeSeconds <= tRight)
                 {
                     lineTo (xLast, yLast);
                     lineTo ((float) band.getRight(), yLast);
@@ -4211,17 +4232,17 @@ namespace rrs
         }
 
         // Points.
-        for (int i = 0; i < (int) points.size(); ++i)
+        for (int i = 0; i < pointCount; ++i)
         {
-            const auto px = autolane::pointPixel (points[(size_t) i], parameter, window,
-                                                  trackLaneArea, band);
+            const auto point = pointAt (i);
+            const auto px = autolane::pointPixel (point, parameter, window, trackLaneArea, band);
             const bool selected = selectedHere && automationSelectedPoint == i;
             const bool hovered = hoverHere && automationHoverPoint == i
                                  && automationDragKind == AutomationDragKind::none;
             const float radius = selected ? (float) autolane::selectedPointRadius
                                           : (hovered ? autolane::pointHoverRadius
                                                      : (float) autolane::pointMarkerRadius);
-            const bool inPass = livePass && points[(size_t) i].timeSeconds >= state.passStartSeconds;
+            const bool inPass = livePass && point.timeSeconds >= state.passStartSeconds;
             const auto fill = inPass ? brand::record : brand::accent;
 
             g.setColour (fill);
@@ -4238,10 +4259,10 @@ namespace rrs
 
         // Shape handle (only for the selected point with a right neighbour).
         if (selectedHere && automationSelectedPoint >= 0
-            && automationSelectedPoint + 1 < (int) points.size())
+            && automationSelectedPoint + 1 < pointCount)
         {
-            const auto& p1 = points[(size_t) automationSelectedPoint];
-            const auto& p2 = points[(size_t) (automationSelectedPoint + 1)];
+            const auto p1 = pointAt (automationSelectedPoint);
+            const auto p2 = pointAt (automationSelectedPoint + 1);
             const auto handle = autocurve::shapeHandleFor (parameter, p1.timeSeconds, p1.value,
                                                            p2.timeSeconds, p2.value, p1.curve);
 
@@ -4266,7 +4287,7 @@ namespace rrs
         }
 
         // Marker of the current value at the playhead (while playing).
-        if (state.playing && ! points.empty())
+        if (state.playing && pointCount > 0)
         {
             const auto x = (float) autolane::xForTime (state.playheadSeconds, window,
                                                        trackLaneArea);
@@ -4275,8 +4296,8 @@ namespace rrs
             {
                 const auto y = autolane::yForValue (
                     parameter,
-                    autocurve::valueAt (points, parameter, state.playheadSeconds,
-                                        points.front().value),
+                    autocurve::valueAtCore (pointCount, parameter, state.playheadSeconds,
+                                            pointAt (0).value, pointAt),
                     band);
                 g.setColour (brand::textPrimary.withAlpha (0.6f));
                 g.drawEllipse (x - 2.5f, y - 2.5f, 5.0f, 5.0f, 1.0f);
@@ -4330,7 +4351,7 @@ namespace rrs
             g.setFont (brand::uiRegular (11.0f));
             g.drawText (tr (TextKey::Fx_BusyText), band, juce::Justification::centred, true);
         }
-        else if (lane.points.empty())
+        else if (pointCount == 0)
         {
             g.setColour (brand::textTertiary);
             g.setFont (brand::uiRegular (11.0f));
@@ -5122,10 +5143,87 @@ namespace rrs
     {
         const auto params = automationStackParams();
         const int numTracks = params.numTracks;
+        const bool trackVisible = showsTrackLane (params) && selectedTrackIndex >= 0
+                                  && selectedTrackIndex < numTracks
+                                  && ! automationLaneRect.isEmpty();
+        const bool masterVisible = automationMasterLaneOpen && ! masterLaneRect.isEmpty();
+
+        if (! trackVisible && ! masterVisible)
+        {
+            if (! trackLaneCache.rect.isEmpty() || ! masterLaneCache.rect.isEmpty()
+                || ! trackLaneCache.points.empty() || ! masterLaneCache.points.empty()
+                || automationSelectionLane != AutomationSelectionLane::none)
+            {
+                trackLaneCache = AutomationLaneCache {};
+                masterLaneCache = AutomationLaneCache {};
+                clearAutomationSelection();
+            }
+
+            automationCacheKey = AutomationCacheKey {};
+            automationCacheKey.sessionSerial = session.getSessionSerial();
+            automationCacheKey.numTracks = numTracks;
+            automationCacheKey.selectedTrack = selectedTrackIndex;
+            automationCacheKey.param = (int) automationParam;
+            automationCacheKey.masterParam = (int) automationMasterParam;
+            automationCacheKey.trackLaneOpen = automationLaneOpen;
+            automationCacheKey.masterLaneOpen = automationMasterLaneOpen;
+            automationCacheDirty = false;
+            return;
+        }
+
         const bool busy = anyExportBusy();
         const bool playing = session.isPlaying();
-        const double playhead = session.getPositionSeconds();
         const bool writeActive = session.isAutomationWriteActive();
+        const int serial = session.getSessionSerial();
+
+        AutomationCacheKey key;
+        key.sessionSerial = serial;
+        key.numTracks = numTracks;
+        key.selectedTrack = selectedTrackIndex;
+        key.param = (int) automationParam;
+        key.masterParam = (int) automationMasterParam;
+        key.trackLaneOpen = automationLaneOpen;
+        key.masterLaneOpen = automationMasterLaneOpen;
+        key.busy = busy;
+        key.playing = playing;
+        key.writeActive = writeActive;
+        key.trackVisible = trackVisible;
+        key.masterVisible = masterVisible;
+
+        const bool sameKey = key.sessionSerial == automationCacheKey.sessionSerial
+                             && key.numTracks == automationCacheKey.numTracks
+                             && key.selectedTrack == automationCacheKey.selectedTrack
+                             && key.param == automationCacheKey.param
+                             && key.masterParam == automationCacheKey.masterParam
+                             && key.trackLaneOpen == automationCacheKey.trackLaneOpen
+                             && key.masterLaneOpen == automationCacheKey.masterLaneOpen
+                             && key.busy == automationCacheKey.busy
+                             && key.playing == automationCacheKey.playing
+                             && key.writeActive == automationCacheKey.writeActive
+                             && key.trackVisible == automationCacheKey.trackVisible
+                             && key.masterVisible == automationCacheKey.masterVisible;
+
+        // Geometry-only update (scroll / resize): no Session reads at all.
+        const auto applyGeometry = [&] (AutomationLaneCache& cache, bool visible,
+                                        const juce::Rectangle<int>& rect)
+        {
+            if (! visible || rect.isEmpty())
+                return;
+
+            cache.rect = rect;
+            cache.curveBand = autolane::curveBandFor (rect);
+        };
+
+        if (sameKey && ! automationCacheDirty)
+        {
+            // Idle 10 Hz tick: nothing changed — skip getLinkGroups, point copies
+            // and font measurements completely.
+            applyGeometry (trackLaneCache, trackVisible, automationLaneRect);
+            applyGeometry (masterLaneCache, masterVisible, masterLaneRect);
+            return;
+        }
+
+        const double playhead = session.getPositionSeconds();
         const double passStart = session.getAutomationPassStartSeconds();
 
         const auto findLinkGroup = [this] (int trackIndex)
@@ -5182,7 +5280,8 @@ namespace rrs
                 {
                     // UX §2.1/§2.2: a linked-pair member's lane shows the PAIR curve.
                     // The pair has no separate engine mode / write-on-move yet
-                    // (FR-MX-4 follow-up): mode selector disabled, no live recording.
+                    // (FR-MX-4 follow-up): mode selector disabled (M-6), no live
+                    // recording. The user's track mode is NOT shown as the pair mode.
                     cache.state.isPair = true;
                     cache.state.groupIndex = group;
                     cache.state.mode = Session::AutomationMode::read;
@@ -5212,12 +5311,7 @@ namespace rrs
             cache.headerMetrics = automationHeaderMetrics (cache);
         };
 
-        const bool trackVisible = showsTrackLane (params) && selectedTrackIndex >= 0
-                                  && selectedTrackIndex < numTracks
-                                  && ! automationLaneRect.isEmpty();
         fill (trackLaneCache, false, trackVisible, automationLaneRect);
-
-        const bool masterVisible = automationMasterLaneOpen && ! masterLaneRect.isEmpty();
         fill (masterLaneCache, true, masterVisible, masterLaneRect);
 
         // Drop a selection that no longer points at a live point (session change,
@@ -5238,6 +5332,9 @@ namespace rrs
         if (automationSelectionLane == AutomationSelectionLane::master
             && ! selectionValid (masterLaneCache, AutomationSelectionLane::master))
             clearAutomationSelection();
+
+        automationCacheKey = key;
+        automationCacheDirty = false;
     }
 
     void MainComponent::refreshAutomationLiveState()
@@ -5245,15 +5342,21 @@ namespace rrs
         if (anyExportBusy() || (trackLaneCache.rect.isEmpty() && masterLaneCache.rect.isEmpty()))
             return;
 
-        if (! (session.isPlaying() || session.isAutomationWriteActive()
-               || session.isRecording() || trackLaneCache.state.recording
-               || masterLaneCache.state.recording))
-            return;
-
         const bool playing = session.isPlaying();
-        const double playhead = session.getPositionSeconds();
         const bool writeActive = session.isAutomationWriteActive();
+        const bool sessionRecording = session.isRecording();
+        const bool cachedRecording = trackLaneCache.state.recording
+                                     || masterLaneCache.state.recording;
+
+        if (! playing && ! writeActive && ! sessionRecording && ! cachedRecording)
+        {
+            automationLivePollerActive = false;
+            return;
+        }
+
+        const double playhead = session.getPositionSeconds();
         const double passStart = session.getAutomationPassStartSeconds();
+        bool anyLaneRecording = false;
 
         auto update = [&] (AutomationLaneCache& cache, bool isMaster)
         {
@@ -5264,6 +5367,15 @@ namespace rrs
             cache.state.playheadSeconds = playhead;
             cache.state.writeActive = writeActive;
             cache.state.passStartSeconds = passStart;
+
+            if (! cache.state.parameterAvailable)
+                return;
+
+            // Points change only while the engine records them (open pass / recording
+            // parameter, 10 Hz flush). In Read playback the curve is static: update
+            // the playhead only — never copy points/mode every tick (M-3).
+            if (! writeActive && ! cache.state.recording)
+                return;
 
             if (isMaster)
             {
@@ -5278,17 +5390,25 @@ namespace rrs
                     cache.state.trackIndex, cache.state.parameter);
             }
 
-            if (! cache.state.parameterAvailable)
-                return;
+            if (cache.state.recording)
+                anyLaneRecording = true;
 
-            // 20–30 Hz poll while the transport plays / a pass records; paint reads
-            // only this cache (no Session reads or point-vector builds in paint).
-            cache.points = session.getAutomationPoints (automationTargetFor (cache));
-            cache.state.hasPoints = ! cache.points.empty();
+            if (writeActive || cache.state.recording)
+            {
+                cache.points = session.getAutomationPoints (automationTargetFor (cache));
+                cache.state.hasPoints = ! cache.points.empty();
+            }
         };
 
         update (trackLaneCache, false);
         update (masterLaneCache, true);
+
+        const bool liveNow = writeActive || anyLaneRecording;
+
+        if (automationLivePollerActive && ! liveNow)
+            automationCacheDirty = true;   // one final refresh after the pass ends
+
+        automationLivePollerActive = liveNow;
 
         if (automationSelectionLane == AutomationSelectionLane::track
             && automationSelectedPoint >= (int) trackLaneCache.points.size())
@@ -5304,14 +5424,54 @@ namespace rrs
         automationSelectedPoint = -1;
     }
 
+    // M-1: undo/redo clear the clip selection, but an open automation lane must keep
+    // its selected track (validated: undoing a removed track can leave the cached
+    // index out of range -> clamp to the last surviving track, or drop the selection
+    // when the session has no tracks at all). pluginBrowser/fxPanel follow exactly as
+    // selectClip does.
+    void MainComponent::preserveTrackSelectionForAutomationLaneAfterUndo()
+    {
+        if (! automationLaneOpen)
+        {
+            selectClip (-1, -1);
+            return;
+        }
+
+        const int trackCount = session.getNumAudioTracks();
+        int track = selectedTrackIndex;
+
+        if (track >= trackCount)
+            track = trackCount - 1;
+
+        if (track < 0 || track >= trackCount)
+        {
+            selectClip (-1, -1);
+            return;
+        }
+
+        selectedTrackIndex = track;
+        selectedClipIndex = -1;
+        pluginBrowser.setTargetTrack (selectedTrackIndex);
+
+        if (fxPanel.isVisible() && session.getEdit() != nullptr
+            && selectedTrackIndex != fxPanel.getTrackIndex())
+        {
+            fxPanel.setTrack (selectedTrackIndex);
+            fxPanel.refresh();
+        }
+
+        clearAutomationSelection();
+        cancelAutomationDrag();
+    }
+
     void MainComponent::updateAutomationHover (juce::Point<int> position)
     {
         if (trackLaneCache.rect.isEmpty() && masterLaneCache.rect.isEmpty()
             && ! automationHoverActive)
             return;
 
-        refreshTimelineWindow();
-
+        // N-2: no refreshTimelineWindow() per mouse-move — hit-tests use the window
+        // refreshed by paint / the 30 Hz timer / mouseDown.
         bool newActive = false;
         bool newMaster = false;
         autolane::HeaderPart newHeader = autolane::HeaderPart::none;
@@ -5553,6 +5713,7 @@ namespace rrs
                                 self->showStatus (tr (TextKey::Auto_ModeStatus,
                                                       { { "mode",
                                                           tr (autolane::modeTextKey (mode)) } }));
+                                self->automationCacheDirty = true;
                                 self->refreshAutomationLaneCaches();
                                 self->syncMixerAutomationLaneState();
                                 self->refreshEditButtons();
@@ -5606,8 +5767,7 @@ namespace rrs
         const bool hasPoints = ! lane.points.empty();
         const bool hasRightNeighbour = pointIndex >= 0
                                        && pointIndex + 1 < (int) lane.points.size();
-        const bool canAddHere = editable && autolane::laneCurveEditable (lane.state)
-                                && pointIndex < 0;
+        const bool canAddHere = editable && pointIndex < 0;
         const bool canClear = editable && hasPoints;
 
         juce::PopupMenu menu;
@@ -5669,6 +5829,7 @@ namespace rrs
                                             self->clearAutomationSelection();
 
                                         self->showStatus (tr (TextKey::Auto_PointDeleted));
+                                        self->automationCacheDirty = true;
                                         self->refreshAutomationLaneCaches();
                                         self->refreshEditButtons();
                                         self->repaint();
@@ -5868,6 +6029,8 @@ namespace rrs
             automationSelectionLane = master ? AutomationSelectionLane::master
                                              : AutomationSelectionLane::track;
             automationSelectedPoint = hitIndex;
+            automationStatusBeforeDrag = statusMessage;
+            automationStatusErrorBeforeDrag = statusIsError;
             automationDragKind = AutomationDragKind::point;
             automationDragMaster = master;
             automationDragPoint = hitIndex;
@@ -5972,7 +6135,7 @@ namespace rrs
         }
     }
 
-    void MainComponent::commitAutomationPointMove()
+    bool MainComponent::commitAutomationPointMove()
     {
         auto& lane = automationLaneForMouse (automationDragMaster);
         const auto target = automationTargetFor (lane);
@@ -5981,17 +6144,18 @@ namespace rrs
         if (session.moveAutomationPoint (target, automationDragPoint, automationDragPreviewTime,
                                          automationDragPreviewValue, error))
         {
+            automationCacheDirty = true;
             refreshAutomationLaneCaches();
             refreshEditButtons();
             repaint();
+            return true;
         }
-        else
-        {
-            showStatus (error, true);
-        }
+
+        showStatus (error, true);
+        return false;
     }
 
-    void MainComponent::commitAutomationShapeDrag()
+    bool MainComponent::commitAutomationShapeDrag()
     {
         auto& lane = automationLaneForMouse (automationDragMaster);
         const auto target = automationTargetFor (lane);
@@ -6000,14 +6164,15 @@ namespace rrs
         if (session.setAutomationPointCurve (target, automationDragPoint,
                                              automationDragPreviewCurve, error))
         {
+            automationCacheDirty = true;
             refreshAutomationLaneCaches();
             refreshEditButtons();
             repaint();
+            return true;
         }
-        else
-        {
-            showStatus (error, true);
-        }
+
+        showStatus (error, true);
+        return false;
     }
 
     void MainComponent::handleAutomationLaneMouseUp()
@@ -6029,9 +6194,15 @@ namespace rrs
         if (moved)
         {
             if (kind == AutomationDragKind::point)
-                commitAutomationPointMove();
+            {
+                if (commitAutomationPointMove())
+                    // M-7: the drag readout is not sticky — restore the status line.
+                    showStatus (automationStatusBeforeDrag, automationStatusErrorBeforeDrag);
+            }
             else if (kind == AutomationDragKind::shape)
+            {
                 commitAutomationShapeDrag();
+            }
         }
 
         automationDragPoint = -1;
@@ -6149,6 +6320,7 @@ namespace rrs
                                          : AutomationSelectionLane::track;
         automationSelectedPoint = newIndex;
         showStatus (tr (TextKey::Auto_PointAdded));
+        automationCacheDirty = true;
         refreshAutomationLaneCaches();
         refreshEditButtons();
         repaint();
@@ -6176,6 +6348,7 @@ namespace rrs
         {
             clearAutomationSelection();
             showStatus (tr (TextKey::Auto_CurveCleared));
+            automationCacheDirty = true;
             refreshAutomationLaneCaches();
             refreshEditButtons();
             repaint();
@@ -6210,6 +6383,7 @@ namespace rrs
 
         if (session.setAutomationPointCurve (target, pointIndex, 0.0f, error, true))
         {
+            automationCacheDirty = true;
             refreshAutomationLaneCaches();
             refreshEditButtons();
             repaint();
@@ -6257,6 +6431,7 @@ namespace rrs
         {
             clearAutomationSelection();
             showStatus (tr (TextKey::Auto_PointDeleted));
+            automationCacheDirty = true;
             refreshAutomationLaneCaches();
             refreshEditButtons();
             repaint();
@@ -6625,14 +6800,18 @@ namespace rrs
         const auto layout = automationHeaderLayout (lane);
         const auto part = autolane::headerPartAt (layout, position);
 
+        // N-2: no tooltips on disabled / orphan controls.
         if (part == autolane::HeaderPart::close)
-            return tr (TextKey::Auto_LaneCloseTip);
+            return autolane::laneCloseEnabled (lane.state) ? tr (TextKey::Auto_LaneCloseTip)
+                                                           : juce::String();
 
         if (part == autolane::HeaderPart::mode)
-            return tr (TextKey::Auto_ModeTip);
+            return autolane::laneModeEnabled (lane.state) ? tr (TextKey::Auto_ModeTip)
+                                                          : juce::String();
 
         if (part == autolane::HeaderPart::snap)
-            return tr (TextKey::Auto_SnapTip);
+            return autolane::laneSnapEnabled (lane.state) ? tr (TextKey::Auto_SnapTip)
+                                                          : juce::String();
 
         if (part != autolane::HeaderPart::none || ! lane.curveBand.contains (position))
             return {};
@@ -7662,7 +7841,12 @@ namespace rrs
         if (code == juce::KeyPress::escapeKey
             && automationDragKind != AutomationDragKind::none)
         {
+            const bool wasPointDrag = automationDragKind == AutomationDragKind::point;
             cancelAutomationDrag();
+
+            if (wasPointDrag)
+                showStatus (automationStatusBeforeDrag, automationStatusErrorBeforeDrag);
+
             return true;
         }
 
@@ -8792,17 +8976,8 @@ namespace rrs
 
         showStatus (tr (TextKey::Main_UndoDone));
 
-        if (automationLaneOpen && selectedTrackIndex >= 0)
-        {
-            selectedClipIndex = -1;
-            clearAutomationSelection();
-            cancelAutomationDrag();
-        }
-        else
-        {
-            selectClip (-1, -1);
-        }
-
+        automationCacheDirty = true;
+        preserveTrackSelectionForAutomationLaneAfterUndo();
         refreshTransportUi();
         return true;
     }
@@ -8825,17 +9000,8 @@ namespace rrs
 
         showStatus (tr (TextKey::Main_RedoDone));
 
-        if (automationLaneOpen && selectedTrackIndex >= 0)
-        {
-            selectedClipIndex = -1;
-            clearAutomationSelection();
-            cancelAutomationDrag();
-        }
-        else
-        {
-            selectClip (-1, -1);
-        }
-
+        automationCacheDirty = true;
+        preserveTrackSelectionForAutomationLaneAfterUndo();
         refreshTransportUi();
         return true;
     }

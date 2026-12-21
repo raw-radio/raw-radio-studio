@@ -70,4 +70,62 @@ namespace rrs::mixer_layout
         faderTravelExtents (fader, top, bottom);
         return juce::jlimit (0.0f, 1.0f, (bottom - y) / juce::jmax (1.0f, bottom - top));
     }
+
+    // --- P2-1d: track FX row with the AUTO/WR automation badge -------------------
+    //
+    // The badge sits LEFT of the existing `B` (bypass) and `FX` chips in the 14 px
+    // fxRow. M2: the P3-2 controls keep their minimum allocated widths (`B` >= 12,
+    // `FX` >= 14) on narrow strips; when the row cannot also fit a usable badge
+    // (>= 16 px) the badge is omitted (compact strip: empty rect = not drawn/clicked).
+    // The caller applies `.reduced(1,1)` to the returned rectangles for both paint
+    // and hit-testing, so the click zones match what is drawn.
+    inline constexpr int fxRowHeight = 14;
+    inline constexpr int fxRowGap = 2;
+    inline constexpr int autoBadgeMinWidth = 16;
+    inline constexpr int autoBadgePreferredMinWidth = 24;
+    inline constexpr int autoBadgeMaxWidth = 34;
+    inline constexpr int bypassMinWidth = 12;
+    inline constexpr int fxMinWidth = 14;
+
+    struct TrackFxRowLayout
+    {
+        juce::Rectangle<int> autoBadge;   ///< empty when the strip is too narrow
+        juce::Rectangle<int> bypass;
+        juce::Rectangle<int> fx;
+        int autoWidth = 0;      ///< allocated width before the 1 px inset (0 = hidden)
+        int bypassWidth = 0;
+        int fxWidth = 0;
+    };
+
+    inline TrackFxRowLayout layoutTrackFxRow (juce::Rectangle<int> row) noexcept
+    {
+        TrackFxRowLayout out;
+        auto remaining = row;
+
+        int autoWidth = juce::jlimit (autoBadgePreferredMinWidth, autoBadgeMaxWidth,
+                                      remaining.getWidth() / 3);
+        const int reserve = fxRowGap + bypassMinWidth + fxRowGap + fxMinWidth;
+        autoWidth = juce::jmin (autoWidth, remaining.getWidth() - reserve);
+
+        if (autoWidth >= autoBadgeMinWidth)
+        {
+            out.autoWidth = autoWidth;
+            out.autoBadge = remaining.removeFromLeft (autoWidth).reduced (1, 1);
+            remaining.removeFromLeft (fxRowGap);
+        }
+        else
+        {
+            autoWidth = 0;
+        }
+
+        const int bypassDesired = juce::jlimit (bypassMinWidth, 18, remaining.getWidth() / 3);
+        const int bypassWidth = juce::jmin (
+            bypassDesired, juce::jmax (0, remaining.getWidth() - fxRowGap - fxMinWidth));
+        out.bypassWidth = bypassWidth;
+        out.bypass = remaining.removeFromRight (bypassWidth).reduced (1, 1);
+        remaining.removeFromRight (fxRowGap);
+        out.fxWidth = remaining.getWidth();
+        out.fx = remaining.reduced (1, 1);
+        return out;
+    }
 }

@@ -344,8 +344,8 @@ namespace rrs
         void handleAutomationLaneMouseUp();
         void handleAutomationLaneDoubleClick (const juce::MouseEvent&);
         void cancelAutomationDrag();
-        void commitAutomationPointMove();
-        void commitAutomationShapeDrag();
+        bool commitAutomationPointMove();
+        bool commitAutomationShapeDrag();
         bool deleteSelectedAutomationPoint();
         void addAutomationPointAt (bool master, double rawTimeSeconds, float value,
                                    bool snapBypass = false);
@@ -353,6 +353,7 @@ namespace rrs
         void setAutomationPointCurveLinear (bool master, int pointIndex);
         void showAutomationRecordingLockStatus();
         void clearAutomationSelection();
+        void preserveTrackSelectionForAutomationLaneAfterUndo();
         void updateAutomationHover (juce::Point<int> position);
         void syncMixerAutomationLaneState();
         void paintAutomationLane (juce::Graphics&, const AutomationLaneCache&,
@@ -759,6 +760,28 @@ namespace rrs
         juce::Rectangle<int> masterLaneRect;
         std::vector<autolane::Row> automationStackRows;
 
+        /** M-3: cheap cache key for the 10 Hz refresh (idle = near no-op: no
+            getLinkGroups / point copies / font measurements when nothing changed). */
+        struct AutomationCacheKey
+        {
+            int sessionSerial = -1;
+            int numTracks = -1;
+            int selectedTrack = -2;
+            int param = -1;
+            int masterParam = -1;
+            bool trackLaneOpen = false;
+            bool masterLaneOpen = false;
+            bool busy = false;
+            bool playing = false;
+            bool writeActive = false;
+            bool trackVisible = false;
+            bool masterVisible = false;
+        };
+
+        AutomationCacheKey automationCacheKey;
+        bool automationCacheDirty = true;
+        bool automationLivePollerActive = false;
+
         enum class AutomationSelectionLane { none, track, master };
         AutomationSelectionLane automationSelectionLane = AutomationSelectionLane::none;
         int automationSelectedPoint = -1;
@@ -776,6 +799,8 @@ namespace rrs
         float automationDragPreviewValue = 0.0f;
         float automationDragPreviewCurve = 0.0f;
         juce::int64 lastAutomationRecordingLockMs = 0;
+        juce::String automationStatusBeforeDrag;
+        bool automationStatusErrorBeforeDrag = false;
 
         bool automationHoverActive = false;
         bool automationHoverMaster = false;

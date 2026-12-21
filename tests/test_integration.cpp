@@ -32636,6 +32636,29 @@ TEST_CASE ("automation: lane point edits are one undo step each through the lane
         CHECK_FALSE (session.setAutomationPointCurve (trackTarget, 10, 0.0f, error));
     }
 
+    // --- M-2: same values = NO-OP (no undo step, no save) --------------------------
+    {
+        const auto current = session.getAutomationPoints (trackTarget);
+        REQUIRE (current.size() == 3);
+        const auto saveBefore = session.getSaveInvocationCountForTest();
+        const auto undoBefore = session.getUndoDescription();
+
+        REQUIRE (session.moveAutomationPoint (trackTarget, 1, current[1].timeSeconds,
+                                              current[1].value, error));
+        CHECK (session.getSaveInvocationCountForTest() == saveBefore);
+        CHECK (session.getUndoDescription() == undoBefore);
+
+        REQUIRE (session.setAutomationPointCurve (trackTarget, 0, current[0].curve, error));
+        CHECK (session.getSaveInvocationCountForTest() == saveBefore);
+        CHECK (session.getUndoDescription() == undoBefore);
+
+        const auto after = session.getAutomationPoints (trackTarget);
+        REQUIRE (after.size() == current.size());
+        CHECK (after[1].timeSeconds == doctest::Approx (current[1].timeSeconds));
+        CHECK (after[1].value == doctest::Approx (current[1].value).epsilon (0.001));
+        CHECK (after[0].curve == doctest::Approx (current[0].curve));
+    }
+
     // --- DELETE POINT (last -> empty curve; one undo step each) --------------------
     {
         lanePoints = session.getAutomationPoints (trackTarget);
@@ -32875,4 +32898,74 @@ TEST_CASE ("automation: write pass exposes its start time and lane curve points 
     rig.pump (3);
     CHECK(session.getAutomationPassStartSeconds() < 0.0);
     session.close();
+}
+
+
+// P2-1d (M1): the pure curve maths matches the engine's AutomationCurve for every
+// curve family (-1..+1): getValueAt (control point = jlimit(-1,1,curve*2), ends =
+// raw curve) and getBezierHandle.
+TEST_CASE ("automation: lane curve math matches the engine bezier for every curve shape (P2-1d)")
+{
+    auto dir = scratchDirectory ("automation-bezier-parity");
+    const auto editFile = dir.getChildFile ("BezierParity.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+
+    const std::vector<Session::AutomationPoint> base { { 0.0, -12.0f, 0.0f },
+                                                       { 2.0, 0.0f, 0.0f } };
+
+    for (const float curveShape : { -1.0f, -0.75f, -0.5f, -0.25f, 0.25f, 0.5f, 0.75f, 1.0f })
+    {
+        auto points = base;
+        points[0].curve = curveShape;
+        REQUIRE (session.setTrackAutomation (track, Session::AutomationParameter::Volume,
+                                             points, error, /*persist*/ false));
+        INFO (error.toStdString());
+
+        auto* volume = session.getTrack (track)->getVolumePlugin();
+        REQUIRE (volume != nullptr);
+        auto& engineCurve = volume->volParam->getCurve();
+        REQUIRE (engineCurve.getNumPoints() == 2);
+
+        for (const double t : { 0.5, 1.0, 1.5 })
+        {
+            const auto engineCurveValue = engineCurve.getValueAt (
+                te::TimePosition::fromSeconds (t), 0.0f);
+            const auto engineDb = automation::curveValueToValue (
+                automation::Parameter::Volume, engineCurveValue);
+            const auto pureDb = autocurve::valueAt (points, automation::Parameter::Volume, t,
+                                                    -12.0f);
+            INFO ("curve " << curveShape << " t " << t << " engine " << engineDb
+                           << " pure " << pureDb);
+            CHECK (std::abs (pureDb - engineDb) <= 0.01f);
+        }
+
+        const auto engineHandle = engineCurve.getBezierHandle (0);
+        const auto engineHandleTime = te::toTime (engineHandle.time, edit->tempoSequence)
+                                          .inSeconds();
+        const auto engineHandleDb = automation::curveValueToValue (
+            automation::Parameter::Volume, engineHandle.value);
+
+        const auto pureHandle = autocurve::shapeHandle (points,
+                                                        automation::Parameter::Volume, 0);
+        REQUIRE (pureHandle.valid);
+        INFO ("curve " << curveShape << " handle engine t " << engineHandleTime
+                       << " v " << engineHandleDb << " pure t " << pureHandle.timeSeconds
+                       << " v " << pureHandle.value);
+        CHECK (pureHandle.timeSeconds == doctest::Approx (engineHandleTime).epsilon (0.002));
+        CHECK (std::abs (pureHandle.value - engineHandleDb) <= 0.05f);
+    }
+
+    session.close();
+    dir.deleteRecursively();
 }

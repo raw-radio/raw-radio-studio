@@ -44,13 +44,6 @@ namespace rrs::autosnap
         return 0.0;
     }
 
-    /** True when `grid` is one of the four persisted values. */
-    inline bool isValidGrid (Grid grid) noexcept
-    {
-        return grid == Grid::off || grid == Grid::tenth || grid == Grid::quarter
-               || grid == Grid::second;
-    }
-
     /** Persisted text: `off` / `0.1` / `0.25` / `1` (UX §1.4). */
     inline const char* gridSettingName (Grid grid) noexcept
     {
