@@ -33612,6 +33612,16 @@ TEST_CASE ("automation: builtin plugin parameters list, edit, undo, persist and 
     relocatedSession.close();
     relocated.deleteRecursively();
 
+    // Do not let a ReferenceCountedObjectPtr<AutomatableParameter> outlive the
+    // Edit: TrackList frees the parameters in close() (the ASan gate caught a
+    // heap-use-after-free in the local ptr destructor at test exit).
+    engineMixParam.reset();
+    engineOutputGain.reset();
+    returnParam.reset();
+    engineDelay = nullptr;
+    engineCompressor = nullptr;
+    engineLowpass = nullptr;
+
     session.close();
     dir.deleteRecursively();
 }
@@ -33795,6 +33805,8 @@ TEST_CASE ("automation: external plugin parameters list, edit, state, guard and 
                                                    { { 0.0, 0.75f, 0.0f }, { 1.0, 0.6f, -0.25f } },
                                                    error));
     REQUIRE (session.save());
+    external = nullptr;
+    instance = nullptr;
     session.close();
 
     Session reopened (audio);
@@ -33819,6 +33831,7 @@ TEST_CASE ("automation: external plugin parameters list, edit, state, guard and 
     auto* reopenedExternal = findExternalPluginForTest (reopened, audioTrack, false, 0);
     REQUIRE (reopenedExternal != nullptr);
     CHECK (reopenedExternal->getAudioPluginInstance() != nullptr);
+    reopenedExternal = nullptr;
     reopened.close();
 
     pm.createPluginInstance = previousFactory;
