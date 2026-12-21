@@ -33568,6 +33568,17 @@ TEST_CASE ("automation: builtin plugin parameters list, edit, undo, persist and 
                                                    { { 0.0, 0.4f, 0.0f }, { 2.0, 0.6f, 0.25f } },
                                                    error));
     REQUIRE (session.save());
+
+    // Release every ReferenceCountedObjectPtr<AutomatableParameter> and borrowed
+    // plugin pointer BEFORE the FIRST close(): TrackList frees the parameters in
+    // session.close() (ASan gate: UAF if a local ptr/raw is touched/reset after it).
+    engineMixParam.reset();
+    engineOutputGain.reset();
+    returnParam.reset();
+    engineDelay = nullptr;
+    engineCompressor = nullptr;
+    engineLowpass = nullptr;
+
     session.close();
 
     Session reopened (audio);
@@ -33611,16 +33622,6 @@ TEST_CASE ("automation: builtin plugin parameters list, edit, undo, persist and 
     CHECK (relocatedSession.getPluginParameterAutomation (masterGain).size() == 2);
     relocatedSession.close();
     relocated.deleteRecursively();
-
-    // Do not let a ReferenceCountedObjectPtr<AutomatableParameter> outlive the
-    // Edit: TrackList frees the parameters in close() (the ASan gate caught a
-    // heap-use-after-free in the local ptr destructor at test exit).
-    engineMixParam.reset();
-    engineOutputGain.reset();
-    returnParam.reset();
-    engineDelay = nullptr;
-    engineCompressor = nullptr;
-    engineLowpass = nullptr;
 
     session.close();
     dir.deleteRecursively();
