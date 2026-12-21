@@ -18,7 +18,7 @@
 |---|---|---|
 | **P2-1a** | ядро/Session API: track volume + pan, master volume/pan, одна кривая linked-pair, конвертер, master mute wins, orphan-скан, static setter guards, undo/redo fix | **доставлено merge `f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). Режимы, write-on-move и точечный CRUD в 1a **не входят**; в установленную сборку `5bec73a` 1a пока не входит — install нового билда pending decision / после P2-1d UI |
 | **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); в установленную `5bec73a` не входит — install нового pending decision / после P2-1d UI |
-| **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция, punch-out, read-trim | **pending** (после 1c/мержа) |
+| **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция `Automation pass`, punch-out, read-trim/offset-жесты, `isRecording` guard, pair refusal, 4 ключа `Auto_*` | **доставлено merge `1fdc21e`** (ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*` 20/20 (737)); live-область/селекторы в лейне — 1d; в установленную `5bec73a` не входит |
 | **P2-1d** | лейн UI (заголовок, точки, Безье, snap, zoom, бейдж `AUTO`, i18n-ключи `Auto_*` — сейчас проектируемые, в коде нет) | **pending** (после 1b) |
 | **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (после 1b/1d; 1a-часть проверяется на ветке/после мержа) |
 
@@ -246,6 +246,63 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
       `automation: undo and redo keep the full stack when the explicit value differs (P2-1a)`);
       добавление/перемещение/изгиб/удаление точки через лейн — после 1d (пакет `[1b]`/`[1d]`).
 
+## 3b. P2-1b: режимы и write-on-move — **доставлено merge `1fdc21e`**
+
+**Статус:** **доставлено merge `1fdc21e`** (`merge: P2-1b automation modes and write-on-move`;
+ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью
+`approve with comments` на `5e77759` — M1/M2 закрыты; гейт 2 на `5e77759`: Release 12/12
+`371.60 s` + ASan 12/12 `421.95 s`). В установленной сборке `5bec73a` P2-1b пока нет (install
+нового — pending decision / после P2-1d UI); UI-лейна
+и селекторов режимов ещё нет (1d) — режимы/write-on-move проверяются автотестами ветки и, после
+мержа/сборки, микшером (drag/колесо в не-`read` режиме; режим меняется через Session API/тесты, не
+из лейна). Пометки `[1c]` в §3 выше относятся к write-on-move по исходной разбивке UX-спеки —
+это нынешний **1b**.
+
+- [ ] `[1b]` **Режимы (per-track):** `get/setAutomationMode` (трек), `get/setMasterAutomationMode`
+      (мастер); default `read`; значение сохраняется в `.tracktionedit` и восстанавливается при
+      reopen; `persist=false` не пишет; равное значение — no-op; смена режима — одна undo
+      `Automation mode`; смена режима **не удаляет** точки кривой; смена режима во время пасса
+      отклоняется; на open Session включает чтение/запись автоматизации (чужой Edit с
+      `automationRead=false` не отключает чтение).
+- [ ] `[1b]` **Write-on-move (touch/write):** при play в режиме `Touch`/`Write` потяните фейдер
+      трека → точки пишутся движком (`parameterChangeGestureBegin/End` + `setParameter`, flush
+      10 Гц); один пасс (press→release) = **одна** undo-транзакция `Automation pass`; `Cmd/Ctrl+Z`
+      убирает **весь** проезд; пустой пасс (без движения) не оставляет undo/save; `persist=false`
+      не пишет; `Write` с кривой — запись со старта, punch-out на отпускании (движок переводит
+      трек в `Latch`); `Write` без кривой — с первого движения.
+- [ ] `[1b]` **Latch:** запись идёт до Stop (закрытие пасса в `stop()`/`pause()` и 10 Гц
+      таймере); `Write → Latch` для мастера — **только если мастер реально писал**
+      (`masterPunchedIn`); иначе режим не меняется, пустой пасс не dirty.
+- [ ] `[1b]` **Read не пишет:** в `Read` при play фейдер/пан без кривой — статическое значение,
+      точки не появляются; `Read + кривая` — track volume: прежний trim-сдвиг кривой; track pan /
+      master volume/pan — обобщённый offset-жест (`beginAutomationOffsetGesture`/`offsetAutomation`/
+      `endAutomationOffsetGesture`), одна undo `Offset <scope> <param> automation`, один save на
+      drag, относительный от точки нажатия; legacy `begin/endTrackVolumeAutomationGesture` —
+      обёртки.
+- [ ] `[1b]` **Вне playback / запись тейка:** при `Stop` или `isRecording()` (концертный/студийный
+      тейк) write API отказ, `writingAutomation` суспендится/восстанавливается; фейдер/пан работают
+      как static setter (+ подсказка `Auto_NotPlayingHint`).
+- [ ] `[1b]` **Pair refusal:** write-on-move и offset через трек для участника linked-pair
+      отклоняются (`Track belongs to a linked pair; use the pair automation API.`); legacy
+      `offsetTrackVolumeAutomation` не тронут (1a-совместимость); pair-стрип/режим пары — FR-MX-4
+      (1d/позже).
+- [ ] `[1b]` **Микшер / WR-бейдж:** drag/колесо фейдера/пана трека/мастера: `playing && mode !=
+      read` → write-gesture; `read + curve` → trim/offset; без playback/`isRecording` → static
+      setter (+hint); double-click в write-режиме идёт через жест; WR-бейдж `Auto_BadgeWrite`
+      (`WR`/`ЗАП`) на стрипе; Stop во время drag — уже закрытый пасс = успех (без ложного
+      `Auto_WriteFailed`); ключи `Auto_PassRecorded`/`Auto_WriteFailed`; master
+      mute/limiter/ceiling/send/trim/pan не задеты.
+- [ ] `[1b]` **Офлайн-рендер:** `restoreTransportAfterOfflineRender` открывает пасс до
+      `transport.play` (guard в `Session::play()`); undo/redo/close/createOrOpenEdit сбрасывают
+      пасс; после пасса `refreshAutomationAfterUndoRedo`; вызовы update вне пасса/после stop
+      безопасны.
+- [ ] `[1b]` **Follow-ups (не блокеры):** pair write/offset + pair-стрип (FR-MX-4, 1d/далее);
+      offset-жест pan/мастера относительный от точки нажатия (без jump-to-click; трек volume —
+      старый jump-trim); playback в обход `Session::play()` может начать Write punch-in вне пасса
+      (документировано в `Session.h`); GUI-визуал WR/live-области — 1d; авто-тесты pair-режима/
+      стрипа — 1d; M1/M2 nit'ы (`punchesOutOnGestureEnd`/`modeAfterGesturePunchOut` test-only;
+      double-click в write-режиме обрабатывает результат).
+
 ## 4. P2-1a/1d: persistence, reopen, relocation, orphan curve
 
 - [ ] `[1a]` **Кривые только в `.tracktionedit`:** после создания кривых на треке, мастере и
@@ -381,6 +438,16 @@ and master curves change the render (measured >= 1 dB RMS)`; Mac fast-set 3/3, `
 --i18n` OK, `add_test = 12`. **Gate 2 on `b8fd611`:** Release **12/12** (`361.49 s`), ASan **12/12** (`413.34 s`)
 on 105 (gate on `8e5cad0` before the fix: Release 12/12 `359.71 s` + ASan 12/12 `410.05 s` — not
 canonical).
+
+**Факт P2-1b (`5e77759`, ветка `feat/p2-1b-modes-write`, доставлено `1fdc21e`; автор `[прогон]`):** unit
+**233 / 84 450** (`automation modes:*`, `ui text: automation write*`); integration `automation:*`
+**20/20 (737 assertions)**, регресс **47/47 (2 454) / 13/13 (553)**; покрыто: режимы/reopen/
+persist/undo, force read/write flags, touch/write pass + одна undo + undo всего пасса + redo,
+`write→latch` (трек/мастер), latch до stop, read не пишет, offset pan/master одна undo,
+`persist=false`, `isRecording` guard, pair refusal write/offset, M1/M2 регрессы, offline render
+resume, второй undo, update вне пасса/stop. Mac fast-set 3/3, `--i18n` OK, `add_test = 12`. Гейт
+**Гейт 2 на `5e77759`:** Release **12/12** (`371.60 s`), ASan **12/12** (`421.95 s`) на 105
+(на `110f773` до фикса: Release `366.91 s` + ASan `421.01 s` — не канон).
 
 **Факт P2-1c (`85f0e63`, ветка `feat/p2-1c-recipe-v4`, доставлено `08f37c4`; автор `[прогон]`):** unit
 **231 / 84 201** (новый `mix recipe v4` unit — **185 assertions**: parse/write/reject в `<4`/

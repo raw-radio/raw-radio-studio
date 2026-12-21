@@ -6,7 +6,11 @@
 > concert-prep), **FR-MM-17** (стерео-спред/ширина + свои плагины, P5), уточнения NG9/FR-MM-2/
 > FR-MM-15 и **D34**; FR-CAP-28 / FR-MX-9 / FR-MET-1 — **delivered** merge `4f71621` (concert-prep);
 > FR-MM-17 / D34 — backlog P5.
-> **Дата:** 2026-12-21 (обновлено: **P2-1c recipe v4 — доставлено merge `08f37c4`** (ветка
+> **Дата:** 2026-12-21 (обновлено: **P2-1b modes/write-on-move — доставлено merge `1fdc21e`**
+> (ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью
+> `approve with comments` на `5e77759` — M1/M2 закрыты; гейт 2 на `5e77759`: Release 12/12
+> `371.60 s` + ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*` 20/20 (737), регресс
+> 47/47/13/13); §3; ранее: **P2-1c recipe v4 — доставлено merge `08f37c4`** (ветка
 > `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments` —
 > блокеров/мажоров нет, minor follow-ups; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan
 > 12/12 `415.24 s`; локально unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*`
@@ -631,8 +635,8 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
   + ASan `ctest` 12/12) → локальный fast-set → опциональный CI → мерж DCO → docs-обновление
   (`EPIC9_GAPS.md` §5.4y, `HANDOFF*`, `STUDIO_SPEC.md` delivery note/bump, `USAGE*`, `README.md`).
 - **Очередь (2026-12-21):** ~~P2-1a automation core~~ (доставлено `f95bbd2`) → ~~P2-1c рецепт v4~~
-  (доставлено `08f37c4`) → 1b режимы/write-on-move → 1d lane UI → 1e приёмка → P2-2; приёмка
-  установленной сборки `5bec73a`
+  (доставлено `08f37c4`) → ~~P2-1b режимы/write-on-move~~ (доставлено `1fdc21e`) → 1d lane UI →
+  1e приёмка → P2-2; приёмка установленной сборки `5bec73a`
   владельцем — pending → P4 → P5 → P0.5b → пакет R →
   агент; фикс macOS-раннера — после концерта отдельной строкой; кандидаты на доп. очистку
   (`concert-19-12-2026`, `lissa-day-041226`, `rap-*`) — по решению владельца.
@@ -641,7 +645,19 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 
 ## 3. Пакет P2 — автоматизация (базовый план)
 
-> **Статус (2026-12-21): P2-1c recipe v4 — доставлено merge `08f37c4`** (ветка
+> **Статус (2026-12-21): P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (ветка
+> `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью
+> `approve with comments` на `5e77759` — M1/M2 закрыты; гейт 2 на `5e77759`: Release 12/12
+> `371.60 s` + ASan 12/12 `421.95 s`): режимы `read/touch/latch/write` per-track
+> (`AutomationModes.h`, persist в Edit, одна undo `Automation mode`), write-on-move
+> (`begin/update/endAutomationWrite`, один пасс = одна undo `Automation pass`, dirty по открытым
+> действиям, touch/write punch-out, latch до stop, `write→latch` для мастера только если реально
+> писал, offline render resume, `isRecording()` guard, отказ участнику пары), обобщённые
+> offset-жесты (track pan / master volume/pan, одна undo), mixture write/trim/offset + WR-бейдж
+> (`Auto_BadgeWrite`), ключи `Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded`. Тесты:
+> unit 233 / 84 450, `automation:*` 20/20 (737), регресс 47/47 (2454)/13/13 (553), Mac fast-set
+> 3/3, `--i18n` OK, `add_test=12`; гейт на `110f773` до фикса `366.91 s`/`421.01 s` — не канон.
+> **Ранее — P2-1c recipe v4 доставлено merge `08f37c4`** (ветка
 > `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на
 > `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`): `MixRecipe` v4
 > (`panAutomation[]`, `masterAutomation`, `pairAutomation[]` по `pairId`; v4-поля отвергаются в
@@ -670,9 +686,9 @@ app setting `ui.language`; сцены, рецепты, рендеры и `raw/` 
 > snap `ui.automationSnap` off/0.1/0.25/1 s, ключи `Auto_*` — проектируемые, в коде до 1b/1d их
 > нет; UX-спека `UX_AUTOMATION.md`, чек-лист `MANUAL_TEST_P2.md`); **1e** — верификация/приёмка.
 > **P2-2** (plugin-параметры) — вне P2-1. Очередь: ~~1a~~ (delivered `f95bbd2`) → ~~1c~~
-> (delivered `08f37c4`) → **1b** режимы/write-on-move → **1d** lane UI → **1e** → P4 → P5 →
-> P0.5b → R → агент. Факты/ревью/тесты/follow-up'ы — `EPIC9_GAPS.md` §5.4z/§5.4z2, `STUDIO_SPEC.md`
-> §3.9/§3.12.
+> (delivered `08f37c4`) → ~~1b~~ (delivered `1fdc21e`) → **1d** lane UI → **1e** → P4 → P5 →
+> P0.5b → R → агент. Факты/ревью/тесты/follow-up'ы — `EPIC9_GAPS.md` §5.4z/§5.4z2/§5.4z3,
+> `STUDIO_SPEC.md` §3.9/§3.12.
 
 - **P2-1 (FR-AUT-1/3/4/5/6/7):** pan-кривая треков, volume/pan мастер-а, linked-pair одна кривая;
   режимы `read/touch/latch/write` (`AutomationMode` движка; **решение 2026-12-21 — per-track**:
@@ -1098,7 +1114,7 @@ mono-safe).
 | 4 | P1-3 точные сцены + persist=false | P1 | P1-2 | XL | **доставлено `e12d9f2`**; ядро «плагины посценно»; резать на a/b |
 | 5 | P1-4 bypass (per-plugin + monitoring) | P1 | P1-2, P1-3 | L | **доставлено `e12d9f2`** (API + UI FxPanel/MixerPanel); миноры — HANDOFF §7.10 |
 | 5 | P1-5 перенос настроек/цепей (API) | P1 | P1-2, P1-3 | M/L | **доставлено `e12d9f2`**; UI-команды/пикер — P3-3 |
-| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — pending decision / после 1d. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — pending decision / после 1d |
+| 6 | P2 автоматизация | P2 | P1-2 (поля v3) | XL | **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §3: per-track режимы, write-on-move (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`; далее **1d** lane UI → **1e** → P2-2; install нового — pending decision / после 1d. **P2-1c recipe v4 — доставлено merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63` от `f7e73a7`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §3: `panAutomation[]`/`masterAutomation`/`pairAutomation[]`, дубли запрещены, захват пары, cheap P2-1a fixes; далее **1b** режимы/write-on-move → **1d** lane UI → **1e** → P2-2; install нового — pending decision / после 1d. **P2-1a automation core — доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §3: track volume/pan, master volume/pan, linked-pair, master mute wins, orphan warning, static guards, undo/redo fix; далее **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI → **1e**; P2-2 plugin-параметры — позже; install новой сборки — pending decision / после 1d |
 | 6 | P3-1 шины/мастер/mix.json UI | P2/P3 | P0-2, P1 | XL | **доставлено `4bc00dc`** (2026-12-19): шины/посылы/return, мастер + LUFS/TP, `mix.json` Save/Load; миноры §7.12 |
 | 7 | P3-2/3/4 UI новых требований | P2/P3 | P1-4/P1-5/P1-3, P0-2 | L+ | **доставлено**: base `4bc00dc` (P3-4 pure `SceneBadgeModel`, ключи P3-3) + остаток P3-3/P3-4 UI merge **`76cbf02`** (`14d4f7c` + фикс `0f4b37d`), ревью 1 `changes requested` (B1, M1–M8) → дельта **`approve with comments`** на `0f4b37d`; гейт 2 на `0f4b37d`: Release **12/12** (`334.23 s`) + ASan **12/12** (`384.92 s`); локально fast-set 3/3, unit 216 / 82 768, targeted integration 28/28 (1053), `add_test`=12; **P3 полностью закрыт**; follow-up'ы (M-A пустая цепь-очистка и др.) — `EPIC9_GAPS.md` §5.4v, `HANDOFF_MIX_MASTERING.md` §7.13; dmg/install P3+concert-prep — выполнено devops (2026-12-19), installed — awaiting owner acceptance |
 | 8 | P4 R6/A-B/метры/набор | P3 | P3-1 (GUI мастера) | XL | живые метры можно начать после P0 |

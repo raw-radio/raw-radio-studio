@@ -122,7 +122,7 @@ service (finished recordings are uploaded by hand, outside the app).
 > build has P3-3/P3-4 UI, concert-prep, retake/collapse and the recorder hotfix.
 > Incident + full session `~/concerts/concert-19-12-2026-full/` (10 channels, 3:18:43.94,
 > `--verify` ok true) — `EPIC9_GAPS.md` §5.4y, plan — `PLAN_STUDIO_LEVEL.md` §2b, spec —
-> `STUDIO_SPEC.md` 1.22.0 (delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
+> `STUDIO_SPEC.md` 1.23.0 (delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
 > §6.5, hotfix regression — `MANUAL_TEST_CONCERT_PREP.md` §6. Then: owner acceptance
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`);
@@ -154,12 +154,25 @@ service (finished recordings are uploaded by hand, outside the app).
 > `pairId`: optional → warning/skip, else error); cheap P2-1a fixes (pair-offset no-op, reopen
 > master-mute fail-closed, `Session.h:3024`). Facts: unit 231 / 84 201 (`mix recipe v4` unit 185
 > assertions), `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472), regression passed, Mac
-> fast-set 3/3, `--i18n` OK, `add_test=12`. **Install of a new build — pending decision / after
-> P2-1d UI** (the installed build `5bec73a` is unchanged). Next P2 sub-packages: 1b
-> modes/write-on-move → 1d lane UI (`Auto_*` keys projected) → 1e verification; P2-2 plugin
-> parameters later. Spec 1.22.0 (delivery note), `EPIC9_GAPS.md` §5.4z/§5.4z2,
-> `HANDOFF_MIX_MASTERING.md` §7.17/§7.18; UX spec `docs/UX_AUTOMATION.md`, checklist
-> `docs/MANUAL_TEST_P2.md` (1a and 1c delivered; 1b/1d/1e pending).
+> fast-set 3/3, `--i18n` OK, `add_test=12`. **P2-1b modes/write-on-move — delivered in `main`
+> (merge `1fdc21e`, 2026-12-21)** (branch `feat/p2-1b-modes-write` from `main` `03f9712`:
+> `110f773` + fix `5e77759`; delta review **`approve with comments`** on `5e77759` — M1/M2
+> closed; gate 2 on `5e77759`: Release **12/12** `371.60 s`, ASan **12/12** `421.95 s`):
+> per-track modes
+> `read/touch/latch/write` (`AutomationModes.h`, persist in Edit, one undo `Automation mode`),
+> write-on-move (one pass = one undo transaction `Automation pass`, dirty by open actions,
+> touch/write punch-out, latch to stop, `write→latch` for the master only when actually recorded,
+> offline render resume, `isRecording()` guard, pair refusal), generalized offset gestures for
+> track pan / master volume/pan, mixer write/trim/offset routing, `WR` badge, keys
+> `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded`. Facts: unit 233 /
+> 84 450, `automation:*` 20/20 (737), regression 47/47 (2 454)/13/13 (553), Mac fast-set 3/3,
+> `--i18n` OK, `add_test=12`; gate on `110f773` before the fix `366.91 s`/`421.01 s` — not
+> canonical. **Install of a new build — pending decision / after P2-1d UI** (the installed build
+> `5bec73a` is unchanged). Next P2 sub-package: 1d lane UI (`Auto_*` keys projected; mode
+> selectors/live pass area; pair strip FR-MX-4) → 1e verification; P2-2 plugin parameters later.
+> Spec 1.23.0 (delivery note), `EPIC9_GAPS.md` §5.4z/§5.4z2/§5.4z3,
+> `HANDOFF_MIX_MASTERING.md` §7.17–§7.19; UX spec `docs/UX_AUTOMATION.md`, checklist
+> `docs/MANUAL_TEST_P2.md` (1a, 1b and 1c delivered; 1d/1e pending).
 > Owner acceptance of the installed build `5bec73a` is still pending
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`).
@@ -321,10 +334,11 @@ service (finished recordings are uploaded by hand, outside the app).
   guards) — but the **installed build `5bec73a` does not include it yet** (install of a new build —
   pending decision / after P2-1d UI). **P2-1c recipe v4** (`panAutomation[]`, `masterAutomation`,
   `pairAutomation[]` by `pairId`; duplicates rejected) is **delivered in `main`** (merge
-  `08f37c4`) but is **not in the installed build `5bec73a` either**. There is **no automation
-  lane UI and no
-  `read/touch/latch/write` modes / write-on-move yet** (P2-1b/1d), and **plugin parameters are not
-  automatable** (FR-AUT-8 / P2-2).
+  `08f37c4`) but is **not in the installed build `5bec73a` either**. **P2-1b modes/write-on-move**
+  (`read/touch/latch/write` per track, write-on-move pass = one undo, offset gestures for pan/master,
+  `WR` badge) is **delivered in `main`** (merge `1fdc21e`) but is **not in the installed build
+  `5bec73a` either**. There is **no automation lane UI yet** (P2-1d), and **plugin parameters are
+  not automatable** (FR-AUT-8 / P2-2).
 - **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
   never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
   shows an acoustic-loop warning, and the studio output is protected by the master-plugin limiter

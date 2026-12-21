@@ -374,8 +374,15 @@ Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; v4-поля в `<4` отвер
 `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены — `automation[]` ужесточение и для
 v1–v3, захват пары — один раз в `pairAutomation[]`, конфликты участника пары — ошибка);
 режимы `read/touch/latch/write` (per-track: `Track::automationMode`, volume и pan делят один;
-у мастера свой) + write-on-move — **P2-1b**; GUI-лейн и ключи `Auto_*` — **P2-1d**. В
-установленной сборке `5bec73a` P2-1a/1c пока нет (install нового — pending decision / после 1d). Автоматизация
+у мастера свой) + write-on-move — **P2-1b доставлено merge `1fdc21e`** (`110f773` + фикс `5e77759`
+от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12
+`371.60 s` + ASan 12/12 `421.95 s`): один пасс = одна undo
+`Automation pass`, touch/write punch-out на отпускании, latch до Stop, `write→latch` (мастер —
+только если реально писал), read+play+кривая — trim/offset-жест (pan трека/master volume/pan —
+обобщённый, от точки нажатия), при `isRecording` не пишется, участник linked-pair — отказ;
+WR-бейдж `Auto_BadgeWrite`; GUI-лейн/селекторы/остальные `Auto_*` — **P2-1d**, pair-стрип —
+FR-MX-4 (1d/позже). В установленной сборке `5bec73a` P2-1a/1b/1c пока нет (они в `main`;
+install нового — pending decision / после 1d). Автоматизация
 **параметров плагинов** по-прежнему **не входит** в v1 (FR-AUT-8 / P2-2, см. таблицу «чего нет»
 и §9 п. 13); панорама и мастер теперь есть (API), плагины — нет.
 

@@ -421,8 +421,13 @@ setter guards, undo/redo fix — `EPIC9_GAPS.md` §5.4z, `HANDOFF_MIX_MASTERING.
 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]` по `pairId`; v4-поля отвергаются в `<4`;
 дубли `automation[]`/`panAutomation[]`/`pairAutomation[]` запрещены; capture пары — один раз;
 конфликты apply; cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2, `automation:*`
-12/12). Далее P2: **1b** режимы/write-on-move → **1d** lane UI (`Auto_*` — проектируемые) →
-**1e** приёмка → P2-2; install новой сборки — pending decision / после P2-1d UI (`5bec73a` не
+12/12). **2026-12-21 — P2-1b modes/write-on-move доставлено merge `1fdc21e`** (ветка
+`feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью
+`approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12
+`421.95 s`): per-track режимы `read/touch/latch/write`, write-on-move (пасс = одна undo `Automation pass`), offset-жесты
+pan/мастера, WR-бейдж, 4 ключа `Auto_*`; unit 233 / 84 450, `automation:*` 20/20 (737), регресс
+47/47 (2454)/13/13 (553). Далее P2: **1d** lane UI (`Auto_*` — проектируемые; pair-стрип — FR-MX-4)
+→ **1e** приёмка → P2-2; install новой сборки — pending decision / после P2-1d UI (`5bec73a` не
 менялась); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
 R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
 `HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `5bec73a` — всё ещё pending.
@@ -498,8 +503,9 @@ R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компа�
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
 уровня (P0, P0.5, P1, FX-фикс, P3, concert-prep, retake/collapse, recorder hotfix, P2-1a core
-доставлены, P2-1c recipe v4 доставлено `08f37c4`; далее P2-1b/1d/1e, P4; P0.5b после P1-2
-разблокирован, новые требования владельца, 2026-12-19).
+доставлены, P2-1c recipe v4 доставлено `08f37c4`, P2-1b modes/write-on-move доставлено
+`1fdc21e`; далее P2-1d/1e, P4; P0.5b после P1-2 разблокирован, новые требования владельца,
+2026-12-19).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

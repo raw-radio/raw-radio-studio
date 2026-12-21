@@ -781,6 +781,32 @@ applies after the take stops»). **Маршрутизация канала пр�
 > Подробности — `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2,
 > `MANUAL_TEST_P2.md` `[1c]`.
 
+> **Режимы автоматизации и запись движением (write-on-move) — доставлено в `main` (merge
+> `1fdc21e`, 2026-12-21; ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс
+> `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759`: Release
+> 12/12 `371.60 s` + ASan 12/12 `421.95 s`; в установленную сборку `5bec73a` пока не входит —
+> install нового — pending decision / после 1d UI; UI-лейна и селекторов режимов нет — 1d).** Режим — **на цель (per-track)**: у трека volume и pan делят один режим
+> (сессионное состояние, сохраняется в `.tracktionedit`; default `read`), у мастера свой;
+> значения: `read` (не пишет), `touch` (punch-out на отпускании), `latch` (пишет до Stop),
+> `write` (пишет со старта при наличии кривой, punch-out на отпускании; движок переводит трек в
+> `latch`). **Write-on-move:** при play в режиме ≠ `read` фейдер/пан трека или мастера (drag и
+> колесо) пишет точки через движок; **один проезд (press→release/Stop) = одна undo-транзакция
+> `Automation pass`** (пустой проезд ничего не пишет и не сохраняет; undo убирает весь проезд);
+> `touch`/`write` — punch-out на отпускании, `latch` — до остановки/паузы. **Read + play + кривая:**
+> громкость трека — прежний trim-сдвиг кривой; панорама трека и мастер (volume/pan) — обобщённый
+> offset-жест (одна undo на drag; относительный от точки нажатия — без прыжка значения). **Без
+> playback или во время записи концертного/студийного тейка (`isRecording()`) автоматизация не
+> пишется** — работают обычные static-сеттеры (подсказка `Auto_NotPlayingHint`). **Участник
+> linked-pair:** write и offset через трек отклоняются (`Track belongs to a linked pair; use the
+> pair automation API.`; legacy `offsetTrackVolumeAutomation` не тронут) — пара пишется/тримится
+> через pair API; pair-стрип — FR-MX-4 (1d/позже). **Микшер:** бейдж **`WR`** (`Auto_BadgeWrite`,
+> RU `ЗАП`) во время записи; Stop во время drag — уже закрытый пасс считается успехом (без
+> ложного `Auto_WriteFailed`); ключи `Auto_WriteFailed`/`Auto_PassRecorded` — в ветке. Master
+> mute/limiter/ceiling/send/trim/pan не задеты. Офлайн-рендер: пасс открывается до `transport.play`
+> (resume после рендера). На open Session включает чтение/запись автоматизации
+> (`setReadingAutomation(true)`/`setWritingAutomation(true)`). Подробности — `STUDIO_SPEC.md`
+> §3.11/§3.12, `EPIC9_GAPS.md` §5.4z3, `MANUAL_TEST_P2.md` `[1b]`.
+
 > **Правило read-only (жёсткое).** Студия **никогда** не пишет в `record.json`,
 > `audiofiles/`, `raw/`, `session.json`, `mix/`, `master/`, `delivery/` и `report/` —
 > сессия записи и проект `cm` остаются нетронутыми. Всё состояние сведения живёт только в
@@ -790,13 +816,15 @@ applies after the take stops»). **Маршрутизация канала пр�
 
 ## 14. Строка статуса, вкладки, `+`, маркеры, скролл при записи
 
-**Автоматизация (P2-1a доставлено `f95bbd2`; рецепт v4 — доставлено `08f37c4`; в установленную
-сборку `5bec73a` пока не входит; UI — P2-1d):** при открытии проекта с кривой для
-отсутствующего параметра (orphan)
+**Автоматизация (P2-1a доставлено `f95bbd2`; рецепт v4 — доставлено `08f37c4`; режимы/write-on-move
+— доставлено `1fdc21e`; в установленную сборку `5bec73a` пока не входит; UI лейна/селекторов —
+P2-1d):** при открытии проекта с кривой для отсутствующего параметра (orphan)
 сессия открывается, а проблема попадает в studio warnings строкой `warning: ignored orphan
 automation curve for missing parameter '<paramID>'` (кривая не удаляется и сохраняется). UI-ключ
-`Auto_OrphanIgnored`, лейн автоматизации, бейдж `AUTO` и строки статуса `Auto_*` — в следующих
-подпакетах (1d); в установленной сборке `5bec73a` их нет.
+`Auto_OrphanIgnored`, лейн автоматизации, бейдж `AUTO`/`WR`, селекторы режимов, live-область
+пасса и остальные строки статуса `Auto_*` — в следующих подпакетах (1d; 4 ключа
+`Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` добавлены в код в
+P2-1b, доставлено `1fdc21e`); в установленной сборке `5bec73a` их нет.
 
 **Строка статуса.** Это **read-only однострочный редактор** на том же месте и в том же виде: выделение
 мышью или клавиатурой, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, правый клик → **Copy**. Транспорт и зум

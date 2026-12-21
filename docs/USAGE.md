@@ -792,6 +792,33 @@ are an error; the writer emits version 3 only when v3 data exists):
 > only; it arrives after a new build is installed — pending decision / after 1d UI). Details —
 > `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2, `MANUAL_TEST_P2.md` `[1c]`.
 
+> **Automation modes and write-on-move are delivered in `main` (merge `1fdc21e`, 2026-12-21;
+> branch `feat/p2-1b-modes-write` from `main` `03f9712`: `110f773` + fix `5e77759`; delta review
+> `approve with comments` on `5e77759`; gate 2 on `5e77759`: Release 12/12 `371.60 s` + ASan 12/12
+> `421.95 s`; NOT in the installed build `5bec73a` yet — install of a new build pending decision /
+> after 1d UI; no lane/mode selectors yet — 1d).** The
+> mode is **per target**: a track's volume and pan share one mode (session state persisted in
+> `.tracktionedit`; default `read`), the master has its own; values: `read` (never writes),
+> `touch` (punch-out at release), `latch` (writes until Stop), `write` (writes from play start
+> with a curve, punches out at release; the engine switches the track to `latch`). **Write-on-move:**
+> while playing in a non-`read` mode the track/master fader or pan (drag and wheel) writes points
+> through the engine; **one pass (press→release/Stop) = one undo transaction `Automation pass`**
+> (an empty pass writes/saves nothing; undo removes the whole pass); `touch`/`write` punch out at
+> release, `latch` runs until stop/pause. **Read + play + curve:** track volume — the existing
+> curve trim; track pan and master volume/pan — the generalized offset gesture (one undo per drag;
+> relative from the press point). **Without playback or while a concert/studio take is recording
+> (`isRecording()`) automation is not written** — plain static setters apply (+
+> `Auto_NotPlayingHint`). **Linked-pair member:** write and offset through the track are refused
+> (`Track belongs to a linked pair; use the pair automation API.`; legacy
+> `offsetTrackVolumeAutomation` untouched) — the pair is written/trimmed through the pair API;
+> pair strip — FR-MX-4 (1d/later). **Mixer:** the **`WR`** badge (`Auto_BadgeWrite`) is shown
+> while writing; Stop during a drag counts the already closed pass as success (no false
+> `Auto_WriteFailed`); keys `Auto_WriteFailed`/`Auto_PassRecorded` are in the branch. Master
+> mute/limiter/ceiling/send/trim/pan are untouched. Offline render: the pass opens before
+> `transport.play` (resume after render). On open the Session enables automation read/write
+> (`setReadingAutomation(true)`/`setWritingAutomation(true)`). Details — `STUDIO_SPEC.md`
+> §3.11/§3.12, `EPIC9_GAPS.md` §5.4z3, `MANUAL_TEST_P2.md` `[1b]`.
+
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
 > and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
@@ -802,12 +829,14 @@ are an error; the writer emits version 3 only when v3 data exists):
 ## 14. Status line, tabs, `+`, markers, recording scroll
 
 **Automation (P2-1a delivered in `main`, merge `f95bbd2`; recipe v4 delivered in `main`, merge
-`08f37c4`; not in the installed build `5bec73a` yet; UI — P2-1d):** opening a project with a curve
-for a missing parameter (orphan) still opens the session and reports
-`warning: ignored orphan automation curve for missing parameter '<paramID>'` in the studio
-warnings (the curve is not deleted and survives save). The UI key `Auto_OrphanIgnored`, the lane,
-the `AUTO` badge and `Auto_*` status strings are later sub-packages (1d); the installed build
-`5bec73a` does not have them.
+`08f37c4`; modes/write-on-move delivered in `main`, merge `1fdc21e`; not in the installed build
+`5bec73a` yet; lane/mode selectors UI — P2-1d):** opening a project with a curve for a missing
+parameter (orphan) still opens the session and reports `warning: ignored orphan automation curve
+for missing parameter '<paramID>'` in the studio warnings (the curve is not deleted and survives
+save). The UI key `Auto_OrphanIgnored`, the lane, the `AUTO`/`WR` badges, mode selectors, live
+pass area and the remaining `Auto_*` status strings are later sub-packages (1d; 4 keys
+`Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` landed in P2-1b,
+delivered `1fdc21e`); the installed build `5bec73a` does not have them.
 
 **Status line.** It is a **read-only single-line editor** in the same place and look: select with the
 mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom

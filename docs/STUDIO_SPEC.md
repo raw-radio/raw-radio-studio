@@ -5,8 +5,24 @@
 > authoritative record of *what* was decided and *why*. Anything not marked as a hard requirement is a
 > target and may move.
 >
-> **Document version:** 1.22.0
-> **Last updated:** 2026-12-21 (Epic 9 — **delivery note: P2-1c recipe v4 is delivered** in
+> **Document version:** 1.23.0
+> **Last updated:** 2026-12-21 (Epic 9 — **delivery note: P2-1b modes/write-on-move is delivered**
+> in `main` — merge `1fdc21e` (`merge: P2-1b automation modes and write-on-move`; `--no-ff
+> --signoff`; branch `feat/p2-1b-modes-write` from `main` `03f9712`: `110f773` + fix `5e77759`).
+> Delta review **`approve with comments`** on `5e77759` (M1/M2 closed; minors/nits; open
+> follow-ups below); gate 2 on `5e77759`: Release **12/12** `371.60 s`, ASan **12/12** `421.95 s`
+> (gate on `110f773` before the fix: `366.91 s`/`421.01 s` — not canonical); local unit **233 /
+> 84 450**, integration `automation:*` **20/20 (737)**, regression 47/47 (2 454)/13/13 (553), Mac
+> fast-set 3/3, `--i18n` OK, `add_test = 12`. Per-track automation modes `read/touch/latch/write`
+> (`AutomationModes.h`, persist in Edit, FR-AUT-3), write-on-move (one pass = one undo transaction
+> `Automation pass`, dirty by open actions, touch/write punch-out, latch to stop, `write→latch`
+> for master only when actually recorded, offline render resume, `isRecording()` guard, pair
+> refusal, FR-AUT-4/5), generalized offset gestures for track pan / master volume/pan, `WR` badge
+> and `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — §3.11/§3.12,
+> `EPIC9_GAPS.md` §5.4z3, §7.19. Next P2 sub-package: **1d** lane UI (`Auto_*` keys, mode
+> selectors, live pass area, pair strip FR-MX-4) → **1e** verification → **P2-2** plugin
+> parameters. Install of a new build — pending decision / after P2-1d UI (installed build
+> `5bec73a` unchanged; owner acceptance pending). Previously, 2026-12-21 — **delivery note: P2-1c recipe v4 is delivered** in
 > `main` — merge `08f37c4` (`merge: P2-1c recipe v4 — pan, master and pair automation`;
 > `--no-ff --signoff`; branch `feat/p2-1c-recipe-v4` from `main` `f7e73a7`: `85f0e63`). Review
 > `approve with comments` (no blockers/majors — minor follow-ups); gate 2 on `85f0e63`: Release
@@ -933,6 +949,19 @@ after FR-CAP-22 so no existing requirement is renumbered.
 > link-pair strip, the master chain, the limiter and the region scope, and freezes the strip semantics
 > below.
 >
+> **P2-1b modes/write-on-move — delivered (merge `1fdc21e`, 2026-12-21; `feat/p2-1b-modes-write`
+> from `main` `03f9712`: `110f773` + fix `5e77759`; review `approve with comments`; gate 2 on
+> `5e77759`: Release 12/12 `371.60 s`, ASan 12/12 `421.95 s`).** The mixer fader/pan of a
+> track and of the master goes through the automation write gesture when `playing && mode != read`
+> (`touch`/`latch`/`write`), through the trim/offset gesture when `read` with a curve (track
+> volume — the existing trim path; track pan / master volume/pan — the generalized
+> `beginAutomationOffsetGesture`/`offsetAutomation`/`endAutomationOffsetGesture`), and through the
+> static setter when not playing or `isRecording()` (+ `Auto_NotPlayingHint`); the strip shows the
+> `WR` badge (`Auto_BadgeWrite`) while writing; stop during a drag closes the pass as success (no
+> false `Auto_WriteFailed`); master mute/limiter/ceiling/send/trim/pan are untouched. Details —
+> §3.12, `EPIC9_GAPS.md` §5.4z3. (Linked-pair write/offset and the pair strip — FR-MX-4 — remain
+> open: 1d/later.)
+>
 > Requirement → contract map: FR-MM-5 ↔ FR-MX-4, FR-MM-7 ↔ FR-MET-1/2, FR-MM-8 ↔ FR-MX-5,
 > FR-MM-4 ↔ FR-MX-7, FR-MM-12 ↔ FR-MX-8, FR-MM-2/NG9 ↔ FR-LIM-2.
 
@@ -994,7 +1023,12 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > is delivered** (merge `08f37c4`; branch `feat/p2-1c-recipe-v4` from `main` `f7e73a7`:
 > `85f0e63`; review `approve with comments`, no blockers/majors; gate 2 on `85f0e63`: Release
 > 12/12 `363.30 s`, ASan 12/12 `415.24 s`: unit 231 / 84 201, `mix recipe v4:*` 2/2 (196),
-> `automation:*` 12/12 (472), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`). What is delivered:
+> `automation:*` 12/12 (472), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`). **P2-1b
+> modes/write-on-move is delivered** (merge `1fdc21e`; `feat/p2-1b-modes-write` from
+> `main` `03f9712`; delta review `approve with comments` on `5e77759`, M1/M2 closed; gate 2 on
+> `5e77759`: Release 12/12 `371.60 s`, ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*`
+> 20/20 (737), regression 47/47 (2 454)/13/13 (553), Mac fast-set 3/3, `--i18n` OK, `add_test =
+> 12`). What is delivered:
 > track **volume** and **pan**, **master** volume and pan, and **linked-pair** curves (one curve per
 > pair: volume is the same dB curve on every member, pan is a shift/balance expanded per member);
 > the generic Session API (`setTrackAutomation` / `clearTrackAutomation` /
@@ -1004,7 +1038,7 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > over a master-volume curve (the master-chain mute node zeroes the bus in monitoring and offline
 > render); orphan-curve scan on open (warning, never fatal); static setters keep a live curve
 > untouched; undo/redo stack fix. Still open: `read/touch/latch/write` and write-on-move
-> (**P2-1b**; recipe v4 — delivered `08f37c4`), the lane UI and `Auto_*` keys (**P2-1d**),
+> (**P2-1b — delivered `1fdc21e`**; recipe v4 — delivered `08f37c4`), the lane UI and `Auto_*` keys (**P2-1d**),
 > verification/acceptance (**P2-1e**), plugin-parameter automation (**P2-2**). Contract of stage
 > **R5** ([`PLAN_MIX_MASTERING.md`](PLAN_MIX_MASTERING.md) §3 «Стадия R5»), implementing the
 > fader/pan slice of **FR-MM-6**. The engine API is present upstream in the pinned Tracktion
@@ -1017,10 +1051,10 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 |----|-------------|----------|-------|
 | FR-AUT-1 | **Scope.** Automation exists for exactly two parameters: **volume** and **pan**, on every track and on the **master**. A **linked pair** (FR-MX-4) has **one** curve set applied once to both members — never two curves that can drift apart. No other parameter is automatable in this release (FR-AUT-8). | [hard] | **partial — delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI):** volume and pan curves on a track, master volume and pan (parameters `Edit::getMasterSliderPosParameter()` / `getMasterPanParameter()`), linked pair via `setPairAutomation` / `clearPairAutomation` / `offsetPairAutomation` / `getPairAutomation` (volume — one dB curve on every member; pan — shift/balance `clamp(base_i + shift)`, base −1 first member / +1 the rest / 0 single, collapse reads a non-saturated member, lead `LinkedTrackGroup::leadTrackIndex`); the generic track API refuses a pair member (`Track belongs to a linked pair; use the pair automation API.`); legacy `*TrackVolumeAutomation` wrappers stay for compatibility (the per-member recipe conflict is closed by recipe v4, P2-1c). Modes/write-on-move/lane remain open (FR-AUT-3/4/6). Earlier: track volume only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** `panAutomation[]`, `masterAutomation`, `pairAutomation[]` by `pairId`; capture writes a pair's curves once; `panAutomation[]` of a pair member is an error, member `automation[]` + pair `volume` is a conflict — §3.9/§3.12. |
 | FR-AUT-2 | **Model = the engine's.** Curves are the engine's `AutomationCurve`s on the parameter's `AutomatableParameter` (points of `{time, value, curve}`), obtained through `AutomatableParameter::getCurve()` — **one curve per parameter** (**correction 2026-12-21**: the earlier wording named `AutomationCurveList::addCurve`, which is the clip-modifier list, not this model); the studio does not keep a parallel automation model. One **single converter** maps parameter units (pan `−1…+1`, gain dB) to the value the curve stores, with unit tests at the extremes (FR-MX-2). | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI):** one converter `src/studio/AutomationMap.h` — `decibelsToFaderPosition` / `faderPositionToDecibels` (bit-exact with `AudioUtilities`, `volScaleFactor = 20`), `valueToCurveValue` / `curveValueToValue`, `valueToNormalised` / `normalisedToValue` (pan −1..+1 ↔ 0..1; volume fader position), `clampValue` / `clampCurve`, `validatePoints`, `pairPanBase` / `expandPairPan` / `collapsePairPan`; unit tests at extremes and round-trips. No `AutomationCurveList::addCurve` surface (correction). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** `MixRecipe` v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`) uses the same converter/validation (pan −1..+1, dB −60..+12; duplicates rejected; v4 fields rejected in `<4`) — §3.9. |
-| FR-AUT-3 | **Modes.** Per **target** (**decision 2026-12-21** — the engine stores the mode on the track, `Track::automationMode`, persisted in the Edit: a track's volume and pan share one mode; the master has its own on the master track; a pair has its own; the earlier «per parameter» wording is superseded): **read**, **touch**, **latch**, **write**, i.e. the engine's `AutomationMode`; default **read**. Mode changes are session state and are persisted with the Edit. `read` never writes while playing back; `touch` punches out at gesture end; `latch` punches out at transport stop; `write` starts at play start and punches out at gesture end. Changing a mode never destroys recorded points. | [hard] | planned (**P2-1b** — modes and write-on-move; not in P2-1a) — but see **delivered (2026-12-21)** correction above: the mode storage is per target (track/master track/pair) in the Edit |
-| FR-AUT-4 | **Write-on-move.** Moving a fader/pan while the transport rolls in a writing mode records points through `AutomationRecordManager`; the audio callback only publishes the parameter value (no allocation, no lock, no I/O — NFR-P-5), and points are committed on the message thread in batches. A **pass** (press → release / stop) is **one undo transaction**, never one per point. | [hard] | planned (**P2-1b**) |
-| FR-AUT-5 | **Undo/redo.** Writing a pass, adding a point, moving a point and deleting a point are each **one** `UndoManager` transaction; undo restores the previous curve state for the affected parameter only. A written pass is removable as a whole. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI) — **partial:** every `set`/`clear`/`offset` on track volume/pan, master volume/pan and pair is one undo transaction (`Track pan automation`, `Clear track pan automation`, `Offset track pan automation`, `Master volume automation`, `Master pan automation`, `Pair volume automation`, `Pair pan automation`; legacy `Track volume automation` / `Clear track volume automation` / `Offset track volume automation` kept), validation before mutation, one `save()` when `persist=true`, `persist=false` writes nothing; `refreshAutomationAfterUndoRedo()` on undo/redo refreshes parameters and pre-syncs the `parameters` property without UM so Tracktion's flush does not record a stray explicit-value transaction and wipe redo (test `automation: undo and redo keep the full stack when the explicit value differs`). Pass/point undo — P2-1b/1d. |
-| FR-AUT-6 | **Lane UI.** The active parameter's curve is drawn in a lane under its track (per-lane, not a modal editor): add / move / delete points with the mouse, snapping from R3 (off by default; 0.1 / 0.25 / 1 s), correct at every zoom level (`TimelineViewState`), and it must not break vertical scrolling or the lane-height presets. Editing a point = one transaction (FR-AUT-5). | [hard] | planned (**P2-1d** — lane UI; decisions recorded in `UX_AUTOMATION.md`: fixed 64 px lane, master lane, app-setting `ui.automationSnap` off/0.1/0.25/1 s; keys `Auto_*` projected, not in code yet). **P2-1a delivered (2026-12-21):** no lane UI yet |
+| FR-AUT-3 | **Modes.** Per **target** (**decision 2026-12-21** — the engine stores the mode on the track, `Track::automationMode`, persisted in the Edit: a track's volume and pan share one mode; the master has its own on the master track; a pair has its own; the earlier «per parameter» wording is superseded): **read**, **touch**, **latch**, **write**, i.e. the engine's `AutomationMode`; default **read**. Mode changes are session state and are persisted with the Edit. `read` never writes while playing back; `touch` punches out at gesture end; `latch` punches out at transport stop; `write` starts at play start and punches out at gesture end. Changing a mode never destroys recorded points. | [hard] | **delivered (2026-12-21)** — merge `1fdc21e` (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; install of a new build — pending decision / after P2-1d UI): `src/studio/AutomationModes.h` (pure; `Mode{read,touch,latch,write}` 1:1 `te::AutomationMode`, `modeName`/`modeFromString`, `writesOnValueChange(playing, mode, isRecording)`), `AutomationScope{track,master}`, Session API `getAutomationMode(track)`/`setAutomationMode`, `get/setMasterAutomationMode`, `isAutomationRecording(...)`, `getAutomationValue(...)`, `isAutomationWriteActive()`; default `read`; persisted in the Edit (`Track::automationMode` / `getMasterTrack()->automationMode`), `persist=false`, equal value no-op, one undo `Automation mode`; changing the mode never destroys points; change refused during a pass; on open `setReadingAutomation(true)` + `setWritingAutomation(true)` (a foreign Edit with `automationRead=false` does not disable reading). Pair-level mode and pair strip — FR-MX-4, 1d/later. |
+| FR-AUT-4 | **Write-on-move.** Moving a fader/pan while the transport rolls in a writing mode records points through `AutomationRecordManager`; the audio callback only publishes the parameter value (no allocation, no lock, no I/O — NFR-P-5), and points are committed on the message thread in batches. A **pass** (press → release / stop) is **one undo transaction**, never one per point. | [hard] | **delivered (2026-12-21)** — merge `1fdc21e` (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; install of a new build — pending decision / after P2-1d UI): `beginAutomationWrite(scope, track, param, error, persist=true)` / `updateAutomationWrite` / `endAutomationWrite`; one pass = one undo transaction `Automation pass`, one save at the end when `persist=true` and actual actions happened (`dirty` = `um.getNumActionsInCurrentTransaction() > 0`), an empty pass leaves no undo/save; writing goes through the engine (`AutomatableParameter::parameterChangeGestureBegin/End` + `setParameter`, commit/flush 10 Hz; `AutomationRecordManager::setParameter` does not exist in Tracktion 3.5 — fact). Punch-out: `touch`/`write` at gesture end, `latch` until transport stop (pass closed in `stop()`/`pause()` and the 10 Hz timer); `write→latch` for a track is done by the engine, for the master mirrored by Session only when the master actually wrote (`masterPunchedIn`), otherwise the mode stays and the empty pass is not dirty. undo/redo/close/createOrOpenEdit reset the pass; calls outside a pass / after stop are safe; `restoreTransportAfterOfflineRender` opens the pass before `transport.play` (guard moved into `Session::play()`); while `isRecording()` (concert/studio take) the write API is refused and `writingAutomation` is suspended/restored; after a pass `refreshAutomationAfterUndoRedo`. Pair member write/offset refused (`Track belongs to a linked pair; use the pair automation API.`), legacy `offsetTrackVolumeAutomation` untouched; mixer fader/pan (drag + wheel debounce 400 ms) uses write gesture in `playing && mode != read`, trim/offset gesture in `read` + curve (track volume — old trim path; track pan/master volume/pan — generalized `beginAutomationOffsetGesture`/`offsetAutomation`/`endAutomationOffsetGesture`, one undo `Offset <scope> <param> automation`, one save per drag; legacy `begin/endTrackVolumeAutomationGesture` wrappers), static setter otherwise (+ `Auto_NotPlayingHint`); WR badge `Auto_BadgeWrite`; stop during a drag = already closed pass, success (no false `Auto_WriteFailed`). Open follow-ups (review, not blockers): pair write/offset + pair strip (FR-MX-4, 1d/later); offset gesture pan/master is relative from the press point (no jump-to-click; track volume keeps the old jump-trim); playback bypassing `Session::play()` can start Write punch-in outside a pass (documented in `Session.h`); GUI WR/live pass area and pair-mode/strip auto-tests — 1d; `performSingleAutomationWrite` double toast on stop; stale comment; conditional offline test; `!edit->isRendering()` guard in the finish timer; M1/M2 nits (`punchesOutOnGestureEnd`/`modeAfterGesturePunchOut` test-only; double-click in write mode handles the result). |
+| FR-AUT-5 | **Undo/redo.** Writing a pass, adding a point, moving a point and deleting a point are each **one** `UndoManager` transaction; undo restores the previous curve state for the affected parameter only. A written pass is removable as a whole. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI) — **partial:** every `set`/`clear`/`offset` on track volume/pan, master volume/pan and pair is one undo transaction (`Track pan automation`, `Clear track pan automation`, `Offset track pan automation`, `Master volume automation`, `Master pan automation`, `Pair volume automation`, `Pair pan automation`; legacy `Track volume automation` / `Clear track volume automation` / `Offset track volume automation` kept), validation before mutation, one `save()` when `persist=true`, `persist=false` writes nothing; `refreshAutomationAfterUndoRedo()` on undo/redo refreshes parameters and pre-syncs the `parameters` property without UM so Tracktion's flush does not record a stray explicit-value transaction and wipe redo (test `automation: undo and redo keep the full stack when the explicit value differs`). Pass/point undo — P2-1b/1d. **Delivered (2026-12-21, merge `1fdc21e`):** a write pass = one undo transaction `Automation pass` (empty pass — no undo/save; dirty by open actions), generalized offset gestures (one undo per gesture), mode change = one undo `Automation mode`. |
+| FR-AUT-6 | **Lane UI.** The active parameter's curve is drawn in a lane under its track (per-lane, not a modal editor): add / move / delete points with the mouse, snapping from R3 (off by default; 0.1 / 0.25 / 1 s), correct at every zoom level (`TimelineViewState`), and it must not break vertical scrolling or the lane-height presets. Editing a point = one transaction (FR-AUT-5). | [hard] | planned (**P2-1d** — lane UI; decisions recorded in `UX_AUTOMATION.md`: fixed 64 px lane, master lane, app-setting `ui.automationSnap` off/0.1/0.25/1 s; keys `Auto_*` projected, not in code yet). **P2-1a delivered (2026-12-21):** no lane UI yet. **P2-1b delivered (2026-12-21, merge `1fdc21e`):** write/offset backend + `WR` badge (4 keys `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded`) only; lane, mode selectors, live pass area and the remaining `Auto_*` keys — 1d |
 | FR-AUT-7 | **Persistence and format compatibility.** Curves live **inside** `.tracktionedit` (the engine-native, documented place) and round-trip on save / open / relocation; R5 writes **no second copy** into `notes.json`. A project whose curve references a parameter that no longer exists (renamed track, removed plugin) must still **open**: the orphan curve is ignored and reported, not fatal, and playback falls back to the static value. | [hard] | **delivered (2026-12-21)** — merge `f95bbd2` (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; local unit 230 / 84 016, integration `automation:*` 10/10 (422), Mac fast-set 3/3, `--i18n` OK, `add_test = 12`; install of a new build — pending decision / after P2-1d UI) — **partial:** curves in `.tracktionedit` round-trip on save/open/relocation (tests); `warnAboutOrphanAutomationCurves()` at open scans `AUTOMATIONCURVE` in `edit->state` (including clip-plugin parameters and the legacy `name` property fallback) and adds the studio warning `warning: ignored orphan automation curve for missing parameter '<paramID>'` — never fatal, never deletes (the ghost state survives save); UI key `Auto_OrphanIgnored` — P2-1d; no second copy in `notes.json`. Earlier: open/reopen round-trip only (2026-12-15). **P2-1c recipe v4 — delivered (merge `08f37c4`, `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` 12/12):** v4 fields in `MixRecipe`/scenes, strict parser (v1..v4), minimal writer (old files stay v3), duplicate `automation[]` now rejected for all versions (was last-wins); reopen master-mute fail-closed — §3.9. |
 | FR-AUT-8 | **Boundaries.** **No plugin-parameter automation** in v1 (the FR-MM-6 note; plan §9 п.13), no trim/relative mode (the engine exposes none), no MIDI-learn / control-surface automation arming, no tempo-mapped curves, and no automation of the monitoring limiter or any monitoring-path control (FR-MX-6). | [hard] | planned (**P2-2**; P2-1 covers fader/pan only) |
 
@@ -1118,6 +1152,30 @@ synthetic 18-channel fixture, not on the 4-channel real session ([§4.8](#48-mix
 > fields — ok); `pairAutomation` before the cue-return filter (exotic); `MixRecipeApply.h` style;
 > stale «v1/v2 recipe» comments in `MixRecipe.h`. **Install of a new build — pending decision /
 > after P2-1d UI** (`5bec73a` unchanged; owner acceptance pending).
+>
+> **Delivery note (2026-12-21 — P2-1b modes/write-on-move DELIVERED; branch
+> `feat/p2-1b-modes-write` from `main` `03f9712`: `110f773` + fix `5e77759` → merge `1fdc21e`;
+> delta review `approve with comments` on `5e77759` — M1/M2 closed, minors/nits; gate 2 on
+> `5e77759`: Release 12/12 `371.60 s`, ASan 12/12 `421.95 s`).** Mode/write-on-move/offset details are in the FR-AUT-3/4/5
+> rows above. New EN/RU keys (4, matching `UX_AUTOMATION.md` §5.1 #2/32/34/35): `Auto_BadgeWrite`
+> (`WR` / `ЗАП`), `Auto_NotPlayingHint`, `Auto_WriteFailed`, `Auto_PassRecorded` (the remaining
+> `Auto_*` keys stay projected for 1d). Tests/numbers (author, `[прогон]`): unit **233 / 84 450**
+> (`automation modes:*`, `ui text: automation write*`); integration `automation:*` **20/20 (737
+> assertions)**, regression 47/47 (2 454) / 13/13 (553); covered: modes/reopen/persist/undo, force
+> read/write flags, touch/write pass + one undo + undo the whole pass + redo, `write→latch`
+> (track/master), latch until stop, read does not write, offset pan/master one undo, `persist=false`,
+> `isRecording` guard, pair refusal write/offset, M1/M2 regressions, offline render resume, second
+> undo, update outside a pass/stop. Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`.
+> Gate on `110f773` before the fix: `366.91 s`/`421.01 s` — not canonical. **Install of a new
+> build — pending decision / after P2-1d UI** (`5bec73a` unchanged; owner acceptance pending).
+> **Open follow-ups (review, not blockers):** `performSingleAutomationWrite` double toast on stop;
+> stale comment; conditional offline test; `!edit->isRendering()` guard in the finish timer; pair
+> write-on-move/offset gesture + pair strip (FR-MX-4, 1d/later); offset gesture pan/master
+> relative from the press point (no jump-to-click; track volume — old jump-trim); playback
+> bypassing `Session::play()` can start Write punch-in outside a pass (documented in
+> `Session.h`); GUI WR/live pass area and pair-mode/strip auto-tests — 1d; M1/M2 nits
+> (`punchesOutOnGestureEnd`/`modeAfterGesturePunchOut` test-only; double-click in write mode
+> handles the result).
 >
 > **Delivery note (2026-12-15, delivery only — no wording changed).** Track **volume** automation is
 > in the tree as a `Session` API and a recipe field — `setTrackVolumeAutomation` /
@@ -2681,6 +2739,66 @@ requirements. Format follows [Keep a Changelog](https://keepachangelog.com/) loo
 ### [Unreleased]
 
 - (nothing yet)
+
+### [1.23.0] — 2026-12-21 — Epic 9: P2-1b automation modes and write-on-move delivered (FR-AUT-3/4/5)
+
+- **Delivered (no new requirement IDs).** Branch `feat/p2-1b-modes-write` from `main` `03f9712`:
+  `110f773` (`feat(studio): automation modes and write-on-move (P2-1b, FR-AUT-3/4/5)`) + fix
+  `5e77759` (`fix(studio): P2-1b review fixes — master latch only when recorded, pass dirty by
+  open actions`) → **merged `1fdc21e`** (`merge: P2-1b automation modes and write-on-move`;
+  `--no-ff --signoff`). **Review:** delta review **`approve with comments`** on `5e77759` (M1/M2
+  closed; open minor follow-ups below). **Gate 2 on `5e77759`:** Release **12/12** (`371.60 s`),
+  ASan **12/12** (`421.95 s`) on 105 (gate on `110f773` before the fix: `366.91 s`/`421.01 s` —
+  not canonical). **Local facts:** unit **233 / 84 450** (`automation modes:*`, `ui text:
+  automation write*`); integration `automation:*` **20/20 (737 assertions)**, regression 47/47
+  (2 454)/13/13 (553); Mac fast-set 3/3, `check_ui_ascii.py src --i18n` OK, `add_test = 12`.
+- **What landed:** **FR-AUT-3 — modes** per target (`src/studio/AutomationModes.h` pure:
+  `Mode{read,touch,latch,write}` 1:1 `te::AutomationMode`, `AutomationScope{track,master}`;
+  Session API `getAutomationMode(track)`/`setAutomationMode`, `get/setMasterAutomationMode`,
+  `isAutomationRecording(...)`, `getAutomationValue(...)`, `isAutomationWriteActive()`; default
+  `read`; persisted in the Edit `Track::automationMode` / master track, `persist=false`, equal
+  value no-op, one undo `Automation mode`; changing the mode never destroys points; refused
+  during a pass; on open `setReadingAutomation(true)` + `setWritingAutomation(true)`, a foreign
+  Edit with `automationRead=false` does not disable reading). **FR-AUT-4 — write-on-move**
+  (`beginAutomationWrite`/`updateAutomationWrite`/`endAutomationWrite`; one pass = one undo
+  transaction `Automation pass`, one save at the end when `persist=true` and actual actions
+  happened (`dirty` by `um.getNumActionsInCurrentTransaction() > 0`), empty pass — no undo/save;
+  engine `parameterChangeGestureBegin/End` + `setParameter`, flush 10 Hz; `AutomationRecordManager::setParameter`
+  does not exist in Tracktion 3.5 — fact; `touch`/`write` punch out at gesture end, `latch` until
+  transport stop; `write→latch` for a track by the engine, for the master mirrored by Session only
+  when the master actually wrote (`masterPunchedIn`); undo/redo/close/createOrOpenEdit reset the
+  pass; `restoreTransportAfterOfflineRender` opens the pass before `transport.play` (guard moved
+  into `Session::play()`); while `isRecording()` the write API is refused and `writingAutomation`
+  is suspended/restored; after a pass `refreshAutomationAfterUndoRedo`). **Read + play + curve:**
+  track volume — the existing trim; track pan / master volume/pan — generalized offset gesture
+  `beginAutomationOffsetGesture`/`offsetAutomation`/`endAutomationOffsetGesture` (one undo
+  `Offset <scope> <param> automation`, one save per drag; legacy wrappers); no curve/outside
+  playback — static setter (+ `Auto_NotPlayingHint`). **Pair:** write/offset for a linked-pair
+  member refused (`Track belongs to a linked pair; use the pair automation API.`), legacy
+  `offsetTrackVolumeAutomation` untouched; pair strip/mode — FR-MX-4 (1d/later). **MixerPanel:**
+  fader/pan of a track and of the master (drag + wheel, debounce 400 ms): `playing && mode !=
+  read` → write gesture; `read + curve` → trim/offset; otherwise static setter (+ hint);
+  double-click in a write mode via the gesture; WR badge `Auto_BadgeWrite`; stop during a drag —
+  the already closed pass counts as success (no false `Auto_WriteFailed`); master
+  mute/limiter/ceiling/send/trim/pan untouched.
+- **New EN/RU keys (4):** `Auto_BadgeWrite` (`WR`/`ЗАП`), `Auto_NotPlayingHint`,
+  `Auto_WriteFailed`, `Auto_PassRecorded` (match `UX_AUTOMATION.md` §5.1 #2/32/34/35; the rest of
+  `Auto_*` stay projected for 1d).
+- **Open follow-ups (review, not blockers):** `performSingleAutomationWrite` double toast on
+  stop; stale comment; conditional offline test; `!edit->isRendering()` guard in the finish timer;
+  pair write-on-move/offset gesture + pair strip (FR-MX-4, 1d/later); offset gesture pan/master
+  relative from the press point (no jump-to-click; track volume — old jump-trim); playback
+  bypassing `Session::play()` can start Write punch-in outside a pass (documented in
+  `Session.h`); GUI WR/live pass area and pair-mode/strip auto-tests — 1d; M1/M2 nits
+  (`punchesOutOnGestureEnd`/`modeAfterGesturePunchOut` test-only; double-click in write mode
+  handles the result).
+- **Next P2 sub-package:** **1d** lane UI (fixed 64 px lane, master lane, `ui.automationSnap`,
+  mode selectors, live pass area, remaining `Auto_*` keys, pair strip FR-MX-4; FR-AUT-6) → **1e**
+  verification/acceptance; **P2-2** plugin-parameter automation later. **Install:** a new dmg is
+  not required for 1b — pending decision / after P2-1d UI; the installed build `5bec73a`
+  (`f1a69853…`, dmg `76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.
+- **Docs:** `UX_AUTOMATION.md`, `MANUAL_TEST_P2.md` §3b; details — `EPIC9_GAPS.md` §5.4z3 / §5.5.
+- Bumped document version to **1.23.0**.
 
 ### [1.22.0] — 2026-12-21 — Epic 9: P2-1c recipe v4 delivered (pan, master and pair automation; duplicates tightening)
 
