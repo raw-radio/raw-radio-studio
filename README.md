@@ -167,12 +167,29 @@ service (finished recordings are uploaded by hand, outside the app).
 > `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded`. Facts: unit 233 /
 > 84 450, `automation:*` 20/20 (737), regression 47/47 (2 454)/13/13 (553), Mac fast-set 3/3,
 > `--i18n` OK, `add_test=12`; gate on `110f773` before the fix `366.91 s`/`421.01 s` — not
-> canonical. **Install of a new build — pending decision / after P2-1d UI** (the installed build
-> `5bec73a` is unchanged). Next P2 sub-package: 1d lane UI (`Auto_*` keys projected; mode
-> selectors/live pass area; pair strip FR-MX-4) → 1e verification; P2-2 plugin parameters later.
-> Spec 1.23.0 (delivery note), `EPIC9_GAPS.md` §5.4z/§5.4z2/§5.4z3,
-> `HANDOFF_MIX_MASTERING.md` §7.17–§7.19; UX spec `docs/UX_AUTOMATION.md`, checklist
-> `docs/MANUAL_TEST_P2.md` (1a, 1b and 1c delivered; 1d/1e pending).
+> canonical. **P2-1d lane UI — delivered in `main` (merge `f52f156`, 2026-12-21)** (branch
+> `feat/p2-1d-lane-ui` from `main` `689e42c`: `ef80e71` + fix `553e40c`; delta review **`approve
+> with comments`** on `553e40c` — M1/M2 closed, engine-parity test 75 assertions; gate 2 on
+> `553e40c`: Release **12/12** `370.91 s`, ASan **12/12** `427.92 s`; gate on `ef80e71` before the
+> fix: Release 12/12 `370.24 s`, ASan 11/12 — `playback_selftest` flake, passed on `553e40c` — not
+> canonical): `AutomationLaneLayout.h`
+> (64 px lane = header 22 + curveBand 38 + 4 under the selected track, master lane, gutter
+> 112 px, 9 px point hit, 8 px Bézier handle, engine-compatible Bézier/`getValueAt`/
+> `getBezierHandle`, no regressions of the lane geometry), `AutomationSnap.h` (off/0.1/0.25/1 s,
+> Alt bypass), `AutomationLaneModel.h` (settings `ui.automation*`), Session point API
+> (`AutomationCurveTarget`, `add/move/setCurve/delete/clear/get`, `getIgnoredOrphanAutomationCount()`,
+> `getAutomationPassStartSeconds()`), lane in `MainComponent` (open/close via `AUTO`/`×`, points/
+> Bézier, Vol/Pan/modes, snap, live pass `WR`, orphan hint, `EditActionLock` `"automation"`
+> 6→7, busy scrim, `isRecording()` guard, pair lane via pair API — no mode selector/live),
+> `AUTO`/`WR` badges, **39 `Auto_*` keys** (4 from 1b + 35 new). Facts: unit 241 / 183 835 (+7),
+> `automation:*` 24/24 (1006) (+4), regression 75/75 (2 702), Mac fast-set 3/3, `--i18n` OK,
+> `add_test=12`. **P2-1 (1a+1b+1c+1d) is in `main`.** **New dmg with P2 (1a–1d) — devops
+> started** (facts recorded in a separate docs commit — do not invent; the installed build is
+> still `5bec73a`, owner acceptance pending, will be replaced by the new build). Next: **P2-1e**
+> (extra tests / verification / acceptance of P2 — manual checklist `MANUAL_TEST_P2.md`) →
+> **P2-2** plugin parameters later. Spec 1.24.0 (delivery note), `EPIC9_GAPS.md` §5.4z–§5.4z4,
+> `HANDOFF_MIX_MASTERING.md` §7.17–§7.20; UX spec `docs/UX_AUTOMATION.md`, checklist
+> `docs/MANUAL_TEST_P2.md` (1a–1d delivered; acceptance after the new build is installed).
 > Owner acceptance of the installed build `5bec73a` is still pending
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`).
@@ -332,13 +349,16 @@ service (finished recordings are uploaded by hand, outside the app).
   `f95bbd2`: track volume and pan, master volume/pan and linked-pair curves through the Session
   API, converter `AutomationMap.h`, master mute over the curve, orphan warning, static setter
   guards) — but the **installed build `5bec73a` does not include it yet** (install of a new build —
-  pending decision / after P2-1d UI). **P2-1c recipe v4** (`panAutomation[]`, `masterAutomation`,
+  new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit)). **P2-1c recipe v4** (`panAutomation[]`, `masterAutomation`,
   `pairAutomation[]` by `pairId`; duplicates rejected) is **delivered in `main`** (merge
   `08f37c4`) but is **not in the installed build `5bec73a` either**. **P2-1b modes/write-on-move**
   (`read/touch/latch/write` per track, write-on-move pass = one undo, offset gestures for pan/master,
   `WR` badge) is **delivered in `main`** (merge `1fdc21e`) but is **not in the installed build
-  `5bec73a` either**. There is **no automation lane UI yet** (P2-1d), and **plugin parameters are
-  not automatable** (FR-AUT-8 / P2-2).
+  `5bec73a` either**. **P2-1d lane UI** (64 px lane + master lane,
+  points/Bézier, snap, modes selector, live pass area, `AUTO`/`WR` badges, 39 `Auto_*` keys) is
+  **delivered in `main`** (merge `f52f156`) but is **not in the installed build `5bec73a` either**
+  (new dmg with P2 — devops started). **Plugin parameters are not automatable** (FR-AUT-8 /
+  P2-2).
 - **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
   never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
   shows an acoustic-loop warning, and the studio output is protected by the master-plugin limiter

@@ -362,7 +362,7 @@ Split+clip плагины ранее ломались в `--verify`/`remap` (P1-
 `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
 `approve with comments` на `b8fd611`; гейт 2 на `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12
 `413.34 s`; unit 230 / 84 016, integration `automation:*` 10/10 (422)). В установленную сборку
-`5bec73a` пока **не входит** (install нового билда — pending decision / после P2-1d UI): в ней
+`5bec73a` пока **не входит** (install нового билда — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)): в ней
 только громкость трека. В `main` через Session API (`set/clear/offset/get Track`/`Master`/
 `PairAutomation` и legacy-обёртки `*TrackVolumeAutomation`) доступны **громкость и панорама
 трека**, **volume/pan мастера** и **одна кривая linked-pair** (volume — одна dB-кривая для всех
@@ -380,9 +380,14 @@ v1–v3, захват пары — один раз в `pairAutomation[]`, кон
 `Automation pass`, touch/write punch-out на отпускании, latch до Stop, `write→latch` (мастер —
 только если реально писал), read+play+кривая — trim/offset-жест (pan трека/master volume/pan —
 обобщённый, от точки нажатия), при `isRecording` не пишется, участник linked-pair — отказ;
-WR-бейдж `Auto_BadgeWrite`; GUI-лейн/селекторы/остальные `Auto_*` — **P2-1d**, pair-стрип —
-FR-MX-4 (1d/позже). В установленной сборке `5bec73a` P2-1a/1b/1c пока нет (они в `main`;
-install нового — pending decision / после 1d). Автоматизация
+WR-бейдж `Auto_BadgeWrite`; **GUI-лейн и селекторы (P2-1d) — доставлено merge `f52f156`**
+(ветка `feat/p2-1d-lane-ui` от `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью
+`approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12
+`427.92 s`): лейн 64 px под выбранным
+треком + master-лейн, `AUTO`/`WR`-бейджи, точки/Bézier/Linear/Clear, snap `off/0.1/0.25/1 s`
+(`Alt`), режимы в заголовке, live-пасс `WR`, orphan hint, все 39 ключей `Auto_*`; pair-лейн —
+одна кривая пары без селектора режима/live (FR-MX-4, pair-стрип — follow-up). **P2-1 (1a–1d) в `main`.** В установленной
+сборке `5bec73a` P2 пока нет (новая dmg с P2 1a–1d — devops запущен; факты отдельным docs-коммитом). Автоматизация
 **параметров плагинов** по-прежнему **не входит** в v1 (FR-AUT-8 / P2-2, см. таблицу «чего нет»
 и §9 п. 13); панорама и мастер теперь есть (API), плагины — нет.
 

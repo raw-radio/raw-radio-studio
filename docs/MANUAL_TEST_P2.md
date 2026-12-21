@@ -16,10 +16,10 @@
 
 | Пакет | Содержание | Статус |
 |---|---|---|
-| **P2-1a** | ядро/Session API: track volume + pan, master volume/pan, одна кривая linked-pair, конвертер, master mute wins, orphan-скан, static setter guards, undo/redo fix | **доставлено merge `f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). Режимы, write-on-move и точечный CRUD в 1a **не входят**; в установленную сборку `5bec73a` 1a пока не входит — install нового билда pending decision / после P2-1d UI |
-| **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); в установленную `5bec73a` не входит — install нового pending decision / после P2-1d UI |
+| **P2-1a** | ядро/Session API: track volume + pan, master volume/pan, одна кривая linked-pair, конвертер, master mute wins, orphan-скан, static setter guards, undo/redo fix | **доставлено merge `f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). Режимы, write-on-move и точечный CRUD в 1a **не входят**; в установленную сборку `5bec73a` 1a пока не входит — install нового билда новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом) |
+| **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); в установленную `5bec73a` не входит — install нового новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом) |
 | **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция `Automation pass`, punch-out, read-trim/offset-жесты, `isRecording` guard, pair refusal, 4 ключа `Auto_*` | **доставлено merge `1fdc21e`** (ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*` 20/20 (737)); live-область/селекторы в лейне — 1d; в установленную `5bec73a` не входит |
-| **P2-1d** | лейн UI (заголовок, точки, Безье, snap, zoom, бейдж `AUTO`, i18n-ключи `Auto_*` — сейчас проектируемые, в коде нет) | **pending** (после 1b) |
+| **P2-1d** | лейн UI: 64 px + master-лейн, заголовок (Vol/Pan, режимы, snap, `×`), точки/Bézier/Linear/Clear, live-пасс `WR`, orphan hint, `AUTO`/`WR`-бейджи, `EditActionLock` `"automation"` 6→7, 39 ключей `Auto_*`, point API, pair-лейн (без режима/live — FR-MX-4); fix `553e40c` M1/M2 | **доставлено merge `f52f156`** (ветка `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; в установленную `5bec73a` не входит — новая dmg с P2 — devops запущен; **приёмка — после установки новой сборки** |
 | **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (после 1b/1d; 1a-часть проверяется на ветке/после мержа) |
 
 Пункты чек-листа помечены пакетом `[1a]`/`[1b]`/`[1c]`/`[1d]` **по исходной разбивке UX-спеки**
@@ -32,7 +32,7 @@
 лейна автоматизации, бейджа `AUTO` и UI-режимов нет. P2-1a — **доставлено merge `f95bbd2`**
 (2026-12-21; `feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`); в установленную сборку
 пока не входит — новая dmg для 1a не требовалась (core API), install нового билда — pending
-decision / после P2-1d UI (факты — впишите по файлу в `HANDOFF_MIX_MASTERING.md` §1). Проверка версии/символов после установки P2-кандидата:
+новая dmg с P2 (1a–1d) — devops запущен (факты — впишите по файлу в `HANDOFF_MIX_MASTERING.md` §1). Проверка версии/символов после установки P2-кандидата:
 `raw-radio-studio --version`; в бинаре должны быть символы `AutomationLaneLayout` /
 `clearAutomation` (P2-1a/1b) и `beginAutomationWriteGesture` (P2-1b). **Не выдумывать sha —
 заполнять по файлу.**
@@ -61,7 +61,7 @@ cp "$SETTINGS" "$W/settings.backup.xml"
 volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p2-1a-automation-core`
 от `2c21da3`: `8e5cad0` + фикс `b8fd611`; дельта-ревью `approve with comments` на `b8fd611`;
 гейт 2 на `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`). В установленной сборке
-`5bec73a` P2-1a пока нет (install нового билда — pending decision / после P2-1d UI); эти пункты
+`5bec73a` P2-1a пока нет (install нового билда — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)); эти пункты
 проверяются в `main`/на сборке из `main`. UI-лейна для 1a-кривых ещё нет (1d) — кривые создаются
 через Session API/тесты (`automation:*`), а не лейном.
 
@@ -244,7 +244,7 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
       pair) = одна undo-транзакция (`Track pan automation`, `Master volume automation`, `Pair pan
       automation`, …), undo/redo сохраняют полный стек при отличии explicit-значения (тест
       `automation: undo and redo keep the full stack when the explicit value differs (P2-1a)`);
-      добавление/перемещение/изгиб/удаление точки через лейн — после 1d (пакет `[1b]`/`[1d]`).
+      добавление/перемещение/изгиб/удаление точки через лейн — в 1d (доставлено `f52f156`).
 
 ## 3b. P2-1b: режимы и write-on-move — **доставлено merge `1fdc21e`**
 
@@ -252,7 +252,7 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
 ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью
 `approve with comments` на `5e77759` — M1/M2 закрыты; гейт 2 на `5e77759`: Release 12/12
 `371.60 s` + ASan 12/12 `421.95 s`). В установленной сборке `5bec73a` P2-1b пока нет (install
-нового — pending decision / после P2-1d UI); UI-лейна
+нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)); UI-лейна
 и селекторов режимов ещё нет (1d) — режимы/write-on-move проверяются автотестами ветки и, после
 мержа/сборки, микшером (drag/колесо в не-`read` режиме; режим меняется через Session API/тесты, не
 из лейна). Пометки `[1c]` в §3 выше относятся к write-on-move по исходной разбивке UX-спеки —
@@ -303,6 +303,86 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
       стрипа — 1d; M1/M2 nit'ы (`punchesOutOnGestureEnd`/`modeAfterGesturePunchOut` test-only;
       double-click в write-режиме обрабатывает результат).
 
+## 3c. P2-1d: лейн и точки (UI) — **доставлено merge `f52f156`**
+
+**Статус:** **доставлено merge `f52f156`** (`merge: P2-1d automation lane UI — lane, point
+editing, snap, Auto_* keys`; ветка `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс
+`553e40c`; дельта-ревью `approve with comments` на `553e40c` — M1/M2 закрыты; гейт 2 на
+`553e40c`: Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`; гейт на `ef80e71` до фикса:
+Release 12/12 `370.24 s`, ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — не
+канон). **P2-1 (1a–1d) в `main`.** В установленной сборке `5bec73a` P2-1d пока нет (новая dmg с
+P2 1a–1d — devops запущен, факты отдельным docs-коммитом); **приёмка — после установки новой
+сборки**. Ручное (не покрыто автотестами): визуал лейнов/бейджей, перетаскивание,
+скролл/пресеты, контекстное меню, live-область, busy-scrim, RU-строки. Основа:
+`src/ui/AutomationLaneLayout.h`, `AutomationSnap.h`, `AutomationLaneModel.h`,
+`MainComponent.{h,cpp}`, `MixerPanel.{h,cpp}`, `Session.h` (point API), `EditActionLock.h`.
+
+- [ ] `[1d]` **Открыть/закрыть:** на стрипе трека в микшере — компактный бейдж **`AUTO`** (RU
+      `АВТО`, тултип `Auto_BadgeTip`); клик → трек выбирается, под его дорожкой появляется
+      **лейн 64 px** (header 22 + полоса кривой 38 + отступы 4), в заголовке слева `AUTO TRK n`,
+      справа `[Vol][Pan] [Read ▾] [Off ▾] [×]`. `×` закрывает; бейдж `AUTO` на мастере
+      открывает **master-лейн** внизу стека (`AUTO Master`, `[Master Vol][Master Pan]`, свой
+      режим); оба лейна могут быть открыты одновременно.
+- [ ] `[1d]` **Следование выделению, пресеты, скролл:** при открытом лейне выберите другой трек
+      → лейн переезжает под него; меню высоты дорожек (compact 56 / normal 72 / large 96) не
+      ломается, лейн остаётся 64 px; при малом окне появляется/удлиняется вертикальный скролл;
+      клики по клипам/кнопкам arm/mute/solo/input совпадают с отрисовкой; при открытии лейна
+      ниже видимой области вид минимально докручивается.
+- [ ] `[1d]` **Параметр и режим:** чипы `[Vol][Pan]` (мастер — `[Master Vol][Master Pan]`, пара —
+      `[Pair Vol][Pair Pan]`) переключают активный параметр (запоминается в настройках
+      `ui.automationParam`/`ui.automationMasterParam`); режим — **один на трек** (Vol и Pan
+      показывают один и тот же `Read/Touch/Latch/Write`; у мастера свой); смена режима в лейне
+      меняет режим Session (одна undo `Automation mode`), точки не удаляет, статус
+      `Auto_ModeStatus`; закрытие лейна при armed-режиме его не сбрасывает; тултип бейджа
+      показывает текущий режим.
+- [ ] `[1d]` **Ось значения и пустое состояние:** `Vol` — метки `0`, `-12`, `-24`, `-40` (дБ),
+      верх `+6 dB`, низ mute detent; `Pan` — `R`/`C`/`L` (+ пунктир ±0.5); пустая полоса —
+      `No points. Double-click to add one.` (`Auto_EmptyLane`).
+- [ ] `[1d]` **Добавить/двигать/удалить:** двойной клик по пустой полосе / контекст
+      `Add point here` → точка в месте клика, выбрана, статус `Auto_PointAdded`; drag точки —
+      время и значение, readout `{time}  {value}` (`Auto_PointReadout`), после отпускания —
+      **один** шаг undo; clamp по `-inf/+6 dB`/`±1` и времени `[0, sessionLength]`; точку нельзя
+      протянуть сквозь соседнюю; `Esc` отменяет drag без undo; `Delete`/`Backspace` / контекст
+      `Delete point` → `Auto_PointDeleted`; контекст `Delete curve` → `Auto_CurveCleared` (одна
+      undo возвращает все точки).
+- [ ] `[1d]` **Безье/Linear:** у выбранной (не последней) точки — ромб-ручка (`Auto_ShapeHandleTip`);
+      drag изгибает сегмент вправо от точки (кривая live), double-click ручки / `Linear shape` —
+      `curve = 0`; одна undo на изгиб; звук соответствует кривой.
+- [ ] `[1d]` **Snap, zoom/pan:** селектор `Off / 0.1 s / 0.25 s / 1 s` (default `Off`), сетка от
+      `0`, значение не снапится, `Alt` временно выключает; `ui.automationSnap` сохраняется между
+      запусками; при любом зуме/пане кривая и точки выровнены с клипами/плейхедом, hit-зона
+      ~9 px; колесо над лейном во время drag игнорируется.
+- [ ] `[1d]` **Live-пасс и WR:** при play в `Touch/Latch/Write` drag фейдера/пана в микшере
+      рисует live-область пасса и точки `record`-цветом, заголовок `WR` (`Auto_BadgeWrite`),
+      селектор параметра/режима disabled, клик по точкам игнорируется со статусом
+      `Auto_RecordingLock`-контекста; `×` и snap доступны; после punch-out — статус
+      `Auto_PassRecorded`.
+- [ ] `[1d]` **Орphan:** проект с кривой для отсутствующего параметра открывается; в warnings —
+      `Auto_OrphanIgnored` (`Ignored automation curves for missing parameters: <n>.`), в лейне —
+      `Auto_OrphanLane` (`Curve ignored: parameter is missing.`), контролы (кроме `×`) disabled.
+- [ ] `[1d]` **Концертная запись:** при `isRecording()` write API отклоняется (фейдер/пан — static
+      setter, подсказка `Auto_NotPlayingHint`), лейн продолжает редактировать точки; после
+      тейка — запись автоматизации.
+- [ ] `[1d]` **Pair-лейн:** у участника пары заголовок `AUTO Pair`, чипы `Pair Vol`/`Pair Pan`;
+      показывается/редактируется **одна** кривая пары через pair API; **селектор режима
+      disabled, live-записи пары нет** (FR-MX-4/pair-стрип — follow-up); generic write/offset
+      участника через трек отклоняются.
+- [ ] `[1d]` **Render lock / busy scrim:** во время экспорта лейн и контролы disabled, поверх —
+      scrim `Fx_BusyText` (`Offline render in progress - editing locked`); после рендера лейн
+      активен; клики не меняют проект.
+- [ ] `[1d]` **I18n (RU):** переключите язык на `Русский` и перезапустите: `АВТО`/`ЗАП`,
+      `Громк.`/`Панорама`, `Мастер громк.`/`Мастер панорама`, `Пара громк.`/`Пара панорама`,
+      `Чтение`/`Касание`/`Фиксация`/`Запись`, `Выкл`/`0.1 с`/`0.25 с`/`1 с`, меню, статусы и
+      тултипы переведены и не обрезаются (всего 39 ключей `Auto_*`; RU-бюджеты — unit).
+- [ ] `[1d]` **Настройки приложения:** `ui.automationLaneOpen`, `ui.automationMasterLaneOpen`,
+      `ui.automationParam`, `ui.automationMasterParam`, `ui.automationSnap` — в настройках
+      приложения, не в проекте; кривые и режимы — в `.tracktionedit`; `studio/notes.json` вторую
+      копию не содержит.
+- [ ] `[1d]` **Follow-ups (не блокеры):** pair-лейн — mode selector disabled / live pair write
+      нет (FR-MX-4/стрип); `paint` всё ещё строит `juce::Path` (как существующий); GUI-визуал/
+      статус после drag/undo — ручная проверка; pair write/offset/pair-стрип FR-MX-4; offset-жест
+      pan/мастера от точки нажатия; playback в обход `Session::play()`; open follow-ups 1a/1c/1b.
+
 ## 4. P2-1a/1d: persistence, reopen, relocation, orphan curve
 
 - [ ] `[1a]` **Кривые только в `.tracktionedit`:** после создания кривых на треке, мастере и
@@ -316,7 +396,7 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
 - [ ] `[1a]` **[1a API / 1d UI] Orphan curve warning:** (в 1a — studio warning
       `warning: ignored orphan automation curve for missing parameter '<paramID>'` при open, тест
       `automation: an orphan curve still opens, warns and is preserved (FR-AUT-7)`; UI-строка
-      `Auto_OrphanIgnored`/лейн — после 1d) на **копии** проекта (не оригинале) вручную
+      `Auto_OrphanIgnored`/лейн — в 1d, `f52f156`) на **копии** проекта (не оригинале) вручную
       отредактируйте файл `studio/*.tracktionedit` (или удалите/переименуйте параметр так, чтобы
       кривая ссылалась на отсутствующий параметр) — проект **открывается без падения**,
       кривая игнорируется, звук идёт от статического значения; в строке статуса —
@@ -335,7 +415,7 @@ volume/pan, linked-pair curves, master mute, orphan warning`; ветка `feat/p
 **Статус:** **доставлено merge `08f37c4`** (`merge: P2-1c recipe v4 — pan, master and pair
 automation`; ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with
 comments`; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`). В установленной
-сборке `5bec73a` рецепта v4 пока нет (v1–v3; install нового — pending decision / после P2-1d UI).
+сборке `5bec73a` рецепта v4 пока нет (v1–v3; install нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)).
 Проверки — на копии в `$TMPDIR/raw-radio-p2/`, через
 `raw-radio-studio --apply-mix <file.json>` и сцены/`Mix file` (без порчи оригиналов).
 
@@ -438,6 +518,20 @@ and master curves change the render (measured >= 1 dB RMS)`; Mac fast-set 3/3, `
 --i18n` OK, `add_test = 12`. **Gate 2 on `b8fd611`:** Release **12/12** (`361.49 s`), ASan **12/12** (`413.34 s`)
 on 105 (gate on `8e5cad0` before the fix: Release 12/12 `359.71 s` + ASan 12/12 `410.05 s` — not
 canonical).
+
+**Факт P2-1d (`ef80e71` + фикс `553e40c`, ветка `feat/p2-1d-lane-ui`, доставлено `f52f156`; автор `[прогон]`):** unit
+**241 / 183 835** (+8 кейсов: pure layout/snap/hit/mapping/scroll/snap/pair/keys/i18n budgets/
+EditActionLock); integration `automation:*` **24/24 (1006)** (+4 кейса, включая engine-parity 75
+assertions), регресс-набор **75/75 (2702)**; Mac fast-set 3/3, `--i18n` OK, `add_test = 12`;
+**Гейт 2 на `553e40c`:** Release **12/12** (`370.91 s`), ASan **12/12** (`427.92 s`) на 105 (гейт на `ef80e71` до фикса: Release 12/12 `370.24 s`, ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — не канон). Фикс `553e40c` (ревью): M1 — engine Bézier parity
+(`curve*2` в `bezierPoint`; `autocurve::valueAt` vs `te::AutomationCurve::getValueAt`,
+`shapeHandle` vs `getBezierHandle`, ±0.25/±0.5/±0.75/±1), M2 — `layoutTrackFxRow` (резерв
+`bypassMin 12 + fxMin 14 + gaps`, `AUTO` скрыт при <16 px, B/FX минимумы сохранены на
+38/46/50/60/70/100; unit), minors (bounds `selectedTrackIndex` после undo/redo, no-op
+`move`/`setCurve` без undo/save, кэш `AutomationCacheKey`/`automationCacheDirty`, `pointAt`/без
+копии вектора в `paint`, один бейдж `AUTO→WR`, сброс `Auto_PointReadout` после `mouseUp`,
+`nextIndexAfter >=`, удалены `laneEmpty`/`isValidGrid`/дубль, тултипы не на disabled/orphan,
+hover без `refreshTimelineWindow`).
 
 **Факт P2-1b (`5e77759`, ветка `feat/p2-1b-modes-write`, доставлено `1fdc21e`; автор `[прогон]`):** unit
 **233 / 84 450** (`automation modes:*`, `ui text: automation write*`); integration `automation:*`

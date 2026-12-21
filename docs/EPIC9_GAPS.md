@@ -2515,7 +2515,7 @@ duplicated logic in `planPlugin`; all documented here.
 > `413.34 s` on 105 (gate on `8e5cad0` before the fix: `359.71 s` / `410.05 s` — not canonical).
 > **Local facts:** unit **230 / 84 016**; integration `automation:*` **10/10 (422 assertions)**,
 > regression 59/59 (2 088) / 67/67 (2 421); Mac fast-set 3/3, `check_ui_ascii --i18n` OK,
-> `add_test = 12`. **Install:** no new dmg for 1a (core API) — pending decision / after P2-1d UI;
+> `add_test = 12`. **Install:** no new dmg for 1a (core API) — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit);
 > the installed build `5bec73a` (`f1a69853…`/`76a148de…`) is unchanged, owner acceptance of
 > `5bec73a` still pending. Docs `UX_AUTOMATION.md` and `MANUAL_TEST_P2.md` added in `main`
 > (delivery commit).**
@@ -2626,7 +2626,7 @@ duplicated logic in `planPlugin`; all documented here.
 > v1–v3/scenes/`clipEdits`/plugin transfer passed; Mac fast-set 3/3, `check_ui_ascii --i18n` OK,
 > `add_test = 12`. Pre-existing Mac failure `bypass: autosave lifts and restores the monitoring
 > bypass` (`test_integration.cpp:27295`) is not a regression (fails on the base/old 105 too).
-> **Install:** no new dmg for 1c — pending decision / after P2-1d UI; installed build `5bec73a`
+> **Install:** no new dmg for 1c — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); installed build `5bec73a`
 > (`f1a69853…`/`76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.**
 > **Next P2 sub-packages:** **1b** modes `read/touch/latch/write` + write-on-move → **1d** lane
 > UI (`Auto_*` keys) → **1e** verification/acceptance; **P2-2** plugin parameters later.
@@ -2694,7 +2694,7 @@ duplicated logic in `planPlugin`; all documented here.
 > ASan **12/12** `421.95 s` (gate on `110f773` before the fix: `366.91 s`/`421.01 s` — not
 > canonical). **Local facts:** unit **233 / 84 450**; integration `automation:*` **20/20 (737)**,
 > regression 47/47 (2 454)/13/13 (553); Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test =
-> 12`. **Install:** no new dmg for 1b — pending decision / after P2-1d UI; installed build
+> 12`. **Install:** no new dmg for 1b — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); installed build
 > `5bec73a` (`f1a69853…`/`76a148de…`) is unchanged; owner acceptance of `5bec73a` still pending.**
 > **Next P2 sub-package:** **1d** lane UI (`Auto_*` keys, mode selectors, live pass area, pair
 > strip FR-MX-4; FR-AUT-6) → **1e** verification/acceptance; **P2-2** plugin parameters later.
@@ -2758,6 +2758,101 @@ duplicated logic in `planPlugin`; all documented here.
 - **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) §4.1–4.3/§8; [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md)
   `[1b]` checks.
 
+### 5.4z4 P2-1d lane UI — **delivered (FR-AUT-6; merge `f52f156`, 2026-12-21)**
+
+> **Status (2026-12-21): delivered in `main`.** Branch `feat/p2-1d-lane-ui` from `main` `689e42c`
+> — commit `ef80e71` (`feat(studio): automation lane UI — layout, points, snap, badges, Auto_*
+> keys (P2-1d, FR-AUT-6)`) + fix `553e40c` (`fix(studio): P2-1d review fixes — engine bezier
+> parity, badge reserves B/FX, idle cache gating`) → **merged `f52f156`** (`merge: P2-1d automation
+> lane UI — lane, point editing, snap, Auto_* keys`; `--no-ff --signoff`). Delta review
+> **`approve with comments`** on `553e40c` (M1/M2 closed — engine Bézier parity test 75 assertions;
+> minor follow-ups below). **Gate 2 on `553e40c`:** Release **12/12** `370.91 s`, ASan **12/12**
+> `427.92 s` (gate on `ef80e71` before the fix: Release 12/12 `370.24 s`, ASan 11/12 —
+> `playback_selftest` flake, passed on `553e40c` — not canonical). **Local facts:** unit **241 /
+> 183 835**, integration `automation:*` **24/24 (1006)** (incl. engine-parity 75 assertions),
+> regression **75/75 (2 702)**, Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`.
+> **P2-1 (1a+1b+1c+1d) is in `main`.** **Install:** new dmg with P2 (1a–1d) — devops started, facts
+> recorded in a separate docs commit (do not invent); installed build `5bec73a` (`f1a69853…`/
+> `76a148de…`) is unchanged; owner acceptance of `5bec73a` pending (will be replaced by the new
+> build).** **Next:** **P2-1e** (extra tests / verification / acceptance of P2, manual checklist
+> `MANUAL_TEST_P2.md`) → **P2-2** plugin parameters later.
+
+- **Pure headers:** `src/ui/AutomationLaneLayout.h` — stack rows: lane **64 px** (header 22 +
+  curveBand 38 + 4 padding) under the selected track + master lane at the bottom; gutter 112 px;
+  header-controls/hit zones; time↔x via `TimelineMapping`, value↔y by the fader law / pan; point
+  hit **9 px**, Bézier handle **8 px**; engine-compatible Bézier/`getValueAt`/`getBezierHandle`;
+  regression: `computeLaneRects`/`laneIndexAtY`/`maxScrollOffset`/`scrollOffsetY`/
+  `visibleLaneRange` unchanged without lanes. `src/ui/AutomationSnap.h` (`off/0.1/0.25/1 s`,
+  grid from 0, Alt bypass). `src/ui/AutomationLaneModel.h` (settings keys `ui.automationLaneOpen`,
+  `ui.automationMasterLaneOpen`, `ui.automationParam`, `ui.automationMasterParam`,
+  `ui.automationSnap`; `LaneState`/enablement; add/move/delete/curve helpers; readout formatters;
+  shape-drag).
+- **Session point API (new in 1d):** `AutomationCurveTarget`; `addAutomationPoint`,
+  `moveAutomationPoint`, `setAutomationPointCurve`, `deleteAutomationPoint`,
+  `clearAutomationCurve`, `getAutomationPoints`, `hasAutomationTarget` — one undo transaction per
+  action with the UX names, item-to-item, pair target; `getIgnoredOrphanAutomationCount()`;
+  `getAutomationPassStartSeconds()` (live pass area).
+- **MainComponent:** open/close lane (`AUTO` badge / `×`), lane follows the selected track +
+  master lane, presets/scroll/zoom untouched; paint without reading `Session` in the frame (cache;
+  30 Hz live poll copies only when `writeActive/recording`; cache `AutomationCacheKey`/
+  `automationCacheDirty` — 10 Hz refresh without copies when the key is unchanged; no vector copy
+  in paint — single preview point `pointAt`, flat branches); add (click/double-click), point
+  drag (snap/Alt, Shift/readout/Esc, **one Session call / one undo on mouse-up**), delete
+  (Delete/context), Bézier handle/Linear/Clear (one undo), Vol/Pan and mode switching (via
+  `Session::setAutomationMode`/master), snap persists; live pass `WR`/area; orphan hint/status
+  (`Auto_OrphanIgnored`/`Auto_OrphanLane`); empty state; `EditActionLock::lockedPanels` **6→7**
+  (`"automation"`, unit test); busy scrim `Fx_BusyText`/`anyExportBusy`; `isRecording()` concert
+  guard (write API refused, lane edits points); pair lane shows/edits the single pair curve via
+  the pair API, **mode selector disabled / no live pair write** — FR-MX-4 follow-up.
+- **MixerPanel:** `AUTO`/`WR` badges on track/master strips + click/tooltip (`Auto_Badge`,
+  `Auto_BadgeTip`; WR from 1b); one `AUTO→WR` badge (old WR in the name row removed); narrow
+  strips — fixed by `553e40c` (M2: `mixer_layout::layoutTrackFxRow` in `src/ui/MixerLayout.h`,
+  reserve `bypassMin 12 + fxMin 14 + gaps`, `AUTO` hidden < 16 px, B/FX minimums kept; unit
+  38/46/50/60/70/100; P3-2 regression closed); hover without `refreshTimelineWindow` per move;
+  tooltips not on disabled/orphan.
+- **i18n:** **35** new `Auto_*` keys (total **39**: 4 from 1b `Auto_BadgeWrite`/
+  `Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` + 35 new: `Auto_Badge`,
+  `Auto_ParamVolume/Pan/MasterVolume/MasterPan/PairVolume/PairPan`, `Auto_CaptionPair`,
+  `Auto_ModeRead/Touch/Latch/Write`, `Auto_SnapOff/01/025/1`, `Auto_BadgeTip`, `Auto_LaneCloseTip`,
+  `Auto_ModeTip`, `Auto_SnapTip`, `Auto_LaneHint`, `Auto_ShapeHandleTip`, `Auto_AddPointHere`,
+  `Auto_DeletePoint`, `Auto_LinearShape`, `Auto_ClearCurve`, `Auto_PointAdded`,
+  `Auto_PointDeleted`, `Auto_CurveCleared`, `Auto_ModeStatus`, `Auto_PointReadout`,
+  `Auto_OrphanIgnored`, `Auto_OrphanLane`, `Auto_EmptyLane`, `Auto_RecordingLock`); EN verbatim
+  from `UX_AUTOMATION.md` §5.1, RU in `UiTranslationsRu.cpp`, RU budgets unit.
+- **Fix `553e40c` (review):** M1 — Bézier parity with the engine (`curve*2` in `bezierPoint` of both
+  `curveValueAtCore`/`shapeHandleFor` branches; `bezierEnds` raw `curve`) + integration parity test
+  `autocurve::valueAt` vs `te::AutomationCurve::getValueAt`, `shapeHandle` vs `getBezierHandle` for
+  curve ±0.25/±0.5/±0.75/±1 (75 assertions); M2 — `mixer_layout::layoutTrackFxRow`
+  (`src/ui/MixerLayout.h`): reserve `bypassMin 12 + fxMin 14 + gaps`, `autoWidth =
+  jmin(jlimit(24,34,width/3), width - reserve)`, `AUTO` not drawn/clicked below 16 px, B/FX
+  minimums kept on 38/46/50/60/70/100 (unit) — P3-2 regression closed; minors — bounds
+  `selectedTrackIndex` after undo/redo with open lane, no-op `moveAutomationPoint`/
+  `setAutomationPointCurve` without undo/save, cache `AutomationCacheKey`/`automationCacheDirty`
+  (10 Hz refresh without copies when the key is unchanged; 30 Hz live poll copies only when
+  `writeActive/recording`), paint without vector copy (single preview point `pointAt`, flat
+  branches), one `AUTO→WR` badge (old WR in the name row removed), `Auto_PointReadout` reset after
+  `mouseUp`, `nextIndexAfter >=` (duplicate times), removed `laneEmpty`/`isValidGrid`/duplicate,
+  tooltips not on disabled/orphan, hover without `refreshTimelineWindow` per move, pair-lane
+  comment.
+- **Tests/numbers (author, `[прогон]`):** unit **241 / 183 835** (+8 cases; new engine-parity
+  integration +75 assertions); integration `automation:*` **24/24 (1006 assertions)** (+4 cases),
+  regression set 75/75 (2 702); Mac fast-set 3/3, `check_ui_ascii --i18n` OK, `add_test = 12`.
+  **Gate 2 on `553e40c`:** Release **12/12** (`370.91 s`), ASan **12/12** (`427.92 s`) on 105 (gate
+  on `ef80e71` before the fix: Release 12/12 `370.24 s`, ASan 11/12 — `playback_selftest` flake,
+  passed on `553e40c` — not canonical).
+- **Manual (not covered by autotests):** lane/badge visuals, drag, scroll/presets, context menu,
+  live pass area, busy scrim, RU strings — `MANUAL_TEST_P2.md` `[1d]`.
+- **Open follow-ups (review, not blockers):** threshold `AUTO` 16–23 px may clip text — simpler
+  24/hide; strips < 54 px hide the badge (no lane entry); `automationCacheDirty` after a scene
+  change with automation only — low risk; status/hover cosmetics; `curveValueAt` wrapper unused in
+  `src`; pair lane — mode selector disabled / no live pair write (FR-MX-4 / pair strip); `paint`
+  still builds `juce::Path` (like the existing one); GUI visuals/status after drag/undo — manual
+  check; pair write/offset/pair strip — FR-MX-4; offset gesture pan/master relative from the press
+  point; playback bypassing `Session::play()`; open follow-ups 1a/1c/1b.
+- **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) §8 (1d delivered; all 39 keys in
+  code); [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[1d]` / §3c (manual acceptance after the new
+  build is installed).
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -2774,10 +2869,13 @@ duplicated logic in `planPlugin`; all documented here.
 > `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201; `mix recipe v4:*` 2/2 (196), `automation:*`
 > 12/12 (472)) — see §5.4z2; P2-1b modes/write-on-move is delivered (merge `1fdc21e`; `110f773` + fix `5e77759`;
 > review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` +
-> ASan 12/12 `421.95 s`; unit 233 / 84 450; `automation:*` 20/20 (737)) — see §5.4z3.**
-> Decomposition: **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b**
-> modes/write-on-move (delivered) → **1d** lane UI + `Auto_*` keys → **1e**
-> verification/acceptance; **P2-2** plugin parameters — phase 2.
+> ASan 12/12 `421.95 s`; unit 233 / 84 450; `automation:*` 20/20 (737)) — see §5.4z3; **P2-1 (1a+1b+1c+1d) is in
+> `main`**: P2-1d lane UI is delivered (merge `f52f156`; `ef80e71` + fix `553e40c`; review
+> `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12
+> `427.92 s`; unit 241 / 183 835; `automation:*` 24/24 (1006)) — see §5.4z4.** Decomposition:
+> **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b** modes/write-on-move
+> (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e** verification/acceptance;
+> **P2-2** plugin parameters — phase 2.
 >
 > **Partial delivery (2026-12-14, §5.4j C11):** **track volume** automation exists as a `Session` API
 > and a recipe field — `setTrackVolumeAutomation` / `clearTrackVolumeAutomation` /
@@ -2789,11 +2887,12 @@ duplicated logic in `planPlugin`; all documented here.
 
 | Task | Requirement | Status |
 |------|-------------|--------|
-| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | **delivered (partial) — merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; review `approve with comments` on `b8fd611`; gate 2 on `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §5.4z: track volume + pan, master volume/pan, linked-pair curves, converter `AutomationMap.h`, master mute wins, static setter guards, orphan warning, undo/redo fix; modes/write-on-move — **P2-1b**; recipe v4 — **P2-1c**; install new build — pending decision / after P2-1d UI |
-| R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | **delivered — merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §5.4z3: per-track modes persist in Edit, write-on-move pass = one undo `Automation pass` (dirty by open actions), touch/write punch-out, latch to stop, `write→latch` (master only when recorded), offline render resume, `isRecording` guard, pair refusal, offset gestures, WR badge; unit 233 / 84 450, `automation:*` 20/20 (737); install new build — pending decision / after 1d |
-| R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | open — **P2-1d** (UX spec `UX_AUTOMATION.md`; 4 keys `Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` landed in P2-1b (delivered `1fdc21e`), the rest projected; WR badge only — no lane/selectors/live area yet) |
+| R5-1 — automation model in `Session` | FR-MM-6, **FR-AUT-1/2** | **delivered (partial) — merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; review `approve with comments` on `b8fd611`; gate 2 on `b8fd611` Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`), §5.4z: track volume + pan, master volume/pan, linked-pair curves, converter `AutomationMap.h`, master mute wins, static setter guards, orphan warning, undo/redo fix; modes/write-on-move — **P2-1b**; recipe v4 — **P2-1c**; install new build — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit) |
+| R5-2 — read/touch/latch/write + write-on-move | FR-MM-6, **FR-AUT-3/4/5** | **delivered — merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` + fix `5e77759`; review `approve with comments` on `5e77759`; gate 2 on `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`), §5.4z3: per-track modes persist in Edit, write-on-move pass = one undo `Automation pass` (dirty by open actions), touch/write punch-out, latch to stop, `write→latch` (master only when recorded), offline render resume, `isRecording` guard, pair refusal, offset gestures, WR badge; unit 233 / 84 450, `automation:*` 20/20 (737); new dmg with P2 (1a–1d) — devops started |
+| R5-3 — automation lane UI | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; review `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`), §5.4z4: `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, lane in `MainComponent` (64 px, master lane, points/Bézier, modes, snap, live pass area, orphan hint, EditActionLock `"automation"`, pair lane via pair API), point API, `AUTO`/`WR` badges, all 39 `Auto_*` keys; unit 241 / 183 835, `automation:*` 24/24 (1006); new dmg with P2 (1a–1d) — devops started |
 | R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered (partial) — merge `f95bbd2`** (1a): curves round-trip across save/open/relocation, orphan scan warns (`warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal); UI `Auto_OrphanIgnored` and final acceptance — **P2-1d/1e** |
-| R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); install new build — pending decision / after 1d |
+| R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); new dmg with P2 (1a–1d) — devops started |
+| R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; new dmg with P2 (1a–1d) — devops started |
 
 ### 5.6 R6 — mastering, A/B, delivery
 

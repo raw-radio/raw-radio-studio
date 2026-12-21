@@ -426,9 +426,16 @@ setter guards, undo/redo fix — `EPIC9_GAPS.md` §5.4z, `HANDOFF_MIX_MASTERING.
 `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12
 `421.95 s`): per-track режимы `read/touch/latch/write`, write-on-move (пасс = одна undo `Automation pass`), offset-жесты
 pan/мастера, WR-бейдж, 4 ключа `Auto_*`; unit 233 / 84 450, `automation:*` 20/20 (737), регресс
-47/47 (2454)/13/13 (553). Далее P2: **1d** lane UI (`Auto_*` — проектируемые; pair-стрип — FR-MX-4)
-→ **1e** приёмка → P2-2; install новой сборки — pending decision / после P2-1d UI (`5bec73a` не
-менялась); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
+47/47 (2454)/13/13 (553). **2026-12-21 — P2-1d lane UI доставлено merge `f52f156`** (ветка `feat/p2-1d-lane-ui` от
+`main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью `approve with comments` на `553e40c`;
+гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`; гейт на `ef80e71` до фикса:
+ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — не канон): `AutomationLaneLayout.h`/
+`AutomationSnap.h`/`AutomationLaneModel.h`, Session point API, лейн в `MainComponent` (64 px,
+master-лейн, точки/Bézier, режимы, snap, live-пасс `WR`, orphan, `EditActionLock` `"automation"`,
+guard `isRecording()`, pair-лейн через pair API без режима/live), `AUTO`/`WR` бейджи, 39 ключей
+`Auto_*`; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702). **P2-1 (1a–1d) в `main`**. Далее P2: **1e**
+приёмка (`MANUAL_TEST_P2.md`) → P2-2; новая dmg с P2 (1a–1d) — devops запущен (факты отдельным
+docs-коммитом; `5bec73a` не менялась, приёмка pending); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
 R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
 `HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `5bec73a` — всё ещё pending.
 
@@ -504,8 +511,9 @@ R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компа�
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
 уровня (P0, P0.5, P1, FX-фикс, P3, concert-prep, retake/collapse, recorder hotfix, P2-1a core
 доставлены, P2-1c recipe v4 доставлено `08f37c4`, P2-1b modes/write-on-move доставлено
-`1fdc21e`; далее P2-1d/1e, P4; P0.5b после P1-2 разблокирован, новые требования владельца,
-2026-12-19).
+`1fdc21e`, P2-1d lane UI доставлено `f52f156` (P2-1 1a–1d в main); далее P2-1e, P4; P0.5b после P1-2
+разблокирован, новые требования владельца, 2026-12-19; P2-1 (1a–1d) в `main`; новая dmg с P2 —
+devops запущен).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

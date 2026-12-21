@@ -751,7 +751,7 @@ are an error; the writer emits version 3 only when v3 data exists):
 > **Volume/pan automation core P2-1a is delivered in `main` (merge `f95bbd2`, 2026-12-21; branch
 > `feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on
 > `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; NOT in the
-> installed build `5bec73a` yet — install of a new build pending decision / after P2-1d UI; no lane
+> installed build `5bec73a` yet — install of a new build new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); no lane
 > UI yet — P2-1d).** In `main`, through the Session API
 > (`set/clear/offset/get Track`/`Master`/`PairAutomation`): **track volume and pan** curves,
 > **master volume/pan** curves, and **one linked-pair curve** (volume — one dB curve on every
@@ -772,7 +772,7 @@ are an error; the writer emits version 3 only when v3 data exists):
 > **Mix recipe v4 is delivered in `main` (merge `08f37c4`, 2026-12-21; branch
 > `feat/p2-1c-recipe-v4` from `main` `f7e73a7`: `85f0e63`; review `approve with comments`; gate 2
 > on `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; NOT in the installed build
-> `5bec73a` yet — install of a new build pending decision / after 1d UI).** `MixRecipe` `schemaVersion = 4` adds
+> `5bec73a` yet — install of a new build new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit)).** `MixRecipe` `schemaVersion = 4` adds
 > automation curves to the JSON/scenes (v1–v3 read as before; v4 fields in a file with version
 > `<4` are rejected — `requires version 4`): `panAutomation[]` `{trackIndex, points[{time, pan
 > −1..+1, curve}]}` (empty `points` = clear the track pan curve); `masterAutomation { volume:
@@ -789,14 +789,13 @@ are an error; the writer emits version 3 only when v3 data exists):
 > + `pairAutomation[].volume` of its pair» are errors (FR-AUT-1); legacy member volume without
 > pair volume is allowed; files are written with the minimal version (v1–v3 byte-identical, v4
 > only when new fields are present). The installed build `5bec73a` has no recipe v4 yet (v1–v3
-> only; it arrives after a new build is installed — pending decision / after 1d UI). Details —
+> only; it arrives after a new build is installed — new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit)). Details —
 > `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2, `MANUAL_TEST_P2.md` `[1c]`.
 
 > **Automation modes and write-on-move are delivered in `main` (merge `1fdc21e`, 2026-12-21;
 > branch `feat/p2-1b-modes-write` from `main` `03f9712`: `110f773` + fix `5e77759`; delta review
 > `approve with comments` on `5e77759`; gate 2 on `5e77759`: Release 12/12 `371.60 s` + ASan 12/12
-> `421.95 s`; NOT in the installed build `5bec73a` yet — install of a new build pending decision /
-> after 1d UI; no lane/mode selectors yet — 1d).** The
+> `421.95 s`; NOT in the installed build `5bec73a` yet — install of a new build new dmg with P2 (1a–1d) — devops started (facts in a separate docs commit); no lane/mode selectors yet — 1d).** The
 > mode is **per target**: a track's volume and pan share one mode (session state persisted in
 > `.tracktionedit`; default `read`), the master has its own; values: `read` (never writes),
 > `touch` (punch-out at release), `latch` (writes until Stop), `write` (writes from play start
@@ -819,6 +818,52 @@ are an error; the writer emits version 3 only when v3 data exists):
 > (`setReadingAutomation(true)`/`setWritingAutomation(true)`). Details — `STUDIO_SPEC.md`
 > §3.11/§3.12, `EPIC9_GAPS.md` §5.4z3, `MANUAL_TEST_P2.md` `[1b]`.
 
+> **Automation lane (P2-1d) is delivered in `main` (merge `f52f156`, 2026-12-21; branch
+> `feat/p2-1d-lane-ui` from `main` `689e42c`: `ef80e71` + fix `553e40c`; delta review `approve
+> with comments` on `553e40c`; gate 2 on `553e40c`: Release 12/12 `370.91 s` + ASan 12/12
+> `427.92 s`; NOT in the installed build `5bec73a` yet — a new dmg with P2 (1a–1d) is being built
+> by devops).** How to use it (once the new build is installed):
+> - **Open/close:** click the **`AUTO`** badge on a track (or master) strip in the mixer
+>   (`Auto_Badge`, tooltip `Auto_BadgeTip`) — a **64 px lane** opens under the selected track; the
+>   master lane sits at the bottom of the stack (`AUTO` on the master strip); close with `×` in the
+>   header (`Auto_LaneCloseTip`). The lane follows the newly selected track; both lanes can be open
+>   at once; track heights/presets 56/72/96 do not change, vertical scroll grows when needed.
+> - **Header:** parameter chips `[Vol][Pan]` (master — `[Master Vol][Master Pan]`, pair — `[Pair
+>   Vol][Pair Pan]`), mode selector `Read/Touch/Latch/Write` (one per track: Vol and Pan share the
+>   mode; the master has its own), snap `Off/0.1 s/0.25 s/1 s` (app setting `ui.automationSnap`,
+>   not the project), `×`.
+> - **Points:** double-click an empty band / context `Add point here` — add; drag a point — time
+>   (snap, `Alt` bypasses; `Shift` — fine value) and value (clamp; `Esc` cancels the drag); status
+>   readout `{time}  {value}` (`Auto_PointReadout`); one drag = one undo (Session call on
+>   mouse-up). `Delete`/context `Delete point` — delete; context `Delete curve` — clear the curve.
+>   The selected point shows a Bézier diamond handle (drag bends the segment, double-click —
+>   linear / `Linear shape`); one undo per action. Empty lane: `No points. Double-click to add
+>   one.` (`Auto_EmptyLane`).
+> - **Modes and writing:** change the mode in the header selector; while playing in
+>   `Touch/Latch/Write` the mixer fader/pan drag writes points (see above); the live pass area is
+>   highlighted in the record colour, header shows `WR`; during a pass the parameter/mode
+>   selector is disabled.
+> - **Snap/zoom/pan:** snap grid from 0, `Alt` temporarily disables it; time zoom/pan as for clips
+>   (`+`/`-`, `Cmd/Ctrl+wheel`, `Shift+wheel`, swipe); vertical wheel scrolls tracks with the lane.
+> - **Orphan:** a project with a curve for a missing parameter opens; warnings show
+>   `warning: ignored orphan automation curve for missing parameter '<paramID>'` +
+>   `Ignored automation curves for missing parameters: <n>.` (`Auto_OrphanIgnored`), the lane shows
+>   `Curve ignored: parameter is missing.` (`Auto_OrphanLane`), controls (except `×`) disabled.
+> - **Concert take:** while `isRecording()` the write API is refused (no points written), the lane
+>   still edits points (`Auto_RecordingLock`); write automation after the take.
+> - **Pair:** the pair lane shows/edits the single pair curve via the pair API; the mode selector
+>   is disabled and there is no live pair write (FR-MX-4, pair strip — follow-up). Member write/
+>   offset through the track is refused (`Track belongs to a linked pair; use the pair automation
+>   API.`).
+> - **Render lock:** during export the lane and its controls are disabled with the `Fx_BusyText`
+>   scrim (`Offline render in progress - editing locked`).
+> - **App settings** (not in the project): `ui.automationLaneOpen`, `ui.automationMasterLaneOpen`,
+>   `ui.automationParam` (`vol`/`pan`), `ui.automationMasterParam`, `ui.automationSnap`; curves and
+>   modes live in `.tracktionedit`.
+> - **EN/RU keys:** **39** `Auto_*` in total (4 from 1b + 35 in branch 1d); RU strings in
+>   `UiTranslationsRu.cpp`. Manual check — `MANUAL_TEST_P2.md` `[1d]`, UX spec — `UX_AUTOMATION.md`.
+> Details — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
+
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
 > and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
@@ -829,14 +874,15 @@ are an error; the writer emits version 3 only when v3 data exists):
 ## 14. Status line, tabs, `+`, markers, recording scroll
 
 **Automation (P2-1a delivered in `main`, merge `f95bbd2`; recipe v4 delivered in `main`, merge
-`08f37c4`; modes/write-on-move delivered in `main`, merge `1fdc21e`; not in the installed build
-`5bec73a` yet; lane/mode selectors UI — P2-1d):** opening a project with a curve for a missing
+`08f37c4`; modes/write-on-move delivered in `main`, merge `1fdc21e`; lane/mode selectors — branch
+P2-1d delivered `f52f156`; not in the installed build `5bec73a` yet — new dmg being built by devops):** opening a project with a curve for a missing
 parameter (orphan) still opens the session and reports `warning: ignored orphan automation curve
 for missing parameter '<paramID>'` in the studio warnings (the curve is not deleted and survives
 save). The UI key `Auto_OrphanIgnored`, the lane, the `AUTO`/`WR` badges, mode selectors, live
 pass area and the remaining `Auto_*` status strings are later sub-packages (1d; 4 keys
-`Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` landed in P2-1b,
-delivered `1fdc21e`); the installed build `5bec73a` does not have them.
+`Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — delivered
+`1fdc21e`; the other 35 `Auto_*` — delivered `f52f156`, see §13); the installed build `5bec73a`
+does not have them.
 
 **Status line.** It is a **read-only single-line editor** in the same place and look: select with the
 mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom

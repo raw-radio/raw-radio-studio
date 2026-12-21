@@ -741,7 +741,7 @@ applies after the take stops»). **Маршрутизация канала пр�
 > 2026-12-21; ветка `feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
 > `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12
 > `413.34 s`; в установленную сборку `5bec73a` пока НЕ входит — install нового билда pending
-> decision / после P2-1d UI; UI-лейна ещё нет — P2-1d).** В `main` через Session
+> новая dmg с P2 (1a–1d) — devops запущен; UI-лейн — доставлено `f52f156`).** В `main` через Session
 > API (`set/clear/offset/get Track`/`Master`/`PairAutomation`) доступны: кривые **громкости и
 > панорамы трека**, **volume/pan мастера**, **одна кривая linked-pair** (volume — одна dB-кривая
 > у всех участников; pan — shift/balance; offset пары — в shift-пространстве). Один конвертер
@@ -760,7 +760,7 @@ applies after the take stops»). **Маршрутизация канала пр�
 > **Рецепт микса v4 — доставлено в `main` (merge `08f37c4`, 2026-12-21; ветка
 > `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на
 > `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; в установленную сборку `5bec73a`
-> пока не входит — install нового — pending decision / после 1d UI).** `MixRecipe` `schemaVersion = 4`
+> пока не входит — install нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)).** `MixRecipe` `schemaVersion = 4`
 > добавляет кривые автоматизации в JSON/сцены (v1–v3 читаются как раньше; v4-поля в файле с
 > версией `<4` отвергаются — `requires version 4`): `panAutomation[]` `{trackIndex,
 > points[{time, pan −1..+1, curve}]}` (пустой `points` = снять кривую панорамы трека);
@@ -777,7 +777,7 @@ applies after the take stops»). **Маршрутизация канала пр�
 > «участник `automation[]` + `pairAutomation[].volume` его пары» — ошибка (FR-AUT-1); без
 > pair-volume легаси volume участника разрешён; файлы пишутся минимальной версией (v1–v3
 > байт-в-байт, v4 — только при новых полях). В установленной сборке `5bec73a` рецепта v4 ещё
-> нет (там v1–v3; он появится после установки новой сборки — pending decision / после 1d UI).
+> нет (там v1–v3; он появится после установки новой сборки — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом)).
 > Подробности — `STUDIO_SPEC.md` §3.9, `EPIC9_GAPS.md` §5.4z2,
 > `MANUAL_TEST_P2.md` `[1c]`.
 
@@ -785,7 +785,7 @@ applies after the take stops»). **Маршрутизация канала пр�
 > `1fdc21e`, 2026-12-21; ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс
 > `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759`: Release
 > 12/12 `371.60 s` + ASan 12/12 `421.95 s`; в установленную сборку `5bec73a` пока не входит —
-> install нового — pending decision / после 1d UI; UI-лейна и селекторов режимов нет — 1d).** Режим — **на цель (per-track)**: у трека volume и pan делят один режим
+> install нового — новая dmg с P2 (1a–1d) — devops запущен (факты отдельным docs-коммитом); UI-лейна и селекторов режимов нет — 1d).** Режим — **на цель (per-track)**: у трека volume и pan делят один режим
 > (сессионное состояние, сохраняется в `.tracktionedit`; default `read`), у мастера свой;
 > значения: `read` (не пишет), `touch` (punch-out на отпускании), `latch` (пишет до Stop),
 > `write` (пишет со старта при наличии кривой, punch-out на отпускании; движок переводит трек в
@@ -807,6 +807,52 @@ applies after the take stops»). **Маршрутизация канала пр�
 > (`setReadingAutomation(true)`/`setWritingAutomation(true)`). Подробности — `STUDIO_SPEC.md`
 > §3.11/§3.12, `EPIC9_GAPS.md` §5.4z3, `MANUAL_TEST_P2.md` `[1b]`.
 
+> **Лейн автоматизации (P2-1d) — доставлено в `main` (merge `f52f156`, 2026-12-21; ветка
+> `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью
+> `approve with comments` на `553e40c`; гейт 2 на `553e40c`: Release 12/12 `370.91 s` + ASan
+> 12/12 `427.92 s`; в установленную сборку `5bec73a` пока не входит — новая dmg с P2 (1a–1d)
+> собирается devops).** Как пользоваться (когда установлена новая сборка):
+> - **Открыть/закрыть:** клик по бейджу **`AUTO`** на стрипе трека (или мастера) в микшере
+>   (`Auto_Badge`, тултип `Auto_BadgeTip`) открывает **лейн 64 px** под выбранным треком;
+>   master-лейн — внизу стека дорожек (`AUTO` на мастер-стрипе); закрытие — `×` в заголовке
+>   (`Auto_LaneCloseTip`). Лейн переезжает под новый выбранный трек; оба лейна могут быть открыты
+>   одновременно; высоты дорожек/пресеты 56/72/96 не меняются, при нехватке места растёт
+>   вертикальный скролл.
+> - **Заголовок:** чипы параметра `[Vol][Pan]` (мастер — `[Master Vol][Master Pan]`, пара —
+>   `[Pair Vol][Pair Pan]`), селектор режима `Read/Touch/Latch/Write` (один на трек: Vol и Pan
+>   делят режим; у мастера свой), селектор snap `Off/0.1 s/0.25 s/1 s` (настройка приложения
+>   `ui.automationSnap`, не проект), `×`.
+> - **Точки:** двойной клик по пустой полосе / контекстное меню `Add point here` — добавить;
+>   drag точки — время (snap, `Alt` — без snap; `Shift` — точное значение) и значение (clamp;
+>   `Esc` отменяет drag); в строке статуса readout `{time}  {value}` (`Auto_PointReadout`);
+>   один drag = одна undo (Session-вызов на отпускании). `Delete`/контекст `Delete point` —
+>   удалить; контекст `Delete curve` — очистить кривую. У выбранной точки — ромб-ручка Безье
+>   (drag изгибает сегмент, double-click — линейно / `Linear shape`); одна undo на действие.
+>   В лейне: пустая полоса — `No points. Double-click to add one.` (`Auto_EmptyLane`).
+> - **Режимы и запись:** режим меняется в селекторе заголовка; при play в `Touch/Latch/Write`
+>   drag фейдера/пана в микшере пишет точки (см. выше); live-область пасса подсвечивается цветом
+>   записи, заголовок — `WR`; во время пасса селектор параметра/режима disabled.
+> - **Snap/zoom/pan:** сетка snap из `0`, `Alt` временно выключает; zoom/pan времени — как у
+>   клипов (`+`/`-`, `Cmd/Ctrl+wheel`, `Shift+wheel`, свайп); вертикальное колесо листает
+>   дорожки с лейном.
+> - **Orphan:** проект с кривой для отсутствующего параметра открывается; в warnings —
+>   `warning: ignored orphan automation curve for missing parameter '<paramID>'` +
+>   `Ignored automation curves for missing parameters: <n>.` (`Auto_OrphanIgnored`), в лейне —
+>   `Curve ignored: parameter is missing.` (`Auto_OrphanLane`), контролы (кроме `×`) disabled.
+> - **Концертная запись:** при `isRecording()` write API отклоняется (точки не пишутся), лейн
+>   по-прежнему редактирует точки (`Auto_RecordingLock`); запись автоматизации — после тейка.
+> - **Pair:** лейн пары показывает/редактирует одну кривую пары через pair API; селектор режима
+>   disabled, live-запись пары не работает (FR-MX-4, pair-стрип — follow-up). Write/offset
+>   участника через трек отклоняются (`Track belongs to a linked pair; use the pair automation API.`).
+> - **Render lock:** при экспорте лейн и контролы disabled, поверх — scrim `Fx_BusyText`
+>   (`Offline render in progress - editing locked`).
+> - **Настройки приложения** (не в проекте): `ui.automationLaneOpen`, `ui.automationMasterLaneOpen`,
+>   `ui.automationParam` (`vol`/`pan`), `ui.automationMasterParam`, `ui.automationSnap`;
+>   кривые и режимы — в `.tracktionedit`.
+> - **Ключи EN/RU:** всего **39** `Auto_*` (4 из 1b + 35 в ветке 1d); RU-строки — в
+>   `UiTranslationsRu.cpp`. Ручная проверка — `MANUAL_TEST_P2.md` `[1d]`, UX-спека — `UX_AUTOMATION.md`.
+> Подробности — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
+
 > **Правило read-only (жёсткое).** Студия **никогда** не пишет в `record.json`,
 > `audiofiles/`, `raw/`, `session.json`, `mix/`, `master/`, `delivery/` и `report/` —
 > сессия записи и проект `cm` остаются нетронутыми. Всё состояние сведения живёт только в
@@ -817,14 +863,15 @@ applies after the take stops»). **Маршрутизация канала пр�
 ## 14. Строка статуса, вкладки, `+`, маркеры, скролл при записи
 
 **Автоматизация (P2-1a доставлено `f95bbd2`; рецепт v4 — доставлено `08f37c4`; режимы/write-on-move
-— доставлено `1fdc21e`; в установленную сборку `5bec73a` пока не входит; UI лейна/селекторов —
-P2-1d):** при открытии проекта с кривой для отсутствующего параметра (orphan)
+— доставлено `1fdc21e`; лейн/селекторы — доставлено `f52f156`; в установленную сборку
+`5bec73a` пока не входит — новая dmg собирается devops):** при открытии проекта с кривой для отсутствующего параметра (orphan)
 сессия открывается, а проблема попадает в studio warnings строкой `warning: ignored orphan
 automation curve for missing parameter '<paramID>'` (кривая не удаляется и сохраняется). UI-ключ
 `Auto_OrphanIgnored`, лейн автоматизации, бейдж `AUTO`/`WR`, селекторы режимов, live-область
 пасса и остальные строки статуса `Auto_*` — в следующих подпакетах (1d; 4 ключа
-`Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` добавлены в код в
-P2-1b, доставлено `1fdc21e`); в установленной сборке `5bec73a` их нет.
+`Auto_BadgeWrite`/`Auto_NotPlayingHint`/`Auto_WriteFailed`/`Auto_PassRecorded` — доставлено
+`1fdc21e`; остальные 35 `Auto_*` — доставлено `f52f156`, см. §13); в установленной сборке
+`5bec73a` их нет.
 
 **Строка статуса.** Это **read-only однострочный редактор** на том же месте и в том же виде: выделение
 мышью или клавиатурой, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, правый клик → **Copy**. Транспорт и зум
