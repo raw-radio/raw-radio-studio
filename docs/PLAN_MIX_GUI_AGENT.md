@@ -407,9 +407,19 @@ comments` на `6de3bc3`, гейт 2 на `6de3bc3` Release 12/12 `352.61 s` + A
 `installed — awaiting owner acceptance`; rollback `…20261220T185225Z/` = прежняя `061a89e`):**
 FR-CAP-30 prealloc delta + FR-CAP-31 channel lock
 (инцидент `concert-19-12-2026`; `PLAN_STUDIO_LEVEL.md` §2b, `EPIC9_GAPS.md` §5.4y; полная сессия
-`concert-19-12-2026-full` 10 ch 3:18:44 verify ok); затем P2–P4, **P5** (стерео-спред/ширина
-+ внешние/свои плагины, backlog; §5.5) и P0.5b — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md);
-компактный handoff — `HANDOFF_NEXT_SESSION.md`.
+`concert-19-12-2026-full` 10 ch 3:18:44 verify ok); **2026-12-21 — P2-1a automation core доставлено merge
+`f95bbd2`** (ветка `feat/p2-1a-automation-core` от `main` `2c21da3`: `8e5cad0` + фикс `b8fd611`;
+дельта-ревью `approve with comments` на `b8fd611` — блокеров/мажоров нет, minor follow-ups; гейт 2
+на `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; unit 230 / 84 016, integration
+`automation:*` 10/10 (422)): track pan, master volume/pan,
+linked-pair curves (Session API), `AutomationMap.h`, master mute wins, orphan warning, static
+setter guards, undo/redo fix — `EPIC9_GAPS.md` §5.4z, `HANDOFF_MIX_MASTERING.md` §7.17,
+`STUDIO_SPEC.md` §3.12 (partial); UX-спека `UX_AUTOMATION.md`, чек-лист `MANUAL_TEST_P2.md` (1a).
+Далее P2: **1c** рецепт v4 → **1b** режимы/write-on-move → **1d** lane UI (`Auto_*` — проектируемые)
+→ **1e** приёмка → P2-2; install новой сборки — pending decision / после P2-1d UI (`5bec73a` не
+менялась); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
+R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
+`HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `5bec73a` — всё ещё pending.
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
   закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
@@ -445,7 +455,11 @@ FR-CAP-30 prealloc delta + FR-CAP-31 channel lock
   пикер переноса настроек (P3-3), `PluginBrowser`/`Routing` drag/resize; P4 — R6/A-B/живые метры,
   VST-набор; P0.5b — ошибки `src/studio` после P1-2 (разблокирован).
 - **(b) GUI-автоматизация** — лейн/кривая на дорожке, редактирование поинтов/Безье (FR-AUT-6),
-  видимость кривых (сейчас — API/рецепт + trim фейдером).
+  видимость кривых (сейчас — API/рецепт + trim фейдером; **P2-1a automation core доставлено merge
+  `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; ревью `approve with
+  comments` на `b8fd611`; гейт 2 на `b8fd611` 12/12) — API для track pan/master volume-pan/
+  linked-pair и master mute over curve; lane UI — P2-1d, режимы/write-on-move — P2-1b, рецепт v4 —
+  P2-1c).
 - **(c) Посылы/reverb-шина в UI** — доступ к микшеру в концертном режиме, return-трек `Reverb`.
 - **(d) Осевой лок жеста тачпада** — горизонтальный пан vs вертикальный скролл треков не дёргать
   вторым (`EPIC8_GAPS.md`, фаза 1a).
@@ -477,8 +491,9 @@ FR-CAP-30 prealloc delta + FR-CAP-31 channel lock
   §6.6).
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
-уровня (P0, P0.5, P1, FX-фикс и ядро P3 доставлены; остаток P3, затем P2/P4; P0.5b после P1-2
-разблокирован, новые требования владельца, 2026-12-19).
+уровня (P0, P0.5, P1, FX-фикс, P3, concert-prep, retake/collapse, recorder hotfix, P2-1a core
+доставлены; далее P2-1c/1b/1d/1e, P4; P0.5b после P1-2 разблокирован, новые требования владельца,
+2026-12-19).
 
 **CI (политика, 2026-12-15):** не гейт, но **рекомендуется** — один `gh workflow run ci.yml --ref
 main` (`workflow_dispatch`) на кандидата; на self-hosted раннерах (105 box + Mac) быстро и бесплатно

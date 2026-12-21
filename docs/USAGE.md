@@ -748,6 +748,27 @@ are an error; the writer emits version 3 only when v3 data exists):
 > A step-by-step manual acceptance checklist for C1+C2 on the installed build (copies in `$TMPDIR`,
 > CLI and GUI) is in [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 
+> **Volume/pan automation core P2-1a is delivered in `main` (merge `f95bbd2`, 2026-12-21; branch
+> `feat/p2-1a-automation-core`: `8e5cad0` + fix `b8fd611`; delta review `approve with comments` on
+> `b8fd611`; gate 2 on `b8fd611`: Release 12/12 `361.49 s` + ASan 12/12 `413.34 s`; NOT in the
+> installed build `5bec73a` yet — install of a new build pending decision / after P2-1d UI; no lane
+> UI yet — P2-1d).** In `main`, through the Session API
+> (`set/clear/offset/get Track`/`Master`/`PairAutomation`): **track volume and pan** curves,
+> **master volume/pan** curves, and **one linked-pair curve** (volume — one dB curve on every
+> member; pan — shift/balance; pair offset in shift space). One converter
+> `src/studio/AutomationMap.h` (dB ↔ engine fader position; pan −1..+1; edge round-trips).
+> **Recipe** fields for the new curves (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`,
+> pair by `pairId`) — **v4, P2-1c**; existing `automation[]` (track volume) and v1/v2 are
+> unchanged, and an empty `automation[]` now clears the curve before `tracks[].gainDb` is
+> applied. **Master mute works over the curve** (silences the output in monitoring and in the
+> offline render; unmuting restores the curve). **A static setter never moves the curve:**
+> `setTrackGainDb` / `setTrackPan` / `setMasterPan` keep the points while a curve exists (trim
+> only through offset). The generic track API refuses a pair member (`Track belongs to a linked
+> pair; use the pair automation API.`); the legacy `*TrackVolumeAutomation` remains available to
+> members (compatibility until v4). Modes `read/touch/latch/write` and write-on-move — P2-1b;
+> lane and `Auto_*` keys — P2-1d. Details — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z,
+> `MANUAL_TEST_P2.md` §0.
+
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
 > and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
@@ -756,6 +777,14 @@ are an error; the writer emits version 3 only when v3 data exists):
 ---
 
 ## 14. Status line, tabs, `+`, markers, recording scroll
+
+**Automation (P2-1a delivered in `main`, merge `f95bbd2`; not in the installed build `5bec73a` yet;
+UI — P2-1d):** opening a project with a curve for a missing parameter (orphan) still opens the
+session and reports
+`warning: ignored orphan automation curve for missing parameter '<paramID>'` in the studio
+warnings (the curve is not deleted and survives save). The UI key `Auto_OrphanIgnored`, the lane,
+the `AUTO` badge and `Auto_*` status strings are later sub-packages (1d); the installed build
+`5bec73a` does not have them.
 
 **Status line.** It is a **read-only single-line editor** in the same place and look: select with the
 mouse or the keyboard, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, right-click → **Copy**. Transport and zoom
@@ -990,6 +1019,17 @@ level meter, live loudness meter) are protected from removal/bypass.
   comes from mastering normalisation). No readings — `--.-`/`-inf`.
 - **Bypass:** per-plugin `enabled` in mix data (`Bypass`/`Enable` button, `BYP` badge); transient
   monitoring bypass — `B`/`FX BYP` chips and `MONITOR BYPASS - not in render` banner (see §13/§15).
+- **Master mute and master automation (P2-1a delivered in `main`, merge `f95bbd2`; not in the
+  installed build `5bec73a` yet; no lane UI yet — P2-1d):** **master mute wins** — with a `Master Vol` curve active
+  the master mute silences the output (zeroing the master buffer in the master-chain
+  `MonitorLimiterPlugin` before the render bypass — works in monitoring and in the offline
+  render; without mute the limiter / 0 dBFS clamp is bypassed in every render as before —
+  FR-LIM-5 unchanged). Unmuting restores the curve. The master fader gain is not written as
+  −100 dB; the mute state lives in the Edit (`rrsMasterMuted`) and is restored on reopen. If the
+  mute node cannot be created (insert limit 16), mute is not enabled (fail-closed: `Could not
+  create the master mute node in the master chain.`). `Master Vol` / `Master Pan` curves are
+  available through the Session API (`setMasterAutomation` etc.); `setMasterPan` /
+  `setMasterGainDb` do not move the points while a curve exists (trim through offset).
 
 **`mix.json` Save/Load in the GUI (P3-3, part).** The **Mix file** menu/button: `Save mix.json...`
 and `Load mix.json...` (FileChooser, `.json` extension, last folder remembered).

@@ -122,11 +122,36 @@ service (finished recordings are uploaded by hand, outside the app).
 > build has P3-3/P3-4 UI, concert-prep, retake/collapse and the recorder hotfix.
 > Incident + full session `~/concerts/concert-19-12-2026-full/` (10 channels, 3:18:43.94,
 > `--verify` ok true) — `EPIC9_GAPS.md` §5.4y, plan — `PLAN_STUDIO_LEVEL.md` §2b, spec —
-> `STUDIO_SPEC.md` 1.20.0 (delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
+> `STUDIO_SPEC.md` 1.21.0 (delivered), lessons — `RECORDING_CONCERT_RUNBOOK.md`
 > §6.5, hotfix regression — `MANUAL_TEST_CONCERT_PREP.md` §6. Then: owner acceptance
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`);
-> after acceptance: P2 → P4 → **P5** (backlog): stereo spread /
+> **P2-1a automation core — delivered in `main` (merge `f95bbd2`, 2026-12-21)** (branch
+> `feat/p2-1a-automation-core` from `main` `2c21da3`: `8e5cad0` core + fix `b8fd611`; delta review
+> **`approve with comments`** on `b8fd611`, no blockers/majors — minor follow-ups; gate 2 on
+> `b8fd611`: Release **12/12** `361.49 s`, ASan **12/12** `413.34 s` — gate on `8e5cad0` before
+> the fix `359.71 s`/`410.05 s` is not canonical): track **pan**, **master volume/pan** and
+> **linked-pair** curves
+> through the generic Session API (`set/clear/offset/get Track`/`Master`/`PairAutomation`; legacy
+> track-volume wrappers kept), one converter `src/studio/AutomationMap.h`, **master mute wins**
+> over a master-volume curve (master-chain `MonitorLimiterPlugin` `rrsMasterMuted` zeroing in
+> monitoring and offline render; FR-LIM-5 unchanged; fail-closed without the node), static setter
+> curve guards (`setTrackPan`/`setMasterPan`/`setTrackGainDb` keep a live curve; `MixRecipeApply`
+> pre-pass), orphan-curve warning on open (`warning: ignored orphan automation curve for missing
+> parameter '<paramID>'`), undo/redo stack fix. Corrections: FR-AUT-2 — curve via
+> `AutomatableParameter::getCurve()` (one curve per parameter; `AutomationCurveList::addCurve` is
+> clip modifiers); FR-AUT-3 — mode per track (`Track::automationMode`, volume+pan share).
+> Local facts: unit 230 / 84 016, integration `automation:*` 10/10 (422), regression 59/59
+> (2 088) / 67/67 (2 421), Mac fast-set 3/3, `--i18n` OK, `add_test=12`. **Install of a new build —
+> pending decision / after P2-1d UI** (the installed build `5bec73a` is unchanged). Next P2
+> sub-packages: 1c recipe v4 → 1b modes/write-on-move → 1d lane UI (`Auto_*` keys projected) →
+> 1e verification; P2-2 plugin parameters later. Spec 1.21.0 §3.12 (partial), `EPIC9_GAPS.md`
+> §5.4z, `HANDOFF_MIX_MASTERING.md` §7.17; UX spec `docs/UX_AUTOMATION.md`, checklist
+> `docs/MANUAL_TEST_P2.md` (1a delivered; 1b–1e pending).
+> Owner acceptance of the installed build `5bec73a` is still pending
+> (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
+> `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`).
+> Then: P4 → **P5** (backlog): stereo spread /
 > width (Haas / doubler / widener) for any source — track/instrument, group/bus, bus-return,
 > master — plus **own plugins developed as separate plugin projects** (hosted like third-party
 > plugins, never bundled; owner decision 2026-12-19, FR-MM-17 / D34, NG9 clarified, ADR 0006
@@ -278,6 +303,13 @@ service (finished recordings are uploaded by hand, outside the app).
   soak parity (2 h × 18 ch, 3 h × 32 ch, `cm-record verify` green, `kill -9` drill) — **neither soak
   has been run**, so the studio records training sessions only; see
   [`docs/RECORDING_SOAK.md`](docs/RECORDING_SOAK.md).
+- **Automation is only partially in the tree.** `main` has the **P2-1a automation core** (merge
+  `f95bbd2`: track volume and pan, master volume/pan and linked-pair curves through the Session
+  API, converter `AutomationMap.h`, master mute over the curve, orphan warning, static setter
+  guards) — but the **installed build `5bec73a` does not include it yet** (install of a new build —
+  pending decision / after P2-1d UI). There is **no automation lane UI, no
+  `read/touch/latch/write` modes / write-on-move and no recipe v4 yet** (P2-1b/1c/1d), and
+  **plugin parameters are not automatable** (FR-AUT-8 / P2-2).
 - **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
   never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
   shows an acoustic-loop warning, and the studio output is protected by the master-plugin limiter

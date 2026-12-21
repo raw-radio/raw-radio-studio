@@ -737,6 +737,26 @@ applies after the take stops»). **Маршрутизация канала пр�
 > Пошаговый чек-лист ручной приёмки C1+C2 на установленной сборке (копии в `$TMPDIR`, CLI и GUI) —
 > [`MANUAL_TEST_C1_C2.md`](MANUAL_TEST_C1_C2.md).
 
+> **Автоматизация громкости/панорамы — ядро P2-1a доставлено в `main` (merge `f95bbd2`,
+> 2026-12-21; ветка `feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
+> `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12
+> `413.34 s`; в установленную сборку `5bec73a` пока НЕ входит — install нового билда pending
+> decision / после P2-1d UI; UI-лейна ещё нет — P2-1d).** В `main` через Session
+> API (`set/clear/offset/get Track`/`Master`/`PairAutomation`) доступны: кривые **громкости и
+> панорамы трека**, **volume/pan мастера**, **одна кривая linked-pair** (volume — одна dB-кривая
+> у всех участников; pan — shift/balance; offset пары — в shift-пространстве). Один конвертер
+> `src/studio/AutomationMap.h` (dB ↔ позиция фейдера движка; pan −1..+1; round-trip на краях).
+> **Рецепт** с новыми полями (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по
+> `pairId`) — **v4, P2-1c**; существующие `automation[]` (volume трека) и v1/v2 не ломаются, а
+> пустой `automation[]` теперь очищает кривую до применения `tracks[].gainDb`. **Master mute
+> работает поверх кривой** (глушит выход и в мониторинге, и в offline render; снятие mute
+> возвращает кривую). **Static setter не двигает кривую:** `setTrackGainDb` / `setTrackPan` /
+> `setMasterPan` при непустой кривой не меняют точки (trim — только через offset). Generic API
+> для участника пары отклоняется (`Track belongs to a linked pair; use the pair automation API.`);
+> legacy `*TrackVolumeAutomation` участникам пока доступна (совместимость до v4). Режимы
+> `read/touch/latch/write` и write-on-move — P2-1b; лейн и ключи `Auto_*` — P2-1d. Детали —
+> `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z, `MANUAL_TEST_P2.md` §0.
+
 > **Правило read-only (жёсткое).** Студия **никогда** не пишет в `record.json`,
 > `audiofiles/`, `raw/`, `session.json`, `mix/`, `master/`, `delivery/` и `report/` —
 > сессия записи и проект `cm` остаются нетронутыми. Всё состояние сведения живёт только в
@@ -745,6 +765,13 @@ applies after the take stops»). **Маршрутизация канала пр�
 ---
 
 ## 14. Строка статуса, вкладки, `+`, маркеры, скролл при записи
+
+**Автоматизация (P2-1a доставлено merge `f95bbd2`; в установленную сборку `5bec73a` пока не
+входит; UI — P2-1d):** при открытии проекта с кривой для отсутствующего параметра (orphan)
+сессия открывается, а проблема попадает в studio warnings строкой `warning: ignored orphan
+automation curve for missing parameter '<paramID>'` (кривая не удаляется и сохраняется). UI-ключ
+`Auto_OrphanIgnored`, лейн автоматизации, бейдж `AUTO` и строки статуса `Auto_*` — в следующих
+подпакетах (1d); в установленной сборке `5bec73a` их нет.
 
 **Строка статуса.** Это **read-only однострочный редактор** на том же месте и в том же виде: выделение
 мышью или клавиатурой, **`Cmd/Ctrl+C`**, **`Cmd/Ctrl+A`**, правый клик → **Copy**. Транспорт и зум
@@ -986,6 +1013,16 @@ external: вставка/удаление, перемещение **Up**/**Down*
 - **Bypass:** per-plugin `enabled` в данных микса (кнопка `Bypass`/`Enable`, бейдж `BYP`),
   временный monitoring bypass — чипы `B`/`FX BYP` и баннер `MONITOR BYPASS - not in render`
   (см. §13/§15).
+- **Master mute и автоматизация мастера (P2-1a доставлено merge `f95bbd2`; в установленную
+  сборку `5bec73a` пока не входит; UI-лейна нет — P2-1d):** **master mute wins** — при непустой кривой `Master Vol`
+  mute мастера глушит выход (zeroing master-буфера в master-chain `MonitorLimiterPlugin` до
+  render bypass — работает в мониторинге и в offline render; без mute лимитер/0 dBFS clamp
+  по-прежнему bypass в рендере — FR-LIM-5 не изменён). Снятие mute возвращает кривую. Fader gain
+  мастера не пишется как −100 dB; состояние mute хранится в Edit (`rrsMasterMuted`) и
+  восстанавливается при reopen. Если узел mute не создан (лимит вставок 16), mute не включается
+  (fail-closed: `Could not create the master mute node in the master chain.`). Кривые `Master
+  Vol`/`Master Pan` доступны через Session API (`setMasterAutomation` и др.); `setMasterPan`/
+  `setMasterGainDb` при непустой кривой не двигают точки (trim — через offset).
 
 **`mix.json` Save/Load в GUI (P3-3, часть).** Меню/кнопка **Mix file**: `Save mix.json...` и
 `Load mix.json...` (FileChooser, расширение `.json`, запоминается последняя папка).
