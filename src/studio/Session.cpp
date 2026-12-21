@@ -727,6 +727,10 @@ namespace rrs
         edit->playInStopEnabled = true;
         inputsConfigured = false;
 
+        // FR-AUT-7: an automation curve whose parameter no longer exists must not be
+        // fatal — report it and keep going (playback uses the static value).
+        warnAboutOrphanAutomationCurves();
+
         // Resolve relative media paths against this session file. Tracktion only
         // does that through the ProjectManager (we have no project), so without an
         // explicit resolver a saved relative source - exactly what a concert
@@ -10127,6 +10131,83 @@ namespace rrs
     }
 
     //==============================================================================
+    // P2-1a: undoing/redoing an automation edit restores the curve state, but the
+    // engine refreshes parameter values to follow the curve asynchronously. The
+    // `save()` at the end of undo/redo calls `Edit::flushState()`, whose
+    // `saveChangedParametersToState()` writes the parameter's explicit value with the
+    // UndoManager whenever it differs from the current (curve-driven) value. Right
+    // after UndoManager::undo()/redo() a new empty transaction is armed, so that
+    // write would become a stray empty undo step and wipe the redo stack (the
+    // master-volume curve at an explicit 0 dB fader reproduces it). Refresh every
+    // automatable parameter to follow its (restored) curve FIRST, so the flush sees
+    // the same values the curve already had and records nothing.
+    void Session::refreshAutomationAfterUndoRedo()
+    {
+        if (edit == nullptr)
+            return;
+
+        const auto position = edit->getTransport().getPosition();
+
+        edit->visitAllAutomatableParams (true, [position] (te::AutomatableParameter& parameter)
+        {
+            parameter.updateToFollowCurve (position);
+        });
+
+        // Neutralise the flush that the following `save()` performs: compute the
+        // same `parameters` explicit-value stream that `saveChangedParametersToState`
+        // would write (for every plugin's parameters — tracks, clips, master volume,
+        // master chain, plus modifiers) and write it to the owner state WITHOUT the
+        // undo manager. `Edit::flushState()` then sees the property already equal to
+        // what it would set (or already absent) and records no stray undo action.
+        struct ParameterGroup
+        {
+            juce::ValueTree parent;
+            std::vector<te::AutomatableParameter*> params;
+        };
+
+        std::vector<ParameterGroup> groups;
+
+        auto record = [&groups] (te::AutomatableParameter& parameter)
+        {
+            for (auto& group : groups)
+                if (group.parent == parameter.parentState)
+                {
+                    if (std::find (group.params.begin(), group.params.end(), &parameter)
+                        == group.params.end())
+                        group.params.push_back (&parameter);
+
+                    return;
+                }
+
+            groups.push_back ({ parameter.parentState, { &parameter } });
+        };
+
+        for (auto* plugin : te::getAllPlugins (*edit, true))
+            if (plugin != nullptr)
+                plugin->visitAllAutomatableParams (record);
+
+        edit->visitAllAutomatableParams (true, record);
+
+        for (auto& group : groups)
+        {
+            juce::MemoryOutputStream stream;
+
+            for (auto* parameter : group.params)
+                if (parameter->getCurrentValue() != parameter->getCurrentExplicitValue())
+                {
+                    stream.writeString (parameter->paramID);
+                    stream.writeFloat (parameter->getCurrentExplicitValue());
+                }
+
+            stream.flush();
+
+            if (stream.getDataSize() > 0)
+                group.parent.setProperty (te::IDs::parameters, stream.getMemoryBlock(), nullptr);
+            else
+                group.parent.removeProperty (te::IDs::parameters, nullptr);
+        }
+    }
+
     bool Session::undo()
     {
         if (edit == nullptr)
@@ -10159,6 +10240,7 @@ namespace rrs
         // it before the Edit mutates so no editor outlives its instance.
         releaseEmbeddedEditor();
         edit->undo();
+        refreshAutomationAfterUndoRedo();
         edit->restartPlayback();
         // An undone action may have added, moved or removed a marker, and the timeline
         // rebuilds its marker cache only when the marker revision moves (P7). The
@@ -10204,6 +10286,7 @@ namespace rrs
         // C3: see undo() — never let an in-window editor outlive its instance.
         releaseEmbeddedEditor();
         edit->redo();
+        refreshAutomationAfterUndoRedo();
         edit->restartPlayback();
         // See undo(): a redone marker edit has to reach the timeline's marker cache.
         ++markerRevision;
@@ -10474,6 +10557,17 @@ namespace rrs
 
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
+            // P2-1a: a curve-driven parameter is not overwritten by the static mixer
+            // setter (the engine would move a single-point curve's point to the
+            // explicit value). Keep the curve and follow it at the playhead.
+            if (auto* parameter = volume->volParam.get();
+                parameter != nullptr && parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                return true;
+            }
+
             volume->setVolumeDb (juce::jlimit (-100.0f, 12.0f, db));
             notifyChanged();
             return true;
@@ -10498,6 +10592,16 @@ namespace rrs
 
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
+            // P2-1a: see setTrackGainDb — a pan curve is never overwritten/moved by
+            // the static pan setter; the fader follows the curve at the playhead.
+            if (auto* parameter = volume->panParam.get();
+                parameter != nullptr && parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                return true;
+            }
+
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
             notifyChanged();
             return true;
@@ -10611,146 +10715,210 @@ namespace rrs
     }
 
     //==============================================================================
-    // Track volume automation. The parameter is `VolumeAndPanPlugin::volParam` (paramID
-    // "volume"), a FADER POSITION in 0..1: dB <-> position goes through the engine's own
-    // `decibelsToVolumeFaderPosition` / `volumeFaderPositionToDB` (the pair
-    // `setTrackGainDb` / `getTrackGainDb` already use).
+    // Automation (P2-1a; FR-AUT-1/2/5/7). Curves are the engine's AutomationCurves on
+    // the AutomatableParameters; parameter units <-> curve values go through the ONE
+    // converter in AutomationMap.h. Legacy track-volume methods below are wrappers
+    // over the generic track API.
     namespace
     {
-        constexpr float minAutomationGainDb = -60.0f;
-        constexpr float maxAutomationGainDb = 12.0f;
-        constexpr float minAutomationCurve = -1.0f;
-        constexpr float maxAutomationCurve = 1.0f;
+        using AutomationParameter = Session::AutomationParameter;
+        using AutomationPoint = Session::AutomationPoint;
 
-        te::AutomatableParameter* trackVolumeParameter (te::AudioTrack& track)
+        te::AutomatableParameter* trackAutomationParameter (te::AudioTrack& track,
+                                                            AutomationParameter parameter)
         {
             auto* volume = track.getVolumePlugin();
 
-            return volume != nullptr ? volume->volParam.get() : nullptr;
+            if (volume == nullptr)
+                return nullptr;
+
+            return parameter == AutomationParameter::Volume ? volume->volParam.get()
+                                                            : volume->panParam.get();
         }
 
-        bool setVolumeAutomationError (juce::String& error, juce::String& lastError,
-                                       const juce::String& message)
+        te::AutomatableParameter* masterAutomationParameter (te::Edit& editToUse,
+                                                             AutomationParameter parameter)
+        {
+            auto volume = editToUse.getMasterVolumePlugin();
+
+            if (volume == nullptr)
+                return nullptr;
+
+            return parameter == AutomationParameter::Volume ? volume->volParam.get()
+                                                            : volume->panParam.get();
+        }
+
+        juce::String automationParameterLabel (AutomationParameter parameter)
+        {
+            return juce::String (parameter == AutomationParameter::Volume ? "volume" : "pan");
+        }
+
+        bool setAutomationError (juce::String& error, juce::String& lastError,
+                                 const juce::String& message)
         {
             error = message;
             lastError = message;
             return false;
         }
+
+        bool validateAutomationPoints (AutomationParameter parameter,
+                                       const std::vector<AutomationPoint>& points,
+                                       juce::String& error, juce::String& lastError)
+        {
+            const auto problem = automation::validatePoints (parameter, points);
+
+            if (problem.isEmpty())
+                return true;
+
+            return setAutomationError (error, lastError, problem);
+        }
+
+        /** Undo transaction names: `Track volume automation`, `Clear track volume
+            automation`, `Offset track volume automation` (legacy wording kept), and
+            the pan / master / pair equivalents. */
+        juce::String automationTransactionName (const char* scopeCapital,
+                                                AutomationParameter parameter,
+                                                const char* verb = nullptr)
+        {
+            if (verb == nullptr)
+                return juce::String (scopeCapital) + " " + automationParameterLabel (parameter)
+                       + " automation";
+
+            return juce::String (verb) + " " + juce::String (scopeCapital).toLowerCase() + " "
+                   + automationParameterLabel (parameter) + " automation";
+        }
+
+        /** Rewrites one parameter's curve from `points` (inside an open undo
+            transaction). For a pair pan curve the point value is the pair shift and
+            is expanded to this member's native pan (clamp(base + shift)). */
+        void writeAutomationCurve (te::AutomatableParameter& parameterToWrite,
+                                   AutomationParameter family,
+                                   const std::vector<AutomationPoint>& points,
+                                   int memberIndex, int memberCount, bool expandPairPan,
+                                   juce::UndoManager* um)
+        {
+            auto& curve = parameterToWrite.getCurve();
+            curve.clear (um);
+
+            for (auto& point : points)
+            {
+                auto value = point.value;
+
+                if (expandPairPan && family == AutomationParameter::Pan)
+                    value = automation::expandPairPan (value, memberIndex, memberCount);
+
+                curve.addPoint (te::TimePosition::fromSeconds (point.timeSeconds),
+                                automation::valueToCurveValue (family, value), point.curve, um);
+            }
+
+            // A written curve is always active; master mute is enforced by the
+            // master-chain mute node, not by bypassing this curve.
+            curve.bypass = false;
+        }
+
+        std::vector<AutomationPoint> readAutomationCurve (te::Edit& editToRead,
+                                                          te::AutomatableParameter& parameterToRead,
+                                                          AutomationParameter family)
+        {
+            std::vector<AutomationPoint> points;
+            auto& curve = parameterToRead.getCurve();
+
+            for (int i = 0; i < curve.getNumPoints(); ++i)
+            {
+                const auto stored = curve.getPoint (i);
+                AutomationPoint point;
+                point.timeSeconds = te::toTime (stored.time, editToRead.tempoSequence).inSeconds();
+                point.value = automation::curveValueToValue (family, stored.value);
+                point.curve = stored.curve;
+                points.push_back (point);
+            }
+
+            return points;
+        }
+
+        /** Applies a delta to every point of one curve in place (clamped in parameter
+            units; returns true when a point actually changed). */
+        bool offsetCurvePoints (te::AutomatableParameter& parameterToOffset,
+                                AutomationParameter family, float delta, juce::UndoManager* um)
+        {
+            auto& curve = parameterToOffset.getCurve();
+            const auto count = curve.getNumPoints();
+            bool moved = false;
+
+            for (int i = 0; i < count; ++i)
+            {
+                const auto stored = curve.getPoint (i);
+                const auto value = automation::curveValueToValue (family, stored.value);
+                const auto newValue = automation::valueToCurveValue (family, value + delta);
+
+                if (newValue == stored.value)
+                    continue;
+
+                curve.setPointValue (i, newValue, um);
+                moved = true;
+            }
+
+            return moved;
+        }
     }
 
-    bool Session::setTrackVolumeAutomation (int trackIndex,
-                                            const std::vector<VolumeAutomationPoint>& points,
-                                            juce::String& error, bool persist)
+    bool Session::isTrackInLinkGroup (int trackIndex) const
+    {
+        for (auto& group : linkGroups)
+            if (group.trackIndices.contains (trackIndex))
+                return true;
+
+        return false;
+    }
+
+    bool Session::setTrackAutomation (int trackIndex, AutomationParameter parameter,
+                                      const std::vector<AutomationPoint>& points,
+                                      juce::String& error, bool persist)
+    {
+        return setTrackAutomationInternal (trackIndex, parameter, points, error, persist,
+                                           /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::setTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                              const std::vector<AutomationPoint>& points,
+                                              juce::String& error, bool persist,
+                                              bool allowLinkedPairMember)
     {
         error.clear();
 
         if (edit == nullptr)
-            return setVolumeAutomationError (error, lastError, "No open session.");
+            return setAutomationError (error, lastError, "No open session.");
 
         auto* track = getTrack (trackIndex);
 
         if (track == nullptr)
-            return setVolumeAutomationError (error, lastError, "No such track.");
+            return setAutomationError (error, lastError, "No such track.");
 
-        if (points.empty())
-            return setVolumeAutomationError (error, lastError,
-                                             "A volume automation curve needs at least one point.");
+        // FR-AUT-1: a linked pair has ONE curve set — a member cannot be written
+        // individually through the generic API (use setPairAutomation). Only the
+        // legacy track-volume recipe wrappers bypass this for backward compatibility.
+        if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
 
-        // --- validate EVERYTHING before touching the curve -----------------------
-        double previousTime = 0.0;
+        if (! validateAutomationPoints (parameter, points, error, lastError))
+            return false;
 
-        for (int i = 0; i < (int) points.size(); ++i)
-        {
-            const auto& point = points[(size_t) i];
-            const auto where = "points[" + juce::String (i) + "]";
+        auto* parameterToWrite = trackAutomationParameter (*track, parameter);
 
-            if (! std::isfinite (point.timeSeconds) || ! std::isfinite (point.gainDb)
-                || ! std::isfinite (point.curve))
-                return setVolumeAutomationError (error, lastError,
-                                                 where + ": not a finite number");
+        if (parameterToWrite == nullptr)
+            return setAutomationError (error, lastError, "This track has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
 
-            if (point.timeSeconds < 0.0)
-                return setVolumeAutomationError (error, lastError,
-                                                 where + ": time must be >= 0");
-
-            if (i > 0 && point.timeSeconds < previousTime)
-                return setVolumeAutomationError (error, lastError,
-                                                 where + ": time must not go backwards");
-
-            if (point.gainDb < minAutomationGainDb || point.gainDb > maxAutomationGainDb)
-                return setVolumeAutomationError (
-                    error, lastError,
-                    where + ": gainDb " + juce::String (point.gainDb, 3) + " is outside "
-                        + juce::String (minAutomationGainDb, 1) + " .. "
-                        + juce::String (maxAutomationGainDb, 1));
-
-            if (point.curve < minAutomationCurve || point.curve > maxAutomationCurve)
-                return setVolumeAutomationError (
-                    error, lastError,
-                    where + ": curve " + juce::String (point.curve, 3) + " is outside -1 .. 1");
-
-            previousTime = point.timeSeconds;
-        }
-
-        auto* parameter = trackVolumeParameter (*track);
-
-        if (parameter == nullptr)
-            return setVolumeAutomationError (error, lastError,
-                                             "This track has no volume parameter.");
-
-        auto& curve = parameter->getCurve();
         auto* um = &edit->getUndoManager();
 
         // ONE undo step for the whole curve: clear + add share the transaction.
-        um->beginNewTransaction ("Track volume automation");
-        curve.clear (um);
+        um->beginNewTransaction (automationTransactionName ("Track", parameter));
+        writeAutomationCurve (*parameterToWrite, parameter, points, 0, 1, false, um);
 
-        for (auto& point : points)
-            curve.addPoint (te::TimePosition::fromSeconds (point.timeSeconds),
-                            te::decibelsToVolumeFaderPosition (point.gainDb), point.curve, um);
-
-        // A bypassed curve would keep driving nothing; the flag is reset to "active".
-        // (It is not bound to the undo manager — harmless: it defaults to false.)
-        curve.bypass = false;
-
-        // Make the fader follow the curve at the playhead RIGHT NOW (otherwise the
-        // value stays where it was until playback crosses a point).
-        parameter->updateToFollowCurve (edit->getTransport().getPosition());
-
-        edit->restartPlayback();
-
-        // A transient apply (a render snapshot / a scene switch) must not write the
-        // edit or wake every listener on each step: the caller owns that.
-        if (persist)
-        {
-            save();
-            notifyChanged();
-        }
-
-        lastError.clear();
-        return true;
-    }
-
-    bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error, bool persist)
-    {
-        error.clear();
-
-        if (edit == nullptr)
-            return setVolumeAutomationError (error, lastError, "No open session.");
-
-        auto* track = getTrack (trackIndex);
-
-        if (track == nullptr)
-            return setVolumeAutomationError (error, lastError, "No such track.");
-
-        auto* parameter = trackVolumeParameter (*track);
-
-        if (parameter == nullptr)
-            return setVolumeAutomationError (error, lastError,
-                                             "This track has no volume parameter.");
-
-        edit->getUndoManager().beginNewTransaction ("Clear track volume automation");
-        parameter->getCurve().clear (&edit->getUndoManager());
+        // Make the fader follow the curve at the playhead RIGHT NOW.
+        parameterToWrite->updateToFollowCurve (edit->getTransport().getPosition());
 
         edit->restartPlayback();
 
@@ -10764,38 +10932,100 @@ namespace rrs
         return true;
     }
 
-    bool Session::offsetTrackVolumeAutomation (int trackIndex, float deltaDb,
-                                               juce::String& error, bool persist)
+    bool Session::clearTrackAutomation (int trackIndex, AutomationParameter parameter,
+                                        juce::String& error, bool persist)
+    {
+        return clearTrackAutomationInternal (trackIndex, parameter, error, persist,
+                                             /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::clearTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                                juce::String& error, bool persist,
+                                                bool allowLinkedPairMember)
     {
         error.clear();
 
         if (edit == nullptr)
-            return setVolumeAutomationError (error, lastError, "No open session.");
-
-        if (! std::isfinite (deltaDb))
-            return setVolumeAutomationError (error, lastError,
-                                             "The offset is not a finite number.");
+            return setAutomationError (error, lastError, "No open session.");
 
         auto* track = getTrack (trackIndex);
 
         if (track == nullptr)
-            return setVolumeAutomationError (error, lastError, "No such track.");
+            return setAutomationError (error, lastError, "No such track.");
 
-        auto* parameter = trackVolumeParameter (*track);
+        if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
 
-        if (parameter == nullptr)
-            return setVolumeAutomationError (error, lastError,
-                                             "This track has no volume parameter.");
+        auto* parameterToClear = trackAutomationParameter (*track, parameter);
 
-        auto& curve = parameter->getCurve();
-        const auto count = curve.getNumPoints();
-
-        if (count <= 0)
-            return setVolumeAutomationError (error, lastError,
-                                             "This track has no volume automation to trim.");
+        if (parameterToClear == nullptr)
+            return setAutomationError (error, lastError, "This track has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
 
         auto* um = &edit->getUndoManager();
-        const auto inGesture = volumeAutomationGestureTrack == trackIndex;
+        um->beginNewTransaction (automationTransactionName ("Track", parameter, "Clear"));
+        parameterToClear->getCurve().clear (um);
+        parameterToClear->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::offsetTrackAutomation (int trackIndex, AutomationParameter parameter,
+                                         float delta, juce::String& error, bool persist)
+    {
+        return offsetTrackAutomationInternal (trackIndex, parameter, delta, error, persist,
+                                              /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::offsetTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                                 float delta, juce::String& error, bool persist,
+                                                 bool allowLinkedPairMember)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! std::isfinite (delta))
+            return setAutomationError (error, lastError, "The offset is not a finite number.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setAutomationError (error, lastError, "No such track.");
+
+        if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
+
+        auto* parameterToOffset = trackAutomationParameter (*track, parameter);
+
+        if (parameterToOffset == nullptr)
+            return setAutomationError (error, lastError, "This track has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
+
+        auto& curve = parameterToOffset->getCurve();
+
+        if (curve.getNumPoints() <= 0)
+            return setAutomationError (error, lastError, "This track has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " automation to trim.");
+
+        auto* um = &edit->getUndoManager();
+        const auto inGesture = parameter == AutomationParameter::Volume
+                               && volumeAutomationGestureTrack == trackIndex;
 
         // ONE undo step for the trim. Inside a fader-drag GESTURE the transaction was
         // opened by `begin…Gesture` and every move joins it (so the whole drag is one
@@ -10803,26 +11033,9 @@ namespace rrs
         // clear + re-add, so a gesture with many moves stays a clean sequence of
         // property changes that undo/redo replays reliably.
         if (! inGesture)
-            um->beginNewTransaction ("Offset track volume automation");
+            um->beginNewTransaction (automationTransactionName ("Track", parameter, "Offset"));
 
-        bool moved = false;
-
-        for (int i = 0; i < count; ++i)
-        {
-            const auto stored = curve.getPoint (i);
-            const auto db = (double) te::volumeFaderPositionToDB (stored.value)
-                            + (double) deltaDb;
-            const auto clamped = (float) juce::jlimit ((double) minAutomationGainDb,
-                                                       (double) maxAutomationGainDb, db);
-            const auto newValue = te::decibelsToVolumeFaderPosition (clamped);
-
-            if (newValue == stored.value)
-                continue;   // already at the clamp: no action to record
-
-            curve.setPointValue (i, newValue, um);
-            moved = true;
-        }
-
+        const bool moved = offsetCurvePoints (*parameterToOffset, parameter, delta, um);
         curve.bypass = false;
 
         if (inGesture)
@@ -10843,7 +11056,7 @@ namespace rrs
 
         // Outside a gesture: the fader follows the curve at the playhead right away
         // (the engine reads it on the next block during playback).
-        parameter->updateToFollowCurve (edit->getTransport().getPosition());
+        parameterToOffset->updateToFollowCurve (edit->getTransport().getPosition());
 
         edit->restartPlayback();
 
@@ -10855,21 +11068,508 @@ namespace rrs
         return true;
     }
 
+    std::vector<Session::AutomationPoint> Session::getTrackAutomation (
+        int trackIndex, AutomationParameter parameter) const
+    {
+        if (edit == nullptr)
+            return {};
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return {};
+
+        auto* parameterToRead = trackAutomationParameter (*track, parameter);
+
+        if (parameterToRead == nullptr)
+            return {};
+
+        return readAutomationCurve (*edit, *parameterToRead, parameter);
+    }
+
+    bool Session::setMasterAutomation (AutomationParameter parameter,
+                                       const std::vector<AutomationPoint>& points,
+                                       juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! validateAutomationPoints (parameter, points, error, lastError))
+            return false;
+
+        auto* parameterToWrite = masterAutomationParameter (*edit, parameter);
+
+        if (parameterToWrite == nullptr)
+            return setAutomationError (error, lastError, "This session has no master "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction (automationTransactionName ("Master", parameter));
+        writeAutomationCurve (*parameterToWrite, parameter, points, 0, 1, false, um);
+
+        if (parameter == AutomationParameter::Volume)
+        {
+            // Follows the curve at the playhead (the master-chain mute node keeps
+            // master mute winning regardless of the curve).
+            applyMasterGain();
+        }
+        else
+        {
+            parameterToWrite->updateToFollowCurve (edit->getTransport().getPosition());
+        }
+
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::clearMasterAutomation (AutomationParameter parameter, juce::String& error,
+                                         bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        auto* parameterToClear = masterAutomationParameter (*edit, parameter);
+
+        if (parameterToClear == nullptr)
+            return setAutomationError (error, lastError, "This session has no master "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction (automationTransactionName ("Master", parameter, "Clear"));
+        parameterToClear->getCurve().clear (um);
+
+        if (parameter == AutomationParameter::Volume)
+            applyMasterGain();
+        else
+            parameterToClear->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::offsetMasterAutomation (AutomationParameter parameter, float delta,
+                                          juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! std::isfinite (delta))
+            return setAutomationError (error, lastError, "The offset is not a finite number.");
+
+        auto* parameterToOffset = masterAutomationParameter (*edit, parameter);
+
+        if (parameterToOffset == nullptr)
+            return setAutomationError (error, lastError, "This session has no master "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
+
+        auto& curve = parameterToOffset->getCurve();
+
+        if (curve.getNumPoints() <= 0)
+            return setAutomationError (error, lastError, "This session has no master "
+                                                            + automationParameterLabel (parameter)
+                                                            + " automation to trim.");
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction (automationTransactionName ("Master", parameter, "Offset"));
+        offsetCurvePoints (*parameterToOffset, parameter, delta, um);
+        curve.bypass = false;
+
+        if (parameter == AutomationParameter::Volume)
+            applyMasterGain();
+        else
+            parameterToOffset->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+
+        if (persist)
+            save();
+
+        notifyChanged();
+        lastError.clear();
+        return true;
+    }
+
+    std::vector<Session::AutomationPoint> Session::getMasterAutomation (
+        AutomationParameter parameter) const
+    {
+        if (edit == nullptr)
+            return {};
+
+        auto* parameterToRead = masterAutomationParameter (*edit, parameter);
+
+        if (parameterToRead == nullptr)
+            return {};
+
+        return readAutomationCurve (*edit, *parameterToRead, parameter);
+    }
+
+    namespace
+    {
+        struct PairAutomationTarget
+        {
+            te::AutomatableParameter* parameter = nullptr;
+            int memberIndex = 0;
+        };
+
+        /** Resolves every member of the link group BEFORE any mutation. Returns an
+            error message (empty on success). */
+        juce::String resolvePairAutomationTargets (const Session& session, int groupIndex,
+                                                   Session::AutomationParameter parameter,
+                                                   std::vector<PairAutomationTarget>& targets,
+                                                   int& memberCount)
+        {
+            targets.clear();
+            memberCount = 0;
+
+            const auto groups = session.getLinkGroups();
+
+            if (! juce::isPositiveAndBelow (groupIndex, (int) groups.size()))
+                return "No such link group.";
+
+            const auto& group = groups[(size_t) groupIndex];
+
+            if (group.trackIndices.isEmpty())
+                return "The linked pair has no tracks.";
+
+            memberCount = group.trackIndices.size();
+
+            for (int i = 0; i < memberCount; ++i)
+            {
+                auto* track = session.getTrack (group.trackIndices[i]);
+
+                if (track == nullptr)
+                    return "No such track.";
+
+                auto* target = trackAutomationParameter (*track, parameter);
+
+                if (target == nullptr)
+                    return "Track " + juce::String (group.trackIndices[i] + 1) + " has no "
+                           + automationParameterLabel (parameter) + " parameter.";
+
+                targets.push_back ({ target, i });
+            }
+
+            return {};
+        }
+    }
+
+    bool Session::setPairAutomation (int groupIndex, AutomationParameter parameter,
+                                     const std::vector<AutomationPoint>& points,
+                                     juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        // Resolve the group and members before validating/mutating anything (a bad
+        // group is an error even with a valid curve).
+        if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
+            return setAutomationError (error, lastError, "No such link group.");
+
+        if (! validateAutomationPoints (parameter, points, error, lastError))
+            return false;
+
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty())
+            return setAutomationError (error, lastError, resolveError);
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction (automationTransactionName ("Pair", parameter));
+
+        for (auto& target : targets)
+            writeAutomationCurve (*target.parameter, parameter, points, target.memberIndex,
+                                  memberCount, parameter == AutomationParameter::Pan, um);
+
+        for (auto& target : targets)
+            target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
+
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::clearPairAutomation (int groupIndex, AutomationParameter parameter,
+                                       juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty())
+            return setAutomationError (error, lastError, resolveError);
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Clear"));
+
+        for (auto& target : targets)
+        {
+            target.parameter->getCurve().clear (um);
+            target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
+        }
+
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::offsetPairAutomation (int groupIndex, AutomationParameter parameter,
+                                        float delta, juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! std::isfinite (delta))
+            return setAutomationError (error, lastError, "The offset is not a finite number.");
+
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty())
+            return setAutomationError (error, lastError, resolveError);
+
+        // Offset in the SHIFT space of the canonical pair curve, not on each
+        // member's already-expanded (and possibly clamped) value: for pan a member
+        // at the clamp edge would otherwise lose the offset and break the pair.
+        const auto canonical = getPairAutomation (groupIndex, parameter);
+
+        if (canonical.empty())
+            return setAutomationError (error, lastError, "This linked pair has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " automation to trim.");
+
+        std::vector<AutomationPoint> shifted;
+        shifted.reserve (canonical.size());
+
+        for (auto& point : canonical)
+        {
+            AutomationPoint moved = point;
+            moved.value = automation::clampValue (parameter, point.value + delta);
+            shifted.push_back (moved);
+        }
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Offset"));
+
+        for (auto& target : targets)
+        {
+            writeAutomationCurve (*target.parameter, parameter, shifted, target.memberIndex,
+                                  memberCount, parameter == AutomationParameter::Pan, um);
+            target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
+        }
+
+        edit->restartPlayback();
+
+        if (persist)
+            save();
+
+        notifyChanged();
+        lastError.clear();
+        return true;
+    }
+
+    std::vector<Session::AutomationPoint> Session::getPairAutomation (
+        int groupIndex, AutomationParameter parameter) const
+    {
+        if (edit == nullptr)
+            return {};
+
+        if (! juce::isPositiveAndBelow (groupIndex, (int) linkGroups.size()))
+            return {};
+
+        const auto& group = linkGroups[(size_t) groupIndex];
+
+        if (group.trackIndices.isEmpty())
+            return {};
+
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty() || targets.empty())
+            return {};
+
+        // Canonical pair curve: points/timing/shape from the lead member (first member
+        // when unset). Pan values are collapsed across ALL members (a clamped member
+        // loses the excess; the non-saturated one carries the shift).
+        int leadPosition = group.trackIndices.indexOf (group.leadTrackIndex);
+
+        if (leadPosition < 0)
+            leadPosition = 0;
+
+        te::AutomatableParameter* leadParameter = nullptr;
+
+        for (auto& target : targets)
+            if (target.memberIndex == leadPosition)
+            {
+                leadParameter = target.parameter;
+                break;
+            }
+
+        if (leadParameter == nullptr)
+            return {};
+
+        auto& leadCurve = leadParameter->getCurve();
+        const auto count = leadCurve.getNumPoints();
+
+        if (count <= 0)
+            return {};
+
+        bool samePointCount = parameter == AutomationParameter::Pan && memberCount > 1;
+
+        if (samePointCount)
+            for (auto& target : targets)
+                if (target.parameter->getCurve().getNumPoints() != count)
+                {
+                    samePointCount = false;
+                    break;
+                }
+
+        std::vector<AutomationPoint> points;
+        points.reserve ((size_t) count);
+
+        for (int i = 0; i < count; ++i)
+        {
+            const auto leadStored = leadCurve.getPoint (i);
+            AutomationPoint point;
+            point.timeSeconds = te::toTime (leadStored.time, edit->tempoSequence).inSeconds();
+            point.value = automation::curveValueToValue (parameter, leadStored.value);
+            point.curve = leadStored.curve;
+
+            if (parameter == AutomationParameter::Pan && memberCount > 1)
+            {
+                if (samePointCount)
+                {
+                    std::vector<float> values ((size_t) memberCount, 0.0f);
+
+                    for (auto& target : targets)
+                    {
+                        if (target.memberIndex >= 0 && target.memberIndex < memberCount)
+                            values[(size_t) target.memberIndex] = automation::curveValueToValue (
+                                parameter, target.parameter->getCurve().getPoint (i).value);
+                    }
+
+                    point.value = automation::collapsePairPan (values.data(), memberCount);
+                }
+                else
+                {
+                    // Members diverged (legacy per-member recipe write): invert the
+                    // lead member's own base as far as it goes.
+                    point.value = std::clamp (
+                        point.value - automation::pairPanBase (leadPosition, memberCount),
+                        automation::minPan, automation::maxPan);
+                }
+            }
+
+            points.push_back (point);
+        }
+
+        return points;
+    }
+
+    //==============================================================================
+    // Track volume automation — legacy wrappers over the generic track core above
+    // (the undo wording and every validation error stay exactly as before). They
+    // intentionally BYPASS the linked-pair refusal of the generic API so existing
+    // recipes/`automation[]` keep applying to a pair member (recipe v4, P2-1c, will
+    // close that per-member conflict).
+
+    bool Session::setTrackVolumeAutomation (int trackIndex,
+                                            const std::vector<VolumeAutomationPoint>& points,
+                                            juce::String& error, bool persist)
+    {
+        std::vector<AutomationPoint> generic;
+        generic.reserve (points.size());
+
+        for (auto& point : points)
+            generic.push_back ({ point.timeSeconds, point.gainDb, point.curve });
+
+        return setTrackAutomationInternal (trackIndex, AutomationParameter::Volume, generic,
+                                           error, persist, /*allowLinkedPairMember*/ true);
+    }
+
+    bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error, bool persist)
+    {
+        return clearTrackAutomationInternal (trackIndex, AutomationParameter::Volume, error,
+                                             persist, /*allowLinkedPairMember*/ true);
+    }
+
+    bool Session::offsetTrackVolumeAutomation (int trackIndex, float deltaDb, juce::String& error,
+                                               bool persist)
+    {
+        return offsetTrackAutomationInternal (trackIndex, AutomationParameter::Volume, deltaDb,
+                                              error, persist, /*allowLinkedPairMember*/ true);
+    }
+
     bool Session::beginTrackVolumeAutomationGesture (int trackIndex, juce::String& error)
     {
         error.clear();
 
         if (edit == nullptr)
-            return setVolumeAutomationError (error, lastError, "No open session.");
+            return setAutomationError (error, lastError, "No open session.");
 
         auto* track = getTrack (trackIndex);
 
         if (track == nullptr)
-            return setVolumeAutomationError (error, lastError, "No such track.");
+            return setAutomationError (error, lastError, "No such track.");
 
-        if (trackVolumeParameter (*track) == nullptr)
-            return setVolumeAutomationError (error, lastError,
-                                             "This track has no volume parameter.");
+        if (trackAutomationParameter (*track, AutomationParameter::Volume) == nullptr)
+            return setAutomationError (error, lastError,
+                                       "This track has no volume parameter.");
 
         // An abandoned gesture must not leak into this one.
         if (volumeAutomationGestureTrack >= 0)
@@ -10914,31 +11614,12 @@ namespace rrs
     std::vector<Session::VolumeAutomationPoint> Session::getTrackVolumeAutomation (
         int trackIndex) const
     {
-        std::vector<VolumeAutomationPoint> points;
-        auto* track = getTrack (trackIndex);
+        std::vector<VolumeAutomationPoint> legacy;
 
-        if (edit == nullptr || track == nullptr)
-            return points;
+        for (auto& point : getTrackAutomation (trackIndex, AutomationParameter::Volume))
+            legacy.push_back ({ point.timeSeconds, point.value, point.curve });
 
-        auto* parameter = trackVolumeParameter (*track);
-
-        if (parameter == nullptr)
-            return points;
-
-        auto& curve = parameter->getCurve();
-
-        for (int i = 0; i < curve.getNumPoints(); ++i)
-        {
-            const auto stored = curve.getPoint (i);
-
-            VolumeAutomationPoint point;
-            point.timeSeconds = te::toTime (stored.time, edit->tempoSequence).inSeconds();
-            point.gainDb = te::volumeFaderPositionToDB (stored.value);
-            point.curve = stored.curve;
-            points.push_back (point);
-        }
-
-        return points;
+        return legacy;
     }
 
     bool Session::setMasterGainDb (float db)
@@ -10965,6 +11646,16 @@ namespace rrs
 
         if (auto volume = edit->getMasterVolumePlugin())
         {
+            // P2-1a: a master pan curve is never overwritten/moved by the static
+            // setter (the engine would move a single-point curve's point).
+            if (auto parameter = edit->getMasterPanParameter();
+                parameter != nullptr && parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                return true;
+            }
+
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
             notifyChanged();
             return true;
@@ -10987,6 +11678,19 @@ namespace rrs
         if (edit == nullptr)
             return false;
 
+        if (shouldMute)
+        {
+            // The mute node must exist in the master chain before we claim muted:
+            // fail closed (no state change, error set) when it could not be created.
+            ensureMasterLimiterPlugin();
+
+            if (masterLimiterPlugin == nullptr)
+            {
+                lastError = "Could not create the master mute node in the master chain.";
+                return false;
+            }
+        }
+
         masterMuted = shouldMute;
         applyMasterGain();
         storeMasterState();
@@ -10999,21 +11703,63 @@ namespace rrs
         return masterMuted;
     }
 
-    // Tracktion has no dedicated master mute node, so mute is applied by
-    // overriding the master volume plugin's gain; the fader value itself is kept
-    // in `masterGainDb` and re-applied when unmuted.
+    // Tracktion has no dedicated master mute node. Mute is applied by the
+    // `MonitorLimiterPlugin` in the master chain, which zeroes the master bus in
+    // monitoring AND offline rendering (`setMasterMuted`). That plugin runs BEFORE
+    // `Edit::getMasterVolumePlugin()`, so neither the fader nor an active master
+    // VOLUME AUTOMATION CURVE can override the mute: silence * gain is still
+    // silence. The fader value itself stays in `masterGainDb` (the plugin stores the
+    // real fader gain, never -100 dB) and the root properties `idMasterGain` /
+    // `idMasterMuted` remain the source of truth for reopen.
     void Session::applyMasterGain()
     {
         if (edit == nullptr)
             return;
 
         if (auto volume = edit->getMasterVolumePlugin())
-            volume->setVolumeDb (masterMuted ? -100.0f : masterGainDb);
+        {
+            if (auto parameter = volume->volParam; parameter != nullptr
+                                                   && parameter->hasAutomationPoints())
+            {
+                // A master volume curve drives the gain: do NOT write the static
+                // fader value to the parameter here — the engine would move a
+                // single-point curve's point to that explicit value.
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+            }
+            else
+            {
+                volume->setVolumeDb (masterGainDb);
+            }
+        }
+
+        syncMasterMuteToPlugin();
     }
 
-    // The plugin gain alone cannot round-trip a muted session (it stores -100 dB),
-    // so the real fader gain and the mute state are written to the Edit's root
-    // state tree as first-class properties.
+    void Session::syncMasterMuteToPlugin()
+    {
+        if (edit == nullptr)
+            return;
+
+        if (auto* limiter = dynamic_cast<MonitorLimiterPlugin*> (masterLimiterPlugin.get()))
+        {
+            limiter->setMasterMuted (masterMuted);
+            return;
+        }
+
+        // applyMasterGain can run while opening, before ensureMasterLimiterPlugin has
+        // cached the plugin: find an already-loaded limiter in the master chain.
+        for (auto* plugin : edit->getMasterPluginList())
+            if (auto* limiter = dynamic_cast<MonitorLimiterPlugin*> (plugin))
+            {
+                limiter->setMasterMuted (masterMuted);
+                return;
+            }
+    }
+
+    // The master volume plugin gain alone is not the source of truth for mute
+    // (older builds stored -100 dB while muted, and the P2-1a mute node keeps the
+    // real fader gain), so the real fader gain and the mute state are written to
+    // the Edit's root state tree as first-class properties.
     void Session::storeMasterState()
     {
         if (edit == nullptr)
@@ -16345,6 +17091,106 @@ namespace rrs
         studioWarningSeqs.clear();
     }
 
+    // FR-AUT-7: curves live inside the Edit as AUTOMATIONCURVE children of their
+    // parameter owner's state (a plugin's ValueTree, keyed by `paramID`). A curve for
+    // a parameter that does not exist (renamed/removed plugin parameter, hand-edited
+    // state, an older build) is ignored by the engine; the project must still open,
+    // with the problem reported as a warning (never deleted, never fatal).
+    void Session::warnAboutOrphanAutomationCurves()
+    {
+        if (edit == nullptr)
+            return;
+
+        struct LiveParameterKey
+        {
+            juce::ValueTree parent;
+            juce::String paramId;
+            juce::String paramName;
+        };
+
+        std::vector<LiveParameterKey> live;
+
+        auto record = [&live] (te::AutomatableParameter& parameter)
+        {
+            live.push_back ({ parameter.parentState, parameter.paramID,
+                              parameter.getParameterName() });
+        };
+
+        edit->visitAllAutomatableParams (true, record);
+
+        // Clip plugin parameters are not part of Edit::visitAllAutomatableParams(true);
+        // collect them so a legitimate clip-plugin curve is not reported as orphan.
+        for (auto* track : te::getAudioTracks (*edit))
+        {
+            if (track == nullptr)
+                continue;
+
+            for (auto* clip : track->getClips())
+            {
+                auto* audioClip = dynamic_cast<te::AudioClipBase*> (clip);
+
+                if (audioClip == nullptr)
+                    continue;
+
+                if (auto* list = audioClip->getPluginList())
+                    for (auto* plugin : *list)
+                        if (plugin != nullptr)
+                            plugin->visitAllAutomatableParams (record);
+            }
+        }
+
+        auto isLive = [&live] (const juce::ValueTree& parent, const juce::ValueTree& curveState)
+        {
+            const auto paramId = curveState.getProperty (te::IDs::paramID).toString();
+            const auto legacyName = curveState.getProperty (te::IDs::name).toString();
+
+            for (auto& entry : live)
+                if (entry.parent == parent)
+                {
+                    // Matches AutomatableParameter::getState: paramID first, then the
+                    // legacy `name` fallback for curves written before paramID existed.
+                    if (paramId.isNotEmpty() && entry.paramId == paramId)
+                        return true;
+
+                    if (legacyName.isNotEmpty() && entry.paramName == legacyName)
+                        return true;
+                }
+
+            return false;
+        };
+
+        std::function<void (const juce::ValueTree&)> visit = [&] (const juce::ValueTree& node)
+        {
+            for (int i = 0; i < node.getNumChildren(); ++i)
+            {
+                const auto child = node.getChild (i);
+
+                if (child.hasType (te::IDs::AUTOMATIONCURVE))
+                {
+                    if (! isLive (child.getParent(), child))
+                    {
+                        auto paramId = child.getProperty (te::IDs::paramID).toString();
+
+                        if (paramId.isEmpty())
+                            paramId = child.getProperty (te::IDs::name).toString();
+
+                        if (paramId.isEmpty())
+                            paramId = "<unnamed>";
+
+                        addStudioWarning ("warning: ignored orphan automation curve for "
+                                          "missing parameter '" + paramId + "'");
+                    }
+
+                    continue;   // never descend into the curve's points
+                }
+
+                visit (child);
+            }
+        };
+
+        visit (edit->state);
+    }
+
     int Session::collectStudioWarningsSince (int lastSeq, juce::StringArray& out) const
     {
         int newest = lastSeq;
@@ -17502,6 +18348,7 @@ namespace rrs
     {
         ensureMasterLimiterPlugin();
         ensureMasterLoudnessPlugin();
+        syncMasterMuteToPlugin();
     }
 
     void Session::setMonitorLimiterEnabled (bool shouldEnable)

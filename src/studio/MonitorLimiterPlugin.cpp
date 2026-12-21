@@ -11,6 +11,7 @@ namespace rrs
     {
         limiterEnabled.referTo (state, juce::Identifier ("rrsLimiterEnabled"), nullptr);
         limiterCeilingDb.referTo (state, juce::Identifier ("rrsLimiterCeilingDb"), nullptr);
+        masterMuted.referTo (state, juce::Identifier ("rrsMasterMuted"), nullptr);
     }
 
     juce::ValueTree MonitorLimiterPlugin::create (bool enabled, float ceilingDb)
@@ -35,13 +36,7 @@ namespace rrs
 
     void MonitorLimiterPlugin::applyToBuffer (const te::PluginRenderContext& rc)
     {
-        // Offline render must be untouched: normalisation (R6) sets the level.
-        if (rc.isRendering || edit.isRendering() || rc.destBuffer == nullptr
-            || rc.bufferNumSamples <= 0)
-            return;
-
-        // Respect the engine's own plugin bypass (user disabled the insert).
-        if (! isEnabled())
+        if (rc.destBuffer == nullptr || rc.bufferNumSamples <= 0)
             return;
 
         const auto start = juce::jmax (0, rc.bufferStartSample);
@@ -51,6 +46,28 @@ namespace rrs
         if (n <= 0)
             return;
 
+        const auto channels = juce::jmin (rc.destBuffer->getNumChannels(), 32);
+
+        // P2-1a master mute: the FINAL output must be silence even with an active
+        // master volume automation curve (this plugin runs BEFORE that volume node:
+        // silence * gain is still silence). Applies to monitoring AND offline render,
+        // before the render bypass and the plugin's own enabled flag.
+        if (masterMuted.get())
+        {
+            for (int ch = 0; ch < channels; ++ch)
+                juce::FloatVectorOperations::clear (rc.destBuffer->getWritePointer (ch) + start, n);
+
+            return;
+        }
+
+        // Offline render must be untouched: normalisation (R6) sets the level.
+        if (rc.isRendering || edit.isRendering())
+            return;
+
+        // Respect the engine's own plugin bypass (user disabled the insert).
+        if (! isEnabled())
+            return;
+
         // The plugin runs BEFORE `Edit::getMasterVolumePlugin()` in the graph, so
         // compensate that gain: the FINAL output is what must hit the ceiling.
         float masterDb = 0.0f;
@@ -58,7 +75,6 @@ namespace rrs
         if (auto mv = edit.getMasterVolumePlugin())
             masterDb = mv->getVolumeDb();
 
-        const auto channels = juce::jmin (rc.destBuffer->getNumChannels(), 32);
         float* pointers[32] {};
 
         for (int ch = 0; ch < channels; ++ch)
@@ -110,5 +126,16 @@ namespace rrs
     float MonitorLimiterPlugin::getCeilingDb() const
     {
         return (float) (double) limiterCeilingDb.get();
+    }
+
+    void MonitorLimiterPlugin::setMasterMuted (bool shouldMute)
+    {
+        if (masterMuted.get() != shouldMute)
+            masterMuted.setValue (shouldMute, nullptr);
+    }
+
+    bool MonitorLimiterPlugin::isMasterMuted() const
+    {
+        return masterMuted.get();
     }
 }

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "AudioEngine.h"
+#include "AutomationMap.h"
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
@@ -1365,7 +1366,12 @@ namespace rrs
         juce::Array<int> getInputTrackIndices() const           { return inputTrackIndices(); }
 
         //==============================================================================
-        // Basic mixer (FR-MIX-1/3, Epic 2)
+        // Basic mixer (FR-MIX-1/3, Epic 2). P2-1a: when the target parameter has an
+        // automation curve (`hasAutomationPoints`), these static setters keep the
+        // curve untouched and refresh the parameter to follow it at the playhead —
+        // they never write the explicit value (which would move a single-point
+        // curve's point through the engine). Trim an existing curve with
+        // `offsetTrackAutomation` / `offsetMasterAutomation` instead.
         bool setTrackGainDb (int trackIndex, float db);
         float getTrackGainDb (int trackIndex) const;
         bool setTrackPan (int trackIndex, float pan);      ///< -1 (L) .. 0 (centre) .. 1 (R)
@@ -1398,7 +1404,78 @@ namespace rrs
         bool isTrackSolo (int trackIndex) const;
 
 
-        // --- Track volume automation (a curve of points on the volume parameter) ---
+        // --- Automation (P2-1a; FR-AUT-1/2/5/7) ------------------------------------
+        //
+        // Curves are the engine's `AutomationCurve`s on the AutomatableParameters
+        // (FR-AUT-2): a track's `VolumeAndPanPlugin::volParam` / `panParam` and the
+        // master's `Edit::getMasterSliderPosParameter()` / `getMasterPanParameter()`.
+        // Parameter units <-> curve value go through the ONE converter in
+        // AutomationMap.h (Volume: dB <-> fader position 0..1; Pan: -1..+1 stored
+        // natively by the engine parameter). `value` in a point is in PARAMETER
+        // units: dB for Volume (-60..+12), pan -1..+1 for Pan; `curve` is -1..+1.
+        //
+        // Every set/clear/offset is ONE undo transaction and (when `persist`) ONE
+        // save + change message; `persist=false` writes no file. Validation runs
+        // BEFORE any mutation. No write-on-move / modes / lane UI in P2-1a (FR-AUT-3/4/6).
+        using AutomationParameter = automation::Parameter;
+        using AutomationPoint = automation::Point;
+
+        /** Replaces ONE track parameter's curve (`Track volume automation` /
+            `Track pan automation`). FR-AUT-1: a track that belongs to a linked
+            pair (`getLinkGroups()`) is REFUSED here (error
+            "Track belongs to a linked pair; use the pair automation API.") — its
+            curve is written through the pair API only, so the members cannot drift
+            apart. The legacy track-volume wrappers below bypass that refusal for
+            backward compatibility with existing recipes/`automation[]` (the
+            per-member recipe conflict is closed by recipe v4, P2-1c). */
+        bool setTrackAutomation (int trackIndex, AutomationParameter parameter,
+                                 const std::vector<AutomationPoint>& points,
+                                 juce::String& error, bool persist = true);
+        bool clearTrackAutomation (int trackIndex, AutomationParameter parameter,
+                                   juce::String& error, bool persist = true);
+        bool offsetTrackAutomation (int trackIndex, AutomationParameter parameter, float delta,
+                                    juce::String& error, bool persist = true);
+        std::vector<AutomationPoint> getTrackAutomation (int trackIndex,
+                                                         AutomationParameter parameter) const;
+
+        /** Master volume / pan curves (`Master volume automation` / `Master pan
+            automation`). MASTER MUTE WINS: the mute node in the master chain
+            (`MonitorLimiterPlugin`) zeroes the output before the master volume
+            plugin, so `isMasterMuted()` always yields silence even with an active
+            volume curve (in monitoring and offline render); unmuting restores the
+            curve untouched. */
+        bool setMasterAutomation (AutomationParameter parameter,
+                                  const std::vector<AutomationPoint>& points,
+                                  juce::String& error, bool persist = true);
+        bool clearMasterAutomation (AutomationParameter parameter, juce::String& error,
+                                    bool persist = true);
+        bool offsetMasterAutomation (AutomationParameter parameter, float delta,
+                                     juce::String& error, bool persist = true);
+        std::vector<AutomationPoint> getMasterAutomation (AutomationParameter parameter) const;
+
+        /** Linked pair (`getLinkGroups()[groupIndex]`, FR-AUT-1 / FR-MX-4): ONE curve
+            applied to every member in ONE undo transaction. Volume: the same dB
+            curve on each member. Pan: the curve is the pair's shift/balance
+            (-1..+1) and expands per member with the same rule as `setLinkGroupPan`
+            (`clamp(base_i + shift)`; base -1 first member, +1 the rest, 0 for a
+            one-member group). Expansion clamps each member at +/-1; the collapse
+            reads a NON-saturated member, so reading the pair back round-trips the
+            shift for every s in -1..+1 (at s = 0 both members sit on their edges
+            and the fallback shift is 0). `getPairAutomation` returns the canonical
+            curve (points/timing/curve from the lead member
+            `LinkedTrackGroup::leadTrackIndex`, first member when unset; pan values
+            collapsed across all members). */
+        bool setPairAutomation (int groupIndex, AutomationParameter parameter,
+                                const std::vector<AutomationPoint>& points,
+                                juce::String& error, bool persist = true);
+        bool clearPairAutomation (int groupIndex, AutomationParameter parameter,
+                                  juce::String& error, bool persist = true);
+        bool offsetPairAutomation (int groupIndex, AutomationParameter parameter, float delta,
+                                   juce::String& error, bool persist = true);
+        std::vector<AutomationPoint> getPairAutomation (int groupIndex,
+                                                        AutomationParameter parameter) const;
+
+        // --- Track volume automation (legacy wrappers over the generic API above) ---
         //
         // The curve drives the track's Volume & Pan plugin (`volParam`, paramID
         // "volume"). Its VALUE is the FADER POSITION 0..1 - neither linear gain nor dB -
@@ -2673,6 +2750,29 @@ namespace rrs
         void addStudioWarning (const juce::String& message);
         /** Drops the entries but NOT the sequence counter (see getNewestStudioWarningSeq). */
         void clearStudioWarnings();
+        /** FR-AUT-7: scans the loaded Edit for AUTOMATIONCURVE nodes whose parameter
+            no longer exists and reports each as a studio warning (never fatal; the
+            curve is ignored and playback falls back to the static value). */
+        void warnAboutOrphanAutomationCurves();
+        /** True when `trackIndex` is a member of any `getLinkGroups()` pair. */
+        bool isTrackInLinkGroup (int trackIndex) const;
+        /** Generic track automation core. `allowLinkedPairMember` is false for the
+            public API (FR-AUT-1 refusal) and true only for the legacy track-volume
+            recipe wrappers (backward compatibility; recipe v4 closes the conflict). */
+        bool setTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                         const std::vector<AutomationPoint>& points,
+                                         juce::String& error, bool persist,
+                                         bool allowLinkedPairMember);
+        bool clearTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                           juce::String& error, bool persist,
+                                           bool allowLinkedPairMember);
+        bool offsetTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                            float delta, juce::String& error, bool persist,
+                                            bool allowLinkedPairMember);
+        /** P2-1a: makes every automatable parameter follow its (restored) curve at
+            the playhead after undo/redo, so the following flush records no stray
+            explicit-value undo step (see the definition). */
+        void refreshAutomationAfterUndoRedo();
 
         /** Sticky reason of a deferred save that failed while a session was replaced. */
         juce::String pendingSaveError;
@@ -2806,7 +2906,9 @@ namespace rrs
 
         /** The open fader-drag gesture over a track's volume automation: the track it
             belongs to (-1 = none) and whether any point actually moved (an empty
-            gesture must not write a file). */
+            gesture must not write a file). The one open automation gesture slot —
+            dropped on close/open/undo/redo (a future pan/plugin gesture must reuse
+            or extend this reset). */
         int volumeAutomationGestureTrack = -1;
         bool volumeAutomationGestureChanged = false;
 
@@ -2913,17 +3015,19 @@ namespace rrs
         double selectionEndSeconds = 0.0;
 
         /** Master fader value (dB) and app-level mute. Tracktion has no dedicated
-            master mute, so muting is applied by overriding the master volume
-            plugin's gain while the fader value is remembered here (FR-MIX-1).
+            master mute; P2-1a zeroes the master chain in the studio limiter plugin
+            (which also beats a master volume automation curve, FR-AUT-1/7) while
+            the master volume plugin keeps the real fader gain (FR-MIX-1).
 
-            Both are persisted *independently* on the Edit's state tree: the
-            plugin only ever stores the effective (possibly muted-to-silence)
-            gain, so reading it back would lose the user's real fader value if
-            the session was saved while muted. The explicit properties are the
-            source of truth and survive save/open (FR-MIX-1). */
+            Both are persisted *independently* on the Edit's state tree as
+            `idMasterGain` / `idMasterMuted` — the source of truth restored on open
+            (older sessions that baked -100 dB into the plugin while muted still
+            restore the real fader value). */
         float masterGainDb = 0.0f;
         bool masterMuted = false;
         void applyMasterGain();
+        /** Mirrors `masterMuted` into the master-chain mute node (RRS limiter). */
+        void syncMasterMuteToPlugin();
         void storeMasterState();
         /** R2b-1 Inputs/Tracks model (see `getInputTrackModel`). */
         InputTrackModel inputTrackModel;

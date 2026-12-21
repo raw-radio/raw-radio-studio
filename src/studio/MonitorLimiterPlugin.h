@@ -45,6 +45,14 @@ namespace rrs
         void setCeilingDb (float db);
         float getCeilingDb() const;
 
+        /** P2-1a master mute: zeroes the master bus in BOTH monitoring and offline
+            rendering, INDEPENDENT of the master volume plugin (which runs after this
+            plugin, so its fader/automation curve cannot override the mute). Stored
+            in the plugin state (`rrsMasterMuted`); the Session keeps its own
+            `rrsMasterMuted` property as the source of truth and syncs this flag. */
+        void setMasterMuted (bool shouldMute);
+        bool isMasterMuted() const;
+
         /** Non-destructive GR (dB, >= 0) from the monitor limiter. */
         float peekGainReductionDb() const                   { return limiter.peekGainReductionDb(); }
 
@@ -52,6 +60,7 @@ namespace rrs
         MonitorLimiter limiter;
         juce::CachedValue<bool> limiterEnabled;
         juce::CachedValue<double> limiterCeilingDb;
+        juce::CachedValue<bool> masterMuted;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MonitorLimiterPlugin)
     };

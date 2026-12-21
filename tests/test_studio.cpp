@@ -45,6 +45,7 @@
 #include "studio/RegionSceneController.h"
 #include "studio/ExportSelection.h"
 #include "studio/MixRecipe.h"
+#include "studio/AutomationMap.h"
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
@@ -13028,4 +13029,165 @@ TEST_CASE ("scene badge model: live presence against active, base and other scen
     const ScopedUiLanguage ru (UiLanguage::Ru);
     CHECK (label (Kind::missingInScene).contains ("сцене"));
     CHECK (tooltip (Kind::missingInScene) == label (Kind::missingInScene));
+}
+
+//==============================================================================
+// P2-1a (FR-AUT-2): ONE converter between parameter units and the value stored in
+// the engine's AutomationCurve. Volume uses the engine's own fader law (dB <->
+// fader position 0..1), pan is stored natively (-1..+1) with a 0..1 UI form.
+TEST_CASE ("automation map: volume converter extremes and round-trip (FR-AUT-2)")
+{
+    using namespace rrs::automation;
+
+    // Volume: dB -> fader position (engine law) -> dB round-trips at the extremes.
+    const auto posMinus60 = valueToCurveValue (Parameter::Volume, -60.0f);
+    const auto posUnity = valueToCurveValue (Parameter::Volume, 0.0f);
+    const auto posPlus12 = valueToCurveValue (Parameter::Volume, 12.0f);
+
+    CHECK (posUnity == doctest::Approx (std::exp (-6.0f * (1.0f / 20.0f))).epsilon (1e-6));
+    CHECK (posMinus60 > 0.0f);
+    CHECK (posMinus60 < posUnity);
+    CHECK (posPlus12 > posUnity);
+    CHECK (posMinus60 < 1.0f);
+    CHECK (posPlus12 > 1.0f);   // the engine fader position is allowed above 1 (+6 dB at 1)
+
+    CHECK (curveValueToValue (Parameter::Volume, posMinus60) == doctest::Approx (-60.0f).epsilon (1e-3));
+    CHECK (curveValueToValue (Parameter::Volume, posUnity) == doctest::Approx (0.0f).epsilon (1e-4));
+    CHECK (curveValueToValue (Parameter::Volume, posPlus12) == doctest::Approx (12.0f).epsilon (1e-3));
+
+    // Engine law: position 0 is -100 dB (silence).
+    CHECK (curveValueToValue (Parameter::Volume, 0.0f) == doctest::Approx (-100.0f));
+
+    // Normalised form of volume IS the fader position (the legacy +12 dB range
+    // sits above position 1; the engine parameter clips at its own 0..1 range).
+    CHECK (valueToNormalised (Parameter::Volume, 0.0f) == doctest::Approx (posUnity));
+    CHECK (valueToNormalised (Parameter::Volume, 12.0f) == doctest::Approx (posPlus12));
+    CHECK (normalisedToValue (Parameter::Volume, posUnity) == doctest::Approx (0.0f).epsilon (1e-4));
+    CHECK (normalisedToValue (Parameter::Volume, posPlus12) == doctest::Approx (12.0f).epsilon (1e-3));
+
+    // Clamps: out-of-range and non-finite values saturate (NaN -> 0).
+    CHECK (clampValue (Parameter::Volume, 99.0f) == doctest::Approx (12.0f));
+    CHECK (clampValue (Parameter::Volume, -999.0f) == doctest::Approx (-60.0f));
+    CHECK (clampValue (Parameter::Volume, std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+    CHECK (valueToCurveValue (Parameter::Volume, 99.0f) == doctest::Approx (posPlus12));
+    CHECK (valueToCurveValue (Parameter::Volume, -999.0f) == doctest::Approx (posMinus60));
+    CHECK (clampCurve (2.0f) == 1.0f);
+    CHECK (clampCurve (-3.0f) == -1.0f);
+}
+
+TEST_CASE ("automation map: pan converter extremes and round-trip (FR-AUT-2)")
+{
+    using namespace rrs::automation;
+
+    // Pan: parameter units -1..+1, stored natively in the curve; normalised 0..1.
+    CHECK (valueToCurveValue (Parameter::Pan, -1.0f) == doctest::Approx (-1.0f));
+    CHECK (valueToCurveValue (Parameter::Pan, 0.0f) == doctest::Approx (0.0f));
+    CHECK (valueToCurveValue (Parameter::Pan, 1.0f) == doctest::Approx (1.0f));
+    CHECK (curveValueToValue (Parameter::Pan, -1.0f) == doctest::Approx (-1.0f));
+    CHECK (curveValueToValue (Parameter::Pan, 0.25f) == doctest::Approx (0.25f));
+    CHECK (curveValueToValue (Parameter::Pan, 1.0f) == doctest::Approx (1.0f));
+
+    CHECK (valueToNormalised (Parameter::Pan, -1.0f) == doctest::Approx (0.0f));
+    CHECK (valueToNormalised (Parameter::Pan, 0.0f) == doctest::Approx (0.5f));
+    CHECK (valueToNormalised (Parameter::Pan, 1.0f) == doctest::Approx (1.0f));
+    CHECK (normalisedToValue (Parameter::Pan, 0.0f) == doctest::Approx (-1.0f));
+    CHECK (normalisedToValue (Parameter::Pan, 0.5f) == doctest::Approx (0.0f));
+    CHECK (normalisedToValue (Parameter::Pan, 1.0f) == doctest::Approx (1.0f));
+
+    for (const float pan : { -1.0f, -0.5f, 0.0f, 0.33f, 1.0f })
+    {
+        const auto normalised = valueToNormalised (Parameter::Pan, pan);
+        CHECK (normalised >= 0.0f);
+        CHECK (normalised <= 1.0f);
+        CHECK (normalisedToValue (Parameter::Pan, normalised)
+               == doctest::Approx (pan).epsilon (1e-5));
+        CHECK (curveValueToValue (Parameter::Pan, valueToCurveValue (Parameter::Pan, pan))
+               == doctest::Approx (pan).epsilon (1e-5));
+    }
+
+    CHECK (clampValue (Parameter::Pan, 5.0f) == 1.0f);
+    CHECK (clampValue (Parameter::Pan, -5.0f) == -1.0f);
+    CHECK (valueToNormalised (Parameter::Pan, 5.0f) == 1.0f);
+    CHECK (normalisedToValue (Parameter::Pan, 2.0f) == 1.0f);
+}
+
+TEST_CASE ("automation map: validation and linked-pair pan expansion (FR-AUT-1/2/5)")
+{
+    using namespace rrs::automation;
+
+    CHECK (validatePoints (Parameter::Volume, {}).contains ("at least one point"));
+    CHECK (validatePoints (Parameter::Pan, {}).contains ("A pan automation"));
+    CHECK (validatePoints (Parameter::Volume, { { 0.0, 0.0f, 0.0f } }).isEmpty());
+    CHECK (validatePoints (Parameter::Pan, { { 0.0, -1.0f, -1.0f }, { 1.0, 1.0f, 1.0f } }).isEmpty());
+
+    CHECK (validatePoints (Parameter::Volume, { { 0.0, -61.0f, 0.0f } }).contains ("outside"));
+    CHECK (validatePoints (Parameter::Volume, { { 0.0, 13.0f, 0.0f } }).contains ("gainDb"));
+    CHECK (validatePoints (Parameter::Pan, { { 0.0, 1.5f, 0.0f } }).contains ("pan"));
+    CHECK (validatePoints (Parameter::Pan, { { 0.0, 0.0f, 1.5f } }).contains ("curve"));
+    CHECK (validatePoints (Parameter::Pan, { { 1.0, 0.0f, 0.0f }, { 0.5, 0.0f, 0.0f } })
+               .contains ("backwards"));
+    CHECK (validatePoints (Parameter::Pan, { { -1.0, 0.0f, 0.0f } }).contains (">= 0"));
+    CHECK (validatePoints (Parameter::Pan,
+                           { { std::numeric_limits<double>::quiet_NaN(), 0.0f, 0.0f } })
+               .contains ("finite"));
+    CHECK (validatePoints (Parameter::Volume,
+                           { { 0.0, std::numeric_limits<float>::infinity(), 0.0f } })
+               .contains ("finite"));
+
+    // Linked pair: same base rule as setLinkGroupPan (first -1, rest +1, single 0).
+    CHECK (pairPanBase (0, 2) == -1.0f);
+    CHECK (pairPanBase (1, 2) == 1.0f);
+    CHECK (pairPanBase (0, 1) == 0.0f);
+
+    CHECK (expandPairPan (0.0f, 0, 2) == -1.0f);
+    CHECK (expandPairPan (0.0f, 1, 2) == 1.0f);
+    CHECK (expandPairPan (0.5f, 0, 2) == doctest::Approx (-0.5f));
+    CHECK (expandPairPan (0.5f, 1, 2) == doctest::Approx (1.0f));   // clamped
+    CHECK (expandPairPan (-0.25f, 0, 2) == doctest::Approx (-1.0f)); // clamped
+    CHECK (expandPairPan (0.25f, 0, 1) == doctest::Approx (0.25f));
+
+    // Collapse reads a NON-saturated member, so the pair round-trips for every
+    // shift in -1..+1 (including the clamp edges and s = 0 where both sit on their
+    // base edges and the fallback is 0). Member order is group order; the lead can
+    // be the second member without changing the shift.
+    for (const float shift : { -1.0f, -0.75f, -0.5f, 0.0f, 0.5f, 0.75f, 1.0f })
+    {
+        const float values[2] { expandPairPan (shift, 0, 2), expandPairPan (shift, 1, 2) };
+        const auto collapsed = collapsePairPan (values, 2);
+
+        INFO ("shift " << shift << " -> values " << values[0] << ", " << values[1]
+                       << " -> collapse " << collapsed);
+        CHECK (collapsed == doctest::Approx (shift).epsilon (1e-5));
+        CHECK (expandPairPan (collapsed, 0, 2) == doctest::Approx (values[0]).epsilon (1e-5));
+        CHECK (expandPairPan (collapsed, 1, 2) == doctest::Approx (values[1]).epsilon (1e-5));
+    }
+
+    // Clamp-edge specifics: shift 0.5 clamps member 1; shift -0.5 clamps member 0;
+    // both saturate only at s = 0 (fallback 0). A 3-member group uses +1 for all
+    // members after the first.
+    {
+        const float plusHalf[2] { -0.5f, 1.0f };
+        CHECK (collapsePairPan (plusHalf, 2) == doctest::Approx (0.5f));
+
+        const float minusHalf[2] { -1.0f, 0.5f };
+        CHECK (collapsePairPan (minusHalf, 2) == doctest::Approx (-0.5f));
+
+        const float bothEdges[2] { -1.0f, 1.0f };
+        CHECK (collapsePairPan (bothEdges, 2) == doctest::Approx (0.0f));
+
+        const float three[3] { -1.0f, 0.5f, 0.5f };
+        CHECK (collapsePairPan (three, 3) == doctest::Approx (-0.5f));
+
+        const float threePlus[3] { -0.25f, 1.0f, 1.0f };
+        CHECK (collapsePairPan (threePlus, 3) == doctest::Approx (0.75f));
+
+        const float single[1] { 0.3f };
+        CHECK (collapsePairPan (single, 1) == doctest::Approx (0.3f));
+        CHECK (collapsePairPan (single, 0) == doctest::Approx (0.0f));
+        CHECK (collapsePairPan (nullptr, 2) == doctest::Approx (0.0f));
+
+        // Entirely saturated / out-of-range input is clamped to -1..+1.
+        const float out[2] { -5.0f, 5.0f };
+        CHECK (collapsePairPan (out, 2) == doctest::Approx (0.0f));
+    }
 }
