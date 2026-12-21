@@ -10,6 +10,7 @@
 #include "MixerMeterModel.h"
 #include "MixerStripMeter.h"
 #include "SessionStatusText.h"
+#include "ui/AutomationLaneModel.h"
 #include "ui/MasterMeterModel.h"
 #include "ui/UiText.h"
 
@@ -329,12 +330,13 @@ namespace rrs
                 }
                 else
                 {
-                    const int bypassWidth = juce::jlimit (12, 18, fxRow.getWidth() / 3);
-                    c.bypass = fxRow.removeFromRight (juce::jmin (bypassWidth,
-                                                                  juce::jmax (0, fxRow.getWidth() - 14)))
-                                   .reduced (1, 1);
-                    fxRow.removeFromRight (2);
-                    c.fx = fxRow.reduced (1, 1);
+                    // P2-1d (M2): AUTO/WR badge left of B and FX; pure layout helper
+                    // reserves B >= 12 px + FX >= 14 px and hides the badge on strips
+                    // too narrow for a usable (>= 16 px) badge.
+                    const auto fxLayout = mixer_layout::layoutTrackFxRow (fxRow);
+                    c.autoBadge = fxLayout.autoBadge;
+                    c.bypass = fxLayout.bypass;
+                    c.fx = fxLayout.fx;
                 }
 
                 // A3: send rows (one per cue bus, up to the space that keeps a
@@ -386,6 +388,10 @@ namespace rrs
             auto panRow = inner.removeFromBottom (18);
             inner.removeFromBottom (4);
             c.pan = panRow;
+
+            // P2-1d: master automation badge row (14 px) ABOVE the pan row.
+            if (isMaster)
+                c.autoBadge = inner.removeFromBottom (14).reduced (1, 1);
 
             // BUG A: reserve a dedicated readout row above the fader travel so
             // the thumb can never cover the level text at the top of its throw.
@@ -510,6 +516,19 @@ namespace rrs
         repaint();
     }
 
+    void MixerPanel::setAutomationLaneState (int trackIndex, bool trackLaneOpen,
+                                             bool masterLaneOpen)
+    {
+        if (automationLaneTrackIndex == trackIndex && automationLaneOpen == trackLaneOpen
+            && automationMasterLaneOpen == masterLaneOpen)
+            return;
+
+        automationLaneTrackIndex = trackIndex;
+        automationLaneOpen = trackLaneOpen;
+        automationMasterLaneOpen = masterLaneOpen;
+        repaint();
+    }
+
     //==============================================================================
     juce::Rectangle<int> MixerPanel::headerBypassBounds() const
     {
@@ -589,6 +608,16 @@ namespace rrs
 
         for (auto& strip : strips)
         {
+            if (! strip.autoBadge.isEmpty()
+                && strip.autoBadge.contains (getMouseXYRelative()))
+            {
+                const auto mode = strip.isMaster
+                                      ? session.getMasterAutomationMode()
+                                      : session.getAutomationMode (strip.trackIndex);
+                return tr (TextKey::Auto_BadgeTip,
+                           { { "mode", tr (autolane::modeTextKey (mode)) } });
+            }
+
             if (! strip.bypass.isEmpty()
                 && strip.bypass.contains (getMouseXYRelative()))
                 return tr (TextKey::Mixer_TrackBypassTip);
@@ -766,29 +795,14 @@ namespace rrs
         g.setColour (strip.isMaster ? brand::bgElevated : brand::bgTertiary);
         g.fillRoundedRectangle (strip.strip.toFloat().reduced (1.0f), 6.0f);
 
-        // Name (with a minimal WR badge while automation is recording — P2-1b).
+        // Name. P2-1d (M-5): the AUTO/WR automation badge lives in the fxRow below
+        // (UX §2.4(D) has ONE badge per strip — the old P2-1b name-row WR badge is
+        // gone so WR is not shown twice).
         g.setColour (brand::textPrimary);
         g.setFont (brand::uiMedium (11.0f));
         auto stripName = strip.isMaster ? tr (TextKey::Mixer_Master)
                                         : session.getTrackName (strip.trackIndex);
-
-        const bool automationRecording = strip.isMaster
-                                             ? session.isMasterAutomationRecording()
-                                             : session.isAutomationRecording (strip.trackIndex);
         auto stripNameArea = strip.name;
-
-        if (automationRecording && stripNameArea.getWidth() >= 22)
-        {
-            const auto badge = stripNameArea.removeFromRight (18).reduced (1, 2);
-            g.setColour (brand::record.withAlpha (0.22f));
-            g.fillRoundedRectangle (badge.toFloat(), 3.0f);
-            g.setColour (brand::record);
-            g.drawRoundedRectangle (badge.toFloat().reduced (0.5f), 3.0f, 1.0f);
-            g.setFont (brand::uiSemiBold (8.0f));
-            g.drawText (tr (TextKey::Auto_BadgeWrite), badge, juce::Justification::centred, true);
-            g.setFont (brand::uiMedium (11.0f));
-            g.setColour (brand::textPrimary);
-        }
 
         // P3-2: live master loudness block (LUFS-I / LUFS-S / TP / LRA).
         if (strip.isMaster && ! strip.masterMeterText.isEmpty())
@@ -1056,6 +1070,56 @@ namespace rrs
                     + mastermeter::formatGainReduction (
                           session.peekMonitorLimiterGainReductionDb()),
                 strip.limiterCeiling, juce::Justification::centred, 1);
+        }
+
+        // P2-1d: compact AUTO / WR automation badge (UX §2.3):
+        //   idle   = bgPanel + border + textSecondary,
+        //   armed  = accentMuted + accent border/text (lane open for this target or
+        //            the target's mode != Read),
+        //   writing = brand::record @22% + record text/border (WR wins over armed),
+        //   busy   = textDisabled (offline render owns the Edit).
+        if (! strip.autoBadge.isEmpty())
+        {
+            const auto badgeBusy = ! isEnabled();
+            const auto autoMode = strip.isMaster ? session.getMasterAutomationMode()
+                                                 : session.getAutomationMode (strip.trackIndex);
+            const bool writing = strip.isMaster ? session.isMasterAutomationRecording()
+                                                : session.isAutomationRecording (strip.trackIndex);
+            const bool laneOpen = strip.isMaster
+                                      ? automationMasterLaneOpen
+                                      : (automationLaneOpen
+                                         && automationLaneTrackIndex == strip.trackIndex);
+            const bool armed = writing || laneOpen || autoMode != Session::AutomationMode::read;
+            const auto badgeRect = strip.autoBadge.toFloat().reduced (0.5f);
+
+            if (writing)
+            {
+                g.setColour (brand::record.withAlpha (0.22f));
+                g.fillRoundedRectangle (badgeRect, 3.0f);
+                g.setColour (brand::record);
+                g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+            }
+            else if (armed)
+            {
+                g.setColour (brand::accentMuted);
+                g.fillRoundedRectangle (badgeRect, 3.0f);
+                g.setColour (badgeBusy ? brand::border : brand::accent);
+                g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+            }
+            else
+            {
+                g.setColour (brand::bgPanel);
+                g.fillRoundedRectangle (badgeRect, 3.0f);
+                g.setColour (brand::border);
+                g.drawRoundedRectangle (badgeRect, 3.0f, 1.0f);
+            }
+
+            g.setColour (badgeBusy ? brand::textDisabled
+                                   : (writing ? brand::record
+                                              : (armed ? brand::accent : brand::textSecondary)));
+            g.setFont (brand::uiSemiBold (8.0f));
+            g.drawText (tr (writing ? TextKey::Auto_BadgeWrite : TextKey::Auto_Badge),
+                        strip.autoBadge, juce::Justification::centred, true);
         }
     }
 
@@ -1599,6 +1663,24 @@ namespace rrs
 
                 if (send.bar.contains (e.getPosition()))
                     mouseDrag (e);
+
+                return;
+            }
+
+            if (! strip.autoBadge.isEmpty() && strip.autoBadge.contains (e.getPosition()))
+            {
+                if (! isEnabled())
+                    return;
+
+                if (strip.isMaster)
+                {
+                    if (onToggleMasterAutomationLane != nullptr)
+                        onToggleMasterAutomationLane();
+                }
+                else if (onToggleTrackAutomationLane != nullptr)
+                {
+                    onToggleTrackAutomationLane (strip.trackIndex);
+                }
 
                 return;
             }

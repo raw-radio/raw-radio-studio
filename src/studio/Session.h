@@ -228,6 +228,13 @@ namespace rrs
             `notes.json` and shown in the status line. */
         juce::StringArray getStudioWarnings() const           { return studioWarnings; }
 
+        /** FR-AUT-7: number of orphan automation curves ignored at the last open
+            (the lane/session status shows `Auto_OrphanIgnored` once). */
+        int getIgnoredOrphanAutomationCount() const noexcept
+        {
+            return ignoredOrphanAutomationCurveCount;
+        }
+
         // --- ONE consumer per warning (the status line) ---------------------------
         //
         // Every entry carries a MONOTONIC sequence number that never resets (not even
@@ -1487,6 +1494,63 @@ namespace rrs
         std::vector<AutomationPoint> getPairAutomation (int groupIndex,
                                                         AutomationParameter parameter) const;
 
+        // --- P2-1d: point-level curve editing (automation lane; FR-AUT-5/6) ---------
+        //
+        // The lane edits ONE point per gesture through these methods (instead of
+        // replacing the vector by hand): each call is ONE undo transaction named per
+        // the UX spec ("Add automation point", "Move automation point", "Curve shape",
+        // "Delete automation point", "Clear automation curve"), one save when
+        // `persist` is true, and validates BEFORE any mutation. A `track` target that
+        // belongs to a linked pair is refused (use `pair`, FR-AUT-1); the canonical
+        // pair curve is read/written through the pair target. Every point edit is
+        // refused while an automation write pass is open.
+        enum class AutomationTargetKind
+        {
+            track,
+            master,
+            pair
+        };
+
+        struct AutomationCurveTarget
+        {
+            AutomationTargetKind kind = AutomationTargetKind::track;
+            int index = -1;   ///< track index for `track`, link-group index for `pair`; ignored for `master`
+            AutomationParameter parameter = AutomationParameter::Volume;
+        };
+
+        /** True when the target's parameter exists (false = the lane orphan state:
+            the curve is ignored and the lane controls are disabled). */
+        bool hasAutomationTarget (const AutomationCurveTarget& target) const;
+
+        /** Current curve points of any target (canonical pair curve for `pair`). */
+        std::vector<AutomationPoint> getAutomationPoints (
+            const AutomationCurveTarget& target) const;
+
+        /** Inserts a point sorted by time (after any equal time); `newIndex` receives
+            its index. Bounds are the AutomationMap parameter ranges. */
+        bool addAutomationPoint (const AutomationCurveTarget& target, double timeSeconds,
+                                 float value, float curve, int& newIndex, juce::String& error,
+                                 bool persist = true);
+
+        /** Moves a point to a new time/value (the vector must stay in time order: a
+            move across a neighbour is refused by validation, the lane clamps). */
+        bool moveAutomationPoint (const AutomationCurveTarget& target, int pointIndex,
+                                  double timeSeconds, float value, juce::String& error,
+                                  bool persist = true);
+
+        /** Sets the Bézier shape (`-1..+1`) of the segment to the right of the point. */
+        bool setAutomationPointCurve (const AutomationCurveTarget& target, int pointIndex,
+                                      float curve, juce::String& error, bool persist = true);
+
+        /** Removes one point; removing the last point leaves an empty curve. */
+        bool deleteAutomationPoint (const AutomationCurveTarget& target, int pointIndex,
+                                    juce::String& error, bool persist = true);
+
+        /** Removes the whole curve (`Clear automation curve`); an already empty curve
+            is a no-op (no undo step, no save). */
+        bool clearAutomationCurve (const AutomationCurveTarget& target, juce::String& error,
+                                   bool persist = true);
+
         // --- Automation modes + write-on-move (P2-1b; FR-AUT-3/4/5) ----------------
         //
         // The mode is PER TARGET (decision 2026-12-21): `Track::automationMode`
@@ -1578,6 +1642,13 @@ namespace rrs
 
         /** True while a write pass (gesture or Write play-start punch-in) is open. */
         bool isAutomationWriteActive() const noexcept { return automationPass.active; }
+
+        /** Start time (seconds) of the open write pass, or < 0 when no pass is open.
+            The lane paints the pass area from this x to the playhead. */
+        double getAutomationPassStartSeconds() const noexcept
+        {
+            return automationPass.active ? automationPass.startSeconds : -1.0;
+        }
 
         /** Generalized Read-mode offset gesture (FR-AUT-4 UX §4.4): the existing
             track-volume fader trim (`begin/offset/endTrackVolumeAutomationGesture`)
@@ -2865,6 +2936,8 @@ namespace rrs
             never reset, so a cleared list yields newer seqs than anything shown before). */
         juce::Array<int> studioWarningSeqs;
         int studioWarningSeqCounter = 0;
+        /** FR-AUT-7: orphan automation curves ignored by the last open (P2-1d). */
+        int ignoredOrphanAutomationCurveCount = 0;
         /** Appends `message` (deduplicated) and stamps it with the next sequence. */
         void addStudioWarning (const juce::String& message);
         /** Drops the entries but NOT the sequence counter (see getNewestStudioWarningSeq). */
@@ -2888,6 +2961,17 @@ namespace rrs
         bool offsetTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
                                             float delta, juce::String& error, bool persist,
                                             bool allowLinkedPairMember);
+        /** P2-1d: validates and writes one curve target inside a single undo
+            transaction `transactionName` (empty vector clears the curve). */
+        bool writeAutomationTargetCurve (const AutomationCurveTarget& target,
+                                         const std::vector<AutomationPoint>& points,
+                                         const juce::String& transactionName,
+                                         juce::String& error, bool persist);
+        /** P2-1d: reads a target's current points for a point edit and validates the
+            target (track exists, not a linked-pair member, parameter present). */
+        bool readAutomationTargetPoints (const AutomationCurveTarget& target,
+                                         std::vector<AutomationPoint>& points,
+                                         juce::String& error);
         /** P2-1a: makes every automatable parameter follow its (restored) curve at
             the playhead after undo/redo, so the following flush records no stray
             explicit-value undo step (see the definition). */
@@ -3063,6 +3147,7 @@ namespace rrs
             bool pendingMasterAutoGestures = false;
             bool masterAutoPunchInPending[2] { false, false }; ///< [Volume, Pan] curves to punch in
             bool masterAutoGestureOpen[2] { false, false };    ///< gestureBegin called, End owed
+            double startSeconds = -1.0;    ///< transport time when the pass opened (lane pass area)
         };
 
         bool beginAutomationOffsetGestureInternal (AutomationScope scope, int trackIndex,

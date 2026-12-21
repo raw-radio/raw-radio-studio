@@ -47,6 +47,9 @@
 #include "studio/MixRecipe.h"
 #include "studio/AutomationMap.h"
 #include "studio/AutomationModes.h"
+#include "ui/AutomationLaneLayout.h"
+#include "ui/AutomationLaneModel.h"
+#include "ui/AutomationSnap.h"
 #include "studio/PluginSettingsTransfer.h"
 #include "studio/BuiltinEffects.h"
 #include "studio/StudioProject.h"
@@ -3321,13 +3324,14 @@ TEST_CASE ("edit lock: every panel that writes to the Edit is on the lock list")
     for (auto* panel : lockedPanels)
         listed.add (panel);
 
-    CHECK (listed.size() == 6);
+    CHECK (listed.size() == 7);
     CHECK (listed.contains ("inputs-tracks"));   // input/track model + save
     CHECK (listed.contains ("markup"));          // marker/region authoring + save
     CHECK (listed.contains ("piano-roll"));      // MIDI edits + save
     CHECK (listed.contains ("routing"));         // sends/submixes + save
     CHECK (listed.contains ("plugins"));         // insert/remove/presets + save
     CHECK (listed.contains ("fx"));              // built-in insert/remove/params + save
+    CHECK (listed.contains ("automation"));      // automation lane point edits + save (P2-1d)
 }
 
 //==============================================================================
@@ -13540,4 +13544,848 @@ TEST_CASE ("ui text: automation write badge and statuses fit their slots (P2-1b)
     CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_NotPlayingHint)) <= 360);
     CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_WriteFailed)) <= 360);
     CHECK (textWidth (brand::uiRegular (12.0f), tr (TextKey::Auto_PassRecorded)) <= 360);
+}
+
+//==============================================================================
+// P2-1d — automation lane pure logic (FR-AUT-6): stack rows (64 px row under the
+// selected track, master lane last; bit-identical to computeLaneRects with the lanes
+// closed), header control hit zones, time/value mapping, screen-space point and
+// Bézier-handle hit zones, snap, point-edit helpers and readouts.
+//==============================================================================
+TEST_CASE ("automation lane: rows match computeLaneRects with both lanes closed (FR-AUT-6 regression)")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> areas[] = { { 0, 0, 800, 400 }, { 0, 0, 800, 200 },
+                                           { 0, 0, 800, 80 }, { 0, 0, 0, 200 } };
+
+    for (const auto& area : areas)
+        for (int numTracks = 0; numTracks <= 8; ++numTracks)
+            for (int preset = 0; preset <= 2; ++preset)
+            {
+                const int laneHeight = track_lane::uniformLaneHeight (area.getHeight(), numTracks,
+                                                                      preset);
+                const int maxScroll = track_lane::maxScrollOffset (area.getHeight(), numTracks,
+                                                                   laneHeight);
+
+                for (const int scroll : { 0, 10, maxScroll / 2, maxScroll, maxScroll + 50 })
+                {
+                    autolane::StackParams params;
+                    params.numTracks = numTracks;
+                    params.selectedTrackIndex = numTracks > 0 ? 0 : -1;
+                    params.scrollOffsetY = scroll;
+                    params.preset = preset;
+                    params.trackLaneOpen = false;
+                    params.masterLaneOpen = false;
+
+                    const auto rows = autolane::rows (area, params);
+                    const auto expected = track_lane::computeLaneRects (area, numTracks, scroll,
+                                                                        preset);
+                    const auto actual = autolane::trackRects (rows);
+                    REQUIRE (actual.size() == expected.size());
+
+                    for (size_t i = 0; i < actual.size(); ++i)
+                        CHECK (actual[i] == expected[i]);
+
+                    CHECK (autolane::maxScrollOffset (area, params) == maxScroll);
+                    CHECK (autolane::needsScroll (area, params) == (maxScroll > 0));
+                    CHECK (autolane::clampScrollOffset (scroll, area, params)
+                           == track_lane::clampScrollOffset (scroll, area.getHeight(), numTracks,
+                                                             laneHeight));
+
+                    if (area.getWidth() > 0 && area.getHeight() > 0)
+                        for (int y = area.getY(); y < area.getBottom(); ++y)
+                            CHECK (autolane::trackIndexAtY (rows, y)
+                                   == track_lane::laneIndexAtY (y - area.getY(), numTracks,
+                                                                laneHeight, scroll));
+                }
+            }
+}
+
+TEST_CASE ("automation lane: 64 px row under the selected track, master lane last, scroll grows by 64")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> area { 0, 0, 800, 200 };
+    autolane::StackParams base;
+    base.numTracks = 5;
+    base.selectedTrackIndex = 2;
+    base.preset = 1;
+
+    const auto baseRows = autolane::rows (area, base);
+    const auto baseRects = autolane::trackRects (baseRows);
+    REQUIRE (baseRects.size() == 5);
+
+    const int laneHeight = track_lane::uniformLaneHeight (area.getHeight(), 5, 1);
+
+    // Track lane only: inserted directly under the selected track, tracks unchanged height.
+    auto withTrackLane = base;
+    withTrackLane.trackLaneOpen = true;
+    const auto rows = autolane::rows (area, withTrackLane);
+    REQUIRE (rows.size() == 6);
+    CHECK (rows[0].kind == autolane::RowKind::track);
+    CHECK (rows[1].kind == autolane::RowKind::track);
+    CHECK (rows[2].kind == autolane::RowKind::track);
+    CHECK (rows[2].trackIndex == 2);
+    CHECK (rows[3].kind == autolane::RowKind::automation);
+    CHECK (rows[3].trackIndex == 2);
+    CHECK (rows[4].kind == autolane::RowKind::track);
+    CHECK (rows[4].trackIndex == 3);
+
+    const auto rects = autolane::trackRects (rows);
+    REQUIRE (rects.size() == 5);
+
+    for (const auto& r : rects)
+        CHECK (r.getHeight() == laneHeight);
+
+    CHECK (rects[0] == baseRects[0]);
+    CHECK (rects[1] == baseRects[1]);
+    CHECK (rects[2] == baseRects[2]);
+    CHECK (rows[3].rect.getY() == rects[2].getBottom());
+    CHECK (rows[3].rect.getHeight() == autolane::laneHeight);
+    CHECK (autolane::laneHeight == 64);
+    CHECK (rows[3].rect.getX() == rects[0].getX());
+    CHECK (rows[3].rect.getWidth() == rects[0].getWidth());
+    CHECK (rects[3].getY() == rows[3].rect.getBottom());
+    CHECK (rects[3].getY() == baseRects[3].getY() + autolane::laneHeight);
+    CHECK (rects[4].getY() == baseRects[4].getY() + autolane::laneHeight);
+
+    // Scroll maximum grows by exactly 64 px for one open lane, 128 for both.
+    CHECK (autolane::maxScrollOffset (area, withTrackLane)
+           == autolane::maxScrollOffset (area, base) + 64);
+
+    // Master lane: last row of the stack, still 64 px, tracks unchanged.
+    auto withMaster = base;
+    withMaster.masterLaneOpen = true;
+    const auto masterRows = autolane::rows (area, withMaster);
+    REQUIRE (masterRows.size() == 6);
+    CHECK (masterRows.back().kind == autolane::RowKind::master);
+    CHECK (masterRows.back().rect.getHeight() == 64);
+    CHECK (autolane::trackRects (masterRows) == baseRects);
+    CHECK (autolane::masterRow (masterRows) != nullptr);
+    CHECK (autolane::automationRow (masterRows) == nullptr);
+
+    auto both = base;
+    both.trackLaneOpen = true;
+    both.masterLaneOpen = true;
+    const auto bothRows = autolane::rows (area, both);
+    REQUIRE (bothRows.size() == 7);
+    CHECK (bothRows.back().kind == autolane::RowKind::master);
+    CHECK (bothRows[6].rect.getY() == bothRows[5].rect.getBottom());
+    CHECK (autolane::maxScrollOffset (area, both)
+           == autolane::maxScrollOffset (area, base) + 128);
+
+    // No selected track -> no track lane even when the flag is open; master still works.
+    auto noSelection = base;
+    noSelection.selectedTrackIndex = -1;
+    noSelection.trackLaneOpen = true;
+    CHECK (autolane::rows (area, noSelection).size() == 5);
+    noSelection.selectedTrackIndex = 99;
+    CHECK (autolane::rows (area, noSelection).size() == 5);
+
+    // Row hit-tests: the lane row is not a track; the row below maps to its track.
+    CHECK (autolane::rowIndexAtY (rows, rows[3].rect.getCentreY()) == 3);
+    CHECK (autolane::trackIndexAtY (rows, rows[3].rect.getCentreY()) == -1);
+    CHECK (autolane::trackIndexAtY (rows, rows[4].rect.getCentreY()) == 3);
+
+    // Header / curve band / gutter anatomy: 64 = 2 + 22 + 38 + 2.
+    const auto lane = rows[3].rect;
+    const auto header = autolane::laneHeader (lane);
+    const auto band = autolane::curveBandFor (lane);
+    const auto gutter = autolane::laneGutter (lane);
+    CHECK (header.getY() == lane.getY() + 2);
+    CHECK (header.getHeight() == 22);
+    CHECK (band.getY() == header.getBottom());
+    CHECK (band.getHeight() == 38);
+    CHECK (band.getBottom() + 2 == lane.getBottom());
+    CHECK (band.getX() == lane.getX() + track_lane::gutterWidth);
+    CHECK (band.getWidth() == lane.getWidth() - track_lane::gutterWidth);
+    CHECK (gutter.getWidth() == track_lane::gutterWidth);
+
+    // Visible row range skips rows outside the viewport; a viewport reaching the
+    // lane row includes it.
+    const auto visibleTop = autolane::visibleRowRange (rows, juce::Rectangle<int> (0, 0, 800, 120));
+    CHECK (visibleTop.first == 0);
+    CHECK (visibleTop.second == 3);
+    const auto visibleLane = autolane::visibleRowRange (rows, juce::Rectangle<int> (0, 0, 800, 238));
+    CHECK (visibleLane.first == 0);
+    CHECK (visibleLane.second == 4);   // includes rows[3] (the automation lane)
+}
+
+TEST_CASE ("automation lane: header controls layout and hit zones")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> lane { 8, 10, 600, 64 };
+    autolane::HeaderMetrics metrics;
+    metrics.paramChipWidth[0] = 40;
+    metrics.paramChipWidth[1] = 44;
+
+    const auto layout = autolane::layoutHeader (lane, metrics);
+    CHECK (layout.header == autolane::laneHeader (lane));
+    CHECK (layout.curveBand == autolane::curveBandFor (lane));
+    CHECK (layout.paramCount == 2);
+
+    // Right-aligned: [param0][param1] [mode] [snap] [x].
+    CHECK (layout.closeButton.getRight() == lane.getRight() - 4);
+    CHECK (layout.closeButton.getWidth() == 18);
+    CHECK (layout.closeButton.getHeight() == 18);
+    CHECK (layout.snapCombo.getRight() == layout.closeButton.getX() - 4);
+    CHECK (layout.snapCombo.getWidth() == 84);
+    CHECK (layout.snapCombo.getHeight() == 18);
+    CHECK (layout.modeCombo.getRight() == layout.snapCombo.getX() - 4);
+    CHECK (layout.modeCombo.getWidth() == 84);
+    CHECK (layout.paramChip[1].getRight() == layout.modeCombo.getX() - 4);
+    CHECK (layout.paramChip[1].getWidth() == 44);
+    CHECK (layout.paramChip[0].getRight() == layout.paramChip[1].getX() - 2);
+    CHECK (layout.paramChip[0].getWidth() == 40);
+    CHECK (layout.paramChip[0].getX() >= lane.getX() + track_lane::gutterWidth + 4);
+    CHECK (layout.paramChip[0].getHeight() == 18);
+
+    for (int i = 0; i < 2; ++i)
+        CHECK (layout.paramChip[i].getY() == layout.header.getCentreY() - 9);
+
+    CHECK (autolane::headerPartAt (layout, layout.closeButton.getCentre())
+           == autolane::HeaderPart::close);
+    CHECK (autolane::headerPartAt (layout, layout.modeCombo.getCentre())
+           == autolane::HeaderPart::mode);
+    CHECK (autolane::headerPartAt (layout, layout.snapCombo.getCentre())
+           == autolane::HeaderPart::snap);
+    CHECK (autolane::headerPartAt (layout, layout.paramChip[0].getCentre())
+           == autolane::HeaderPart::param0);
+    CHECK (autolane::headerPartAt (layout, layout.paramChip[1].getCentre())
+           == autolane::HeaderPart::param1);
+    CHECK (autolane::headerPartAt (layout, { lane.getX() + 4, layout.header.getCentreY() })
+           == autolane::HeaderPart::gutter);
+    CHECK (autolane::headerPartAt (layout, layout.curveBand.getCentre())
+           == autolane::HeaderPart::none);
+    CHECK (autolane::headerPartAt (layout, { 0, 0 }) == autolane::HeaderPart::none);
+
+    // A narrow lane shrinks the combos (down to / below 64) without leaving the lane.
+    const juce::Rectangle<int> narrow { 0, 0, 260, 64 };
+    const auto narrowLayout = autolane::layoutHeader (narrow, metrics);
+    CHECK (narrowLayout.snapCombo.getX() >= narrow.getX() + track_lane::gutterWidth + 4);
+    CHECK (narrowLayout.modeCombo.getX() >= narrow.getX() + track_lane::gutterWidth + 4);
+    CHECK (narrowLayout.closeButton.getRight() == narrow.getRight() - 4);
+    CHECK (narrowLayout.paramChip[0].isEmpty());   // no room left for the chips
+    CHECK (narrowLayout.snapCombo.getRight() <= narrowLayout.closeButton.getX() - 4);
+    CHECK (narrowLayout.modeCombo.getRight() <= narrowLayout.snapCombo.getX() - 4);
+}
+
+TEST_CASE ("automation lane: time/value mapping round-trip and zoom-independent hit zones (FR-AUT-6)")
+{
+    using namespace rrs;
+
+    const juce::Rectangle<int> area { 0, 0, 800, 400 };
+    const auto layer = track_lane::timelineAreaFor (area);
+    const juce::Rectangle<int> lane { 8, 20, 784, 64 };
+    const auto band = autolane::curveBandFor (lane);
+
+    const timeline_view::Window windows[] = {
+        timeline_view::fromLength (100.0),
+        [] { const auto v = timeline_view::zoomAt (timeline_view::fitAll (100.0), 4.0, 25.0, 100.0);
+             return timeline_view::Window { v.originSeconds, v.spanSeconds }; }(),
+        [] { const auto v = timeline_view::scrollBy (timeline_view::zoomAt (
+                   timeline_view::fitAll (100.0), 50.0, 50.0, 100.0), 30.0, 100.0);
+             return timeline_view::Window { v.originSeconds, v.spanSeconds }; }()
+    };
+
+    for (const auto& window : windows)
+    {
+        CHECK (autolane::xForTime (12.5, window, area)
+               == timeline_view::xForTime (12.5, window, layer));
+        CHECK (autolane::timeForX (200, window, area)
+               == timeline_view::timeForX (200, window, layer));
+
+        for (const double t : { 0.0, 5.0, 25.0, 50.0, 99.0 })
+        {
+            if (t < window.originSeconds || t > window.originSeconds + window.spanSeconds)
+                continue;
+
+            const auto x = autolane::xForTime (t, window, area);
+            const auto back = autolane::timeForX (x, window, area);
+            const auto pxSeconds = window.spanSeconds / (double) band.getWidth();
+            CHECK (std::abs (back - t) <= pxSeconds + 1.0e-9);
+        }
+
+        CHECK (autolane::xForTime (0.0, window, area) == band.getX());
+        CHECK (autolane::xForTime (window.originSeconds + window.spanSeconds, window, area)
+               == band.getRight());
+    }
+
+    // minGap is at least 1 ms and 2 screen pixels at the current zoom.
+    const auto gapWide = autolane::minGapSeconds (windows[0], area);
+    const auto gapDeep = autolane::minGapSeconds (windows[2], area);
+    CHECK (gapWide >= autolane::minGapSecondsFloor);
+    CHECK (gapDeep >= autolane::minGapSecondsFloor);
+    CHECK (gapWide == doctest::Approx (100.0 * 2.0 / (double) band.getWidth()));
+
+    // Volume axis: the FR-MX-1 fader law (-inf bottom .. +6 top); +12 draws clamped.
+    for (const float db : { -24.0f, -12.0f, -6.0f, 0.0f, 3.0f, 6.0f })
+    {
+        const auto y = autolane::yForValue (automation::Parameter::Volume, db, band);
+        const auto back = autolane::valueForY (automation::Parameter::Volume, y, band);
+        CHECK (back == doctest::Approx (db).epsilon (0.01));
+    }
+
+    // -40 dB sits on the fader floor (the mute detent), so it reads back as -60 dB.
+    CHECK (autolane::yForValue (automation::Parameter::Volume, -40.0f, band)
+           == doctest::Approx ((float) band.getBottom()));
+    CHECK (autolane::valueForY (automation::Parameter::Volume, (float) band.getBottom(), band)
+           == doctest::Approx (automation::minVolumeDb));
+    CHECK (autolane::valueForY (automation::Parameter::Volume, (float) band.getY(), band)
+           == doctest::Approx (autolane::laneMaxVolumeDb));
+    CHECK (autolane::yForValue (automation::Parameter::Volume, 12.0f, band)
+           == doctest::Approx ((float) band.getY()));
+    CHECK (autolane::yForValue (automation::Parameter::Volume,
+                                -std::numeric_limits<float>::infinity(), band)
+           == doctest::Approx ((float) band.getBottom()));
+
+    // Pan axis: linear L (-1) .. C (0) .. R (+1).
+    for (const float pan : { -1.0f, -0.35f, 0.0f, 0.4f, 1.0f })
+    {
+        const auto y = autolane::yForValue (automation::Parameter::Pan, pan, band);
+        const auto back = autolane::valueForY (automation::Parameter::Pan, y, band);
+        CHECK (back == doctest::Approx (pan).epsilon (0.001));
+    }
+
+    CHECK (autolane::valueForY (automation::Parameter::Pan, (float) band.getBottom(), band)
+           == doctest::Approx (-1.0f));
+    CHECK (autolane::valueForY (automation::Parameter::Pan, (float) band.getY(), band)
+           == doctest::Approx (1.0f));
+
+    // Point hit zone: 9 screen px around the marker, independent of the zoom.
+    const std::vector<automation::Point> points {
+        { 10.0, -6.0f, 0.0f }, { 50.0, -20.0f, 0.0f } };
+
+    for (const auto& window : { windows[0], windows[1] })
+    {
+        const auto px = autolane::pointPixel (points[0], automation::Parameter::Volume, window,
+                                              area, band);
+        const juce::Point<int> exact ((int) std::lround (px.x), (int) std::lround (px.y));
+        CHECK (autolane::pointIndexAt (points, automation::Parameter::Volume, exact, window,
+                                       area, band) == 0);
+        CHECK (autolane::pointIndexAt (points, automation::Parameter::Volume,
+                                       exact + juce::Point<int> (7, 0), window, area, band) == 0);
+        CHECK (autolane::pointIndexAt (points, automation::Parameter::Volume,
+                                       exact + juce::Point<int> (14, 0), window, area, band) == -1);
+    }
+
+    // Equal distances pick the smaller index.
+    const std::vector<automation::Point> duplicates {
+        { 10.0, -6.0f, 0.0f }, { 10.0, -6.0f, 0.0f } };
+    const auto px = autolane::pointPixel (duplicates[0], automation::Parameter::Volume,
+                                          windows[0], area, band);
+    CHECK (autolane::pointIndexAt (duplicates, automation::Parameter::Volume,
+                                   { (int) std::lround (px.x), (int) std::lround (px.y) },
+                                   windows[0], area, band) == 0);
+
+    // Shape handle: chord midpoint at curve 0; hit radius 8 px; only for a selected
+    // point with a right neighbour; curve != 0 moves the handle.
+    const std::vector<automation::Point> segment {
+        { 10.0, -6.0f, 0.0f }, { 30.0, 0.0f, 0.0f } };
+    const auto handle = autocurve::shapeHandle (segment, automation::Parameter::Volume, 0);
+    REQUIRE (handle.valid);
+    CHECK (handle.timeSeconds == doctest::Approx (20.0));
+    const auto handlePx = autolane::shapeHandlePixel (segment, automation::Parameter::Volume, 0,
+                                                      windows[0], area, band);
+    const juce::Point<int> handleInt ((int) std::lround (handlePx.x),
+                                      (int) std::lround (handlePx.y));
+    CHECK (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 0, handleInt,
+                                     windows[0], area, band));
+    CHECK (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 0,
+                                     handleInt + juce::Point<int> (6, 0), windows[0], area, band));
+    CHECK_FALSE (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 0,
+                                           handleInt + juce::Point<int> (12, 0), windows[0], area,
+                                           band));
+    CHECK_FALSE (autolane::shapeHandleHit (segment, automation::Parameter::Volume, 1, handleInt,
+                                           windows[0], area, band));
+
+    // Curve shape: the engine's `getBezierPoint` uses jlimit(-1,1,curve*2), so
+    // curve 0.5 at the chord midpoint of 10..30 is x = 25 (not 20).
+    const auto curved = autocurve::shapeHandleFor (automation::Parameter::Volume, 10.0, -6.0f,
+                                                   30.0, 0.0f, 0.5f);
+    REQUIRE (curved.valid);
+    CHECK (curved.timeSeconds == doctest::Approx (25.0).epsilon (0.001));
+    CHECK (curved.value > -6.0f);
+    CHECK (curved.value < 0.0f);
+    CHECK_FALSE (curved.timeSeconds == doctest::Approx (20.0));
+
+    // Linear curve evaluation: flat before/after, midpoint average between points.
+    CHECK (autocurve::valueAt (segment, automation::Parameter::Volume, 0.0, 0.0f)
+           == doctest::Approx (-6.0f).epsilon (0.01));
+    // The engine curve is linear in the CURVE value (fader position for volume), not
+    // in dB — the midpoint value is the average fader position converted back.
+    const auto midCurveValue = (automation::valueToCurveValue (automation::Parameter::Volume, -6.0f)
+                                + automation::valueToCurveValue (automation::Parameter::Volume, 0.0f))
+                               * 0.5f;
+    const auto midDb = automation::curveValueToValue (automation::Parameter::Volume,
+                                                      midCurveValue);
+    CHECK (autocurve::valueAt (segment, automation::Parameter::Volume, 20.0, 0.0f)
+           == doctest::Approx (midDb).epsilon (0.01));
+    CHECK (autocurve::valueAt (segment, automation::Parameter::Volume, 40.0, 0.0f)
+           == doctest::Approx (0.0f).epsilon (0.01));
+    CHECK (autocurve::valueAt ({}, automation::Parameter::Volume, 20.0, -7.0f)
+           == doctest::Approx (-7.0f));
+
+    // M1: engine parity pins for every curve family (-12 dB -> 0 dB over 0..2 s at
+    // t = 1.0): the control point uses curve * 2, the plateau ends the raw curve.
+    const std::vector<automation::Point> rampBase { { 0.0, -12.0f, 0.0f },
+                                                    { 2.0, 0.0f, 0.0f } };
+    struct CurveExpectation { float curve; float midDb; double handleTime; float handleDb; };
+    const CurveExpectation expectations[] = {
+        {  0.25f,  -8.0725f, 1.25,  -6.6255f },
+        { -0.25f,  -2.5358f, 0.75,  -3.7072f },
+        {  0.50f, -10.6370f, 1.50,  -8.2616f },
+        { -0.50f,  -0.7895f, 0.50,  -2.3936f },
+        {  0.75f, -12.0000f, 1.75, -10.0436f },
+        { -0.75f,   0.0000f, 0.25,  -1.1610f },
+        {  1.00f, -12.0000f, 2.00, -12.0000f },
+        { -1.00f,   0.0000f, 0.00,   0.0000f }
+    };
+
+    for (const auto& expected : expectations)
+    {
+        auto points = rampBase;
+        points[0].curve = expected.curve;
+        INFO ("curve " << expected.curve);
+        CHECK (autocurve::valueAt (points, automation::Parameter::Volume, 1.0, -12.0f)
+               == doctest::Approx (expected.midDb).epsilon (0.001));
+
+        const auto handle = autocurve::shapeHandle (points, automation::Parameter::Volume, 0);
+        REQUIRE (handle.valid);
+        CHECK (handle.timeSeconds == doctest::Approx (expected.handleTime).epsilon (0.001));
+        CHECK (std::abs (handle.value - expected.handleDb) <= 0.02f);
+    }
+
+    // M-8: equal-time points — the next index is the FIRST point with time >= t
+    // (TimePosition `nextIndexAfter`), so the first duplicate wins at t == time.
+    const std::vector<automation::Point> duplicatesAtFive {
+        { 5.0, -12.0f, 0.0f }, { 5.0, 0.0f, 0.0f }, { 6.0, -6.0f, 0.0f } };
+    CHECK (autocurve::valueAt (duplicatesAtFive, automation::Parameter::Volume, 5.0, 0.0f)
+           == doctest::Approx (-12.0f).epsilon (0.01));
+}
+
+TEST_CASE ("automation snap: off/0.1/0.25/1 s from zero, Alt temporarily disables")
+{
+    using namespace rrs::autosnap;
+
+    CHECK (stepSeconds (Grid::off) == 0.0);
+    CHECK (stepSeconds (Grid::tenth) == doctest::Approx (0.1));
+    CHECK (stepSeconds (Grid::quarter) == doctest::Approx (0.25));
+    CHECK (stepSeconds (Grid::second) == doctest::Approx (1.0));
+
+    CHECK (snapTime (0.37, Grid::off) == doctest::Approx (0.37));
+    CHECK (snapTime (0.34, Grid::tenth) == doctest::Approx (0.3));
+    CHECK (snapTime (0.36, Grid::tenth) == doctest::Approx (0.4));
+    CHECK (snapTime (0.37, Grid::quarter) == doctest::Approx (0.25));
+    CHECK (snapTime (0.38, Grid::quarter) == doctest::Approx (0.5));
+    CHECK (snapTime (1.6, Grid::second) == doctest::Approx (2.0));
+    CHECK (snapTime (0.99, Grid::second) == doctest::Approx (1.0));
+    CHECK (snapTime (0.0, Grid::quarter) == doctest::Approx (0.0));
+
+    // Grid is measured from 0 (not from the playhead) and never goes negative.
+    CHECK (snapTime (-0.4, Grid::quarter) == doctest::Approx (0.0));
+    CHECK (snapTime (2.62, Grid::quarter) == doctest::Approx (2.5));
+    CHECK (snapTime (std::numeric_limits<double>::quiet_NaN(), Grid::second) == doctest::Approx (0.0));
+
+    // Alt (bypass) leaves the raw time untouched; the setting itself is unchanged.
+    CHECK (snapTime (0.37, Grid::quarter, true) == doctest::Approx (0.37));
+    CHECK (stepSeconds (Grid::quarter) == doctest::Approx (0.25));
+
+    // Persisted text: off / 0.1 / 0.25 / 1; garbage/missing falls back to off.
+    for (const auto grid : { Grid::off, Grid::tenth, Grid::quarter, Grid::second })
+        CHECK (gridFromSetting (juce::String (gridSettingName (grid))) == grid);
+
+    CHECK (gridFromSetting ("") == Grid::off);
+    CHECK (gridFromSetting ("2") == Grid::off);
+    CHECK (gridFromSetting ("bogus") == Grid::off);
+    CHECK (juce::String (settingKey) == "ui.automationSnap");
+}
+
+TEST_CASE ("automation lane model: point edits clamp, keep order and respect minGap")
+{
+    using namespace rrs;
+
+    const auto volume = automation::Parameter::Volume;
+    const auto pan = automation::Parameter::Pan;
+
+    // addPoint: sanitized, clamped to the lane edit range, inserted in time order
+    // (after equal times, like the engine).
+    std::vector<automation::Point> points;
+    auto added = autolane::addPoint (volume, points, 1.0, 12.0f, 10.0, 0.001);
+    REQUIRE (added.added);
+    CHECK (added.index == 0);
+    CHECK (points[0].value == doctest::Approx (autolane::laneMaxVolumeDb));
+    CHECK (points[0].curve == doctest::Approx (0.0f));
+
+    added = autolane::addPoint (volume, points, 3.0, -999.0f, 10.0, 0.001);
+    REQUIRE (added.added);
+    CHECK (added.index == 1);
+    CHECK (points[1].value == doctest::Approx (automation::minVolumeDb));
+
+    added = autolane::addPoint (volume, points, 0.5, -6.0f, 10.0, 0.001);
+    REQUIRE (added.added);
+    CHECK (added.index == 0);
+    CHECK (points[0].timeSeconds == doctest::Approx (0.5));
+
+    // Existing point within minGap (including the exact same time): selected instead,
+    // no duplicate added.
+    const int countBeforeNear = (int) points.size();
+    const auto exactDup = autolane::addPoint (volume, points, 1.0, -3.0f, 10.0, 0.0);
+    CHECK_FALSE (exactDup.added);
+    CHECK (exactDup.index == 1);
+    CHECK ((int) points.size() == countBeforeNear);
+
+    const auto near = autolane::addPoint (volume, points, 1.0005, -1.0f, 10.0, 0.002);
+    CHECK_FALSE (near.added);
+    CHECK ((int) points.size() == countBeforeNear);
+    CHECK (near.index >= 0);
+    CHECK (points[(size_t) near.index].timeSeconds >= 0.998);
+    CHECK (points[(size_t) near.index].timeSeconds <= 1.002);
+
+    // A time between neighbours is inserted in sorted order.
+    added = autolane::addPoint (volume, points, 2.0, -3.0f, 10.0, 0.001);
+    REQUIRE (added.added);
+    CHECK (added.index == 2);
+    CHECK (points[2].timeSeconds == doctest::Approx (2.0));
+
+    // Time clamps to [0, maxTime].
+    std::vector<automation::Point> clamped;
+    auto clampedAdd = autolane::addPoint (pan, clamped, -5.0, 5.0f, 10.0, 0.001);
+    REQUIRE (clampedAdd.added);
+    CHECK (clamped[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (clamped[0].value == doctest::Approx (1.0f));
+    clampedAdd = autolane::addPoint (pan, clamped, 99.0, -5.0f, 10.0, 0.001);
+    REQUIRE (clampedAdd.added);
+    CHECK (clamped[1].timeSeconds == doctest::Approx (10.0));
+    CHECK (clamped[1].value == doctest::Approx (-1.0f));
+
+    // movePoint: clamped between neighbours with minGap; order never changes; value
+    // clamped; curve preserved.
+    std::vector<automation::Point> ordered {
+        { 0.0, -6.0f, 0.1f }, { 1.0, -9.0f, 0.2f }, { 2.0, -12.0f, -0.3f } };
+
+    REQUIRE (autolane::movePoint (volume, ordered, 1, 3.0, -3.0f, 10.0, 0.01));
+    CHECK (ordered[1].timeSeconds == doctest::Approx (1.99));   // next.time - minGap
+    CHECK (ordered[1].value == doctest::Approx (-3.0f));
+    CHECK (ordered[1].curve == doctest::Approx (0.2f));
+    CHECK (ordered[0].timeSeconds <= ordered[1].timeSeconds);
+    CHECK (ordered[1].timeSeconds <= ordered[2].timeSeconds);
+
+    REQUIRE (autolane::movePoint (volume, ordered, 0, -5.0, 99.0f, 10.0, 0.01));
+    CHECK (ordered[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (ordered[0].value == doctest::Approx (autolane::laneMaxVolumeDb));
+
+    REQUIRE (autolane::movePoint (volume, ordered, 2, 50.0, -100.0f, 10.0, 0.01));
+    CHECK (ordered[2].timeSeconds == doctest::Approx (10.0));
+    CHECK (ordered[2].value == doctest::Approx (automation::minVolumeDb));
+
+    // Neighbours closer than two gaps: time stays, only the value changes.
+    std::vector<automation::Point> tight { { 0.0, -6.0f, 0.0f }, { 0.002, -6.0f, 0.0f } };
+    REQUIRE (autolane::movePoint (volume, tight, 0, 0.001, -2.0f, 10.0, 0.01));
+    CHECK (tight[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (tight[0].value == doctest::Approx (-2.0f));
+
+    CHECK_FALSE (autolane::movePoint (volume, tight, 7, 1.0, 0.0f, 10.0, 0.001));
+    CHECK_FALSE (autolane::movePoint (volume, tight, -1, 1.0, 0.0f, 10.0, 0.001));
+
+    // curve: clamped to -1..+1; equal value is a no-op.
+    REQUIRE (autolane::setPointCurve (tight, 0, 5.0f));
+    CHECK (tight[0].curve == doctest::Approx (1.0f));
+    REQUIRE (autolane::setPointCurve (tight, 0, -5.0f));
+    CHECK (tight[0].curve == doctest::Approx (-1.0f));
+    CHECK_FALSE (autolane::setPointCurve (tight, 0, -1.0f));
+    CHECK_FALSE (autolane::setPointCurve (tight, 4, 0.0f));
+
+    // delete / clear.
+    REQUIRE (autolane::deletePoint (ordered, 1));
+    REQUIRE (ordered.size() == 2);
+    CHECK (ordered[0].timeSeconds == doctest::Approx (0.0));
+    CHECK (ordered[1].timeSeconds == doctest::Approx (10.0));
+    CHECK_FALSE (autolane::deletePoint (ordered, 5));
+    autolane::clearPoints (ordered);
+    CHECK (ordered.empty());
+
+    // Curve shape drag: 50 px = 1.0, clamped, and the handle follows the pointer.
+    const juce::Rectangle<int> band { 120, 34, 488, 38 };
+    std::vector<automation::Point> segment {
+        { 1.0, -12.0f, 0.0f }, { 2.0, 0.0f, 0.0f } };
+    const auto draggedUp = autolane::curveForHandleDrag (volume, segment, 0, 0.0f, 25.0, band);
+    const auto draggedDown = autolane::curveForHandleDrag (volume, segment, 0, 0.0f, -25.0, band);
+    CHECK (std::abs (draggedUp) == doctest::Approx (0.5f).epsilon (0.05));
+    CHECK (draggedUp == doctest::Approx (-draggedDown).epsilon (0.001));
+    // The drag direction is chosen so the drawn handle follows the pointer: after a
+    // drag UP from 0 the handle's screen y must be smaller (higher) than at curve 0,
+    // and a huge drag clamps to -1..+1.
+    const auto upCurve = autolane::curveForHandleDrag (volume, segment, 0, 0.0f, 10.0, band);
+    CHECK (upCurve < 0.0f);
+    const auto baseHandle = autocurve::shapeHandleFor (volume, segment[0].timeSeconds,
+                                                       segment[0].value, segment[1].timeSeconds,
+                                                       segment[1].value, 0.0f);
+    const auto upHandle = autocurve::shapeHandleFor (volume, segment[0].timeSeconds,
+                                                     segment[0].value, segment[1].timeSeconds,
+                                                     segment[1].value, upCurve);
+    REQUIRE (baseHandle.valid);
+    REQUIRE (upHandle.valid);
+    CHECK (autolane::yForValue (volume, upHandle.value, band)
+           < autolane::yForValue (volume, baseHandle.value, band));
+
+    const auto hugeUp = autolane::curveForHandleDrag (volume, segment, 0, 0.0f, 1000.0, band);
+    const auto hugeDown = autolane::curveForHandleDrag (volume, segment, 0, 0.0f, -1000.0, band);
+    CHECK (std::abs (hugeUp) == doctest::Approx (1.0f));
+    CHECK (std::abs (hugeDown) == doctest::Approx (1.0f));
+    CHECK (hugeUp == doctest::Approx (-hugeDown));
+    CHECK (autolane::curveForHandleDrag (volume, segment, 1, 0.2f, 25.0, band)
+           == doctest::Approx (0.2f));   // last point: no segment, no change
+
+    // Readouts and app-setting keys.
+    CHECK (autolane::formatPointTime (12.5) == "0:12.5");
+    CHECK (autolane::formatPointTime (125.34) == "2:05.3");
+    CHECK (autolane::formatVolumeValue (-6.2f) == "-6.2 dB");
+    CHECK (autolane::formatVolumeValue (3.0f) == "+3.0 dB");
+    CHECK (autolane::formatVolumeValue (-std::numeric_limits<float>::infinity()) == "-inf");
+    CHECK (autolane::formatVolumeValue (-40.0f) == "-inf");
+    CHECK (autolane::formatPanValue (-0.35f) == "L 35");
+    CHECK (autolane::formatPanValue (0.0f) == "C");
+    CHECK (autolane::formatPanValue (0.4f) == "R 40");
+    CHECK (autolane::formatPanValue (1.0f) == "R 100");
+    CHECK (autolane::pointReadout (volume, 12.5, -6.2f) == "0:12.5  -6.2 dB");
+    CHECK (autolane::pointReadout (pan, 5.0, 0.4f) == "0:05.0  R 40");
+
+    CHECK (juce::String (autolane::paramSettingName (volume)) == "vol");
+    CHECK (juce::String (autolane::paramSettingName (pan)) == "pan");
+    CHECK (autolane::paramFromSetting ("pan") == pan);
+    CHECK (autolane::paramFromSetting ("vol") == volume);
+    CHECK (autolane::paramFromSetting ("") == volume);
+    CHECK (autolane::paramFromSetting ("bogus") == volume);
+    CHECK (juce::String (autolane::laneOpenSettingKey) == "ui.automationLaneOpen");
+    CHECK (juce::String (autolane::masterLaneOpenSettingKey) == "ui.automationMasterLaneOpen");
+    CHECK (juce::String (autolane::paramSettingKey) == "ui.automationParam");
+    CHECK (juce::String (autolane::masterParamSettingKey) == "ui.automationMasterParam");
+
+    // Lane state enablement model.
+    autolane::LaneState state;
+    state.parameterAvailable = true;
+    state.busy = false;
+    state.recording = false;
+    state.writeActive = false;
+    state.modeEditable = true;
+    CHECK (autolane::laneControlsEnabled (state));
+    CHECK (autolane::laneParameterEnabled (state));
+    CHECK (autolane::laneModeEnabled (state));
+    CHECK (autolane::laneSnapEnabled (state));
+    CHECK (autolane::laneCurveEditable (state));
+
+    state.recording = true;
+    CHECK_FALSE (autolane::laneParameterEnabled (state));
+    CHECK_FALSE (autolane::laneModeEnabled (state));
+    CHECK_FALSE (autolane::laneCurveEditable (state));
+    CHECK (autolane::laneSnapEnabled (state));     // snap + close stay available
+    CHECK (autolane::laneCloseEnabled (state));
+
+    state.recording = false;
+    state.modeEditable = false;                    // pair lane: mode selector disabled
+    CHECK_FALSE (autolane::laneModeEnabled (state));
+    CHECK (autolane::laneParameterEnabled (state));
+
+    state.writeActive = true;                      // any write pass: edits + param blocked
+    CHECK_FALSE (autolane::laneCurveEditable (state));
+    CHECK_FALSE (autolane::laneParameterEnabled (state));
+    state.writeActive = false;
+    state.modeEditable = true;
+
+    state.busy = true;
+    CHECK_FALSE (autolane::laneCloseEnabled (state));
+    CHECK_FALSE (autolane::laneSnapEnabled (state));
+
+    state.busy = false;
+    state.parameterAvailable = false;              // orphan lane: only close works
+    CHECK (autolane::laneCloseEnabled (state));
+    CHECK_FALSE (autolane::laneControlsEnabled (state));
+    CHECK_FALSE (autolane::laneCurveEditable (state));
+    CHECK_FALSE (autolane::laneSnapEnabled (state));
+}
+
+// P2-1d: all `Auto_*` keys of UX_AUTOMATION §5.1 are in the catalog; RU fits the
+// lane slots (chips, combos, badges, tooltips).
+TEST_CASE ("ui text: automation lane strings fit their slots (P2-1d)")
+{
+    using namespace rrs;
+
+    const TextKey keys[] = {
+        TextKey::Auto_Badge, TextKey::Auto_BadgeWrite, TextKey::Auto_ParamVolume,
+        TextKey::Auto_ParamPan, TextKey::Auto_ParamMasterVolume, TextKey::Auto_ParamMasterPan,
+        TextKey::Auto_ParamPairVolume, TextKey::Auto_ParamPairPan, TextKey::Auto_CaptionPair,
+        TextKey::Auto_ModeRead, TextKey::Auto_ModeTouch, TextKey::Auto_ModeLatch,
+        TextKey::Auto_ModeWrite, TextKey::Auto_SnapOff, TextKey::Auto_Snap01,
+        TextKey::Auto_Snap025, TextKey::Auto_Snap1, TextKey::Auto_BadgeTip,
+        TextKey::Auto_LaneCloseTip, TextKey::Auto_ModeTip, TextKey::Auto_SnapTip,
+        TextKey::Auto_LaneHint, TextKey::Auto_ShapeHandleTip, TextKey::Auto_AddPointHere,
+        TextKey::Auto_DeletePoint, TextKey::Auto_LinearShape, TextKey::Auto_ClearCurve,
+        TextKey::Auto_PointAdded, TextKey::Auto_PointDeleted, TextKey::Auto_CurveCleared,
+        TextKey::Auto_ModeStatus, TextKey::Auto_PointReadout, TextKey::Auto_OrphanIgnored,
+        TextKey::Auto_OrphanLane, TextKey::Auto_EmptyLane, TextKey::Auto_RecordingLock,
+        TextKey::Auto_NotPlayingHint, TextKey::Auto_WriteFailed, TextKey::Auto_PassRecorded
+    };
+
+    for (const auto key : keys)
+    {
+        const auto en = uiText (key, UiLanguage::En);
+        const auto ru = uiText (key, UiLanguage::Ru);
+        INFO ("EN: " << en.toStdString() << " RU: " << ru.toStdString());
+        CHECK (en.isNotEmpty());
+        CHECK (ru.isNotEmpty());
+        CHECK (placeholderNames (en) == placeholderNames (ru));
+
+        for (auto c : en)
+        {
+            CHECK (c >= 0x20);
+            CHECK (c <= 0x7E);
+        }
+    }
+
+    CHECK (uiText (TextKey::Auto_Badge, UiLanguage::En) == "AUTO");
+    CHECK (uiText (TextKey::Auto_Badge, UiLanguage::Ru) == "АВТО");
+    CHECK (uiText (TextKey::Auto_BadgeWrite, UiLanguage::Ru) == "ЗАП");
+    CHECK (uiText (TextKey::Auto_ParamMasterVolume, UiLanguage::En) == "Master Vol");
+    CHECK (uiText (TextKey::Auto_PointReadout, UiLanguage::En) == "{time}  {value}");
+    CHECK (uiText (TextKey::Auto_PointReadout, UiLanguage::Ru) == "{time}  {value}");
+    CHECK (uiText (TextKey::Auto_BadgeTip, UiLanguage::En).contains ("{mode}"));
+    CHECK (uiText (TextKey::Auto_ModeStatus, UiLanguage::Ru).contains ("{mode}"));
+    CHECK (uiText (TextKey::Auto_OrphanIgnored, UiLanguage::Ru).contains ("{n}"));
+
+    // Placeholder substitution produces the documented statuses.
+    {
+        const ScopedUiLanguage en (UiLanguage::En);
+        CHECK (tr (TextKey::Auto_ModeStatus, { { "mode", "Touch" } })
+               == "Automation mode: Touch");
+        CHECK (tr (TextKey::Auto_PointReadout,
+                   { { "time", "0:12.5" }, { "value", "-6.2 dB" } })
+               == "0:12.5  -6.2 dB");
+        CHECK (tr (TextKey::Auto_OrphanIgnored, { { "n", "2" } })
+               == "Ignored automation curves for missing parameters: 2.");
+    }
+
+    const ScopedUiLanguage ru (UiLanguage::Ru);
+
+    // Badge slot 24..34 px at uiSemiBold(8); lane label <= 112 px at uiSemiBold(10).
+    CHECK (textWidth (brand::uiSemiBold (8.0f), tr (TextKey::Auto_Badge)) + 8 <= 34);
+    CHECK (textWidth (brand::uiSemiBold (8.0f), tr (TextKey::Auto_BadgeWrite)) + 8 <= 34);
+    CHECK (containsCyrillic (tr (TextKey::Auto_Badge)));
+
+    const auto laneLabelFont = brand::uiSemiBold (10.0f);
+    CHECK (textWidth (laneLabelFont, tr (TextKey::Auto_Badge) + " TRK 99") <= 112);
+    CHECK (textWidth (laneLabelFont, tr (TextKey::Auto_Badge) + " "
+                                          + tr (TextKey::Mixer_Master)) <= 112);
+    CHECK (textWidth (laneLabelFont, tr (TextKey::Auto_Badge) + " "
+                                          + tr (TextKey::Auto_CaptionPair)) <= 112);
+    CHECK (textWidth (laneLabelFont, tr (TextKey::Auto_BadgeWrite) + " TRK 99") <= 112);
+
+    // Parameter chips: text + 16 px within the lane budgets (track <= 84, pair <= 88,
+    // master <= 116) at uiMedium(11).
+    const auto chipFont = brand::uiMedium (11.0f);
+    const auto chipFits = [&] (TextKey key, int budget)
+    {
+        INFO ("chip " << tr (key).toStdString());
+        return textWidth (chipFont, tr (key)) + 16 <= budget;
+    };
+    CHECK (chipFits (TextKey::Auto_ParamVolume, 84));
+    CHECK (chipFits (TextKey::Auto_ParamPan, 84));
+    CHECK (chipFits (TextKey::Auto_ParamPairVolume, 88));
+    CHECK (chipFits (TextKey::Auto_ParamPairPan, 88));
+    CHECK (chipFits (TextKey::Auto_ParamMasterVolume, 116));
+    CHECK (chipFits (TextKey::Auto_ParamMasterPan, 116));
+
+    // Combo slots 84 px minus the 8 px chevron area (~64 px content) at uiRegular(11).
+    const auto comboFont = brand::uiRegular (11.0f);
+
+    for (const auto key : { TextKey::Auto_ModeRead, TextKey::Auto_ModeTouch,
+                            TextKey::Auto_ModeLatch, TextKey::Auto_ModeWrite })
+    {
+        INFO ("mode " << tr (key).toStdString());
+        CHECK (textWidth (comboFont, tr (key)) <= 64);
+        CHECK (containsCyrillic (tr (key)));
+    }
+
+    for (const auto key : { TextKey::Auto_SnapOff, TextKey::Auto_Snap01,
+                            TextKey::Auto_Snap025, TextKey::Auto_Snap1 })
+    {
+        INFO ("snap " << tr (key).toStdString());
+        CHECK (textWidth (comboFont, tr (key)) <= 64);
+    }
+
+    // Tooltips <= 360 px at uiRegular(12); the lane hint <= 720 px (two lines).
+    const auto tipFont = brand::uiRegular (12.0f);
+
+    for (const auto key : { TextKey::Auto_BadgeTip, TextKey::Auto_ModeTip, TextKey::Auto_SnapTip,
+                            TextKey::Auto_OrphanIgnored, TextKey::Auto_EmptyLane,
+                            TextKey::Auto_RecordingLock, TextKey::Auto_NotPlayingHint,
+                            TextKey::Auto_OrphanLane, TextKey::Auto_WriteFailed,
+                            TextKey::Auto_PassRecorded })
+    {
+        INFO ("tip " << tr (key).toStdString());
+        CHECK (textWidth (tipFont, tr (key)) <= 360);
+    }
+
+    CHECK (textWidth (tipFont, tr (TextKey::Auto_LaneHint)) <= 720);
+    CHECK (textWidth (tipFont, tr (TextKey::Auto_LaneCloseTip)) <= 360);
+    CHECK (textWidth (tipFont, tr (TextKey::Auto_ShapeHandleTip)) <= 360);
+}
+
+
+// P2-1d (M2): the AUTO badge respects the P3-2 B/FX minimum widths on narrow strips.
+TEST_CASE ("mixer layout: AUTO badge keeps B and FX minimums on narrow strips (P2-1d)")
+{
+    using namespace rrs::mixer_layout;
+
+    for (const int width : { 38, 46, 50, 60, 70 })
+    {
+        const juce::Rectangle<int> row { 0, 0, width, fxRowHeight };
+        const auto layout = layoutTrackFxRow (row);
+        INFO ("fxRow width " << width << " auto " << layout.autoWidth << " bypass "
+                             << layout.bypassWidth << " fx " << layout.fxWidth);
+
+        // B >= 12 px and FX >= 14 px allocated (visible/hit rects are reduced 1 px).
+        CHECK (layout.bypassWidth >= bypassMinWidth);
+        CHECK (layout.fxWidth >= fxMinWidth);
+        CHECK (layout.bypass.getWidth() == layout.bypassWidth - 2);
+        CHECK (layout.fx.getWidth() == layout.fxWidth - 2);
+
+        // The badge is omitted when < 16 px would fit (compact strip), otherwise
+        // 16..34 px allocated.
+        if (width == 38)
+            CHECK (layout.autoBadge.isEmpty());
+        else
+            CHECK_FALSE (layout.autoBadge.isEmpty());
+
+        if (layout.autoWidth > 0)
+        {
+            CHECK (layout.autoWidth >= autoBadgeMinWidth);
+            CHECK (layout.autoWidth <= autoBadgeMaxWidth);
+            CHECK (layout.autoBadge.getWidth() == layout.autoWidth - 2);
+            CHECK (layout.autoBadge.getRight() <= layout.fx.getX());
+        }
+        else
+        {
+            CHECK (layout.autoBadge.isEmpty());
+        }
+
+        // Click zones = drawn rects: inside the row and never overlapping.
+        CHECK (layout.fx.getX() >= row.getX());
+        CHECK (layout.bypass.getRight() <= row.getRight());
+        CHECK (layout.fx.getRight() <= layout.bypass.getX());
+        CHECK ((layout.autoWidth > 0 ? layout.autoWidth + fxRowGap : 0)
+                   + layout.bypassWidth + fxRowGap + layout.fxWidth
+               == width);
+    }
+
+    // A wide strip keeps the full 24..34 px badge and the 12..18 px B chip.
+    const auto wide = layoutTrackFxRow ({ 0, 0, 100, fxRowHeight });
+    CHECK (wide.autoWidth == 33);
+    CHECK (wide.bypassWidth == 18);
+    CHECK (wide.fxWidth == 45);
+    CHECK (wide.autoBadge.getWidth() == 31);
+    CHECK (wide.bypass.getWidth() == 16);
+    CHECK (wide.fx.getWidth() == 43);
 }

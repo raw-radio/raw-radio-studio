@@ -11757,6 +11757,379 @@ namespace rrs
     }
 
     //==============================================================================
+    // P2-1d: point-level curve editing for the automation lane (FR-AUT-5/6).
+    // Each public call is ONE undo transaction with its own descriptive name and one
+    // save at `persist=true`; validation happens before any mutation.
+
+    bool Session::hasAutomationTarget (const AutomationCurveTarget& target) const
+    {
+        if (edit == nullptr)
+            return false;
+
+        switch (target.kind)
+        {
+            case AutomationTargetKind::track:
+            {
+                auto* track = getTrack (target.index);
+                return track != nullptr
+                       && trackAutomationParameter (*track, target.parameter) != nullptr;
+            }
+
+            case AutomationTargetKind::master:
+                return masterAutomationParameter (*edit, target.parameter) != nullptr;
+
+            case AutomationTargetKind::pair:
+            {
+                std::vector<PairAutomationTarget> targets;
+                int memberCount = 0;
+                return resolvePairAutomationTargets (*this, target.index, target.parameter,
+                                                     targets, memberCount)
+                    .isEmpty();
+            }
+        }
+
+        return false;
+    }
+
+    std::vector<Session::AutomationPoint> Session::getAutomationPoints (
+        const AutomationCurveTarget& target) const
+    {
+        switch (target.kind)
+        {
+            case AutomationTargetKind::track:
+                return getTrackAutomation (target.index, target.parameter);
+
+            case AutomationTargetKind::master:
+                return getMasterAutomation (target.parameter);
+
+            case AutomationTargetKind::pair:
+                return getPairAutomation (target.index, target.parameter);
+        }
+
+        return {};
+    }
+
+    bool Session::readAutomationTargetPoints (const AutomationCurveTarget& target,
+                                              std::vector<AutomationPoint>& points,
+                                              juce::String& error)
+    {
+        error.clear();
+        points.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        switch (target.kind)
+        {
+            case AutomationTargetKind::track:
+            {
+                auto* track = getTrack (target.index);
+
+                if (track == nullptr)
+                    return setAutomationError (error, lastError, "No such track.");
+
+                if (isTrackInLinkGroup (target.index))
+                    return setAutomationError (error, lastError,
+                                               "Track belongs to a linked pair; use the pair automation API.");
+
+                auto* parameterToRead = trackAutomationParameter (*track, target.parameter);
+
+                if (parameterToRead == nullptr)
+                    return setAutomationError (error, lastError,
+                                               "This track has no "
+                                                   + automationParameterLabel (target.parameter)
+                                                   + " parameter.");
+
+                points = readAutomationCurve (*edit, *parameterToRead, target.parameter);
+                break;
+            }
+
+            case AutomationTargetKind::master:
+            {
+                auto* parameterToRead = masterAutomationParameter (*edit, target.parameter);
+
+                if (parameterToRead == nullptr)
+                    return setAutomationError (error, lastError,
+                                               "This session has no master "
+                                                   + automationParameterLabel (target.parameter)
+                                                   + " parameter.");
+
+                points = readAutomationCurve (*edit, *parameterToRead, target.parameter);
+                break;
+            }
+
+            case AutomationTargetKind::pair:
+            {
+                std::vector<PairAutomationTarget> targets;
+                int memberCount = 0;
+                const auto resolveError = resolvePairAutomationTargets (
+                    *this, target.index, target.parameter, targets, memberCount);
+
+                if (resolveError.isNotEmpty())
+                    return setAutomationError (error, lastError, resolveError);
+
+                points = getPairAutomation (target.index, target.parameter);
+                break;
+            }
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::writeAutomationTargetCurve (const AutomationCurveTarget& target,
+                                              const std::vector<AutomationPoint>& points,
+                                              const juce::String& transactionName,
+                                              juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        if (! points.empty() && ! validateAutomationPoints (target.parameter, points, error, lastError))
+            return false;
+
+        juce::UndoManager* um = &edit->getUndoManager();
+
+        switch (target.kind)
+        {
+            case AutomationTargetKind::track:
+            {
+                auto* track = getTrack (target.index);
+
+                if (track == nullptr)
+                    return setAutomationError (error, lastError, "No such track.");
+
+                if (isTrackInLinkGroup (target.index))
+                    return setAutomationError (error, lastError,
+                                               "Track belongs to a linked pair; use the pair automation API.");
+
+                auto* parameterToWrite = trackAutomationParameter (*track, target.parameter);
+
+                if (parameterToWrite == nullptr)
+                    return setAutomationError (error, lastError,
+                                               "This track has no "
+                                                   + automationParameterLabel (target.parameter)
+                                                   + " parameter.");
+
+                um->beginNewTransaction (transactionName);
+                writeAutomationCurve (*parameterToWrite, target.parameter, points, 0, 1, false, um);
+                parameterToWrite->updateToFollowCurve (edit->getTransport().getPosition());
+                break;
+            }
+
+            case AutomationTargetKind::master:
+            {
+                auto* parameterToWrite = masterAutomationParameter (*edit, target.parameter);
+
+                if (parameterToWrite == nullptr)
+                    return setAutomationError (error, lastError,
+                                               "This session has no master "
+                                                   + automationParameterLabel (target.parameter)
+                                                   + " parameter.");
+
+                um->beginNewTransaction (transactionName);
+                writeAutomationCurve (*parameterToWrite, target.parameter, points, 0, 1, false, um);
+
+                if (target.parameter == AutomationParameter::Volume)
+                    applyMasterGain();
+                else
+                    parameterToWrite->updateToFollowCurve (edit->getTransport().getPosition());
+                break;
+            }
+
+            case AutomationTargetKind::pair:
+            {
+                std::vector<PairAutomationTarget> targets;
+                int memberCount = 0;
+                const auto resolveError = resolvePairAutomationTargets (
+                    *this, target.index, target.parameter, targets, memberCount);
+
+                if (resolveError.isNotEmpty())
+                    return setAutomationError (error, lastError, resolveError);
+
+                um->beginNewTransaction (transactionName);
+
+                for (auto& pairTarget : targets)
+                    writeAutomationCurve (*pairTarget.parameter, target.parameter, points,
+                                          pairTarget.memberIndex, memberCount,
+                                          target.parameter == AutomationParameter::Pan, um);
+
+                for (auto& pairTarget : targets)
+                    pairTarget.parameter->updateToFollowCurve (
+                        edit->getTransport().getPosition());
+                break;
+            }
+        }
+
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::addAutomationPoint (const AutomationCurveTarget& target, double timeSeconds,
+                                      float value, float curve, int& newIndex,
+                                      juce::String& error, bool persist)
+    {
+        newIndex = -1;
+        std::vector<AutomationPoint> points;
+
+        if (! readAutomationTargetPoints (target, points, error))
+            return false;
+
+        if (! std::isfinite (timeSeconds) || timeSeconds < 0.0)
+            return setAutomationError (error, lastError, "The point time must be >= 0.");
+
+        if (! std::isfinite (value) || ! std::isfinite (curve))
+            return setAutomationError (error, lastError, "The point is not a finite number.");
+
+        AutomationPoint point;
+        point.timeSeconds = timeSeconds;
+        point.value = value;
+        point.curve = curve;
+
+        int index = (int) points.size();
+
+        for (int i = 0; i < (int) points.size(); ++i)
+            if (points[(size_t) i].timeSeconds > timeSeconds)
+            {
+                index = i;
+                break;
+            }
+
+        points.insert (points.begin() + index, point);
+
+        if (! writeAutomationTargetCurve (target, points, "Add automation point", error, persist))
+            return false;
+
+        newIndex = index;
+        return true;
+    }
+
+    bool Session::moveAutomationPoint (const AutomationCurveTarget& target, int pointIndex,
+                                       double timeSeconds, float value, juce::String& error,
+                                       bool persist)
+    {
+        std::vector<AutomationPoint> points;
+
+        if (! readAutomationTargetPoints (target, points, error))
+            return false;
+
+        if (! juce::isPositiveAndBelow (pointIndex, (int) points.size()))
+            return setAutomationError (error, lastError, "No such automation point.");
+
+        if (! std::isfinite (timeSeconds) || timeSeconds < 0.0)
+            return setAutomationError (error, lastError, "The point time must be >= 0.");
+
+        if (! std::isfinite (value))
+            return setAutomationError (error, lastError, "The point is not a finite number.");
+
+        // Same values (within the curve tolerances) = NO-OP: no undo step, no save,
+        // no graph restart (like `sameAutomationPoints`/clear on an empty curve).
+        const auto& existingPoint = points[(size_t) pointIndex];
+
+        if (std::abs (existingPoint.timeSeconds - timeSeconds) <= 1.0e-9
+            && std::abs (existingPoint.value - value) <= 1.0e-6f)
+        {
+            lastError.clear();
+            return true;
+        }
+
+        points[(size_t) pointIndex].timeSeconds = timeSeconds;
+        points[(size_t) pointIndex].value = value;
+
+        if (! writeAutomationTargetCurve (target, points, "Move automation point", error, persist))
+            return false;
+
+        return true;
+    }
+
+    bool Session::setAutomationPointCurve (const AutomationCurveTarget& target, int pointIndex,
+                                           float curve, juce::String& error, bool persist)
+    {
+        std::vector<AutomationPoint> points;
+
+        if (! readAutomationTargetPoints (target, points, error))
+            return false;
+
+        if (! juce::isPositiveAndBelow (pointIndex, (int) points.size()))
+            return setAutomationError (error, lastError, "No such automation point.");
+
+        if (! std::isfinite (curve))
+            return setAutomationError (error, lastError, "The point is not a finite number.");
+
+        // Same shape = NO-OP (no undo step, no save).
+        if (std::abs (points[(size_t) pointIndex].curve - curve) <= 1.0e-6f)
+        {
+            lastError.clear();
+            return true;
+        }
+
+        points[(size_t) pointIndex].curve = curve;
+
+        if (! writeAutomationTargetCurve (target, points, "Curve shape", error, persist))
+            return false;
+
+        return true;
+    }
+
+    bool Session::deleteAutomationPoint (const AutomationCurveTarget& target, int pointIndex,
+                                         juce::String& error, bool persist)
+    {
+        std::vector<AutomationPoint> points;
+
+        if (! readAutomationTargetPoints (target, points, error))
+            return false;
+
+        if (! juce::isPositiveAndBelow (pointIndex, (int) points.size()))
+            return setAutomationError (error, lastError, "No such automation point.");
+
+        points.erase (points.begin() + pointIndex);
+
+        if (! writeAutomationTargetCurve (target, points, "Delete automation point", error,
+                                          persist))
+            return false;
+
+        return true;
+    }
+
+    bool Session::clearAutomationCurve (const AutomationCurveTarget& target, juce::String& error,
+                                        bool persist)
+    {
+        std::vector<AutomationPoint> points;
+
+        if (! readAutomationTargetPoints (target, points, error))
+            return false;
+
+        if (points.empty())
+        {
+            lastError.clear();
+            return true;   // already empty: no undo step, no save (UX §3.4)
+        }
+
+        if (! writeAutomationTargetCurve (target, {}, "Clear automation curve", error, persist))
+            return false;
+
+        return true;
+    }
+
+    //==============================================================================
     // Track volume automation — legacy wrappers over the generic track core above
     // (the undo wording and every validation error stay exactly as before). They
     // intentionally BYPASS the linked-pair refusal of the generic API so existing
@@ -12182,6 +12555,7 @@ namespace rrs
         automationPass.active = true;
         automationPass.autoPunchIn = true;
         automationPass.persist = true;
+        automationPass.startSeconds = edit->getTransport().getPosition().inSeconds();
         automationPass.masterWriteLatch = masterWrite;
         automationPass.masterAutoPunchInPending[0] = masterVolCurve;
         automationPass.masterAutoPunchInPending[1] = masterPanCurve;
@@ -12417,6 +12791,7 @@ namespace rrs
         automationPass.parameter = parameter;
         automationPass.gestureOpen = true;
         automationPass.persist = persist;
+        automationPass.startSeconds = edit->getTransport().getPosition().inSeconds();
         automationPass.masterWriteLatch = scope == AutomationScope::master
                                           && mode == AutomationMode::write;
 
@@ -18183,6 +18558,8 @@ namespace rrs
     // with the problem reported as a warning (never deleted, never fatal).
     void Session::warnAboutOrphanAutomationCurves()
     {
+        ignoredOrphanAutomationCurveCount = 0;
+
         if (edit == nullptr)
             return;
 
@@ -18262,6 +18639,7 @@ namespace rrs
                         if (paramId.isEmpty())
                             paramId = "<unnamed>";
 
+                        ignoredOrphanAutomationCurveCount++;
                         addStudioWarning ("warning: ignored orphan automation curve for "
                                           "missing parameter '" + paramId + "'");
                     }

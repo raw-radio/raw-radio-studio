@@ -32,9 +32,10 @@ namespace rrs::editlock
     /** The child panels disabled as a WHOLE while a render owns the Edit. They keep
         painting and reading their models - only clicks stop. Kept as data so a unit
         test can assert none of them silently drops out of the lock. */
-    inline constexpr std::array<const char*, 6> lockedPanels { "inputs-tracks", "markup",
+    inline constexpr std::array<const char*, 7> lockedPanels { "inputs-tracks", "markup",
                                                               "piano-roll", "routing",
-                                                              "plugins", "fx" };
+                                                              "plugins", "fx",
+                                                              "automation" };
 
     /** True while ANY offline render owns the Edit: a full/session export, a stems
         batch, or the Markup panel's single-region render. */

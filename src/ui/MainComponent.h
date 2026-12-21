@@ -46,6 +46,9 @@
 #include "ui/RoutingPanel.h"
 #include "ui/SidebarPanel.h"
 #include "ui/Timeline.h"
+#include "ui/AutomationLaneLayout.h"
+#include "ui/AutomationLaneModel.h"
+#include "ui/AutomationSnap.h"
 #include "ui/TimelineViewState.h"
 #include "ui/TimelineWindowTracker.h"
 #include "ui/TrackLaneLayout.h"
@@ -55,6 +58,7 @@
 namespace rrs
 {
     class MainComponent final : public juce::Component,
+                                public juce::TooltipClient,
                                 private juce::ChangeListener,
                                 private juce::ScrollBar::Listener,
                                 private juce::Timer
@@ -70,7 +74,10 @@ namespace rrs
         void mouseUp (const juce::MouseEvent&) override;
         void mouseMove (const juce::MouseEvent&) override;
         void mouseExit (const juce::MouseEvent&) override;
+        void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+        /** P2-1d: tooltip for the painted automation-lane controls/curve band. */
+        juce::String getTooltip() override;
         /** D6: trackpad pinch zooms the time axis at the pointer, same `zoomAt` as
             Cmd+wheel (works over the lanes AND the ruler). */
         void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
@@ -295,6 +302,62 @@ namespace rrs
             One rect per engine audio track (up to the available height), in
             engine order, so lane clicks map straight onto track indices. */
         void rebuildTrackLaneRects();
+
+        //==========================================================================
+        // P2-1d: automation lane (FR-AUT-6) — cached state, pure geometry from
+        // ui/AutomationLaneLayout.h, pure edits from ui/AutomationLaneModel.h.
+        struct AutomationLaneCache
+        {
+            autolane::LaneState state;
+            juce::Rectangle<int> rect;
+            juce::Rectangle<int> curveBand;
+            autolane::HeaderMetrics headerMetrics;   ///< measured off the paint path
+            std::vector<Session::AutomationPoint> points;
+        };
+
+        autolane::StackParams automationStackParams() const;
+        /** Rebuilt from `rebuildTrackLaneRects`: caches rects/targets/points/modes
+            from the Session (never called from paint). */
+        void refreshAutomationLaneCaches();
+        /** 30 Hz timer pump: refreshes points/recording/playhead of the open lanes
+            while the transport plays / a write pass is active (paint reads the cache
+            only — no Session reads or point-vector allocations in paint). */
+        void refreshAutomationLiveState();
+        void toggleAutomationLaneForTrack (int trackIndex);
+        void toggleMasterAutomationLane();
+        void closeAutomationLane (bool master);
+        void revealAutomationLaneRow (bool master);
+        void setAutomationParameter (bool master, Session::AutomationParameter parameter);
+        void setAutomationSnapGrid (autosnap::Grid grid);
+        void showAutomationModeMenu (bool master);
+        void showAutomationSnapMenu();
+        void showAutomationContextMenu (bool master, juce::Point<int> position, int pointIndex,
+                                        double clickTimeSeconds, float clickValue);
+        Session::AutomationCurveTarget automationTargetFor (const AutomationLaneCache& lane) const;
+        autolane::HeaderMetrics automationHeaderMetrics (const AutomationLaneCache& lane) const;
+        autolane::HeaderLayout automationHeaderLayout (const AutomationLaneCache& lane) const;
+        bool automationLaneHitTest (juce::Point<int> p, bool& master) const;
+        AutomationLaneCache& automationLaneForMouse (bool master);
+        const AutomationLaneCache& automationLaneForMouse (bool master) const;
+        void handleAutomationLaneMouseDown (bool master, const juce::MouseEvent&);
+        void handleAutomationLaneMouseDrag (const juce::MouseEvent&);
+        void handleAutomationLaneMouseUp();
+        void handleAutomationLaneDoubleClick (const juce::MouseEvent&);
+        void cancelAutomationDrag();
+        bool commitAutomationPointMove();
+        bool commitAutomationShapeDrag();
+        bool deleteSelectedAutomationPoint();
+        void addAutomationPointAt (bool master, double rawTimeSeconds, float value,
+                                   bool snapBypass = false);
+        void clearAutomationCurveFor (bool master);
+        void setAutomationPointCurveLinear (bool master, int pointIndex);
+        void showAutomationRecordingLockStatus();
+        void clearAutomationSelection();
+        void preserveTrackSelectionForAutomationLaneAfterUndo();
+        void updateAutomationHover (juce::Point<int> position);
+        void syncMixerAutomationLaneState();
+        void paintAutomationLane (juce::Graphics&, const AutomationLaneCache&,
+                                  const rrs::timeline_view::Window& window);
 
         //==========================================================================
         // Arrangement clip editing (Epic 4 — FR-ED-1/2/3/4/5/6)
@@ -683,6 +746,67 @@ namespace rrs
         int laneScrollOffsetY = 0;
         /** Re-entrancy guard while updateLaneScrollBar() moves the scrollbar. */
         bool updatingLaneScrollBar = false;
+
+        // --- P2-1d: automation lane (app settings + cached view state) ---
+        bool automationLaneOpen = false;
+        bool automationMasterLaneOpen = false;
+        Session::AutomationParameter automationParam = Session::AutomationParameter::Volume;
+        Session::AutomationParameter automationMasterParam = Session::AutomationParameter::Volume;
+        autosnap::Grid automationSnap = autosnap::Grid::off;
+
+        AutomationLaneCache trackLaneCache;
+        AutomationLaneCache masterLaneCache;
+        juce::Rectangle<int> automationLaneRect;
+        juce::Rectangle<int> masterLaneRect;
+        std::vector<autolane::Row> automationStackRows;
+
+        /** M-3: cheap cache key for the 10 Hz refresh (idle = near no-op: no
+            getLinkGroups / point copies / font measurements when nothing changed). */
+        struct AutomationCacheKey
+        {
+            int sessionSerial = -1;
+            int numTracks = -1;
+            int selectedTrack = -2;
+            int param = -1;
+            int masterParam = -1;
+            bool trackLaneOpen = false;
+            bool masterLaneOpen = false;
+            bool busy = false;
+            bool playing = false;
+            bool writeActive = false;
+            bool trackVisible = false;
+            bool masterVisible = false;
+        };
+
+        AutomationCacheKey automationCacheKey;
+        bool automationCacheDirty = true;
+        bool automationLivePollerActive = false;
+
+        enum class AutomationSelectionLane { none, track, master };
+        AutomationSelectionLane automationSelectionLane = AutomationSelectionLane::none;
+        int automationSelectedPoint = -1;
+
+        enum class AutomationDragKind { none, point, shape };
+        AutomationDragKind automationDragKind = AutomationDragKind::none;
+        bool automationDragMaster = false;
+        int automationDragPoint = -1;
+        bool automationDragMoved = false;
+        juce::Point<int> automationDragStart;
+        double automationDragStartTime = 0.0;
+        float automationDragStartValue = 0.0f;
+        float automationDragStartCurve = 0.0f;
+        double automationDragPreviewTime = 0.0;
+        float automationDragPreviewValue = 0.0f;
+        float automationDragPreviewCurve = 0.0f;
+        juce::int64 lastAutomationRecordingLockMs = 0;
+        juce::String automationStatusBeforeDrag;
+        bool automationStatusErrorBeforeDrag = false;
+
+        bool automationHoverActive = false;
+        bool automationHoverMaster = false;
+        autolane::HeaderPart automationHoverHeader = autolane::HeaderPart::none;
+        int automationHoverPoint = -1;
+        bool automationHoverShape = false;
 
         /** JIT: the take-frozen timeline window (see `ui/TimelineWindowTracker.h`) and
             the ONE value this frame draws and hits with. */

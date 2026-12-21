@@ -852,7 +852,42 @@
     X(Auto_BadgeWrite) \
     X(Auto_NotPlayingHint) \
     X(Auto_WriteFailed) \
-    X(Auto_PassRecorded)
+    X(Auto_PassRecorded) \
+    X(Auto_Badge) \
+    X(Auto_ParamVolume) \
+    X(Auto_ParamPan) \
+    X(Auto_ParamMasterVolume) \
+    X(Auto_ParamMasterPan) \
+    X(Auto_ParamPairVolume) \
+    X(Auto_ParamPairPan) \
+    X(Auto_CaptionPair) \
+    X(Auto_ModeRead) \
+    X(Auto_ModeTouch) \
+    X(Auto_ModeLatch) \
+    X(Auto_ModeWrite) \
+    X(Auto_SnapOff) \
+    X(Auto_Snap01) \
+    X(Auto_Snap025) \
+    X(Auto_Snap1) \
+    X(Auto_BadgeTip) \
+    X(Auto_LaneCloseTip) \
+    X(Auto_ModeTip) \
+    X(Auto_SnapTip) \
+    X(Auto_LaneHint) \
+    X(Auto_ShapeHandleTip) \
+    X(Auto_AddPointHere) \
+    X(Auto_DeletePoint) \
+    X(Auto_LinearShape) \
+    X(Auto_ClearCurve) \
+    X(Auto_PointAdded) \
+    X(Auto_PointDeleted) \
+    X(Auto_CurveCleared) \
+    X(Auto_ModeStatus) \
+    X(Auto_PointReadout) \
+    X(Auto_OrphanIgnored) \
+    X(Auto_OrphanLane) \
+    X(Auto_EmptyLane) \
+    X(Auto_RecordingLock)
 
 namespace rrs
 {

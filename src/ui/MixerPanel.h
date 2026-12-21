@@ -74,6 +74,16 @@ namespace rrs
         /** Opens the FX window on the MASTER chain (P3-2). */
         std::function<void()> onOpenMasterFx;
 
+        /** P2-1d: the AUTO badge on a track strip toggles the automation lane under
+            that track (selecting it); the master badge toggles the master lane. */
+        std::function<void (int trackIndex)> onToggleTrackAutomationLane;
+        std::function<void()> onToggleMasterAutomationLane;
+
+        /** P2-1d: which lane is currently open (painted into the AUTO badge armed
+            state + tooltip). Does not re-layout the strips (the badge slot is always
+            reserved), only repaints. */
+        void setAutomationLaneState (int trackIndex, bool trackLaneOpen, bool masterLaneOpen);
+
     private:
         void changeListenerCallback (juce::ChangeBroadcaster*) override;
         void timerCallback() override;
@@ -86,6 +96,7 @@ namespace rrs
             juce::Rectangle<int> input; ///< Track: input-mapping chip (FR-REC-3). Unused on master.
             juce::Rectangle<int> trim;  ///< Track: record trim (FR-REC-4). Input tracks only.
             juce::Rectangle<int> fx;    ///< Track: FX panel chip. Unused on master.
+            juce::Rectangle<int> autoBadge; ///< P2-1d: compact AUTO / WR automation badge (track + master).
             juce::Rectangle<int> bypass; ///< Track: transient monitor bypass of all track FX.
             juce::Rectangle<int> meter;
             juce::Rectangle<int> level; ///< Dedicated gain readout row ABOVE the fader (BUG A).
@@ -222,6 +233,11 @@ namespace rrs
         Session::AutomationScope wheelOffsetScope = Session::AutomationScope::track;
         int wheelOffsetTrack = -1;
         juce::int64 lastNotPlayingHintMs = 0;
+
+        /** P2-1d: open automation lane state for the AUTO badge. */
+        int automationLaneTrackIndex = -1;
+        bool automationLaneOpen = false;
+        bool automationMasterLaneOpen = false;
 
         /** Timestamp of the previous meter update, for dt-based ballistics. */
         double lastMeterMs = 0.0;
