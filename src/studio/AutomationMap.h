@@ -26,9 +26,9 @@
 // Linked-pair pan (FR-AUT-1 / FR-MX-4): the pair has ONE shift/balance curve and
 // each member's curve is `clamp(base_i + shift)` with the same base rule as
 // `Session::setLinkGroupPan`: base -1 for the first member, +1 for the rest, 0
-// for a one-member group. At the clamp edges the expansion loses the excess, so
-// collapsing a member curve back to the shift can differ there (documented in
-// Session.h).
+// for a one-member group. A single clamped member loses the excess, so the
+// collapse reads the member that is NOT saturated at its edge; the shift
+// therefore round-trips for every s in -1..+1 (see collapsePairPan).
 
 #pragma once
 
@@ -221,12 +221,44 @@ namespace rrs::automation
                            minPan, maxPan);
     }
 
-    /** A member's native pan -> the pair shift/balance (inverse of expandPairPan on
-        the unclamped part; at the clamp edges the lost excess reads back lower). */
-    inline float collapsePairPan (float memberValue, int memberIndex, int memberCount) noexcept
+    /** Collapses a whole pair's member pan values (in group member order) back to
+        the pair shift/balance. `expandPairPan` clamps each member at +/-1, so a
+        single clamped member loses the excess; the collapse therefore looks for a
+        member whose value is strictly INSIDE its clamp edge and inverts
+        `value_i - base_i` there. At s = 0 both members sit on their edges
+        (base -1 -> -1, base +1 -> +1), where the fallback 0 is the exact shift.
+        A single-member group has base 0 and is the value itself. The result is
+        always clamped to -1..+1, and for every s in -1..+1
+        `expandPairPan (collapsePairPan (expand (s))) == expand (s)`. */
+    inline float collapsePairPan (const float* memberValues, int memberCount) noexcept
     {
-        return std::clamp (std::clamp (memberValue, minPan, maxPan)
-                               - pairPanBase (memberIndex, memberCount),
-                           minPan, maxPan);
+        if (memberValues == nullptr || memberCount <= 0)
+            return 0.0f;
+
+        if (memberCount == 1)
+            return std::clamp (memberValues[0], minPan, maxPan);
+
+        for (int i = 0; i < memberCount; ++i)
+        {
+            const auto base = pairPanBase (i, memberCount);
+            const auto value = std::clamp (memberValues[i], minPan, maxPan);
+
+            if (base < 0.0f)
+            {
+                if (value > minPan)
+                    return std::clamp (value - base, minPan, maxPan);
+            }
+            else if (base > 0.0f)
+            {
+                if (value < maxPan)
+                    return std::clamp (value - base, minPan, maxPan);
+            }
+            else
+            {
+                return std::clamp (value - base, minPan, maxPan);
+            }
+        }
+
+        return 0.0f;
     }
 }

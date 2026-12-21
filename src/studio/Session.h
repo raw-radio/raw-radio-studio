@@ -1366,7 +1366,12 @@ namespace rrs
         juce::Array<int> getInputTrackIndices() const           { return inputTrackIndices(); }
 
         //==============================================================================
-        // Basic mixer (FR-MIX-1/3, Epic 2)
+        // Basic mixer (FR-MIX-1/3, Epic 2). P2-1a: when the target parameter has an
+        // automation curve (`hasAutomationPoints`), these static setters keep the
+        // curve untouched and refresh the parameter to follow it at the playhead —
+        // they never write the explicit value (which would move a single-point
+        // curve's point through the engine). Trim an existing curve with
+        // `offsetTrackAutomation` / `offsetMasterAutomation` instead.
         bool setTrackGainDb (int trackIndex, float db);
         float getTrackGainDb (int trackIndex) const;
         bool setTrackPan (int trackIndex, float pan);      ///< -1 (L) .. 0 (centre) .. 1 (R)
@@ -1416,9 +1421,13 @@ namespace rrs
         using AutomationPoint = automation::Point;
 
         /** Replaces ONE track parameter's curve (`Track volume automation` /
-            `Track pan automation`). Works on a member of a linked pair too — the
-            per-member write is allowed for flexibility and then diverges from the
-            pair's curve (use the pair API to keep both members together). */
+            `Track pan automation`). FR-AUT-1: a track that belongs to a linked
+            pair (`getLinkGroups()`) is REFUSED here (error
+            "Track belongs to a linked pair; use the pair automation API.") — its
+            curve is written through the pair API only, so the members cannot drift
+            apart. The legacy track-volume wrappers below bypass that refusal for
+            backward compatibility with existing recipes/`automation[]` (the
+            per-member recipe conflict is closed by recipe v4, P2-1c). */
         bool setTrackAutomation (int trackIndex, AutomationParameter parameter,
                                  const std::vector<AutomationPoint>& points,
                                  juce::String& error, bool persist = true);
@@ -1449,10 +1458,13 @@ namespace rrs
             curve on each member. Pan: the curve is the pair's shift/balance
             (-1..+1) and expands per member with the same rule as `setLinkGroupPan`
             (`clamp(base_i + shift)`; base -1 first member, +1 the rest, 0 for a
-            one-member group). At the clamp edges the expansion loses the excess, so
-            reading the lead member back can differ from the written shift there.
-            `getPairAutomation` returns the canonical curve from the lead member
-            (`LinkedTrackGroup::leadTrackIndex`; first member when unset). */
+            one-member group). Expansion clamps each member at +/-1; the collapse
+            reads a NON-saturated member, so reading the pair back round-trips the
+            shift for every s in -1..+1 (at s = 0 both members sit on their edges
+            and the fallback shift is 0). `getPairAutomation` returns the canonical
+            curve (points/timing/curve from the lead member
+            `LinkedTrackGroup::leadTrackIndex`, first member when unset; pan values
+            collapsed across all members). */
         bool setPairAutomation (int groupIndex, AutomationParameter parameter,
                                 const std::vector<AutomationPoint>& points,
                                 juce::String& error, bool persist = true);
@@ -2742,6 +2754,21 @@ namespace rrs
             no longer exists and reports each as a studio warning (never fatal; the
             curve is ignored and playback falls back to the static value). */
         void warnAboutOrphanAutomationCurves();
+        /** True when `trackIndex` is a member of any `getLinkGroups()` pair. */
+        bool isTrackInLinkGroup (int trackIndex) const;
+        /** Generic track automation core. `allowLinkedPairMember` is false for the
+            public API (FR-AUT-1 refusal) and true only for the legacy track-volume
+            recipe wrappers (backward compatibility; recipe v4 closes the conflict). */
+        bool setTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                         const std::vector<AutomationPoint>& points,
+                                         juce::String& error, bool persist,
+                                         bool allowLinkedPairMember);
+        bool clearTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                           juce::String& error, bool persist,
+                                           bool allowLinkedPairMember);
+        bool offsetTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                            float delta, juce::String& error, bool persist,
+                                            bool allowLinkedPairMember);
         /** P2-1a: makes every automatable parameter follow its (restored) curve at
             the playhead after undo/redo, so the following flush records no stray
             explicit-value undo step (see the definition). */

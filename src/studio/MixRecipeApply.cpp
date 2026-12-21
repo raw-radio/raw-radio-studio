@@ -1231,6 +1231,36 @@ namespace rrs::mixrecipe
                 outcome.errors.add ("error: the master fader could not be set");
         }
 
+        // P2-1a: an EMPTY `automation[]` entry CLEARS the track's curve. Clear those
+        // before the per-track faders below: the static fader/pan setters keep an
+        // existing curve untouched (they refresh the parameter to follow it), so the
+        // scene's fader could never land while the old curve was still attached
+        // (a scene that clears another song's curve and sets a gain of its own).
+        std::set<int> preClearedEmptyAutomationTracks;
+
+        for (const auto& automationEntry : recipe.automation)
+        {
+            if (! automationEntry.points.empty())
+                continue;
+
+            const auto trackIndex = automationEntry.trackIndex - 1;
+
+            if (trackIndex < 0 || trackIndex >= numTracks)
+                continue;
+
+            if (session.getTrackVolumeAutomation (trackIndex).empty())
+                continue;
+
+            juce::String clearError;
+
+            if (session.clearTrackVolumeAutomation (trackIndex, clearError,
+                                                    /*persist*/ false))
+            {
+                preClearedEmptyAutomationTracks.insert (trackIndex);
+                automationChanged = true;
+            }
+        }
+
         // --- per-track fader / pan / mute / solo -----------------------------------
         for (int i = 0; i < (int) recipe.tracks.size(); ++i)
         {
@@ -2769,6 +2799,15 @@ namespace rrs::mixrecipe
         {
             const auto& entry = recipe.automation[(size_t) i];
             const auto where = "automation[" + juce::String (i) + "]";
+
+            if (entry.points.empty()
+                && preClearedEmptyAutomationTracks.count (entry.trackIndex - 1) > 0)
+            {
+                // Already cleared before the track faders (see the pre-pass); the
+                // entry still counts as applied exactly as the old late clear did.
+                ++outcome.automation;
+                continue;
+            }
 
             std::vector<Session::VolumeAutomationPoint> points;
 

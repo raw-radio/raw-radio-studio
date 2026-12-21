@@ -30454,9 +30454,297 @@ TEST_CASE ("automation: linked pair volume and pan curves stay together with one
                                                std::numeric_limits<float>::quiet_NaN(), error));
     CHECK (error.contains ("finite"));
 
-    // A per-member write is still allowed (documented as diverging from the pair).
-    REQUIRE (session.setTrackAutomation (0, Session::AutomationParameter::Pan,
-                                         { { 0.0, 0.0f, 0.0f } }, error));
+    // FR-AUT-1: the generic per-track API REFUSES a linked-pair member (the pair
+    // API is the only way to write its curve); the legacy track-volume wrappers
+    // intentionally stay compatible with existing recipes/automation[].
+    CHECK_FALSE (session.setTrackAutomation (0, Session::AutomationParameter::Volume,
+                                             { { 0.0, 0.0f, 0.0f } }, error));
+    CHECK (error.contains ("linked pair"));
+    CHECK (session.getLastError() == error);
+    CHECK_FALSE (session.setTrackAutomation (0, Session::AutomationParameter::Pan,
+                                             { { 0.0, 0.0f, 0.0f } }, error));
+    CHECK (error.contains ("linked pair"));
+    CHECK_FALSE (session.setTrackAutomation (1, Session::AutomationParameter::Pan,
+                                             { { 0.0, 0.0f, 0.0f } }, error));
+    CHECK_FALSE (session.clearTrackAutomation (0, Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("linked pair"));
+    CHECK_FALSE (session.clearTrackAutomation (0, Session::AutomationParameter::Pan, error));
+    CHECK_FALSE (session.offsetTrackAutomation (0, Session::AutomationParameter::Volume,
+                                                1.0f, error));
+    CHECK (error.contains ("linked pair"));
+    CHECK_FALSE (session.offsetTrackAutomation (0, Session::AutomationParameter::Pan,
+                                                1.0f, error));
+
+    REQUIRE (session.setTrackVolumeAutomation (0, { { 0.0, -6.0f, 0.0f } }, error));
+    CHECK (session.getTrackVolumeAutomation (0).size() == 1);
+    REQUIRE (session.offsetTrackVolumeAutomation (0, 1.0f, error));
+    CHECK (session.getTrackVolumeAutomation (0)[0].gainDb
+           == doctest::Approx (-5.0f).epsilon (0.01));
+    REQUIRE (session.clearTrackVolumeAutomation (0, error));
+    CHECK (session.getTrackVolumeAutomation (0).empty());
+
+    session.close();
+}
+
+TEST_CASE ("automation: linked pair pan offsets at clamp edges stay a valid pair (P2-1a)")
+{
+    auto dir = scratchDirectory ("automation-pair-offset-edges");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+
+    juce::String error;
+
+    // shift 0.5 -> members (-0.5, +1 clamped)
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                        { { 0.0, 0.5f, 0.0f } }, error));
+    auto member0 = session.getTrackAutomation (0, Session::AutomationParameter::Pan);
+    auto member1 = session.getTrackAutomation (1, Session::AutomationParameter::Pan);
+    REQUIRE (member0.size() == 1);
+    REQUIRE (member1.size() == 1);
+    CHECK (member0[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (member1[0].value == doctest::Approx (1.0f).epsilon (0.001));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.5f).epsilon (0.001));
+
+    // offset +1 in shift space: 0.5 + 1 clamps to shift 1 -> members (0, +1).
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Pan, 1.0f, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Offset pair pan automation");
+    member0 = session.getTrackAutomation (0, Session::AutomationParameter::Pan);
+    member1 = session.getTrackAutomation (1, Session::AutomationParameter::Pan);
+    CHECK (member0[0].value == doctest::Approx (0.0f).epsilon (0.001));
+    CHECK (member1[0].value == doctest::Approx (1.0f).epsilon (0.001));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (1.0f).epsilon (0.001));
+
+    // undo returns to shift 0.5.
+    REQUIRE (session.undo());
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.5f).epsilon (0.001));
+
+    // offset -1 from shift 0.5: 0.5 - 1 = -0.5 -> members (-1, +0.5).
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Pan, -1.0f, error));
+    member0 = session.getTrackAutomation (0, Session::AutomationParameter::Pan);
+    member1 = session.getTrackAutomation (1, Session::AutomationParameter::Pan);
+    CHECK (member0[0].value == doctest::Approx (-1.0f).epsilon (0.001));
+    CHECK (member1[0].value == doctest::Approx (0.5f).epsilon (0.001));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-0.5f).epsilon (0.001));
+    REQUIRE (session.undo());
+
+    // shift -0.5 -> members (-1 clamped, +0.5); offset -1 -> shift -1 (members -1, 0).
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                        { { 0.0, -0.5f, 0.0f } }, error));
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Pan, -1.0f, error));
+    member0 = session.getTrackAutomation (0, Session::AutomationParameter::Pan);
+    member1 = session.getTrackAutomation (1, Session::AutomationParameter::Pan);
+    CHECK (member0[0].value == doctest::Approx (-1.0f).epsilon (0.001));
+    CHECK (member1[0].value == doctest::Approx (0.0f).epsilon (0.001));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-1.0f).epsilon (0.001));
+
+    // The canonical shift re-applied produces the exact same member values.
+    const auto canonical = session.getPairAutomation (0, Session::AutomationParameter::Pan);
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan, canonical, error));
+    member0 = session.getTrackAutomation (0, Session::AutomationParameter::Pan);
+    member1 = session.getTrackAutomation (1, Session::AutomationParameter::Pan);
+    CHECK (member0[0].value == doctest::Approx (-1.0f).epsilon (0.001));
+    CHECK (member1[0].value == doctest::Approx (0.0f).epsilon (0.001));
+
+    // Pair volume offset still shifts dB in parameter units.
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                        { { 0.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Volume, 2.0f,
+                                           error));
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume)[0].value
+           == doctest::Approx (-4.0f).epsilon (0.01));
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume)[0].value
+           == doctest::Approx (-4.0f).epsilon (0.01));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Volume)[0].value
+           == doctest::Approx (-4.0f).epsilon (0.01));
+
+    session.close();
+}
+
+TEST_CASE ("automation: static pan/gain setters preserve curves (P2-1a)")
+{
+    auto dir = scratchDirectory ("automation-static-setters");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StaticSetters.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    // ONE-point track pan curve: the static setter must not move the point.
+    REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Pan,
+                                         { { 0.0, -0.5f, 0.0f } }, error));
+    CHECK (session.getTrackPan (audioTrack) == doctest::Approx (-0.5f).epsilon (0.01));
+
+    const auto undoBeforeStatic = session.getUndoDescription();
+    const auto savesBeforeStatic = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setTrackPan (audioTrack, 0.8f));
+    CHECK (session.getTrackPan (audioTrack) == doctest::Approx (-0.5f).epsilon (0.01));
+
+    auto points = session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan);
+    REQUIRE (points.size() == 1);
+    CHECK (points[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (session.getUndoDescription() == undoBeforeStatic);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeStatic);
+
+    // Multi-point pan curve: points stay, the fader follows the curve at the playhead.
+    REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Pan,
+                                         { { 0.0, -0.25f, 0.0f }, { 1.0, 0.25f, 0.0f } },
+                                         error));
+    REQUIRE (session.setTrackPan (audioTrack, 1.0f));
+    points = session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan);
+    REQUIRE (points.size() == 2);
+    CHECK (points[0].value == doctest::Approx (-0.25f).epsilon (0.001));
+    CHECK (points[1].value == doctest::Approx (0.25f).epsilon (0.001));
+    CHECK (session.getTrackPan (audioTrack) == doctest::Approx (-0.25f).epsilon (0.01));
+
+    // Master pan one-point curve + static setter.
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                          { { 0.0, 0.4f, 0.0f } }, error));
+    REQUIRE (session.setMasterPan (-0.9f));
+    CHECK (session.getMasterPan() == doctest::Approx (0.4f).epsilon (0.01));
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.4f).epsilon (0.001));
+
+    // Track gain one-point volume curve + static setter.
+    REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Volume,
+                                         { { 0.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.setTrackGainDb (audioTrack, 3.0f));
+    CHECK (session.getTrackGainDb (audioTrack) == doctest::Approx (-6.0f).epsilon (0.01));
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Volume)[0].value
+           == doctest::Approx (-6.0f).epsilon (0.01));
+
+    // Once the curve is cleared the static setters work as before.
+    REQUIRE (session.clearTrackAutomation (audioTrack, Session::AutomationParameter::Pan,
+                                           error));
+    REQUIRE (session.setTrackPan (audioTrack, 0.8f));
+    CHECK (session.getTrackPan (audioTrack) == doctest::Approx (0.8f).epsilon (0.001));
+
+    REQUIRE (session.clearMasterAutomation (Session::AutomationParameter::Pan, error));
+    REQUIRE (session.setMasterPan (0.3f));
+    CHECK (session.getMasterPan() == doctest::Approx (0.3f).epsilon (0.001));
+
+    REQUIRE (session.clearTrackAutomation (audioTrack, Session::AutomationParameter::Volume,
+                                           error));
+    REQUIRE (session.setTrackGainDb (audioTrack, 3.0f));
+    CHECK (session.getTrackGainDb (audioTrack) == doctest::Approx (3.0f).epsilon (0.01));
+
+    session.close();
+}
+
+TEST_CASE ("automation: undo and redo keep the full stack when the explicit value differs (P2-1a)")
+{
+    auto dir = scratchDirectory ("automation-stray-undo");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("StrayUndo.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+
+    juce::String error;
+
+    // Explicit master fader -3 dB differs from the curve's values (-9 .. -3 .. -12):
+    // saving after an undo used to record a stray explicit-value flush step that
+    // wiped the redo stack.
+    REQUIRE (session.setMasterGainDb (-3.0f));
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                          { { 0.0, -9.0f, 0.0f }, { 1.0, -3.0f, 0.0f } },
+                                          error));
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                          { { 0.0, -12.0f, 0.0f }, { 1.0, -12.0f, 0.0f } },
+                                          error));
+
+    auto firstValue = [&] () -> float
+    {
+        const auto curve = session.getMasterAutomation (Session::AutomationParameter::Volume);
+        return curve.empty() ? 999.0f : curve[0].value;
+    };
+
+    CHECK (firstValue() == doctest::Approx (-12.0f).epsilon (0.01));
+
+    REQUIRE (session.undo());
+    CHECK (firstValue() == doctest::Approx (-9.0f).epsilon (0.01));
+    CHECK (session.getUndoDescription() == "Master volume automation");
+
+    REQUIRE (session.redo());
+    CHECK (firstValue() == doctest::Approx (-12.0f).epsilon (0.01));
+
+    REQUIRE (session.undo());
+    CHECK (firstValue() == doctest::Approx (-9.0f).epsilon (0.01));
+
+    // The second undo still reaches the state before the first curve (not lost to a
+    // stray empty transaction), and redo restores it.
+    REQUIRE (session.undo());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).empty());
+
+    REQUIRE (session.redo());
+    CHECK (firstValue() == doctest::Approx (-9.0f).epsilon (0.01));
+
+    session.close();
+}
+
+TEST_CASE ("automation: linked pair with the second member as lead still reads and trims pan shifts (P2-1a)")
+{
+    auto dir = scratchDirectory ("automation-pair-lead-second");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+
+    // The studio sidecar names the SECOND member as the pair lead (identity is the
+    // channel index, not the role order).
+    auto studioDir = dir.getChildFile ("studio");
+    studioDir.createDirectory();
+    REQUIRE (studioDir.getChildFile ("notes.json").replaceWithText (
+        "{ \"version\": 1, \"linkGroups\": [ { \"id\": \"pair_room\", "
+        "\"kind\": \"stereo_pair\", \"leadRole\": \"room_r\", "
+        "\"roles\": [ \"room_l\", \"room_r\" ], \"trackIndices\": [ 0, 1 ] } ] }"));
+
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+    REQUIRE (session.getLinkGroups()[0].leadTrackIndex == 1);
+
+    juce::String error;
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                        { { 0.0, 0.5f, 0.0f } }, error));
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-0.5f).epsilon (0.001));
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (1.0f).epsilon (0.001));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.5f).epsilon (0.001));
+
+    // Offset still uses the shift-space collapse even though the lead is the member
+    // that was clamped at +1.
+    REQUIRE (session.offsetPairAutomation (0, Session::AutomationParameter::Pan, -1.0f, error));
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-1.0f).epsilon (0.001));
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.5f).epsilon (0.001));
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-0.5f).epsilon (0.001));
 
     session.close();
 }
@@ -30543,6 +30831,53 @@ TEST_CASE ("automation: master mute silences the render even with a master volum
     session.close();
 }
 
+// Minor P2-1a review: the mute node lives in the master chain; when it cannot be
+// created (the master chain is full) `setMasterMute(true)` must fail closed —
+// return false, set lastError and stay unmuted instead of claiming muted while the
+// output would still play.
+TEST_CASE ("automation: master mute fails closed when the mute node cannot be created (P2-1a)")
+{
+    auto dir = scratchDirectory ("automation-mute-fail-closed");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (dir.getChildFile ("MuteFail.tracktionedit")));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 0.5);
+    REQUIRE (session.importAudioFile (tone));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    auto& list = edit->getMasterPluginList();
+
+    // Simulate a session without the mute node and a master chain at its cap.
+    for (auto* plugin : list.getPlugins())
+        if (plugin != nullptr && plugin->getPluginType() == rrs::MonitorLimiterPlugin::xmlTypeName)
+        {
+            plugin->removeFromParent();
+            break;
+        }
+
+    const auto limit = edit->engine.getEngineBehaviour().getEditLimits().maxNumMasterPlugins;
+
+    while (list.size() < limit)
+    {
+        auto plugin = edit->getPluginCache().createNewPlugin (rrs::LoudnessMeterPlugin::create());
+        REQUIRE (plugin != nullptr);
+        plugin->removeFromParent();
+        list.state.addChild (plugin->state, list.state.getNumChildren(), nullptr);
+    }
+
+    REQUIRE (list.findFirstPluginOfType<rrs::MonitorLimiterPlugin>() == nullptr);
+
+    CHECK_FALSE (session.getLastError().contains ("mute node"));
+    CHECK_FALSE (session.setMasterMute (true));
+    CHECK (session.getLastError().contains ("master mute node"));
+    CHECK_FALSE (session.isMasterMuted());
+
+    session.close();
+}
+
 // FR-AUT-7: an automation curve that references a parameter which no longer exists
 // must not stop the project from opening. It is ignored (playback uses the static
 // value), reported as a warning and never deleted.
@@ -30580,6 +30915,12 @@ TEST_CASE ("automation: an orphan curve still opens, warns and is preserved (FR-
         ghost.addChild (point, -1, nullptr);
         volume->state.addChild (ghost, -1, nullptr);
 
+        // A legacy-shaped orphan (old engine matched curves by `name`, no paramID).
+        juce::ValueTree legacyGhost (te::IDs::AUTOMATIONCURVE);
+        legacyGhost.setProperty (te::IDs::name, "GhostLegacy", nullptr);
+        legacyGhost.addChild (point.createCopy(), -1, nullptr);
+        volume->state.addChild (legacyGhost, -1, nullptr);
+
         REQUIRE (session.save());
     }
 
@@ -30596,6 +30937,14 @@ TEST_CASE ("automation: an orphan curve still opens, warns and is preserved (FR-
             foundGhost = true;
 
     CHECK (foundGhost);
+
+    bool foundLegacyGhost = false;
+
+    for (auto& warning : warnings)
+        if (warning == "warning: ignored orphan automation curve for missing parameter 'GhostLegacy'")
+            foundLegacyGhost = true;
+
+    CHECK (foundLegacyGhost);
     CHECK_FALSE (warnings.joinIntoString ("\n").contains ("missing parameter 'volume'"));
 
     const auto validCurve = session.getTrackVolumeAutomation (audioTrack);

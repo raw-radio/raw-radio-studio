@@ -10557,6 +10557,17 @@ namespace rrs
 
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
+            // P2-1a: a curve-driven parameter is not overwritten by the static mixer
+            // setter (the engine would move a single-point curve's point to the
+            // explicit value). Keep the curve and follow it at the playhead.
+            if (auto* parameter = volume->volParam.get();
+                parameter != nullptr && parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                return true;
+            }
+
             volume->setVolumeDb (juce::jlimit (-100.0f, 12.0f, db));
             notifyChanged();
             return true;
@@ -10581,6 +10592,16 @@ namespace rrs
 
         if (auto* volume = track != nullptr ? track->getVolumePlugin() : nullptr)
         {
+            // P2-1a: see setTrackGainDb — a pan curve is never overwritten/moved by
+            // the static pan setter; the fader follows the curve at the playhead.
+            if (auto* parameter = volume->panParam.get();
+                parameter != nullptr && parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                return true;
+            }
+
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
             notifyChanged();
             return true;
@@ -10790,16 +10811,14 @@ namespace rrs
                                 automation::valueToCurveValue (family, value), point.curve, um);
             }
 
-            // A bypassed curve would keep driving nothing; master mute re-applies its
-            // own bypass right after (see applyMasterGain).
+            // A written curve is always active; master mute is enforced by the
+            // master-chain mute node, not by bypassing this curve.
             curve.bypass = false;
         }
 
         std::vector<AutomationPoint> readAutomationCurve (te::Edit& editToRead,
                                                           te::AutomatableParameter& parameterToRead,
-                                                          AutomationParameter family,
-                                                          int memberIndex, int memberCount,
-                                                          bool collapsePairPan)
+                                                          AutomationParameter family)
         {
             std::vector<AutomationPoint> points;
             auto& curve = parameterToRead.getCurve();
@@ -10809,12 +10828,7 @@ namespace rrs
                 const auto stored = curve.getPoint (i);
                 AutomationPoint point;
                 point.timeSeconds = te::toTime (stored.time, editToRead.tempoSequence).inSeconds();
-                auto value = automation::curveValueToValue (family, stored.value);
-
-                if (collapsePairPan && family == AutomationParameter::Pan)
-                    value = automation::collapsePairPan (value, memberIndex, memberCount);
-
-                point.value = value;
+                point.value = automation::curveValueToValue (family, stored.value);
                 point.curve = stored.curve;
                 points.push_back (point);
             }
@@ -10848,9 +10862,27 @@ namespace rrs
         }
     }
 
+    bool Session::isTrackInLinkGroup (int trackIndex) const
+    {
+        for (auto& group : linkGroups)
+            if (group.trackIndices.contains (trackIndex))
+                return true;
+
+        return false;
+    }
+
     bool Session::setTrackAutomation (int trackIndex, AutomationParameter parameter,
                                       const std::vector<AutomationPoint>& points,
                                       juce::String& error, bool persist)
+    {
+        return setTrackAutomationInternal (trackIndex, parameter, points, error, persist,
+                                           /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::setTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                              const std::vector<AutomationPoint>& points,
+                                              juce::String& error, bool persist,
+                                              bool allowLinkedPairMember)
     {
         error.clear();
 
@@ -10861,6 +10893,13 @@ namespace rrs
 
         if (track == nullptr)
             return setAutomationError (error, lastError, "No such track.");
+
+        // FR-AUT-1: a linked pair has ONE curve set — a member cannot be written
+        // individually through the generic API (use setPairAutomation). Only the
+        // legacy track-volume recipe wrappers bypass this for backward compatibility.
+        if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
 
         if (! validateAutomationPoints (parameter, points, error, lastError))
             return false;
@@ -10896,6 +10935,14 @@ namespace rrs
     bool Session::clearTrackAutomation (int trackIndex, AutomationParameter parameter,
                                         juce::String& error, bool persist)
     {
+        return clearTrackAutomationInternal (trackIndex, parameter, error, persist,
+                                             /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::clearTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                                juce::String& error, bool persist,
+                                                bool allowLinkedPairMember)
+    {
         error.clear();
 
         if (edit == nullptr)
@@ -10905,6 +10952,10 @@ namespace rrs
 
         if (track == nullptr)
             return setAutomationError (error, lastError, "No such track.");
+
+        if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
 
         auto* parameterToClear = trackAutomationParameter (*track, parameter);
 
@@ -10916,6 +10967,7 @@ namespace rrs
         auto* um = &edit->getUndoManager();
         um->beginNewTransaction (automationTransactionName ("Track", parameter, "Clear"));
         parameterToClear->getCurve().clear (um);
+        parameterToClear->updateToFollowCurve (edit->getTransport().getPosition());
 
         edit->restartPlayback();
 
@@ -10932,6 +10984,14 @@ namespace rrs
     bool Session::offsetTrackAutomation (int trackIndex, AutomationParameter parameter,
                                          float delta, juce::String& error, bool persist)
     {
+        return offsetTrackAutomationInternal (trackIndex, parameter, delta, error, persist,
+                                              /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::offsetTrackAutomationInternal (int trackIndex, AutomationParameter parameter,
+                                                 float delta, juce::String& error, bool persist,
+                                                 bool allowLinkedPairMember)
+    {
         error.clear();
 
         if (edit == nullptr)
@@ -10944,6 +11004,10 @@ namespace rrs
 
         if (track == nullptr)
             return setAutomationError (error, lastError, "No such track.");
+
+        if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
 
         auto* parameterToOffset = trackAutomationParameter (*track, parameter);
 
@@ -11020,7 +11084,7 @@ namespace rrs
         if (parameterToRead == nullptr)
             return {};
 
-        return readAutomationCurve (*edit, *parameterToRead, parameter, 0, 1, false);
+        return readAutomationCurve (*edit, *parameterToRead, parameter);
     }
 
     bool Session::setMasterAutomation (AutomationParameter parameter,
@@ -11048,8 +11112,8 @@ namespace rrs
 
         if (parameter == AutomationParameter::Volume)
         {
-            // Keeps master mute winning (bypass + -100 dB) and follows the curve
-            // at the playhead otherwise.
+            // Follows the curve at the playhead (the master-chain mute node keeps
+            // master mute winning regardless of the curve).
             applyMasterGain();
         }
         else
@@ -11133,16 +11197,12 @@ namespace rrs
         auto* um = &edit->getUndoManager();
         um->beginNewTransaction (automationTransactionName ("Master", parameter, "Offset"));
         offsetCurvePoints (*parameterToOffset, parameter, delta, um);
+        curve.bypass = false;
 
         if (parameter == AutomationParameter::Volume)
-        {
             applyMasterGain();
-        }
         else
-        {
-            curve.bypass = false;
             parameterToOffset->updateToFollowCurve (edit->getTransport().getPosition());
-        }
 
         edit->restartPlayback();
 
@@ -11165,7 +11225,7 @@ namespace rrs
         if (parameterToRead == nullptr)
             return {};
 
-        return readAutomationCurve (*edit, *parameterToRead, parameter, 0, 1, false);
+        return readAutomationCurve (*edit, *parameterToRead, parameter);
     }
 
     namespace
@@ -11285,7 +11345,10 @@ namespace rrs
         um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Clear"));
 
         for (auto& target : targets)
+        {
             target.parameter->getCurve().clear (um);
+            target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
+        }
 
         edit->restartPlayback();
 
@@ -11318,18 +11381,33 @@ namespace rrs
         if (resolveError.isNotEmpty())
             return setAutomationError (error, lastError, resolveError);
 
-        if (getPairAutomation (groupIndex, parameter).empty())
+        // Offset in the SHIFT space of the canonical pair curve, not on each
+        // member's already-expanded (and possibly clamped) value: for pan a member
+        // at the clamp edge would otherwise lose the offset and break the pair.
+        const auto canonical = getPairAutomation (groupIndex, parameter);
+
+        if (canonical.empty())
             return setAutomationError (error, lastError, "This linked pair has no "
                                                             + automationParameterLabel (parameter)
                                                             + " automation to trim.");
+
+        std::vector<AutomationPoint> shifted;
+        shifted.reserve (canonical.size());
+
+        for (auto& point : canonical)
+        {
+            AutomationPoint moved = point;
+            moved.value = automation::clampValue (parameter, point.value + delta);
+            shifted.push_back (moved);
+        }
 
         auto* um = &edit->getUndoManager();
         um->beginNewTransaction (automationTransactionName ("Pair", parameter, "Offset"));
 
         for (auto& target : targets)
         {
-            offsetCurvePoints (*target.parameter, parameter, delta, um);
-            target.parameter->getCurve().bypass = false;
+            writeAutomationCurve (*target.parameter, parameter, shifted, target.memberIndex,
+                                  memberCount, parameter == AutomationParameter::Pan, um);
             target.parameter->updateToFollowCurve (edit->getTransport().getPosition());
         }
 
@@ -11357,30 +11435,98 @@ namespace rrs
         if (group.trackIndices.isEmpty())
             return {};
 
-        // Canonical pair curve: the lead member (first member when unset).
+        std::vector<PairAutomationTarget> targets;
+        int memberCount = 0;
+        const auto resolveError = resolvePairAutomationTargets (*this, groupIndex, parameter,
+                                                                targets, memberCount);
+
+        if (resolveError.isNotEmpty() || targets.empty())
+            return {};
+
+        // Canonical pair curve: points/timing/shape from the lead member (first member
+        // when unset). Pan values are collapsed across ALL members (a clamped member
+        // loses the excess; the non-saturated one carries the shift).
         int leadPosition = group.trackIndices.indexOf (group.leadTrackIndex);
 
         if (leadPosition < 0)
             leadPosition = 0;
 
-        auto* track = getTrack (group.trackIndices[leadPosition]);
+        te::AutomatableParameter* leadParameter = nullptr;
 
-        if (track == nullptr)
+        for (auto& target : targets)
+            if (target.memberIndex == leadPosition)
+            {
+                leadParameter = target.parameter;
+                break;
+            }
+
+        if (leadParameter == nullptr)
             return {};
 
-        auto* parameterToRead = trackAutomationParameter (*track, parameter);
+        auto& leadCurve = leadParameter->getCurve();
+        const auto count = leadCurve.getNumPoints();
 
-        if (parameterToRead == nullptr)
+        if (count <= 0)
             return {};
 
-        return readAutomationCurve (*edit, *parameterToRead, parameter, leadPosition,
-                                    group.trackIndices.size(),
-                                    parameter == AutomationParameter::Pan);
+        bool samePointCount = parameter == AutomationParameter::Pan && memberCount > 1;
+
+        if (samePointCount)
+            for (auto& target : targets)
+                if (target.parameter->getCurve().getNumPoints() != count)
+                {
+                    samePointCount = false;
+                    break;
+                }
+
+        std::vector<AutomationPoint> points;
+        points.reserve ((size_t) count);
+
+        for (int i = 0; i < count; ++i)
+        {
+            const auto leadStored = leadCurve.getPoint (i);
+            AutomationPoint point;
+            point.timeSeconds = te::toTime (leadStored.time, edit->tempoSequence).inSeconds();
+            point.value = automation::curveValueToValue (parameter, leadStored.value);
+            point.curve = leadStored.curve;
+
+            if (parameter == AutomationParameter::Pan && memberCount > 1)
+            {
+                if (samePointCount)
+                {
+                    std::vector<float> values ((size_t) memberCount, 0.0f);
+
+                    for (auto& target : targets)
+                    {
+                        if (target.memberIndex >= 0 && target.memberIndex < memberCount)
+                            values[(size_t) target.memberIndex] = automation::curveValueToValue (
+                                parameter, target.parameter->getCurve().getPoint (i).value);
+                    }
+
+                    point.value = automation::collapsePairPan (values.data(), memberCount);
+                }
+                else
+                {
+                    // Members diverged (legacy per-member recipe write): invert the
+                    // lead member's own base as far as it goes.
+                    point.value = std::clamp (
+                        point.value - automation::pairPanBase (leadPosition, memberCount),
+                        automation::minPan, automation::maxPan);
+                }
+            }
+
+            points.push_back (point);
+        }
+
+        return points;
     }
 
     //==============================================================================
-    // Track volume automation — legacy wrappers over the generic track API above
-    // (the undo wording and every validation error stay exactly as before).
+    // Track volume automation — legacy wrappers over the generic track core above
+    // (the undo wording and every validation error stay exactly as before). They
+    // intentionally BYPASS the linked-pair refusal of the generic API so existing
+    // recipes/`automation[]` keep applying to a pair member (recipe v4, P2-1c, will
+    // close that per-member conflict).
 
     bool Session::setTrackVolumeAutomation (int trackIndex,
                                             const std::vector<VolumeAutomationPoint>& points,
@@ -11392,20 +11538,21 @@ namespace rrs
         for (auto& point : points)
             generic.push_back ({ point.timeSeconds, point.gainDb, point.curve });
 
-        return setTrackAutomation (trackIndex, AutomationParameter::Volume, generic, error,
-                                   persist);
+        return setTrackAutomationInternal (trackIndex, AutomationParameter::Volume, generic,
+                                           error, persist, /*allowLinkedPairMember*/ true);
     }
 
     bool Session::clearTrackVolumeAutomation (int trackIndex, juce::String& error, bool persist)
     {
-        return clearTrackAutomation (trackIndex, AutomationParameter::Volume, error, persist);
+        return clearTrackAutomationInternal (trackIndex, AutomationParameter::Volume, error,
+                                             persist, /*allowLinkedPairMember*/ true);
     }
 
     bool Session::offsetTrackVolumeAutomation (int trackIndex, float deltaDb, juce::String& error,
                                                bool persist)
     {
-        return offsetTrackAutomation (trackIndex, AutomationParameter::Volume, deltaDb, error,
-                                      persist);
+        return offsetTrackAutomationInternal (trackIndex, AutomationParameter::Volume, deltaDb,
+                                              error, persist, /*allowLinkedPairMember*/ true);
     }
 
     bool Session::beginTrackVolumeAutomationGesture (int trackIndex, juce::String& error)
@@ -11499,6 +11646,16 @@ namespace rrs
 
         if (auto volume = edit->getMasterVolumePlugin())
         {
+            // P2-1a: a master pan curve is never overwritten/moved by the static
+            // setter (the engine would move a single-point curve's point).
+            if (auto parameter = edit->getMasterPanParameter();
+                parameter != nullptr && parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                return true;
+            }
+
             volume->setPan (juce::jlimit (-1.0f, 1.0f, pan));
             notifyChanged();
             return true;
@@ -11521,8 +11678,20 @@ namespace rrs
         if (edit == nullptr)
             return false;
 
+        if (shouldMute)
+        {
+            // The mute node must exist in the master chain before we claim muted:
+            // fail closed (no state change, error set) when it could not be created.
+            ensureMasterLimiterPlugin();
+
+            if (masterLimiterPlugin == nullptr)
+            {
+                lastError = "Could not create the master mute node in the master chain.";
+                return false;
+            }
+        }
+
         masterMuted = shouldMute;
-        ensureMasterLimiterPlugin();   // the mute node must exist before syncing
         applyMasterGain();
         storeMasterState();
         notifyChanged();
@@ -11587,9 +11756,10 @@ namespace rrs
             }
     }
 
-    // The plugin gain alone cannot round-trip a muted session (it stores -100 dB),
-    // so the real fader gain and the mute state are written to the Edit's root
-    // state tree as first-class properties.
+    // The master volume plugin gain alone is not the source of truth for mute
+    // (older builds stored -100 dB while muted, and the P2-1a mute node keeps the
+    // real fader gain), so the real fader gain and the mute state are written to
+    // the Edit's root state tree as first-class properties.
     void Session::storeMasterState()
     {
         if (edit == nullptr)

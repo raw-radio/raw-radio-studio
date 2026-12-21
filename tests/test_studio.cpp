@@ -13146,9 +13146,48 @@ TEST_CASE ("automation map: validation and linked-pair pan expansion (FR-AUT-1/2
     CHECK (expandPairPan (-0.25f, 0, 2) == doctest::Approx (-1.0f)); // clamped
     CHECK (expandPairPan (0.25f, 0, 1) == doctest::Approx (0.25f));
 
-    // Collapse inverts the unclamped part; clamp edges read back lower (documented).
-    CHECK (collapsePairPan (expandPairPan (0.5f, 0, 2), 0, 2) == doctest::Approx (0.5f));
-    CHECK (collapsePairPan (-0.5f, 0, 2) == doctest::Approx (0.5f));
-    CHECK (collapsePairPan (1.0f, 1, 2) == doctest::Approx (0.0f));   // 0.5 was clamped to 1.0
-    CHECK (collapsePairPan (-1.0f, 0, 2) == doctest::Approx (0.0f));  // -0.25 was clamped to -1.0
+    // Collapse reads a NON-saturated member, so the pair round-trips for every
+    // shift in -1..+1 (including the clamp edges and s = 0 where both sit on their
+    // base edges and the fallback is 0). Member order is group order; the lead can
+    // be the second member without changing the shift.
+    for (const float shift : { -1.0f, -0.75f, -0.5f, 0.0f, 0.5f, 0.75f, 1.0f })
+    {
+        const float values[2] { expandPairPan (shift, 0, 2), expandPairPan (shift, 1, 2) };
+        const auto collapsed = collapsePairPan (values, 2);
+
+        INFO ("shift " << shift << " -> values " << values[0] << ", " << values[1]
+                       << " -> collapse " << collapsed);
+        CHECK (collapsed == doctest::Approx (shift).epsilon (1e-5));
+        CHECK (expandPairPan (collapsed, 0, 2) == doctest::Approx (values[0]).epsilon (1e-5));
+        CHECK (expandPairPan (collapsed, 1, 2) == doctest::Approx (values[1]).epsilon (1e-5));
+    }
+
+    // Clamp-edge specifics: shift 0.5 clamps member 1; shift -0.5 clamps member 0;
+    // both saturate only at s = 0 (fallback 0). A 3-member group uses +1 for all
+    // members after the first.
+    {
+        const float plusHalf[2] { -0.5f, 1.0f };
+        CHECK (collapsePairPan (plusHalf, 2) == doctest::Approx (0.5f));
+
+        const float minusHalf[2] { -1.0f, 0.5f };
+        CHECK (collapsePairPan (minusHalf, 2) == doctest::Approx (-0.5f));
+
+        const float bothEdges[2] { -1.0f, 1.0f };
+        CHECK (collapsePairPan (bothEdges, 2) == doctest::Approx (0.0f));
+
+        const float three[3] { -1.0f, 0.5f, 0.5f };
+        CHECK (collapsePairPan (three, 3) == doctest::Approx (-0.5f));
+
+        const float threePlus[3] { -0.25f, 1.0f, 1.0f };
+        CHECK (collapsePairPan (threePlus, 3) == doctest::Approx (0.75f));
+
+        const float single[1] { 0.3f };
+        CHECK (collapsePairPan (single, 1) == doctest::Approx (0.3f));
+        CHECK (collapsePairPan (single, 0) == doctest::Approx (0.0f));
+        CHECK (collapsePairPan (nullptr, 2) == doctest::Approx (0.0f));
+
+        // Entirely saturated / out-of-range input is clamped to -1..+1.
+        const float out[2] { -5.0f, 5.0f };
+        CHECK (collapsePairPan (out, 2) == doctest::Approx (0.0f));
+    }
 }
