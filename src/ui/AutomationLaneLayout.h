@@ -1,0 +1,848 @@
+// raw-radio-studio — automation lane geometry and pure curve maths (P2-1d; FR-AUT-6).
+//
+// Pure (JUCE geometry + core only, no engine, no GUI): the single source of truth for
+//   * the 64 px automation lane row (header 22 + curve band 38 + 2+2 padding)
+//     inserted into the vertical lane stack RIGHT UNDER the selected track, and the
+//     master lane as the LAST row of the stack,
+//   * the vertical stack helpers (`rows`, `trackRects`, `maxScrollOffset`,
+//     `clampScrollOffset`, `visibleRowRange`, `trackIndexAtY`) — with both lanes
+//     closed the track rectangles are BIT-IDENTICAL to
+//     `track_lane::computeLaneRects` (the presets 56/72/96 and `uniformLaneHeight`
+//     are untouched: opening a lane never compresses the tracks, it only makes the
+//     stack 64 px taller and grows `maxScrollOffset` by 64),
+//   * the header control layout (parameter chips / mode combo / snap combo / close)
+//     shared by paint() and the hit-tests,
+//   * the time <-> x map (the SAME window + trackTimelineArea as clips and the ruler)
+//     and the value <-> y map (the fader law from FaderTaper.h for volume, linear
+//     for pan),
+//   * point / Bézier-handle hit zones in SCREEN pixels (independent of zoom),
+//   * the engine-compatible curve evaluation and Bézier handle position
+//     (`getValueAt` / `getBezierHandle` reproduced from Tracktion 3.5's
+//     `AutomationCurve` + `tracktion_Bezier.h`, so what is drawn matches the sound).
+//
+// Never touched from the audio thread. Unit-tested in tests/test_studio.cpp.
+
+#pragma once
+
+#include <juce_graphics/juce_graphics.h>
+
+#include "studio/AutomationMap.h"
+#include "ui/FaderTaper.h"
+#include "ui/TimelineMapping.h"
+#include "ui/TrackLaneLayout.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+#include <vector>
+
+namespace rrs::autocurve
+{
+    //==========================================================================
+    // Tracktion Engine 3.5 `tracktion_Bezier.h` reproduced bit-for-bit (pure).
+    // The engine curve stores the CURVE VALUE (volume: fader position 0..1; pan:
+    // native -1..+1) — every helper below converts parameter units to curve values
+    // through `automation::valueToCurveValue` before applying the bezier maths and
+    // back through `automation::curveValueToValue` on the way out.
+
+    inline std::pair<double, double> bezierPoint (double x1, double y1, double x2, double y2,
+                                                  double c) noexcept
+    {
+        if (y2 > y1)
+        {
+            const auto run = x2 - x1;
+            const auto rise = y2 - y1;
+            const auto xc = x1 + run / 2.0;
+            const auto yc = y1 + rise / 2.0;
+            return { xc - run / 2.0 * -c, yc + rise / 2.0 * -c };
+        }
+
+        const auto run = x2 - x1;
+        const auto rise = y1 - y2;
+        const auto xc = x1 + run / 2.0;
+        const auto yc = y2 + rise / 2.0;
+        return { xc - run / 2.0 * -c, yc - rise / 2.0 * -c };
+    }
+
+    struct BezierEnds
+    {
+        double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
+    };
+
+    inline BezierEnds bezierEnds (double x1, double y1, double x2, double y2, double c) noexcept
+    {
+        BezierEnds ends;
+        const auto minic = (std::abs (c) - 0.5) * 2.0;
+        const auto run = minic * (x2 - x1);
+        const auto rise = minic * ((y2 > y1) ? (y2 - y1) : (y1 - y2));
+
+        if (c > 0.0)
+        {
+            ends.x1 = x1 + run;
+            ends.y1 = (float) y1;
+            ends.x2 = x2;
+            ends.y2 = (float) ((y1 < y2) ? (y2 - rise) : (y2 + rise));
+        }
+        else
+        {
+            ends.x1 = x1;
+            ends.y1 = (float) ((y1 < y2) ? (y1 + rise) : (y1 - rise));
+            ends.x2 = x2 - run;
+            ends.y2 = (float) y2;
+        }
+
+        return ends;
+    }
+
+    inline double bezierYFromX (double x, double x1, double y1, double xb, double yb,
+                                double x2, double y2) noexcept
+    {
+        if (x1 == x2 || y1 == y2)
+            return y1;
+
+        if (x <= x1)
+            return y1;
+
+        if (x >= x2)
+            return y2;
+
+        const auto a = x1 - 2.0 * xb + x2;
+        const auto b = -2.0 * x1 + 2.0 * xb;
+        const auto c = x1 - x;
+        double t = 0.0;
+
+        if (a == 0.0)
+        {
+            t = (b != 0.0) ? (-c / b) : 0.0;
+        }
+        else
+        {
+            const auto disc = std::sqrt (juce::jmax (0.0, b * b - 4.0 * a * c));
+            t = (-b + disc) / (2.0 * a);
+
+            if (t < 0.0 || t > 1.0)
+                t = (-b - disc) / (2.0 * a);
+        }
+
+        t = juce::jlimit (0.0, 1.0, t);
+        return (std::pow (1.0 - t, 2.0) * y1) + 2.0 * t * (1.0 - t) * yb
+               + std::pow (t, 2.0) * y2;
+    }
+
+    inline double bezierXFromT (double t, double x1, double xb, double x2) noexcept
+    {
+        if (x1 == x2)
+            return (x1 + x2) / 2.0 * t + x1;
+
+        return (std::pow (1.0 - t, 2.0) * x1) + 2.0 * t * (1.0 - t) * xb
+               + std::pow (t, 2.0) * x2;
+    }
+
+    /** Engine time-base curve value at `timeSeconds` (curve-value domain), mirroring
+        `AutomationCurve::getValueAt`: flat before the first and after the last point,
+        linear for `curve == 0`, quadratic for `|curve| <= 0.5` and the ends+bezier
+        form for `|curve| > 0.5`. */
+    inline float curveValueAt (const std::vector<automation::Point>& points,
+                               automation::Parameter parameter, double timeSeconds,
+                               float fallbackCurveValue) noexcept
+    {
+        const auto count = (int) points.size();
+
+        if (count <= 0)
+            return fallbackCurveValue;
+
+        // `nextIndexAfter` of the time-based curve: first point STRICTLY after t.
+        int index = count;
+
+        for (int i = 0; i < count; ++i)
+            if (points[(size_t) i].timeSeconds > timeSeconds)
+            {
+                index = i;
+                break;
+            }
+
+        if (index <= 0)
+            return automation::valueToCurveValue (parameter, points[0].value);
+
+        if (index >= count)
+            return automation::valueToCurveValue (parameter, points[(size_t) (count - 1)].value);
+
+        const auto& p1 = points[(size_t) (index - 1)];
+        const auto& p2 = points[(size_t) index];
+
+        const double time1 = p1.timeSeconds;
+        const double time2 = p2.timeSeconds;
+        const float curve1 = p1.curve;
+        const float value1 = automation::valueToCurveValue (parameter, p1.value);
+        const float value2 = automation::valueToCurveValue (parameter, p2.value);
+
+        if (curve1 == 0.0f)
+        {
+            if (time2 == time1)
+                return value1;
+
+            const auto alpha = (float) ((timeSeconds - time1) / (time2 - time1));
+            return value1 + alpha * (value2 - value1);
+        }
+
+        if (curve1 >= -0.5f && curve1 <= 0.5f)
+        {
+            auto bp = bezierPoint (time1, value1, time2, value2, curve1);
+            return (float) bezierYFromX (timeSeconds, time1, value1, bp.first, bp.second,
+                                         time2, value2);
+        }
+
+        const auto ends = bezierEnds (time1, value1, time2, value2, curve1);
+
+        if (timeSeconds >= time1 && timeSeconds <= ends.x1)
+            return value1;
+
+        if (timeSeconds >= ends.x2 && timeSeconds <= time2)
+            return value2;
+
+        auto bp = bezierPoint (time1, value1, time2, value2, curve1);
+        return (float) bezierYFromX (timeSeconds, ends.x1, ends.y1, bp.first, bp.second,
+                                     ends.x2, ends.y2);
+    }
+
+    /** Curve value in PARAMETER units (dB for volume, -1..+1 for pan). */
+    inline float valueAt (const std::vector<automation::Point>& points,
+                          automation::Parameter parameter, double timeSeconds,
+                          float fallbackValue) noexcept
+    {
+        if (points.empty())
+            return fallbackValue;
+
+        const auto fallbackCurve = automation::valueToCurveValue (parameter, fallbackValue);
+        return automation::curveValueToValue (
+            parameter, curveValueAt (points, parameter, timeSeconds, fallbackCurve));
+    }
+
+    struct HandlePosition
+    {
+        bool valid = false;
+        double timeSeconds = 0.0;
+        float value = 0.0f;   ///< PARAMETER units
+    };
+
+    /** Handle position of the segment `(x1,y1)-(x2,y2)` with shape `curve`, in
+        parameter units. Factored out so a drag preview can evaluate a candidate
+        curve without copying the curve points. */
+    inline HandlePosition shapeHandleFor (automation::Parameter parameter, double x1,
+                                          float value1, double x2, float value2,
+                                          float curve) noexcept
+    {
+        HandlePosition out;
+
+        const double y1 = automation::valueToCurveValue (parameter, value1);
+        const double y2 = automation::valueToCurveValue (parameter, value2);
+        const double c = automation::clampCurve (curve);
+        std::pair<double, double> handle { (x1 + x2) / 2.0, (y1 + y2) / 2.0 };
+
+        if (x1 == x2 || y1 == y2 || c == 0.0)
+        {
+            handle = { (x1 + x2) / 2.0, (y1 + y2) / 2.0 };
+        }
+        else if (c >= -0.5 && c <= 0.5)
+        {
+            const auto bp = bezierPoint (x1, y1, x2, y2, c);
+            const auto x = bezierXFromT (0.5, x1, bp.first, x2);
+            const auto y = bezierYFromX (x, x1, y1, bp.first, bp.second, x2, y2);
+            handle = { x, y };
+        }
+        else if (c > -1.0 && c < 1.0)
+        {
+            const auto ends = bezierEnds (x1, y1, x2, y2, c);
+            const auto bp = bezierPoint (x1, y1, x2, y2, c);
+            const auto x = bezierXFromT (0.5, ends.x1, bp.first, ends.x2);
+            const auto y = bezierYFromX (x, ends.x1, ends.y1, bp.first, bp.second,
+                                         ends.x2, ends.y2);
+            handle = { x, y };
+        }
+        else
+        {
+            const auto ends = bezierEnds (x1, y1, x2, y2, c);
+            handle = { ends.x1, ends.y1 };
+        }
+
+        out.valid = true;
+        out.timeSeconds = handle.first;
+        out.value = automation::curveValueToValue (parameter, (float) handle.second);
+        return out;
+    }
+
+    /** Engine `AutomationCurve::getBezierHandle(index)` in parameter units. Only a
+        point that has a right neighbour has a shape handle. */
+    inline HandlePosition shapeHandle (const std::vector<automation::Point>& points,
+                                       automation::Parameter parameter, int index) noexcept
+    {
+        if (index < 0 || index + 1 >= (int) points.size())
+            return {};
+
+        const auto& p1 = points[(size_t) index];
+        const auto& p2 = points[(size_t) (index + 1)];
+        return shapeHandleFor (parameter, p1.timeSeconds, p1.value, p2.timeSeconds, p2.value,
+                               p1.curve);
+    }
+}
+
+namespace rrs::autolane
+{
+    //==========================================================================
+    // Fixed lane geometry (UX_AUTOMATION §2.1): 64 = 2 + 22 + 38 + 2.
+    inline constexpr int laneHeight = 64;
+    inline constexpr int headerHeight = 22;
+    inline constexpr int curveBandHeight = 38;
+    inline constexpr int verticalPadding = 2;   ///< top padding (and bottom, so 2+2)
+
+    inline constexpr int headerControlHeight = 18;
+    inline constexpr int closeButtonSize = 18;
+    inline constexpr int comboWidth = 84;
+    inline constexpr int comboMinWidth = 64;
+    inline constexpr int chipPaddingX = 8;      ///< chip width = text + 16
+
+    inline constexpr int pointMarkerRadius = 4;
+    inline constexpr float pointHoverRadius = 4.5f;
+    inline constexpr int selectedPointRadius = 5;
+    inline constexpr int pointHitRadius = 9;    ///< screen px, independent of zoom
+    inline constexpr int shapeHandleHalfSize = 3;   ///< diamond 6x6
+    inline constexpr int shapeHandleHitRadius = 8;
+    inline constexpr int minGapPixels = 2;
+    inline constexpr double minGapSecondsFloor = 0.001;
+    inline constexpr double shapeHandlePixelsPerUnit = 50.0;
+    inline constexpr float laneMaxVolumeDb = 6.0f;   ///< edit clamp (+6 dB top)
+
+    //==========================================================================
+    // Stack rows (track / automation / master)
+
+    enum class RowKind
+    {
+        track,
+        automation,
+        master
+    };
+
+    struct Row
+    {
+        RowKind kind = RowKind::track;
+        int trackIndex = -1;   ///< track index for track rows; selected track for the lane; -1 master
+        juce::Rectangle<int> rect;
+    };
+
+    struct StackParams
+    {
+        int numTracks = 0;
+        int selectedTrackIndex = -1;
+        int scrollOffsetY = 0;
+        int preset = 1;
+        bool trackLaneOpen = false;
+        bool masterLaneOpen = false;
+    };
+
+    inline bool showsTrackLane (const StackParams& p) noexcept
+    {
+        return p.trackLaneOpen && p.numTracks > 0 && p.selectedTrackIndex >= 0
+               && p.selectedTrackIndex < p.numTracks;
+    }
+
+    inline int extraLaneHeight (const StackParams& p) noexcept
+    {
+        return (showsTrackLane (p) ? laneHeight : 0) + (p.masterLaneOpen ? laneHeight : 0);
+    }
+
+    /** Total content height of the stack (margins + (possibly changed) tracks + 64 px
+        per open lane). With both lanes closed this equals
+        `track_lane::laneStackHeight (numTracks, uniformLaneHeight (area.getHeight(), ...))`. */
+    inline int laneStackHeight (juce::Rectangle<int> area, const StackParams& p) noexcept
+    {
+        const auto h = track_lane::uniformLaneHeight (area.getHeight(), p.numTracks, p.preset);
+        return track_lane::laneStackHeight (juce::jmax (0, p.numTracks), h) + extraLaneHeight (p);
+    }
+
+    inline int maxScrollOffset (juce::Rectangle<int> area, const StackParams& p) noexcept
+    {
+        return juce::jmax (0, laneStackHeight (area, p) - juce::jmax (0, area.getHeight()));
+    }
+
+    inline int clampScrollOffset (int offset, juce::Rectangle<int> area,
+                                  const StackParams& p) noexcept
+    {
+        return juce::jlimit (0, maxScrollOffset (area, p), juce::jmax (0, offset));
+    }
+
+    inline bool needsScroll (juce::Rectangle<int> area, const StackParams& p) noexcept
+    {
+        return maxScrollOffset (area, p) > 0;
+    }
+
+    /** One row per track (+ the 64 px lane row under the selected track when open,
+        + the master lane as the last row when open). With both flags false the track
+        rectangles are BIT-IDENTICAL to `track_lane::computeLaneRects` (regression
+        guaranteed by the unit test). The track row height stays
+        `uniformLaneHeight (area.getHeight(), numTracks, preset)` — the lanes are never
+        compressed by an open automation lane. */
+    inline std::vector<Row> rows (juce::Rectangle<int> area, const StackParams& params)
+    {
+        std::vector<Row> out;
+
+        if (area.getWidth() <= 0 || area.getHeight() <= 0)
+            return out;
+
+        const auto width = area.getWidth() - 2 * track_lane::hMargin;
+
+        if (width <= 0)
+            return out;
+
+        const bool showTrack = showsTrackLane (params);
+        const bool showMaster = params.masterLaneOpen;
+
+        if (params.numTracks <= 0 && ! showMaster)
+            return out;
+
+        const auto height = track_lane::uniformLaneHeight (area.getHeight(), params.numTracks,
+                                                           params.preset);
+        const auto x = area.getX() + track_lane::hMargin;
+        int y = area.getY() + track_lane::vMargin - juce::jmax (0, params.scrollOffsetY);
+
+        out.reserve ((size_t) juce::jmax (0, params.numTracks) + 2);
+
+        for (int i = 0; i < juce::jmax (0, params.numTracks); ++i)
+        {
+            out.push_back ({ RowKind::track, i, { x, y, width, height } });
+            y += height;
+
+            if (showTrack && params.selectedTrackIndex == i)
+            {
+                out.push_back ({ RowKind::automation, params.selectedTrackIndex,
+                                 { x, y, width, laneHeight } });
+                y += laneHeight;
+            }
+        }
+
+        if (showMaster)
+            out.push_back ({ RowKind::master, -1, { x, y, width, laneHeight } });
+
+        return out;
+    }
+
+    inline std::vector<juce::Rectangle<int>> trackRects (const std::vector<Row>& stack)
+    {
+        std::vector<juce::Rectangle<int>> rects;
+
+        for (const auto& row : stack)
+            if (row.kind == RowKind::track)
+                rects.push_back (row.rect);
+
+        return rects;
+    }
+
+    inline const Row* findRow (const std::vector<Row>& stack, RowKind kind) noexcept
+    {
+        for (const auto& row : stack)
+            if (row.kind == kind)
+                return &row;
+
+        return nullptr;
+    }
+
+    inline const Row* automationRow (const std::vector<Row>& stack) noexcept
+    {
+        return findRow (stack, RowKind::automation);
+    }
+
+    inline const Row* masterRow (const std::vector<Row>& stack) noexcept
+    {
+        return findRow (stack, RowKind::master);
+    }
+
+    /** Index of the row whose rectangle contains `y` (component coordinates), or -1. */
+    inline int rowIndexAtY (const std::vector<Row>& stack, int y) noexcept
+    {
+        for (int i = 0; i < (int) stack.size(); ++i)
+            if (y >= stack[(size_t) i].rect.getY() && y < stack[(size_t) i].rect.getBottom())
+                return i;
+
+        return -1;
+    }
+
+    /** Spec alias (UX_AUTOMATION §1.3) for `rowIndexAtY`. */
+    inline int rowAtY (const std::vector<Row>& stack, int y) noexcept
+    {
+        return rowIndexAtY (stack, y);
+    }
+
+    /** Track index under `y` (component coordinates), or -1 over a lane row / outside.
+        With both lanes closed this is consistent with `track_lane::laneIndexAtY`. */
+    inline int trackIndexAtY (const std::vector<Row>& stack, int y) noexcept
+    {
+        const auto index = rowIndexAtY (stack, y);
+
+        if (index < 0 || stack[(size_t) index].kind != RowKind::track)
+            return -1;
+
+        return stack[(size_t) index].trackIndex;
+    }
+
+    /** Spec alias (UX_AUTOMATION §1.3): the track lane under `y` (never a lane row). */
+    inline int laneIndexAtY (const std::vector<Row>& stack, int y) noexcept
+    {
+        return trackIndexAtY (stack, y);
+    }
+
+    /** Half-open [first, last) range of rows whose rectangle vertically intersects
+        `area`. Paint uses it to skip off-screen rows. */
+    inline std::pair<int, int> visibleRowRange (const std::vector<Row>& stack,
+                                                juce::Rectangle<int> area) noexcept
+    {
+        int first = (int) stack.size();
+        int last = 0;
+
+        for (int i = 0; i < (int) stack.size(); ++i)
+        {
+            const auto& r = stack[(size_t) i].rect;
+
+            if (r.getBottom() > area.getY() && r.getY() < area.getBottom())
+            {
+                first = juce::jmin (first, i);
+                last = juce::jmax (last, i + 1);
+            }
+        }
+
+        if (first >= (int) stack.size() || last <= first)
+            return { 0, 0 };
+
+        return { first, last };
+    }
+
+    /** Spec alias (UX_AUTOMATION §1.3) for `visibleRowRange`. */
+    inline std::pair<int, int> visibleLaneRange (const std::vector<Row>& stack,
+                                                 juce::Rectangle<int> area) noexcept
+    {
+        return visibleRowRange (stack, area);
+    }
+
+    //==========================================================================
+    // Lane anatomy
+
+    /** Header strip: lane.y + 2 padding, 22 px tall. */
+    inline juce::Rectangle<int> laneHeader (juce::Rectangle<int> lane) noexcept
+    {
+        return { lane.getX(), lane.getY() + verticalPadding, lane.getWidth(), headerHeight };
+    }
+
+    /** Curve band: right of the shared 112 px gutter, 38 px tall. Its left edge is
+        the x of time 0 on the timeline map (`timelineAreaFor` + hInset). */
+    inline juce::Rectangle<int> curveBandFor (juce::Rectangle<int> lane) noexcept
+    {
+        return { lane.getX() + track_lane::gutterWidth,
+                 lane.getY() + verticalPadding + headerHeight,
+                 juce::jmax (0, lane.getWidth() - track_lane::gutterWidth),
+                 curveBandHeight };
+    }
+
+    /** Spec name (UX_AUTOMATION §1.3) for the lane's curve band. */
+    inline juce::Rectangle<int> laneCurveBand (juce::Rectangle<int> lane) noexcept
+    {
+        return curveBandFor (lane);
+    }
+
+    /** Left gutter (label / value axis) of the lane row: inert for clicks. */
+    inline juce::Rectangle<int> laneGutter (juce::Rectangle<int> lane) noexcept
+    {
+        return { lane.getX(), lane.getY(),
+                 juce::jmin (track_lane::gutterWidth, lane.getWidth()), laneHeight };
+    }
+
+    //==========================================================================
+    // Header controls (hit rectangles are pure; MainComponent measures the chip
+    // text widths from the brand font and passes them in)
+
+    struct HeaderMetrics
+    {
+        int paramChipWidth[2] { 44, 44 };
+        int paramCount = 2;
+        int modeWidth = comboWidth;
+        int snapWidth = comboWidth;
+    };
+
+    struct HeaderLayout
+    {
+        juce::Rectangle<int> lane;
+        juce::Rectangle<int> header;
+        juce::Rectangle<int> gutter;
+        juce::Rectangle<int> curveBand;
+        juce::Rectangle<int> closeButton;
+        juce::Rectangle<int> modeCombo;
+        juce::Rectangle<int> snapCombo;
+        juce::Rectangle<int> paramChip[2];
+        int paramCount = 0;
+    };
+
+    /** Right-aligned controls inside the header: `[param0][param1] [mode] [snap] [x]`.
+        Combos are 84 px wide and shrink (down to 64, then to whatever fits) when the
+        lane is very narrow; nothing ever goes left of `lane.x + gutterWidth + 4`. */
+    inline HeaderLayout layoutHeader (juce::Rectangle<int> lane,
+                                      const HeaderMetrics& metrics) noexcept
+    {
+        HeaderLayout out;
+        out.lane = lane;
+        out.header = laneHeader (lane);
+        out.gutter = laneGutter (lane);
+        out.curveBand = curveBandFor (lane);
+        out.paramCount = juce::jlimit (0, 2, metrics.paramCount);
+
+        const int cy = out.header.getCentreY();
+        const int minLeft = lane.getX() + track_lane::gutterWidth + 4;
+        int right = lane.getRight() - 4;
+
+        auto rowFor = [cy] (int x, int w, int h)
+        {
+            return juce::Rectangle<int> (x, cy - h / 2, juce::jmax (0, w), h);
+        };
+
+        // Close button (18x18) at the right edge.
+        {
+            const int w = juce::jmin (closeButtonSize, juce::jmax (0, right - minLeft));
+            out.closeButton = rowFor (right - w, w, closeButtonSize);
+            right -= w + 4;
+        }
+
+        auto takeSlot = [&] (int desired, int minWidth)
+        {
+            const int available = juce::jmax (0, right - minLeft);
+            int w = juce::jmin (desired, available);
+
+            if (available >= minWidth)
+                w = juce::jmax (minWidth, w);
+
+            w = juce::jmin (w, available);
+            const auto r = rowFor (right - w, w, headerControlHeight);
+            right -= w + 4;
+            return r;
+        };
+
+        out.snapCombo = takeSlot (metrics.snapWidth, comboMinWidth);
+        out.modeCombo = takeSlot (metrics.modeWidth, comboMinWidth);
+
+        auto takeChip = [&] (int desired)
+        {
+            const int available = juce::jmax (0, right - minLeft);
+            const int w = juce::jmin (desired, available);
+            const auto r = rowFor (right - w, w, headerControlHeight);
+            right -= w;
+            return r;
+        };
+
+        if (out.paramCount >= 2)
+        {
+            out.paramChip[1] = takeChip (metrics.paramChipWidth[1]);
+            right -= 2;
+            out.paramChip[0] = takeChip (metrics.paramChipWidth[0]);
+        }
+        else if (out.paramCount == 1)
+        {
+            out.paramChip[0] = takeChip (metrics.paramChipWidth[0]);
+        }
+
+        return out;
+    }
+
+    enum class HeaderPart
+    {
+        none,
+        gutter,
+        param0,
+        param1,
+        mode,
+        snap,
+        close
+    };
+
+    inline HeaderPart headerPartAt (const HeaderLayout& layout, juce::Point<int> p) noexcept
+    {
+        if (! layout.lane.contains (p))
+            return HeaderPart::none;
+
+        if (p.x < layout.lane.getX() + track_lane::gutterWidth)
+            return HeaderPart::gutter;
+
+        if (! layout.header.contains (p))
+            return HeaderPart::none;
+
+        if (layout.closeButton.contains (p))
+            return HeaderPart::close;
+
+        if (layout.modeCombo.contains (p))
+            return HeaderPart::mode;
+
+        if (layout.snapCombo.contains (p))
+            return HeaderPart::snap;
+
+        if (layout.paramCount > 0 && layout.paramChip[0].contains (p))
+            return HeaderPart::param0;
+
+        if (layout.paramCount > 1 && layout.paramChip[1].contains (p))
+            return HeaderPart::param1;
+
+        return HeaderPart::none;
+    }
+
+    //==========================================================================
+    // Time <-> x (same Window + trackTimelineArea as clips / ruler / playhead)
+
+    inline juce::Rectangle<int> timelineLayer (juce::Rectangle<int> trackLaneArea) noexcept
+    {
+        return track_lane::timelineAreaFor (trackLaneArea);
+    }
+
+    inline int xForTime (double seconds, timeline_view::Window window,
+                         juce::Rectangle<int> trackLaneArea) noexcept
+    {
+        return timeline_view::xForTime (seconds, window, timelineLayer (trackLaneArea));
+    }
+
+    inline double timeForX (int x, timeline_view::Window window,
+                            juce::Rectangle<int> trackLaneArea) noexcept
+    {
+        return timeline_view::timeForX (x, window, timelineLayer (trackLaneArea));
+    }
+
+    /** `minGap` in seconds (UX §3.5): at least 1 ms AND at least 2 screen px at the
+        current zoom (so points can sit closer at deep zoom, never closer than 1 ms). */
+    inline double minGapSeconds (timeline_view::Window window,
+                                 juce::Rectangle<int> trackLaneArea) noexcept
+    {
+        const auto layer = timelineLayer (trackLaneArea);
+        const auto spanPx = (double) juce::jmax (1, layer.getWidth() - 2 * timeline_view::hInset);
+        return juce::jmax (minGapSecondsFloor, window.spanSeconds * (double) minGapPixels / spanPx);
+    }
+
+    //==========================================================================
+    // Value <-> y (volume: the FR-MX-1 fader law; pan: linear L..R)
+
+    inline float valueToAxisPosition (automation::Parameter parameter, float value) noexcept
+    {
+        if (parameter == automation::Parameter::Volume)
+        {
+            auto db = value;
+
+            if (std::isnan (db))
+                db = 0.0f;
+
+            return fader::level.dbToPos (db);
+        }
+
+        return (juce::jlimit (automation::minPan, automation::maxPan, value) + 1.0f) * 0.5f;
+    }
+
+    /** Pixel y for a value inside `band` (bottom = mute detent / L, top = +6 dB / R).
+        Values above +6 dB (legacy recipe range) are drawn clamped to the top. */
+    inline float yForValue (automation::Parameter parameter, float value,
+                            juce::Rectangle<int> band) noexcept
+    {
+        const auto pos = juce::jlimit (0.0f, 1.0f, valueToAxisPosition (parameter, value));
+        return (float) band.getBottom() - pos * (float) band.getHeight();
+    }
+
+    /** Parameter value for a pixel y (edit clamp: volume [-60 dB .. +6 dB] — the
+        fader bottom reads as the mute detent during the edit; pan -1..+1). */
+    inline float valueForY (automation::Parameter parameter, float y,
+                            juce::Rectangle<int> band) noexcept
+    {
+        const auto h = (float) juce::jmax (1, band.getHeight());
+        const auto pos = juce::jlimit (0.0f, 1.0f, ((float) band.getBottom() - y) / h);
+
+        if (parameter == automation::Parameter::Volume)
+            return juce::jlimit (automation::minVolumeDb, laneMaxVolumeDb,
+                                 fader::level.posToDb (pos));
+
+        return juce::jlimit (automation::minPan, automation::maxPan, pos * 2.0f - 1.0f);
+    }
+
+    //==========================================================================
+    // Point / shape-handle hit zones (screen pixels, independent of zoom)
+
+    inline juce::Point<float> pointPixel (const automation::Point& point,
+                                          automation::Parameter parameter,
+                                          timeline_view::Window window,
+                                          juce::Rectangle<int> trackLaneArea,
+                                          juce::Rectangle<int> curveBand) noexcept
+    {
+        return { (float) autolane::xForTime (point.timeSeconds, window, trackLaneArea),
+                 yForValue (parameter, point.value, curveBand) };
+    }
+
+    /** Nearest point within `hitRadius` screen px of `mouse`; ties pick the smaller
+        index; -1 when none. */
+    inline int pointIndexAt (const std::vector<automation::Point>& points,
+                             automation::Parameter parameter, juce::Point<int> mouse,
+                             timeline_view::Window window,
+                             juce::Rectangle<int> trackLaneArea,
+                             juce::Rectangle<int> curveBand,
+                             float hitRadius = (float) pointHitRadius) noexcept
+    {
+        int bestIndex = -1;
+        float bestDistance = 0.0f;
+        const auto radiusSq = hitRadius * hitRadius;
+
+        for (int i = 0; i < (int) points.size(); ++i)
+        {
+            const auto px = pointPixel (points[(size_t) i], parameter, window, trackLaneArea,
+                                        curveBand);
+            const auto dx = px.x - (float) mouse.x;
+            const auto dy = px.y - (float) mouse.y;
+            const auto distSq = dx * dx + dy * dy;
+
+            if (distSq > radiusSq)
+                continue;
+
+            if (bestIndex < 0 || distSq < bestDistance)
+            {
+                bestIndex = i;
+                bestDistance = distSq;
+            }
+        }
+
+        return bestIndex;
+    }
+
+    inline juce::Point<float> shapeHandlePixel (const std::vector<automation::Point>& points,
+                                                automation::Parameter parameter, int index,
+                                                timeline_view::Window window,
+                                                juce::Rectangle<int> trackLaneArea,
+                                                juce::Rectangle<int> curveBand) noexcept
+    {
+        const auto handle = autocurve::shapeHandle (points, parameter, index);
+
+        if (! handle.valid)
+            return {};
+
+        return { (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea),
+                 yForValue (parameter, handle.value, curveBand) };
+    }
+
+    /** True when `mouse` is within `hitRadius` screen px of the selected point's
+        Bézier handle (only a selected point with a right neighbour has one). */
+    inline bool shapeHandleHit (const std::vector<automation::Point>& points,
+                                automation::Parameter parameter, int selectedIndex,
+                                juce::Point<int> mouse, timeline_view::Window window,
+                                juce::Rectangle<int> trackLaneArea,
+                                juce::Rectangle<int> curveBand,
+                                float hitRadius = (float) shapeHandleHitRadius) noexcept
+    {
+        if (selectedIndex < 0 || selectedIndex + 1 >= (int) points.size())
+            return false;
+
+        const auto handle = autocurve::shapeHandle (points, parameter, selectedIndex);
+
+        if (! handle.valid)
+            return false;
+
+        const auto x = (float) autolane::xForTime (handle.timeSeconds, window, trackLaneArea);
+        const auto y = yForValue (parameter, handle.value, curveBand);
+        const auto dx = x - (float) mouse.x;
+        const auto dy = y - (float) mouse.y;
+        return dx * dx + dy * dy <= hitRadius * hitRadius;
+    }
+}

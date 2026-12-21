@@ -85,6 +85,9 @@ int main (int argc, char** argv)
 #include "ui/FxPanel.h"
 #include "ui/InputsTracksPanel.h"
 #include "ui/RoutingListModel.h"
+#include "ui/AutomationLaneLayout.h"
+#include "ui/AutomationLaneModel.h"
+#include "ui/AutomationSnap.h"
 #include "ui/TrackLaneLayout.h"
 #include "ui/UiLanguage.h"
 #include "ui/UiText.h"
@@ -30945,6 +30948,7 @@ TEST_CASE ("automation: an orphan curve still opens, warns and is preserved (FR-
             foundLegacyGhost = true;
 
     CHECK (foundLegacyGhost);
+    CHECK (session.getIgnoredOrphanAutomationCount() == 2);
     CHECK_FALSE (warnings.joinIntoString ("\n").contains ("missing parameter 'volume'"));
 
     const auto validCurve = session.getTrackVolumeAutomation (audioTrack);
@@ -32468,5 +32472,407 @@ TEST_CASE ("automation: offline render during playback resumes inside an automat
     CHECK (after[0].value == doctest::Approx (-6.0f).epsilon (0.01));
     session.stop();
     rig.pump (2);
+    session.close();
+}
+
+//==============================================================================
+// P2-1d — automation lane UI: point-level Session API driven through the pure lane
+// editing model (add / move / curve shape / delete / clear), ONE undo transaction
+// per action, undo/redo; the live write pass start time + curve points polling
+// (FR-AUT-5/6).
+TEST_CASE ("automation: lane point edits are one undo step each through the lane model (P2-1d)")
+{
+    auto dir = scratchDirectory ("automation-lane-points");
+    const auto editFile = dir.getChildFile ("LanePoints.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 2.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    Session::AutomationCurveTarget trackTarget;
+    trackTarget.kind = Session::AutomationTargetKind::track;
+    trackTarget.index = audioTrack;
+    trackTarget.parameter = Session::AutomationParameter::Volume;
+
+    CHECK (session.hasAutomationTarget (trackTarget));
+    CHECK (session.getIgnoredOrphanAutomationCount() == 0);
+    CHECK (session.getAutomationPoints (trackTarget).empty());
+
+    const double maxTime = 4.0;
+    const double minGap = 0.001;
+    const auto volume = Session::AutomationParameter::Volume;
+
+    // Clearing an empty curve is a no-op: no undo step, no save.
+    {
+        const auto undoBefore = session.getUndoDescription();
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.clearAutomationCurve (trackTarget, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+        CHECK (session.getUndoDescription() == undoBefore);
+    }
+
+    // --- ADD (through the lane model) ----------------------------------------------
+    std::vector<Session::AutomationPoint> lanePoints;
+    const auto firstAdd = autolane::addPoint (volume, lanePoints, 0.5, -12.0f, maxTime, minGap);
+    REQUIRE (firstAdd.added);
+    int newIndex = -1;
+    {
+        const auto savesBefore = session.getSaveInvocationCountForTest();
+        const auto& p = lanePoints[(size_t) firstAdd.index];
+        REQUIRE (session.addAutomationPoint (trackTarget, p.timeSeconds, p.value, p.curve,
+                                             newIndex, error));
+        INFO (error.toStdString());
+        CHECK (newIndex == 0);
+        CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+        CHECK (session.getUndoDescription() == "Add automation point");
+
+        const auto stored = session.getAutomationPoints (trackTarget);
+        REQUIRE (stored.size() == 1);
+        CHECK (stored[0].timeSeconds == doctest::Approx (0.5));
+        CHECK (stored[0].value == doctest::Approx (-12.0f).epsilon (0.01));
+        CHECK (stored[0].curve == doctest::Approx (0.0f));
+
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (trackTarget).empty());
+        REQUIRE (session.redo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 1);
+    }
+
+    // Add two more (one inserted BEFORE the existing point -> sorted index 0).
+    lanePoints = session.getAutomationPoints (trackTarget);
+    {
+        const auto add = autolane::addPoint (volume, lanePoints, 1.5, 0.0f, maxTime, minGap);
+        REQUIRE (add.added);
+        const auto& p = lanePoints[(size_t) add.index];
+        REQUIRE (session.addAutomationPoint (trackTarget, p.timeSeconds, p.value, p.curve,
+                                             newIndex, error));
+        CHECK (newIndex == 1);
+        CHECK (session.getUndoDescription() == "Add automation point");
+    }
+    {
+        const auto add = autolane::addPoint (volume, lanePoints, 0.25, -6.0f, maxTime, minGap);
+        REQUIRE (add.added);
+        const auto& p = lanePoints[(size_t) add.index];
+        REQUIRE (session.addAutomationPoint (trackTarget, p.timeSeconds, p.value, p.curve,
+                                             newIndex, error));
+        CHECK (newIndex == 0);
+        CHECK (session.getUndoDescription() == "Add automation point");
+
+        const auto stored = session.getAutomationPoints (trackTarget);
+        REQUIRE (stored.size() == 3);
+        CHECK (stored[0].timeSeconds == doctest::Approx (0.25));
+        CHECK (stored[1].timeSeconds == doctest::Approx (0.5));
+        CHECK (stored[2].timeSeconds == doctest::Approx (1.5));
+
+        // One undo removes only the last ADD (one action = one transaction).
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 2);
+        REQUIRE (session.redo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 3);
+    }
+
+    // --- MOVE (lane model clamp -> one Session call) -------------------------------
+    {
+        lanePoints = session.getAutomationPoints (trackTarget);
+        // Attempt to drag the middle point (0.5) past its right neighbour (1.5): the
+        // lane model clamps it to 1.5 - minGap; value clamped to the lane range.
+        REQUIRE (autolane::movePoint (volume, lanePoints, 1, 3.0, -3.0f, maxTime, minGap));
+        CHECK (lanePoints[1].timeSeconds == doctest::Approx (1.5 - minGap));
+        CHECK (lanePoints[1].value == doctest::Approx (-3.0f));
+
+        const auto saveBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.moveAutomationPoint (trackTarget, 1, lanePoints[1].timeSeconds,
+                                              lanePoints[1].value, error));
+        INFO (error.toStdString());
+        CHECK (session.getSaveInvocationCountForTest() == saveBefore + 1);
+        CHECK (session.getUndoDescription() == "Move automation point");
+
+        const auto stored = session.getAutomationPoints (trackTarget);
+        REQUIRE (stored.size() == 3);
+        CHECK (stored[1].timeSeconds == doctest::Approx (1.5 - minGap));
+        CHECK (stored[1].value == doctest::Approx (-3.0f).epsilon (0.01));
+        CHECK (stored[1].curve == doctest::Approx (0.0f));
+
+        REQUIRE (session.undo());
+        const auto restored = session.getAutomationPoints (trackTarget);
+        CHECK (restored[1].timeSeconds == doctest::Approx (0.5));
+        CHECK (restored[1].value == doctest::Approx (-12.0f).epsilon (0.01));
+        REQUIRE (session.redo());
+
+        // Moving across a neighbour is refused BEFORE mutating (validation error).
+        const auto savesAtRefusal = session.getSaveInvocationCountForTest();
+        const auto curveBefore = session.getAutomationPoints (trackTarget);
+        CHECK_FALSE (session.moveAutomationPoint (trackTarget, 1, 3.0, -3.0f, error));
+        CHECK (error.contains ("backwards"));
+        CHECK (session.getSaveInvocationCountForTest() == savesAtRefusal);
+        CHECK (session.getAutomationPoints (trackTarget).size() == curveBefore.size());
+        CHECK_FALSE (session.moveAutomationPoint (trackTarget, 9, 1.0, 0.0f, error));
+        CHECK (error.contains ("No such automation point"));
+    }
+
+    // --- CURVE SHAPE (Bézier handle -> one Session call) ---------------------------
+    {
+        const auto saveBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.setAutomationPointCurve (trackTarget, 0, 0.4f, error));
+        INFO (error.toStdString());
+        CHECK (session.getSaveInvocationCountForTest() == saveBefore + 1);
+        CHECK (session.getUndoDescription() == "Curve shape");
+        CHECK (session.getAutomationPoints (trackTarget)[0].curve
+               == doctest::Approx (0.4f).epsilon (0.001));
+
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (trackTarget)[0].curve
+               == doctest::Approx (0.0f));
+        REQUIRE (session.redo());
+
+        CHECK_FALSE (session.setAutomationPointCurve (trackTarget, 0, 2.0f, error));
+        CHECK (error.contains ("curve"));
+        CHECK_FALSE (session.setAutomationPointCurve (trackTarget, 10, 0.0f, error));
+    }
+
+    // --- DELETE POINT (last -> empty curve; one undo step each) --------------------
+    {
+        lanePoints = session.getAutomationPoints (trackTarget);
+        REQUIRE (autolane::deletePoint (lanePoints, 1));
+        REQUIRE (lanePoints.size() == 2);
+
+        const auto saveBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.deleteAutomationPoint (trackTarget, 1, error));
+        INFO (error.toStdString());
+        CHECK (session.getSaveInvocationCountForTest() == saveBefore + 1);
+        CHECK (session.getUndoDescription() == "Delete automation point");
+
+        const auto stored = session.getAutomationPoints (trackTarget);
+        REQUIRE (stored.size() == 2);
+        CHECK (stored[0].timeSeconds == doctest::Approx (0.25));
+        CHECK (stored[1].timeSeconds == doctest::Approx (1.5));
+
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 3);
+        REQUIRE (session.redo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 2);
+
+        // Delete down to the last point: the curve becomes empty (not an error).
+        REQUIRE (session.deleteAutomationPoint (trackTarget, 1, error));
+        REQUIRE (session.deleteAutomationPoint (trackTarget, 0, error));
+        CHECK (session.getAutomationPoints (trackTarget).empty());
+        CHECK (session.getUndoDescription() == "Delete automation point");
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 1);
+        REQUIRE (session.redo());
+        CHECK (session.getAutomationPoints (trackTarget).empty());
+        REQUIRE (session.undo());
+    }
+
+    // --- CLEAR CURVE (one undo transaction; empty is a no-op) ----------------------
+    {
+        lanePoints = session.getAutomationPoints (trackTarget);
+        REQUIRE (lanePoints.size() == 1);
+
+        const auto saveBefore = session.getSaveInvocationCountForTest();
+        REQUIRE (session.clearAutomationCurve (trackTarget, error));
+        INFO (error.toStdString());
+        CHECK (session.getSaveInvocationCountForTest() == saveBefore + 1);
+        CHECK (session.getUndoDescription() == "Clear automation curve");
+        CHECK (session.getAutomationPoints (trackTarget).empty());
+
+        REQUIRE (session.undo());
+        CHECK (session.getAutomationPoints (trackTarget).size() == 1);
+        REQUIRE (session.redo());
+        CHECK (session.getAutomationPoints (trackTarget).empty());
+
+        // Empty curve: no transaction, no save.
+        const auto savesEmpty = session.getSaveInvocationCountForTest();
+        const auto undoEmpty = session.getUndoDescription();
+        REQUIRE (session.clearAutomationCurve (trackTarget, error));
+        CHECK (session.getSaveInvocationCountForTest() == savesEmpty);
+        CHECK (session.getUndoDescription() == undoEmpty);
+    }
+
+    // --- MASTER PAN target (same point API / undo names) ---------------------------
+    {
+        Session::AutomationCurveTarget masterTarget;
+        masterTarget.kind = Session::AutomationTargetKind::master;
+        masterTarget.parameter = Session::AutomationParameter::Pan;
+        CHECK (session.hasAutomationTarget (masterTarget));
+
+        int idx = -1;
+        REQUIRE (session.addAutomationPoint (masterTarget, 1.0, 0.25f, 0.0f, idx, error));
+        INFO (error.toStdString());
+        CHECK (idx == 0);
+        CHECK (session.getUndoDescription() == "Add automation point");
+        auto stored = session.getMasterAutomation (Session::AutomationParameter::Pan);
+        REQUIRE (stored.size() == 1);
+        CHECK (stored[0].value == doctest::Approx (0.25f).epsilon (0.001));
+
+        REQUIRE (session.moveAutomationPoint (masterTarget, 0, 2.0, -0.5f, error));
+        CHECK (session.getUndoDescription() == "Move automation point");
+        stored = session.getMasterAutomation (Session::AutomationParameter::Pan);
+        CHECK (stored[0].timeSeconds == doctest::Approx (2.0));
+        CHECK (stored[0].value == doctest::Approx (-0.5f).epsilon (0.001));
+
+        REQUIRE (session.setAutomationPointCurve (masterTarget, 0, -0.25f, error));
+        CHECK (session.getUndoDescription() == "Curve shape");
+        REQUIRE (session.deleteAutomationPoint (masterTarget, 0, error));
+        CHECK (session.getUndoDescription() == "Delete automation point");
+        CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan).empty());
+    }
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("automation: lane point edits on a linked pair stay one curve (P2-1d)")
+{
+    auto dir = scratchDirectory ("automation-lane-pair");
+
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getNumAudioTracks() == 2);
+    REQUIRE (session.getLinkGroups().size() == 1);
+
+    juce::String error;
+
+    Session::AutomationCurveTarget trackTarget;
+    trackTarget.kind = Session::AutomationTargetKind::track;
+    trackTarget.index = 0;
+    trackTarget.parameter = Session::AutomationParameter::Volume;
+
+    Session::AutomationCurveTarget pairTarget;
+    pairTarget.kind = Session::AutomationTargetKind::pair;
+    pairTarget.index = 0;
+    pairTarget.parameter = Session::AutomationParameter::Volume;
+
+    // A pair member cannot be written through the track target (FR-AUT-1).
+    {
+        int memberIndex = -1;
+        CHECK_FALSE (session.addAutomationPoint (trackTarget, 0.5, -6.0f, 0.0f, memberIndex,
+                                                 error));
+        CHECK (error.contains ("linked pair"));
+        CHECK (memberIndex == -1);
+    }
+
+    // Pair target: ONE curve applied to both members; undo names per action.
+    int newIndex = -1;
+    REQUIRE (session.addAutomationPoint (pairTarget, 0.5, -6.0f, 0.0f, newIndex, error));
+    INFO (error.toStdString());
+    CHECK (newIndex == 0);
+    CHECK (session.getUndoDescription() == "Add automation point");
+
+    for (const int track : { 0, 1 })
+    {
+        const auto curve = session.getTrackAutomation (track, Session::AutomationParameter::Volume);
+        REQUIRE (curve.size() == 1);
+        CHECK (curve[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+    }
+
+    REQUIRE (session.addAutomationPoint (pairTarget, 1.5, 0.0f, 0.0f, newIndex, error));
+    CHECK (newIndex == 1);
+    REQUIRE (session.moveAutomationPoint (pairTarget, 0, 0.25, -9.0f, error));
+    CHECK (session.getUndoDescription() == "Move automation point");
+    REQUIRE (session.setAutomationPointCurve (pairTarget, 0, 0.25f, error));
+    CHECK (session.getUndoDescription() == "Curve shape");
+
+    const auto pairCurve = session.getPairAutomation (0, Session::AutomationParameter::Volume);
+    REQUIRE (pairCurve.size() == 2);
+    CHECK (pairCurve[0].timeSeconds == doctest::Approx (0.25));
+    CHECK (pairCurve[0].value == doctest::Approx (-9.0f).epsilon (0.01));
+    CHECK (pairCurve[0].curve == doctest::Approx (0.25f));
+
+    // ONE undo removes both members' curves; redo restores both.
+    REQUIRE (session.deleteAutomationPoint (pairTarget, 1, error));
+    CHECK (session.getUndoDescription() == "Delete automation point");
+    REQUIRE (session.deleteAutomationPoint (pairTarget, 0, error));
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).empty());
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume).empty());
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size() == 1);
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume).size() == 1);
+
+    REQUIRE (session.clearAutomationCurve (pairTarget, error));
+    CHECK (session.getUndoDescription() == "Clear automation curve");
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).empty());
+    CHECK (session.getTrackAutomation (1, Session::AutomationParameter::Volume).empty());
+
+    session.close();
+    dir.deleteRecursively();
+}
+
+TEST_CASE ("automation: write pass exposes its start time and lane curve points live (P2-1d)")
+{
+    AutomationPlayRig rig ("automation-lane-live");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    Session::AutomationCurveTarget target;
+    target.kind = Session::AutomationTargetKind::track;
+    target.index = track;
+    target.parameter = Session::AutomationParameter::Volume;
+
+    CHECK (session.getAutomationPassStartSeconds() < 0.0);
+
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (8);
+    REQUIRE (session.isPlaying());
+
+    CHECK (session.getAutomationPassStartSeconds() < 0.0);
+
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    INFO (error.toStdString());
+    const double passStart = session.getAutomationPassStartSeconds();
+    CHECK (passStart >= 0.0);
+    CHECK (passStart <= session.getPositionSeconds() + 0.05);
+
+    // The lane's point edits are refused while a write pass is open (the lane shows
+    // the lock status instead of sending the edit).
+    {
+        int laneIndex = -1;
+        CHECK_FALSE (session.addAutomationPoint (target, 0.1, -3.0f, 0.0f, laneIndex, error));
+        CHECK (error.contains ("write pass"));
+        CHECK (laneIndex == -1);
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                                Session::AutomationParameter::Volume,
+                                                -6.0f + (float) i, error));
+        rig.pump (2);
+    }
+
+    // The lane polls Session::getAutomationPoints while the pass is open; the
+    // engine's 10 Hz flush has already added points to the curve.
+    const auto livePoints = session.getAutomationPoints (target);
+    CHECK_FALSE (livePoints.empty());
+    for (const auto& p : livePoints)
+        CHECK (p.timeSeconds >= 0.0);
+
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getAutomationPassStartSeconds() < 0.0);
+
+    session.stop();
+    rig.pump (3);
+    CHECK(session.getAutomationPassStartSeconds() < 0.0);
     session.close();
 }

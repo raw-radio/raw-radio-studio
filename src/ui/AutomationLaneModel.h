@@ -1,0 +1,392 @@
+// raw-radio-studio — automation lane model (P2-1d; FR-AUT-5/6).
+//
+// Pure, GUI-free half of the automation lane: what the lane draws (target / active
+// parameter / mode / live state / orphan), the point-edit operations used by the
+// mouse handlers (add / move / delete / curve shape — clamping, neighbour gaps and
+// order preserved), the status readouts (`M:SS.s  -6.2 dB` / `L 35`) and the
+// persisted app-setting keys (`ui.automation*`, UX_AUTOMATION §1.4).
+//
+// The lane component (MainComponent) only paints cached state and maps gestures onto
+// these helpers; the actual edit is ONE Session call per action (Session::
+// addAutomationPoint / moveAutomationPoint / setAutomationPointCurve /
+// deleteAutomationPoint / clearAutomationCurve), so one action = one undo step.
+//
+// Unit-tested in tests/test_studio.cpp (also included by the integration test).
+
+#pragma once
+
+#include <juce_core/juce_core.h>
+
+#include "studio/AutomationModes.h"
+#include "ui/AutomationLaneLayout.h"
+#include "ui/AutomationSnap.h"
+#include "ui/UiText.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <vector>
+
+namespace rrs::autolane
+{
+    //==========================================================================
+    // App settings (juce::PropertiesFile, NOT the project — UX §1.4). Values are
+    // clamped on load: unknown param -> vol, unknown snap -> off.
+
+    inline constexpr const char* laneOpenSettingKey = "ui.automationLaneOpen";
+    inline constexpr const char* masterLaneOpenSettingKey = "ui.automationMasterLaneOpen";
+    inline constexpr const char* paramSettingKey = "ui.automationParam";
+    inline constexpr const char* masterParamSettingKey = "ui.automationMasterParam";
+
+    inline const char* paramSettingName (automation::Parameter parameter) noexcept
+    {
+        return parameter == automation::Parameter::Pan ? "pan" : "vol";
+    }
+
+    inline automation::Parameter paramFromSetting (const juce::String& text) noexcept
+    {
+        return text == "pan" ? automation::Parameter::Pan : automation::Parameter::Volume;
+    }
+
+    //==========================================================================
+    // Lane state model (what we draw / what is enabled)
+
+    struct LaneState
+    {
+        bool isMaster = false;
+        bool isPair = false;
+        int trackIndex = -1;          ///< selected track for the track lane (pair member)
+        int groupIndex = -1;          ///< link-group index for the pair lane
+        automation::Parameter parameter = automation::Parameter::Volume;
+        automation::Mode mode = automation::Mode::read;
+        bool modeEditable = true;     ///< false for a pair lane (pair mode is FR-MX-4)
+        bool recording = false;       ///< live write on this lane's parameter
+        bool writeActive = false;     ///< any write pass is open (Session)
+        bool playing = false;
+        bool busy = false;            ///< offline render lock
+        bool parameterAvailable = true;   ///< false = orphan state (curve ignored)
+        bool hasPoints = false;
+        double playheadSeconds = 0.0;
+        double passStartSeconds = -1.0;
+    };
+
+    /** The lane is interactive when no render owns the Edit and its parameter exists. */
+    inline bool laneControlsEnabled (const LaneState& state) noexcept
+    {
+        return ! state.busy && state.parameterAvailable;
+    }
+
+    inline bool laneCloseEnabled (const LaneState& state) noexcept
+    {
+        return ! state.busy;
+    }
+
+    /** Parameter switch / mode selector are disabled while the lane is recording
+        (or a write pass is open) — UX §2.2 / §2.4(C). */
+    inline bool laneParameterEnabled (const LaneState& state) noexcept
+    {
+        return laneControlsEnabled (state) && ! state.recording && ! state.writeActive;
+    }
+
+    inline bool laneModeEnabled (const LaneState& state) noexcept
+    {
+        return laneParameterEnabled (state) && state.modeEditable;
+    }
+
+    /** Snap is available during a recording pass too (only busy/orphan disable it). */
+    inline bool laneSnapEnabled (const LaneState& state) noexcept
+    {
+        return laneControlsEnabled (state);
+    }
+
+    /** Point edits are ignored while recording this parameter or while any write
+        pass is open (status: lock hint; the Session refuses point edits then too). */
+    inline bool laneCurveEditable (const LaneState& state) noexcept
+    {
+        return laneControlsEnabled (state) && ! state.recording && ! state.writeActive;
+    }
+
+    inline bool laneEmpty (const LaneState& state) noexcept
+    {
+        return state.parameterAvailable && ! state.hasPoints && ! state.busy;
+    }
+
+    inline TextKey modeTextKey (automation::Mode mode) noexcept
+    {
+        switch (mode)
+        {
+            case automation::Mode::read:  return TextKey::Auto_ModeRead;
+            case automation::Mode::touch: return TextKey::Auto_ModeTouch;
+            case automation::Mode::latch: return TextKey::Auto_ModeLatch;
+            case automation::Mode::write: return TextKey::Auto_ModeWrite;
+        }
+
+        return TextKey::Auto_ModeRead;
+    }
+
+    inline TextKey snapTextKey (autosnap::Grid grid) noexcept
+    {
+        switch (grid)
+        {
+            case autosnap::Grid::off:     return TextKey::Auto_SnapOff;
+            case autosnap::Grid::tenth:   return TextKey::Auto_Snap01;
+            case autosnap::Grid::quarter: return TextKey::Auto_Snap025;
+            case autosnap::Grid::second:  return TextKey::Auto_Snap1;
+        }
+
+        return TextKey::Auto_SnapOff;
+    }
+
+    inline TextKey paramChipTextKey (bool isMaster, bool isPair,
+                                     automation::Parameter parameter) noexcept
+    {
+        if (isMaster)
+            return parameter == automation::Parameter::Volume ? TextKey::Auto_ParamMasterVolume
+                                                              : TextKey::Auto_ParamMasterPan;
+
+        if (isPair)
+            return parameter == automation::Parameter::Volume ? TextKey::Auto_ParamPairVolume
+                                                              : TextKey::Auto_ParamPairPan;
+
+        return parameter == automation::Parameter::Volume ? TextKey::Auto_ParamVolume
+                                                          : TextKey::Auto_ParamPan;
+    }
+
+    //==========================================================================
+    // Point editing (pure; the lane commits the result through ONE Session call)
+
+    /** Lane edit clamp of a value: volume [-60 dB .. +6 dB] (the fader law bottom is
+        the mute detent), pan -1..+1; curve -1..+1; time [0, maxTimeSeconds]. */
+    inline float clampEditValue (automation::Parameter parameter, float value) noexcept
+    {
+        if (std::isnan (value))
+            return 0.0f;
+
+        if (parameter == automation::Parameter::Volume)
+            return juce::jlimit (automation::minVolumeDb, laneMaxVolumeDb, value);
+
+        return juce::jlimit (automation::minPan, automation::maxPan, value);
+    }
+
+    inline automation::Point sanitizePoint (automation::Parameter parameter, double timeSeconds,
+                                            float value, float curve,
+                                            double maxTimeSeconds) noexcept
+    {
+        automation::Point point;
+        point.timeSeconds = std::isfinite (timeSeconds)
+                                ? juce::jlimit (0.0, juce::jmax (0.0, maxTimeSeconds), timeSeconds)
+                                : 0.0;
+        point.value = clampEditValue (parameter, value);
+        point.curve = automation::clampCurve (curve);
+        return point;
+    }
+
+    /** Nearest existing point within `minGapSeconds` of `timeSeconds` (ties: smaller
+        index), or -1. Used when adding: an existing point is selected instead. */
+    inline int pointIndexNearTime (const std::vector<automation::Point>& points,
+                                   double timeSeconds, double minGapSeconds) noexcept
+    {
+        int best = -1;
+        double bestDistance = 0.0;
+        const auto gap = juce::jmax (0.0, minGapSeconds);
+
+        for (int i = 0; i < (int) points.size(); ++i)
+        {
+            const auto distance = std::abs (points[(size_t) i].timeSeconds - timeSeconds);
+
+            if (distance > gap)
+                continue;
+
+            if (best < 0 || distance < bestDistance)
+            {
+                best = i;
+                bestDistance = distance;
+            }
+        }
+
+        return best;
+    }
+
+    struct AddPointResult
+    {
+        int index = -1;      ///< existing point index, or the new point's index
+        bool added = false;
+    };
+
+    /** Adds a point (time already snapped by the caller), clamped and inserted in
+        time order (after any equal-time point, like the engine's `addPoint`). If a
+        point already exists within `minGapSeconds` (<= 2 screen px), that point is
+        selected instead — no duplicate is created. */
+    inline AddPointResult addPoint (automation::Parameter parameter,
+                                    std::vector<automation::Point>& points,
+                                    double timeSeconds, float value,
+                                    double maxTimeSeconds, double minGapSeconds) noexcept
+    {
+        const auto near = pointIndexNearTime (points, timeSeconds, minGapSeconds);
+
+        if (near >= 0)
+            return { near, false };
+
+        const auto point = sanitizePoint (parameter, timeSeconds, value, 0.0f, maxTimeSeconds);
+
+        auto insertion = points.begin();
+
+        while (insertion != points.end() && insertion->timeSeconds <= point.timeSeconds)
+            ++insertion;
+
+        const auto index = (int) (insertion - points.begin());
+        points.insert (insertion, point);
+        return { index, true };
+    }
+
+    /** Moves an existing point: time clamped to [0, maxTime] AND between its
+        neighbours with `minGapSeconds` (order never changes; when the neighbours are
+        closer than two gaps the time stays and only the value changes); value clamped
+        to the lane edit range; curve untouched. */
+    inline bool movePoint (automation::Parameter parameter,
+                           std::vector<automation::Point>& points, int index,
+                           double timeSeconds, float value, double maxTimeSeconds,
+                           double minGapSeconds) noexcept
+    {
+        if (index < 0 || index >= (int) points.size())
+            return false;
+
+        auto& point = points[(size_t) index];
+        const auto gap = juce::jmax (0.0, minGapSeconds);
+        const auto maxTime = juce::jmax (0.0, maxTimeSeconds);
+        double newTime = std::isfinite (timeSeconds)
+                             ? juce::jlimit (0.0, maxTime, timeSeconds)
+                             : point.timeSeconds;
+        const auto low = index > 0
+                             ? points[(size_t) (index - 1)].timeSeconds + gap
+                             : 0.0;
+        const auto high = index + 1 < (int) points.size()
+                              ? points[(size_t) (index + 1)].timeSeconds - gap
+                              : maxTime;
+
+        if (low <= high)
+            newTime = juce::jlimit (low, high, newTime);
+        else
+            newTime = point.timeSeconds;
+
+        point.timeSeconds = newTime;
+        point.value = clampEditValue (parameter, value);
+        return true;
+    }
+
+    inline bool deletePoint (std::vector<automation::Point>& points, int index) noexcept
+    {
+        if (index < 0 || index >= (int) points.size())
+            return false;
+
+        points.erase (points.begin() + index);
+        return true;
+    }
+
+    inline bool setPointCurve (std::vector<automation::Point>& points, int index,
+                               float curve) noexcept
+    {
+        if (index < 0 || index >= (int) points.size())
+            return false;
+
+        const auto clamped = automation::clampCurve (curve);
+
+        if (points[(size_t) index].curve == clamped)
+            return false;
+
+        points[(size_t) index].curve = clamped;
+        return true;
+    }
+
+    inline void clearPoints (std::vector<automation::Point>& points) noexcept
+    {
+        points.clear();
+    }
+
+    /** Curve shape from a vertical handle drag: 50 px = 1.0 unit, clamped to -1..+1.
+        The direction is chosen so the drawn handle follows the pointer (a rising
+        segment's handle moves down for positive curve in the engine's bezier, so
+        "drag up" may mean "decrease" there). */
+    inline float curveForHandleDrag (automation::Parameter parameter,
+                                     const std::vector<automation::Point>& points, int index,
+                                     float startCurve, double dragUpPixels,
+                                     juce::Rectangle<int> curveBand) noexcept
+    {
+        if (index < 0 || index + 1 >= (int) points.size())
+            return automation::clampCurve (startCurve);
+
+        const auto& p1 = points[(size_t) index];
+        const auto& p2 = points[(size_t) (index + 1)];
+        const auto handleYFor = [&] (float curve)
+        {
+            const auto handle = autocurve::shapeHandleFor (parameter, p1.timeSeconds, p1.value,
+                                                           p2.timeSeconds, p2.value, curve);
+            return handle.valid ? (double) yForValue (parameter, handle.value, curveBand) : 0.0;
+        };
+
+        const auto y0 = handleYFor (startCurve);
+        const auto yUp = handleYFor (juce::jlimit (automation::minCurve, automation::maxCurve,
+                                                   startCurve + 0.05f));
+        const auto direction = (yUp <= y0) ? 1.0 : -1.0;
+        const auto delta = direction * dragUpPixels / shapeHandlePixelsPerUnit;
+        return automation::clampCurve (startCurve + (float) delta);
+    }
+
+    //==========================================================================
+    // Readouts / formatting
+
+    /** `M:SS.s` — same format as the FX window's clip time (`fxwin::formatClipTime`). */
+    inline juce::String formatPointTime (double seconds)
+    {
+        if (! std::isfinite (seconds) || seconds < 0.0)
+            seconds = 0.0;
+
+        const auto totalTenths = (juce::int64) std::llround (seconds * 10.0);
+        const auto minutes = totalTenths / 600;
+        const auto secs = (totalTenths / 10) % 60;
+        const auto tenths = totalTenths % 10;
+
+        return juce::String::formatted ("%lld:%02lld.%lld", (long long) minutes,
+                                        (long long) secs, (long long) tenths);
+    }
+
+    /** `-6.2 dB`, `+3.0 dB`, `-inf` (the fader floor reads as the mute detent). */
+    inline juce::String formatVolumeValue (float db)
+    {
+        if (! std::isfinite (db) || fader::level.isSilentDb (db))
+            return "-inf";
+
+        auto text = juce::String (db, 1);
+
+        if (db > 0.0f && ! text.startsWith ("+"))
+            text = "+" + text;
+
+        return text + " dB";
+    }
+
+    /** `L 35`, `C`, `R 40` (percent of the pan travel). */
+    inline juce::String formatPanValue (float pan)
+    {
+        const auto clamped = juce::jlimit (automation::minPan, automation::maxPan,
+                                           std::isfinite (pan) ? pan : 0.0f);
+        const auto percent = (int) std::lround (std::abs (clamped) * 100.0f);
+
+        if (percent <= 0)
+            return "C";
+
+        return juce::String (clamped < 0.0f ? "L" : "R") + " " + juce::String (percent);
+    }
+
+    inline juce::String formatPointValue (automation::Parameter parameter, float value)
+    {
+        return parameter == automation::Parameter::Volume ? formatVolumeValue (value)
+                                                          : formatPanValue (value);
+    }
+
+    /** `Auto_PointReadout` body: `{time}  {value}` (UX §3.1). */
+    inline juce::String pointReadout (automation::Parameter parameter, double timeSeconds,
+                                      float value)
+    {
+        return formatPointTime (timeSeconds) + "  " + formatPointValue (parameter, value);
+    }
+}
