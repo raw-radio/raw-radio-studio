@@ -186,11 +186,28 @@ service (finished recordings are uploaded by hand, outside the app).
 > `add_test=12`. **P2-1 (1a+1b+1c+1d) is in `main`.** **Dmg/install DONE (devops, 2026-12-21):** build `f52f156` — dmg `3335bcd6…`
 > (15 024 934 B, mtime 2026-12-21 18:37:34 MSK, verify VALID), binary `51fd6e04…` (32 420 704 B,
 > `--version` 0.1.3, GUI not launched) — **installed — awaiting owner acceptance**; rollback
-> `…20261221T151534Z/` = prior `5bec73a`. Next: **P2-1e**
-> (extra tests / verification / acceptance of P2 — manual checklist `MANUAL_TEST_P2.md`) →
-> **P2-2** plugin parameters later. Spec 1.24.0 (delivery note), `EPIC9_GAPS.md` §5.4z–§5.4z4,
-> `HANDOFF_MIX_MASTERING.md` §7.17–§7.20; UX spec `docs/UX_AUTOMATION.md`, checklist
-> `docs/MANUAL_TEST_P2.md` (1a–1d delivered; acceptance after the new build is installed).
+> `…20261221T151534Z/` = prior `5bec73a`. **P2-2a plugin parameter automation core — delivered
+> in `main` (merge `a666dee`, 2026-12-21)** (branch `feat/p2-2a-plugin-automation-core` from
+> `main` `becd934`: `0ee88b9` core + test fixes `dcb3063`/`2b07f75` — UAF in test only; review
+> **`approve with comments`** on `0ee88b9`, no blockers/majors; gate 2 on `2b07f75`: Release
+> **12/12** `375.97 s`, ASan **12/12** `434.23 s`; ASan on `0ee88b9`/`dcb3063` failed on the test
+> UAF): FR-AUT-8 phase 2 core — `PluginParameterMap.h` (normalized ↔ native via
+> `NormalisableRange`, `validatePoints`, max 10 000 points), listing builtin/external effect
+> parameters on tracks (incl. return/bus) and master
+> (`getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters`; protected
+> `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter`, instruments and clip
+> plugins excluded), `get/set/clearPluginParameterAutomation` (normalized 0..1; `persist=false`;
+> `bypass=false`; `updateToFollowCurve`; `restartPlayback`; save), point CRUD via plugin-kind
+> `AutomationCurveTarget`, static guards (`setPluginParameterValue`,
+> `ExternalPluginParameterUndoAction`), render ≥ 1 dB RMS (~8.5/8.5/9.54 dB), state+curve/reopen.
+> Scope v1: effects on tracks/bus/master; **clip plugins and instruments are out**; write-on-move
+> (**2b**), recipe v5 (**2c**), UI lane picker / FX ParamRow (**2d**) are next. Facts: unit 243 /
+> 183 904, `automation:*` 29/29 (1 450), regression 100/100 (4 846), Mac fast-set 3/3, `--i18n`
+> OK, `add_test=12`. Installed build `f52f156` is unchanged — awaiting owner acceptance; a new
+> dmg is built after 2b–2d / by decision. Spec 1.25.0 (delivery note), `EPIC9_GAPS.md`
+> §5.4z–§5.4z5, `HANDOFF_MIX_MASTERING.md` §7.17–§7.21; UX spec `docs/UX_AUTOMATION.md`,
+> checklist `docs/MANUAL_TEST_P2.md` (1a–1d delivered; 2a core delivered; 2b/2c/2d pending;
+> acceptance on the installed `f52f156`).
 > Owner acceptance of the installed build `f52f156` is still pending
 > (`MANUAL_TEST_CONCERT_PREP.md` §3a + base, `MANUAL_TEST_C4.md` §3a,
 > `MANUAL_TEST_P1.md`/`MANUAL_TEST_C3.md`, `MANUAL_TEST_I18N.md`, `MANUAL_TEST_FX_WINDOWS.md`).
@@ -349,10 +366,12 @@ service (finished recordings are uploaded by hand, outside the app).
 - **P2-1 (automation core, recipe v4, modes/write-on-move, lane UI) is delivered in `main` and
   installed in `f52f156` (devops 2026-12-21; dmg `3335bcd6…` 15 024 934 B, binary `51fd6e04…`
   32 420 704 B, `--version` 0.1.3; installed — awaiting owner acceptance; rollback `5bec73a`).
-  **Still open:** slide automation covers fader/pan only — **plugin parameters are not automatable**
-  (FR-AUT-8 / P2-2); linked-pair live write/pair mode and the pair strip are follow-ups (FR-MX-4);
-  `AUTO` threshold 16–23 px may clip text / strips < 54 px hide the badge; GUI visuals/status after
-  drag/undo are manual-check items.
+  **P2-2a plugin-parameter automation core** is **delivered in `main`** (merge `a666dee`) — not in
+  the installed build `f52f156`; **still open:** plugin-parameter
+  write-on-move (**2b**), recipe v5 (**2c**), UI lane picker / FX ParamRow (**2d**); clip plugins
+  and instruments are out of v1; linked-pair live write/pair mode and the pair strip are follow-ups
+  (FR-MX-4); `AUTO` threshold 16–23 px may clip text / strips < 54 px hide the badge; GUI
+  visuals/status after drag/undo are manual-check items.
 - **Monitoring is manual and headphones-only by design.** Soft monitoring is off by default and is
   never enabled automatically; it is refused while any input trim is above 0 dB, an in = out device
   shows an acoustic-loop warning, and the studio output is protected by the master-plugin limiter

@@ -2854,6 +2854,49 @@ duplicated logic in `planPlugin`; all documented here.
   code); [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[1d]` / §3c (manual acceptance after the new
   build is installed).
 
+### 5.4z5 P2-2a plugin parameter automation core — **delivered (FR-AUT-8 phase 2; merge `a666dee`, 2026-12-21)**
+
+> **Status (2026-12-21): delivered in `main`.** Branch `feat/p2-2a-plugin-automation-core` from
+> `main` `becd934` — commit `0ee88b9` (`feat(studio): plugin parameter automation core (P2-2a,
+> FR-AUT-8)`) + test fixes `dcb3063` / `2b07f75` (UAF in a test only — parameter pointers reset
+> before the first `session.close()`; not production code) → **merged `a666dee`** (`merge: P2-2a
+> plugin parameter automation core`; `--no-ff --signoff`). Review **`approve with comments`** on
+> `0ee88b9` (no blockers/majors; minor follow-ups below). **Gate 2 on `2b07f75`:** Release
+> **12/12** `375.97 s`, ASan **12/12** `434.23 s` (ASan runs of `0ee88b9`/`dcb3063` failed on the
+> test UAF — not production code). **Local facts:** unit **243 / 183 904**, integration
+> `automation:*` **29/29 (1 450)**, regression **100/100 (4 846)**, Mac fast-set 3/3,
+> `check_ui_ascii --i18n` OK, `add_test = 12`. **Installed build `f52f156` (`51fd6e04…`/dmg
+> `3335bcd6…`) is unchanged — awaiting owner acceptance; a new dmg is built after 2b–2d / by
+> decision.** **Next:** **P2-2b** write-on-move plugin parameters → **P2-2c** recipe v5 → **P2-2d**
+> UI lane picker / FX ParamRow.
+
+- **`src/studio/PluginParameterMap.h`:** normalized ↔ native through `NormalisableRange`;
+  `validatePoints` (finite, time ≥ 0, ranges, family wording matching `automation::validatePoints`);
+  **max 10 000 points**.
+- **Session API:** `PluginParameterTarget` / `PluginParameterInfo`; listing builtin and external
+  effect parameters on tracks (incl. return/bus) and the master —
+  `getTrackPluginAutomatableParameters` / `getMasterPluginAutomatableParameters` (inactive and
+  duplicate plugins skipped; protected `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/
+  `rrsLoudnessMeter` and instruments / clip plugins excluded); `get/set/clearPluginParameterAutomation`
+  (normalized 0..1; one undo `Plugin parameter automation` / `Clear plugin parameter automation`;
+  `persist=false`; `bypass=false`; `updateToFollowCurve`; `restartPlayback`; save); point CRUD
+  through the plugin kind of `AutomationCurveTarget` (same undo names); static guards for
+  builtin/master/generic `setPluginParameterValue` + `ExternalPluginParameterUndoAction`.
+- **Modes:** a track plugin shares `Track::automationMode` with volume/pan; a master plugin curve/
+  read/recipe works **without write/mode** (**P2-2b**). Orphan tests (missing paramID / removed
+  plugin / clip-plugin ghost). EN errors: `No such plugin parameter.`, clip/instrument/protected
+  not supported.
+- **Render/state:** render with builtin/external/master plugin curves differs ≥ 1 dB RMS (measured
+  ~8.5/8.5/9.54 dB); state + curve / reopen / relocation.
+- **Scope v1:** effects on tracks / bus / master; **clip plugins and instruments are out of v1**;
+  write-on-move (**P2-2b**), recipe v5 (**P2-2c**), UI lane picker / FX ParamRow (**P2-2d**) —
+  following sub-packages.
+- **Open follow-ups (review, not blockers):** no-op set/clear of an empty curve still creates
+  undo/save; ε-comparison in the static setter; case/trim identity for external plugins; checking
+  the result of `ExternalPluginParameterUndoAction::perform`; nit active/converter for the 2b lane.
+- **Docs/checklist** — [`UX_AUTOMATION.md`](UX_AUTOMATION.md) (2a core delivered; UI/write/recipe
+  pending); [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) `[2-2a]` / `[2-2b/c/d]`.
+
 ### 5.5 R5 — automation (fader + pan)
 
 > **Contract (spec 1.11.0):** [`STUDIO_SPEC.md` §3.12](STUDIO_SPEC.md#312-automation--fader-and-pan-stage-r5-planned)
@@ -2873,7 +2916,11 @@ duplicated logic in `planPlugin`; all documented here.
 > ASan 12/12 `421.95 s`; unit 233 / 84 450; `automation:*` 20/20 (737)) — see §5.4z3; **P2-1 (1a+1b+1c+1d) is in
 > `main`**: P2-1d lane UI is delivered (merge `f52f156`; `ef80e71` + fix `553e40c`; review
 > `approve with comments` on `553e40c`; gate 2 on `553e40c` Release 12/12 `370.91 s` + ASan 12/12
-> `427.92 s`; unit 241 / 183 835; `automation:*` 24/24 (1006)) — see §5.4z4.** Decomposition:
+> `427.92 s`; unit 241 / 183 835; `automation:*` 24/24 (1006)) — see §5.4z4; P2-2a plugin
+> parameter automation core is delivered (merge `a666dee`; `0ee88b9` + test fixes
+> `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release
+> 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1 450),
+> regression 100/100 (4 846)) — see §5.4z5.** Decomposition:
 > **1a** core API/model (delivered) → **1c** recipe v4 (delivered) → **1b** modes/write-on-move
 > (delivered) → **1d** lane UI + `Auto_*` keys (delivered) → **1e** verification/acceptance;
 > **P2-2** plugin parameters — phase 2.
@@ -2894,6 +2941,7 @@ duplicated logic in `planPlugin`; all documented here.
 | R5-4 — persistence, tests, docs | FR-MM-6, **FR-AUT-7** | **delivered (partial) — merge `f95bbd2`** (1a): curves round-trip across save/open/relocation, orphan scan warns (`warning: ignored orphan automation curve for missing parameter '<paramID>'`, never fatal); UI `Auto_OrphanIgnored` and final acceptance — **P2-1d/1e** |
 | R5-5 — recipe v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair by `pairId`) | FR-MM-6, **FR-AUT-1/7** | **delivered — merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; review `approve with comments`; gate 2 on `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`), §5.4z2: v4 fields/capture/apply/conflicts, duplicates rejected (`automation[]` tightening for v1–v3), cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472); dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
 | R5-6 — lane UI + `Auto_*` keys (P2-1d) | FR-MM-6, **FR-AUT-6** | **delivered — merge `f52f156`** (`feat/p2-1d-lane-ui`: `ef80e71` + fix `553e40c`; gate 2 on `553e40c` 12/12), §5.4z4; **P2-1 (1a–1d) закрыт**; далее **1e** verification/acceptance → P2-2; dmg/install DONE (devops, 2026-12-21: f52f156, dmg `3335bcd6…`, бинарь `51fd6e04…`, awaiting owner acceptance) |
+| R5-7 — plugin parameter automation core (P2-2a) | FR-MM-6, **FR-AUT-8** | **delivered — merge `a666dee`** (`feat/p2-2a-plugin-automation-core`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`), §5.4z5: `PluginParameterMap.h`, listing builtin/external on tracks/master, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan/render/reopen; scope v1 — effects on tracks/bus/master (clip plugins/instruments out); next **2b** write-on-move → **2c** recipe v5 → **2d** UI lane picker/FX ParamRow; install new build — after 2b–2d / by decision |
 
 ### 5.6 R6 — mastering, A/B, delivery
 

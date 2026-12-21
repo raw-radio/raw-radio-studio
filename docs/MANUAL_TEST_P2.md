@@ -20,6 +20,8 @@
 | **P2-1c** | рецепт v4 (`panAutomation[]`, `masterAutomation`, `pairAutomation[]`, pair по `pairId`); дубли запрещены; capture пары — один раз; cheap P2-1a fixes | **доставлено merge `08f37c4`** (ветка `feat/p2-1c-recipe-v4` от `main` `f7e73a7`: `85f0e63`; ревью `approve with comments`; гейт 2 на `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472)); входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) — install нового dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance |
 | **P2-1b** | режимы `read/touch/latch/write` (per-track) + write-on-move + `WR`, пасс = одна транзакция `Automation pass`, punch-out, read-trim/offset-жесты, `isRecording` guard, pair refusal, 4 ключа `Auto_*` | **доставлено merge `1fdc21e`** (ветка `feat/p2-1b-modes-write` от `main` `03f9712`: `110f773` + фикс `5e77759`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`; unit 233 / 84 450, `automation:*` 20/20 (737)); live-область/селекторы в лейне — 1d; входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) |
 | **P2-1d** | лейн UI: 64 px + master-лейн, заголовок (Vol/Pan, режимы, snap, `×`), точки/Bézier/Linear/Clear, live-пасс `WR`, orphan hint, `AUTO`/`WR`-бейджи, `EditActionLock` `"automation"` 6→7, 39 ключей `Auto_*`, point API, pair-лейн (без режима/live — FR-MX-4); fix `553e40c` M1/M2 | **доставлено merge `f52f156`** (ветка `feat/p2-1d-lane-ui` от `main` `689e42c`: `ef80e71` + фикс `553e40c`; дельта-ревью `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12 `427.92 s`); **P2-1 (1a–1d) в `main`**; входит в установленную сборку `f52f156` (`51fd6e04…`/dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance) — dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance; **приёмка — после установки новой сборки** |
+| **P2-2a** | plugin parameter automation core (FR-AUT-8 фаза 2): `PluginParameterMap.h`, listing builtin/external эффектов на треках/bus/мастере, `get/set/clearPluginParameterAutomation`, plugin-kind point CRUD, static guards, orphan, render ≥ 1 дБ | **доставлено merge `a666dee`** (ветка `feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846)); в установленную `f52f156` не входит |
+| **P2-2b/c/d** | write-on-move plugin-параметров (2b); рецепт v5 (2c); UI lane picker / FX ParamRow (2d) | **pending** (после 2a; порядок 2c → 2b → 2d → 2e) |
 | **P2-1e** | верификация/приёмка: рендер ≥ 1 дБ RMS (часть уже в 1a-тестах), reopen/relocation, orphan, master mute, прохождение чек-листа | **pending** (добор тестов/верификация; **приёмка — на установленной сборке `f52f156`** — бинарь `51fd6e04…`, dmg `3335bcd6…`, devops 2026-12-21, installed — awaiting owner acceptance; владелец ещё не принимал) |
 
 Пункты чек-листа помечены пакетом `[1a]`/`[1b]`/`[1c]`/`[1d]` **по исходной разбивке UX-спеки**
@@ -460,6 +462,39 @@ comments`; гейт 2 на `85f0e63`: Release 12/12 `363.30 s` + ASan 12/12 `415
       unknown pair всё равно save; `pairAutomation` до фильтрации cue-return; стиль
       `MixRecipeApply.h`; устаревшие комментарии «v1/v2 recipe» в `MixRecipe.h`.
 
+## 4b. P2-2a: plugin parameter automation core — **доставлено merge `a666dee`**
+
+**Статус:** **доставлено merge `a666dee`** (`merge: P2-2a plugin parameter automation core`; ветка
+`feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` core + test fixes
+`dcb3063`/`2b07f75` — UAF только в тесте, не прод-код; ревью `approve with comments` на
+`0ee88b9`; гейт 2 на `2b07f75`: Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; ASan на
+`0ee88b9`/`dcb3063` падали на UAF в тесте — не прод-код). **В установленную сборку `f52f156` не
+входит** — новая dmg после 2b–2d/решения. **Scope v1:** эффекты на треках/bus/мастере; **clip-
+плагины и инструменты вне v1**; write-on-move (2b), рецепт v5 (2c), UI lane picker/FX ParamRow
+(2d) — pending.
+
+- [ ] `[2-2a]` **API/автотесты (ветка, доставлено `a666dee`):** unit **243 / 183 904**;
+      integration `automation:*` **29/29 (1 450)**, регресс **100/100 (4 846)**; Mac fast-set 3/3,
+      `--i18n` OK, `add_test = 12`. Покрыто: `PluginParameterMap.h` (normalized↔native через
+      `NormalisableRange`, `validatePoints`, лимит 10 000 точек); listing
+      `getTrackPluginAutomatableParameters`/`getMasterPluginAutomatableParameters` (builtin и
+      external эффекты на треках вкл. return/bus и мастере; inactive/дубли пропускаются;
+      защищённые `VolumeAndPan`/`LevelMeter`/`rrsMonitorLimiter`/`rrsLoudnessMeter`, инструменты
+      и clip-плагины исключены); `get/set/clearPluginParameterAutomation` (normalized 0..1; одна
+      undo `Plugin parameter automation`/`Clear plugin parameter automation`; `persist=false`;
+      `bypass=false`; `updateToFollowCurve`; `restartPlayback`; save); point CRUD через plugin-kind
+      `AutomationCurveTarget`; static guards builtin/master/generic `setPluginParameterValue` +
+      `ExternalPluginParameterUndoAction`; трек-плагин делит `Track::automationMode` с volume/pan,
+      master-плагин — кривые/read/recipe без write/режима (2b); orphan-тесты (paramID исчез,
+      плагин удалён, clip-plugin ghost); EN-ошибки (`No such plugin parameter.`, clip/instrument/
+      protected not supported); render builtin/external/master ≥ 1 дБ RMS (факт ~8.5/8.5/9.54 dB);
+      state+curve/reopen/relocation.
+- [ ] `[2-2a]` **Follow-ups (ревью, не блокеры):** no-op set/clear пустой кривой даёт undo/save;
+      ε-сравнение в static setter; case/trim identity для external-плагинов; проверка результата
+      `ExternalPluginParameterUndoAction::perform`; nit active/конвертер лейна для 2b.
+- [ ] `[2-2b/c/d]` **Pending:** write-on-move plugin-параметров (2b), рецепт v5 (2c), UI lane
+      picker / FX ParamRow (2d), 2e верификация/приёмка — не выполнять до реализации.
+
 ## 5. P2-1d: рендер с автоматизацией
 
 - [ ] `[1d]` **Рендер ≥ 1 дБ RMS:** на копии сессии с треком (например, `mic`) создайте
@@ -520,6 +555,12 @@ and master curves change the render (measured >= 1 dB RMS)`; Mac fast-set 3/3, `
 --i18n` OK, `add_test = 12`. **Gate 2 on `b8fd611`:** Release **12/12** (`361.49 s`), ASan **12/12** (`413.34 s`)
 on 105 (gate on `8e5cad0` before the fix: Release 12/12 `359.71 s` + ASan 12/12 `410.05 s` — not
 canonical).
+
+**Факт P2-2a (`0ee88b9` + test fixes `dcb3063`/`2b07f75`, ветка `feat/p2-2a-plugin-automation-core`,
+доставлено `a666dee`; автор `[прогон]`):** unit **243 / 183 904**; integration `automation:*`
+**29/29 (1 450)**, регресс **100/100 (4 846)**; Mac fast-set 3/3, `--i18n` OK, `add_test = 12`.
+Гейт 2 на `2b07f75`: Release 12/12 (`375.97 s`), ASan 12/12 (`434.23 s`); ASan на
+`0ee88b9`/`dcb3063` падали на UAF в тесте — не прод-код.
 
 **Факт P2-1d (`ef80e71` + фикс `553e40c`, ветка `feat/p2-1d-lane-ui`, доставлено `f52f156`; автор `[прогон]`):** unit
 **241 / 183 835** (+8 кейсов: pure layout/snap/hit/mapping/scroll/snap/pair/keys/i18n budgets/

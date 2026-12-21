@@ -857,6 +857,27 @@ applies after the take stops»). **Маршрутизация канала пр�
 >   `UiTranslationsRu.cpp`. Ручная проверка — `MANUAL_TEST_P2.md` `[1d]`, UX-спека — `UX_AUTOMATION.md`.
 > Подробности — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
 
+> **Автоматизация параметров плагинов — ядро P2-2a доставлено в `main` (merge `a666dee`,
+> 2026-12-21; ветка `feat/p2-2a-plugin-automation-core` от `main` `becd934`: `0ee88b9` + test
+> fixes `dcb3063`/`2b07f75`; ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75`:
+> Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; в установленную сборку `f52f156` пока не
+> входит — новая dmg после 2b–2d/решения).** Через Session API (`PluginParameterTarget`,
+> `get/set/clearPluginParameterAutomation`, plugin-kind `AutomationCurveTarget`) доступны кривые
+> **параметров плагинов-эффектов** (builtin и external) на треках (вкл. return/bus) и мастере:
+> `getTrackPluginAutomatableParameters` / `getMasterPluginAutomatableParameters` перечисляют
+> параметры (inactive/дубли пропускаются; защищённые `VolumeAndPan`/`LevelMeter`/
+> `rrsMonitorLimiter`/`rrsLoudnessMeter`, инструменты и clip-плагины исключены); значения
+> normalized 0..1 (`PluginParameterMap.h` — normalized↔native через `NormalisableRange`,
+> `validatePoints`, лимит 10 000 точек); одна undo `Plugin parameter automation` / `Clear plugin
+> parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`,
+> save; point CRUD через `AutomationCurveTarget` (plugin-kind); static setters
+> (`setPluginParameterValue`/`ExternalPluginParameterUndoAction`) не двигают кривую. Трек-плагин
+> делит `Track::automationMode` с volume/pan; master-плагин — кривые/read/recipe без
+> write/режима. **Scope v1:** эффекты на треках/bus/мастере; **clip-плагины и инструменты вне
+> v1**; **write-on-move plugin-параметров (2b), рецепт v5 (2c), UI lane picker/FX ParamRow (2d)
+> — pending**. Детали — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z5,
+> `MANUAL_TEST_P2.md` `[2-2a]`.
+
 > **Правило read-only (жёсткое).** Студия **никогда** не пишет в `record.json`,
 > `audiofiles/`, `raw/`, `session.json`, `mix/`, `master/`, `delivery/` и `report/` —
 > сессия записи и проект `cm` остаются нетронутыми. Всё состояние сведения живёт только в

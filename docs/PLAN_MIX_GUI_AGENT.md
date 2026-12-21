@@ -433,11 +433,20 @@ ASan 11/12 — флейк `playback_selftest`, на `553e40c` прошёл — �
 `AutomationSnap.h`/`AutomationLaneModel.h`, Session point API, лейн в `MainComponent` (64 px,
 master-лейн, точки/Bézier, режимы, snap, live-пасс `WR`, orphan, `EditActionLock` `"automation"`,
 guard `isRecording()`, pair-лейн через pair API без режима/live), `AUTO`/`WR` бейджи, 39 ключей
-`Auto_*`; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702). **P2-1 (1a–1d) в `main`**. Далее P2: **1e**
-приёмка (`MANUAL_TEST_P2.md`) → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance (факты отдельным
-docs-коммитом; `5bec73a` не менялась, приёмка pending); затем P4 → **P5** (стерео-спред/ширина + внешние/свои плагины, backlog; §5.5) → P0.5b →
-R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компактный handoff —
-`HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `5bec73a` — всё ещё pending.
+`Auto_*`; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702). **P2-1 (1a–1d) в `main`**. **2026-12-21 — P2-2a plugin parameter automation core доставлено merge `a666dee`** (ветка
+`feat/p2-2a-plugin-automation-core` от `becd934`: `0ee88b9` + test fixes `dcb3063`/`2b07f75`;
+ревью `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` Release 12/12 `375.97 s` + ASan
+12/12 `434.23 s`; ASan на `0ee88b9`/`dcb3063` — UAF в тесте, не прод-код): `PluginParameterMap.h`
+(normalized↔native, `validatePoints`, 10k), listing builtin/external эффектов на треках/bus/мастере,
+`get/set/clearPluginParameterAutomation` (normalized 0..1), plugin-kind point CRUD, static guards,
+orphan, render ≥ 1 дБ (~8.5/8.5/9.54 dB); scope v1 — эффекты (clip-плагины/инструменты вне);
+unit 243 / 183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846). Далее P2: **2c** рецепт
+v5 → **2b** write-on-move → **2d** UI lane picker/FX ParamRow → **2e**; P2-1e (добор/приёмка P2);
+dmg/install `f52f156` — DONE (devops 2026-12-21: dmg `3335bcd6…`, бинарь `51fd6e04…`), installed —
+awaiting owner acceptance; новая dmg — после 2b–2d/решения; затем P4 → **P5** (стерео-спред/ширина
++ внешние/свои плагины, backlog; §5.5) → P0.5b → R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md);
+компактный handoff — `HANDOFF_NEXT_SESSION.md`. Приёмка владельцем установленной сборки `f52f156` —
+pending.
 
 - **(a) Внешние плагины как встроенные** — **C1+C2+C3 доставлены (2026-12-16); ядро пакета (a)
   закрыто; Doob-релиз (round10) и финальный общий релиз 30 песен (2026-12-18) — цель −13.5 LUFS /
@@ -510,8 +519,7 @@ R → агент — [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md); компа�
 
 **См. также:** [`PLAN_STUDIO_LEVEL.md`](PLAN_STUDIO_LEVEL.md) — план расширения студии до студийного
 уровня (P0, P0.5, P1, FX-фикс, P3, concert-prep, retake/collapse, recorder hotfix, P2-1a core
-доставлены, P2-1c recipe v4 доставлено `08f37c4`, P2-1b modes/write-on-move доставлено
-`1fdc21e`, P2-1d lane UI доставлено `f52f156` (P2-1 1a–1d в main); далее P2-1e, P4; P0.5b после P1-2
+доставлены, P2-1c recipe v4 доставлено `08f37c4`, P2-1b modes/write-on-move доставлено `1fdc21e`, P2-1d lane UI доставлено `f52f156` (P2-1 1a–1d в main); P2-2a plugin parameter automation core доставлено `a666dee`; далее P2-1e / 2c → 2b → 2d → 2e, P4; P0.5b после P1-2
 разблокирован, новые требования владельца, 2026-12-19; P2-1 (1a–1d) в `main`; dmg/install
 `f52f156` — DONE (devops 2026-12-21: dmg `3335bcd6…`, бинарь `51fd6e04…`), installed — awaiting
 owner acceptance).

@@ -97,44 +97,27 @@ licensing/corresponding-source section).
   `be13c87`, блокеров нет; гейт 2 на `be13c87` Release 12/12 `350.12 s` + ASan 12/12 `397.84 s`) —
   FR-CAP-29 retake финализированного концертного тейка + FR-MX-10 сворачивание Inputs/Tracks
   (`§4.6`); установлено devops 2026-12-19, позже вошло в сборку `5bec73a` (2026-12-20: dmg
-  `76a148de…`, бинарь `f1a69853…`, `installed — awaiting owner acceptance`); **P2-1a automation core —
-  доставлено merge `f95bbd2`** (`feat/p2-1a-automation-core`: `8e5cad0` + фикс `b8fd611`; дельта-ревью
-  `approve with comments` на `b8fd611`; гейт 2 на `b8fd611` Release 12/12 `361.49 s` + ASan 12/12
-  `413.34 s`; unit 230 / 84 016, integration `automation:*` 10/10 (422)); **P2-1c recipe v4 — доставлено
-  merge `08f37c4`** (`feat/p2-1c-recipe-v4`: `85f0e63`; ревью `approve with comments`; гейт 2 на
-  `85f0e63` Release 12/12 `363.30 s` + ASan 12/12 `415.24 s`): `MixRecipe` v4 (`panAutomation[]`,
-  `masterAutomation`, `pairAutomation[]` по `pairId`; дубли запрещены; capture пары — один раз;
-  cheap P2-1a fixes; unit 231 / 84 201, `mix recipe v4:*` 2/2 (196), `automation:*` 12/12 (472));
-  **P2-1b modes/write-on-move — доставлено merge `1fdc21e`** (`feat/p2-1b-modes-write`: `110f773` +
-  фикс `5e77759` от `03f9712`; дельта-ревью `approve with comments` на `5e77759`; гейт 2 на
-  `5e77759` Release 12/12 `371.60 s` + ASan 12/12 `421.95 s`): per-track режимы, write-on-move
-  (пасс = одна undo `Automation pass`), offset-жесты pan/мастера, WR-бейдж, 4 ключа `Auto_*`;
-  unit 233 / 84 450, `automation:*` 20/20 (737), регресс 47/47 (2454)/13/13 (553); **P2-1d lane UI — доставлено
-  merge `f52f156`** (ветка `feat/p2-1d-lane-ui`: `ef80e71` + фикс `553e40c` от `689e42c`; дельта-ревью
-  `approve with comments` на `553e40c`; гейт 2 на `553e40c` Release 12/12 `370.91 s` + ASan 12/12
-  `427.92 s`; гейт на `ef80e71` до фикса: ASan 11/12 — флейк `playback_selftest`, на `553e40c`
-  прошёл — не канон): `AutomationLaneLayout.h`/`AutomationSnap.h`/`AutomationLaneModel.h`, point
-  API, лейн в `MainComponent` (64 px, master-лейн, точки/Bézier, режимы, snap, live-пасс, orphan,
-  `EditActionLock` `"automation"`, guard `isRecording()`, pair-лейн через pair API), `AUTO`/`WR`
-  бейджи, 39 ключей `Auto_*`, fix `553e40c` M1/M2 (engine-parity 75 assertions, `layoutTrackFxRow`);
-  **P2-1 (1a–1d) в `main`**; unit 241 / 183 835, `automation:*` 24/24 (1006), регресс 75/75 (2702);
-  далее **1e** → P2-2; dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance; install новой сборки —
-  dmg/install DONE (devops, 2026-12-21): сборка `f52f156` — dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…` 32 420 704 B, `--version` 0.1.3, GUI не запускался — installed — awaiting owner acceptance (`5bec73a` не менялась); приёмка `5bec73a` владельцем pending; P4 →
-  P5 → P0.5b после P2; спека **1.23.0**:
-  FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-CAP-29, FR-MX-10 — delivered (`061a89e`);
-  FR-MM-17, D34 — backlog P5; **1.23.0** — P2-1b modes/write-on-move **доставлено** merge `1fdc21e` (`110f773` + фикс
-  `5e77759`; unit 233 / 84 450; `automation:*` 20/20 (737); 4 ключа `Auto_*`); **1.22.0** — P2-1c
-  recipe v4 **доставлено** merge `08f37c4` (`85f0e63`; дубли `automation[]`
-  запрещены и для v1–v3; unit 231 / 84 201); **1.21.0** — P2-1a automation core **доставлено** merge `f95bbd2`
-  (FR-AUT-1/2/5/7 partial; FR-AUT-2 correction, FR-AUT-3 per-track; unit 230 / 84 016; integration
-  `automation:*` 10/10 (422)); **1.20.0** — FR-CAP-30 (prealloc delta + tail reclaim) + FR-CAP-31
-  (concert channel lock) **доставлены** merge `5bec73a` (`feat/recorder-hotfix`: `d1a2588` + фикс
-  `6de3bc3`; дельта-ревью `approve with comments`, блокеров/мажоров нет; гейт 2 на `6de3bc3`
-  Release 12/12 `352.61 s` + ASan 12/12 `401.86 s`) и **установлены devops 2026-12-20** (dmg
-  `76a148de…` 14 936 030 B, бинарь `f1a69853…` 32 225 024 B, `installed — awaiting owner
-  acceptance`; rollback `…20261220T185225Z/` = прежняя `061a89e`); инцидент 2026-12-19
-  `concert-19-12-2026` — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b; полная сессия
-  `~/concerts/concert-19-12-2026-full/` 10 ch 3:18:44 verify ok).
+  `76a148de…`, бинарь `f1a69853…`, `installed — awaiting owner acceptance`); **P2-1a automation core — доставлено `f95bbd2`** (`8e5cad0` + фикс `b8fd611`; гейт 2 на
+  `b8fd611` 12/12; unit 230 / 84 016, `automation:*` 10/10 (422)); **P2-1c recipe v4 — доставлено
+  `08f37c4`** (`85f0e63`; гейт 2 12/12 `363.30 s`/`415.24 s`; unit 231 / 84 201); **P2-1b
+  modes/write-on-move — доставлено `1fdc21e`** (`110f773` + фикс `5e77759`; гейт 2 12/12; unit
+  233 / 84 450, `automation:*` 20/20 (737)); **P2-1d lane UI — доставлено `f52f156`** (`ef80e71`
+  + фикс `553e40c`; гейт 2 12/12 `370.91 s`/`427.92 s`; unit 241 / 183 835, `automation:*` 24/24
+  (1006), регресс 75/75 (2702)); **P2-1 (1a–1d) в `main`; установлено devops 2026-12-21** —
+  сборка `f52f156` (P2 1a–1d + всё ранее): dmg `3335bcd6…` 15 024 934 B, бинарь `51fd6e04…`
+  32 420 704 B, `--version` 0.1.3, GUI не запускался — **installed — awaiting owner acceptance**;
+  rollback `…20261221T151534Z/` = прежняя `5bec73a` (`f1a69853…`); **P2-2a plugin parameter
+  automation core — доставлено `a666dee`** (`0ee88b9` + test fixes `dcb3063`/`2b07f75`; ревью
+  `approve with comments` на `0ee88b9`; гейт 2 на `2b07f75` 12/12 `375.97 s`/`434.23 s`; FR-AUT-8
+  фаза 2 core — эффекты на треках/bus/мастере; clip-плагины/инструменты вне v1; unit 243 /
+  183 904, `automation:*` 29/29 (1450), регресс 100/100 (4846)); далее **2c** рецепт v5 → **2b**
+  write-on-move → **2d** UI lane picker/FX ParamRow → **2e**; P4 → P5 → P0.5b после P2; спека
+  **1.25.0**: FR-CAP-28, FR-MX-9, FR-MET-1 — delivered (`4f71621`); FR-CAP-29, FR-MX-10 —
+  delivered (`061a89e`); FR-CAP-30/31 — delivered (`5bec73a`); P2-1a–1d и P2-2a — delivered
+  (`f95bbd2`, `08f37c4`, `1fdc21e`, `f52f156`, `a666dee`); P5 (FR-MM-17, D34) — backlog; инцидент
+  2026-12-19 `concert-19-12-2026` — `EPIC9_GAPS.md` §5.4y, `PLAN_STUDIO_LEVEL.md` §2b; полная
+  сессия `~/concerts/concert-19-12-2026-full/` 10 ch 3:18:44 verify ok.
+
 - [`UX_AUTOMATION.md`](UX_AUTOMATION.md) — P2 automation UX spec (lane 64 px, modes, write-on-move,
   snap; status: P2-1a core delivered in `main` (merge `f95bbd2`); P2-1c recipe v4 delivered in
   `main` (merge `08f37c4`); P2-1b modes/write-on-move delivered in `main` (merge `1fdc21e`;
@@ -143,12 +126,15 @@ licensing/corresponding-source section).
   lane UI delivered in `main` (merge `f52f156`; `ef80e71` + fix `553e40c`; review `approve with
   comments` on `553e40c`; gate 2 on `553e40c` 12/12) with all 39 `Auto_*` keys; dmg/install
   `f52f156` DONE (devops 2026-12-21: dmg `3335bcd6…`, binary `51fd6e04…`) — installed — awaiting
-  owner acceptance).
+  owner acceptance; P2-2a plugin parameter automation core delivered in `main` (merge `a666dee`;
+  `0ee88b9` + test fixes `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2
+  on `2b07f75` 12/12) — UI/write/recipe (2b–2d) pending).
 - [`MANUAL_TEST_P2.md`](MANUAL_TEST_P2.md) — manual acceptance checklist for P2 automation
   (1a core — delivered merge `f95bbd2`; 1c recipe v4 — delivered merge `08f37c4`; 1b
   modes/write-on-move — delivered merge `1fdc21e`; 1d lane UI — delivered merge `f52f156`;
-  1e pending; dmg/install DONE (devops, 2026-12-21): build `f52f156` (P2 1a–1d installed) — dmg
-  `3335bcd6…` 15 024 934 B, binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
+  2a plugin-parameter core — delivered merge `a666dee`; 1e/2b/2c/2d pending; dmg/install DONE
+  (devops, 2026-12-21): build `f52f156` (P2 1a–1d installed) — dmg `3335bcd6…` 15 024 934 B,
+  binary `51fd6e04…` 32 420 704 B — installed — awaiting owner acceptance).
 - [`HANDOFF_MIX_MASTERING.md`](HANDOFF_MIX_MASTERING.md) — the **operator handoff**: where we are
   (§1), the recorded concert `concert-2026-12-12` (§3), what was mixed and with which tools (§6.1–6.2,
   C8–C12), what is missing (§6.4), verification log (§10/§10a/§10b) and the starter prompt (§11).

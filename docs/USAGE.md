@@ -867,6 +867,27 @@ are an error; the writer emits version 3 only when v3 data exists):
 >   `UiTranslationsRu.cpp`. Manual check — `MANUAL_TEST_P2.md` `[1d]`, UX spec — `UX_AUTOMATION.md`.
 > Details — `STUDIO_SPEC.md` §3.11/§3.12, `EPIC9_GAPS.md` §5.4z4.
 
+> **Plugin-parameter automation — P2-2a core delivered in `main` (merge `a666dee`, 2026-12-21;
+> branch `feat/p2-2a-plugin-automation-core` from `main` `becd934`: `0ee88b9` + test fixes
+> `dcb3063`/`2b07f75`; review `approve with comments` on `0ee88b9`; gate 2 on `2b07f75`:
+> Release 12/12 `375.97 s` + ASan 12/12 `434.23 s`; NOT in the installed build `f52f156` yet —
+> new dmg after 2b–2d/decision).** Through the Session API (`PluginParameterTarget`,
+> `get/set/clearPluginParameterAutomation`, plugin-kind `AutomationCurveTarget`) curves are
+> available for **effect plugin parameters** (builtin and external) on tracks (incl. return/bus)
+> and the master: `getTrackPluginAutomatableParameters` / `getMasterPluginAutomatableParameters`
+> list parameters (inactive/duplicates skipped; protected `VolumeAndPan`/`LevelMeter`/
+> `rrsMonitorLimiter`/`rrsLoudnessMeter`, instruments and clip plugins excluded); values are
+> normalized 0..1 (`PluginParameterMap.h` — normalized ↔ native via `NormalisableRange`,
+> `validatePoints`, 10 000-point limit); one undo `Plugin parameter automation` / `Clear plugin
+> parameter automation`, `persist=false`, `bypass=false`, `updateToFollowCurve`, `restartPlayback`,
+> save; point CRUD via `AutomationCurveTarget` (plugin kind); static setters
+> (`setPluginParameterValue`/`ExternalPluginParameterUndoAction`) keep a live curve untouched. A
+> track plugin shares `Track::automationMode` with volume/pan; a master plugin curve/read/recipe
+> works without write/mode. **Scope v1:** effects on tracks/bus/master; **clip plugins and
+> instruments are out of v1**; **write-on-move plugin parameters (2b), recipe v5 (2c), UI lane
+> picker/FX ParamRow (2d) — pending**. Details — `STUDIO_SPEC.md` §3.12, `EPIC9_GAPS.md` §5.4z5,
+> `MANUAL_TEST_P2.md` `[2-2a]`.
+
 > **Hard read-only rule.** The studio **never** writes into `record.json`, `audiofiles/`,
 > `raw/`, `session.json`, `mix/`, `master/`, `delivery/` or `report/` — the recording session
 > and the `cm` project stay untouched. All mix state lives only in `<project>/studio/`
