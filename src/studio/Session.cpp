@@ -656,9 +656,10 @@ namespace rrs
         // holds a marker ID, never a clip pointer, so there is nothing to unwind).
         cancelMarkerDrag();
 
-        // Same for an open fader-drag automation gesture (it dies with the Edit).
-        volumeAutomationGestureTrack = -1;
-        volumeAutomationGestureChanged = false;
+        // Same for an open automation offset gesture and an open write pass (they
+        // die with the Edit).
+        abortAutomationPassForEditReplacement();
+        offsetGesture = {};
 
         // Open built-in parameter drags die with the Edit too (track and clip scopes).
         builtinGestureActive = false;
@@ -726,6 +727,11 @@ namespace rrs
         editFile = file;
         edit->playInStopEnabled = true;
         inputsConfigured = false;
+
+        // P2-1b (FR-AUT-3): automation read/write are always on in the studio; a
+        // foreign Edit saved with `automationRead=false`/`automationWrite=false`
+        // must not silence curves or write-on-move.
+        forceAutomationReadWriteFlags();
 
         // FR-AUT-7: an automation curve whose parameter no longer exists must not be
         // fatal — report it and keep going (playback uses the static value).
@@ -7948,7 +7954,13 @@ namespace rrs
                       << " rendering=" << (int) edit->isRendering()
                       << " length=" << edit->getLength().inSeconds() << std::endl;
 
+            // P2-1b: a Write-mode target with an existing curve is punched in at
+            // play start; open the ONE pass transaction before the engine records.
+            if (! isPlaying())
+                beginAutomationPassForPlayStart();
+
             edit->getTransport().play (false);
+            armPendingMasterAutoWriteGestures();
 
             std::cerr << "[playback] play(): playing=" << (int) edit->getTransport().isPlaying()
                       << " contextAfter=" << (int) edit->getTransport().isPlayContextActive()
@@ -7965,6 +7977,10 @@ namespace rrs
         {
             endRecordPassMutes();
             edit->getTransport().stop (false, false);
+            finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
+            if (automationWriteSuspendedForRecording)
+                restoreAutomationWriteAfterRecording();
         }
     }
 
@@ -7980,6 +7996,13 @@ namespace rrs
         endMonitorGate();
         applyPendingMonitorChange();
         edit->getTransport().stop (false, false);
+
+        // P2-1b: a transport stop punches out latch/write passes and seals the pass
+        // (one save when anything was recorded).
+        finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
+        if (automationWriteSuspendedForRecording)
+            restoreAutomationWriteAfterRecording();
 
         // Item 4: re-apply a model change deferred during the take now that the
         // transport stopped (disarm/input edits must reach the engine).
@@ -9092,7 +9115,10 @@ namespace rrs
         // `allowRecordingIfNoInputsArmed` is required after a rebuild: the
         // recreated input instances are not "recording" yet, and the engine would
         // otherwise silently refuse to roll (it only shows a UI warning).
+        suspendAutomationWriteForRecording();
         edit->getTransport().record (false, /*allowRecordingIfNoInputsArmed=*/true);
+        if (! isRecording())
+            restoreAutomationWriteAfterRecording();
 
         if (! isRecording())
         {
@@ -9209,9 +9235,23 @@ namespace rrs
         // does not roll the transport, so the play/record flag has to be re-asserted
         // (it was cleared by `freePlaybackContext()` -> `clearPlayingFlags()`).
         if (state.wasRecording)
+        {
+            suspendAutomationWriteForRecording();
             transport.record (false);
+        }
         else if (state.wasPlaying)
+        {
+            // P2-1b: if playback was stopped while the offline render tore the
+            // context down, the pass opened before the render belongs to that stop —
+            // seal it first, then open a fresh pass for the resumed roll so the
+            // engine's Write punch-in can never write outside an "Automation pass".
+            if (automationPass.active && ! isPlaying())
+                finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
+            beginAutomationPassForPlayStart();
             transport.play (false);
+            armPendingMasterAutoWriteGestures();
+        }
 
         edit->restartPlayback();
     }
@@ -10380,8 +10420,8 @@ namespace rrs
         cancelMarkerDrag();
 
         // An undo/redo under an open fader gesture would pop a half-written step.
-        volumeAutomationGestureTrack = -1;
-        volumeAutomationGestureChanged = false;
+        abortAutomationPassForUndoRedo();
+        offsetGesture = {};
         builtinGestureActive = false;
         builtinGestureDirty = false;
         clipBuiltinGestureActive = false;
@@ -10427,8 +10467,8 @@ namespace rrs
         // See undo(): a redo under an open drag must not leave the gesture armed.
         cancelMarkerDrag();
 
-        volumeAutomationGestureTrack = -1;
-        volumeAutomationGestureChanged = false;
+        abortAutomationPassForUndoRedo();
+        offsetGesture = {};
         builtinGestureActive = false;
         builtinGestureDirty = false;
         clipBuiltinGestureActive = false;
@@ -10611,7 +10651,10 @@ namespace rrs
         // pre-roll (the "count-in mode not applied to the edit" bug).
         edit->setCountInMode (countInMode);
 
+        suspendAutomationWriteForRecording();
         edit->getTransport().record (false, /*allowRecordingIfNoInputsArmed=*/concertRecorder != nullptr);
+        if (! isRecording())
+            restoreAutomationWriteAfterRecording();
         ++recordSerial;
         return true;
     }
@@ -11192,8 +11235,7 @@ namespace rrs
                                                             + " automation to trim.");
 
         auto* um = &edit->getUndoManager();
-        const auto inGesture = parameter == AutomationParameter::Volume
-                               && volumeAutomationGestureTrack == trackIndex;
+        const auto inGesture = isOffsetGestureActiveFor (AutomationScope::track, trackIndex, parameter);
 
         // ONE undo step for the trim. Inside a fader-drag GESTURE the transaction was
         // opened by `begin…Gesture` and every move joins it (so the whole drag is one
@@ -11216,7 +11258,7 @@ namespace rrs
             // `updateToFollowCurve` per move would record into the drag's transaction
             // and made its undo unplayable.
             if (moved)
-                volumeAutomationGestureChanged = true;
+                offsetGesture.changed = true;
 
             lastError.clear();
             return true;
@@ -11363,9 +11405,24 @@ namespace rrs
                                                             + " automation to trim.");
 
         auto* um = &edit->getUndoManager();
-        um->beginNewTransaction (automationTransactionName ("Master", parameter, "Offset"));
-        offsetCurvePoints (*parameterToOffset, parameter, delta, um);
+        const auto inGesture = isOffsetGestureActiveFor (AutomationScope::master, -1, parameter);
+
+        if (! inGesture)
+            um->beginNewTransaction (automationTransactionName ("Master", parameter, "Offset"));
+
+        const bool moved = offsetCurvePoints (*parameterToOffset, parameter, delta, um);
         curve.bypass = false;
+
+        if (inGesture)
+        {
+            // Same gesture rules as the track trim: no save/notify/restart per move;
+            // `endAutomationOffsetGesture` writes once.
+            if (moved)
+                offsetGesture.changed = true;
+
+            lastError.clear();
+            return true;
+        }
 
         if (parameter == AutomationParameter::Volume)
             applyMasterGain();
@@ -11735,42 +11792,117 @@ namespace rrs
 
     bool Session::beginTrackVolumeAutomationGesture (int trackIndex, juce::String& error)
     {
+        // Legacy track-volume view of the generalized offset gesture (P2-1b): same
+        // transaction name ("Offset track volume automation"), same validation and
+        // error strings; a pair member stays allowed for backward compatibility.
+        return beginAutomationOffsetGestureInternal (AutomationScope::track, trackIndex,
+                                                     AutomationParameter::Volume, error,
+                                                     /*allowLinkedPairMember*/ true);
+    }
+
+    bool Session::endTrackVolumeAutomationGesture()
+    {
+        return endAutomationOffsetGesture();
+    }
+
+    //==============================================================================
+    // P2-1b: generalized automation offset gesture (Read + curve trim; FR-AUT-4 UX
+    // §4.4). Track volume keeps the legacy wrapper wording above; track pan, master
+    // volume and master pan use this path. A pair's offset gesture stays with the
+    // pair automation API.
+    bool Session::isOffsetGestureActiveFor (AutomationScope scope, int trackIndex,
+                                            AutomationParameter parameter) const noexcept
+    {
+        if (! offsetGesture.active || offsetGesture.scope != scope
+            || offsetGesture.parameter != parameter)
+            return false;
+
+        return scope == AutomationScope::master || offsetGesture.trackIndex == trackIndex;
+    }
+
+    bool Session::beginAutomationOffsetGesture (AutomationScope scope, int trackIndex,
+                                                AutomationParameter parameter,
+                                                juce::String& error)
+    {
+        return beginAutomationOffsetGestureInternal (scope, trackIndex, parameter, error,
+                                                     /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::beginAutomationOffsetGestureInternal (AutomationScope scope, int trackIndex,
+                                                        AutomationParameter parameter,
+                                                        juce::String& error,
+                                                        bool allowLinkedPairMember)
+    {
         error.clear();
 
         if (edit == nullptr)
             return setAutomationError (error, lastError, "No open session.");
 
-        auto* track = getTrack (trackIndex);
-
-        if (track == nullptr)
-            return setAutomationError (error, lastError, "No such track.");
-
-        if (trackAutomationParameter (*track, AutomationParameter::Volume) == nullptr)
+        if (automationPass.active)
             return setAutomationError (error, lastError,
-                                       "This track has no volume parameter.");
+                                       "An automation write pass is active; finish it first.");
+
+        if (scope == AutomationScope::track)
+        {
+            auto* track = getTrack (trackIndex);
+
+            if (track == nullptr)
+                return setAutomationError (error, lastError, "No such track.");
+
+            if (! allowLinkedPairMember && isTrackInLinkGroup (trackIndex))
+                return setAutomationError (error, lastError,
+                                           "Track belongs to a linked pair; use the pair automation API.");
+
+            if (trackAutomationParameter (*track, parameter) == nullptr)
+                return setAutomationError (error, lastError, "This track has no "
+                                                                + automationParameterLabel (parameter)
+                                                                + " parameter.");
+        }
+        else
+        {
+            if (masterAutomationParameter (*edit, parameter) == nullptr)
+                return setAutomationError (error, lastError, "This session has no master "
+                                                                + automationParameterLabel (parameter)
+                                                                + " parameter.");
+        }
 
         // An abandoned gesture must not leak into this one.
-        if (volumeAutomationGestureTrack >= 0)
-            endTrackVolumeAutomationGesture();
+        if (offsetGesture.active)
+            endAutomationOffsetGesture();
 
-        volumeAutomationGestureTrack = trackIndex;
-        volumeAutomationGestureChanged = false;
+        offsetGesture = {};
+        offsetGesture.active = true;
+        offsetGesture.scope = scope;
+        offsetGesture.trackIndex = scope == AutomationScope::master ? -1 : trackIndex;
+        offsetGesture.parameter = parameter;
 
         // The ONE transaction the whole drag shares. JUCE creates it on the first
         // recorded change, so a gesture that moves nothing leaves no undo step.
-        edit->getUndoManager().beginNewTransaction ("Offset track volume automation");
+        const auto scopeName = scope == AutomationScope::master ? "Master" : "Track";
+        edit->getUndoManager().beginNewTransaction (
+            automationTransactionName (scopeName, parameter, "Offset"));
         lastError.clear();
         return true;
     }
 
-    bool Session::endTrackVolumeAutomationGesture()
+    bool Session::offsetAutomation (AutomationScope scope, int trackIndex,
+                                    AutomationParameter parameter, float delta,
+                                    juce::String& error, bool persist)
     {
-        if (volumeAutomationGestureTrack < 0)
+        if (scope == AutomationScope::master)
+            return offsetMasterAutomation (parameter, delta, error, persist);
+
+        return offsetTrackAutomationInternal (trackIndex, parameter, delta, error, persist,
+                                              /*allowLinkedPairMember*/ false);
+    }
+
+    bool Session::endAutomationOffsetGesture()
+    {
+        if (! offsetGesture.active)
             return false;
 
-        const auto changed = volumeAutomationGestureChanged;
-        volumeAutomationGestureTrack = -1;
-        volumeAutomationGestureChanged = false;
+        const auto changed = offsetGesture.changed;
+        offsetGesture = {};
 
         if (! changed || edit == nullptr)
             return true;   // an empty drag writes nothing
@@ -11787,6 +11919,781 @@ namespace rrs
         save();
         notifyChanged();
         return true;
+    }
+
+    //==============================================================================
+    // P2-1b: automation modes (FR-AUT-3) — per target (`Track::automationMode`;
+    // volume and pan share it; the master track separately), persisted in the Edit,
+    // never touching curve points.
+    namespace
+    {
+        te::AutomationMode toEngineAutomationMode (Session::AutomationMode mode)
+        {
+            switch (mode)
+            {
+                case Session::AutomationMode::read:  return te::AutomationMode::read;
+                case Session::AutomationMode::touch: return te::AutomationMode::touch;
+                case Session::AutomationMode::latch: return te::AutomationMode::latch;
+                case Session::AutomationMode::write: return te::AutomationMode::write;
+            }
+
+            return te::AutomationMode::read;
+        }
+
+        Session::AutomationMode fromEngineAutomationMode (te::AutomationMode mode)
+        {
+            switch (mode)
+            {
+                case te::AutomationMode::read:  return Session::AutomationMode::read;
+                case te::AutomationMode::touch: return Session::AutomationMode::touch;
+                case te::AutomationMode::latch: return Session::AutomationMode::latch;
+                case te::AutomationMode::write: return Session::AutomationMode::write;
+            }
+
+            return Session::AutomationMode::read;
+        }
+    }
+
+    Session::AutomationMode Session::automationModeFor (AutomationScope scope, int trackIndex) const
+    {
+        if (edit == nullptr)
+            return AutomationMode::read;
+
+        if (scope == AutomationScope::master)
+        {
+            if (auto* masterTrack = edit->getMasterTrack())
+                return fromEngineAutomationMode (masterTrack->automationMode.get());
+
+            return AutomationMode::read;
+        }
+
+        if (auto* track = getTrack (trackIndex))
+            return fromEngineAutomationMode (track->automationMode.get());
+
+        return AutomationMode::read;
+    }
+
+    Session::AutomationMode Session::getAutomationMode (int trackIndex) const
+    {
+        return automationModeFor (AutomationScope::track, trackIndex);
+    }
+
+    Session::AutomationMode Session::getMasterAutomationMode() const
+    {
+        return automationModeFor (AutomationScope::master, -1);
+    }
+
+    bool Session::setAutomationMode (int trackIndex, AutomationMode mode, juce::String& error,
+                                     bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! automation::isValidMode (mode))
+            return setAutomationError (error, lastError, "Invalid automation mode.");
+
+        auto* track = getTrack (trackIndex);
+
+        if (track == nullptr)
+            return setAutomationError (error, lastError, "No such track.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        const auto engineMode = toEngineAutomationMode (mode);
+
+        if (track->automationMode.get() == engineMode)
+        {
+            lastError.clear();
+            return true;
+        }
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction ("Automation mode");
+        track->automationMode = engineMode;
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::setMasterAutomationMode (AutomationMode mode, juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! automation::isValidMode (mode))
+            return setAutomationError (error, lastError, "Invalid automation mode.");
+
+        auto* masterTrack = edit->getMasterTrack();
+
+        if (masterTrack == nullptr)
+            return setAutomationError (error, lastError, "No such master track.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        const auto engineMode = toEngineAutomationMode (mode);
+
+        if (masterTrack->automationMode.get() == engineMode)
+        {
+            lastError.clear();
+            return true;
+        }
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction ("Automation mode");
+        masterTrack->automationMode = engineMode;
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    //==============================================================================
+    // P2-1b: write-on-move (FR-AUT-4/5). The engine's AutomationRecordManager does
+    // the point recording on the message thread (10 Hz flush, simplify on punch-out);
+    // the Session owns the ONE pass transaction ("Automation pass") and the save.
+    te::AutomatableParameter* Session::resolveAutomationParameter (
+        AutomationScope scope, int trackIndex, AutomationParameter parameter) const
+    {
+        if (edit == nullptr)
+            return nullptr;
+
+        if (scope == AutomationScope::master)
+            return masterAutomationParameter (*edit, parameter);
+
+        if (auto* track = getTrack (trackIndex))
+            return trackAutomationParameter (*track, parameter);
+
+        return nullptr;
+    }
+
+    bool Session::isAutomationRecording (int trackIndex,
+                                         AutomationParameter parameter) const
+    {
+        auto* ap = resolveAutomationParameter (AutomationScope::track, trackIndex, parameter);
+        return ap != nullptr && ap->isCurrentlyRecording();
+    }
+
+    bool Session::isAutomationRecording (int trackIndex) const
+    {
+        return isAutomationRecording (trackIndex, AutomationParameter::Volume)
+               || isAutomationRecording (trackIndex, AutomationParameter::Pan);
+    }
+
+    bool Session::isMasterAutomationRecording (AutomationParameter parameter) const
+    {
+        auto* ap = resolveAutomationParameter (AutomationScope::master, -1, parameter);
+        return ap != nullptr && ap->isCurrentlyRecording();
+    }
+
+    bool Session::isMasterAutomationRecording() const
+    {
+        return isMasterAutomationRecording (AutomationParameter::Volume)
+               || isMasterAutomationRecording (AutomationParameter::Pan);
+    }
+
+    float Session::getAutomationValue (AutomationScope scope, int trackIndex,
+                                       AutomationParameter parameter) const
+    {
+        if (auto* ap = resolveAutomationParameter (scope, trackIndex, parameter))
+            return automation::curveValueToValue (parameter, ap->getCurrentValue());
+
+        return 0.0f;
+    }
+
+    void Session::forceAutomationReadWriteFlags()
+    {
+        if (edit == nullptr)
+            return;
+
+        auto& manager = edit->getAutomationRecordManager();
+
+        if (! manager.isReadingAutomation())
+            manager.setReadingAutomation (true);
+
+        if (! manager.isWritingAutomation())
+            manager.setWritingAutomation (true);
+    }
+
+    void Session::beginAutomationPassForPlayStart()
+    {
+        // NOTE: no `isPlaying()` guard here: `restoreTransportAfterOfflineRender`
+        // calls this to make sure a pass exists before re-asserting `transport.play`
+        // (the transport may still report playing after the render freed the context).
+        // `Session::play()` guards with `! isPlaying()` itself.
+        if (edit == nullptr || automationPass.active)
+            return;
+
+        bool anyTrackWrite = false;
+
+        for (int index = 0; index < getNumAudioTracks(); ++index)
+        {
+            if (automationModeFor (AutomationScope::track, index) != AutomationMode::write)
+                continue;
+
+            auto* track = getTrack (index);
+
+            if (track == nullptr)
+                continue;
+
+            auto* volume = track->getVolumePlugin();
+
+            if (volume == nullptr)
+                continue;
+
+            const bool volCurve = volume->volParam != nullptr && volume->volParam->hasAutomationPoints();
+            const bool panCurve = volume->panParam != nullptr && volume->panParam->hasAutomationPoints();
+
+            if (volCurve || panCurve)
+            {
+                anyTrackWrite = true;
+                break;
+            }
+        }
+
+        const bool masterWrite = automationModeFor (AutomationScope::master, -1) == AutomationMode::write;
+        const bool masterVolCurve = masterWrite
+                                    && ! getMasterAutomation (AutomationParameter::Volume).empty();
+        const bool masterPanCurve = masterWrite
+                                    && ! getMasterAutomation (AutomationParameter::Pan).empty();
+
+        if (! anyTrackWrite && ! masterVolCurve && ! masterPanCurve)
+            return;
+
+        automationPass = {};
+        automationPass.active = true;
+        automationPass.autoPunchIn = true;
+        automationPass.persist = true;
+        automationPass.masterWriteLatch = masterWrite;
+        automationPass.masterAutoPunchInPending[0] = masterVolCurve;
+        automationPass.masterAutoPunchInPending[1] = masterPanCurve;
+        automationPass.pendingMasterAutoGestures = masterVolCurve || masterPanCurve;
+
+        // ONE transaction for the whole pass. JUCE creates it on the first engine
+        // action (10 Hz flush / punch-out); an empty pass leaves nothing behind.
+        edit->getUndoManager().beginNewTransaction ("Automation pass");
+    }
+
+    void Session::armPendingMasterAutoWriteGestures()
+    {
+        if (edit == nullptr || ! automationPass.active
+            || ! automationPass.pendingMasterAutoGestures || ! isPlaying())
+            return;
+
+        // The engine's `punchInWriteParams` only reaches plugins with an owner track,
+        // so the master's parameters are punched in here (Write mode + existing curve).
+        // NOTE: the master is only "punched in" once the parameter actually records.
+        for (int i = 0; i < 2; ++i)
+        {
+            if (! automationPass.masterAutoPunchInPending[i]
+                || automationPass.masterAutoGestureOpen[i])
+                continue;
+
+            const auto parameter = i == 0 ? AutomationParameter::Volume : AutomationParameter::Pan;
+            automationPass.masterAutoPunchInPending[i] = false;
+
+            if (auto* ap = masterAutomationParameter (*edit, parameter))
+            {
+                ap->parameterChangeGestureBegin();
+                automationPass.masterAutoGestureOpen[i] = true;
+
+                if (ap->isCurrentlyRecording())
+                    automationPass.masterPunchedIn = true;
+            }
+        }
+
+        automationPass.pendingMasterAutoGestures = false;
+    }
+
+    void Session::recordAutomationPassActivity()
+    {
+        if (! automationPass.active || edit == nullptr)
+            return;
+
+        auto& manager = edit->getAutomationRecordManager();
+
+        if (manager.isRecordingAutomation())
+            automationPass.sawRecording = true;
+
+        if (automationPass.scope == AutomationScope::master)
+        {
+            if (isMasterAutomationRecording (automationPass.parameter))
+            {
+                automationPass.sawRecording = true;
+                automationPass.masterPunchedIn = true;
+            }
+        }
+        else if (isAutomationRecording (automationPass.trackIndex, automationPass.parameter))
+        {
+            automationPass.sawRecording = true;
+        }
+
+        // Write punch-in for the master (any parameter) — only recorded targets may
+        // later mirror the write -> latch switch.
+        if (automationPass.masterWriteLatch
+            && (isMasterAutomationRecording (AutomationParameter::Volume)
+                || isMasterAutomationRecording (AutomationParameter::Pan)))
+        {
+            automationPass.sawRecording = true;
+            automationPass.masterPunchedIn = true;
+        }
+    }
+
+    void Session::endAutomationPassEngineGestures()
+    {
+        if (! automationPass.active || edit == nullptr)
+            return;
+
+        // Capture whether a master parameter actually recorded BEFORE ending the
+        // gestures/punch-out (a master Write target is only mirrored to Latch when it
+        // really wrote something in this pass).
+        if (isMasterAutomationRecording (AutomationParameter::Volume)
+            || isMasterAutomationRecording (AutomationParameter::Pan))
+            automationPass.masterPunchedIn = true;
+
+        if (automationPass.gestureOpen)
+        {
+            if (auto* ap = resolveAutomationParameter (automationPass.scope,
+                                                       automationPass.trackIndex,
+                                                       automationPass.parameter))
+                ap->parameterChangeGestureEnd();
+
+            automationPass.gestureOpen = false;
+
+            if (automationPass.scope == AutomationScope::master)
+            {
+                const auto index = static_cast<int> (automationPass.parameter);
+
+                if (index >= 0 && index < 2)
+                    automationPass.masterAutoGestureOpen[index] = false;
+            }
+        }
+
+        // Any still-open master write-punch-in gesture (never adopted by a drag).
+        for (int i = 0; i < 2; ++i)
+        {
+            if (! automationPass.masterAutoGestureOpen[i])
+                continue;
+
+            const auto parameter = i == 0 ? AutomationParameter::Volume : AutomationParameter::Pan;
+
+            if (auto* ap = masterAutomationParameter (*edit, parameter))
+                ap->parameterChangeGestureEnd();
+
+            automationPass.masterAutoGestureOpen[i] = false;
+        }
+    }
+
+    bool Session::beginAutomationWrite (AutomationScope scope, int trackIndex,
+                                        AutomationParameter parameter, juce::String& error,
+                                        bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (! isPlaying())
+            return setAutomationError (error, lastError,
+                                       "The transport is not playing; automation is not recorded.");
+
+        auto* parameterToWrite = resolveAutomationParameter (scope, trackIndex, parameter);
+
+        if (parameterToWrite == nullptr)
+        {
+            if (scope == AutomationScope::master)
+                return setAutomationError (error, lastError, "This session has no master "
+                                                                + automationParameterLabel (parameter)
+                                                                + " parameter.");
+
+            if (getTrack (trackIndex) == nullptr)
+                return setAutomationError (error, lastError, "No such track.");
+
+            return setAutomationError (error, lastError, "This track has no "
+                                                            + automationParameterLabel (parameter)
+                                                            + " parameter.");
+        }
+
+        if (scope == AutomationScope::track && isTrackInLinkGroup (trackIndex))
+            return setAutomationError (error, lastError,
+                                       "Track belongs to a linked pair; use the pair automation API.");
+
+        const auto mode = automationModeFor (scope, trackIndex);
+
+        if (! automation::writesOnValueChange (isPlaying(), mode, isRecording()))
+            return setAutomationError (error, lastError,
+                                       "Automation mode is Read; nothing is recorded.");
+
+        // An offset gesture cannot overlap a write pass.
+        if (offsetGesture.active)
+            endAutomationOffsetGesture();
+
+        if (automationPass.active)
+        {
+            const bool sameTarget = automationPass.scope == scope
+                                    && automationPass.parameter == parameter
+                                    && (scope == AutomationScope::master
+                                        || automationPass.trackIndex == trackIndex);
+
+            // Same open gesture: idempotent (never a second gestureBegin — the engine
+            // asserts one gesture at a time per parameter).
+            if (automationPass.gestureOpen)
+            {
+                if (sameTarget)
+                {
+                    lastError.clear();
+                    return true;
+                }
+
+                return setAutomationError (error, lastError,
+                                           "An automation write pass is already active.");
+            }
+
+            // Adopt the open pass (Write play-start punch-in, or latch continuing after
+            // its previous gesture): the transaction is already open.
+            if (! automationPass.autoPunchIn && ! sameTarget)
+                return setAutomationError (error, lastError,
+                                           "An automation write pass is already active.");
+
+            automationPass.scope = scope;
+            automationPass.trackIndex = scope == AutomationScope::master ? -1 : trackIndex;
+            automationPass.parameter = parameter;
+            automationPass.persist = persist;
+            automationPass.gestureOpen = true;
+            // Keep `dirty`/`sawRecording` from a previous gesture of the same pass
+            // (latch re-arm): the pass is saved once at its end, never lost here.
+
+            // Make sure the master Write play-start punch-in gesture exists before
+            // checking whether it is already open (it is armed right after play).
+            armPendingMasterAutoWriteGestures();
+
+            // The master's Write play-start punch-in already began the engine gesture.
+            const int masterIndex = scope == AutomationScope::master
+                                        ? static_cast<int> (parameter)
+                                        : -1;
+            const bool engineGestureAlreadyOpen = masterIndex >= 0 && masterIndex < 2
+                                                  && automationPass.masterAutoGestureOpen[masterIndex];
+
+            if (! engineGestureAlreadyOpen)
+                parameterToWrite->parameterChangeGestureBegin();
+
+            if (scope == AutomationScope::master && parameterToWrite->isCurrentlyRecording())
+                automationPass.masterPunchedIn = true;
+
+            auto& manager = edit->getAutomationRecordManager();
+            automationPass.sawRecording = automationPass.sawRecording
+                                          || manager.isRecordingAutomation()
+                                          || parameterToWrite->isCurrentlyRecording();
+            lastError.clear();
+            return true;
+        }
+
+        automationPass = {};
+        automationPass.active = true;
+        automationPass.scope = scope;
+        automationPass.trackIndex = scope == AutomationScope::master ? -1 : trackIndex;
+        automationPass.parameter = parameter;
+        automationPass.gestureOpen = true;
+        automationPass.persist = persist;
+        automationPass.masterWriteLatch = scope == AutomationScope::master
+                                          && mode == AutomationMode::write;
+
+        // ONE transaction for the whole pass; JUCE creates it on the first engine
+        // action, so a pass that records nothing leaves no undo step.
+        edit->getUndoManager().beginNewTransaction ("Automation pass");
+
+        parameterToWrite->parameterChangeGestureBegin();
+
+        if (scope == AutomationScope::master && parameterToWrite->isCurrentlyRecording())
+            automationPass.masterPunchedIn = true;
+
+        auto& manager = edit->getAutomationRecordManager();
+        automationPass.sawRecording = manager.isRecordingAutomation()
+                                      || parameterToWrite->isCurrentlyRecording();
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::updateAutomationWrite (AutomationScope scope, int trackIndex,
+                                         AutomationParameter parameter, float value,
+                                         juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! automationPass.active || ! automationPass.gestureOpen
+            || automationPass.scope != scope || automationPass.parameter != parameter
+            || (scope == AutomationScope::track && automationPass.trackIndex != trackIndex))
+            return setAutomationError (error, lastError,
+                                       "No automation write gesture is active for this parameter.");
+
+        if (isRecording())
+            return setAutomationError (error, lastError,
+                                       "Automation is not recorded while a take is rolling.");
+
+        if (! isPlaying())
+            return setAutomationError (error, lastError,
+                                       "The transport is not playing; automation is not recorded.");
+
+        if (! std::isfinite (value))
+            return setAutomationError (error, lastError, "The value is not a finite number.");
+
+        auto* parameterToWrite = resolveAutomationParameter (scope, trackIndex, parameter);
+
+        if (parameterToWrite == nullptr)
+            return setAutomationError (error, lastError, "The automation parameter is not available.");
+
+        float curveValue = 0.0f;
+
+        if (parameter == AutomationParameter::Volume)
+        {
+            // Volume parameter units are dB; -100 (and anything below) is the mute
+            // detent = fader position 0.
+            curveValue = value <= -100.0f
+                             ? 0.0f
+                             : automation::valueToCurveValue (parameter, value);
+        }
+        else
+        {
+            curveValue = automation::valueToCurveValue (parameter, value);
+        }
+
+        const auto oldValue = parameterToWrite->getCurrentValue();
+
+        // The engine records the value into the pass transaction (message thread only;
+        // playing + writing flag). Never a save/restart/curve refresh here.
+        parameterToWrite->setParameter (curveValue, juce::sendNotification);
+
+        auto& manager = edit->getAutomationRecordManager();
+        automationPass.sawRecording = automationPass.sawRecording
+                                      || manager.isRecordingAutomation()
+                                      || parameterToWrite->isCurrentlyRecording();
+
+        if (scope == AutomationScope::master
+            && (parameterToWrite->isCurrentlyRecording()
+                || manager.isParameterRecording (parameterToWrite)))
+            automationPass.masterPunchedIn = true;
+
+        if (parameterToWrite->getCurrentValue() != oldValue)
+            automationPass.dirty = true;
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::endAutomationWrite (AutomationScope scope, int trackIndex,
+                                      AutomationParameter parameter, juce::String& error)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! automationPass.active || automationPass.scope != scope
+            || automationPass.parameter != parameter
+            || (scope == AutomationScope::track && automationPass.trackIndex != trackIndex))
+            return setAutomationError (error, lastError,
+                                       "No automation write gesture is active for this parameter.");
+
+        if (automationPass.gestureOpen)
+        {
+            if (scope == AutomationScope::master && isMasterAutomationRecording (parameter))
+                automationPass.masterPunchedIn = true;
+
+            if (auto* ap = resolveAutomationParameter (scope, trackIndex, parameter))
+                ap->parameterChangeGestureEnd();
+
+            automationPass.gestureOpen = false;
+
+            if (scope == AutomationScope::master)
+            {
+                const auto index = static_cast<int> (parameter);
+
+                if (index >= 0 && index < 2)
+                    automationPass.masterAutoGestureOpen[index] = false;
+            }
+
+            // The engine's punch-out switches a TRACK's mode write -> latch via its
+            // owner track; master parameters have no owner track, so mirror it here
+            // ONLY when the master actually recorded in this pass (inside the pass
+            // transaction, so undo reverts the mode too).
+            if (automationPass.masterWriteLatch && automationPass.masterPunchedIn
+                && automationModeFor (AutomationScope::master, -1) == AutomationMode::write)
+                if (auto* masterTrack = edit->getMasterTrack())
+                    masterTrack->automationMode = te::AutomationMode::latch;
+        }
+
+        auto& manager = edit->getAutomationRecordManager();
+
+        // Latch (or another auto-punched parameter) is still recording: the pass
+        // stays open until the transport stops; no save yet.
+        if (manager.isRecordingAutomation())
+        {
+            recordAutomationPassActivity();
+            lastError.clear();
+            return true;
+        }
+
+        finishAutomationPass (/*saveIfDirty*/ true);
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::finishAutomationPass (bool saveIfDirty)
+    {
+        if (! automationPass.active)
+            return false;
+
+        const auto pass = automationPass;
+        bool dirty = pass.dirty || pass.sawRecording;
+
+        if (edit != nullptr)
+        {
+            auto& manager = edit->getAutomationRecordManager();
+            auto& um = edit->getUndoManager();
+
+            if (manager.isRecordingAutomation())
+                dirty = true;
+
+            // Actual actions performed in the OPEN transaction (not the name of the
+            // last completed one: a previous pass called "Automation pass" must not
+            // make a new empty pass dirty).
+            if (um.getNumActionsInCurrentTransaction() > 0)
+                dirty = true;
+
+            // Seal the pass transaction before any further action can join it.
+            um.beginNewTransaction();
+        }
+
+        automationPass = {};
+
+        if (edit != nullptr && dirty)
+        {
+            // Same synchronisation as after undo/redo: parameters follow the (new)
+            // curve and the explicit `parameters` stream is pre-synced WITHOUT the undo
+            // manager so the save's flush records no stray transaction.
+            refreshAutomationAfterUndoRedo();
+
+            if (saveIfDirty && pass.persist)
+                save();
+
+            notifyChanged();
+        }
+
+        return dirty;
+    }
+
+    void Session::finishAutomationPassAfterTransportStop (bool saveIfDirty)
+    {
+        if (! automationPass.active || edit == nullptr)
+        {
+            automationPass = {};
+            return;
+        }
+
+        // End every engine gesture the pass owns, then punch out whatever still
+        // records (latch / auto-punched params) — the engine's transport-change
+        // listener does the same asynchronously; doing it synchronously guarantees the
+        // actions land in the pass transaction before it is sealed.
+        endAutomationPassEngineGestures();
+        edit->getAutomationRecordManager().punchOut (false);
+
+        if (automationPass.masterWriteLatch && automationPass.masterPunchedIn
+            && automationModeFor (AutomationScope::master, -1) == AutomationMode::write)
+            if (auto* masterTrack = edit->getMasterTrack())
+                masterTrack->automationMode = te::AutomationMode::latch;
+
+        finishAutomationPass (saveIfDirty);
+    }
+
+    void Session::abortAutomationPassForEditReplacement()
+    {
+        if (automationPass.active && edit != nullptr)
+        {
+            endAutomationPassEngineGestures();
+            edit->getAutomationRecordManager().punchOut (false);
+            edit->getUndoManager().beginNewTransaction();
+        }
+
+        automationPass = {};
+        offsetGesture = {};
+        automationWriteSuspendedForRecording = false;
+    }
+
+    void Session::abortAutomationPassForUndoRedo()
+    {
+        if (! automationPass.active)
+            return;
+
+        if (edit != nullptr)
+        {
+            endAutomationPassEngineGestures();
+            edit->getAutomationRecordManager().punchOut (false);
+
+            if (automationPass.masterWriteLatch && automationPass.masterPunchedIn
+                && automationModeFor (AutomationScope::master, -1) == AutomationMode::write)
+                if (auto* masterTrack = edit->getMasterTrack())
+                    masterTrack->automationMode = te::AutomationMode::latch;
+        }
+
+        // No beginNewTransaction(): the upcoming undo()/redo() must pop this pass.
+        automationPass = {};
+    }
+
+    void Session::suspendAutomationWriteForRecording()
+    {
+        if (edit == nullptr)
+            return;
+
+        if (automationPass.active)
+            finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+
+        auto& manager = edit->getAutomationRecordManager();
+
+        if (manager.isRecordingAutomation())
+            manager.punchOut (false);
+
+        if (manager.isWritingAutomation())
+            manager.setWritingAutomation (false);
+
+        automationWriteSuspendedForRecording = true;
+    }
+
+    void Session::restoreAutomationWriteAfterRecording()
+    {
+        automationWriteSuspendedForRecording = false;
+
+        if (edit != nullptr)
+        {
+            auto& manager = edit->getAutomationRecordManager();
+
+            if (! manager.isWritingAutomation())
+                manager.setWritingAutomation (true);
+        }
     }
 
     std::vector<Session::VolumeAutomationPoint> Session::getTrackVolumeAutomation (
@@ -16680,8 +17587,8 @@ namespace rrs
         // An unfinished ruler drag dies with the session (it holds a marker ID).
         cancelMarkerDrag();
 
-        volumeAutomationGestureTrack = -1;
-        volumeAutomationGestureChanged = false;
+        abortAutomationPassForEditReplacement();
+        offsetGesture = {};
         builtinGestureActive = false;
         builtinGestureDirty = false;
         clipBuiltinGestureActive = false;
@@ -19778,7 +20685,10 @@ namespace rrs
 
         // Tracktion records from the CURRENT transport position: this is the
         // "record from the cursor" behaviour (nothing rewinds to 0 here).
+        suspendAutomationWriteForRecording();
         edit->getTransport().record (false, false);
+        if (! isRecording())
+            restoreAutomationWriteAfterRecording();
         ++recordSerial;
         modelTakeActive = true;
 
@@ -20988,6 +21898,27 @@ namespace rrs
         const bool playing = isPlaying();
         const bool recording = isRecording();
         const bool armed = isAnyTrackArmed();
+
+        // P2-1b (FR-AUT-3/4/5): automation write pass lifecycle. A take never
+        // records automation (engine write flag suspended for the take); otherwise a
+        // pass stays open while the transport rolls (latch!) and closes on stop.
+        if (recording && ! automationWriteSuspendedForRecording)
+            suspendAutomationWriteForRecording();
+        else if (automationWriteSuspendedForRecording && ! recording)
+            restoreAutomationWriteAfterRecording();
+
+        if (automationPass.active)
+        {
+            if (playing)
+            {
+                recordAutomationPassActivity();
+                armPendingMasterAutoWriteGestures();
+            }
+            else if (! recording)
+            {
+                finishAutomationPassAfterTransportStop (/*saveIfDirty*/ true);
+            }
+        }
 
         if (playing != lastPlaying || recording != lastRecording || armed != lastArmed)
         {

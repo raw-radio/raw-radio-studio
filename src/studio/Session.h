@@ -21,6 +21,7 @@
 
 #include "AudioEngine.h"
 #include "AutomationMap.h"
+#include "AutomationModes.h"
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
@@ -1486,6 +1487,113 @@ namespace rrs
         std::vector<AutomationPoint> getPairAutomation (int groupIndex,
                                                         AutomationParameter parameter) const;
 
+        // --- Automation modes + write-on-move (P2-1b; FR-AUT-3/4/5) ----------------
+        //
+        // The mode is PER TARGET (decision 2026-12-21): `Track::automationMode`
+        // (volume and pan share it) and `Edit::getMasterTrack()->automationMode` for
+        // the master; default `read`; persisted in the Edit when `persist` is true
+        // (`persist=false` writes no file); changing the mode never deletes points.
+        // A linked pair has no separate engine mode/strip (FR-MX-4): its members keep
+        // their track modes; pair write-on-move and the pair offset gesture are NOT
+        // available yet (FR-MX-4 follow-up) — the mixer refuses a pair member for
+        // write/offset gestures, while the pair curves / pair automation API and the
+        // legacy direct `offsetTrackVolumeAutomation` stay untouched.
+        //
+        // On open/create the Session forces the engine's automation read AND write
+        // flags to true (`AutomationRecordManager::setReadingAutomation(true)` /
+        // `setWritingAutomation(true)`) — they are not user toggles in the studio, and
+        // a foreign Edit saved with `automationRead=false` must not silence curves.
+        //
+        // Write-on-move (message thread only) delegates the point recording to the
+        // engine's `AutomationRecordManager` (10 Hz message-thread flush; the audio
+        // callback only publishes parameter values). `beginAutomationWrite` opens ONE
+        // undo transaction ("Automation pass") covering the whole pass (gesture or
+        // Write-mode play-start punch-in) — never one per point; `updateAutomationWrite`
+        // is just `AutomatableParameter::setParameter` (message thread; no save, no
+        // playback restart, no curve refresh per mouse-move); `endAutomationWrite`
+        // ends the engine gesture and, for touch/write (or when no parameter records
+        // any more), seals the pass with ONE save at `persist=true`. Latch keeps
+        // writing until the transport stops (Session's 10 Hz timer / stop()/pause()
+        // close the pass then: one save). An empty pass (no recorded points / no
+        // changes) leaves no undo step and no save. After a pass the Session refreshes
+        // the parameters like after undo/redo. Write `->` latch at gesture/take end is
+        // the engine's punch-out for a TRACK; the master parameter has no owner track
+        // in the engine, so the Session mirrors the latch switch for the master ONLY
+        // when the master actually recorded in this pass. While `isRecording()` (a
+        // take rolls) automation is never written: `begin/updateAutomationWrite`
+        // refuse and the engine's write flag is suspended for the take.
+        using AutomationMode = automation::Mode;
+
+        enum class AutomationScope
+        {
+            track,
+            master
+        };
+
+        /** Target mode (default `read`; an unknown track -> `read`). */
+        AutomationMode getAutomationMode (int trackIndex) const;
+        AutomationMode getMasterAutomationMode() const;
+
+        /** Sets the target mode as ONE undo step ("Automation mode"); equal mode is a
+            no-op; refused while an automation write pass is active; `persist=false`
+            skips save + change message; `persist=true` writes and notifies. Never
+            touches the curve points. */
+        bool setAutomationMode (int trackIndex, AutomationMode mode, juce::String& error,
+                                bool persist = true);
+        bool setMasterAutomationMode (AutomationMode mode, juce::String& error,
+                                      bool persist = true);
+
+        /** True while the engine reports the parameter/target as recording automation. */
+        bool isAutomationRecording (int trackIndex, AutomationParameter parameter) const;
+        bool isAutomationRecording (int trackIndex) const;
+        bool isMasterAutomationRecording (AutomationParameter parameter) const;
+        bool isMasterAutomationRecording() const;
+
+        /** Current value of the target parameter in parameter units (dB for Volume,
+            -1..+1 for Pan) as the engine sees it (curve-driven while automation reads). */
+        float getAutomationValue (AutomationScope scope, int trackIndex,
+                                  AutomationParameter parameter) const;
+
+        /** Starts a write-on-move gesture for one parameter (FR-AUT-4). Refused when:
+            no session/track/parameter, linked-pair member, `Read` mode, transport not
+            playing, or a take is recording; a pass for another gesture target is
+            refused while its gesture is open. Opens the pass transaction (no action
+            until the engine records) and calls the parameter's gesture begin. */
+        bool beginAutomationWrite (AutomationScope scope, int trackIndex,
+                                   AutomationParameter parameter, juce::String& error,
+                                   bool persist = true);
+
+        /** Sends a value in parameter units during the open gesture (Volume: dB,
+            `-100` records the mute detent; Pan: -1..+1). Message thread only; the
+            engine records into the pass transaction; no save/restart/refresh here. */
+        bool updateAutomationWrite (AutomationScope scope, int trackIndex,
+                                    AutomationParameter parameter, float value,
+                                    juce::String& error);
+
+        /** Ends the engine gesture; touch/write punch out and the pass is sealed
+            (one save when `persist` and something was recorded); latch keeps the pass
+            open until the transport stops. */
+        bool endAutomationWrite (AutomationScope scope, int trackIndex,
+                                 AutomationParameter parameter, juce::String& error);
+
+        /** True while a write pass (gesture or Write play-start punch-in) is open. */
+        bool isAutomationWriteActive() const noexcept { return automationPass.active; }
+
+        /** Generalized Read-mode offset gesture (FR-AUT-4 UX §4.4): the existing
+            track-volume fader trim (`begin/offset/endTrackVolumeAutomationGesture`)
+            is the legacy wrapper for `scope=track, parameter=Volume`. Each drag is ONE
+            transaction (`Offset <scope> <param> automation`), one save at the end,
+            empty drag writes nothing. `offsetAutomation` outside a gesture applies a
+            one-shot offset (the existing `offsetTrackAutomation` /
+            `offsetMasterAutomation` behaviour). Track pan / master volume / master pan
+            are the new targets; the pair offset gesture stays with the pair API. */
+        bool beginAutomationOffsetGesture (AutomationScope scope, int trackIndex,
+                                           AutomationParameter parameter, juce::String& error);
+        bool offsetAutomation (AutomationScope scope, int trackIndex,
+                               AutomationParameter parameter, float delta,
+                               juce::String& error, bool persist = true);
+        bool endAutomationOffsetGesture();
+
         // --- Track volume automation (legacy wrappers over the generic API above) ---
         //
         // The curve drives the track's Volume & Pan plugin (`volParam`, paramID
@@ -2915,13 +3023,69 @@ namespace rrs
 
         MarkerDrag markerDrag;
 
-        /** The open fader-drag gesture over a track's volume automation: the track it
-            belongs to (-1 = none) and whether any point actually moved (an empty
-            gesture must not write a file). The one open automation gesture slot —
-            dropped on close/open/undo/redo (a future pan/plugin gesture must reuse
-            or extend this reset). */
-        int volumeAutomationGestureTrack = -1;
-        bool volumeAutomationGestureChanged = false;
+        /** P2-1b: the ONE open automation offset gesture (Read + curve trim): the
+            target it belongs to, the parameter and whether any point actually moved
+            (an empty gesture writes nothing). `beginTrackVolumeAutomationGesture` is
+            the legacy view of `scope=track, parameter=Volume`. Dropped on
+            close/open/undo/redo. */
+        struct AutomationOffsetGesture
+        {
+            bool active = false;
+            AutomationScope scope = AutomationScope::track;
+            int trackIndex = -1;
+            AutomationParameter parameter = AutomationParameter::Volume;
+            bool changed = false;
+        };
+
+        AutomationOffsetGesture offsetGesture;
+
+        bool isOffsetGestureActiveFor (AutomationScope scope, int trackIndex,
+                                       AutomationParameter parameter) const noexcept;
+
+        /** P2-1b: the open automation write pass (FR-AUT-4/5). One pass = one undo
+            transaction ("Automation pass"); `autoPunchIn` = opened at play start for
+            Write-mode targets that already have curves (engine `punchInWriteParams`
+            for tracks; master parameters have no owner track in the engine, so the
+            Session opens their gesture right after play starts). */
+        struct AutomationWritePass
+        {
+            bool active = false;
+            bool autoPunchIn = false;
+            AutomationScope scope = AutomationScope::track;
+            int trackIndex = -1;
+            AutomationParameter parameter = AutomationParameter::Volume;
+            bool gestureOpen = false;      ///< a parameterChangeGestureBegin is balanced by an End
+            bool persist = true;
+            bool dirty = false;            ///< a value update landed
+            bool sawRecording = false;     ///< the engine reported a recording parameter
+            bool masterWriteLatch = false; ///< master was in Write at pass start (-> Latch on punch-out)
+            bool masterPunchedIn = false;  ///< the master actually recorded in this pass
+            bool pendingMasterAutoGestures = false;
+            bool masterAutoPunchInPending[2] { false, false }; ///< [Volume, Pan] curves to punch in
+            bool masterAutoGestureOpen[2] { false, false };    ///< gestureBegin called, End owed
+        };
+
+        bool beginAutomationOffsetGestureInternal (AutomationScope scope, int trackIndex,
+                                                   AutomationParameter parameter,
+                                                   juce::String& error,
+                                                   bool allowLinkedPairMember);
+        AutomationWritePass automationPass;
+        bool automationWriteSuspendedForRecording = false;
+
+        tracktion::AutomatableParameter* resolveAutomationParameter (
+            AutomationScope scope, int trackIndex, AutomationParameter parameter) const;
+        AutomationMode automationModeFor (AutomationScope scope, int trackIndex) const;
+        void forceAutomationReadWriteFlags();
+        void beginAutomationPassForPlayStart();
+        void armPendingMasterAutoWriteGestures();
+        void endAutomationPassEngineGestures();
+        void recordAutomationPassActivity();
+        bool finishAutomationPass (bool saveIfDirty);
+        void finishAutomationPassAfterTransportStop (bool saveIfDirty);
+        void abortAutomationPassForEditReplacement();
+        void abortAutomationPassForUndoRedo();
+        void suspendAutomationWriteForRecording();
+        void restoreAutomationWriteAfterRecording();
 
         /** Forgets an unfinished drag WITHOUT touching the Edit: the caller owns the
             undo decision (`endMarkerDrag` cancels) and the session-replacement paths

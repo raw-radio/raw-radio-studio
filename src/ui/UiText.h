@@ -848,7 +848,11 @@
     X(Transfer_ScopeClip) \
     X(Transfer_ChainCount) \
     X(Transfer_NoTargetTrack) \
-    X(Marker_ScenesRestoredBadge)
+    X(Marker_ScenesRestoredBadge) \
+    X(Auto_BadgeWrite) \
+    X(Auto_NotPlayingHint) \
+    X(Auto_WriteFailed) \
+    X(Auto_PassRecorded)
 
 namespace rrs
 {

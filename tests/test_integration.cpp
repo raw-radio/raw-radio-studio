@@ -31700,3 +31700,773 @@ TEST_CASE ("automation: reopening a master mute without the mute node fails clos
 
     session.close();
 }
+
+//==============================================================================
+// P2-1b (FR-AUT-3/4/5): automation modes + write-on-move + Read offset gesture.
+namespace
+{
+    struct AutomationPlayRig
+    {
+        juce::File dir;
+        std::unique_ptr<AudioEngine> audio;
+        std::unique_ptr<Session> session;
+        std::unique_ptr<te::test_utilities::EnginePlayer> player;
+        juce::AudioBuffer<float> silence { 2, 256 };
+
+        explicit AutomationPlayRig (const juce::String& name)
+            : dir (scratchDirectory (name)),
+              audio (std::make_unique<AudioEngine> (false)),
+              session (std::make_unique<Session> (*audio))
+        {
+            silence.clear();
+        }
+
+        bool start()
+        {
+            if (! session->createNew (dir.getChildFile ("Auto.tracktionedit")))
+                return false;
+
+            te::HostedAudioDeviceInterface::Parameters params;
+            params.sampleRate = 48000.0;
+            params.blockSize = 256;
+            params.inputChannels = 2;
+            params.outputChannels = 2;
+            player = std::make_unique<te::test_utilities::EnginePlayer> (audio->engine(), params);
+
+            for (int i = 0; i < 200; ++i)
+            {
+                audio->deviceManager().dispatchPendingUpdates();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+                if (session->isInputConfigured())
+                    break;
+
+                session->reconfigureInputs();
+            }
+
+            return session->isInputConfigured();
+        }
+
+        void pump (int ticks = 1, int blocksPerTick = 2)
+        {
+            for (int i = 0; i < ticks; ++i)
+            {
+                for (int b = 0; b < blocksPerTick; ++b)
+                    player->process (silence);
+
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            }
+        }
+    };
+}
+
+TEST_CASE ("automation: modes are per track and for the master, persist in the Edit and never delete points (P2-1b)")
+{
+    auto dir = scratchDirectory ("automation-modes");
+    const auto editFile = dir.getChildFile ("Modes.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto tone = writeSineWav (dir.getChildFile ("tone.wav"), 48000.0, 1.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int audioTrack = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    // Default is Read for every target; an unknown track reads as Read.
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::read);
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+    CHECK (session.getAutomationMode (99) == Session::AutomationMode::read);
+
+    REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Volume,
+                                         { { 0.0, -6.0f, 0.0f }, { 1.0, -3.0f, 0.0f } }, error));
+    REQUIRE (session.setTrackAutomation (audioTrack, Session::AutomationParameter::Pan,
+                                         { { 0.0, 0.5f, 0.0f } }, error));
+
+    // One undo transaction ("Automation mode"); changing the mode never deletes points.
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setAutomationMode (audioTrack, Session::AutomationMode::touch, error));
+    INFO (error.toStdString());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Automation mode");
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::touch);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Volume).size() == 2);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan).size() == 1);
+
+    // Equal mode is a no-op (no new undo step / save).
+    const auto savesAtEqual = session.getSaveInvocationCountForTest();
+    CHECK (session.setAutomationMode (audioTrack, Session::AutomationMode::touch, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesAtEqual);
+    CHECK (session.getUndoDescription() == "Automation mode");
+
+    // Invalid index / mode are errors and change nothing.
+    CHECK_FALSE (session.setAutomationMode (99, Session::AutomationMode::latch, error));
+    CHECK (error.contains ("No such track"));
+    CHECK_FALSE (session.setAutomationMode (audioTrack,
+                                            static_cast<Session::AutomationMode> (42), error));
+    CHECK (error.contains ("Invalid automation mode"));
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::touch);
+
+    // The master has its own mode, independent from the track.
+    const auto savesBeforeMaster = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeMaster + 1);
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::touch);
+    CHECK (session.getUndoDescription() == "Automation mode");
+
+    // Undo/redo restore the mode, the curve points stay intact.
+    REQUIRE (session.undo());
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::read);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Volume).size() == 2);
+    REQUIRE (session.redo());
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+
+    // persist=false: live mode changes, no save, not written on reopen.
+    const auto savesBeforeTransient = session.getSaveInvocationCountForTest();
+    REQUIRE (session.setAutomationMode (audioTrack, Session::AutomationMode::latch, error,
+                                        /*persist*/ false));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTransient);
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::latch);
+
+    session.close();
+    REQUIRE (session.open (editFile));
+    CHECK (session.getAutomationMode (audioTrack) == Session::AutomationMode::touch);
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Volume).size() == 2);
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Pan).size() == 1);
+
+    REQUIRE (session.setAutomationMode (audioTrack, Session::AutomationMode::write, error));
+    CHECK (session.getTrackAutomation (audioTrack, Session::AutomationParameter::Volume).size() == 2);
+    session.close();
+}
+
+TEST_CASE ("automation: opening an edit forces the read and write flags on (P2-1b)")
+{
+    auto dir = scratchDirectory ("automation-flags");
+    const auto editFile = dir.getChildFile ("Flags.tracktionedit");
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.createNew (editFile));
+
+    auto* edit = session.getEdit();
+    REQUIRE (edit != nullptr);
+    auto& manager = edit->getAutomationRecordManager();
+    CHECK (manager.isReadingAutomation());
+    CHECK (manager.isWritingAutomation());
+
+    // A foreign Edit saved with automationRead=false / automationWrite=false must
+    // still read curves and allow write-on-move after open.
+    manager.setReadingAutomation (false);
+    manager.setWritingAutomation (false);
+    CHECK_FALSE (manager.isReadingAutomation());
+    CHECK_FALSE (manager.isWritingAutomation());
+    REQUIRE (session.save());
+    session.close();
+
+    REQUIRE (session.open (editFile));
+    auto* reopened = session.getEdit();
+    REQUIRE (reopened != nullptr);
+    CHECK (reopened->getAutomationRecordManager().isReadingAutomation());
+    CHECK (reopened->getAutomationRecordManager().isWritingAutomation());
+    session.close();
+}
+
+TEST_CASE ("automation: write-on-move records touch and write passes as one undo transaction (P2-1b)")
+{
+    AutomationPlayRig rig ("automation-write-touch");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    // --- Touch: records while playing, punches out at gesture end; one transaction.
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (8);
+    REQUIRE (session.isPlaying());
+
+    const auto savesBeforeTouch = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    INFO (error.toStdString());
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isAutomationRecording (track, Session::AutomationParameter::Volume));
+
+    for (int i = 0; i < 6; ++i)
+    {
+        REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                                Session::AutomationParameter::Volume,
+                                                -6.0f + (float) i, error));
+        rig.pump (2);
+    }
+
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTouch); // no save per move
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    INFO (error.toStdString());
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeTouch + 1);
+    REQUIRE (! session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::touch);
+
+    // One undo removes the WHOLE pass (not one step per point); redo restores it.
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    REQUIRE (session.redo());
+    CHECK (! session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    REQUIRE (session.undo());
+
+    session.stop();
+    rig.pump (3);
+
+    // --- Write with an existing curve: play-start punch-in + gesture; write -> latch.
+    REQUIRE (session.setTrackAutomation (track, Session::AutomationParameter::Volume,
+                                         { { 0.0, -6.0f, 0.0f }, { 4.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    session.setPositionSeconds (0.0);
+    const auto savesBeforeWrite = session.getSaveInvocationCountForTest();
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+
+    // The engine punches in Write-mode parameters with an existing curve at play start.
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isAutomationRecording (track, Session::AutomationParameter::Volume));
+
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    for (int i = 0; i < 5; ++i)
+    {
+        REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                                Session::AutomationParameter::Volume,
+                                                -9.0f + (float) i, error));
+        rig.pump (2);
+    }
+
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::latch);
+    rig.pump (2);
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeWrite + 1);
+    CHECK (session.getUndoDescription() == "Automation pass");
+
+    // Undo reverts the pass including the engine's write -> latch switch (same
+    // transaction — accepted UX §7 п.9).
+    REQUIRE (session.undo());
+    const auto restored = session.getTrackAutomation (track, Session::AutomationParameter::Volume);
+    REQUIRE (restored.size() == 2);
+    CHECK (restored[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::write);
+
+    session.stop();
+    rig.pump (2);
+
+    // Outside a pass (after Stop) update/end are refusals with a reason.
+    CHECK_FALSE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                                Session::AutomationParameter::Volume,
+                                                -5.0f, error));
+    CHECK (error.contains ("No automation write gesture"));
+    CHECK_FALSE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                             Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("No automation write gesture"));
+
+    // M2 regression: a completed transaction named "Automation pass" must not make
+    // the next EMPTY play-start pass dirty (dirty is decided by the OPEN transaction's
+    // actions, not by the previous transaction's name).
+    {
+        auto* edit = session.getEdit();
+        REQUIRE (edit != nullptr);
+        auto& um = edit->getUndoManager();
+        um.beginNewTransaction ("Automation pass");
+        edit->state.setProperty (juce::Identifier ("rrsPbTestMarker"), 1, &um);
+        um.beginNewTransaction();
+        CHECK (session.getUndoDescription() == "Automation pass");
+    }
+
+    // An empty pass (Write + existing curve opens a pass at play start, but Stop
+    // before the engine's punch-in callback records anything) leaves no undo step
+    // and no save.
+    const auto undoBeforeEmpty = session.getUndoDescription();
+    const auto savesBeforeEmpty = session.getSaveInvocationCountForTest();
+    session.setPositionSeconds (0.0);
+    session.play();
+    session.stop();
+    rig.pump (2);
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == undoBeforeEmpty);
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforeEmpty);
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Volume).size() == 2);
+
+    // persist=false: a pass records live and is one undo step, but never writes.
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::touch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (4);
+    const auto savesTransient = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error,
+                                           /*persist*/ false));
+    REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                            Session::AutomationParameter::Volume, -5.0f, error));
+    rig.pump (2);
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    CHECK (session.getSaveInvocationCountForTest() == savesTransient);
+    CHECK_FALSE (session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    session.stop();
+    rig.pump (2);
+
+    // Write WITHOUT a curve: no play-start punch-in; the first gesture records and
+    // the engine switches write -> latch on release.
+    REQUIRE (session.clearTrackAutomation (track, Session::AutomationParameter::Volume, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK_FALSE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                                Session::AutomationParameter::Volume,
+                                                -4.0f, error));
+    CHECK (error.contains ("No automation write gesture"));
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                            Session::AutomationParameter::Volume, -4.0f, error));
+    rig.pump (2);
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::latch);
+    CHECK_FALSE (session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+
+    session.stop();
+    rig.pump (2);
+    session.close();
+}
+
+TEST_CASE ("automation: latch keeps writing until transport stop and closes the pass once (P2-1b)")
+{
+    AutomationPlayRig rig ("automation-write-latch");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::latch, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    for (int i = 0; i < 4; ++i)
+    {
+        REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                                Session::AutomationParameter::Volume,
+                                                -8.0f + (float) i, error));
+        rig.pump (2);
+    }
+
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+    // Latch: gesture ended, recording + pass stay open; no save yet.
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isAutomationRecording (track, Session::AutomationParameter::Volume));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+
+    rig.pump (8); // continues writing the last value until Stop
+    CHECK (session.isAutomationWriteActive());
+    CHECK_FALSE (session.setAutomationMode (track, Session::AutomationMode::read, error));
+    CHECK (error.contains ("pass"));
+
+    session.stop();
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK_FALSE (session.isAutomationRecording (track, Session::AutomationParameter::Volume));
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore + 1);
+    CHECK (session.getUndoDescription() == "Automation pass");
+    REQUIRE (! session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::latch);
+
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    // A second undo cancels the previous operation (the mode change), not the pass
+    // again — the whole pass was one undo step.
+    REQUIRE (session.undo());
+    CHECK (session.getAutomationMode (track) == Session::AutomationMode::read);
+    session.close();
+}
+
+TEST_CASE ("automation: Read never writes and the offset gesture is one undo on pan and master (P2-1b)")
+{
+    AutomationPlayRig rig ("automation-read-offset");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.setTrackAutomation (track, Session::AutomationParameter::Pan,
+                                         { { 0.0, -0.5f, 0.0f }, { 4.0, 0.5f, 0.0f } }, error));
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                          { { 0.0, -6.0f, 0.0f }, { 4.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Pan,
+                                          { { 0.0, 0.25f, 0.0f } }, error));
+
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+
+    // Read refuses write-on-move and never records.
+    const auto savesBefore = session.getSaveInvocationCountForTest();
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                               Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("Read"));
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::master, -1,
+                                               Session::AutomationParameter::Pan, error));
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Volume).empty());
+    CHECK (session.getSaveInvocationCountForTest() == savesBefore);
+    CHECK_FALSE (session.isAutomationRecording (track));
+
+    // Generalized offset gesture: track pan — two moves, ONE undo / ONE save.
+    REQUIRE (session.beginAutomationOffsetGesture (Session::AutomationScope::track, track,
+                                                   Session::AutomationParameter::Pan, error));
+    const auto savesBeforePan = session.getSaveInvocationCountForTest();
+    REQUIRE (session.offsetAutomation (Session::AutomationScope::track, track,
+                                       Session::AutomationParameter::Pan, 0.25f, error, false));
+    REQUIRE (session.offsetAutomation (Session::AutomationScope::track, track,
+                                       Session::AutomationParameter::Pan, 0.25f, error, false));
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforePan);
+
+    auto shiftedPan = session.getTrackAutomation (track, Session::AutomationParameter::Pan);
+    REQUIRE (shiftedPan.size() == 2);
+    CHECK (shiftedPan[0].value == doctest::Approx (0.0f).epsilon (0.001));
+    CHECK (shiftedPan[1].value == doctest::Approx (1.0f).epsilon (0.001));
+    CHECK (session.getUndoDescription() == "Offset track pan automation");
+    REQUIRE (session.endAutomationOffsetGesture());
+    CHECK (session.getSaveInvocationCountForTest() == savesBeforePan + 1);
+
+    REQUIRE (session.undo());
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (-0.5f).epsilon (0.001));
+
+    // Master volume offset gesture.
+    REQUIRE (session.beginAutomationOffsetGesture (Session::AutomationScope::master, -1,
+                                                   Session::AutomationParameter::Volume, error));
+    REQUIRE (session.offsetAutomation (Session::AutomationScope::master, -1,
+                                       Session::AutomationParameter::Volume, -6.0f, error, false));
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume)[0].value
+           == doctest::Approx (-12.0f).epsilon (0.02));
+    REQUIRE (session.endAutomationOffsetGesture());
+    CHECK (session.getUndoDescription() == "Offset master volume automation");
+    REQUIRE (session.undo());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume)[0].value
+           == doctest::Approx (-6.0f).epsilon (0.02));
+
+    // Master pan offset gesture.
+    REQUIRE (session.beginAutomationOffsetGesture (Session::AutomationScope::master, -1,
+                                                   Session::AutomationParameter::Pan, error));
+    REQUIRE (session.offsetAutomation (Session::AutomationScope::master, -1,
+                                       Session::AutomationParameter::Pan, 0.25f, error, false));
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.5f).epsilon (0.001));
+    REQUIRE (session.endAutomationOffsetGesture());
+    CHECK (session.getUndoDescription() == "Offset master pan automation");
+    REQUIRE (session.undo());
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Pan)[0].value
+           == doctest::Approx (0.25f).epsilon (0.001));
+
+    // Playback in Read stayed a pure read: no pass, curves intact.
+    rig.pump (6);
+    session.stop();
+    CHECK (session.getTrackAutomation (track, Session::AutomationParameter::Pan).size() == 2);
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 2);
+    session.close();
+}
+
+TEST_CASE ("automation: master Write punches out to latch and a rolling take never records (P2-1b)")
+{
+    AutomationPlayRig rig ("automation-master-write-record-guard");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+
+    // M1: master in Write WITHOUT a curve + track in Write WITH a curve;
+    // play -> stop with no movement must NOT latch the master (it never wrote) and
+    // must leave no save/undo step behind.
+    REQUIRE (session.setTrackAutomation (track, Session::AutomationParameter::Volume,
+                                         { { 0.0, -6.0f, 0.0f }, { 4.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error, false));
+    rig.pump (1); // let the deferred edit/setup timers settle before measuring
+    {
+        const auto savesBeforeM1 = session.getSaveInvocationCountForTest();
+        const auto undoBeforeM1 = session.getUndoDescription();
+        session.setPositionSeconds (0.0);
+        session.play();
+        session.stop();
+        rig.pump (2);
+        CHECK_FALSE (session.isAutomationWriteActive());
+        CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+        CHECK (session.getAutomationMode (track) == Session::AutomationMode::write);
+        CHECK (session.getSaveInvocationCountForTest() == savesBeforeM1);
+        CHECK (session.getUndoDescription() == undoBeforeM1);
+    }
+
+    REQUIRE (session.clearTrackAutomation (track, Session::AutomationParameter::Volume, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::read, error, false));
+    REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::read, error, false));
+
+    // Master Write with an existing curve: the Session mirrors the engine's
+    // play-start punch-in for the master (its parameter has no owner track).
+    REQUIRE (session.setMasterAutomation (Session::AutomationParameter::Volume,
+                                          { { 0.0, -6.0f, 0.0f }, { 4.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.setMasterAutomationMode (Session::AutomationMode::write, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    CHECK (session.isAutomationWriteActive());
+    CHECK (session.isMasterAutomationRecording (Session::AutomationParameter::Volume));
+
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::master, -1,
+                                           Session::AutomationParameter::Volume, error));
+    for (int i = 0; i < 4; ++i)
+    {
+        REQUIRE (session.updateAutomationWrite (Session::AutomationScope::master, -1,
+                                                Session::AutomationParameter::Volume,
+                                                -9.0f + (float) i, error));
+        rig.pump (2);
+    }
+
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::master, -1,
+                                         Session::AutomationParameter::Volume, error));
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::latch);
+    rig.pump (2);
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+
+    REQUIRE (session.undo());
+    CHECK (session.getMasterAutomationMode() == Session::AutomationMode::write);
+    CHECK (session.getMasterAutomation (Session::AutomationParameter::Volume).size() == 2);
+    session.stop();
+    rig.pump (2);
+
+    // A rolling take never records automation: an existing Write curve on the armed
+    // track stays untouched (engine write flag suspended for the take) and
+    // write-on-move is refused.
+    REQUIRE (session.setTrackAutomation (0, Session::AutomationParameter::Volume,
+                                         { { 0.0, -3.0f, 0.0f }, { 4.0, -3.0f, 0.0f } }, error));
+    REQUIRE (session.setAutomationMode (0, Session::AutomationMode::write, error, false));
+    REQUIRE (session.setTrackArmed (0, true));
+    session.setPositionSeconds (0.0);
+    REQUIRE (session.record());
+    REQUIRE (session.isRecording());
+
+    rig.pump (10, 1);
+
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                               Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("take"));
+
+    session.stop();
+    rig.pump (3);
+
+    CHECK_FALSE (session.isAutomationRecording (0, Session::AutomationParameter::Volume));
+    const auto afterTake = session.getTrackAutomation (0, Session::AutomationParameter::Volume);
+    REQUIRE (afterTake.size() == 2);
+    CHECK (session.getAutomationMode (0) == Session::AutomationMode::write);
+    session.close();
+}
+
+TEST_CASE ("automation: pair members refuse write-on-move and offset gestures (P2-1b)")
+{
+    auto dir = scratchDirectory ("automation-pair-refusal");
+    ConcertFixtureDir fixture (dir, juce::StringArray { "room_l", "room_r" }, "", true);
+    const auto loaded = StudioProject::load (dir);
+    REQUIRE (loaded.success);
+
+    AudioEngine audio (false);
+    Session session (audio);
+    REQUIRE (session.openConcertSession (*loaded.project));
+    REQUIRE (session.getLinkGroups().size() == 1);
+
+    juce::String error;
+
+    // Pair curves: one curve per pair, applied to both members.
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Volume,
+                                        { { 0.0, -6.0f, 0.0f }, { 1.0, -3.0f, 0.0f } }, error));
+    REQUIRE (session.setPairAutomation (0, Session::AutomationParameter::Pan,
+                                        { { 0.0, 0.0f, 0.0f }, { 1.0, 0.25f, 0.0f } }, error));
+    const auto memberCurve = session.getTrackAutomation (0, Session::AutomationParameter::Volume);
+
+    // Offset gesture refuses a pair member (volume and pan) with the pair message.
+    CHECK_FALSE (session.beginAutomationOffsetGesture (Session::AutomationScope::track, 0,
+                                                       Session::AutomationParameter::Volume,
+                                                       error));
+    CHECK (error.contains ("Track belongs to a linked pair; use the pair automation API."));
+    CHECK_FALSE (session.beginAutomationOffsetGesture (Session::AutomationScope::track, 1,
+                                                       Session::AutomationParameter::Pan,
+                                                       error));
+    CHECK (error.contains ("linked pair"));
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size()
+           == memberCurve.size());
+
+    // Write-on-move refuses a pair member too (requires the transport rolling).
+    te::HostedAudioDeviceInterface::Parameters params;
+    params.sampleRate = 48000.0;
+    params.blockSize = 256;
+    params.inputChannels = 2;
+    params.outputChannels = 2;
+    auto player = std::make_unique<te::test_utilities::EnginePlayer> (audio.engine(), params);
+
+    for (int i = 0; i < 200; ++i)
+    {
+        audio.deviceManager().dispatchPendingUpdates();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        if (session.isInputConfigured())
+            break;
+
+        session.reconfigureInputs();
+    }
+
+    juce::AudioBuffer<float> silence (2, 256);
+    silence.clear();
+    session.setPositionSeconds (0.0);
+    session.play();
+
+    for (int i = 0; i < 6; ++i)
+    {
+        for (int b = 0; b < 2; ++b)
+            player->process (silence);
+
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+
+    REQUIRE (session.isPlaying());
+
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::track, 0,
+                                               Session::AutomationParameter::Volume, error));
+    CHECK (error.contains ("Track belongs to a linked pair; use the pair automation API."));
+    CHECK_FALSE (session.beginAutomationWrite (Session::AutomationScope::track, 1,
+                                               Session::AutomationParameter::Pan, error));
+    CHECK (error.contains ("linked pair"));
+
+    // Pair curves are unchanged by the refused attempts.
+    CHECK (session.getPairAutomation (0, Session::AutomationParameter::Volume).size() == 2);
+    CHECK (session.getTrackAutomation (0, Session::AutomationParameter::Volume).size()
+           == memberCurve.size());
+
+    session.stop();
+
+    for (int i = 0; i < 3; ++i)
+    {
+        player->process (silence);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+    }
+
+    player.reset();
+    session.close();
+}
+
+TEST_CASE ("automation: offline render during playback resumes inside an automation pass (P2-1b)")
+{
+    AutomationPlayRig rig ("automation-offline-pass");
+    REQUIRE (rig.start());
+    auto& session = *rig.session;
+
+    auto tone = writeSineWav (rig.dir.getChildFile ("tone.wav"), 48000.0, 4.0);
+    REQUIRE (session.importAudioFile (tone));
+    const int track = session.getNumAudioTracks() - 1;
+
+    juce::String error;
+    REQUIRE (session.setTrackAutomation (track, Session::AutomationParameter::Volume,
+                                         { { 0.0, -6.0f, 0.0f }, { 4.0, -6.0f, 0.0f } }, error));
+    REQUIRE (session.setAutomationMode (track, Session::AutomationMode::write, error, false));
+    session.setPositionSeconds (0.0);
+    session.play();
+    rig.pump (6);
+    REQUIRE (session.isPlaying());
+    CHECK (session.isAutomationWriteActive());
+
+    const auto snapshot = session.captureTransportForOfflineRender();
+    CHECK (snapshot.wasPlaying);
+
+    auto dest = rig.dir.getChildFile ("render.wav");
+    dest.deleteFile();
+    std::atomic<bool> finished { false };
+    bool rendered = false;
+
+    auto handle = WavExport::start (*session.getEdit(), dest,
+                                    [&] (bool success, juce::File, juce::String)
+                                    {
+                                        rendered = success;
+                                        finished = true;
+                                    });
+    REQUIRE (handle != nullptr);
+
+    for (int i = 0; i < 400 && ! finished.load(); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+
+    REQUIRE (finished.load());
+    REQUIRE (rendered);
+    handle.reset();
+
+    session.restoreTransportAfterOfflineRender (snapshot);
+    CHECK (session.isPlaying());
+    rig.pump (6);
+
+    // Resuming in Write with a curve must have a pass open (the engine's punch-in
+    // lands in "Automation pass", never in a stray transaction).
+    if (session.getAutomationMode (track) == Session::AutomationMode::write)
+        CHECK (session.isAutomationWriteActive());
+
+    // A gesture joins/adopts the resumed pass; the whole pass (pre-render + resumed)
+    // is one undo step restoring the initial two-point curve.
+    REQUIRE (session.beginAutomationWrite (Session::AutomationScope::track, track,
+                                           Session::AutomationParameter::Volume, error));
+    REQUIRE (session.updateAutomationWrite (Session::AutomationScope::track, track,
+                                            Session::AutomationParameter::Volume, -9.0f, error));
+    rig.pump (2);
+    REQUIRE (session.endAutomationWrite (Session::AutomationScope::track, track,
+                                         Session::AutomationParameter::Volume, error));
+
+    if (session.isAutomationWriteActive())
+    {
+        session.stop();
+        rig.pump (2);
+    }
+
+    CHECK_FALSE (session.isAutomationWriteActive());
+    CHECK (session.getUndoDescription() == "Automation pass");
+    REQUIRE (session.undo());
+    const auto after = session.getTrackAutomation (track, Session::AutomationParameter::Volume);
+    REQUIRE (after.size() == 2);
+    CHECK (after[0].value == doctest::Approx (-6.0f).epsilon (0.01));
+    session.stop();
+    rig.pump (2);
+    session.close();
+}

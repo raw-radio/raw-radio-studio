@@ -852,6 +852,10 @@ namespace rrs::detail
             case TextKey::Transfer_ChainCount: return "{n} plugins";
             case TextKey::Transfer_NoTargetTrack: return "No target track.";
             case TextKey::Marker_ScenesRestoredBadge: return "scenes restored";
+            case TextKey::Auto_BadgeWrite: return "WR";
+            case TextKey::Auto_NotPlayingHint: return "Stopped: automation is not recorded.";
+            case TextKey::Auto_WriteFailed: return "Could not record automation.";
+            case TextKey::Auto_PassRecorded: return "Automation pass recorded.";
         }
 
         return "";

@@ -853,6 +853,10 @@ namespace rrs::detail
             case TextKey::Transfer_ChainCount: return "плагинов: {n}";
             case TextKey::Transfer_NoTargetTrack: return "Нет целевого трека.";
             case TextKey::Marker_ScenesRestoredBadge: return "сцены восстановлены";
+            case TextKey::Auto_BadgeWrite: return "ЗАП";
+            case TextKey::Auto_NotPlayingHint: return "Стоп: автоматизация не пишется.";
+            case TextKey::Auto_WriteFailed: return "Не удалось записать автоматизацию.";
+            case TextKey::Auto_PassRecorded: return "Проезд автоматизации записан.";
         }
 
         return "";
