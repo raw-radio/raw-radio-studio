@@ -102,6 +102,37 @@ namespace rrs
         }
     };
 
+    /** One external plugin parameter value change as an undo action (P2-2a). The
+        engine's external automatable parameter forwards `setParameter` to the
+        wrapped `AudioProcessorParameter`, so the direct apply refreshes the live
+        plugin; the curve guard is kept here too. */
+    struct ExternalPluginParameterUndoAction final : public juce::UndoableAction
+    {
+        ExternalPluginParameterUndoAction (Session& sessionToUse,
+                                           Session::PluginParameterTarget targetToUse,
+                                           float oldValueToUse, float newValueToUse)
+            : session (&sessionToUse), target (std::move (targetToUse)),
+              oldValue (oldValueToUse), newValue (newValueToUse)
+        {
+        }
+
+        bool perform() override { return apply (newValue); }
+        bool undo() override    { return apply (oldValue); }
+        int getSizeInUnits() override { return (int) sizeof (*this) + 256; }
+
+        Session* session = nullptr;
+        Session::PluginParameterTarget target;
+        float oldValue = 0.0f;
+        float newValue = 0.0f;
+
+    private:
+        bool apply (float value)
+        {
+            return session != nullptr
+                   && session->applyExternalPluginParameterDirect (target, value);
+        }
+    };
+
     /** One external-plugin state change as an undo action: perform/undo/redo
         restore the plugin's live state AND its ValueTree snapshot. */
     struct ExternalPluginStateUndoAction final : public juce::UndoableAction
@@ -11786,6 +11817,9 @@ namespace rrs
                                                      targets, memberCount)
                     .isEmpty();
             }
+
+            case AutomationTargetKind::plugin:
+                return hasPluginParameterTarget (target.plugin);
         }
 
         return false;
@@ -11804,6 +11838,16 @@ namespace rrs
 
             case AutomationTargetKind::pair:
                 return getPairAutomation (target.index, target.parameter);
+
+            case AutomationTargetKind::plugin:
+            {
+                std::vector<AutomationPoint> points;
+
+                for (auto& point : getPluginParameterAutomation (target.plugin))
+                    points.push_back ({ point.timeSeconds, point.value, point.curve });
+
+                return points;
+            }
         }
 
         return {};
@@ -11875,6 +11919,29 @@ namespace rrs
                 points = getPairAutomation (target.index, target.parameter);
                 break;
             }
+
+            case AutomationTargetKind::plugin:
+            {
+                juce::String resolveError;
+                auto* parameter = resolvePluginParameterTarget (target.plugin, resolveError);
+
+                if (parameter == nullptr)
+                    return setAutomationError (error, lastError, resolveError);
+
+                auto& curve = parameter->getCurve();
+
+                for (int i = 0; i < curve.getNumPoints(); ++i)
+                {
+                    const auto stored = curve.getPoint (i);
+                    AutomationPoint point;
+                    point.timeSeconds = te::toTime (stored.time, edit->tempoSequence).inSeconds();
+                    point.value = pluginparam::nativeToNormalised (parameter->valueRange, stored.value);
+                    point.curve = stored.curve;
+                    points.push_back (point);
+                }
+
+                break;
+            }
         }
 
         lastError.clear();
@@ -11895,8 +11962,24 @@ namespace rrs
             return setAutomationError (error, lastError,
                                        "An automation write pass is active; finish it first.");
 
-        if (! points.empty() && ! validateAutomationPoints (target.parameter, points, error, lastError))
+        if (target.kind == AutomationTargetKind::plugin)
+        {
+            std::vector<pluginparam::Point> pluginPoints;
+            pluginPoints.reserve (points.size());
+
+            for (auto& point : points)
+                pluginPoints.push_back ({ point.timeSeconds, point.value, point.curve });
+
+            const auto problem = pluginparam::validatePoints (pluginPoints);
+
+            if (problem.isNotEmpty())
+                return setAutomationError (error, lastError, problem);
+        }
+        else if (! points.empty()
+                 && ! validateAutomationPoints (target.parameter, points, error, lastError))
+        {
             return false;
+        }
 
         juce::UndoManager* um = &edit->getUndoManager();
 
@@ -11967,6 +12050,29 @@ namespace rrs
                 for (auto& pairTarget : targets)
                     pairTarget.parameter->updateToFollowCurve (
                         edit->getTransport().getPosition());
+                break;
+            }
+
+            case AutomationTargetKind::plugin:
+            {
+                juce::String resolveError;
+                auto* parameter = resolvePluginParameterTarget (target.plugin, resolveError);
+
+                if (parameter == nullptr)
+                    return setAutomationError (error, lastError, resolveError);
+
+                um->beginNewTransaction (transactionName);
+                auto& curve = parameter->getCurve();
+                curve.clear (um);
+
+                for (auto& point : points)
+                    curve.addPoint (
+                        te::TimePosition::fromSeconds (point.timeSeconds),
+                        pluginparam::normalisedToNative (parameter->valueRange, point.value),
+                        point.curve, um);
+
+                curve.bypass = false;
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
                 break;
             }
         }
@@ -13861,6 +13967,429 @@ namespace rrs
 
             return parameters;
         }
+
+        /** P2-2a: engine-internal nodes that are NEVER automatable plugin
+            parameters (mixer volume/pan, level meter, master monitor limiter and
+            loudness meter). Belt and braces: the catalogue/external lookups already
+            skip them. */
+        bool isProtectedPluginForAutomation (te::Plugin& plugin)
+        {
+            const auto type = plugin.getPluginType();
+
+            return type == te::VolumeAndPanPlugin::xmlTypeName
+                   || type == te::LevelMeterPlugin::xmlTypeName
+                   || type == MonitorLimiterPlugin::xmlTypeName
+                   || type == LoudnessMeterPlugin::xmlTypeName;
+        }
+
+        std::vector<Session::PluginParameterInfo> collectPluginParameterInfo (te::Plugin& plugin)
+        {
+            std::vector<Session::PluginParameterInfo> parameters;
+            juce::StringArray seenParamIDs;
+
+            for (auto* parameter : plugin.getAutomatableParameters())
+            {
+                if (parameter == nullptr || ! parameter->isParameterActive())
+                    continue;
+
+                if (parameter->paramID.isEmpty())
+                    continue;
+
+                // Duplicate paramIDs keep the FIRST active parameter.
+                if (seenParamIDs.contains (parameter->paramID))
+                    continue;
+
+                seenParamIDs.add (parameter->paramID);
+
+                const auto range = parameter->valueRange;
+                Session::PluginParameterInfo info;
+                info.paramID = parameter->paramID;
+                info.name = parameter->getParameterName();
+                info.minValue = range.getRange().getStart();
+                info.maxValue = range.getRange().getEnd();
+                info.defaultValue = parameter->getDefaultValue()
+                                        .value_or (parameter->getCurrentValue());
+                info.currentValue = parameter->getCurrentValue();
+                info.normalizedValue = pluginparam::nativeToNormalised (range, info.currentValue);
+                info.hasCurve = parameter->hasAutomationPoints();
+                info.active = parameter->isParameterActive();
+                parameters.push_back (std::move (info));
+            }
+
+            return parameters;
+        }
+    }
+
+    //==============================================================================
+    // P2-2a: plugin parameter automation (FR-AUT-8 phase 2; P2-2). Scope v1:
+    // built-in catalogue effects and hosted external EFFECTS on audio tracks (incl.
+    // return/bus tracks) and the master chain; clip plugins, instruments and the
+    // protected engine nodes are never listed/addressable. Values are NORMALISED
+    // 0..1 at this API boundary; the curve stores the NATIVE value.
+    te::Plugin* Session::resolvePluginForAutomation (const PluginParameterTarget& target,
+                                                     juce::String& error) const
+    {
+        error.clear();
+
+        if (edit == nullptr)
+        {
+            error = "No open session.";
+            return nullptr;
+        }
+
+        if (target.clipIndex >= 0)
+        {
+            error = "Clip plugin parameter automation is not supported.";
+            return nullptr;
+        }
+
+        te::Plugin* plugin = nullptr;
+
+        if (target.master)
+        {
+            if (target.builtin)
+            {
+                plugin = builtinEffectInList (edit->getMasterPluginList(), target.pluginIndex);
+
+                if (plugin != nullptr && target.typeId.isNotEmpty())
+                {
+                    const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType());
+
+                    if (type == nullptr || ! type->typeId.equalsIgnoreCase (target.typeId.trim()))
+                        plugin = nullptr;
+                }
+            }
+            else if (auto* external = masterExternalPluginAt (*edit, target.pluginIndex))
+            {
+                if ((target.vendor.isEmpty() || external->desc.manufacturerName == target.vendor)
+                    && (target.name.isEmpty() || external->desc.name == target.name))
+                    plugin = external;
+            }
+        }
+        else
+        {
+            auto* track = getTrack (target.trackIndex);
+
+            if (track == nullptr)
+            {
+                error = "No such track.";
+                return nullptr;
+            }
+
+            if (target.builtin)
+            {
+                plugin = builtinEffectAt (*track, target.pluginIndex);
+
+                if (plugin != nullptr && target.typeId.isNotEmpty())
+                {
+                    const auto* type = rrs::builtin::findByXmlTypeName (plugin->getPluginType());
+
+                    if (type == nullptr || ! type->typeId.equalsIgnoreCase (target.typeId.trim()))
+                        plugin = nullptr;
+                }
+            }
+            else if (auto* external = externalPluginAt (*track, target.pluginIndex))
+            {
+                if ((target.vendor.isEmpty() || external->desc.manufacturerName == target.vendor)
+                    && (target.name.isEmpty() || external->desc.name == target.name))
+                    plugin = external;
+            }
+        }
+
+        if (plugin == nullptr)
+        {
+            error = "No such plugin.";
+            return nullptr;
+        }
+
+        if (isProtectedPluginForAutomation (*plugin))
+        {
+            error = "Plugin parameter automation is not supported for protected plugins.";
+            return nullptr;
+        }
+
+        if (auto* external = dynamic_cast<te::ExternalPlugin*> (plugin))
+        {
+            if (external->isSynth() || external->desc.isInstrument)
+            {
+                error = "Plugin parameter automation is not supported for instrument plugins.";
+                return nullptr;
+            }
+        }
+        else if (plugin->isSynth())
+        {
+            error = "Plugin parameter automation is not supported for instrument plugins.";
+            return nullptr;
+        }
+
+        return plugin;
+    }
+
+    te::AutomatableParameter* Session::resolvePluginParameterTarget (
+        const PluginParameterTarget& target, juce::String& error) const
+    {
+        auto* plugin = resolvePluginForAutomation (target, error);
+
+        if (plugin == nullptr)
+            return nullptr;
+
+        for (auto* parameter : plugin->getAutomatableParameters())
+        {
+            if (parameter == nullptr || ! parameter->isParameterActive())
+                continue;
+
+            if (parameter->paramID.isEmpty())
+                continue;
+
+            if (parameter->paramID == target.paramID)
+                return parameter;
+        }
+
+        error = "No such plugin parameter.";
+        return nullptr;
+    }
+
+    bool Session::applyExternalPluginParameterDirect (const PluginParameterTarget& target,
+                                                      float nativeValue)
+    {
+        if (edit == nullptr)
+            return false;
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return false;
+
+        if (parameter->hasAutomationPoints())
+        {
+            parameter->updateToFollowCurve (edit->getTransport().getPosition());
+            return true;
+        }
+
+        parameter->setParameter (nativeValue, juce::sendNotification);
+        return true;
+    }
+
+    std::vector<Session::PluginParameterInfo> Session::getTrackPluginAutomatableParameters (
+        int trackIndex, bool builtin, int pluginIndex) const
+    {
+        PluginParameterTarget target;
+        target.master = false;
+        target.trackIndex = trackIndex;
+        target.builtin = builtin;
+        target.pluginIndex = pluginIndex;
+
+        juce::String resolveError;
+        auto* plugin = resolvePluginForAutomation (target, resolveError);
+
+        if (plugin == nullptr)
+            return {};
+
+        return collectPluginParameterInfo (*plugin);
+    }
+
+    std::vector<Session::PluginParameterInfo> Session::getMasterPluginAutomatableParameters (
+        bool builtin, int pluginIndex) const
+    {
+        PluginParameterTarget target;
+        target.master = true;
+        target.trackIndex = -1;
+        target.builtin = builtin;
+        target.pluginIndex = pluginIndex;
+
+        juce::String resolveError;
+        auto* plugin = resolvePluginForAutomation (target, resolveError);
+
+        if (plugin == nullptr)
+            return {};
+
+        return collectPluginParameterInfo (*plugin);
+    }
+
+    bool Session::hasPluginParameterTarget (const PluginParameterTarget& target) const
+    {
+        if (edit == nullptr)
+            return false;
+
+        juce::String resolveError;
+        return resolvePluginParameterTarget (target, resolveError) != nullptr;
+    }
+
+    std::vector<Session::PluginAutomationPoint> Session::getPluginParameterAutomation (
+        const PluginParameterTarget& target) const
+    {
+        if (edit == nullptr)
+            return {};
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return {};
+
+        std::vector<PluginAutomationPoint> points;
+        auto& curve = parameter->getCurve();
+
+        for (int i = 0; i < curve.getNumPoints(); ++i)
+        {
+            const auto stored = curve.getPoint (i);
+            PluginAutomationPoint point;
+            point.timeSeconds = te::toTime (stored.time, edit->tempoSequence).inSeconds();
+            point.value = pluginparam::nativeToNormalised (parameter->valueRange, stored.value);
+            point.curve = stored.curve;
+            points.push_back (point);
+        }
+
+        return points;
+    }
+
+    bool Session::setPluginParameterAutomation (const PluginParameterTarget& target,
+                                                const std::vector<PluginAutomationPoint>& points,
+                                                juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        const auto problem = pluginparam::validatePoints (points);
+
+        if (problem.isNotEmpty())
+            return setAutomationError (error, lastError, problem);
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return setAutomationError (error, lastError, resolveError);
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction ("Plugin parameter automation");
+
+        auto& curve = parameter->getCurve();
+        curve.clear (um);
+
+        for (auto& point : points)
+            curve.addPoint (
+                te::TimePosition::fromSeconds (point.timeSeconds),
+                pluginparam::normalisedToNative (parameter->valueRange, point.value),
+                point.curve, um);
+
+        curve.bypass = false;
+        parameter->updateToFollowCurve (edit->getTransport().getPosition());
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::clearPluginParameterAutomation (const PluginParameterTarget& target,
+                                                  juce::String& error, bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (automationPass.active)
+            return setAutomationError (error, lastError,
+                                       "An automation write pass is active; finish it first.");
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return setAutomationError (error, lastError, resolveError);
+
+        auto* um = &edit->getUndoManager();
+        um->beginNewTransaction ("Clear plugin parameter automation");
+        parameter->getCurve().clear (um);
+        parameter->updateToFollowCurve (edit->getTransport().getPosition());
+        edit->restartPlayback();
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
+    }
+
+    bool Session::setPluginParameterValue (const PluginParameterTarget& target,
+                                           float normalisedValue, juce::String& error,
+                                           bool persist)
+    {
+        error.clear();
+
+        if (edit == nullptr)
+            return setAutomationError (error, lastError, "No open session.");
+
+        if (! std::isfinite (normalisedValue))
+            return setAutomationError (error, lastError, "The value is not a finite number.");
+
+        juce::String resolveError;
+        auto* parameter = resolvePluginParameterTarget (target, resolveError);
+
+        if (parameter == nullptr)
+            return setAutomationError (error, lastError, resolveError);
+
+        // Static setter guard (same contract as setTrackGainDb / built-in static
+        // setters): a curve-driven parameter is never overwritten — keep the curve
+        // and follow it at the playhead, no undo, no save.
+        if (parameter->hasAutomationPoints())
+        {
+            parameter->updateToFollowCurve (edit->getTransport().getPosition());
+            notifyChanged();
+            lastError.clear();
+            return true;
+        }
+
+        const auto native = pluginparam::normalisedToNative (parameter->valueRange,
+                                                             normalisedValue);
+
+        if (parameter->getCurrentValue() == native)
+        {
+            lastError.clear();
+            return true;
+        }
+
+        if (target.builtin)
+        {
+            if (target.master)
+                return setMasterBuiltinPluginParameter (target.pluginIndex, parameter->paramID,
+                                                        native, error, /*joinGesture*/ false,
+                                                        persist);
+
+            return setBuiltinPluginParameter (target.trackIndex, target.pluginIndex,
+                                              parameter->paramID, native, error,
+                                              /*joinGesture*/ false, persist);
+        }
+
+        beginUndoTransaction ("Set plugin parameter");
+        edit->getUndoManager().perform (new ExternalPluginParameterUndoAction (
+            *this, target, parameter->getCurrentValue(), native));
+
+        if (persist)
+        {
+            save();
+            notifyChanged();
+        }
+
+        lastError.clear();
+        return true;
     }
 
     std::vector<Session::BuiltinPluginInfo> Session::getTrackBuiltinPlugins (int trackIndex) const
@@ -14057,6 +14586,15 @@ namespace rrs
                 && ! parameter->getParameterName().equalsIgnoreCase (wanted))
                 continue;
 
+            // P2-2a: a curve-driven parameter is never overwritten by the static
+            // setter (the engine would move a single-point curve's point); keep the
+            // curve and follow it at the playhead.
+            if (parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                return true;
+            }
+
             const auto range = parameter->getValueRange();
             parameter->setParameter (juce::jlimit (range.getStart(), range.getEnd(), value),
                                      juce::sendNotification);
@@ -14123,6 +14661,16 @@ namespace rrs
             if (! parameter->paramID.equalsIgnoreCase (wanted)
                 && ! parameter->getParameterName().equalsIgnoreCase (wanted))
                 continue;
+
+            // P2-2a static setter guard: keep a plugin parameter curve untouched and
+            // refresh the value to follow it at the playhead (no undo, no save).
+            if (parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                lastError.clear();
+                return true;
+            }
 
             const auto range = parameter->getValueRange();
             const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);
@@ -14495,6 +15043,15 @@ namespace rrs
             if (! parameter->paramID.equalsIgnoreCase (wanted)
                 && ! parameter->getParameterName().equalsIgnoreCase (wanted))
                 continue;
+
+            // P2-2a static setter guard (master built-in): see setBuiltinPluginParameter.
+            if (parameter->hasAutomationPoints())
+            {
+                parameter->updateToFollowCurve (edit->getTransport().getPosition());
+                notifyChanged();
+                lastError.clear();
+                return true;
+            }
 
             const auto range = parameter->getValueRange();
             const auto clamped = juce::jlimit (range.getStart(), range.getEnd(), value);

@@ -22,6 +22,7 @@
 #include "AudioEngine.h"
 #include "AutomationMap.h"
 #include "AutomationModes.h"
+#include "PluginParameterMap.h"
 #include "ConcertRecording.h"
 #include "InputLevels.h"
 #include "InputTrackModel.h"
@@ -1494,6 +1495,63 @@ namespace rrs
         std::vector<AutomationPoint> getPairAutomation (int groupIndex,
                                                         AutomationParameter parameter) const;
 
+        // --- P2-2a: plugin parameter automation (FR-AUT-8 phase 2; P2-2) -----------
+        //
+        // Scope v1: built-in catalogue effects (`BuiltinEffects.h`) and hosted
+        // VST3/AU/LV2 EFFECTS on audio tracks (including return/bus tracks) and on the
+        // master chain. Clip plugins and instruments/MIDI are NOT automatable (a target
+        // with `clipIndex >= 0` or an instrument plugin is refused with a
+        // "... not supported ..." error; clip plugins are never listed). Protected
+        // engine nodes (`VolumeAndPanPlugin`, `LevelMeterPlugin`, `rrsMonitorLimiter`,
+        // `rrsLoudnessMeter`) are never listed and never addressable. Only the
+        // engine's `Plugin::getAutomatableParameters()` are used (inactive parameters
+        // skipped, duplicate `paramID` keeps the first); no own DSP/state parsing.
+        //
+        // Units: every point/value accepted and returned by this API is NORMALISED
+        // 0..1 (the parameter's own `NormalisableRange<float>`:
+        // `convertTo0to1`/`convertFrom0to1`, skew included; pure helper in
+        // `src/studio/PluginParameterMap.h`). The engine's AutomationCurve stores the
+        // NATIVE value and Session converts on write/read; native values appear only
+        // in `PluginParameterInfo` (and future value-to-string formatters).
+        //
+        // Modes (FR-AUT-3 fact): a track plugin parameter shares the track's
+        // `Track::automationMode` with its volume/pan (the engine stores the mode per
+        // track and `te::getAutomationMode(parameter)` resolves it via the owner
+        // track); there is no per-plugin mode. Master-chain plugin parameters support
+        // reading/writing curves here, but master plugin mode / write-on-move is NOT
+        // supported yet (P2-2b): this API adds no write mode for plugin parameters and
+        // never touches the master track's mode.
+        //
+        // Limits: at most `pluginparam::maxPoints` (10 000) points per curve. An
+        // empty list in `setPluginParameterAutomation` clears the curve.
+        struct PluginParameterTarget
+        {
+            bool master = false;      ///< true = master chain (`trackIndex` ignored)
+            int trackIndex = -1;      ///< 0-based engine track (incl. return/bus tracks)
+            bool builtin = true;      ///< true = BuiltinEffects catalogue; false = hosted external
+            juce::String typeId;      ///< builtin: optional identity check (catalogue id)
+            juce::String vendor;      ///< external: optional identity check (vendor)
+            juce::String name;        ///< external: optional identity check (plugin name)
+            int pluginIndex = 0;      ///< builtin index among builtins OR external ordinal
+            juce::String paramID;     ///< `AutomatableParameter::paramID`
+            int clipIndex = -1;       ///< v1: clip plugins are out of scope; >= 0 is refused
+        };
+
+        /** One automatable parameter of a track/master plugin (native values plus
+            the normalised live value). */
+        struct PluginParameterInfo
+        {
+            juce::String paramID;           ///< `AutomatableParameter::paramID`
+            juce::String name;              ///< `getParameterName()`
+            float minValue = 0.0f;          ///< native range start
+            float maxValue = 0.0f;          ///< native range end
+            float defaultValue = 0.0f;      ///< native default (falls back to current)
+            float currentValue = 0.0f;      ///< native live value
+            float normalizedValue = 0.0f;   ///< currentValue mapped to 0..1
+            bool hasCurve = false;          ///< parameter has automation points
+            bool active = true;             ///< parameter is active
+        };
+
         // --- P2-1d: point-level curve editing (automation lane; FR-AUT-5/6) ---------
         //
         // The lane edits ONE point per gesture through these methods (instead of
@@ -1508,26 +1566,31 @@ namespace rrs
         {
             track,
             master,
-            pair
+            pair,
+            plugin   ///< P2-2a: `AutomationCurveTarget::plugin` (points NORMALISED 0..1)
         };
 
         struct AutomationCurveTarget
         {
             AutomationTargetKind kind = AutomationTargetKind::track;
-            int index = -1;   ///< track index for `track`, link-group index for `pair`; ignored for `master`
+            int index = -1;   ///< track index for `track`, link-group index for `pair`; ignored for `master`/`plugin`
             AutomationParameter parameter = AutomationParameter::Volume;
+            /** Used when `kind == plugin`; `value` in the points is NORMALISED 0..1. */
+            PluginParameterTarget plugin;
         };
 
         /** True when the target's parameter exists (false = the lane orphan state:
             the curve is ignored and the lane controls are disabled). */
         bool hasAutomationTarget (const AutomationCurveTarget& target) const;
 
-        /** Current curve points of any target (canonical pair curve for `pair`). */
+        /** Current curve points of any target (canonical pair curve for `pair`; for
+            a `plugin` target the point `value` is NORMALISED 0..1). */
         std::vector<AutomationPoint> getAutomationPoints (
             const AutomationCurveTarget& target) const;
 
         /** Inserts a point sorted by time (after any equal time); `newIndex` receives
-            its index. Bounds are the AutomationMap parameter ranges. */
+            its index. Bounds are the AutomationMap parameter ranges (plugin target:
+            normalised 0..1). */
         bool addAutomationPoint (const AutomationCurveTarget& target, double timeSeconds,
                                  float value, float curve, int& newIndex, juce::String& error,
                                  bool persist = true);
@@ -1550,6 +1613,56 @@ namespace rrs
             is a no-op (no undo step, no save). */
         bool clearAutomationCurve (const AutomationCurveTarget& target, juce::String& error,
                                    bool persist = true);
+
+        /** Effect parameters of the built-in (`builtin = true`, `pluginIndex` among
+            the track's built-ins) or hosted external (`builtin = false`, external
+            ordinal) plugin at `pluginIndex` on `trackIndex`. Empty when the track or
+            plugin is missing, an instrument, a protected node, or has no active
+            parameters. */
+        std::vector<PluginParameterInfo> getTrackPluginAutomatableParameters (
+            int trackIndex, bool builtin, int pluginIndex) const;
+
+        /** Same catalogue for the master chain plugin (index among master built-ins
+            or the master external ordinal). */
+        std::vector<PluginParameterInfo> getMasterPluginAutomatableParameters (
+            bool builtin, int pluginIndex) const;
+
+        /** True when `target` resolves to an automatable plugin parameter in v1
+            scope (track/master effect, builtin/external, parameter exists/active). */
+        bool hasPluginParameterTarget (const PluginParameterTarget& target) const;
+
+        /** Current curve points of a plugin parameter in NORMALISED 0..1 units. */
+        using PluginAutomationPoint = pluginparam::Point;
+        std::vector<PluginAutomationPoint> getPluginParameterAutomation (
+            const PluginParameterTarget& target) const;
+
+        /** Replaces a plugin parameter's curve from NORMALISED 0..1 points (empty
+            list clears it) as ONE undo transaction `Plugin parameter automation`:
+            validation before any mutation, normalised -> native through the
+            parameter's `valueRange`, `curve.bypass = false`,
+            `updateToFollowCurve(playhead)`, `restartPlayback`, one `save()` +
+            `notifyChanged` when `persist` (`persist=false` writes nothing). */
+        bool setPluginParameterAutomation (const PluginParameterTarget& target,
+                                           const std::vector<PluginAutomationPoint>& points,
+                                           juce::String& error, bool persist = true);
+
+        /** Clears a plugin parameter's curve as ONE undo transaction `Clear plugin
+            parameter automation`; `updateToFollowCurve(playhead)`, `restartPlayback`,
+            one `save()` + `notifyChanged` when `persist`. */
+        bool clearPluginParameterAutomation (const PluginParameterTarget& target,
+                                             juce::String& error, bool persist = true);
+
+        /** Static setter for a plugin parameter by NORMALISED 0..1 value (clamped;
+            NaN/Inf refused). Curve guard (same contract as the mixer and built-in
+            static setters): when the parameter has automation points the curve is
+            never overwritten and the parameter follows the curve at the playhead
+            (no undo/save); without a curve it is ONE undo transaction
+            (`Set built-in effect parameter` / `Set master built-in effect parameter`
+            for built-ins, `Set plugin parameter` for external), one save when
+            `persist`. Equal value is a no-op. */
+        bool setPluginParameterValue (const PluginParameterTarget& target,
+                                      float normalisedValue, juce::String& error,
+                                      bool persist = true);
 
         // --- Automation modes + write-on-move (P2-1b; FR-AUT-3/4/5) ----------------
         //
@@ -2654,6 +2767,25 @@ namespace rrs
         bool applyBuiltinParameterDirect (int trackIndex, int pluginIndex, bool master,
                                           const juce::String& nameOrId, float value);
         friend struct BuiltinParameterUndoAction;
+
+        /** P2-2a: resolves the plugin addressed by a plugin parameter target
+            (track/master, builtin/external), validating identity and the v1 scope
+            (clip/instrument/protected nodes refused with a "... not supported ..."
+            error). `error` is empty on success. */
+        tracktion::Plugin* resolvePluginForAutomation (const PluginParameterTarget& target,
+                                                       juce::String& error) const;
+
+        /** P2-2a: resolves the active parameter `paramID` on that plugin (first
+            match; duplicates keep the first). */
+        tracktion::AutomatableParameter* resolvePluginParameterTarget (
+            const PluginParameterTarget& target, juce::String& error) const;
+
+        /** P2-2a: applies one external plugin parameter's native value directly
+            (no transaction, no save) - used by the external parameter undo action's
+            perform/undo/redo; keeps the curve guard. */
+        bool applyExternalPluginParameterDirect (const PluginParameterTarget& target,
+                                                 float nativeValue);
+        friend struct ExternalPluginParameterUndoAction;
 
         /** Applies an external plugin state directly (no transaction, no save) -
             used by the external state undo action's perform/undo/redo. */
